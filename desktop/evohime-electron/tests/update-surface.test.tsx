@@ -370,6 +370,48 @@ describe('standalone updater window', () => {
     await waitFor(() => expect(screen.getByText('Не удалось скачать shell-host')).toBeTruthy())
     fireEvent.click(screen.getByRole('button', { name: 'Повторить' }))
     expect(retry).toHaveBeenCalledTimes(1)
+    expect(screen.queryByRole('button', { name: 'Пропустить и запустить EvoHime' })).toBeNull()
+  })
+
+  it('offers skipping a failed update only when the installed shell can start', async () => {
+    const retry = vi.fn(async () => {})
+    const skip = vi.fn(async () => {})
+    window.evohimeUpdater = {
+      getStatus: vi.fn(async () => updaterStatus({
+        phase: 'failed',
+        heading: 'Обновление не завершено',
+        badge: 'Ошибка',
+        message: 'updater: release отсутствует для ui-bundle',
+        canSkip: true
+      })),
+      subscribe: vi.fn(() => () => {}),
+      close: vi.fn(async () => {}),
+      minimize: vi.fn(async () => {}),
+      retry,
+      skip
+    }
+
+    render(<UpdaterApp />)
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Пропустить и запустить EvoHime' })).toBeTruthy())
+    fireEvent.click(screen.getByRole('button', { name: 'Пропустить и запустить EvoHime' }))
+    expect(skip).toHaveBeenCalledTimes(1)
+    expect(retry).not.toHaveBeenCalled()
+
+    cleanup()
+
+    window.evohimeUpdater = {
+      ...window.evohimeUpdater,
+      getStatus: vi.fn(async () => updaterStatus({
+        phase: 'failed',
+        heading: 'Обновление не завершено',
+        badge: 'Ошибка',
+        message: 'Файл EvoHime.exe не найден.'
+      }))
+    }
+
+    render(<UpdaterApp />)
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Повторить' })).toBeTruthy())
+    expect(screen.queryByRole('button', { name: 'Пропустить и запустить EvoHime' })).toBeNull()
   })
 
   it('renders all updatable modules without truncating into a +N badge', async () => {

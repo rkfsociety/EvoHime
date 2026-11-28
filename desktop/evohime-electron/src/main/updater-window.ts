@@ -100,7 +100,7 @@ export async function runUpdaterApplication(options: UpdaterWindowOptions): Prom
 
   const publish = (): void => {
     if (updaterWindow && !updaterWindow.isDestroyed()) {
-      updaterWindow.webContents.send(STATUS_CHANNEL, updaterUiStatus(service.status))
+      updaterWindow.webContents.send(STATUS_CHANNEL, withSkipFlag(updaterUiStatus(service.status)))
     }
   }
 
@@ -118,9 +118,18 @@ export async function runUpdaterApplication(options: UpdaterWindowOptions): Prom
 
   const publishToWindow = (status: UpdaterUiStatus): void => {
     if (updaterWindow && !updaterWindow.isDestroyed()) {
-      updaterWindow.webContents.send(STATUS_CHANNEL, status)
+      updaterWindow.webContents.send(STATUS_CHANNEL, withSkipFlag(status))
     }
   }
+
+  // Skipping is only honest when the installed shell exists: a bootstrap
+  // install has nothing to launch until its first module apply succeeds.
+  const shellExists = (): boolean => existsSync(join(installDirectory, 'EvoHime.exe'))
+
+  const withSkipFlag = (status: UpdaterUiStatus): UpdaterUiStatus => ({
+    ...status,
+    canSkip: status.phase === 'failed' && shellExists()
+  })
 
   const launchShell = (): void => {
     if (shuttingDown) return
@@ -173,6 +182,7 @@ export async function runUpdaterApplication(options: UpdaterWindowOptions): Prom
   ipcMain.removeHandler('updater.minimize')
   ipcMain.removeHandler('updater.hide-to-tray')
   ipcMain.removeHandler('updater.retry')
+  ipcMain.removeHandler('updater.skip')
   ipcMain.removeHandler('updater.resize')
   ipcMain.handle('updater.get-status', () => updaterUiStatus(service.status))
   ipcMain.handle('updater.close', () => {
@@ -191,6 +201,13 @@ export async function runUpdaterApplication(options: UpdaterWindowOptions): Prom
       options.log('info', 'updater.retry_requested', {})
       void runGate()
     }
+  })
+  ipcMain.handle('updater.skip', () => {
+    if (shuttingDown || gateRunning) return
+    if (!shellExists()) return
+    options.log('info', 'updater.skip_requested', {})
+    service.stop()
+    launchShell()
   })
   ipcMain.handle('updater.resize', (_event, rawSize: unknown) => {
     if (!updaterWindow || updaterWindow.isDestroyed()) return

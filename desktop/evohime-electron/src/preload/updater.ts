@@ -13,6 +13,7 @@ const api: EvoHimeUpdaterApi = {
   minimize: () => ipcRenderer.invoke('updater.minimize') as Promise<void>,
   hideToTray: () => ipcRenderer.invoke('updater.hide-to-tray') as Promise<void>,
   retry: () => ipcRenderer.invoke('updater.retry') as Promise<void>,
+  skip: () => ipcRenderer.invoke('updater.skip') as Promise<void>,
   resize: (size: UpdaterWindowSize) => ipcRenderer.invoke('updater.resize', size) as Promise<void>
 }
 

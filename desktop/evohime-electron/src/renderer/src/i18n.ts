@@ -1481,6 +1481,7 @@ const ENGLISH: Readonly<Record<string, string>> = {
   'Планы в сумме превышают 512 КБ — ядро такой документ не примет. Убери часть файлов.': 'The plans exceed 512 KB in total, and Core will not accept a document that large. Remove some files.',
   'по решению пользователя': 'by user decision',
   'Повторить': 'Retry',
+  'Пропустить и запустить EvoHime': 'Skip and launch EvoHime',
   'Повторная синхронизация запрошена.': 'Resynchronization requested.',
   'Подготавливаю': 'Preparing',
   'подготавливаю ответ': 'preparing a response',

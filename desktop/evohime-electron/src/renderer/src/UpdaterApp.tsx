@@ -356,6 +356,15 @@ export function UpdaterApp(): React.JSX.Element {
                 >
                   {translate('Повторить')}
                 </button>
+                {status.canSkip && window.evohimeUpdater?.skip ? (
+                  <button
+                    type="button"
+                    className="updater-skip-button"
+                    onClick={() => void window.evohimeUpdater.skip?.()}
+                  >
+                    {translate('Пропустить и запустить EvoHime')}
+                  </button>
+                ) : null}
               </div>
             ) : null}
 

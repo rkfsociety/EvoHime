@@ -521,6 +521,7 @@ button { font: inherit; }
 
 .updater-actions {
   display: flex;
+  gap: 8px;
   justify-content: stretch;
   margin-top: 8px;
 }
@@ -546,6 +547,30 @@ button { font: inherit; }
 
 .updater-retry-button:focus-visible {
   outline: 2px solid #f18fa5;
+  outline-offset: 2px;
+}
+
+.updater-skip-button {
+  appearance: none;
+  width: 100%;
+  border: 1px solid rgb(148 163 196 / 44%);
+  background: rgb(148 163 196 / 12%);
+  color: #dbe3f4;
+  border-radius: 10px;
+  padding: 7px 14px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.updater-skip-button:hover {
+  background: rgb(148 163 196 / 20%);
+  border-color: rgb(148 163 196 / 64%);
+}
+
+.updater-skip-button:focus-visible {
+  outline: 2px solid #94a3c4;
   outline-offset: 2px;
 }
 

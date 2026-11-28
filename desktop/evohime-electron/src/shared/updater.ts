@@ -23,6 +23,8 @@ export interface UpdaterUiStatus {
   readonly percent: number | null
   readonly modules: readonly UpdaterUiModule[]
   readonly canApply: boolean
+  /** True when the installed shell can be started despite the failed update. */
+  readonly canSkip?: boolean
   readonly recovery?: UpdateStatus['recovery']
 }
 
@@ -38,6 +40,8 @@ export interface EvoHimeUpdaterApi {
   minimize(): Promise<void>
   hideToTray?(): Promise<void>
   retry?(): Promise<void>
+  /** Starts the installed shell without waiting for the update to finish. */
+  skip?(): Promise<void>
   resize?(size: UpdaterWindowSize): Promise<void>
 }
 
