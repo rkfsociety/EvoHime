@@ -256,6 +256,14 @@ export function applyConversationEvents(
       if (!sameConversationEvent(byId, event)) {
         sync = { state: 'conflict', sequence: event.sequence }
       }
+      // The live cursor can lag behind events that are already known from a
+      // history page (a catch-up page replaying a range that history already
+      // indexed). Advancing over known identical events is what lets that
+      // page bridge the gap instead of deadlocking on it forever.
+      if (event.sequence === lastSequence + 1) {
+        lastSequence = event.sequence
+        historyReady = historyReady || event.sequence === 1
+      }
       optimistic = reconcileOptimisticMessages(optimistic, event)
       continue
     }
@@ -264,7 +272,19 @@ export function applyConversationEvents(
       sync = { state: 'conflict', sequence: event.sequence }
       continue
     }
-    if (event.sequence <= lastSequence) continue
+    if (event.sequence <= lastSequence) {
+      // The cursor can already sit past sequences the projection never
+      // received: the initial history baseline advances it over a hole, and a
+      // later subscription page replays that missing range. Backfill those
+      // events instead of dropping them — they are not duplicates (both index
+      // lookups above missed) and the transcript needs them.
+      liveEvents ??= [...state.liveEvents]
+      liveEvents.push(event)
+      setIndexedEvent(indexed, event)
+      optimistic = reconcileOptimisticMessages(optimistic, event)
+      historyReady = historyReady || event.sequence === 1
+      continue
+    }
     const expected = lastSequence + 1
     if (event.sequence !== expected) {
       sync = { state: 'gap', expectedSequence: expected, receivedSequence: event.sequence }
@@ -273,18 +293,20 @@ export function applyConversationEvents(
     liveEvents ??= [...state.liveEvents]
     liveEvents.push(event)
     setIndexedEvent(indexed, event)
-    if (liveEvents.length > MAX_LIVE_EVENTS) {
-      const removed = liveEvents.shift()
-      if (removed && !indexedHasHistoryId(indexed, removed.eventId)) {
-        if (indexedById(indexed, removed.eventId) === removed) removeIndexedEvent(indexed, removed)
-      }
-    }
+    trimLiveWindow(liveEvents, indexed)
     optimistic = reconcileOptimisticMessages(optimistic, event)
     historyReady = historyReady || event.sequence === 1
     lastSequence = event.sequence
     sync = { state: 'complete' }
   }
   const nextLiveEvents = liveEvents ?? state.liveEvents
+  // A gap the projection can already cover from its own history is stale, not
+  // broken: without this heal the UI would keep refetching a range it has and
+  // show the "history incomplete" banner forever.
+  if (sync.state === 'gap' && coversGap(mergeSortedEvents(state.historyEvents, nextLiveEvents), sync)) {
+    lastSequence = Math.max(lastSequence, sync.receivedSequence)
+    sync = { state: 'complete' }
+  }
   if (nextLiveEvents === state.liveEvents
     && optimistic === state.optimistic
     && lastSequence === state.lastSequence
@@ -387,6 +409,40 @@ function coversGap(
     expected += 1
   }
   return false
+}
+
+function keepForTranscript(event: ConversationEventProjection): boolean {
+  switch (event.kind) {
+    case 'user_message_accepted':
+    case 'assistant_message_started':
+    case 'assistant_message_finalized':
+    case 'task_started':
+    case 'task_completed':
+    case 'task_failed':
+    case 'task_stopped':
+      return true
+    default:
+      return false
+  }
+}
+
+function trimLiveWindow(
+  liveEvents: ConversationEventProjection[],
+  indexed: ConversationEventIndex
+): void {
+  while (liveEvents.length > MAX_LIVE_EVENTS) {
+    // Trimming must not drop the rows the visible chat is rebuilt from:
+    // losing a user_message_accepted or a task terminal event from the live
+    // window makes whole turns disappear or tasks look eternally running.
+    // Any other row (tool traffic, snapshots, traces, deltas) trims first.
+    let removeIndex = liveEvents.findIndex((candidate) => !keepForTranscript(candidate))
+    if (removeIndex === -1) removeIndex = 0
+    const removed = liveEvents.splice(removeIndex, 1)[0]
+    if (removed && !indexedHasHistoryId(indexed, removed.eventId)
+      && indexedById(indexed, removed.eventId) === removed) {
+      removeIndexedEvent(indexed, removed)
+    }
+  }
 }
 
 function sameConversationEvent(

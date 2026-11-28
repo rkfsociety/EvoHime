@@ -195,4 +195,65 @@ describe('conversation projection', () => {
     expect(liveOnly.liveEvents).toHaveLength(400)
     expect(liveOnly.liveEvents[0]?.sequence).toBe(201)
   })
+
+  it('advances the cursor over known duplicates so a catch-up page bridges the gap', () => {
+    let state = applyConversationEvents(createConversationProjection('conversation-1'), [
+      event(1, 'event-1', 'task_started')
+    ])
+    state = prependConversationEvents(state, [event(2, 'event-2', 'task_progress')])
+    state = applyConversationEvents(state, [
+      event(2, 'event-2', 'task_progress'),
+      event(3, 'event-3', 'task_completed')
+    ])
+    expect(state.sync.state).toBe('complete')
+    expect(state.lastSequence).toBe(3)
+    expect(conversationEvents(state).map((item) => item.sequence)).toEqual([1, 2, 3])
+  })
+
+  it('backfills unknown events below the cursor instead of dropping them', () => {
+    let state = applyInitialConversationHistory(createConversationProjection('conversation-1'), [
+      event(3, 'event-3', 'task_progress'),
+      event(4, 'event-4', 'task_completed')
+    ])
+    expect(state.lastSequence).toBe(4)
+    state = applyConversationEvents(state, [
+      event(1, 'event-1', 'user_message_accepted'),
+      event(2, 'event-2', 'task_started'),
+      event(3, 'event-3', 'task_progress'),
+      event(4, 'event-4', 'task_completed')
+    ])
+    expect(state.lastSequence).toBe(4)
+    expect(state.historyReady).toBe(true)
+    expect(state.sync.state).toBe('complete')
+    expect(conversationEvents(state).map((item) => item.sequence)).toEqual([1, 2, 3, 4])
+  })
+
+  it('keeps transcript rows in the live window while trimming tool traffic', () => {
+    const events = [
+      event(1, 'user-1', 'user_message_accepted', { content: 'вопрос' }),
+      ...Array.from({ length: 399 }, (_, index) => event(index + 2, `progress-${index + 2}`, 'task_progress')),
+      event(401, 'done-1', 'task_completed', {})
+    ]
+    const projected = conversationEvents(applyConversationEvents(createConversationProjection('conversation-1'), events))
+    expect(projected).toHaveLength(400)
+    expect(projected[0]?.eventId).toBe('user-1')
+    expect(projected[projected.length - 1]?.kind).toBe('task_completed')
+    expect(projected.some((item) => item.sequence === 2)).toBe(false)
+  })
+
+  it('heals a covered gap once history supplies the missing events', () => {
+    let state = applyConversationEvents(createConversationProjection('conversation-1'), [
+      event(1, 'event-1', 'task_started')
+    ])
+    state = applyConversationEvents(state, [event(3, 'event-3', 'task_completed')])
+    expect(state.sync).toEqual({ state: 'gap', expectedSequence: 2, receivedSequence: 3 })
+    state = prependConversationEvents(state, [
+      event(2, 'event-2', 'task_progress'),
+      event(3, 'event-3', 'task_completed')
+    ])
+    state = applyConversationEvents(state, [])
+    expect(state.sync.state).toBe('complete')
+    expect(state.lastSequence).toBe(3)
+    expect(conversationEvents(state).map((item) => item.sequence)).toEqual([1, 2, 3])
+  })
 })
