@@ -37,7 +37,12 @@ pub enum MemoryError {
     /// A memory identifier collided with an existing record.
     DuplicateId,
     /// A text field exceeded its documented character bound.
-    FieldTooLong { field: &'static str, max: usize },
+    FieldTooLong {
+        /// Offending field name.
+        field: &'static str,
+        /// Documented maximum, in characters.
+        max: usize,
+    },
     /// A timestamp was not a positive Unix timestamp.
     InvalidTimestamp,
     /// A TTL was outside the allowed range.
@@ -72,12 +77,22 @@ impl std::error::Error for MemoryError {}
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum MemoryScope {
     /// Visible across one project.
-    Project { project_id: String },
+    Project {
+        /// Owning project id.
+        project_id: String,
+    },
     /// Visible inside one task of a project.
-    Task { project_id: String, task_id: String },
+    Task {
+        /// Owning project id.
+        project_id: String,
+        /// Owning task id.
+        task_id: String,
+    },
     /// Visible inside one workspace of a project.
     Workspace {
+        /// Owning project id.
         project_id: String,
+        /// Owning workspace id.
         workspace_id: String,
     },
 }
@@ -168,8 +183,11 @@ impl MemoryScope {
 /// Reference to the artifact a memory record was derived from.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProvenanceRef {
+    /// Kind of the source artifact (for example `task` or `file`).
     pub kind: String,
+    /// Stable identifier of the source artifact.
     pub id: String,
+    /// Optional bounded locator inside the artifact.
     #[serde(default)]
     pub locator: Option<String>,
 }
@@ -224,14 +242,23 @@ pub enum MemoryStatus {
 /// A stored bounded memory record.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MemoryRecord {
+    /// Stable record identifier.
     pub id: String,
+    /// Scope the record is visible in.
     pub scope: MemoryScope,
+    /// Short human-readable title.
     pub title: String,
+    /// Bounded record body.
     pub content: String,
+    /// Artifact the record was derived from.
     pub provenance: ProvenanceRef,
+    /// Sensitivity tier of the record.
     pub privacy: PrivacyLabel,
+    /// Creation instant as a Unix timestamp in milliseconds.
     pub created_at_ms: u64,
+    /// Expiry instant as a Unix timestamp in milliseconds.
     pub expires_at_ms: u64,
+    /// Lifecycle state of the record.
     pub status: MemoryStatus,
 }
 
@@ -245,39 +272,58 @@ impl MemoryRecord {
 /// Bounded request to store one memory record.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CreateMemory {
+    /// Caller-supplied unique record id.
     pub id: String,
+    /// Scope the record becomes visible in.
     pub scope: MemoryScope,
+    /// Short human-readable title.
     pub title: String,
+    /// Bounded record body.
     pub content: String,
+    /// Artifact the record was derived from.
     pub provenance: ProvenanceRef,
+    /// Sensitivity tier of the record.
     pub privacy: PrivacyLabel,
+    /// Creation instant as a Unix timestamp in milliseconds.
     pub created_at_ms: u64,
+    /// Requested time-to-live in milliseconds.
     pub ttl_ms: u64,
 }
 
 /// Bounded request to list memory records.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ListMemory {
+    /// Optional scope filter; `None` lists every visible scope.
     pub scope: Option<MemoryScope>,
+    /// Whether archived records are included.
     pub include_archived: bool,
+    /// Whether expired records are included.
     pub include_expired: bool,
+    /// Evaluation instant as a Unix timestamp in milliseconds.
     pub now_ms: u64,
+    /// Maximum number of records to return.
     pub limit: usize,
 }
 
 /// Bounded request for a lexical memory search.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SearchMemory {
+    /// Lexical query text.
     pub query: String,
+    /// Optional scope filter; `None` searches every visible scope.
     pub scope: Option<MemoryScope>,
+    /// Evaluation instant as a Unix timestamp in milliseconds.
     pub now_ms: u64,
+    /// Maximum number of hits to return.
     pub limit: usize,
 }
 
 /// One search hit with its lexical relevance score.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MemorySearchHit {
+    /// Matched record.
     pub record: MemoryRecord,
+    /// Lexical relevance score; higher is more relevant.
     pub score: u32,
 }
 
@@ -290,10 +336,12 @@ pub struct MemoryDomain {
 }
 
 impl MemoryDomain {
+    /// Creates an empty in-memory domain.
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// Validates and stores one bounded memory record.
     pub fn create(&mut self, input: CreateMemory) -> Result<MemoryRecord, MemoryError> {
         validate_text("id", &input.id, MAX_MEMORY_ID_CHARS)?;
         validate_text("title", &input.title, MAX_TITLE_CHARS)?;
@@ -326,6 +374,7 @@ impl MemoryDomain {
         Ok(record)
     }
 
+    /// Lists records visible under the request filters, newest first.
     pub fn list(&self, request: ListMemory) -> Result<Vec<MemoryRecord>, MemoryError> {
         validate_limit(request.limit)?;
         let mut records: Vec<_> = self
@@ -347,6 +396,7 @@ impl MemoryDomain {
         Ok(records)
     }
 
+    /// Runs a bounded lexical search over active, unexpired records.
     pub fn search(&self, request: SearchMemory) -> Result<Vec<MemorySearchHit>, MemoryError> {
         validate_limit(request.limit)?;
         let query = lexical_tokens(&request.query)?;
@@ -382,6 +432,7 @@ impl MemoryDomain {
         Ok(hits)
     }
 
+    /// Moves an active record to the archived state.
     pub fn archive(&mut self, id: &str) -> bool {
         self.records
             .iter_mut()
@@ -390,6 +441,7 @@ impl MemoryDomain {
             .is_some()
     }
 
+    /// Erases a record's content while keeping its identifier.
     pub fn forget(&mut self, id: &str) -> bool {
         self.records
             .iter_mut()

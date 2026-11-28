@@ -44,10 +44,12 @@ pub enum McpTransport {
 }
 
 impl McpTransport {
+    /// Whether the runtime can actually dispatch this transport today.
     pub fn is_available(self) -> bool {
         matches!(self, McpTransport::RemoteJsonRpc)
     }
 
+    /// Stable snake_case label used by IPC and telemetry.
     pub fn as_str(self) -> &'static str {
         match self {
             McpTransport::RemoteJsonRpc => "remote_json_rpc",
@@ -60,14 +62,20 @@ impl McpTransport {
 /// Запись MCP-сервера. `endpoint` принадлежит Core: граф на него не влияет.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct McpServerEntry {
+    /// Registry-owned server id referenced by graph nodes.
     pub server_id: String,
+    /// Human-readable server name.
     pub display_name: String,
+    /// Transport the runtime would use for this server.
     pub transport: McpTransport,
+    /// Registry-owned endpoint; the graph cannot override it.
     pub endpoint: String,
+    /// Tools this server may expose to workflow nodes.
     pub allowed_tools: Vec<String>,
 }
 
 impl McpServerEntry {
+    /// Extracts the lowercase host of the endpoint, if it has an authority.
     pub fn host(&self) -> Option<String> {
         let without_scheme = self.endpoint.split_once("://").map(|(_, rest)| rest)?;
         let authority = without_scheme
@@ -100,6 +108,7 @@ pub enum ContextSourceKind {
 }
 
 impl ContextSourceKind {
+    /// Stable snake_case label used by IPC and telemetry.
     pub fn as_str(self) -> &'static str {
         match self {
             ContextSourceKind::WorkspaceKnowledge => "workspace_knowledge",
@@ -112,21 +121,29 @@ impl ContextSourceKind {
 /// Registered bounded context provider available to workflow nodes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContextProviderEntry {
+    /// Registry-owned provider id referenced by node context profiles.
     pub provider_id: String,
+    /// Human-readable provider name.
     pub display_name: String,
+    /// Read-only source backing this provider.
     pub source: ContextSourceKind,
     /// Потолок элементов и свежести. Профиль узла может быть строже, но не
     /// мягче.
     pub max_items: u32,
+    /// Maximum age of an item this provider may return, in milliseconds.
     pub max_age_ms: u64,
+    /// Evidence schema every returned item must satisfy.
     pub evidence_schema: String,
 }
 
 /// Порт блока: имя, тип и обязательность. Схема блока — часть его версии.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BlockPort {
+    /// Port name as used by graph edges.
     pub name: String,
+    /// Port value type; must match the edge type.
     pub value_type: PortType,
+    /// Whether the block requires this port to be connected.
     pub required: bool,
 }
 
@@ -140,21 +157,30 @@ impl BlockPort {
 /// изменение поведения блока ловилось тестом, а не пользователем.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BlockFixture {
+    /// Canonical JSON input of the fixture.
     pub input_json: String,
+    /// Canonical JSON output the block must reproduce.
     pub output_json: String,
 }
 
 /// Registered workflow block: identity, ports, fixtures, and action kind.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BlockDescriptor {
+    /// Registry-owned block id referenced by node actions.
     pub block_id: String,
+    /// Block contract version; a node must pin the same version.
     pub block_version: u32,
+    /// Human-readable block name.
     pub display_name: String,
+    /// Human-readable description of the block contract.
     pub description: String,
     /// `NodeType::action_kind` узла, который может ссылаться на блок.
     pub action_kind: String,
+    /// Declared input ports.
     pub inputs: Vec<BlockPort>,
+    /// Declared output ports.
     pub outputs: Vec<BlockPort>,
+    /// Deterministic fixture pinning the block behaviour.
     pub fixture: BlockFixture,
 }
 
@@ -162,8 +188,11 @@ pub struct BlockDescriptor {
 /// подмножеством.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParentCapabilities {
+    /// Grants the parent run already holds.
     pub grants: BTreeSet<String>,
+    /// Budget ceiling a child may not exceed.
     pub budget: NodeBudget,
+    /// Context providers the parent may hand to a child.
     pub context_allowlist: BTreeSet<String>,
 }
 
@@ -190,11 +219,13 @@ impl ParentCapabilities {
         self
     }
 
+    /// Replaces the parent grants with the supplied static grant names.
     pub fn with_grants<I: IntoIterator<Item = &'static str>>(mut self, grants: I) -> Self {
         self.grants = grants.into_iter().map(str::to_string).collect();
         self
     }
 
+    /// Replaces the parent budget ceiling.
     pub fn with_budget(mut self, budget: NodeBudget) -> Self {
         self.budget = budget;
         self
@@ -206,79 +237,137 @@ impl ParentCapabilities {
 pub enum BindingError {
     /// The node references a block id absent from the registry.
     UnknownBlock {
+        /// Node that referenced the block.
         node_id: String,
+        /// Block id that was not found.
         block_id: String,
     },
+    /// The node pinned a different block version than the registry serves.
     BlockVersionMismatch {
+        /// Node that referenced the block.
         node_id: String,
+        /// Block id whose version differs.
         block_id: String,
+        /// Version the node pinned.
         expected: u32,
+        /// Version the registry serves.
         actual: u32,
     },
+    /// The node action kind does not match the block action kind.
     BlockKindMismatch {
+        /// Node that referenced the block.
         node_id: String,
+        /// Block id whose kind differs.
         block_id: String,
+        /// Action kind the node declared.
         expected: String,
+        /// Action kind the block declares.
         actual: String,
     },
+    /// A connected port is missing from the block schema or has another type.
     BlockSchemaMismatch {
+        /// Node that referenced the block.
         node_id: String,
+        /// Block id whose schema differs.
         block_id: String,
+        /// Offending port name.
         port: String,
     },
+    /// The node references a tool that is not registered.
     UnknownTool {
+        /// Node that referenced the tool.
         node_id: String,
+        /// Tool name that was not found.
         tool_name: String,
     },
+    /// The node references an MCP server that is not registered.
     UnknownMcpServer {
+        /// Node that referenced the server.
         node_id: String,
+        /// Server id that was not found.
         server_id: String,
     },
+    /// The node calls an MCP tool the server does not allow.
     McpToolNotAllowed {
+        /// Node that made the call.
         node_id: String,
+        /// Server the tool belongs to.
         server_id: String,
+        /// Tool name that is not allowlisted.
         tool_name: String,
     },
+    /// The server transport cannot be dispatched by the runtime.
     TransportUnavailable {
+        /// Node that referenced the server.
         node_id: String,
+        /// Server with the unavailable transport.
         server_id: String,
+        /// Stable transport label.
         transport: &'static str,
     },
+    /// The server host is outside the `mcp_call` allowlist.
     McpHostNotAllowed {
+        /// Node that referenced the server.
         node_id: String,
+        /// Server with the rejected host.
         server_id: String,
+        /// Rejected lowercase host.
         host: String,
     },
+    /// The node references a context provider that is not registered.
     UnknownContextProvider {
+        /// Node that referenced the provider.
         node_id: String,
+        /// Provider id that was not found.
         provider_id: String,
     },
+    /// The node asks a provider for more items or freshness than it may serve.
     ProviderBudgetExceeded {
+        /// Node that referenced the provider.
         node_id: String,
+        /// Provider whose bound was exceeded.
         provider_id: String,
+        /// Offending bound field name.
         field: &'static str,
     },
+    /// A child asked for a grant its parent does not hold.
     GrantNotGrantedByParent {
+        /// Child node that escalated the grant.
         node_id: String,
+        /// Grant that was not inherited.
         grant: String,
     },
+    /// A child asked for a budget larger than its parent's ceiling.
     ChildBudgetExceedsParent {
+        /// Child node that escalated the budget.
         node_id: String,
     },
+    /// A child asked for a context item outside the parent allowlist.
     ContextNotAllowedByParent {
+        /// Child node that escalated the context.
         node_id: String,
+        /// Context item that was not inherited.
         item: String,
     },
+    /// The node references a subgraph that is not registered.
     UnknownSubgraph {
+        /// Node that referenced the subgraph.
         node_id: String,
+        /// Subgraph id that was not found.
         graph_id: String,
     },
+    /// A subgraph tried to expand another subgraph, which is not allowed.
     NestedSubgraph {
+        /// Node that nested the subgraph.
         node_id: String,
+        /// Nested subgraph id.
         graph_id: String,
     },
+    /// Expanded subgraphs exceeded the bounded node limit.
     ExpansionTooLarge {
+        /// Node count after expansion.
         actual: usize,
+        /// Maximum node count allowed after expansion.
         maximum: usize,
     },
 }
@@ -390,18 +479,22 @@ impl WorkflowRegistry {
         registry
     }
 
+    /// Registers a tool block descriptor available to workflow graphs.
     pub fn register_block(&mut self, block: BlockDescriptor) {
         self.blocks.insert(block.block_id.clone(), block);
     }
 
+    /// Registers a Core-owned MCP server entry.
     pub fn register_mcp_server(&mut self, entry: McpServerEntry) {
         self.mcp_servers.insert(entry.server_id.clone(), entry);
     }
 
+    /// Registers a context provider entry available to workflow graphs.
     pub fn register_provider(&mut self, entry: ContextProviderEntry) {
         self.providers.insert(entry.provider_id.clone(), entry);
     }
 
+    /// Registers a tool name that workflow `tool` nodes may call.
     pub fn register_tool(&mut self, tool_name: &str) {
         self.tools.insert(tool_name.to_string());
     }
@@ -412,18 +505,22 @@ impl WorkflowRegistry {
         self.subgraphs.insert(graph.graph_id.clone(), graph);
     }
 
+    /// Restricts MCP server hosts; `None` means no host restriction.
     pub fn set_mcp_host_allowlist(&mut self, hosts: Option<BTreeSet<String>>) {
         self.mcp_host_allowlist = hosts;
     }
 
+    /// Returns the registered block descriptor with this id, if any.
     pub fn block(&self, block_id: &str) -> Option<&BlockDescriptor> {
         self.blocks.get(block_id)
     }
 
+    /// Iterates over all registered block descriptors.
     pub fn blocks(&self) -> impl Iterator<Item = &BlockDescriptor> {
         self.blocks.values()
     }
 
+    /// Returns the registered MCP server entry with this id, if any.
     pub fn mcp_server(&self, server_id: &str) -> Option<&McpServerEntry> {
         self.mcp_servers.get(server_id)
     }
@@ -470,18 +567,22 @@ impl WorkflowRegistry {
         Ok(server.endpoint.clone())
     }
 
+    /// Iterates over all registered MCP server entries.
     pub fn mcp_servers(&self) -> impl Iterator<Item = &McpServerEntry> {
         self.mcp_servers.values()
     }
 
+    /// Returns the registered context provider entry with this id, if any.
     pub fn provider(&self, provider_id: &str) -> Option<&ContextProviderEntry> {
         self.providers.get(provider_id)
     }
 
+    /// Iterates over all registered context provider entries.
     pub fn providers(&self) -> impl Iterator<Item = &ContextProviderEntry> {
         self.providers.values()
     }
 
+    /// Returns the registered Core-owned subgraph with this id, if any.
     pub fn subgraph(&self, graph_id: &str) -> Option<&WorkflowGraph> {
         self.subgraphs.get(graph_id)
     }

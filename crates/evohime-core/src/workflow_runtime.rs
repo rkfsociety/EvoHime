@@ -56,6 +56,7 @@ pub const DEFAULT_BATCH_ITEMS: usize = 16;
 /// Успешный результат узла.
 #[derive(Debug, Clone, PartialEq)]
 pub struct NodeSuccess {
+    /// JSON-вывод узла, ограниченный контракт узла.
     pub output: Value,
     /// Число подтверждающих evidence. Проверяется по acceptance contract.
     pub evidence: u32,
@@ -68,6 +69,7 @@ pub struct NodeSuccess {
 }
 
 impl NodeSuccess {
+    /// Создаёт принятый результат без evidence и без деградации.
     pub fn new(output: Value) -> Self {
         Self {
             output,
@@ -77,11 +79,13 @@ impl NodeSuccess {
         }
     }
 
+    /// Задаёт число подтверждающих evidence.
     pub fn with_evidence(mut self, evidence: u32) -> Self {
         self.evidence = evidence;
         self
     }
 
+    /// Помечает результат вырожденным и задаёт статус деградации.
     pub fn degraded(mut self, status: &str) -> Self {
         self.degraded = true;
         self.status = status.into();
@@ -93,12 +97,16 @@ impl NodeSuccess {
 /// повтор дополнительно ограничен acceptance contract узла.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NodeError {
+    /// Стабильный код ошибки узла.
     pub code: String,
+    /// Короткое человекочитаемое описание, без секретов.
     pub message: String,
+    /// Свойство ошибки: допускает ли повтор.
     pub retryable: bool,
 }
 
 impl NodeError {
+    /// Создаёт неповторяемую ошибку.
     pub fn permanent(code: &str, message: impl Into<String>) -> Self {
         Self {
             code: code.into(),
@@ -107,6 +115,7 @@ impl NodeError {
         }
     }
 
+    /// Создаёт повторяемую ошибку.
     pub fn transient(code: &str, message: impl Into<String>) -> Self {
         Self {
             code: code.into(),
@@ -120,10 +129,15 @@ impl NodeError {
 /// контекст запуска сюда не попадают: только объявленные входы и уже
 /// проверенные capability.
 pub struct NodeInvocation<'a> {
+    /// Контекст исполнения (run, attempt, рабочие границы).
     pub context: NodeExecutionContext,
+    /// Узел графа, который исполняется.
     pub node: &'a WorkflowNode,
+    /// Объявленные входы узла после резолва.
     pub inputs: BTreeMap<String, Value>,
+    /// Проверенные capability родительского запуска.
     pub parent: &'a ParentCapabilities,
+    /// Реестр блоков, провайдеров, MCP-серверов и подграфов.
     pub registry: &'a WorkflowRegistry,
 }
 
@@ -176,6 +190,7 @@ pub struct WorkflowApprovalRegistry {
 }
 
 impl WorkflowApprovalRegistry {
+    /// Создаёт пустой реестр подтверждений.
     pub fn new() -> Self {
         Self::default()
     }
@@ -198,6 +213,8 @@ impl WorkflowApprovalRegistry {
             .clone()
     }
 
+    /// Записывает решение по подтверждению. Возвращает `false`, если
+    /// идентификатор неизвестен: карточка из другого запуска не применяется.
     pub fn resolve(&self, approval_id: &str, granted: bool) -> bool {
         let known = match self.pending.lock() {
             Ok(guard) => guard.values().any(|value| value == approval_id),
@@ -243,6 +260,7 @@ impl WorkflowApprovalRegistry {
         }
     }
 
+    /// Возвращает записанное решение по подтверждению, если оно есть.
     pub fn decision(&self, approval_id: &str) -> Option<bool> {
         match self.decisions.lock() {
             Ok(decisions) => decisions.get(approval_id).copied(),
@@ -287,27 +305,44 @@ impl WorkflowApprovalGate for AlwaysPendingApproval {
 /// Bounded projection события для timeline и renderer.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkflowEventProjection {
+    /// Запуск, к которому относится событие.
     pub run_id: String,
+    /// Монотонный номер события внутри запуска.
     pub sequence: i64,
+    /// Узел, к которому относится событие (пусто для событий запуска).
     pub node_id: String,
+    /// Тип события.
     pub event_type: String,
+    /// Состояние после события.
     pub state: String,
+    /// Номер попытки узла.
     pub attempt: u32,
+    /// Стабильный код ошибки, если событие ошибочное.
     pub error_code: String,
+    /// Короткое человекочитаемое сообщение, ограничено [`MAX_EVENT_MESSAGE_CHARS`].
     pub message: String,
 }
 
 /// Bounded projection узла.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkflowNodeProjection {
+    /// Идентификатор узла графа.
     pub node_id: String,
+    /// Вид действия узла (`model_call`, `tool`, ...).
     pub action_kind: String,
+    /// Роль узла в сценарии.
     pub role: String,
+    /// Текущее состояние узла.
     pub state: String,
+    /// Число выполненных попыток.
     pub attempts: u32,
+    /// Стабильный код последней ошибки, если была.
     pub error_code: String,
+    /// Короткое человекочитаемое сообщение последней ошибки.
     pub message: String,
+    /// Идентификатор подтверждения, если узел ждёт approval.
     pub approval_id: String,
+    /// Идентификаторы узлов-предшественников.
     pub dependencies: Vec<String>,
 }
 
@@ -315,17 +350,29 @@ pub struct WorkflowNodeProjection {
 /// здесь не появляются: только идентификаторы, состояния и коды.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkflowRunProjection {
+    /// Идентификатор запуска.
     pub run_id: String,
+    /// Задача, породившая запуск.
     pub task_id: String,
+    /// Шаблон, из которого инстанцирован граф.
     pub template_id: String,
+    /// Версия шаблона на момент запуска.
     pub template_version: u32,
+    /// Идентификатор графа.
     pub graph_id: String,
+    /// Версия графа.
     pub graph_version: u64,
+    /// Хэш snapshot графа; используется для проверки целостности.
     pub graph_hash: String,
+    /// Текущее состояние запуска.
     pub state: String,
+    /// Причина терминального состояния, если запуск завершён.
     pub terminal_reason: String,
+    /// Время создания (мс от эпохи).
     pub created_at_ms: i64,
+    /// Время последнего обновления (мс от эпохи).
     pub updated_at_ms: i64,
+    /// Проекции узлов в порядке графа.
     pub nodes: Vec<WorkflowNodeProjection>,
 }
 
@@ -348,6 +395,7 @@ pub enum RuntimeError {
 }
 
 impl RuntimeError {
+    /// Стабильный машиночитаемый код ошибки для IPC и логов.
     pub fn code(&self) -> &'static str {
         match self {
             RuntimeError::UnknownRun(_) => "unknown_run",
@@ -375,25 +423,36 @@ impl From<StorageError> for RuntimeError {
 /// Запрос на запуск. `graph` — уже инстанцированный snapshot шаблона.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StartWorkflowRequest {
+    /// Идентификатор нового запуска.
     pub run_id: String,
+    /// Задача, породившая запуск.
     pub task_id: String,
     /// Рабочий каталог запуска. Он сохраняется в snapshot политики, потому
     /// что продолжение после approval или перезапуска обязано идти в том же
     /// каталоге, а не в том, который окажется открыт в оболочке позже.
     pub workspace_path: String,
+    /// Шаблон, из которого инстанцирован граф.
     pub template_id: String,
+    /// Версия шаблона.
     pub template_version: u32,
+    /// Входы запуска; значения ограничены шаблоном.
     pub inputs: BTreeMap<String, String>,
+    /// Уже инстанцированный snapshot графа.
     pub graph: WorkflowGraph,
+    /// Проверенные capability родителя.
     pub parent: ParentCapabilities,
 }
 
 /// Итог одного прогона драйвера.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DriveOutcome {
+    /// Идентификатор запуска.
     pub run_id: String,
+    /// Состояние запуска после прогона драйвера.
     pub state: RunState,
+    /// Узлы, исполненные в этом прогоне.
     pub executed_nodes: Vec<String>,
+    /// Узлы, ожидающие подтверждения после прогона.
     pub waiting_approval: Vec<String>,
 }
 
@@ -584,24 +643,35 @@ pub struct WorkflowRuntime {
 /// Bounded runtime health counters. They contain no graph payloads or IDs.
 #[derive(Debug, Default)]
 pub struct WorkflowRuntimeMetrics {
+    /// Принятые запуски.
     pub admissions_total: AtomicU64,
+    /// Проверки хэша графа.
     pub graph_hash_checks_total: AtomicU64,
+    /// Отправленные batch-итерации диспетчера.
     pub dispatch_batches_total: AtomicU64,
+    /// Отправленные на исполнение узлы.
     pub dispatched_nodes_total: AtomicU64,
+    /// Максимум одновременно готовых узлов за время работы.
     pub max_ready_nodes: AtomicU64,
 }
 
 /// Point-in-time copy of the bounded runtime health counters.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct WorkflowRuntimeMetricsSnapshot {
+    /// Принятые запуски на момент снимка.
     pub admissions_total: u64,
+    /// Проверки хэша графа на момент снимка.
     pub graph_hash_checks_total: u64,
+    /// Отправленные batch-итерации диспетчера на момент снимка.
     pub dispatch_batches_total: u64,
+    /// Отправленные узлы на момент снимка.
     pub dispatched_nodes_total: u64,
+    /// Максимум одновременно готовых узлов.
     pub max_ready_nodes: u64,
 }
 
 impl WorkflowRuntimeMetrics {
+    /// Снимает мгновенную копию счётчиков без блокировок.
     pub fn snapshot(&self) -> WorkflowRuntimeMetricsSnapshot {
         WorkflowRuntimeMetricsSnapshot {
             admissions_total: self.admissions_total.load(Ordering::Relaxed),
@@ -630,6 +700,8 @@ impl WorkflowRuntimeMetrics {
 }
 
 impl WorkflowRuntime {
+    /// Создаёт runtime поверх журнала событий, реестра, адаптера узлов
+    /// и гейта подтверждений.
     pub fn new(
         journal: EventJournal,
         registry: Arc<WorkflowRegistry>,
@@ -648,15 +720,18 @@ impl WorkflowRuntime {
         }
     }
 
+    /// Подключает рассылку событий запуска подписчикам оболочки.
     pub fn with_events(mut self, events: tokio::sync::broadcast::Sender<crate::CoreEvent>) -> Self {
         self.events = Some(events);
         self
     }
 
+    /// Доступ к реестру для регистрации блоков и провайдеров.
     pub fn registry(&self) -> &WorkflowRegistry {
         &self.registry
     }
 
+    /// Снимок ограниченных счётчиков здоровья runtime.
     pub fn metrics(&self) -> WorkflowRuntimeMetricsSnapshot {
         self.metrics.snapshot()
     }

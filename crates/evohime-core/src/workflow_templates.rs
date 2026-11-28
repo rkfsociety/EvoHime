@@ -34,6 +34,7 @@ pub enum ScheduleEligibility {
 }
 
 impl ScheduleEligibility {
+    /// Stable wire label of this eligibility outcome.
     pub fn as_str(self) -> &'static str {
         match self {
             ScheduleEligibility::IntervalOnly => "interval_only",
@@ -46,21 +47,32 @@ impl ScheduleEligibility {
 /// произвольный JSON в шаблон не приходит.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TemplateInput {
+    /// Input name the template graph references.
     pub name: String,
+    /// Short user-facing input title.
     pub title: String,
+    /// Whether the workflow cannot start without this input.
     pub required: bool,
+    /// Maximum accepted input length in characters.
     pub max_chars: usize,
 }
 
 /// Built-in bounded workflow template with a fixed safe graph.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkflowTemplate {
+    /// Stable template identifier.
     pub template_id: String,
+    /// Monotonic template version.
     pub version: u32,
+    /// Short user-facing display name.
     pub display_name: String,
+    /// Short user-facing description of what the workflow does.
     pub description: String,
+    /// Declared inputs, in display order.
     pub inputs: Vec<TemplateInput>,
+    /// Capability grants every run of this template requires.
     pub required_capabilities: Vec<String>,
+    /// Whether the template may run on a schedule.
     pub schedule_eligibility: ScheduleEligibility,
     /// Безопасный preview: только имена узлов, роли и порядок. Ни prompt, ни
     /// содержимое контекста сюда не попадают.
@@ -79,15 +91,23 @@ pub enum TemplateError {
     MissingInput(String),
     /// An input value exceeded its bound.
     InputTooLong {
+        /// Input that was too long.
         name: String,
+        /// Supplied length in characters.
         actual: usize,
+        /// Maximum accepted length in characters.
         maximum: usize,
     },
+    /// An input value failed template validation.
     InvalidInput {
+        /// Input that failed validation.
         name: String,
     },
+    /// More inputs were supplied than the template declares.
     TooManyInputs {
+        /// Supplied input count.
         actual: usize,
+        /// Declared input count.
         maximum: usize,
     },
     /// Итоговый граф не прошёл валидацию контракта.
@@ -95,6 +115,7 @@ pub enum TemplateError {
 }
 
 impl TemplateError {
+    /// Stable machine-readable error code for IPC and logs.
     pub fn code(&self) -> &'static str {
         match self {
             TemplateError::UnknownTemplate(_) => "unknown_template",

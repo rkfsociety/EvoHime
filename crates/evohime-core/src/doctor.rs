@@ -30,18 +30,26 @@ pub enum CheckStatus {
 /// One bounded, actionable diagnostic entry.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DoctorCheck {
+    /// Stable check id (`storage`, `pipe`, `provider`, ...).
     pub id: String,
+    /// Severity of this check outcome.
     pub status: CheckStatus,
+    /// Short user-facing description of the observed state.
     pub summary: String,
+    /// Short user-facing remediation hint.
     pub action: String,
+    /// Optional bounded and already-redacted diagnostic detail.
     pub details: Option<String>,
 }
 
 /// Bounded doctor report assembled from probe facts.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DoctorReport {
+    /// Version of the report contract emitted by this build.
     pub contract_version: u16,
+    /// Always `true`: every field is bounded and redacted before assembly.
     pub bounded: bool,
+    /// Ordered checks, at most [`MAX_CHECKS`] entries.
     pub checks: Vec<DoctorCheck>,
 }
 
@@ -73,32 +81,49 @@ pub enum DetailLevel {
 /// Raw probe facts collected by a Core adapter before report assembly.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DoctorSnapshot {
+    /// SQLite data-directory facts.
     pub storage: StorageProbe,
+    /// Named-pipe and protocol negotiation facts.
     pub pipe: PipeProbe,
+    /// Provider metadata facts (never a credential).
     pub provider: ProviderProbe,
+    /// Supervisor recovery facts.
     pub recovery: RecoveryProbe,
+    /// Workspace permission facts.
     pub permissions: PermissionsProbe,
+    /// Tool registry facts.
     pub tools: ToolsProbe,
+    /// Scheduler heartbeat facts.
     pub scheduler: SchedulerProbe,
+    /// Static source and index invariants.
     pub codebase: CodebaseProbe,
 }
 
 /// SQLite data-directory health facts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StorageProbe {
+    /// Redacted label of the data directory.
     pub path_label: String,
+    /// Whether the data directory exists.
     pub exists: bool,
+    /// Whether the data directory accepts writes.
     pub writable: bool,
+    /// Schema version reported by SQLite, if it could be read.
     pub schema_version: Option<u32>,
+    /// Schema version this Core build expects.
     pub expected_schema_version: u32,
 }
 
 /// Named-pipe reachability and protocol negotiation facts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PipeProbe {
+    /// Redacted label of the pipe endpoint.
     pub pipe_label: String,
+    /// Whether the pipe accepted a connection.
     pub reachable: bool,
+    /// Protocol major reported during negotiation.
     pub protocol_major: Option<u32>,
+    /// Protocol major this Core build expects.
     pub expected_protocol_major: u32,
 }
 
@@ -106,28 +131,41 @@ pub struct PipeProbe {
 /// not accepted by this contract at all.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProviderProbe {
+    /// Selected provider id.
     pub provider_id: String,
+    /// Selected model id.
     pub model_id: String,
+    /// Whether a credential is stored for the provider.
     pub configured: bool,
+    /// Whether a key value exists (the value itself is never carried).
     pub key_present: bool,
+    /// Whether the model catalogue entry is complete.
     pub metadata_valid: bool,
 }
 
 /// Supervisor recovery state facts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecoveryProbe {
+    /// Supervisor recovery state label.
     pub state: String,
+    /// Number of runs with unknown external effects.
     pub unknown_effects: u32,
+    /// Whether the run lease has expired.
     pub lease_expired: bool,
+    /// Number of runs that can be resumed.
     pub resumable_runs: u32,
 }
 
 /// Workspace permission and protected-path facts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PermissionsProbe {
+    /// Whether the workspace can be read.
     pub workspace_readable: bool,
+    /// Whether the workspace can be written.
     pub workspace_writable: bool,
+    /// Whether protected paths still match their snapshot.
     pub protected_paths_intact: bool,
+    /// Whether dangerous operations require explicit approval.
     pub approval_required: bool,
 }
 
@@ -136,8 +174,11 @@ pub struct PermissionsProbe {
 /// or raw error payloads are carried here.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolsProbe {
+    /// Number of tools registered in this Core process.
     pub registered_tools: u32,
+    /// Number of tools the bundled catalogue expects.
     pub expected_tools: u32,
+    /// Names of expected tools that did not register.
     pub unavailable_tools: Vec<String>,
 }
 
@@ -146,8 +187,11 @@ pub struct ToolsProbe {
 /// been observed (e.g. Core just started or supervisor is not attached).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SchedulerProbe {
+    /// Redacted label of the watched heartbeat file.
     pub heartbeat_label: String,
+    /// Age of the last heartbeat, if one was ever observed.
     pub heartbeat_age_ms: Option<u64>,
+    /// Age above which the heartbeat counts as stale.
     pub stale_threshold_ms: u64,
 }
 
@@ -155,11 +199,17 @@ pub struct SchedulerProbe {
 /// Core adapter, а Doctor только валидирует и формирует bounded report.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CodebaseProbe {
+    /// Whether the static checks could be collected at all.
     pub available: bool,
+    /// Largest tracked Rust source file, in lines.
     pub largest_source_file_lines: u32,
+    /// Allowed maximum for one Rust source file, in lines.
     pub max_source_file_lines: u32,
+    /// Number of `include!` sites in tracked sources.
     pub include_count: u32,
+    /// Allowed number of `include!` sites.
     pub allowed_include_count: u32,
+    /// Required SQLite indexes that are absent.
     pub missing_indexes: Vec<String>,
 }
 

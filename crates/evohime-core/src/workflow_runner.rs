@@ -80,18 +80,26 @@ pub enum StepDecision {
 #[derive(Debug, Clone, PartialEq, Eq)]
 /// One planned step with its execution policy and decision.
 pub struct PlannedStep {
+    /// Zero-based position of the step in the deterministic plan order.
     pub ordinal: usize,
+    /// Node the step executes.
     pub node_id: String,
+    /// Node ids that must finish before this step may start.
     pub dependencies: Vec<String>,
+    /// How the node is dispatched (parallel or sequential).
     pub execution: ExecutionPolicy,
+    /// Whether the node runs, waits for approval, or is skipped.
     pub decision: StepDecision,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 /// Deterministic execution plan for a validated workflow graph.
 pub struct ExecutionPlan {
+    /// Graph the plan was built for.
     pub graph_id: String,
+    /// Graph version the plan was built for.
     pub version: u64,
+    /// Steps in deterministic execution order.
     pub steps: Vec<PlannedStep>,
 }
 

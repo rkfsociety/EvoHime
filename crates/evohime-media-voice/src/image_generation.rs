@@ -97,10 +97,13 @@ fn decode_image(input: &ServiceImageInput) -> Result<Vec<u8>, ServiceContractErr
         .map_err(|_| invalid(REASON_OUTPUT_DECODE_FAILED))
 }
 
+/// Decoded input images and the optional mask for one provider dispatch.
+type DecodedOperationInputs = (Vec<Vec<u8>>, Option<Vec<u8>>);
+
 fn operation_inputs(
     operation: ImageOutputOperation,
     request: &ImageGenerationServiceRequest,
-) -> Result<(Vec<Vec<u8>>, Option<Vec<u8>>), ServiceContractError> {
+) -> Result<DecodedOperationInputs, ServiceContractError> {
     if request.prompt.trim().is_empty() || request.prompt.len() > 8 * 1024 {
         return Err(invalid(REASON_OUTPUT_VALIDATION_FAILED));
     }
