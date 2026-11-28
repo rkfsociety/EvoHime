@@ -816,6 +816,12 @@ export interface ProviderProfileSummary {
   readonly freeAccessProbePolicy?: FreeAccessProbePolicy
   readonly requestPacing?: RequestPacingSettings
   readonly modelRateLimits?: ProviderModelRateLimits
+  /**
+   * Model ids whose convenience limit cards the user explicitly removed.
+   * Absent ids are re-shown as auto-added cards only for the active model;
+   * ids listed here stay hidden until the model is saved with limits again.
+   */
+  readonly removedModelLimitCards?: readonly string[]
 }
 
 
@@ -846,6 +852,8 @@ export interface ProviderSummary {
   readonly hiveFallbackApiKeysConfigured?: Readonly<Partial<Record<string, boolean>>>
   readonly requestPacing?: RequestPacingSettings
   readonly modelRateLimits?: ProviderModelRateLimits
+  /** Convenience limit cards the user removed for the active profile. */
+  readonly removedModelLimitCards?: readonly string[]
 }
 
 /** Модель, опубликованная локальным Codex app-server. */
@@ -2184,6 +2192,7 @@ export interface CommandPayloads {
     allowPaidFallback?: boolean
     requestPacing?: RequestPacingSettings
     modelRateLimits?: ProviderModelRateLimits
+    removedModelLimitCards?: readonly string[]
   }
   'provider.select': { provider: ProviderKind; profileId?: ProviderProfileId }
   'provider.clearKey': { provider?: ProviderKind; profileId?: ProviderProfileId }

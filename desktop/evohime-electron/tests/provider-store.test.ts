@@ -380,6 +380,52 @@ describe('provider store', () => {
     })
   })
 
+  it('persists removed convenience limit cards and drops re-added models', () => {
+    const store = new ProviderStore(storePath(), reversibleCipher())
+    store.save({
+      provider: 'literouter', apiKey: 'lr-key', model: 'model-a', baseUrl: '', tier: 'free',
+      modelRateLimits: {},
+      removedModelLimitCards: ['model-a', 'model-b', 'model-a']
+    })
+
+    expect(store.summary().removedModelLimitCards).toEqual(['model-a', 'model-b'])
+    expect(store.summary().profiles.literouter.removedModelLimitCards).toEqual(['model-a', 'model-b'])
+
+    // Saving limits for the model again makes its card reachable once more,
+    // so the marker must not keep hiding it.
+    store.save({
+      provider: 'literouter', apiKey: 'lr-key', model: 'model-a', baseUrl: '', tier: 'free',
+      modelRateLimits: { 'model-a': { enabled: true, rpm: 5, rph: 0, rpd: 0 } }
+    })
+    expect(store.summary().removedModelLimitCards).toEqual(['model-b'])
+  })
+
+  it('keeps removed cards across restarts and treats legacy documents as empty', () => {
+    const path = storePath()
+    const first = new ProviderStore(path, reversibleCipher())
+    first.save({
+      provider: 'literouter', apiKey: 'lr-key', model: 'model-a', baseUrl: '', tier: 'free',
+      modelRateLimits: {},
+      removedModelLimitCards: ['model-a']
+    })
+
+    const reopened = new ProviderStore(path, reversibleCipher())
+    expect(reopened.summary().removedModelLimitCards).toEqual(['model-a'])
+
+    const legacyPath = storePath()
+    writeFileSync(legacyPath, JSON.stringify({
+      provider: 'literouter',
+      model: 'legacy-model',
+      baseUrl: '',
+      tier: 'free',
+      secret: 'enc:legacy-key',
+      modelRateLimits: {}
+    }), 'utf8')
+    const legacy = new ProviderStore(legacyPath, reversibleCipher())
+    expect(legacy.summary().removedModelLimitCards).toBeUndefined()
+    expect(legacy.summary().removedModelLimitCards).not.toEqual(['legacy-model'])
+  })
+
   it('keeps request pacing when the key is removed', () => {
     const store = new ProviderStore(storePath(), reversibleCipher())
     store.save({

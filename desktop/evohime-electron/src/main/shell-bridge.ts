@@ -47,6 +47,7 @@ import {
   normalizeModel,
   normalizeRequestPacing,
   normalizeModelRateLimits,
+  normalizeRemovedModelLimitCards,
   type ProviderStore
 } from './provider-store'
 import { isAllowedExternalUrl } from './security-policy'
@@ -2046,6 +2047,9 @@ function dispatch(
       const modelRateLimits = value['modelRateLimits'] === undefined
         ? currentProfile?.modelRateLimits ?? {}
         : normalizeModelRateLimits(value['modelRateLimits'])
+      const removedModelLimitCards = value['removedModelLimitCards'] === undefined
+        ? undefined
+        : normalizeRemovedModelLimitCards(value['removedModelLimitCards'])
       const accountIdValue = value['accountId']
       const accountId = accountIdValue === undefined
         ? undefined
@@ -2060,6 +2064,7 @@ function dispatch(
         freeAccessRoutingMode === null ||
         requestPacing === null ||
         modelRateLimits === null ||
+        removedModelLimitCards === null ||
         (value['acknowledgeProbePossibleCost'] !== undefined && typeof value['acknowledgeProbePossibleCost'] !== 'boolean') ||
         (value['allowPaidFallback'] !== undefined && typeof value['allowPaidFallback'] !== 'boolean') ||
         (profileIdValue !== undefined && profileId === null) ||
@@ -2089,6 +2094,7 @@ function dispatch(
         allowPaidFallback,
         requestPacing,
         modelRateLimits,
+        ...(removedModelLimitCards !== undefined ? { removedModelLimitCards } : {}),
         ...(profileId ? { profileId } : {}),
         ...(accountId ? { accountId } : {})
       })

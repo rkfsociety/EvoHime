@@ -183,7 +183,8 @@ describe('provider form', () => {
           resetUtcOffsetHours: 0
         },
         'deepseek:free': { enabled: false, rpm: 0, rph: 0, rp4h: 0, rpd: 0 }
-      }
+      },
+      removedModelLimitCards: []
     })
     await waitFor(() => expect(screen.getByText(/Core перезапущен/)).toBeTruthy())
     // The stored value is never echoed back into the form.
@@ -230,10 +231,53 @@ describe('provider form', () => {
       .toEqual(['*'])
     await userEvent.click(screen.getByRole('button', { name: 'Сохранить ключ и применить' }))
     expect(await screen.findByText(/Core перезапущен/)).toBeTruthy()
-    // The saved summary no longer contains the model, and the convenience card
-    // must stay deleted instead of being re-inserted after every save.
+    expect(
+      (calls.find((call) => call.command === 'provider.save')?.payload as { removedModelLimitCards?: string[] })
+        .removedModelLimitCards
+    ).toEqual(['deepseek:free'])
+    // The store echoes the persisted removal marker back, and the convenience
+    // card must stay deleted instead of being re-inserted after every save.
+    saveOutcome = ok({
+      summary: {
+        provider: 'literouter',
+        model: 'deepseek:free',
+        baseUrl: '',
+        tier: 'free',
+        configured: true,
+        removedModelLimitCards: ['deepseek:free']
+      },
+      restarted: true
+    })
+    await userEvent.click(screen.getByRole('button', { name: 'Сохранить ключ и применить' }))
+    expect(await screen.findByText(/Core перезапущен/)).toBeTruthy()
     expect((screen.getAllByLabelText('ID модели') as HTMLSelectElement[]).map((field) => field.value))
       .toEqual(['*'])
+  })
+
+  it('keeps the removed active-model card hidden after the form is reopened', async () => {
+    // The store persists the removal marker; reopening the settings tab mounts
+    // a fresh form whose summary must keep the convenience card hidden.
+    providerGetSummary = {
+      provider: 'literouter',
+      model: 'deepseek:free',
+      baseUrl: '',
+      tier: 'free',
+      configured: true,
+      profiles: {
+        literouter: { model: 'deepseek:free', baseUrl: '', tier: 'free', configured: true },
+        openai_compatible: { model: '', baseUrl: '', tier: 'free', configured: false },
+        openai_responses: { model: '', baseUrl: '', tier: 'free', configured: false },
+        ollama: { model: '', baseUrl: 'http://127.0.0.1:11434/v1', tier: 'free', configured: true }
+      },
+      removedModelLimitCards: ['deepseek:free']
+    }
+    renderProviderForm()
+    await waitFor(() => {
+      expect((screen.getAllByLabelText('ID модели') as HTMLSelectElement[]).map((field) => field.value))
+        .toEqual(['*'])
+    })
+    // The wildcard card stays: it carries the provider-wide settings.
+    expect(screen.queryByRole('button', { name: 'Удалить' })).toBeNull()
   })
 
   it('offers per-model limits from the selected provider catalog instead of a text input', async () => {

@@ -224,7 +224,9 @@ export function ModelSettingsBlock({
                     </select>
                   )}
                 </label>
-                {entries.length > 1 ? (
+                {/* The provider-wide card carries the common limits, the daily
+                    token quota and the reset schedule, so it stays available. */}
+                {entries.length > 1 && trimmedModel !== '*' ? (
                   <button
                     type="button"
                     className="provider-form__model-remove"

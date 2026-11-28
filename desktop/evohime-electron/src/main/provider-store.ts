@@ -54,6 +54,8 @@ export interface ProviderUpdate {
   /** Omitted values keep the stored per-provider pacing settings. */
   readonly requestPacing?: RequestPacingSettings
   readonly modelRateLimits?: ProviderModelRateLimits
+  /** Omitted values keep the stored removed-card list. */
+  readonly removedModelLimitCards?: readonly string[]
 }
 
 /** OS-backed encryption, injected so the store stays testable. */
@@ -74,6 +76,7 @@ interface StoredProfile {
   readonly freeAccessProbePolicy: FreeAccessProbePolicy
   readonly requestPacing: RequestPacingSettings
   readonly modelRateLimits: ProviderModelRateLimits
+  readonly removedModelLimitCards: readonly string[]
 }
 
 interface StoredDocument {
@@ -318,6 +321,26 @@ export function normalizeModelRateLimits(value: unknown): ProviderModelRateLimit
   return result
 }
 
+const MAX_REMOVED_MODEL_CARDS = 64
+
+/**
+ * Validates the stored list of removed convenience limit cards. `undefined`
+ * (legacy documents) reads as an empty list; a malformed value returns `null`
+ * so the caller rewrites the document without the broken field.
+ */
+export function normalizeRemovedModelLimitCards(value: unknown): readonly string[] | null {
+  if (value === undefined) return []
+  if (!Array.isArray(value) || value.length > MAX_REMOVED_MODEL_CARDS) return null
+  const result: string[] = []
+  for (const item of value) {
+    if (typeof item !== 'string') return null
+    const trimmed = item.trim()
+    if (trimmed.length === 0 || trimmed.length > MAX_MODEL_CHARS || /[\s\0]/.test(trimmed)) return null
+    if (!result.includes(trimmed)) result.push(trimmed)
+  }
+  return result
+}
+
 export class ProviderStore {
   constructor(
     private readonly filePath: string,
@@ -354,6 +377,7 @@ export class ProviderStore {
       hiveFallbackApiKeysConfigured,
       requestPacing: active.requestPacing,
       modelRateLimits: active.modelRateLimits,
+      ...(active.removedModelLimitCards.length > 0 ? { removedModelLimitCards: active.removedModelLimitCards } : {}),
       profiles: Object.fromEntries(PROVIDER_KINDS.map((kind) => (
         [kind, profileSummary(kind, profileFor(document, kind))] as const
       ))) as Readonly<Record<ProviderKind, ProviderProfileSummary>>,
@@ -427,6 +451,13 @@ export class ProviderStore {
       ? previous.modelRateLimits
       : normalizeModelRateLimits(update.modelRateLimits)
     if (modelRateLimits === null) return null
+    const removedCardsUpdate = update.removedModelLimitCards === undefined
+      ? previous.removedModelLimitCards
+      : normalizeRemovedModelLimitCards(update.removedModelLimitCards)
+    if (removedCardsUpdate === null) return null
+    // A model saved with limits again shows its card regardless of the list,
+    // so drop re-added ids to keep the stored list meaningful.
+    const removedModelLimitCards = removedCardsUpdate.filter((id) => !Object.hasOwn(modelRateLimits, id))
     const revokedCredentialBindings = credentialChanged && previous.credentialBinding
       ? appendRevokedBinding(current.revokedCredentialBindings, previous.credentialBinding)
       : current.revokedCredentialBindings
@@ -444,7 +475,8 @@ export class ProviderStore {
           credentialBinding,
           freeAccessProbePolicy,
           requestPacing,
-          modelRateLimits
+          modelRateLimits,
+          removedModelLimitCards
         }
       },
       compatibleProfiles: update.provider === 'openai_compatible'
@@ -460,7 +492,8 @@ export class ProviderStore {
               credentialBinding,
               freeAccessProbePolicy,
               requestPacing,
-              modelRateLimits
+              modelRateLimits,
+              removedModelLimitCards
             }
           }
         : current.compatibleProfiles,
@@ -835,7 +868,8 @@ export class ProviderStore {
         if (freeAccessProbePolicy !== value['freeAccessProbePolicy']) needsMigration = true
         const storedPacing = normalizeRequestPacing(value['requestPacing'])
         const modelRateLimits = normalizeModelRateLimits(value['modelRateLimits'])
-        if (storedPacing === null || modelRateLimits === null || value['modelRateLimits'] === undefined) needsMigration = true
+        const removedModelLimitCards = normalizeRemovedModelLimitCards(value['removedModelLimitCards'])
+        if (storedPacing === null || modelRateLimits === null || removedModelLimitCards === null || value['modelRateLimits'] === undefined) needsMigration = true
         const model = normalizeModel(value['model']) ?? ''
         profiles[kind] = {
           model,
@@ -847,7 +881,8 @@ export class ProviderStore {
           credentialBinding,
           freeAccessProbePolicy,
           requestPacing: storedPacing ?? defaultRequestPacing(kind),
-          modelRateLimits: modelRateLimits ?? {}
+          modelRateLimits: modelRateLimits ?? {},
+          removedModelLimitCards: removedModelLimitCards ?? []
         }
       }
     } else {
@@ -863,7 +898,8 @@ export class ProviderStore {
         : 'disabled'
       if (freeAccessProbePolicy !== record['freeAccessProbePolicy']) needsMigration = true
       const modelRateLimits = normalizeModelRateLimits(record['modelRateLimits'])
-      if (modelRateLimits === null || record['modelRateLimits'] === undefined) needsMigration = true
+      const removedModelLimitCards = normalizeRemovedModelLimitCards(record['removedModelLimitCards'])
+      if (modelRateLimits === null || removedModelLimitCards === null || record['modelRateLimits'] === undefined) needsMigration = true
       const legacyModel = normalizeModel(record['model']) ?? ''
       const legacyBaseUrl = normalizeBaseUrl(record['baseUrl']) ?? ''
       const legacyProfileId = provider === 'openai_compatible'
@@ -879,7 +915,8 @@ export class ProviderStore {
         credentialBinding,
         freeAccessProbePolicy,
         requestPacing: defaultRequestPacing(provider),
-        modelRateLimits: modelRateLimits ?? {}
+        modelRateLimits: modelRateLimits ?? {},
+        removedModelLimitCards: removedModelLimitCards ?? []
       }
       if (provider === 'openai_compatible') {
         const migrated = profiles[provider]
@@ -908,8 +945,9 @@ export class ProviderStore {
           : 'disabled'
         const storedPacing = normalizeRequestPacing(value['requestPacing'])
         const modelRateLimits = normalizeModelRateLimits(value['modelRateLimits'])
+        const removedModelLimitCards = normalizeRemovedModelLimitCards(value['removedModelLimitCards'])
         if (credentialBinding !== existingBinding || freeAccessProbePolicy !== value['freeAccessProbePolicy'] ||
-          storedPacing === null || modelRateLimits === null || value['modelRateLimits'] === undefined || baseUrl !== value['baseUrl']) needsMigration = true
+          storedPacing === null || modelRateLimits === null || removedModelLimitCards === null || value['modelRateLimits'] === undefined || baseUrl !== value['baseUrl']) needsMigration = true
         const compatModel = normalizeModel(value['model']) ?? ''
         compatibleProfiles[profileId] = {
           model: compatModel,
@@ -921,7 +959,8 @@ export class ProviderStore {
           credentialBinding,
           freeAccessProbePolicy,
           requestPacing: storedPacing ?? defaultRequestPacing('openai_compatible'),
-          modelRateLimits: modelRateLimits ?? {}
+          modelRateLimits: modelRateLimits ?? {},
+          removedModelLimitCards: removedModelLimitCards ?? []
         }
       }
       const legacyRoutMy = record['compatibleProfiles']['routmy']
@@ -950,7 +989,8 @@ export class ProviderStore {
             credentialBinding,
             freeAccessProbePolicy,
             requestPacing: storedPacing ?? defaultRequestPacing('openai_compatible'),
-            modelRateLimits: modelRateLimits ?? {}
+            modelRateLimits: modelRateLimits ?? {},
+            removedModelLimitCards: []
           }
         } else if (existingRout.secret.length === 0 && secret.length > 0) {
           compatibleProfiles['rout'] = {
@@ -1065,7 +1105,7 @@ function profileFor(document: StoredDocument, provider: ProviderKind): StoredPro
   }
   if (provider === 'ollama') {
     return document.profiles[provider] ?? {
-      model: '', baseUrl: OLLAMA_DEFAULT_BASE_URL, tier: 'free', secret: '', profileId: 'custom', accountId: '', credentialBinding: '', freeAccessProbePolicy: 'disabled', requestPacing: defaultRequestPacing(provider), modelRateLimits: {}
+      model: '', baseUrl: OLLAMA_DEFAULT_BASE_URL, tier: 'free', secret: '', profileId: 'custom', accountId: '', credentialBinding: '', freeAccessProbePolicy: 'disabled', requestPacing: defaultRequestPacing(provider), modelRateLimits: {}, removedModelLimitCards: []
     }
   }
   return document.profiles[provider] ?? {
@@ -1077,7 +1117,7 @@ function profileFor(document: StoredDocument, provider: ProviderKind): StoredPro
     accountId: '',
     credentialBinding: '',
     freeAccessProbePolicy: 'disabled',
-    requestPacing: defaultRequestPacing(provider), modelRateLimits: {}
+    requestPacing: defaultRequestPacing(provider), modelRateLimits: {}, removedModelLimitCards: []
   }
 }
 
@@ -1095,7 +1135,7 @@ function compatibleProfileFor(document: StoredDocument, profileId: ProviderProfi
     accountId: '',
     credentialBinding: '',
     freeAccessProbePolicy: 'disabled',
-    requestPacing: defaultRequestPacing('openai_compatible'), modelRateLimits: {}
+    requestPacing: defaultRequestPacing('openai_compatible'), modelRateLimits: {}, removedModelLimitCards: []
   }
 }
 
@@ -1112,6 +1152,7 @@ function sameStoredProfile(left: StoredProfile, right: StoredProfile): boolean {
     && left.requestPacing.intervalMs === right.requestPacing.intervalMs
     && left.requestPacing.freeIntervalMs === right.requestPacing.freeIntervalMs
     && JSON.stringify(left.modelRateLimits) === JSON.stringify(right.modelRateLimits)
+    && JSON.stringify(left.removedModelLimitCards) === JSON.stringify(right.removedModelLimitCards)
 }
 
 function isFreeAccessProbePolicy(value: unknown): value is FreeAccessProbePolicy {
@@ -1182,7 +1223,8 @@ function profileSummary(provider: ProviderKind, profile: StoredProfile): Provide
     ...(profile.accountId ? { accountId: profile.accountId } : {}),
     freeAccessProbePolicy: profile.freeAccessProbePolicy,
     requestPacing: profile.requestPacing,
-    modelRateLimits: profile.modelRateLimits
+    modelRateLimits: profile.modelRateLimits,
+    ...(profile.removedModelLimitCards.length > 0 ? { removedModelLimitCards: profile.removedModelLimitCards } : {})
   }
 }
 
