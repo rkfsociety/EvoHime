@@ -23,7 +23,15 @@ export interface ToolCall {
 }
 
 export type TranscriptEntry =
-  | { readonly kind: 'agent'; readonly id: string; readonly text: string }
+  | {
+      readonly kind: 'agent'
+      readonly id: string
+      readonly text: string
+      /** True for the single collapsed reasoning line of a turn. */
+      readonly thoughtGroup?: boolean
+      /** Text of the latest reasoning message inside the collapsed group. */
+      readonly thoughtPreview?: string
+    }
   | { readonly kind: 'approval'; readonly id: string; readonly summary: string; readonly toolName: string }
   | {
       readonly kind: 'activity'
@@ -220,6 +228,97 @@ function streamedAnswerMatches(entries: readonly TranscriptEntry[], text: string
     gathered = entry.text + gathered
   }
   return gathered === text
+}
+
+/**
+ * The live tail of a turn reads as spam once the model alternates between
+ * reasoning and tool work: every stretch used to get its own pair of rows. All
+ * stretches of a turn collapse into two dynamic lines that update in place —
+ * one for the tool work ("5 действий · …"), one for the reasoning
+ * ("Разуждения · …") — while the final answer stays a full message. Expanding
+ * a line still reveals every individual step and thought.
+ */
+export function collapseTurnProgress(entries: readonly TranscriptEntry[]): TranscriptEntry[] {
+  let lastActivityIndex = -1
+  let lastAgentIndex = -1
+  for (let index = entries.length - 1; index >= 0; index -= 1) {
+    const entry = entries[index]
+    if (entry === undefined) continue
+    if (lastActivityIndex === -1 && entry.kind === 'activity') lastActivityIndex = index
+    if (lastAgentIndex === -1 && entry.kind === 'agent') lastAgentIndex = index
+    if (lastActivityIndex !== -1 && lastAgentIndex !== -1) break
+  }
+  // The final answer is the last reasoning message that no tool work follows.
+  // While the model streams a thought and has not started the next tool yet,
+  // that thought is still "final" and keeps its full message until work
+  // resumes, matching the previous behaviour.
+  const finalAgentIndex = lastAgentIndex > lastActivityIndex ? lastAgentIndex : -1
+
+  let firstDynamicIndex = -1
+  let activityId = ''
+  let activityRunning = false
+  const calls: ToolCall[] = []
+  const thoughts: string[] = []
+  let thoughtId = ''
+  let latestThought = ''
+  for (let index = 0; index < entries.length; index += 1) {
+    const entry = entries[index]
+    if (entry === undefined) continue
+    if (entry.kind === 'activity') {
+      if (firstDynamicIndex === -1) firstDynamicIndex = index
+      if (calls.length === 0) activityId = entry.id
+      for (const call of entry.calls) calls.push(call)
+      activityRunning = entry.running
+      continue
+    }
+    if (entry.kind === 'agent' && index !== finalAgentIndex) {
+      if (firstDynamicIndex === -1) firstDynamicIndex = index
+      if (thoughts.length === 0) thoughtId = entry.id
+      thoughts.push(entry.text)
+      latestThought = entry.text
+      continue
+    }
+  }
+  if (firstDynamicIndex === -1) return [...entries]
+
+  // The two dynamic lines sit where the first collapsed stretch appeared, in
+  // the order the chat already used: actions above, reasoning below.
+  const merged: TranscriptEntry[] = []
+  if (calls.length > 0) {
+    merged.push({ kind: 'activity', id: activityId, calls, running: activityRunning })
+  }
+  if (thoughts.length > 0) {
+    merged.push({
+      kind: 'agent',
+      id: thoughtId,
+      text: clampMergedThoughts(thoughts),
+      thoughtGroup: true,
+      thoughtPreview: latestThought
+    })
+  }
+
+  const tail: TranscriptEntry[] = []
+  for (let index = firstDynamicIndex + 1; index < entries.length; index += 1) {
+    const entry = entries[index]
+    if (entry === undefined) continue
+    if (entry.kind === 'activity') continue
+    if (entry.kind === 'agent' && index !== finalAgentIndex) continue
+    tail.push(entry)
+  }
+  return [...entries.slice(0, firstDynamicIndex), ...merged, ...tail]
+}
+
+/** Keep the newest thoughts within the same budget a single message has. */
+function clampMergedThoughts(thoughts: readonly string[]): string {
+  const kept: string[] = []
+  let total = 0
+  for (let index = thoughts.length - 1; index >= 0; index -= 1) {
+    const thought = thoughts[index] ?? ''
+    if (kept.length > 0 && total + thought.length > MAX_TEXT_CHARS) break
+    kept.unshift(thought)
+    total += thought.length + 2
+  }
+  return kept.join('\n\n')
 }
 
 function finishActivities(entries: TranscriptEntry[]): void {
