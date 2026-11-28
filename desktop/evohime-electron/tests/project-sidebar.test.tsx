@@ -115,6 +115,41 @@ describe('project sidebar', () => {
     expect(props.onChatChange).toHaveBeenCalledWith('chat-1')
   })
 
+  it('keeps the project order alphabetical when a project is selected', async () => {
+    // Store возвращает недавние первыми: выбор другого проекта не должен
+    // перетасовывать дерево панели.
+    const api = (window as unknown as { evohime: { v1: EvoHimeApiV1 } }).evohime.v1
+    const orderedOptions = [option('C:\\work\\zeta'), option('C:\\work\\alpha')]
+    const original = api.invoke
+    api.invoke = (async (command: RendererCommand, payload: unknown) => {
+      const outcome = await original(command, payload)
+      if (command === 'workspace.select') {
+        // Симулируем store: выбранный проект перемещается наверх списка.
+        const { path } = payload as { path: string }
+        const rest = orderedOptions.filter((entry) => entry.path !== path)
+        const next = [option(path), ...rest]
+        orderedOptions.splice(0, orderedOptions.length, ...next)
+        return ok({ selected: path, options: [...orderedOptions] })
+      }
+      if (command === 'workspace.list') return ok({ selected: orderedOptions[0]?.path ?? null, options: [...orderedOptions] })
+      return outcome
+    }) as EvoHimeApiV1['invoke']
+
+    chats = [{ id: 'chat-zeta', workspacePath: 'C:\\work\\zeta', title: 'Изучи проект', updatedMs: 2, messageCount: 1 }]
+
+    renderSidebar({ workspace: 'C:\\work\\zeta' })
+    const tree = await screen.findByRole('list', { name: 'Список проектов' })
+    const names = (): (string | null)[] =>
+      Array.from(tree.querySelectorAll('.chat-rail__project-name')).map((node) => node.textContent)
+    expect(names()).toEqual(['alpha', 'zeta'])
+
+    // Выбираем проект zeta кликом по его строке: store поднимает его наверх
+    // списка недавних, но дерево панели остаётся в алфавитном порядке.
+    await userEvent.click(await screen.findByRole('button', { name: 'zeta' }))
+    expect(calls).toContainEqual({ command: 'workspace.select', payload: { path: 'C:\\work\\zeta' } })
+    await waitFor(() => expect(names()).toEqual(['alpha', 'zeta']))
+  })
+
   it('shows standalone chats under their own group', async () => {
     chats = [{ id: 'chat-solo', workspacePath: null, title: 'Отдельный чат', updatedMs: 5, messageCount: 0 }]
     renderSidebar({ workspace: null })

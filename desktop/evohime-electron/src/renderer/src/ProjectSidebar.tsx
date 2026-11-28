@@ -617,9 +617,10 @@ interface ChatGroup {
 }
 
 /**
- * Groups chats by their project in list order: known projects first, then
- * chats of forgotten folders (kept reachable instead of disappearing), then
- * standalone chats.
+ * Groups chats by their project in a stable order: projects alphabetically,
+ * then chats of forgotten folders (kept reachable instead of disappearing),
+ * then standalone chats. The order never depends on which project was picked
+ * last, so opening a chat does not shuffle the tree.
  */
 function buildChatGroups(projects: readonly WorkspaceOption[], chats: readonly ChatSummary[]): ChatGroup[] {
   const byKey = new Map<string, ChatSummary[]>()
@@ -634,20 +635,29 @@ function buildChatGroups(projects: readonly WorkspaceOption[], chats: readonly C
     if (bucket) bucket.push(chat)
     else byKey.set(key, [chat])
   }
-  const groups: ChatGroup[] = projects.map((project) => ({
+  const sortedProjects = [...projects].sort((left, right) => compareProjectNames(left.path, right.path))
+  const groups: ChatGroup[] = sortedProjects.map((project) => ({
     key: project.path.toLowerCase(),
     path: project.path,
     available: project.available,
     chats: byKey.get(project.path.toLowerCase()) ?? []
   }))
+  const forgotten: ChatGroup[] = []
   for (const [key, groupChats] of byKey) {
     if (projects.some((project) => project.path.toLowerCase() === key)) continue
     const path = groupChats[0]?.workspacePath
     if (path === null || path === undefined) continue
-    groups.push({ key, path, available: true, chats: groupChats })
+    forgotten.push({ key, path, available: true, chats: groupChats })
   }
+  forgotten.sort((left, right) => compareProjectNames(left.path ?? '', right.path ?? ''))
+  groups.push(...forgotten)
   if (standalone.length > 0) {
     groups.push({ key: '', path: null, available: true, chats: standalone })
   }
   return groups
+}
+
+/** Case-insensitive name comparison, digits ordered by value (repo2 < repo10). */
+function compareProjectNames(left: string, right: string): number {
+  return basename(left).localeCompare(basename(right), undefined, { sensitivity: 'base', numeric: true })
 }
