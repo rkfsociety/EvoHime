@@ -1071,6 +1071,17 @@ export function TaskTimeline({
                 </button>
               </div>
             ) : null}
+            <PinnedGoalBar
+              connection={connection}
+              events={events}
+              workspace={workspace}
+              chatId={chatId}
+              taskRunning={running}
+              disabled={busy || running}
+              onRunGoal={async (goalId, objective) => {
+                await launchTask(objective, goalId)
+              }}
+            />
             <ol className="chat__stream">
               {translate(renderedTimelineStart > 0 ? (
                 <li className="chat__window-spacer" aria-hidden="true" style={{ height: `${renderedTimelineStart * TIMELINE_ITEM_HEIGHT_ESTIMATE_PX}px` }} />
@@ -1113,18 +1124,6 @@ export function TaskTimeline({
       </div>
 
       <HumanChatQuestions connection={connection} />
-
-      <PinnedGoalBar
-        connection={connection}
-        events={events}
-        workspace={workspace}
-        chatId={chatId}
-        taskRunning={running}
-        disabled={busy || running}
-        onRunGoal={async (goalId, objective) => {
-          await launchTask(objective, goalId)
-        }}
-      />
 
       <div className="composer">
         <div className="composer__inner">
@@ -1182,7 +1181,7 @@ export function TaskTimeline({
                 disabled={!connected || busy || !workspace}
                 aria-label={translate("Режим цели")}
                 aria-pressed={goalMode}
-                title={!workspace ? translate("Сначала выбери проект") : translate("Поставить цель: закрепить над композером и выполнять до полного завершения")}
+                title={!workspace ? translate("Сначала выбери проект") : translate("Поставить цель: закрепить в чате и выполнять до полного завершения")}
                 onClick={() => setGoalMode((value) => !value)}
               >
                 <ComposerIcon name="target" />
@@ -1237,7 +1236,7 @@ export function TaskTimeline({
             </div>
           ) : null}
           {webSearchEnabled ? <p className="composer__mode-hint" role="status">{translate("Веб-поиск включён для следующего запроса.")}</p> : null}
-          {goalMode ? <p className="composer__mode-hint" role="status">{translate("Режим цели: задача закрепится над композером и будет выполняться до конца.")}</p> : null}
+          {goalMode ? <p className="composer__mode-hint" role="status">{translate("Режим цели: задача закрепится в чате и будет выполняться до конца.")}</p> : null}
           {composerNotice ? <p className="composer__mode-hint" role="status">{translate(composerNotice)}</p> : null}
 
 

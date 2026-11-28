@@ -6582,18 +6582,8 @@ body {
   font-size: 12px;
 }
 
-.pinned-goal-bar--empty {
-  padding: 6px 12px;
-  border-color: var(--border);
-  background: color-mix(in srgb, var(--bg-raised) 82%, transparent);
-}
-
 .pinned-goal-bar--active {
   border-color: color-mix(in srgb, var(--accent) 48%, var(--border));
-}
-
-.pinned-goal-bar--completed {
-  border-color: color-mix(in srgb, var(--success) 48%, var(--border));
 }
 
 .pinned-goal-bar--paused,
@@ -6602,68 +6592,6 @@ body {
   border-color: color-mix(in srgb, var(--warning) 48%, var(--border));
 }
 
-.pinned-goal-bar__trigger-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
-}
-
-.pinned-goal-bar__trigger {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 26px;
-  padding: 0 10px;
-  border-radius: 7px;
-  border: 1px solid var(--border);
-  background: var(--bg-sunken);
-  color: var(--fg-muted);
-  font-size: 11.5px;
-  font-weight: 500;
-  cursor: pointer;
-}
-
-.pinned-goal-bar__trigger:hover:not(:disabled) {
-  border-color: color-mix(in srgb, var(--accent) 45%, var(--border));
-  background: var(--accent-soft);
-  color: var(--fg);
-}
-
-.pinned-goal-bar__hint {
-  color: var(--fg-faint);
-  font-size: 11px;
-}
-
-.pinned-goal-bar__form {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.pinned-goal-bar__form-fields {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.pinned-goal-bar__input {
-  flex: 2 1 260px;
-  min-width: 0;
-  padding: 6px 10px;
-  border-radius: 8px;
-  border: 1px solid var(--border-strong);
-  background: var(--bg-sunken);
-  color: var(--fg);
-  font-size: 12px;
-}
-
-.pinned-goal-bar__input--criterion {
-  flex: 1 1 180px;
-}
-
-.pinned-goal-bar__form-actions,
 .pinned-goal-bar__actions {
   display: flex;
   align-items: center;
@@ -6760,17 +6688,6 @@ body {
   color: var(--fg);
 }
 
-.pinned-goal-bar__btn--small {
-  height: 22px;
-  padding: 0 8px;
-  font-size: 10.5px;
-}
-
-.pinned-goal-bar__btn--icon {
-  width: 26px;
-  padding: 0;
-}
-
 .pinned-goal-bar__btn:disabled {
   opacity: 0.45;
   cursor: not-allowed;
@@ -6821,6 +6738,28 @@ body {
 
 .pinned-goal-bar__criterion-badge--verified {
   color: var(--success);
+}
+
+/* Criterion the agent is implementing right now: the checklist head pulses
+   while its goal is actively executing. */
+.pinned-goal-bar__criterion--active {
+  color: var(--text);
+}
+
+.pinned-goal-bar__criterion--active .pinned-goal-bar__criterion-badge {
+  color: var(--accent);
+  animation: goal-criterion-pulse 1.6s ease-in-out infinite;
+}
+
+@keyframes goal-criterion-pulse {
+  0%, 100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.35;
+    transform: scale(0.85);
+  }
 }
 
 

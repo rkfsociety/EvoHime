@@ -29,12 +29,13 @@ interface Props {
 }
 
 /**
- * Compact Goal bar pinned directly above the composer in TaskTimeline.
- * Displays the active or paused goal for the current workspace/chat and allows
- * starting, pausing, resuming, or cancelling a goal in Core. Goals are the
- * agent's own task checklist: criteria are verified only by the model via
- * `goal_verify`, never from this UI. Renders nothing when there is no goal
- * to display.
+ * Goal card rendered inside the chat stream in TaskTimeline. Displays the
+ * active or paused goal for the current workspace/chat and allows starting,
+ * pausing, resuming, or cancelling a goal in Core. Goals are the agent's own
+ * task checklist: criteria are verified only by the model via `goal_verify`,
+ * never from this UI. Always expanded; renders nothing when there is no
+ * in-flight goal — terminal goals (completed, failed, cancelled) hide
+ * themselves automatically.
  */
 export function PinnedGoalBar({
   connection,
@@ -47,10 +48,8 @@ export function PinnedGoalBar({
 }: Props): React.JSX.Element | null {
   const api = useShellApi()
   const [goals, setGoals] = useState<readonly GoalProjection[]>([])
-  const [expanded, setExpanded] = useState(false)
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
-  const [dismissedGoalIds, setDismissedGoalIds] = useState<readonly string[]>([])
 
   const connected = CONNECTED_STATES.includes(connection)
 
@@ -88,7 +87,6 @@ export function PinnedGoalBar({
   useEffect(() => {
     setGoals([])
     setNotice(null)
-    setExpanded(false)
   }, [chatId, workspace])
 
   useEffect(() => {
@@ -112,17 +110,16 @@ export function PinnedGoalBar({
 
   const pinnedGoal = useMemo(() => {
     // IPC projections are untrusted: a malformed list must render as empty
-    // instead of crashing the composer.
-    const visible = goals.filter((goal): goal is GoalProjection =>
-      goal != null && !dismissedGoalIds.includes(goal.goalId))
-    const byChat = (goal: GoalProjection): boolean =>
-      chatId !== null && goal.chatId === chatId
-    const inFlight = (goal: GoalProjection): boolean =>
-      goal.status === 'active' || goal.status === 'paused' || goal.status === 'blocked' || goal.status === 'budget_limited'
-    return visible.find((goal) => inFlight(goal) && byChat(goal))
-      ?? visible.find((goal) => goal.status === 'completed' && byChat(goal))
-      ?? null
-  }, [chatId, dismissedGoalIds, goals])
+    // instead of crashing the composer. Only in-flight goals are pinned;
+    // terminal goals (completed, failed, cancelled) hide automatically.
+    return goals.filter((goal): goal is GoalProjection =>
+      goal != null
+      && goal.chatId === chatId
+      && (goal.status === 'active'
+        || goal.status === 'paused'
+        || goal.status === 'blocked'
+        || goal.status === 'budget_limited'))[0] ?? null
+  }, [chatId, goals])
 
   if (!workspace || !chatId) return null
 
@@ -157,7 +154,12 @@ export function PinnedGoalBar({
     pinnedGoal.status === 'paused'
     || pinnedGoal.status === 'blocked'
     || pinnedGoal.status === 'budget_limited'
-  const isCompleted = pinnedGoal.status === 'completed'
+  // The criterion the agent is working on right now: the first pending one
+  // while the goal is actively executing. Core tracks no per-criterion
+  // in-progress status, so the checklist head is the honest approximation.
+  const activeCriterionId = pinnedGoal.status === 'active' && taskRunning
+    ? pinnedGoal.successCriteria.find((item) => item.status === 'pending')?.id ?? null
+    : null
 
   return (
     <section
@@ -209,60 +211,40 @@ export function PinnedGoalBar({
               {translate('Продолжить')}
             </button>
           ) : null}
-          {!isCompleted && pinnedGoal.status !== 'cancelled' ? (
-            <button
-              type="button"
-              className="pinned-goal-bar__btn"
-              disabled={!connected || busy}
-              onClick={() => void transition(pinnedGoal, 'cancelGoal')}
-            >
-              {translate('Отменить')}
-            </button>
-          ) : null}
-          {isCompleted ? (
-            <button
-              type="button"
-              className="pinned-goal-bar__btn"
-              onClick={() => setDismissedGoalIds((current) => [...current, pinnedGoal.goalId])}
-              title={translate('Скрыть выполненную цель')}
-            >
-              {translate('Скрыть')}
-            </button>
-          ) : null}
           <button
             type="button"
-            className="pinned-goal-bar__btn pinned-goal-bar__btn--icon"
-            aria-expanded={expanded}
-            aria-label={translate('Детали цели')}
-            onClick={() => setExpanded((value) => !value)}
+            className="pinned-goal-bar__btn"
+            disabled={!connected || busy}
+            onClick={() => void transition(pinnedGoal, 'cancelGoal')}
           >
-            <UiIcon name={expanded ? 'chevron-up' : 'chevron-down'} size={13} />
+            {translate('Отменить')}
           </button>
         </div>
       </div>
 
-      {expanded ? (
-        <div className="pinned-goal-bar__details">
-          {pinnedGoal.progressSummary ? (
-            <p className="pinned-goal-bar__summary">{pinnedGoal.progressSummary}</p>
-          ) : null}
-          {pinnedGoal.nextAction ? (
-            <p className="pinned-goal-bar__next">
-              {translate('Следующий шаг:')} {pinnedGoal.nextAction}
-            </p>
-          ) : null}
-          <ul className="pinned-goal-bar__criteria">
-            {pinnedGoal.successCriteria.map((item) => (
-              <li key={item.id} className="pinned-goal-bar__criterion">
-                <span className={`pinned-goal-bar__criterion-badge pinned-goal-bar__criterion-badge--${item.status}`} aria-hidden="true">
-                  <UiIcon name={item.status === 'verified' ? 'check-circle' : 'circle'} size={13} />
-                </span>
-                <span>{item.statement}</span>
-              </li>
-            ))}
-          </ul>
-        </div>
-      ) : null}
+      <div className="pinned-goal-bar__details">
+        {pinnedGoal.progressSummary ? (
+          <p className="pinned-goal-bar__summary">{pinnedGoal.progressSummary}</p>
+        ) : null}
+        {pinnedGoal.nextAction ? (
+          <p className="pinned-goal-bar__next">
+            {translate('Следующий шаг:')} {pinnedGoal.nextAction}
+          </p>
+        ) : null}
+        <ul className="pinned-goal-bar__criteria">
+          {pinnedGoal.successCriteria.map((item) => (
+            <li
+              key={item.id}
+              className={`pinned-goal-bar__criterion${item.id === activeCriterionId ? ' pinned-goal-bar__criterion--active' : ''}`}
+            >
+              <span className={`pinned-goal-bar__criterion-badge pinned-goal-bar__criterion-badge--${item.status}`} aria-hidden="true">
+                <UiIcon name={item.status === 'verified' ? 'check-circle' : 'circle'} size={13} />
+              </span>
+              <span>{item.statement}</span>
+            </li>
+          ))}
+        </ul>
+      </div>
 
       {notice ? <p className="pinned-goal-bar__notice" role="alert">{translate(notice)}</p> : null}
     </section>
