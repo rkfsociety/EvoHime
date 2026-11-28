@@ -237,8 +237,16 @@ function streamedAnswerMatches(entries: readonly TranscriptEntry[], text: string
  * one for the tool work ("5 действий · …"), one for the reasoning
  * ("Разуждения · …") — while the final answer stays a full message. Expanding
  * a line still reveals every individual step and thought.
+ *
+ * A thought joins the reasoning line from its first delta, so it never appears
+ * as a full bubble only to collapse a moment later. A trailing streamed text
+ * still renders as a full message while the turn has had no tool work yet
+ * (plain dialogue) or once the task reached a terminal event (the answer).
  */
-export function collapseTurnProgress(entries: readonly TranscriptEntry[]): TranscriptEntry[] {
+export function collapseTurnProgress(
+  entries: readonly TranscriptEntry[],
+  finished: boolean
+): TranscriptEntry[] {
   let lastActivityIndex = -1
   let lastAgentIndex = -1
   for (let index = entries.length - 1; index >= 0; index -= 1) {
@@ -248,11 +256,13 @@ export function collapseTurnProgress(entries: readonly TranscriptEntry[]): Trans
     if (lastAgentIndex === -1 && entry.kind === 'agent') lastAgentIndex = index
     if (lastActivityIndex !== -1 && lastAgentIndex !== -1) break
   }
-  // The final answer is the last reasoning message that no tool work follows.
-  // While the model streams a thought and has not started the next tool yet,
-  // that thought is still "final" and keeps its full message until work
-  // resumes, matching the previous behaviour.
-  const finalAgentIndex = lastAgentIndex > lastActivityIndex ? lastAgentIndex : -1
+  // The final answer is the last reasoning message, shown in full only once
+  // the task finished — or while the turn is pure dialogue with no tool work.
+  // While work continues after tool use, streaming text belongs to the
+  // reasoning line, so it never flashes as a full message and then collapses.
+  const finalAgentIndex = lastAgentIndex > lastActivityIndex && (finished || lastActivityIndex === -1)
+    ? lastAgentIndex
+    : -1
 
   let firstDynamicIndex = -1
   let activityId = ''

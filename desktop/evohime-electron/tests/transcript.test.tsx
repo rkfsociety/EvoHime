@@ -270,7 +270,7 @@ describe('transcript', () => {
 
 describe('collapseTurnProgress', () => {
   it('collapses alternating reasoning and tool work into two dynamic lines plus the answer', () => {
-    const { entries } = buildTranscript(
+    const { entries, finished } = buildTranscript(
       stream(
         event('AssistantDelta', { content: 'Мысль 1.' }),
         event('ToolStarted', { tool_name: 'filesystem_list' }),
@@ -278,13 +278,14 @@ describe('collapseTurnProgress', () => {
         event('AssistantDelta', { content: 'Мысль 2.' }),
         event('ToolStarted', { tool_name: 'filesystem_read' }),
         event('ToolOutput', { tool_name: 'filesystem_read', output: 'b' }),
-        event('AssistantDelta', { content: 'Финальный ответ.' })
+        event('TaskCompleted', { final_message: 'Финальный ответ.' })
       )
     )
+    expect(finished).toBe(true)
 
-    const collapsed = collapseTurnProgress(entries)
+    const collapsed = collapseTurnProgress(entries, finished)
 
-    expect(collapsed.map((entry) => entry.kind)).toEqual(['activity', 'agent', 'agent'])
+    expect(collapsed.map((entry) => entry.kind)).toEqual(['activity', 'agent', 'result'])
     const activity = collapsed[0] as Extract<(typeof collapsed)[number], { kind: 'activity' }>
     expect(activity.calls.map((call) => call.tool)).toEqual(['filesystem_list', 'filesystem_read'])
     expect(activity.running).toBe(false)
@@ -294,36 +295,81 @@ describe('collapseTurnProgress', () => {
       thoughtPreview: 'Мысль 2.',
       text: 'Мысль 1.\n\nМысль 2.'
     })
-    expect(collapsed[2]).toMatchObject({ kind: 'agent', text: 'Финальный ответ.' })
-    expect((collapsed[2] as { thoughtGroup?: boolean }).thoughtGroup).toBeUndefined()
+    expect(collapsed[2]).toMatchObject({ kind: 'result', text: 'Финальный ответ.' })
   })
 
   it('collapses reasoning while a tool still runs after it', () => {
-    const { entries } = buildTranscript(
+    const { entries, finished } = buildTranscript(
       stream(
         event('AssistantDelta', { content: 'Мысль.' }),
         event('ToolStarted', { tool_name: 'filesystem_list' })
       )
     )
 
-    const collapsed = collapseTurnProgress(entries)
+    const collapsed = collapseTurnProgress(entries, finished)
 
     expect(collapsed.map((entry) => entry.kind)).toEqual(['activity', 'agent'])
     expect(collapsed[0]).toMatchObject({ kind: 'activity', running: true })
     expect(collapsed[1]).toMatchObject({ kind: 'agent', thoughtGroup: true })
   })
 
-  it('keeps a streaming thought as a full message until tool work resumes', () => {
-    const { entries } = buildTranscript(
+  it('joins streaming text to the reasoning line while work continues after tool use', () => {
+    // После начала работы с инструментами потоковый текст — это разуждение:
+    // оно живёт в строке разуждений с первого символа и не мигает пузырём.
+    const { entries, finished } = buildTranscript(
+      stream(
+        event('AssistantDelta', { content: 'Мысль 1.' }),
+        event('ToolStarted', { tool_name: 'filesystem_list' }),
+        event('ToolOutput', { tool_name: 'filesystem_list', output: 'a' }),
+        event('AssistantDelta', { content: 'Думаю дальше…' })
+      )
+    )
+    expect(finished).toBe(false)
+
+    const collapsed = collapseTurnProgress(entries, finished)
+
+    expect(collapsed.map((entry) => entry.kind)).toEqual(['activity', 'agent'])
+    expect(collapsed[0]).toMatchObject({ kind: 'activity', running: false })
+    expect(collapsed[1]).toMatchObject({
+      kind: 'agent',
+      thoughtGroup: true,
+      thoughtPreview: 'Думаю дальше…',
+      text: 'Мысль 1.\n\nДумаю дальше…'
+    })
+  })
+
+  it('shows the streamed final answer in full once the task completes', () => {
+    const { entries, finished } = buildTranscript(
+      stream(
+        event('AssistantDelta', { content: 'Мысль 1.' }),
+        event('ToolStarted', { tool_name: 'filesystem_list' }),
+        event('ToolOutput', { tool_name: 'filesystem_list', output: 'a' }),
+        event('AssistantDelta', { content: 'Подробный финальный ответ.' }),
+        event('TaskCompleted', { final_message: 'Подробный финальный ответ.' })
+      )
+    )
+    expect(finished).toBe(true)
+
+    const collapsed = collapseTurnProgress(entries, finished)
+
+    expect(collapsed.map((entry) => entry.kind)).toEqual(['activity', 'agent', 'agent'])
+    expect(collapsed[1]).toMatchObject({ kind: 'agent', thoughtGroup: true, thoughtPreview: 'Мысль 1.' })
+    expect(collapsed[2]).toMatchObject({ kind: 'agent', text: 'Подробный финальный ответ.' })
+    expect((collapsed[2] as { thoughtGroup?: boolean }).thoughtGroup).toBeUndefined()
+  })
+
+  it('keeps streaming dialogue text as a full message while no tool work happened', () => {
+    const { entries, finished } = buildTranscript(
       stream(event('AssistantDelta', { content: 'Думаю над задачей…' }))
     )
+    expect(finished).toBe(false)
 
-    expect(collapseTurnProgress(entries)).toEqual(entries)
+    expect(collapseTurnProgress(entries, finished)).toEqual(entries)
   })
 
   it('keeps entries without reasoning or tool work unchanged', () => {
-    const { entries } = buildTranscript(stream(event('TaskFailed', { error_code: 'provider_denied' })))
+    const { entries, finished } = buildTranscript(stream(event('TaskFailed', { error_code: 'provider_denied' })))
 
-    expect(collapseTurnProgress(entries)).toEqual(entries)
+    expect(collapseTurnProgress(entries, finished)).toEqual(entries)
   })
 })

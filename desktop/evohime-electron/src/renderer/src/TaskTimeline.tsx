@@ -602,7 +602,7 @@ export function TaskTimeline({
     const base = buildTranscript(taskEventsForMessage)
     // Alternating stretches of tool work and reasoning collapse into two
     // dynamic lines that update in place instead of one row pair per stretch.
-    const transcript = { ...base, entries: collapseTurnProgress(base.entries) }
+    const transcript = { ...base, entries: collapseTurnProgress(base.entries, base.finished) }
     transcriptCacheRef.current.tasks.set(id, { signature, transcript })
     return transcript
   }, [])
@@ -613,7 +613,7 @@ export function TaskTimeline({
         return transcriptForTask(activeTaskId, activeTaskEvents.filter((event) => event.taskId === activeTaskId))
       }
       const base = buildTranscript(activeTaskEvents)
-      return { ...base, entries: collapseTurnProgress(base.entries) }
+      return { ...base, entries: collapseTurnProgress(base.entries, base.finished) }
     },
     [activeTaskEvents, activeTaskId, transcriptForTask]
   )
