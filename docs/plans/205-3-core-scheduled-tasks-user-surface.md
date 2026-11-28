@@ -26,9 +26,12 @@
    - **История запусков**: раскрытие расписания показывает последние запуски
      (`automation.listRuns` по `definitionId`, bounded limit 32) и события
      (`automation.listEvents` по `runId`; плюс schedule-события
-     `run_started`/`run_finished`/`preset_blocked`/`schedule_missed` из
-     event-потока). Отображение: состояние, время, исход, `error_code`,
-     `last_slot`. Ошибки загрузки — typed `unavailable`, без подмены нулями.
+     `run_started`/`run_finished`/`preset_blocked`/`schedule_missed`/
+     `schedule_skipped` из event-потока). Отображение: состояние, время, исход,
+     `error_code`, `last_slot`; ожидающие (queued) запуски помечаются как
+     «ждёт завершения предыдущего». Ручной запуск при занятой задаче
+     (`already_running`) показывает явное сообщение «Задача уже выполняется».
+     Ошибки загрузки — typed `unavailable`, без подмены нулями.
 3. **Чат автозадачи в левой панели.**
    - Shell-main подписан на события Core `automation.run_started` /
      `automation.run_finished` (существующий мост событий Core → renderer
