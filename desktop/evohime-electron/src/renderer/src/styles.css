@@ -5329,7 +5329,11 @@ body {
 }
 
 .chats__row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
   position: relative;
+  min-width: 0;
 }
 
 .chats__rename-input {
