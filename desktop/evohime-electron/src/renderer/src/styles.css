@@ -1716,11 +1716,13 @@ body {
 }
 
 .activity__calls {
+  max-height: min(320px, 40vh);
   display: flex;
   flex-direction: column;
   gap: 5px;
   margin: 3px 0 2px;
-  padding: 0 0 0 21px;
+  padding: 0 4px 0 21px;
+  overflow-y: auto;
   list-style: none;
 }
 
