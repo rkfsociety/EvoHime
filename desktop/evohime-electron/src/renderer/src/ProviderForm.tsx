@@ -134,7 +134,8 @@ function createEmptyModelLimitDraft(modelId: string, nextKey: () => string): Mod
 function buildModelLimitDrafts(
   limits: ProviderModelRateLimits | undefined,
   activeModel: string,
-  nextKey: () => string
+  nextKey: () => string,
+  suppressActiveModel?: string
 ): ModelLimitDraft[] {
   const entries: ModelLimitDraft[] = []
   const seen = new Set<string>()
@@ -185,7 +186,10 @@ function buildModelLimitDrafts(
     entries.unshift(createEmptyModelLimitDraft('*', nextKey))
   }
 
-  if (trimmedActive && !seen.has(trimmedActive)) {
+  // The active-model card is a convenience so the current chat model stays
+  // configurable even when it is missing from the catalog. Once the user
+  // removes it, it must not come back until the active model changes.
+  if (trimmedActive && trimmedActive !== suppressActiveModel && !seen.has(trimmedActive)) {
     entries.unshift(createEmptyModelLimitDraft(trimmedActive, nextKey))
   }
 
@@ -240,6 +244,9 @@ export function ProviderForm({ connection = 'starting', events = [] }: ProviderF
   // A vendor choice is local until the user saves its key. While it differs
   // from the stored profile, incoming snapshots must not overwrite the form.
   const pendingSelection = useRef(false)
+  // The model id whose convenience card the user deleted in this editing
+  // session; cleared as soon as the active model changes.
+  const removedActiveModel = useRef<string | null>(null)
 
   const schema = getProviderSchema(provider, profileId)
 
@@ -270,11 +277,16 @@ export function ProviderForm({ connection = 'starting', events = [] }: ProviderF
     setRoutingMode(value.freeAccessRoutingMode ?? 'any')
     setAllowPaidFallback(value.allowPaidFallback === true)
     applyPacing(value.requestPacing ?? value.profiles?.[value.provider]?.requestPacing ?? defaultRequestPacing(nextProvider))
+    const trimmedNextModel = (value.model ?? '').trim()
+    if (removedActiveModel.current !== null && removedActiveModel.current !== trimmedNextModel) {
+      removedActiveModel.current = null
+    }
     setModelLimitEntries(
       buildModelLimitDrafts(
         value.modelRateLimits ?? value.profiles?.[value.provider]?.modelRateLimits,
         value.model ?? '',
-        nextCardKey
+        nextCardKey,
+        removedActiveModel.current ?? undefined
       )
     )
     setAcknowledgeProbePossibleCost(false)
@@ -383,11 +395,16 @@ export function ProviderForm({ connection = 'starting', events = [] }: ProviderF
         : nextSchema.defaultProbePolicy
     )
     applyPacing(pacingOrDefault(saved?.requestPacing, nextProvider))
+    const trimmedNextModel = (savedMatches ? (saved?.model ?? '') : '').trim()
+    if (removedActiveModel.current !== null && removedActiveModel.current !== trimmedNextModel) {
+      removedActiveModel.current = null
+    }
     setModelLimitEntries(
       buildModelLimitDrafts(
         savedMatches ? saved?.modelRateLimits : undefined,
         savedMatches ? (saved?.model ?? '') : '',
-        nextCardKey
+        nextCardKey,
+        removedActiveModel.current ?? undefined
       )
     )
     setAcknowledgeProbePossibleCost(false)
@@ -447,6 +464,8 @@ export function ProviderForm({ connection = 'starting', events = [] }: ProviderF
 
   const removeModelLimitEntry = useCallback((key: string) => {
     setModelLimitEntries((current) => {
+      const removed = current.find((item) => item.key === key)
+      if (removed) removedActiveModel.current = removed.modelId.trim() || null
       const next = current.filter((item) => item.key !== key)
       return next.length > 0 ? next : current
     })

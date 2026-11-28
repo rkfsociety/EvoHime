@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -213,6 +213,27 @@ describe('provider form', () => {
     expect((save?.payload as { modelRateLimits: Record<string, unknown> }).modelRateLimits['deepseek:free']).toEqual({
       enabled: true, rpm: 12, rph: 0, rp4h: 0, rpd: 0
     })
+  })
+
+  it('does not bring back the deleted active-model card after saving', async () => {
+    renderProviderForm()
+    await waitFor(() => {
+      expect((screen.getAllByLabelText('ID модели') as HTMLSelectElement[]).map((field) => field.value))
+        .toEqual(['deepseek:free', '*'])
+    })
+    await userEvent.type(screen.getByLabelText('Ключ API'), 'sk-rate-limit-test')
+    // Remove the convenience card for the active model: the wildcard card has
+    // its own delete button, so pick the one inside the per-model card.
+    const perModelCard = screen.getAllByLabelText('ID модели')[0].closest('.provider-form__model-card') as HTMLElement
+    await userEvent.click(within(perModelCard).getByRole('button', { name: 'Удалить' }))
+    expect((screen.getAllByLabelText('ID модели') as HTMLSelectElement[]).map((field) => field.value))
+      .toEqual(['*'])
+    await userEvent.click(screen.getByRole('button', { name: 'Сохранить ключ и применить' }))
+    expect(await screen.findByText(/Core перезапущен/)).toBeTruthy()
+    // The saved summary no longer contains the model, and the convenience card
+    // must stay deleted instead of being re-inserted after every save.
+    expect((screen.getAllByLabelText('ID модели') as HTMLSelectElement[]).map((field) => field.value))
+      .toEqual(['*'])
   })
 
   it('offers per-model limits from the selected provider catalog instead of a text input', async () => {
