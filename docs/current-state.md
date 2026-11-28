@@ -118,7 +118,7 @@ bounded-context фасады в `src/domains.rs`. Все исторически�
 
 ## Core-owned A2A remote-agent bridge (plan 180 — закрыт 2026-11-27)
 
-`crates/evohime-core/src/external_agent_a2a.rs` добавляет bounded Core-owned
+`crates/evohime-remote/src/external_agent_a2a.rs` добавляет bounded Core-owned
 contract для outbound A2A remote-agent backend как protocol/backend extension
 существующего external-agent owner. Профили, untrusted card snapshots,
 delegation requests, context capsules и task bindings детерминированно
@@ -602,7 +602,7 @@ MCP и микрофон, а workflow, `agent_run`, app и kernel-инструм�
 
 `OperationsPanel` получил отдельную секцию «Состояние улья», которая раз в 2
 секунды запрашивает read-only команду `core.getHiveState` и отображает
-`HiveStateSnapshot` (`crates/evohime-core/src/hive_state.rs`): королеву, число
+`HiveStateSnapshot` (`crates/evohime-hive/src/state.rs`): королеву, число
 агентов и активных задач, сетку департаментов `active_count / max_capacity` с
 полосками прогресса, список активных агентов с ролью, текущим действием,
 глубиной и прогрессом подагентов, а также поток задач Processing / Analyzing /
@@ -623,8 +623,9 @@ peak/off-peak тариф по времени отправки запроса. К
 отдаётся как `budget.history_available = false`, неизвестная модель или
 отсутствующий тариф — как недоступная стоимость, а не как нулевой расход.
 
-`EvaPulse` — Core-owned фоновый цикл улья (`crates/evohime-core/src/eva_pulse.rs`).
-Он стартует вместе с Core и просыпается по `HiveSettings.pulse_interval_secs`
+`EvaPulse` — фоновый цикл улья (демон `evohime-hive-daemon`,
+`crates/evohime-hive/src/pulse.rs`). Он стартует supervisor'ом вместе с Core и
+просыпается по `HiveSettings.pulse_interval_secs`
 (по умолчанию 1800 с). Перед каждым циклом демон читает committed dispatch-окна,
 дневную оценку DeepSeek и bounded-окно `child.workflow`; при исчерпанном бюджете
 (`daily_budget_usd = 0` или оценка расхода достигла потолка), окне LiteRouter или
@@ -809,8 +810,8 @@ runtime переиспользует canonical hash, ограничивает г
 
 ## Execution trace contract (план 184, этапы 1–2)
 
-Core содержит versioned redacted contract в
-`crates/evohime-core/src/execution_trace_evaluation.rs`: trace schema v1,
+Versioned redacted contract живёт в
+`crates/evohime-evals-service/src/execution_trace_evaluation.rs`: trace schema v1,
 evaluation contract v1, максимум 4096 events, 128 assertions, 256 элементов
 в assertion list и 128 символов на identifier. Raw prompts, tool arguments,
 provider output и reasoning не являются полями trace. Canonical hash имеет

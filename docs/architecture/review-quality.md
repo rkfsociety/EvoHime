@@ -86,7 +86,7 @@ metadata-only `AgentBenchmarkMatrixPanel`, а deterministic PR gate
 
 ### Core-Owned Execution Trace Evaluation v1 (plan 184)
 
-`crates/evohime-core/src/execution_trace_evaluation.rs` defines the
+`crates/evohime-evals-service/src/execution_trace_evaluation.rs` defines the
 metadata-only trace and deterministic evaluator contracts consumed by the
 existing Agent Benchmark Matrix. Schema v1 and evaluation-contract v1 bind
 run/attempt identity, terminal state, ordered event ids, tool ids, canonical

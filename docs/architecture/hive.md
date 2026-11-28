@@ -131,7 +131,7 @@ queen-side `lazy_delegation::extend_delegation` и только в предел�
 нулями.
 
 Визуализация улья — отдельная read-only проекция: `hive_state::HiveStateSnapshot`
-(`crates/evohime-core/src/hive_state.rs`) агрегирует последние `child.workflow`
+(`crates/evohime-hive/src/state.rs`) агрегирует последние `child.workflow`
 записи журнала (окно не больше 512 событий), настройки `HiveSettings` и роли
 активных записей `persistent_agent_registry`. В окно попадают только поддеревья,
 корень которых привязан к `hive-system-chat` или принят через typed boundary
@@ -269,7 +269,7 @@ task/approval registries — координатор скрыт внутри `Hiv
 read-only, как источник собственного интервала, бюджета, квоты и разрешённого
 маршрута. Улей не управляет
 включением, расписанием или recovery EvaPulse. Связь идёт через
-`eva_pulse_boundary` (`crates/evohime-core/src/eva_pulse_boundary.rs`).
+`eva_pulse_boundary` (`crates/evohime-hive/src/pulse_boundary.rs`).
 
 `EvaPulseSignal` — версионированный (`CONTRACT_VERSION = 1`) metadata-only
 envelope: `message_id`, `correlation_id`, `source`, `idempotency_key`, `kind`
