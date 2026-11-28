@@ -25,16 +25,16 @@ interface Props {
 }
 
 /**
- * Bounded Core projection of chat-scoped Goals. The renderer never decides that
- * a criterion passed: the manual button sends an explicit user-decision
- * command and displays the typed result returned by Core. Evidence is minted
- * by Core, never supplied by this renderer.
+ * Bounded Core projection of chat-scoped Goals. Goals are the agent's own
+ * task checklist: the renderer only displays the Core projection and never
+ * creates goals or confirms criteria — criterion verification belongs to the
+ * model via `goal_verify`. Only lifecycle safety controls (pause, resume,
+ * cancel) are exposed to the user. Evidence is minted by Core, never supplied
+ * by this renderer.
  */
 export function GoalPanel({ connection, events, workspace, chatId = null }: Props): React.JSX.Element {
   const api = useShellApi()
   const [goals, setGoals] = useState<readonly GoalProjection[]>([])
-  const [objective, setObjective] = useState('')
-  const [criterion, setCriterion] = useState('')
   const [message, setMessage] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
 
@@ -70,28 +70,6 @@ export function GoalPanel({ connection, events, workspace, chatId = null }: Prop
     void api.invoke('core.listGoals', { workspacePath: workspace, chatId, limit: 64 })
   }, [api, chatId, connection, workspace])
 
-  const createGoal = async (event: React.FormEvent<HTMLFormElement>): Promise<void> => {
-    event.preventDefault()
-    if (!api || !workspace || !chatId || objective.trim() === '' || criterion.trim() === '') return
-    setBusy(true)
-    setMessage(null)
-    const outcome = await api.invoke('core.createGoal', {
-      goalId: `goal-${makeId()}`,
-      workspacePath: workspace,
-      chatId,
-      objective: objective.trim(),
-      successCriteria: [{ id: 'criterion-1', kind: 'manual', statement: criterion.trim() }],
-      idempotencyKey: `goal:create:${makeId()}`
-    })
-    setBusy(false)
-    if (!outcome.ok) setMessage(outcome.message)
-    else {
-      setObjective('')
-      setCriterion('')
-      setMessage('Цель отправлена в Core; жду typed-проекцию.')
-    }
-  }
-
   const transition = async (goal: GoalProjection, action: 'pauseGoal' | 'resumeGoal' | 'cancelGoal'): Promise<void> => {
     if (!api) return
     setBusy(true)
@@ -100,20 +78,6 @@ export function GoalPanel({ connection, events, workspace, chatId = null }: Prop
       goalId: goal.goalId,
       expectedVersion: goal.version,
       idempotencyKey: `goal:${action}:${goal.goalId}:${makeId()}`
-    })
-    setBusy(false)
-    if (!outcome.ok) setMessage(outcome.message)
-  }
-
-  const verify = async (goal: GoalProjection, criterionId: string): Promise<void> => {
-    if (!api) return
-    setBusy(true)
-    setMessage(null)
-    const outcome = await api.invoke('core.verifyGoalCriterion', {
-      goalId: goal.goalId,
-      expectedVersion: goal.version,
-      criterionId,
-      idempotencyKey: `goal:verify:${goal.goalId}:${criterionId}:${makeId()}`
     })
     setBusy(false)
     if (!outcome.ok) setMessage(outcome.message)
@@ -129,25 +93,7 @@ export function GoalPanel({ connection, events, workspace, chatId = null }: Prop
         <span className="goal-panel__count">{translate(goals.length || '—')}</span>
       </div>
 
-      {workspace && chatId ? (
-        <form className="goal-create" onSubmit={(event) => void createGoal(event)}>
-          <input
-            aria-label={translate("Новая цель")}
-            value={objective}
-            onChange={(event) => setObjective(event.target.value)}
-            placeholder={translate("Что должно быть достигнуто?")}
-            maxLength={4096}
-          />
-          <input
-            aria-label={translate("Критерий успеха")}
-            value={criterion}
-            onChange={(event) => setCriterion(event.target.value)}
-            placeholder={translate("Как Core подтвердит результат?")}
-            maxLength={4096}
-          />
-          <button type="submit" disabled={busy || objective.trim() === '' || criterion.trim() === ''}>{translate("Создать цель")}</button>
-        </form>
-      ) : <p className="empty-state">{translate("Открой чат, чтобы создать или открыть его цель.")}</p>}
+      {workspace && chatId ? null : <p className="empty-state">{translate("Открой чат, чтобы увидеть его цель.")}</p>}
 
       {listProjection?.truncated ? <p className="goal-card__warning" role="status">{translate("Список целей ограничен размером IPC-проекции; открой цель отдельно для полного состояния.")}</p> : null}
 
@@ -170,9 +116,6 @@ export function GoalPanel({ connection, events, workspace, chatId = null }: Prop
                   <li key={item.id} className={item.status === 'verified' ? 'goal-criterion--verified' : ''}>
                     <span aria-hidden="true">{translate(item.status === 'verified' ? '✓' : '○')}</span>
                     <span>{translate(item.statement)}</span>
-                    {item.status !== 'verified' && goal.status !== 'completed' && goal.status !== 'cancelled' ? (
-                      <button type="button" disabled={busy} onClick={() => void verify(goal, item.id)}>{translate("Подтвердить")}</button>
-                    ) : null}
                   </li>
                 ))}
               </ul>

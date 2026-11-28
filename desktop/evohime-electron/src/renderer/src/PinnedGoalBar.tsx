@@ -31,8 +31,10 @@ interface Props {
 /**
  * Compact Goal bar pinned directly above the composer in TaskTimeline.
  * Displays the active or paused goal for the current workspace/chat and allows
- * starting, pausing, resuming, verifying, or cancelling a goal in Core.
- * Renders nothing when there is no goal to display.
+ * starting, pausing, resuming, or cancelling a goal in Core. Goals are the
+ * agent's own task checklist: criteria are verified only by the model via
+ * `goal_verify`, never from this UI. Renders nothing when there is no goal
+ * to display.
  */
 export function PinnedGoalBar({
   connection,
@@ -147,20 +149,6 @@ export function PinnedGoalBar({
     }
   }
 
-  const verifyCriterion = async (goal: GoalProjection, criterionId: string): Promise<void> => {
-    if (!api || !connected) return
-    setBusy(true)
-    setNotice(null)
-    const outcome = await api.invoke('core.verifyGoalCriterion', {
-      goalId: goal.goalId,
-      expectedVersion: goal.version,
-      criterionId,
-      idempotencyKey: `goal:verify:${goal.goalId}:${criterionId}:${makeId()}`
-    })
-    setBusy(false)
-    if (!outcome.ok) setNotice(outcome.message)
-  }
-
   if (!pinnedGoal) return null
 
   const totalCriteria = pinnedGoal.successCriteria.length
@@ -270,16 +258,6 @@ export function PinnedGoalBar({
                   <UiIcon name={item.status === 'verified' ? 'check-circle' : 'circle'} size={13} />
                 </span>
                 <span>{item.statement}</span>
-                {item.status !== 'verified' && !isCompleted ? (
-                  <button
-                    type="button"
-                    className="pinned-goal-bar__btn pinned-goal-bar__btn--small"
-                    disabled={!connected || busy}
-                    onClick={() => void verifyCriterion(pinnedGoal, item.id)}
-                  >
-                    {translate('Подтвердить')}
-                  </button>
-                ) : null}
               </li>
             ))}
           </ul>

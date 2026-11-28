@@ -96,21 +96,9 @@ describe('GoalPanel', () => {
     expect(screen.queryByText(/prompt|secret|reasoning/i)).toBeNull()
   })
 
-  it('sends creation, transition, and criterion verification through typed commands', async () => {
+  it('sends lifecycle transitions through typed commands and never offers manual verification', async () => {
     const invoke = installApi()
     render(<GoalPanel connection="connected" events={[listEvent({ schemaVersion: 1, goals: [goal], errorCode: '', truncated: false })]} workspace={'C:\\workspace'} chatId="chat-1" />)
-
-    fireEvent.change(screen.getByRole('textbox', { name: 'Новая цель' }), { target: { value: 'Новая поставка' } })
-    fireEvent.change(screen.getByRole('textbox', { name: 'Критерий успеха' }), { target: { value: 'Артефакт опубликован' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Создать цель' }))
-
-    expect(await vi.waitFor(() => invoke.mock.calls.some(([command]) => command === 'core.createGoal'))).toBe(true)
-    expect(invoke.mock.calls.find(([command]) => command === 'core.createGoal')?.[1]).toMatchObject({
-      workspacePath: 'C:\\workspace',
-      chatId: 'chat-1',
-      objective: 'Новая поставка',
-      successCriteria: [{ id: 'criterion-1', kind: 'manual', statement: 'Артефакт опубликован' }]
-    })
 
     await vi.waitFor(() => expect(screen.getByRole('button', { name: 'Пауза' }).hasAttribute('disabled')).toBe(false))
     fireEvent.click(screen.getByRole('button', { name: 'Пауза' }))
@@ -120,12 +108,8 @@ describe('GoalPanel', () => {
       goalId: 'goal-1', expectedVersion: 2
     })
 
-    await vi.waitFor(() => expect(screen.getByRole('button', { name: 'Подтвердить' }).hasAttribute('disabled')).toBe(false))
-    fireEvent.click(screen.getByRole('button', { name: 'Подтвердить' }))
-    expect(await vi.waitFor(() => invoke.mock.calls.some(([command]) => command === 'core.verifyGoalCriterion'))).toBe(true)
-    expect(invoke.mock.calls.find(([command]) => command === 'core.verifyGoalCriterion')?.[1]).toMatchObject({
-      goalId: 'goal-1', expectedVersion: 2, criterionId: 'criterion-1'
-    })
-    expect(invoke.mock.calls.find(([command]) => command === 'core.verifyGoalCriterion')?.[1]).not.toHaveProperty('evidenceRef')
+    expect(screen.queryByRole('button', { name: 'Подтвердить' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Создать цель' })).toBeNull()
+    expect(invoke.mock.calls.every(([command]) => command !== 'core.verifyGoalCriterion' && command !== 'core.createGoal')).toBe(true)
   })
 })
