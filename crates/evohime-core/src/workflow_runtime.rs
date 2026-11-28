@@ -162,7 +162,10 @@ pub enum ApprovalOutcome {
     Denied,
     /// Решение ещё не принято. `approval_id` — тот же идентификатор, который
     /// разрешает существующая команда `ResolveApproval`.
-    Pending { approval_id: String },
+    Pending {
+        /// Identifier usable with the existing `ResolveApproval` command.
+        approval_id: String,
+    },
 }
 
 /// Future returned by [`WorkflowApprovalGate::decide`] for one node.
@@ -385,7 +388,12 @@ pub enum RuntimeError {
     InvalidGraph(String),
     /// Snapshot графа в базе не совпадает со своим hash: запись повреждена
     /// или подменена, запускать по ней нельзя.
-    GraphHashMismatch { expected: String, actual: String },
+    GraphHashMismatch {
+        /// Graph hash recorded in the database.
+        expected: String,
+        /// Graph hash recomputed from the stored snapshot.
+        actual: String,
+    },
     /// The node's capability profile was rejected by policy.
     CapabilityRejected(Vec<String>),
     /// The run or subsystem is busy and cannot accept work now.

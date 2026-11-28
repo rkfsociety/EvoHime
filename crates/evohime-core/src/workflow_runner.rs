@@ -66,7 +66,10 @@ pub enum StepDecision {
     /// Run the node now.
     Execute,
     /// Retry the node on the given attempt number.
-    Retry { attempt: u32 },
+    Retry {
+        /// Zero-based retry attempt number for the node.
+        attempt: u32,
+    },
     /// Wait for an approval decision.
     AwaitApproval,
     /// Approval was denied; the node will not run.
@@ -112,8 +115,11 @@ pub enum RunnerError {
     UnknownDecision(String),
     /// A retry attempt exceeded the node policy's maximum.
     InvalidRetryAttempt {
+        /// Node whose retry attempt was rejected.
         node_id: String,
+        /// Attempt number requested by the planner.
         actual: u32,
+        /// Maximum attempts allowed by the node policy.
         maximum: u32,
     },
 }
