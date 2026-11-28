@@ -5226,18 +5226,31 @@ body {
   line-height: 16px;
 }
 
+/* Чаты проекта: иконка чата стоит ровно под иконкой папки, слева —
+   тонкая направляющая дерева от шеврона. */
 .chat-rail__project-chats {
+  position: relative;
   display: flex;
   flex-direction: column;
-  gap: 1px;
-  margin: 1px 0 3px;
-  padding: 0 0 0 18px;
+  gap: 2px;
+  margin: 2px 0 4px;
+  padding: 0 0 0 20px;
   list-style: none;
 }
 
+.chat-rail__project-chats::before {
+  content: '';
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  left: 11px;
+  width: 1px;
+  background: var(--border);
+}
+
 .chat-rail__tree-empty {
-  margin: 0 0 3px;
-  padding: 2px 0 2px 30px;
+  margin: 0 0 4px;
+  padding: 2px 0 2px 29px;
   color: var(--fg-faint);
   font-size: 11.5px;
   line-height: 1.5;
@@ -5260,12 +5273,9 @@ body {
   background: color-mix(in srgb, var(--bg-raised) 70%, transparent);
 }
 
-/* Активный проект подсвечен так же, как активный чат: мягкая акцентная
-   заливка и акцентная рамка — глаз сразу находит текущее место. */
-.chat-rail__project-row--active {
-  border-color: color-mix(in srgb, var(--accent) 30%, var(--border));
-  background: var(--accent-soft);
-}
+/* Активный проект отмечен акцентной иконкой и жирным названием, без
+   плашки: плашкой выделяется только открытый чат, иначе две рамки
+   подряд сливаются в тяжёлый блок. */
 
 .chat-rail__project-row--missing .chat-rail__project-name {
   opacity: 0.55;
@@ -5334,6 +5344,26 @@ body {
   gap: 2px;
   position: relative;
   min-width: 0;
+}
+
+/* Кнопки чата лежат поверх правого края строки и не отнимают у неё
+   ширину: плашка открытого чата тянется на всю ширину, как у проекта. */
+.chats__row > .chat-rail__chat-actions {
+  position: absolute;
+  top: 50%;
+  right: 3px;
+  transform: translateY(-50%);
+  pointer-events: none;
+}
+
+.chats__row:hover > .chat-rail__chat-actions,
+.chats__row:focus-within > .chat-rail__chat-actions {
+  pointer-events: auto;
+}
+
+.chat-rail .chats__row:hover > .chats__item,
+.chat-rail .chats__row:focus-within > .chats__item {
+  padding-right: 58px;
 }
 
 .chats__rename-input {
@@ -5513,9 +5543,14 @@ body {
 /* Тач-устройства: без наведения кнопки действий должны быть видны всегда. */
 @media (hover: none) {
   .chat-rail__project-actions,
-  .chat-rail__chat-actions {
+  .chat-rail__chat-actions,
+  .chats__row > .chat-rail__chat-actions {
     opacity: 1;
     pointer-events: auto;
+  }
+
+  .chat-rail .chats__row > .chats__item {
+    padding-right: 58px;
   }
 }
 
