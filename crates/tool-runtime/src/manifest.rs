@@ -69,7 +69,7 @@ pub fn builtin_input_schema(tool_id: &str) -> Value {
     let string = |description: &str| serde_json::json!({"type":"string","description":description});
     let integer = || serde_json::json!({"type":"integer","minimum":1});
     let object = |properties: Value, required: &[&str]| serde_json::json!({"type":"object","properties":properties,"required":required,"additionalProperties":false});
-    match tool_id {
+    let mut schema = match tool_id {
         // Declared kernel surface keeps one source of truth: the tool module
         // owns the schema, and the manifest derives it instead of a stub.
         "run_analysis" => crate::tools::analysis::input_schema(),
@@ -93,6 +93,14 @@ pub fn builtin_input_schema(tool_id: &str) -> Value {
             &["message"],
         ),
         "workflow_get_catalog" => object(serde_json::json!({}), &[]),
+        "tool_search" => object(
+            serde_json::json!({"query":string("Lexical search query")}),
+            &["query"],
+        ),
+        "tool_describe" => object(
+            serde_json::json!({"id":string("Authorized tool identifier")}),
+            &["id"],
+        ),
         "workflow_start" => object(
             serde_json::json!({
                 "template_id": string("Stable ID of a fixed Core-owned workflow template"),
@@ -511,7 +519,36 @@ pub fn builtin_input_schema(tool_id: &str) -> Value {
             serde_json::json!({"input":{"type":"object","description":"Tool-specific structured input"}}),
             &[],
         ),
+    };
+    if matches!(
+        tool_id,
+        "write"
+            | "edit"
+            | "file_delete"
+            | "file_move"
+            | "file_copy"
+            | "bash"
+            | "run_script"
+            | "git_commit"
+            | "git_reset"
+            | "git_rebase"
+            | "git_push"
+            | "git_merge"
+            | "archive_create"
+            | "archive_extract"
+    ) {
+        if let Some(properties) = schema.get_mut("properties").and_then(Value::as_object_mut) {
+            properties.insert(
+                "dry_run".into(),
+                serde_json::json!({
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Preview the operation without approval or side effects"
+                }),
+            );
+        }
     }
+    schema
 }
 
 /// Where the tool implementation comes from.

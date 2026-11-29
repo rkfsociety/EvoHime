@@ -1153,6 +1153,7 @@ impl ToolAgent {
             required_ids.push("goal_create");
         }
         required_ids.push("goal_verify");
+        required_ids.extend_from_slice(&["tool_search", "tool_describe"]);
         if is_hive_queen {
             required_ids.push(evohime_tool_runtime::agent::HIVE_DELEGATE_NAME);
             required_ids.push(evohime_tool_runtime::agent::HIVE_REGISTER_ROLE_NAME);
@@ -1695,6 +1696,7 @@ impl ToolAgent {
         let mut duplicate_guidance_cycles = 0_u32;
         let mut force_final_answer_next = false;
         let mut observed_file_revisions = std::collections::HashMap::<String, String>::new();
+        let mut discovered_tool_ids = std::collections::BTreeSet::<String>::new();
         let mut consecutive_failures = HashMap::<String, u32>::new();
         let mut escalation_remaining = HashMap::<String, u32>::new();
         let mut failures_without_success = 0u32;
@@ -2637,8 +2639,15 @@ impl ToolAgent {
                 // которого нет в наборе текущей сессии, — это ошибка выбора
                 // инструмента, а не отказ политики: Core даёт модели
                 // исправимый ответ со списком доступных инструментов.
-                let session_miss = session_tool_miss(&call.name, &tool_names);
-                let loadout_miss = if session_miss.is_some() || step_loadout.allows(&call.name) {
+                let session_miss = if discovered_tool_ids.contains(&call.name) {
+                    None
+                } else {
+                    session_tool_miss(&call.name, &tool_names)
+                };
+                let loadout_miss = if session_miss.is_some()
+                    || step_loadout.allows(&call.name)
+                    || discovered_tool_ids.contains(&call.name)
+                {
                     None
                 } else {
                     evohime_context_budget::loadout::check_tool_call(&step_loadout, &call.name)
@@ -2772,7 +2781,65 @@ impl ToolAgent {
                             ],
                         );
                     }
-                    match if evohime_tool_runtime::tool_namespace(&call.name) == "workflow" {
+                    match if call.name == "tool_search" {
+                        let result = async {
+                            let query = evohime_tool_runtime::parse_tool_search(input.clone())?;
+                            let search = adaptive_tool_catalog::select_deterministic(
+                                &projection,
+                                &query,
+                                adaptive_tool_catalog::DEFAULT_MAX_TOOLS,
+                            )
+                            .map_err(|error| {
+                                evohime_tool_runtime::ToolError::Execution(error.to_string())
+                            })?;
+                            discovered_tool_ids.extend(search.selected_ids.iter().cloned());
+                            let results = search
+                                .selected_ids
+                                .iter()
+                                .filter_map(|id| {
+                                    projection.tools.iter().find(|tool| &tool.tool_id == id)
+                                })
+                                .map(|tool| {
+                                    serde_json::json!({
+                                        "id": tool.tool_id,
+                                        "description": tool.description,
+                                        "category": evohime_tool_runtime::tool_namespace(&tool.tool_id)
+                                    })
+                                })
+                                .collect::<Vec<_>>();
+                            Ok(evohime_tool_runtime::ToolResult {
+                                output: serde_json::to_string(&results).unwrap_or_default(),
+                                structured: serde_json::json!({"query": query, "results": results}),
+                            })
+                        }
+                        .await;
+                        result
+                    } else if call.name == "tool_describe" {
+                        let result = async {
+                            let id = evohime_tool_runtime::parse_tool_describe(input.clone())?;
+                            let Some(manifest) = authorized_manifests
+                                .iter()
+                                .find(|manifest| manifest.tool_id == id)
+                            else {
+                                return Ok(evohime_tool_runtime::meta_tool_not_found(&id));
+                            };
+                            let structured = serde_json::json!({
+                                "id": manifest.tool_id,
+                                "description": manifest.description,
+                                "category": evohime_tool_runtime::tool_namespace(&manifest.tool_id),
+                                "schema": manifest.input_schema,
+                                "required_permissions": manifest.required_permissions,
+                                "side_effect": manifest.side_effect,
+                                "approval": manifest.approval
+                            });
+                            Ok(evohime_tool_runtime::ToolResult {
+                                output: structured.to_string(),
+                                structured,
+                            })
+                        }
+                        .await;
+                        result
+                    } else if evohime_tool_runtime::tool_namespace(&call.name) == "workflow" {
                         tokio::select! {
                             _ = cancellation.cancelled() => return Err(AgentRunError::Cancelled),
                             result = self.execute_workflow_tool(&context, &task_id, &call.name, input) => result,

@@ -30,6 +30,8 @@ pub mod logs;
 pub mod mcp;
 /// Agent-memory search registry adapter and result formatting.
 pub mod memory;
+/// Read-only discovery and schema inspection for the authorized tool catalog.
+pub mod meta;
 /// Revision-checked unified-diff patching.
 pub mod patch;
 /// Allow-listed interpreter script execution for workspace scripts.

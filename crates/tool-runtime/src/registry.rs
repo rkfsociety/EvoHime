@@ -263,7 +263,95 @@ pub enum ToolPreflightDecision {
 /// the expected declared surface. A test asserts equality with the actual
 /// bootstrap result, so updating `bootstrap` without this constant fails the
 /// test suite.
-pub const BUILTIN_TOOL_COUNT: usize = 94;
+pub const BUILTIN_TOOL_COUNT: usize = 96;
+
+const DRY_RUN_TOOLS: &[&str] = &[
+    "write",
+    "edit",
+    "file_delete",
+    "file_move",
+    "file_copy",
+    "bash",
+    "run_script",
+    "git_commit",
+    "git_reset",
+    "git_rebase",
+    "git_push",
+    "git_merge",
+    "archive_create",
+    "archive_extract",
+];
+
+fn dry_run_requested(input: &Value) -> bool {
+    input.get("dry_run").and_then(Value::as_bool) == Some(true)
+}
+
+fn without_dry_run(input: &Value) -> Value {
+    let mut clean = input.clone();
+    if let Some(object) = clean.as_object_mut() {
+        object.remove("dry_run");
+    }
+    clean
+}
+
+fn dry_run_preview(name: &str, input: &Value) -> ToolResult {
+    let clean = without_dry_run(input);
+    let mut structured = serde_json::json!({
+        "dry_run": true,
+        "would_execute": name,
+        "input": clean,
+        "side_effects": "none"
+    });
+    if name == tools::patch::NAME {
+        let diff = match (clean.get("old_text"), clean.get("new_text")) {
+            (Some(old), Some(new)) => format!(
+                "--- a/{path}\n+++ b/{path}\n-{}\n+{}",
+                old.as_str().unwrap_or_default(),
+                new.as_str().unwrap_or_default(),
+                path = clean.get("path").and_then(Value::as_str).unwrap_or("file")
+            ),
+            _ => clean
+                .get("patch")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned(),
+        };
+        structured["diff"] = Value::String(diff);
+    }
+    if name == "bash" {
+        let command = clean
+            .get("command")
+            .and_then(Value::as_str)
+            .or_else(|| clean.get("program").and_then(Value::as_str))
+            .unwrap_or("<не задана>");
+        structured["command_preview"] = Value::String(command.to_owned());
+    }
+    if matches!(
+        name,
+        "file_delete" | "file_move" | "file_copy" | "archive_extract" | "archive_create"
+    ) {
+        let keys = if name == "archive_create" {
+            ["source", "destination"]
+        } else if name == "archive_extract" {
+            ["archive", "destination"]
+        } else if matches!(name, "file_move" | "file_copy") {
+            ["from", "to"]
+        } else {
+            ["path", "path"]
+        };
+        let paths = keys
+            .iter()
+            .filter_map(|key| clean.get(*key).cloned())
+            .collect::<Vec<_>>();
+        if !paths.is_empty() {
+            structured["paths_preview"] = Value::Array(paths);
+        }
+    }
+    ToolResult {
+        output: format!("Dry run for {name}: no changes were made\n{structured}"),
+        structured,
+    }
+}
 
 /// Registry for builtin tools, policy checks, approvals, and dispatch.
 #[derive(Clone)]
@@ -333,6 +421,20 @@ impl ToolRegistry {
             permissions: tools::search::PERMISSIONS,
             timeout: tools::search::TIMEOUT,
         });
+        for (name, description) in [
+            (tools::meta::SEARCH_NAME, tools::meta::SEARCH_DESCRIPTION),
+            (
+                tools::meta::DESCRIBE_NAME,
+                tools::meta::DESCRIBE_DESCRIPTION,
+            ),
+        ] {
+            registry.register(ToolDefinition {
+                name,
+                description,
+                permissions: tools::meta::PERMISSIONS,
+                timeout: tools::meta::TIMEOUT,
+            });
+        }
         registry.register(ToolDefinition {
             name: tools::list::NAME,
             description: tools::list::DESCRIPTION,
@@ -947,6 +1049,12 @@ impl ToolRegistry {
             .tools
             .get(name)
             .ok_or_else(|| ToolError::UnknownTool(name.to_owned()))?;
+        if dry_run_requested(input) && DRY_RUN_TOOLS.contains(&name) {
+            return Ok(ToolPreflightDecision::Allowed {
+                scope: String::new(),
+                preview: approval_preview(name, "", None, input),
+            });
+        }
         if name == tools::patch::NAME {
             tools::patch::validate_input(input)?;
         }
@@ -1027,6 +1135,9 @@ impl ToolRegistry {
             .get(name)
             .ok_or_else(|| ToolError::UnknownTool(name.to_string()))?;
 
+        if dry_run_requested(&input) && DRY_RUN_TOOLS.contains(&name) {
+            return Ok(dry_run_preview(name, &input));
+        }
         if name == tools::patch::NAME {
             tools::patch::validate_input(&input)?;
         }
@@ -1103,6 +1214,7 @@ impl ToolRegistry {
         input: Value,
         cancellation: CancellationToken,
     ) -> Result<ToolResult, ToolError> {
+        let input = without_dry_run(&input);
         match name {
             name if name.starts_with(tools::self_development::TOOL_PREFIX) => {
                 let mut gate = ctx.self_development_test_gate.lock().await;
@@ -1122,6 +1234,9 @@ impl ToolRegistry {
             tools::write::NAME => tools::write::execute(ctx, input).await,
             tools::patch::NAME => tools::patch::execute(ctx, input).await,
             tools::search::NAME => tools::search::execute(ctx, input).await,
+            tools::meta::SEARCH_NAME | tools::meta::DESCRIBE_NAME => {
+                tools::meta::execute(ctx, input).await
+            }
             tools::list::NAME => tools::list::execute(ctx, input).await,
             tools::list::LIST_NAME => tools::list::list_dir(ctx, input).await,
             tools::shell::NAME => tools::shell::execute(ctx, input, cancellation.clone()).await,
@@ -1267,6 +1382,25 @@ impl ToolRegistry {
         cancellation: CancellationToken,
     ) -> Result<ToolResult, ToolError> {
         let name = self.resolve_tool_id(name).unwrap_or(name);
+        if dry_run_requested(&input) && DRY_RUN_TOOLS.contains(&name) {
+            let mut preview = dry_run_preview(name, &input);
+            if name == tools::archive::EXTRACT_NAME {
+                let listing_input = serde_json::json!({
+                    "archive": input.get("archive").cloned().unwrap_or(Value::Null)
+                });
+                if let Ok(listing) = tools::archive::list(ctx, listing_input).await {
+                    if let Some(entries) = listing.structured.get("entries") {
+                        preview.structured["entries"] = entries.clone();
+                        preview.output = format!(
+                            "Dry run for {name}: no changes were made\n{entries}",
+                            entries = entries
+                        );
+                    }
+                }
+            }
+            return Ok(preview);
+        }
+        let input = without_dry_run(&input);
         if name.starts_with(tools::self_development::TOOL_PREFIX)
             && !tools::self_development::profile_permitted(
                 ctx.self_development_profile.as_deref().unwrap_or_default(),

@@ -771,7 +771,8 @@ fn registry_from_specs(specs: &[ToolSpec], mutation_allowed: bool) -> Vec<ToolRe
             let mutation = is_mutation_tool(&name);
             let mandatory = MANDATORY_CAPABILITY_MARKERS
                 .iter()
-                .any(|marker| name.contains(marker));
+                .any(|marker| name.contains(marker))
+                || matches!(name.as_str(), "tool_search" | "tool_describe");
             // Delivery требует хотя бы один инструмент изменения файла, и
             // порог `tool_schema_reserve` не должен вытеснять оба в пользу
             // дополнительных read-only схем. Флаг действует только для уже

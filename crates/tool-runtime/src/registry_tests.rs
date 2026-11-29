@@ -145,6 +145,42 @@ fn canonical_tool_ids_follow_the_agent_lexicon() {
 }
 
 #[test]
+fn dry_run_preview_is_side_effect_free_and_contains_edit_diff() {
+    let result = dry_run_preview(
+        "edit",
+        &serde_json::json!({
+            "path": "src/lib.rs",
+            "old_text": "old",
+            "new_text": "new",
+            "expected_hash": "abc",
+            "dry_run": true
+        }),
+    );
+
+    assert_eq!(result.structured["dry_run"], true);
+    assert_eq!(result.structured["side_effects"], "none");
+    assert!(result.structured["diff"]
+        .as_str()
+        .unwrap_or_default()
+        .contains("+new"));
+}
+
+#[test]
+fn dry_run_preview_includes_command_without_executing_it() {
+    let result = dry_run_preview(
+        "bash",
+        &serde_json::json!({
+            "program": "git",
+            "args": ["status", "--short"],
+            "dry_run": true
+        }),
+    );
+
+    assert_eq!(result.structured["command_preview"], "git");
+    assert!(!result.output.contains("executed"));
+}
+
+#[test]
 fn git_action_tools_name_their_action() {
     let registry = ToolRegistry::bootstrap();
     let names = registry
@@ -369,6 +405,8 @@ fn bootstrap_registers_read() {
         "logs_tail",
         "mcp_call",
         "memory_search",
+        "tool_search",
+        "tool_describe",
         "bash",
         "run_script",
         "workflow_get_catalog",
