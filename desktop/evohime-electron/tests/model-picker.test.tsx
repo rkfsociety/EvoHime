@@ -350,6 +350,8 @@ describe('model picker', () => {
     render(
       <ModelPicker
         connection="connected"
+        provider="openai_compatible"
+        profileId="groq"
         events={[event('model.catalog', {
           mode: 'free',
           models: [],
@@ -364,12 +366,42 @@ describe('model picker', () => {
     )
 
     expect(await screen.findByText('Профиль Core: groq')).toBeTruthy()
+    // The catalogue must be asked for that vendor, not for whichever profile
+    // happens to be active in settings.
+    await waitFor(() => expect(calls).toContainEqual({
+      command: 'core.listModelCatalog',
+      payload: { mode: 'free', provider: 'openai_compatible', profileId: 'groq' }
+    }))
     await userEvent.type(await screen.findByLabelText('Model ID'), 'manual/model-id')
     await userEvent.click(screen.getByRole('button', { name: 'Использовать эту модель' }))
     await waitFor(() => expect(calls).toContainEqual({
       command: 'core.selectModel',
       payload: { model: 'manual/model-id' }
     }))
+  })
+
+  it('ignores a broadcast catalogue of another vendor', async () => {
+    render(
+      <ModelPicker
+        connection="connected"
+        provider="openai_compatible"
+        profileId="deepseek"
+        events={[event('model.catalog', {
+          mode: 'free',
+          models: ['grok-4.1'],
+          provider_catalog: {
+            provider: { id: 'xai', profile_id: 'xai', transport: 'openai_compatible' },
+            catalog: { state: 'fresh' }
+          }
+        })]}
+        use="text"
+      />
+    )
+
+    // Another vendor's answer must not populate this dropdown; the composer
+    // stays on its loading state until its own route answers.
+    expect(await screen.findByRole('button', { name: /Модель/ })).toBeTruthy()
+    expect(screen.queryByText('grok-4.1')).toBeNull()
   })
 
   it('points at the key when the catalogue could not be read', async () => {
@@ -514,6 +546,55 @@ describe('model picker', () => {
 
       const catalogCalls = calls.filter((call) => call.command === 'core.listModelCatalog')
       expect(catalogCalls.length).toBeGreaterThanOrEqual(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('reports a reason instead of a stuck loading label when Core answers with nothing', async () => {
+    render(
+      <ModelPicker
+        connection="connected"
+        provider="openai_compatible"
+        profileId="deepseek"
+        events={[event('model.catalog', {
+          mode: 'paid',
+          models: [],
+          provider_catalog: {
+            provider: { id: 'deepseek', profile_id: 'deepseek', transport: 'openai_compatible', credential_status: 'needs_credential' },
+            catalog: { state: 'unobserved' }
+          }
+        })]}
+      />
+    )
+
+    expect(await screen.findByText(/нет сохранённого ключа/i)).toBeTruthy()
+    expect(screen.queryByText(/загрузка моделей/i)).toBeNull()
+  })
+
+  it('stops showing a loading state when Core never answers the catalogue', async () => {
+    vi.useFakeTimers()
+    try {
+      render(<ModelPicker connection="connected" provider="literouter" events={[]} />)
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0)
+      })
+      expect(screen.getByRole('button', { name: /Модель/ }).textContent).toContain('загрузка моделей')
+
+      // Core answers the catalogue with an event, so a lost answer used to
+      // leave the composer on the loading label forever. Automatic retries
+      // keep the loading label for a while, but the state is now bounded:
+      // silence eventually turns into a reported catalogue failure.
+      let text = ''
+      for (let step = 0; step < 120 && !text.includes('Модели не загрузились'); step += 1) {
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(1000)
+        })
+        text = screen.queryAllByRole('status').map((node) => node.textContent ?? '').join(' ')
+      }
+
+      expect(text).toContain('Модели не загрузились')
     } finally {
       vi.useRealTimers()
     }

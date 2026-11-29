@@ -339,8 +339,15 @@ export function ProviderForm({ connection = 'starting', events = [] }: ProviderF
 
   useEffect(() => {
     if (!api || !['connected', 'replaying', 'resyncing'].includes(connection)) return
-    void api.invoke('core.listModelCatalog', { mode: tier, provider })
-  }, [api, connection, provider, tier])
+    // The settings tab shows one vendor of the OpenAI-compatible transport, so
+    // the catalogue request must name that vendor instead of letting Core
+    // answer for whichever profile happens to be active.
+    void api.invoke('core.listModelCatalog', {
+      mode: tier,
+      provider,
+      ...(provider === 'openai_compatible' && profileId ? { profileId } : {})
+    })
+  }, [api, connection, profileId, provider, tier])
 
   useEffect(() => {
     const event = events.find((item) => item.eventType === 'free_access.probe')

@@ -1,7 +1,7 @@
 import { formatTime, translate, useAppLocale } from './i18n'
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
-import { HIVE_SYSTEM_CHAT_ID, type ChatIsolationMode, type ChatMessage, type ChatProviderMode, type ChatRecord, type ChatSessionSettings, type ChatThinkingLevel, type ConnectionState, type CoreEvent } from '@shared/api'
+import { HIVE_SYSTEM_CHAT_ID, type ChatIsolationMode, type ChatMessage, type ChatProviderMode, type ChatRecord, type ChatSessionSettings, type ChatThinkingLevel, type ConnectionState, type CoreEvent, type ProviderProfileId } from '@shared/api'
 
 import { useShellApi } from './shell-api'
 import { ModelPicker } from './ModelPicker'
@@ -13,7 +13,7 @@ import { RecoveryBanner } from './RecoveryBanner'
 import { PermissionModePicker } from './PermissionModePicker'
 import { IsolationModePicker } from './IsolationModePicker'
 import { RoutingStatus } from './RoutingStatus'
-import { ChatProviderPicker } from './ChatProviderPicker'
+import { ChatProviderPicker, chatProviderOptionKey, parseChatProviderOptionKey } from './ChatProviderPicker'
 import { useProviderState } from './provider-state'
 import { PinnedGoalBar } from './PinnedGoalBar'
 import { HumanChatQuestions } from './HumanWorkItemsPanel'
@@ -40,6 +40,18 @@ const TIMELINE_WINDOW_OVERSCAN = 16
 const TIMELINE_ITEM_HEIGHT_ESTIMATE_PX = 72
 const TIMELINE_BOTTOM_THRESHOLD_PX = 48
 const MAX_COMPOSER_HEIGHT_PX = 200
+const CHAT_PROVIDER_STORAGE_KEY = 'evohime.chat-provider-mode'
+
+/**
+ * Storage key for the model remembered for one composer route.
+ *
+ * The vendor profile belongs to the key: DeepSeek, Rout and OpenAI share the
+ * OpenAI-compatible transport but never the same model ids.
+ */
+function chatModelStorageKey(provider: ChatProviderMode, profileId?: ProviderProfileId | null): string {
+  return `evohime.chat-model.${chatProviderOptionKey(provider, profileId)}`
+}
+
 interface ComposerAttachment {
   readonly name: string
   readonly relativePath: string
@@ -191,18 +203,17 @@ export function TaskTimeline({
   const [commandError, setCommandError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const { summary: providerSummary, apply: applyProviderSummary } = useProviderState()
-  const [providerMode, setProviderMode] = useState<ChatProviderMode>(() => {
-    const stored = window.localStorage.getItem('evohime.chat-provider-mode')
-    return stored === 'codex_cli' || stored === 'openai_compatible' || stored === 'openai_responses' || stored === 'literouter' || stored === 'ollama'
-      ? stored
-      : 'literouter'
-  })
+  const [providerMode, setProviderMode] = useState<ChatProviderMode>(() => (
+    parseChatProviderOptionKey(window.localStorage.getItem(CHAT_PROVIDER_STORAGE_KEY))?.provider ?? 'literouter'
+  ))
+  const [chatProfileId, setChatProfileId] = useState<ProviderProfileId | null>(() => (
+    parseChatProviderOptionKey(window.localStorage.getItem(CHAT_PROVIDER_STORAGE_KEY))?.profileId ?? null
+  ))
   const [chatModel, setChatModel] = useState(() => {
-    const storedProvider = window.localStorage.getItem('evohime.chat-provider-mode')
-    const initialProvider = storedProvider === 'codex_cli' || storedProvider === 'openai_compatible' || storedProvider === 'openai_responses' || storedProvider === 'literouter' || storedProvider === 'ollama'
-      ? storedProvider
-      : 'literouter'
-    return window.localStorage.getItem(`evohime.chat-model.${initialProvider}`) ?? ''
+    const stored = window.localStorage.getItem(CHAT_PROVIDER_STORAGE_KEY)
+    const initialKey = parseChatProviderOptionKey(stored)
+    const initialProvider = initialKey?.provider ?? 'literouter'
+    return window.localStorage.getItem(chatModelStorageKey(initialProvider, initialKey?.profileId)) ?? ''
   })
   const [chatIsolationMode, setChatIsolationMode] = useState<ChatIsolationMode>('shared_workspace')
   const [chatThinkingLevel, setChatThinkingLevel] = useState<ChatThinkingLevel>(() => {
@@ -247,6 +258,7 @@ export function TaskTimeline({
     if (!chat) return
     if (chat.session?.provider) {
       setProviderMode(chat.session.provider)
+      setChatProfileId(chat.session.provider === 'openai_compatible' ? (chat.session.profileId ?? null) : null)
     }
     if (chat.session?.model) {
       setChatModel(chat.session.model)
@@ -257,12 +269,17 @@ export function TaskTimeline({
     if (chat.session?.reasoningEffort) {
       setChatThinkingLevel(chat.session.reasoningEffort)
     }
-  }, [chat?.id, chat?.session?.isolationMode, chat?.session?.model, chat?.session?.provider, chat?.session?.reasoningEffort])
+  }, [chat?.id, chat?.session?.isolationMode, chat?.session?.model, chat?.session?.profileId, chat?.session?.provider, chat?.session?.reasoningEffort])
 
   const persistChatSession = useCallback(
     (patch: Partial<ChatSessionSettings>) => {
+      const provider = patch.provider ?? providerMode
+      const profileId = patch.provider === undefined
+        ? chatProfileId
+        : (patch.profileId ?? null)
       const nextSession: ChatSessionSettings = {
-        ...(providerMode !== 'codex_cli' ? { provider: providerMode } : {}),
+        ...(provider !== 'codex_cli' ? { provider } : {}),
+        ...(provider === 'openai_compatible' && profileId ? { profileId } : {}),
         ...(chatModel.length > 0 ? { model: chatModel } : {}),
         ...(chatIsolationMode ? { isolationMode: chatIsolationMode } : {}),
         ...(chatThinkingLevel ? { reasoningEffort: chatThinkingLevel } : {}),
@@ -273,45 +290,86 @@ export function TaskTimeline({
         if (outcome.ok && outcome.value) setChat(outcome.value)
       })
     },
-    [api, chatId, chatIsolationMode, chatModel, chatThinkingLevel, providerMode]
+    [api, chatId, chatIsolationMode, chatModel, chatProfileId, chatThinkingLevel, providerMode]
+  )
+
+  // Mirrors the shell-side rule: a provider becomes the active API profile
+  // only once its key is stored. An unconfigured choice is still allowed in
+  // the composer — it just must not reach provider.select, which rejects it.
+  //
+  // The vendor profile is part of the question: three keys can share the
+  // OpenAI-compatible transport while only one of them is stored.
+  const routeConfigured = useCallback(
+    (mode: ChatProviderMode, profileId?: ProviderProfileId | null): boolean => {
+      if (mode === 'codex_cli') return true
+      if (mode === 'openai_compatible' && profileId) {
+        const profile = providerSummary?.compatibleProfiles?.[profileId]
+          ?? (providerSummary?.provider === 'openai_compatible' && providerSummary.profileId === profileId
+            ? providerSummary.profiles.openai_compatible
+            : undefined)
+        return profile?.configured === true
+      }
+      return providerSummary?.profiles?.[mode]?.configured === true
+    },
+    [providerSummary]
   )
 
   const handleChatProviderChange = useCallback(
-    (next: ChatProviderMode) => {
+    (next: ChatProviderMode, nextProfileId?: ProviderProfileId) => {
+      const profileId = next === 'openai_compatible' ? (nextProfileId ?? null) : null
       setProviderMode(next)
-      window.localStorage.setItem('evohime.chat-provider-mode', next)
-      const remembered =
-        window.localStorage.getItem(`evohime.chat-model.${next}`) ??
-        (next !== 'codex_cli' ? (providerSummary?.profiles?.[next]?.model ?? '') : '')
+      setChatProfileId(profileId)
+      window.localStorage.setItem(CHAT_PROVIDER_STORAGE_KEY, chatProviderOptionKey(next, profileId))
+      const stored = window.localStorage.getItem(chatModelStorageKey(next, profileId))
+      const profileModel = next === 'openai_compatible'
+        ? (profileId ? providerSummary?.compatibleProfiles?.[profileId]?.model : undefined)
+          ?? providerSummary?.profiles?.openai_compatible?.model
+        : next !== 'codex_cli'
+          ? providerSummary?.profiles?.[next]?.model
+          : undefined
+      const remembered = stored ?? profileModel ?? ''
       setChatModel(remembered)
-      if (next !== 'codex_cli' && api) {
-        void api.invoke('provider.select', { provider: next }).then((outcome) => {
+      const configured = routeConfigured(next, profileId)
+      if (next !== 'codex_cli' && !configured) {
+        setComposerNotice(translate('Провайдер выбран, но ключа нет — добавь его в настройках.'))
+      } else {
+        setComposerNotice(null)
+      }
+      // An unconfigured route still runs the next task, so the chat keeps it;
+      // only the global API profile switch waits for a stored key.
+      if (next !== 'codex_cli' && api && configured) {
+        void api.invoke('provider.select', {
+          provider: next,
+          ...(profileId ? { profileId } : {})
+        }).then((outcome) => {
           if (outcome.ok) applyProviderSummary(outcome.value.summary)
         })
       }
       if (next !== 'codex_cli') {
-        persistChatSession({ provider: next, model: remembered })
+        persistChatSession({ provider: next, model: remembered, ...(profileId ? { profileId } : {}) })
       }
     },
-    [api, applyProviderSummary, persistChatSession, providerSummary?.profiles]
+    [api, applyProviderSummary, persistChatSession, routeConfigured, providerSummary?.compatibleProfiles, providerSummary?.profiles]
   )
 
   const handleChatModelChange = useCallback(
     (nextModel: string) => {
       setChatModel(nextModel)
       if (nextModel.length > 0) {
-        window.localStorage.setItem(`evohime.chat-model.${providerMode}`, nextModel)
+        window.localStorage.setItem(chatModelStorageKey(providerMode, chatProfileId), nextModel)
         if (api) {
           if (providerMode === 'codex_cli') {
             void api.invoke('codex.selectModel', { model: nextModel })
-          } else {
+          } else if (routeConfigured(providerMode, chatProfileId)) {
+            // Core persists the selection for its active route. A route still
+            // waiting for a key has no active counterpart there.
             void api.invoke('core.selectModel', { model: nextModel })
           }
         }
       }
       persistChatSession({ model: nextModel })
     },
-    [api, persistChatSession, providerMode]
+    [api, chatProfileId, persistChatSession, providerMode, routeConfigured]
   )
 
   const handleChatIsolationChange = useCallback(
@@ -678,6 +736,7 @@ export function TaskTimeline({
       preferredRouteHint: conversationLog.conversationId === HIVE_SYSTEM_CHAT_ID ? 'hive' : (providerMode === 'codex_cli' ? 'codex_cli' : 'cloud'),
       executionKind: conversationLog.conversationId === HIVE_SYSTEM_CHAT_ID ? 'dialogue' : (providerMode === 'codex_cli' ? 'coding' : 'dialogue'),
       ...(providerMode !== 'codex_cli' ? { provider: providerMode } : {}),
+      ...(providerMode === 'openai_compatible' && chatProfileId ? { profileId: chatProfileId } : {}),
       ...(chatModel.length > 0 ? { model: chatModel } : {}),
       ...(chatIsolationMode === 'isolated_worktree' ? { isolationMode: chatIsolationMode } : {}),
       ...(chatThinkingLevel !== 'auto' ? { reasoningEffort: chatThinkingLevel } : {})
@@ -686,7 +745,7 @@ export function TaskTimeline({
       setConversationProjection((current) => current ? markOptimisticFailed(current, clientMessageId) : current)
       setCommandError(outcome.message)
     }
-  }, [api, chatIsolationMode, chatModel, chatThinkingLevel, conversationLog, providerMode, setConversationProjection, workspace])
+  }, [api, chatIsolationMode, chatModel, chatProfileId, chatThinkingLevel, conversationLog, providerMode, setConversationProjection, workspace])
 
   const running = activeTaskId !== null && (startingTaskId === activeTaskId || !finished)
 
@@ -847,6 +906,7 @@ export function TaskTimeline({
       let initialChat = created.value
       const initialSession: ChatSessionSettings = {
         ...(providerMode !== 'codex_cli' ? { provider: providerMode } : {}),
+        ...(providerMode === 'openai_compatible' && chatProfileId ? { profileId: chatProfileId } : {}),
         ...(chatModel.length > 0 ? { model: chatModel } : {}),
         ...(chatIsolationMode ? { isolationMode: chatIsolationMode } : {}),
         ...(chatThinkingLevel ? { reasoningEffort: chatThinkingLevel } : {})
@@ -874,6 +934,7 @@ export function TaskTimeline({
       preferredRouteHint: targetChatId === HIVE_SYSTEM_CHAT_ID ? 'hive' : (providerMode === 'codex_cli' ? 'codex_cli' : 'cloud'),
       executionKind: targetChatId === HIVE_SYSTEM_CHAT_ID ? 'dialogue' : (providerMode === 'codex_cli' ? 'coding' : 'dialogue'),
       ...(providerMode !== 'codex_cli' ? { provider: providerMode } : {}),
+      ...(providerMode === 'openai_compatible' && chatProfileId ? { profileId: chatProfileId } : {}),
       ...(chatModel.length > 0 ? { model: chatModel } : {}),
       ...(chatIsolationMode === 'isolated_worktree' ? { isolationMode: chatIsolationMode } : {}),
       ...(chatThinkingLevel !== 'auto' ? { reasoningEffort: chatThinkingLevel } : {}),
@@ -906,7 +967,7 @@ export function TaskTimeline({
       await api.invoke('core.stopTask', { taskId: nextTaskId })
     }
     return true
-  }, [api, chatId, chatIsolationMode, chatModel, chatThinkingLevel, onChatOpened, onChatTouched, providerMode, setConversationProjection, workspace])
+  }, [api, chatId, chatIsolationMode, chatModel, chatProfileId, chatThinkingLevel, onChatOpened, onChatTouched, providerMode, setConversationProjection, workspace])
 
   const start = useCallback(async () => {
     if (!api || (prompt.trim().length === 0 && (attachments.length === 0 || goalMode))) return
@@ -1248,6 +1309,7 @@ export function TaskTimeline({
                   perChat
                   connection={connection}
                   value={providerMode}
+                  profileId={chatProfileId}
                   onChange={handleChatProviderChange}
                   disabled={busy}
                 />
@@ -1258,6 +1320,7 @@ export function TaskTimeline({
                   connection={connection}
                   events={events}
                   provider={providerMode}
+                  profileId={chatProfileId}
                   selectedModel={chatModel}
                   onSelectChatModel={handleChatModelChange}
                   thinkingLevel={chatThinkingLevel}

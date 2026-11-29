@@ -1,7 +1,7 @@
 import { translate } from './i18n'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
-import type { ChatProviderMode, ChatThinkingLevel, ConnectionState, CoreEvent, CodexModel, CodexRateLimit, ModelTier } from '@shared/api'
+import type { ChatProviderMode, ChatThinkingLevel, ConnectionState, CoreEvent, CodexModel, CodexRateLimit, ModelTier, ProviderProfileId } from '@shared/api'
 
 import { useShellApi } from './shell-api'
 import { CodexRateLimits } from './CodexRateLimits'
@@ -29,7 +29,13 @@ const CONNECTED_STATES: readonly ConnectionState[] = ['connected', 'replaying', 
 export interface ModelPickerProps {
   readonly connection: ConnectionState
   readonly events: readonly CoreEvent[]
-  readonly provider: ChatProviderMode
+  readonly provider?: ChatProviderMode
+  /**
+   * Vendor profile of the OpenAI-compatible transport. Without it the
+   * catalogue request falls back to whichever profile is active in settings,
+   * which is a different vendor than the one the composer shows.
+   */
+  readonly profileId?: ProviderProfileId | null
   readonly use?: ModelUse
   readonly onModelChange?: (model: string) => void
   readonly selectedModel?: string
@@ -53,6 +59,12 @@ function thinkingLevelShortLabel(level: ChatThinkingLevel): string {
 
 const MAX_CATALOG_AUTO_RETRIES = 3
 const CATALOG_RETRY_BASE_MS = 3000
+// If Core never answers the catalogue request (a request lost during startup
+// replay, a dropped connection, a full command queue), the composer must not
+// sit on «загрузка моделей…» forever: the watchdog converts the silence into
+// the same retry path as a reported catalogue error.
+const CATALOG_WATCHDOG_MS = 8000
+const CATALOG_SILENCE_ERROR = 'Модели не загрузились — Core не ответил'
 const FAVORITE_MODELS_STORAGE_KEY = 'evohime.favorite-models.v1'
 
 function loadFavoriteModels(): ReadonlySet<string> {
@@ -79,11 +91,15 @@ function isPermanentAuthFailure(status: CatalogStatus | null): boolean {
   if (!status) return false
   return status.failureCode === 'unauthorized'
     || status.failureCode === 'invalid_api_key'
+    // Core reports a route without a key as `needs_credential` and a rejected
+    // key as `rejected`. Retrying those only delays the hint the user needs.
+    || status.credentialStatus === 'needs_credential'
+    || status.credentialStatus === 'rejected'
     || status.credentialStatus === 'missing'
     || status.credentialStatus === 'invalid'
 }
 
-export function ModelPicker({ connection, events, provider = 'literouter', use = 'agent', onModelChange, selectedModel, onSelectChatModel, thinkingLevel = 'auto', onSelectThinkingLevel, disabled = false }: ModelPickerProps & { readonly provider?: ChatProviderMode }): React.JSX.Element | null {
+export function ModelPicker({ connection, events, provider = 'literouter', profileId = null, use = 'agent', onModelChange, selectedModel, onSelectChatModel, thinkingLevel = 'auto', onSelectThinkingLevel, disabled = false }: ModelPickerProps): React.JSX.Element | null {
   const api = useShellApi()
   const { shared, summary } = useProviderState()
   const connected = CONNECTED_STATES.includes(connection)
@@ -101,8 +117,13 @@ export function ModelPicker({ connection, events, provider = 'literouter', use =
   const [catalogStatus, setCatalogStatus] = useState<CatalogStatus | null>(null)
   const [catalogRetryCount, setCatalogRetryCount] = useState(0)
   const [configLoaded, setConfigLoaded] = useState(false)
+  // Whether Core answered for this route at all. An empty answer is a real
+  // result, not a pending request: the picker must report it instead of
+  // sitting on the loading label forever.
+  const [catalogLoaded, setCatalogLoaded] = useState(false)
   const pendingSelection = useRef<string | null>(null)
   const autoSelectionBlocked = useRef(false)
+  const catalogAnswered = useRef(false)
   const onModelChangeRef = useRef(onModelChange)
   onModelChangeRef.current = onModelChange
   const selectedModelRef = useRef(selectedModel)
@@ -123,25 +144,39 @@ export function ModelPicker({ connection, events, provider = 'literouter', use =
     setCatalogStatus(null)
     setCatalogRetryCount(0)
     setConfigLoaded(false)
+    setCatalogLoaded(false)
     pendingSelection.current = null
     autoSelectionBlocked.current = false
+    catalogAnswered.current = false
     // A chat-scoped picker receives its model from chat.session.model. Resetting
     // the global picker here must not clear the model persisted for the chat
     // during mount, reconnect, or a provider catalogue refresh.
     if (!chatScoped) onModelChangeRef.current?.('')
-  }, [chatScoped, provider])
+  }, [chatScoped, profileId, provider])
 
   useEffect(() => {
     if (shared || !api || provider === 'codex_cli') return
     void api.invoke('provider.get', {}).then((outcome) => {
       if (outcome.ok) setFallbackTier(outcome.value.tier === 'paid' ? 'paid' : 'free')
+      // Without a snapshot there is no tier to ask for, and the picker would
+      // stay on «загрузка моделей…» forever. Ask Core for its free catalogue
+      // instead: Core answers with whatever the route actually offers.
+      else setFallbackTier('free')
     })
   }, [api, provider, shared])
 
+  // A compatible vendor keeps its own tier: comparing only the transport would
+  // read the tier of whichever profile happens to be active in settings.
+  const activeProfileMatches = provider !== 'openai_compatible'
+    || (profileId ?? null) === (summary?.provider === 'openai_compatible' ? (summary.profileId ?? null) : null)
   const tier = shared && provider !== 'codex_cli'
-    ? (summary?.provider === provider
+    ? (summary?.provider === provider && activeProfileMatches
         ? summary.tier
-        : (summary?.profiles?.[provider]?.tier ?? null))
+        : (provider === 'openai_compatible' && profileId
+            ? (summary?.compatibleProfiles?.[profileId]?.tier
+                ?? summary?.profiles?.openai_compatible?.tier
+                ?? null)
+            : (summary?.profiles?.[provider]?.tier ?? null)))
     : fallbackTier
 
   useEffect(() => {
@@ -151,9 +186,33 @@ export function ModelPicker({ connection, events, provider = 'literouter', use =
 
   useEffect(() => {
     if (!api || !connected || provider === 'codex_cli' || tier === null) return
-    void api.invoke('core.listModelCatalog', { mode: tier, provider })
+    catalogAnswered.current = false
+    void api.invoke('core.listModelCatalog', catalogRequest(tier, provider, profileId))
     void api.invoke('core.getModelConfig', {})
-  }, [api, connected, provider, tier])
+  }, [api, connected, profileId, provider, tier])
+
+  // Core answers the catalogue through an event, not through the command
+  // result. A lost answer — replayed startup, dropped link, saturated command
+  // queue — used to leave the composer on «загрузка моделей…» indefinitely, so
+  // sustained silence becomes a regular catalogue failure and joins the retry
+  // path above.
+  useEffect(() => {
+    if (!connected || provider === 'codex_cli' || tier === null) return
+    const timer = window.setTimeout(() => {
+      if (catalogAnswered.current) return
+      // A previous route may have left a healthy status behind; silence on the
+      // new route is its own failure, so it must not be masked by that value.
+      setCatalogStatus({
+        state: 'unavailable',
+        credentialStatus: null,
+        failureCode: 'timeout',
+        configuredModelEligible: null,
+        providerIdentity: null
+      })
+      setError(CATALOG_SILENCE_ERROR)
+    }, CATALOG_WATCHDOG_MS)
+    return () => window.clearTimeout(timer)
+  }, [catalogRetryCount, connected, profileId, provider, tier])
 
   useEffect(() => {
     if (!api || !connected || provider !== 'codex_cli') return
@@ -173,7 +232,6 @@ export function ModelPicker({ connection, events, provider = 'literouter', use =
   const catalog = useMemo(() => latest(events, 'model.catalog'), [events])
   const config = useMemo(() => latest(events, 'model.config'), [events])
   const selectionRejection = useMemo(() => latest(events, 'model.select.rejected'), [events])
-
   // Core answers a rejected selection with a typed event instead of closing the
   // IPC connection. Only react to it while this picker is waiting for its own
   // selection: replayed history must not surface a stale rejection as a fresh
@@ -197,6 +255,12 @@ export function ModelPicker({ connection, events, provider = 'literouter', use =
     if (provider === 'codex_cli') return
     if (!catalog) return
     const parsed = parseJson(catalog.payload)
+    // Every catalogue answer is broadcast to all pickers. Settings, the
+    // operations panel and the composer ask for different routes, so an event
+    // of another vendor must not overwrite this picker's list.
+    if (!catalogMatchesScope(parsed, provider, profileId)) return
+    catalogAnswered.current = true
+    setCatalogLoaded(true)
     const catalogModels = Array.isArray(parsed['models'])
       ? parsed['models'].filter((model): model is string => typeof model === 'string' && model.trim().length > 0)
       : []
@@ -244,7 +308,7 @@ export function ModelPicker({ connection, events, provider = 'literouter', use =
       ? catalogProjection['configured_model_eligible']
       : null
     setCatalogStatus(state ? { state, credentialStatus, failureCode, configuredModelEligible, providerIdentity } : null)
-  }, [catalog, chatScoped, current, provider, use])
+  }, [catalog, chatScoped, current, profileId, provider, use])
 
   useEffect(() => {
     if (provider === 'codex_cli') return
@@ -356,10 +420,10 @@ export function ModelPicker({ connection, events, provider = 'literouter', use =
     const delayMs = CATALOG_RETRY_BASE_MS * (2 ** catalogRetryCount)
     const timer = window.setTimeout(() => {
       setCatalogRetryCount((count) => count + 1)
-      void api.invoke('core.listModelCatalog', { mode: tier, provider })
+      void api.invoke('core.listModelCatalog', catalogRequest(tier, provider, profileId))
     }, delayMs)
     return () => window.clearTimeout(timer)
-  }, [api, catalogRetryCount, error, provider, retryingCatalog, tier])
+  }, [api, catalogRetryCount, error, profileId, provider, retryingCatalog, tier])
 
   if (!connected) {
     return null
@@ -375,14 +439,28 @@ export function ModelPicker({ connection, events, provider = 'literouter', use =
 
   if (error !== null && !discoveryUnsupported) {
     // A catalogue failure is almost always a missing or rejected key; say so
-    // where the user is, instead of leaving an empty dropdown.
+    // where the user is, instead of leaving an empty dropdown. Silence of Core
+    // is a different problem and must not send the user to the key settings.
     return (
       <span className="model-picker model-picker--error" role="status">
         {translate(catalogStatus?.failureCode === 'model_not_found'
           ? translate("Модель не найдена у провайдера — выбери доступную модель")
           : provider === 'ollama'
             ? translate("Модели недоступны — запусти Ollama")
-            : translate("Модели недоступны — проверь ключ в настройках"))}
+            : catalogStatus?.failureCode === 'timeout'
+              ? translate(CATALOG_SILENCE_ERROR)
+              : translate("Модели недоступны — проверь ключ в настройках"))}
+      </span>
+    )
+  }
+
+  if (provider !== 'codex_cli' && catalogLoaded && models.length === 0 && !discoveryUnsupported) {
+    // Core answered the route with nothing to pick from. A disabled dropdown
+    // labelled «загрузка моделей…» looks like a stuck request, so report the
+    // real reason instead.
+    return (
+      <span className="model-picker model-picker--error" role="status">
+        {translate(emptyCatalogReason(catalogStatus, profileId))}
       </span>
     )
   }
@@ -492,6 +570,7 @@ interface CatalogStatus {
 
 function catalogStatusLabel(status: CatalogStatus): string {
   if (status.failureCode === 'model_not_found') return 'Каталог: модель не найдена у провайдера'
+  if (status.failureCode === 'timeout') return 'Каталог: Core не ответил'
   if (status.credentialStatus === 'needs_credential') return 'Каталог: нужен ключ'
   if (status.credentialStatus === 'rejected') return 'Каталог: ключ отклонён'
   switch (status.state) {
@@ -504,6 +583,26 @@ function catalogStatusLabel(status: CatalogStatus): string {
     case 'unobserved': return 'Каталог ещё не проверен'
     default: return 'Каталог: состояние неизвестно'
   }
+}
+
+/**
+ * Why Core answered a route with an empty catalogue.
+ *
+ * An empty list is not an error in the payload: the route simply has nothing
+ * to offer. The reason matters, because «add a key» is wrong advice for a
+ * route whose provider has no models at all.
+ */
+function emptyCatalogReason(status: CatalogStatus | null, profileId: ProviderProfileId | null): string {
+  if (status?.credentialStatus === 'needs_credential') {
+    return profileId
+      ? 'У этого провайдера нет сохранённого ключа — добавь его в настройках'
+      : 'У провайдера нет сохранённого ключа — добавь его в настройках'
+  }
+  if (status?.credentialStatus === 'rejected' || status?.state === 'credential_rejected') {
+    return 'Провайдер отклонил ключ — проверь его в настройках'
+  }
+  if (status?.state === 'unavailable') return 'Провайдер не отдал список моделей — проверь ключ в настройках'
+  return 'Провайдер вернул пустой список моделей для выбранного тарифа'
 }
 
 /**
@@ -662,6 +761,69 @@ function ModelDropdown({ models, current, onSelect, onToggleFavorite, thinkingLe
 function latest(events: readonly CoreEvent[], eventType: string): CoreEvent | null {
   return events.find((event) => event.eventType === eventType) ?? null
 }
+
+/** Provider kinds that answer a catalogue request; Codex keeps its own list. */
+type CatalogProvider = Exclude<ChatProviderMode, 'codex_cli'>
+
+/**
+ * Catalogue request for one composer route.
+ *
+ * Core resolves the profile first: without it the request answers for the
+ * profile active in settings, which is a different vendor whenever several
+ * OpenAI-compatible keys are stored.
+ */
+function catalogRequest(
+  mode: ModelTier,
+  provider: CatalogProvider,
+  profileId: ProviderProfileId | null
+): { mode: ModelTier; provider: CatalogProvider; profileId?: ProviderProfileId } {
+  return {
+    mode,
+    provider,
+    ...(provider === 'openai_compatible' && profileId ? { profileId } : {})
+  }
+}
+
+/**
+ * Whether a broadcast catalogue belongs to this picker's route.
+ *
+ * Settings, the operations panel and the composer ask for different routes,
+ * while Core broadcasts every answer to all listeners. Without this check the
+ * composer shows the models of whichever answer arrived last.
+ */
+function catalogMatchesScope(
+  parsed: Record<string, unknown>,
+  provider: CatalogProvider,
+  profileId: ProviderProfileId | null
+): boolean {
+  const projection = asRecord(parsed['provider_catalog'])
+  const identity = asRecord(projection?.['provider'])
+  const profile = typeof identity?.['profile_id'] === 'string' ? identity['profile_id'] : null
+  const vendor = typeof identity?.['id'] === 'string' ? identity['id'] : null
+  const transport = typeof identity?.['transport'] === 'string' ? identity['transport'] : null
+  const ids = [profile, vendor].filter((value): value is string => value !== null)
+  // An older Core build answers without a projection at all; such an event
+  // carries no route identity and cannot be attributed to another vendor.
+  if (ids.length === 0 && transport === null) return true
+  if (provider === 'openai_compatible') {
+    // Every stored vendor profile is a distinct route with its own model ids.
+    if (profileId !== null) return ids.includes(profileId)
+    // Without an explicit profile Core answers for its default compatible
+    // route. LiteRouter shares the same transport, so the transport alone does
+    // not identify the answer: the vendor id must not belong to a route of
+    // another kind.
+    if (ids.length === 0) return transport === 'openai_compatible'
+    return ids.every((id) => !OTHER_TRANSPORT_IDS.includes(id))
+      || ids.includes('openai_compatible')
+      || ids.includes('custom_openai_compatible')
+  }
+  // LiteRouter, Responses and Ollama report their transport name as their id,
+  // while a compatible vendor reports its own name — never the transport.
+  return ids.includes(provider)
+}
+
+/** Core route ids that belong to a transport other than the compatible one. */
+const OTHER_TRANSPORT_IDS: readonly string[] = ['literouter', 'openai_responses', 'ollama', 'local', 'mock']
 
 function parseJson(payload: string): Record<string, unknown> {
   try {

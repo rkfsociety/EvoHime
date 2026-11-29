@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event'
 import { useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
-import type { ChatProviderMode, CommandOutcome, EvoHimeApiV1, ProviderSummary, RendererCommand } from '../src/shared/api'
+import type { ChatProviderMode, CommandOutcome, EvoHimeApiV1, ProviderProfileId, ProviderSummary, RendererCommand } from '../src/shared/api'
 import { ChatProviderPicker } from '../src/renderer/src/ChatProviderPicker'
 import { ProviderForm } from '../src/renderer/src/ProviderForm'
 import { ProviderStateProvider } from '../src/renderer/src/provider-state'
@@ -29,6 +29,19 @@ function summary(literouterConfigured: boolean): ProviderSummary {
       openai_compatible: { model: '', baseUrl: '', tier: 'free', configured: false },
       openai_responses: { model: '', baseUrl: '', tier: 'free', configured: false },
       ollama: { model: 'llama3.2', baseUrl: 'http://127.0.0.1:11434/v1', tier: 'free', configured: true }
+    }
+  }
+}
+
+/** A snapshot where two vendors share the OpenAI-compatible transport. */
+function summaryWithCompatibleProfiles(): ProviderSummary {
+  const base = summary(true)
+  return {
+    ...base,
+    compatibleProfiles: {
+      deepseek: { model: 'deepseek-chat', baseUrl: 'https://api.deepseek.com/v1', tier: 'paid', configured: true, profileId: 'deepseek' },
+      rout: { model: 'rout-chat', baseUrl: 'https://api.rout.my/v1', tier: 'free', configured: true, profileId: 'rout' },
+      openai: { model: '', baseUrl: 'https://api.openai.com/v1', tier: 'paid', configured: false, profileId: 'openai' }
     }
   }
 }
@@ -112,5 +125,50 @@ describe('shared provider state', () => {
       expect(selected).toContain('codex_cli')
       expect((picker as HTMLSelectElement).value).toBe('codex_cli')
     })
+  })
+
+  it('offers every transport, not only the ones configured in settings', async () => {
+    current = summary(false)
+    render(
+      <ProviderStateProvider>
+        <ChatProviderPicker perChat connection="connected" value="literouter" onChange={() => undefined} />
+      </ProviderStateProvider>
+    )
+
+    const picker = await screen.findByRole('combobox', { name: 'Провайдер задачи' })
+    expect(picker.querySelector('option[value="openai_compatible"]')).toBeTruthy()
+    expect(picker.querySelector('option[value="openai_responses"]')).toBeTruthy()
+    // A route without a stored key stays selectable and says what is missing.
+    const unconfigured = picker.querySelector('option[value="literouter"]')
+    expect(unconfigured?.textContent).toContain('нужен ключ')
+    expect(picker.querySelector('option[value="ollama"]')?.textContent).not.toContain('нужен ключ')
+  })
+
+  it('lists each stored OpenAI-compatible vendor as its own option', async () => {
+    current = summaryWithCompatibleProfiles()
+    const selected: Array<{ provider: ChatProviderMode; profileId?: ProviderProfileId }> = []
+    render(
+      <ProviderStateProvider>
+        <ChatProviderPicker
+          perChat
+          connection="connected"
+          value="openai_compatible"
+          profileId="deepseek"
+          onChange={(provider, profileId) => selected.push({ provider, profileId })}
+        />
+      </ProviderStateProvider>
+    )
+
+    const picker = await screen.findByRole('combobox', { name: 'Провайдер задачи' })
+    await waitFor(() => expect(picker.querySelector('option[value="openai_compatible:deepseek"]')).toBeTruthy())
+    expect(picker.querySelector('option[value="openai_compatible:rout"]')).toBeTruthy()
+    expect(picker.querySelector('option[value="openai_compatible:openai"]')?.textContent).toContain('нужен ключ')
+    expect((picker as HTMLSelectElement).value).toBe('openai_compatible:deepseek')
+
+    await userEvent.selectOptions(picker, 'openai_compatible:rout')
+    await waitFor(() => expect(selected).toContainEqual({ provider: 'openai_compatible', profileId: 'rout' }))
+    // The composer runs the task itself, so it must not switch the global
+    // provider profile behind the user's back.
+    expect(calls.some((call) => call.command === 'provider.select')).toBe(false)
   })
 })
