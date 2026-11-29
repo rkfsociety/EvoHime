@@ -19,7 +19,8 @@ pub const STATUS_TIMEOUT: Duration = Duration::from_secs(10);
 /// Stable registry identifier for repository diff reads.
 pub const DIFF_NAME: &str = "git_diff";
 /// User-facing description of the repository diff tool.
-pub const DIFF_DESCRIPTION: &str = "Show repository diff";
+pub const DIFF_DESCRIPTION: &str =
+    "Show uncommitted changes in the working tree or index. For a specific commit use git_show.";
 /// Permission required to inspect repository diffs.
 pub const DIFF_PERMISSIONS: &[Permission] = &[Permission::GitRead];
 /// Maximum runtime for a repository diff read.
