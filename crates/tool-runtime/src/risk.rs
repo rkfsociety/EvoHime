@@ -40,21 +40,25 @@ pub fn classify_call_risk(tool_name: &str, input: &Value) -> ToolRiskLevel {
         | "git_show"
         | "git_blame"
         | "git_list_changed_files"
-        | "browser_open_page"
-        | "browser_extract"
         | "browser_session_read"
         | "browser_session_screenshot"
-        | "memory_search"
         | "goal_create"
         | "goal_verify"
         | "app_list"
         // `run_analysis` лишь считает по уже переданным аргументам: у него нет
         // ни файловых, ни сетевых, ни shell-прав, а объекты остаются внутри
         // task-scoped kernel-сессии.
-        | "run_analysis"
-        | "web_fetch" => ToolRiskLevel::None,
+        | "run_analysis" => ToolRiskLevel::None,
 
-        "git_pull" | "browser_session_navigate" => ToolRiskLevel::Low,
+        // These tools are read-only, but their BrowserAccess or MemorySearch
+        // permission is Ask by default, so the visible risk must not claim
+        // that approval is impossible.
+        "browser_open_page"
+        | "browser_extract"
+        | "web_fetch"
+        | "memory_search"
+        | "git_pull"
+        | "browser_session_navigate" => ToolRiskLevel::Low,
 
         "write"
         | "edit"
@@ -99,11 +103,8 @@ mod tests {
             "list_dir",
             "git_status",
             "git_diff",
-            "browser_open_page",
-            "browser_extract",
             "browser_session_read",
             "browser_session_screenshot",
-            "memory_search",
             "run_analysis",
         ] {
             assert_eq!(
@@ -115,17 +116,23 @@ mod tests {
     }
 
     #[test]
-    fn classifies_web_fetch_as_none_because_it_is_get_only() {
+    fn classifies_web_fetch_as_low_because_browser_access_requires_approval() {
         // web_fetch's Input struct has no `method` field — it can never mutate.
         assert_eq!(
             classify_call_risk("web_fetch", &json!({"url": "https://example.com"})),
-            ToolRiskLevel::None
+            ToolRiskLevel::Low
         );
     }
 
     #[test]
     fn classifies_low_risk_tools() {
-        for tool in ["git_pull", "browser_session_navigate"] {
+        for tool in [
+            "browser_open_page",
+            "browser_extract",
+            "memory_search",
+            "git_pull",
+            "browser_session_navigate",
+        ] {
             assert_eq!(classify_call_risk(tool, &json!({})), ToolRiskLevel::Low);
         }
     }
