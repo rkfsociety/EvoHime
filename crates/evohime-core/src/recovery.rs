@@ -291,6 +291,89 @@ mod recent_tests {
             "4th identical call inside window must be blocked"
         );
     }
+
+    #[test]
+    fn lifetime_budget_blocks_identical_calls_regardless_of_interleaving() {
+        let mut budget = LifetimeToolCallBudget::new(3);
+        let signature = "filesystem_read:{\"path\":\"a\"}";
+        // The loop is smeared across other distinct calls: the sliding window
+        // would keep allowing these, the lifetime budget must not.
+        for _ in 0..3 {
+            assert!(budget.try_execute(signature));
+            assert!(budget.try_execute("filesystem_search:{\"query\":\"b\"}"));
+        }
+        assert!(
+            !budget.try_execute(signature),
+            "4th identical execution must be blocked"
+        );
+        assert_eq!(budget.executed(signature), 3);
+        assert!(
+            budget.try_execute("filesystem_search:{\"query\":\"c\"}"),
+            "distinct calls must not be affected"
+        );
+    }
+
+    #[test]
+    fn lifetime_budget_resets_after_mutation() {
+        let mut budget = LifetimeToolCallBudget::new(2);
+        let signature = "filesystem_read:{\"path\":\"a\"}";
+        assert!(budget.try_execute(signature));
+        assert!(budget.try_execute(signature));
+        assert!(!budget.try_execute(signature));
+        budget.reset();
+        assert!(
+            budget.try_execute(signature),
+            "re-reading after a mutation must be allowed again"
+        );
+    }
+}
+
+/// Task-lifetime budget for identical tool calls.
+///
+/// `RecentToolCalls` is a sliding window: a loop smeared across other
+/// distinct calls keeps re-qualifying as "new" every time the window slides
+/// past the earlier occurrences. That let a model read the same file with the
+/// same arguments dozens of times. This budget counts executions of each
+/// canonical signature over the whole task and blocks the call once the limit
+/// is reached, regardless of what happened in between.
+pub struct LifetimeToolCallBudget {
+    max_executions: u32,
+    counts: HashMap<String, u32>,
+}
+
+impl LifetimeToolCallBudget {
+    /// Creates a budget allowing at most `max_executions` executions of one call.
+    pub fn new(max_executions: u32) -> Self {
+        Self {
+            max_executions: max_executions.max(1),
+            counts: HashMap::new(),
+        }
+    }
+
+    /// Returns `true` and increments the counter when the call may execute.
+    pub fn try_execute(&mut self, signature: &str) -> bool {
+        let count = self.counts.get(signature).copied().unwrap_or(0);
+        if count >= self.max_executions {
+            return false;
+        }
+        self.counts.insert(signature.to_string(), count + 1);
+        true
+    }
+
+    /// How many times the call has already been executed.
+    pub fn executed(&self, signature: &str) -> u32 {
+        self.counts.get(signature).copied().unwrap_or(0)
+    }
+
+    /// Clears all counters after a successful mutation.
+    ///
+    /// Mirrors [`RecentToolCalls::forget_reads`], but wider: after an edit the
+    /// model legitimately re-reads changed files and re-runs the same test
+    /// command after each new edit, so identical-call counters must not leak
+    /// across the mutation boundary.
+    pub fn reset(&mut self) {
+        self.counts.clear();
+    }
 }
 
 impl ToolOutcome {

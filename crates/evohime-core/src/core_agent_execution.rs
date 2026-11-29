@@ -236,6 +236,20 @@ const ITERATION_LIMIT_FINAL_ANSWER_PROMPT: &str =
 /// step window instead of aborting on the iteration limit.
 const STEP_WINDOW_COOLDOWN: Duration = Duration::from_secs(3);
 
+/// Task-lifetime cap on executing the exact same tool call (same tool and
+/// canonical arguments). The sliding window `RecentToolCalls` only blocks a
+/// tight loop: when the model smears identical reads across other distinct
+/// calls, the window keeps sliding and lets them through again. This budget
+/// counts executions per signature over the whole task, so a read repeated
+/// dozens of times becomes impossible.
+const MAX_IDENTICAL_CALL_EXECUTIONS: u32 = 5;
+
+/// Number of duplicate-call guidances (window duplicates plus lifetime-saturated
+/// calls) after which Core stops feeding the loop and forces a tool-free final
+/// answer on the next step. A successful mutation resets the counter: an edit
+/// proves the task is moving and re-reading changed files is legitimate.
+const DUPLICATE_FORCE_FINAL_CYCLE: u32 = 6;
+
 /// True when the current iteration is the reserved final answer step.
 ///
 /// Bounded runs (`max_iterations < DEFAULT_TOOL_ITERATIONS`) allow
@@ -1683,6 +1697,10 @@ impl ToolAgent {
         // Разрешаем до 3 одинаковых вызовов в окне, чтобы случайная перепроверка
         // (например, повторный git_status) не сбивала модель; блокируем только цикл.
         let mut recent_tool_calls = recovery::RecentToolCalls::with_max_occurrences(8, 3);
+        let mut lifetime_tool_calls =
+            recovery::LifetimeToolCallBudget::new(MAX_IDENTICAL_CALL_EXECUTIONS);
+        let mut duplicate_guidance_cycles = 0_u32;
+        let mut force_final_answer_next = false;
         let mut observed_file_revisions = std::collections::HashMap::<String, String>::new();
         let mut consecutive_failures = HashMap::<String, u32>::new();
         let mut escalation_remaining = HashMap::<String, u32>::new();
@@ -1759,8 +1777,9 @@ impl ToolAgent {
                     _ = cancellation.cancelled() => return Err(AgentRunError::Cancelled),
                 }
             }
-            let final_iteration =
-                !unbounded_steps && iteration_limit_final_answer(iteration, self.max_iterations);
+            let final_iteration = (!unbounded_steps
+                && iteration_limit_final_answer(iteration, self.max_iterations))
+                || force_final_answer_next;
             let has_next_step = unbounded_steps || iteration + 1 < self.max_iterations;
             if final_iteration {
                 // Дополнительный tool-free шаг сверх лимита: инструменты
@@ -1768,6 +1787,18 @@ impl ToolAgent {
                 // собранные данные в ответ. Иначе модель, которая так и не
                 // перестала вызывать инструменты, закрывала задачу голым
                 // лимитом шагов без текста.
+                if force_final_answer_next {
+                    force_final_answer_next = false;
+                    write_model_trace(
+                        "task.duplicate_loop_force_final_answer",
+                        serde_json::json!({
+                            "task_id": task_id,
+                            "iteration": iteration,
+                            "duplicate_guidance_cycles": duplicate_guidance_cycles,
+                            "mutation_done": mutation_done,
+                        }),
+                    );
+                }
                 specs.clear();
                 messages.push(ChatMessage::text(
                     ChatRole::User,
@@ -2205,20 +2236,79 @@ impl ToolAgent {
                 }
             }
             let mut duplicate_tool_call = None;
+            let mut saturated_tool_call: Option<(String, u32)> = None;
             tool_calls.retain(|call| {
-                let is_new = recent_tool_calls.remember(recovery::canonical_call_signature(
-                    &call.name,
-                    &call.arguments,
-                ));
-                if !is_new && duplicate_tool_call.is_none() {
-                    duplicate_tool_call = Some(call.name.clone());
+                let signature = recovery::canonical_call_signature(&call.name, &call.arguments);
+                let is_new = recent_tool_calls.remember(signature.clone());
+                if !is_new {
+                    if duplicate_tool_call.is_none() {
+                        duplicate_tool_call = Some(call.name.clone());
+                    }
+                    return false;
                 }
-                is_new
+                // Скользящее окно пропустило вызов, но за всю задачу он уже
+                // исполнялся предельное число раз: это размазанный цикл, и
+                // повторное исполнение бессмысленно.
+                if !lifetime_tool_calls.try_execute(&signature) {
+                    if saturated_tool_call.is_none() {
+                        saturated_tool_call =
+                            Some((call.name.clone(), lifetime_tool_calls.executed(&signature)));
+                    }
+                    return false;
+                }
+                true
             });
-            if let Some(tool_name) = duplicate_tool_call {
-                let duplicate_guidance = format!(
-                    "Ты уже выполняла точно такой вызов {tool_name}. Его повтор удалён Core. Самостоятельно выбери следующий новый шаг: используй другой подтверждённый путь или filesystem_search, затем продолжи исследование/реализацию. Не повторяй последний вызов и не завершай задачу отчётом."
+            if duplicate_tool_call.is_some() || saturated_tool_call.is_some() {
+                // Счётчик накапливается за задачу и сбрасывается только
+                // успешной мутацией: в размазанном цикле повторы чередуются с
+                // обычными шагами, и сброс на «чистом» шаге никогда бы не дал
+                // счётчику дорасти до лимита.
+                duplicate_guidance_cycles = duplicate_guidance_cycles.saturating_add(1);
+            }
+            let duplicate_loop_escalated = duplicate_guidance_cycles >= DUPLICATE_FORCE_FINAL_CYCLE;
+            if duplicate_loop_escalated && has_next_step && !final_iteration {
+                force_final_answer_next = true;
+                write_model_trace(
+                    "task.duplicate_loop_force_final_scheduled",
+                    serde_json::json!({
+                        "task_id": task_id,
+                        "iteration": iteration,
+                        "duplicate_guidance_cycles": duplicate_guidance_cycles,
+                    }),
                 );
+            }
+            if let Some((tool_name, executed)) = saturated_tool_call {
+                let saturated_guidance = format!(
+                    "Вызов {tool_name} с теми же аргументами уже исполнялся {executed} раз(а) за задачу; его повтор заблокирован Core, потому что это цикл, а не новый шаг. Результаты прежних вызовов уже в истории задачи. Не вызывай его снова: выбери другой осмысленный шаг или, если данных достаточно, верни итог текстом."
+                );
+                if tool_calls.is_empty() && has_next_step {
+                    write_model_trace(
+                        "task.lifetime_duplicate_call_blocked",
+                        serde_json::json!({
+                            "task_id": task_id,
+                            "iteration": iteration,
+                            "tool_name": tool_name,
+                            "executed": executed,
+                        }),
+                    );
+                    if !result.content.trim().is_empty() {
+                        messages.push(ChatMessage::text(ChatRole::Assistant, result.content));
+                    }
+                    messages.push(ChatMessage::text(ChatRole::User, saturated_guidance));
+                    continue;
+                }
+                messages.push(ChatMessage::text(ChatRole::User, saturated_guidance));
+            }
+            if let Some(tool_name) = duplicate_tool_call {
+                let duplicate_guidance = if duplicate_loop_escalated {
+                    format!(
+                        "Ты уже выполняла точно такой вызов {tool_name}, и это не первый повтор за задачу. Следующий шаг будет без инструментов: верни обычным текстом итог по уже собранным данным, явно указав, что осталось несделанным."
+                    )
+                } else {
+                    format!(
+                        "Ты уже выполняла точно такой вызов {tool_name}. Его повтор удалён Core. Самостоятельно выбери следующий новый шаг: используй другой подтверждённый путь или filesystem_search, затем продолжи исследование/реализацию. Не повторяй последний вызов и не завершай задачу отчётом."
+                    )
+                };
                 if tool_calls.is_empty() && has_next_step {
                     write_model_trace(
                         "task.duplicate_tool_call_recovery",
@@ -3278,6 +3368,8 @@ impl ToolAgent {
                     // edit. Drop earlier read-only signatures so the duplicate
                     // guard does not swallow that read.
                     recent_tool_calls.forget_reads();
+                    lifetime_tool_calls.reset();
+                    duplicate_guidance_cycles = 0;
                 }
                 commit_done |= outcome.ok
                     && call.name == DELIVERY_COMMIT_TOOL

@@ -1251,6 +1251,103 @@ mod tests {
     }
 
     #[test]
+    fn identical_read_loop_is_capped_and_forces_a_final_answer() {
+        std::thread::Builder::new()
+            .name("evohime-duplicate-loop-test".into())
+            .stack_size(32 * 1024 * 1024)
+            .spawn(|| {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .expect("test runtime builds")
+                    .block_on(identical_read_loop_is_capped_and_forces_a_final_answer_inner());
+            })
+            .expect("test thread starts")
+            .join()
+            .expect("test thread completes");
+    }
+
+    async fn identical_read_loop_is_capped_and_forces_a_final_answer_inner() {
+        let workspace =
+            std::env::temp_dir().join(format!("evohime-duplicate-loop-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&workspace);
+        std::fs::write(workspace.join("a.txt"), "alpha\nbeta\ngamma").expect("fixture writes");
+        // Размазанный цикл: чередование одинакового чтения и разных поисков.
+        // Скользящее окно допускает такие повторы бесконечно; пожизненный
+        // бюджет обязан остановить их и довести задачу до ответа.
+        let mut sequence = Vec::new();
+        sequence.push(ChatResult {
+            content: "обзор проекта".into(),
+            thinking: None,
+            tool_calls: vec![NativeToolCall {
+                id: "list-0".into(),
+                name: "filesystem_list".into(),
+                arguments: r#"{"path":"."}"#.into(),
+            }],
+            usage: None,
+        });
+        for step in 0..15 {
+            sequence.push(ChatResult {
+                content: "промежуточный шаг".into(),
+                thinking: None,
+                tool_calls: vec![NativeToolCall {
+                    id: format!("read-{step}"),
+                    name: "filesystem_read".into(),
+                    arguments: r#"{"path":"a.txt","limit":80}"#.into(),
+                }],
+                usage: None,
+            });
+            sequence.push(ChatResult {
+                content: "промежуточный шаг".into(),
+                thinking: None,
+                tool_calls: vec![NativeToolCall {
+                    id: format!("search-{step}"),
+                    name: "filesystem_search".into(),
+                    arguments: format!(r#"{{"query":"needle-{step}"}}"#),
+                }],
+                usage: None,
+            });
+        }
+        sequence.push(ChatResult {
+            content: "готово".into(),
+            ..ChatResult::default()
+        });
+        let provider = MockProvider::with_tool_call_sequence("mock", sequence);
+        let agent = ToolAgent::new(
+            Arc::new(ModelGateway::from_provider(Arc::new(provider))),
+            Arc::new(ToolRegistry::bootstrap()),
+        );
+        let (event_tx, mut receiver) = tokio::sync::mpsc::channel(512);
+        let events = EventSink::new(event_tx);
+        let result = agent
+            .run_once(
+                "task-duplicate-loop",
+                "прочитай a.txt и скажи, что внутри",
+                &workspace,
+                &events,
+            )
+            .await
+            .expect("loop task completes with a final answer");
+        let mut read_executions = 0_usize;
+        while let Ok(event) = receiver.try_recv() {
+            if let CoreEvent::ToolStarted { tool_name, .. } = event {
+                if tool_name == "filesystem_read" {
+                    read_executions += 1;
+                }
+            }
+        }
+        assert!(
+            read_executions <= 5,
+            "identical read must be capped by the lifetime budget, got {read_executions}"
+        );
+        // Эскалация обязана завершить задачу до исчерпания скрипта: финальный
+        // ответ приходит как промежуточный текст модели после принудительного
+        // tool-free шага, а не как последний элемент последовательности.
+        assert_eq!(result, "промежуточный шаг");
+        let _ = std::fs::remove_dir_all(workspace);
+    }
+
+    #[test]
     fn recovers_from_workspace_boundary_denial_without_widening_access() {
         std::thread::Builder::new()
             .name("evohime-workspace-boundary-recovery-test".into())
