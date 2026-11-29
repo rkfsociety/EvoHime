@@ -648,6 +648,7 @@ function ModelDropdown({ models, current, onSelect, onToggleFavorite, thinkingLe
         className="model-picker__button"
         aria-label={translate("Модель")}
         aria-expanded={open}
+        title={current || undefined}
         disabled={disabled || models.length === 0}
         onClick={() => {
           setQuery('')
@@ -702,7 +703,7 @@ function ModelDropdown({ models, current, onSelect, onToggleFavorite, thinkingLe
                       setOpen(false)
                     }}
                   >
-                    <span className="model-picker__option-label">{translate(model.label)}</span>
+                    <span className="model-picker__option-label" title={model.value}>{translate(model.label)}</span>
                     {onSelectThinkingLevel && model.value === current ? (
                       <span className="model-picker__option-thinking">{translate(thinkingLevelShortLabel(thinkingLevel))}</span>
                     ) : null}

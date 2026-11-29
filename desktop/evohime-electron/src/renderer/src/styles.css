@@ -2189,7 +2189,10 @@ body {
   z-index: 20;
   display: flex;
   flex-direction: column;
-  width: 320px;
+  /* Model ids are long technical strings. The menu is wider than the button
+     that opens it, and it never grows past the window edge. */
+  width: 380px;
+  max-width: calc(100vw - 24px);
   max-height: 320px;
   padding: 6px;
   background: var(--bg-raised);
@@ -2252,9 +2255,12 @@ body {
 }
 
 .model-picker__option-label {
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
+  /* A truncated id hides the very part that tells similar models apart, so a
+     long name wraps to a second line instead of ending in an ellipsis. */
+  min-width: 0;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  line-height: 1.35;
 }
 
 .model-picker__star {

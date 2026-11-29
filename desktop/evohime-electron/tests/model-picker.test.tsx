@@ -600,6 +600,25 @@ describe('model picker', () => {
     }
   })
 
+  it('keeps a long model id readable instead of cutting it off', async () => {
+    const longId = 'deepseek/deepseek-v4.1-flash-1017:free'
+    render(
+      <ModelPicker
+        connection="connected"
+        events={[event('model.catalog', { mode: 'free', models: [longId] })]}
+        use="text"
+      />
+    )
+
+    await userEvent.click(await screen.findByRole('button', { name: /Модель/ }))
+    const option = screen.getByRole('option', { name: longId })
+    const label = option.querySelector('.model-picker__option-label')
+    // The full id stays in the DOM and in the hover tooltip; the stylesheet
+    // lets it wrap instead of ending in an ellipsis.
+    expect(label?.textContent).toBe(longId)
+    expect(label?.getAttribute('title')).toBe(longId)
+  })
+
   it('selects thinking level from the model picker submenu', async () => {
     const onSelectChatModel = vi.fn()
     const onSelectThinkingLevel = vi.fn()
