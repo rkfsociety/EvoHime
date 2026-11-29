@@ -5,6 +5,7 @@ use std::borrow::Cow;
 pub const LEGACY_TOOL_NAMES: &[&str] = &[
     "agent_run",
     "glob",
+    "list_dir",
     "read",
     "grep",
     "write",
@@ -220,7 +221,10 @@ pub fn parse_natural_tool_intent(content: &str, iteration: usize) -> Option<Nati
             .filter(|value| value.is_object())
             .cloned()
             .unwrap_or(json_body);
-        let arguments = if name == "grep" || arguments.get("path").is_some() {
+        let arguments = if name == "grep"
+            || arguments.get("path").is_some()
+            || arguments.get("pattern").is_some()
+        {
             arguments
         } else {
             serde_json::json!({ "path": "." })
@@ -240,10 +244,18 @@ pub fn parse_natural_tool_intent(content: &str, iteration: usize) -> Option<Nati
         .split('`')
         .nth(1)
         .filter(|value| !value.contains('.'))
-        .unwrap_or(if name == "glob" { "." } else { "" });
-    let arguments = match name {
-        "glob" | "read" => serde_json::json!({ "path": path }),
-        "grep" => serde_json::json!({ "query": path }),
+        .unwrap_or(if matches!(name, "glob" | "list_dir") {
+            "."
+        } else {
+            ""
+        });
+    let (name, arguments) = match name {
+        // A plain textual `glob` call carries only a directory, which is the
+        // listing operation now owned by `list_dir`. Mask-based glob calls go
+        // through the structured JSON branch above and keep their pattern.
+        "glob" => ("list_dir", serde_json::json!({ "path": path })),
+        "list_dir" | "read" => (name, serde_json::json!({ "path": path })),
+        "grep" => (name, serde_json::json!({ "query": path })),
         _ => return None,
     };
     Some(NativeToolCall {
@@ -313,7 +325,7 @@ pub fn parse_tagged_tool_call(content: &str, iteration: usize) -> Option<NativeT
     };
     if !matches!(
         name.as_str(),
-        "glob" | "read" | "grep" | "git_status" | "git_diff"
+        "glob" | "list_dir" | "read" | "grep" | "git_status" | "git_diff"
     ) {
         return None;
     }

@@ -99,7 +99,7 @@ pub fn recovery_hint(
             "Вызов запрещён политикой; не повторяй тот же вызов, выбери разрешённый путь или сообщи хозяину о требуемом permission.".into()
         }
         ToolFailureKind::Denied(DenialSource::WorkspaceBoundary) => {
-            "Запрошенный путь вышел за выбранный workspace и не был прочитан или изменён. Продолжай только внутри выбранного workspace: используй workspace-relative путь, при необходимости начни с glob с {\"path\":\".\"}; не используй абсолютный путь или `..` и не пытайся обходить границу.".into()
+            "Запрошенный путь вышел за выбранный workspace и не был прочитан или изменён. Продолжай только внутри выбранного workspace: используй workspace-relative путь, при необходимости начни с list_dir с {\"path\":\".\"}; не используй абсолютный путь или `..` и не пытайся обходить границу.".into()
         }
         ToolFailureKind::Denied(DenialSource::User) => {
             "Хозяин отклонил этот вызов; не повторяй его без изменения способа или явного нового разрешения.".into()
@@ -118,7 +118,7 @@ pub fn recovery_hint(
             if tool_name == crate::TOOL_BASH
                 && stderr.contains("could not find `Cargo.toml`")
             {
-                return "Cargo не нашёл Cargo.toml в выбранном workspace. Не повторяй cargo с теми же аргументами: сначала вызови glob с {\"path\":\".\"}, прочитай подходящие файлы и создай Cargo.toml через write, если это должен быть новый Rust-проект; затем повтори проверку из workspace-relative cwd.".into();
+                return "Cargo не нашёл Cargo.toml в выбранном workspace. Не повторяй cargo с теми же аргументами: сначала вызови list_dir с {\"path\":\".\"}, прочитай подходящие файлы и создай Cargo.toml через write, если это должен быть новый Rust-проект; затем повтори проверку из workspace-relative cwd.".into();
             }
             format!("Команда завершилась с ошибкой. Первые строки stderr: {}", stderr.lines().take(5).collect::<Vec<_>>().join("\n"))
         }
@@ -160,6 +160,7 @@ fn canonical_json(value: &Value) -> String {
 /// shadowed by a longer id.
 const READ_ONLY_SIGNATURE_PREFIXES: &[&str] = &[
     "read:",
+    "list_dir:",
     "glob:",
     "grep:",
     "file_stat:",
@@ -814,7 +815,7 @@ mod tests {
             "выполнить cargo test",
         );
         assert!(hint.contains("Не повторяй cargo"));
-        assert!(hint.contains("glob"));
+        assert!(hint.contains("list_dir"));
         assert!(hint.contains("Cargo.toml"));
         assert!(hint.contains("write"));
     }

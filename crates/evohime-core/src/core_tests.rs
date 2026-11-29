@@ -226,9 +226,11 @@ mod tests {
 
     #[test]
     fn agent_system_prompt_explains_workspace_research_flow() {
-        let prompt = super::build_agent_system_prompt(&["glob".into(), "read".into()]);
+        let prompt =
+            super::build_agent_system_prompt(&["glob".into(), "list_dir".into(), "read".into()]);
         assert!(!prompt.contains("C:\\Projects\\demo"));
         assert!(!prompt.contains("C:\\Users\\"));
+        assert!(prompt.contains("list_dir"));
         assert!(prompt.contains("glob"));
         assert!(prompt.contains("не сформулировал конкретное поручение"));
         assert!(prompt.contains("Не проси пользователя прислать структуру"));
@@ -244,9 +246,14 @@ mod tests {
         assert!(!prompt.contains("grep"));
         assert!(prompt.contains("Git-инструментов в этой сессии нет"));
 
-        let research =
-            super::build_agent_system_prompt(&["glob".into(), "read".into(), "grep".into()]);
-        assert!(research.contains("сначала вызови glob"));
+        let research = super::build_agent_system_prompt(&[
+            "list_dir".into(),
+            "glob".into(),
+            "read".into(),
+            "grep".into(),
+        ]);
+        assert!(research.contains("сначала вызови list_dir"));
+        assert!(research.contains("glob — {\"pattern\":\"**/*.rs\"}"));
         assert!(research.contains("grep — {\"query\":\"pattern\",\"path\":\".\"}"));
 
         let workflow = super::build_agent_system_prompt(&[
@@ -263,6 +270,10 @@ mod tests {
     fn catalog_preflight_uses_safe_workspace_arguments_for_filesystem_tools() {
         assert_eq!(
             super::catalog_preflight_input("glob"),
+            serde_json::json!({ "path": ".", "pattern": "**/*" })
+        );
+        assert_eq!(
+            super::catalog_preflight_input("list_dir"),
             serde_json::json!({ "path": "." })
         );
         assert_eq!(
@@ -400,7 +411,7 @@ mod tests {
     fn parses_legacy_text_function_calls() {
         let content = r#"
 <function_calls>
-<invoke name="glob">
+<invoke name="list_dir">
 <parameter name="path">.</parameter>
 </invoke>
 <invoke name="bash">
@@ -410,7 +421,7 @@ mod tests {
 "#;
         let calls = super::parse_legacy_function_calls(content, 2);
         assert_eq!(calls.len(), 2);
-        assert_eq!(calls[0].name, "glob");
+        assert_eq!(calls[0].name, "list_dir");
         assert_eq!(calls[0].arguments, r#"{"path":"."}"#);
         assert_eq!(calls[1].name, "bash");
         assert_eq!(calls[1].arguments, r#"{"command":"dir /B"}"#);
@@ -432,13 +443,24 @@ mod tests {
     #[test]
     fn parses_explicit_natural_filesystem_intent() {
         let call = super::parse_natural_tool_intent(
-            "Продолжу изучение. Вызываю glob для папки `crates`.",
+            "Продолжу изучение. Вызываю list_dir для папки `crates`.",
             3,
         )
         .expect("filesystem intent");
-        assert_eq!(call.name, "glob");
+        assert_eq!(call.name, "list_dir");
         assert_eq!(call.arguments, r#"{"path":"crates"}"#);
-        assert!(super::parse_natural_tool_intent("Инструмент glob доступен.", 3).is_none());
+        assert!(super::parse_natural_tool_intent("Инструмент list_dir доступен.", 3).is_none());
+
+        // A textual `glob` call still carries only a directory, so the legacy
+        // parser routes it to the listing operation instead of failing a
+        // mask-required glob call.
+        let call = super::parse_natural_tool_intent(
+            "Продолжу изучение. Вызываю glob для папки `crates`.",
+            3,
+        )
+        .expect("legacy listing intent");
+        assert_eq!(call.name, "list_dir");
+        assert_eq!(call.arguments, r#"{"path":"crates"}"#);
     }
 
     #[test]
@@ -489,7 +511,7 @@ mod tests {
                 let _ = events
                     .send(CoreEvent::ToolStarted {
                         task_id: task_id.clone(),
-                        tool_name: "glob".into(),
+                        tool_name: "list_dir".into(),
                         arguments: r#"{"path":"."}"#.into(),
                     })
                     .await;
@@ -543,12 +565,12 @@ mod tests {
         assert_eq!(tool_call.event_id, "tool.started");
         assert_eq!(
             tool_call.fields.get("tool_name").map(String::as_str),
-            Some("glob")
+            Some("list_dir")
         );
 
         let jsonl = coordinator.audit_jsonl().await;
         assert!(jsonl.contains("\"kind\":\"tool_call\""));
-        assert!(jsonl.contains("glob"));
+        assert!(jsonl.contains("list_dir"));
     }
 
     #[tokio::test]
@@ -1265,7 +1287,7 @@ mod tests {
             thinking: None,
             tool_calls: vec![NativeToolCall {
                 id: "list-0".into(),
-                name: "glob".into(),
+                name: "list_dir".into(),
                 arguments: r#"{"path":"."}"#.into(),
             }],
             usage: None,
@@ -1363,7 +1385,7 @@ mod tests {
                     thinking: None,
                     tool_calls: vec![NativeToolCall {
                         id: "call-1".into(),
-                        name: "glob".into(),
+                        name: "list_dir".into(),
                         arguments: r#"{"path":"."}"#.into(),
                     }],
                     usage: None,
@@ -1373,7 +1395,7 @@ mod tests {
                     thinking: None,
                     tool_calls: vec![NativeToolCall {
                         id: "call-2".into(),
-                        name: "glob".into(),
+                        name: "list_dir".into(),
                         arguments: r#"{"path":".."}"#.into(),
                     }],
                     usage: None,
@@ -1424,7 +1446,7 @@ mod tests {
                 matches!(
                     event,
                     CoreEvent::ToolOutput { tool_name, output, .. }
-                        if tool_name == "glob" && output.contains("workspace boundary denied")
+                        if tool_name == "list_dir" && output.contains("workspace boundary denied")
                 )
             })
             .expect("sandbox boundary rejection is reported");

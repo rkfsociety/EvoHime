@@ -28,9 +28,9 @@ pub fn canonical_tool_id(name: &str) -> String {
 /// family never depends on the separator that happens to be in the record.
 ///
 /// The short agent-facing names (`read`, `write`, `edit`, `grep`, `glob`,
-/// `bash`, `web_fetch`, `file_*`, `mkdir`) carry no namespace segment, so their
-/// family is declared explicitly: a tool keeps its capability grouping no
-/// matter how short its canonical id becomes.
+/// `list_dir`, `bash`, `web_fetch`, `file_*`, `mkdir`) carry no namespace
+/// segment, so their family is declared explicitly: a tool keeps its
+/// capability grouping no matter how short its canonical id becomes.
 pub fn tool_namespace(tool_id: &str) -> &str {
     if let Some((family, _)) = NAMESPACED_TOOL_FAMILIES
         .iter()
@@ -50,6 +50,7 @@ const NAMESPACED_TOOL_FAMILIES: &[(&str, &str)] = &[
     ("filesystem", "edit"),
     ("filesystem", "grep"),
     ("filesystem", "glob"),
+    ("filesystem", "list_dir"),
     ("filesystem", "file_delete"),
     ("filesystem", "file_move"),
     ("filesystem", "file_copy"),
@@ -82,9 +83,12 @@ pub fn builtin_input_schema(tool_id: &str) -> Value {
             serde_json::json!({"command":string("Single allow-listed command; shell composition is forbidden")}),
             &["command"],
         ),
-        "eva_workspace_git" => object(
-            serde_json::json!({"action":{"type":"string","enum":["status","diff","commit","push"]},"message":string("Commit message; required only for commit")}),
-            &["action"],
+        "eva_workspace_git_status" | "eva_workspace_git_diff" | "eva_workspace_git_push" => {
+            object(serde_json::json!({}), &[])
+        }
+        "eva_workspace_git_commit" => object(
+            serde_json::json!({"message":string("Commit message of 1..256 bytes")}),
+            &["message"],
         ),
         "workflow_catalog" => object(serde_json::json!({}), &[]),
         "workflow_start" => object(
@@ -236,7 +240,7 @@ pub fn builtin_input_schema(tool_id: &str) -> Value {
             serde_json::json!({
                 "path": string("Workspace-relative directory to search from (default `.`)"),
                 "pattern": {
-                    "description": "One glob mask or a list of masks (for example '**/*.rs' or ['crates/*/Cargo.toml']); omitted lists the directory",
+                    "description": "One glob mask or a list of masks (for example '**/*.rs' or ['crates/*/Cargo.toml'])",
                     "anyOf": [
                         {"type": "string"},
                         {"type": "array", "items": {"type": "string"}, "minItems": 1}
@@ -246,7 +250,19 @@ pub fn builtin_input_schema(tool_id: &str) -> Value {
                     "type": "integer",
                     "minimum": 1,
                     "maximum": 4096,
-                    "description": "Maximum entries to return (default 200 for masks, 4096 for a plain listing)"
+                    "description": "Maximum matches to return (default 200)"
+                }
+            }),
+            &["pattern"],
+        ),
+        "list_dir" => object(
+            serde_json::json!({
+                "path": string("Workspace-relative directory to list (default `.`)"),
+                "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 4096,
+                    "description": "Maximum directory entries to return (default 4096)"
                 }
             }),
             &[],
@@ -343,10 +359,14 @@ pub fn builtin_input_schema(tool_id: &str) -> Value {
             serde_json::json!({"remote":string("Optional configured remote"),"branch":string("Optional branch"),"force":{"type":"boolean"}}),
             &[],
         ),
-        "git_branch" => object(
-            serde_json::json!({"action":string("create, switch, list, delete, or rename"),"name":string("Branch name"),"from":string("Optional base reference")}),
-            &["action"],
+        "git_branch_list" => object(serde_json::json!({}), &[]),
+        "git_branch_create" => object(
+            serde_json::json!({"name":string("Branch name"),"from":string("Optional base reference")}),
+            &["name"],
         ),
+        "git_branch_switch" | "git_branch_delete" => {
+            object(serde_json::json!({"name":string("Branch name")}), &["name"])
+        }
         "git_merge" => object(
             serde_json::json!({"branch":string("Branch to merge"),"strategy":string("Optional merge strategy"),"no_ff":{"type":"boolean"}}),
             &["branch"],
@@ -367,18 +387,27 @@ pub fn builtin_input_schema(tool_id: &str) -> Value {
             serde_json::json!({"onto":string("Base revision to rebase onto"),"interactive":{"type":"boolean"}}),
             &["onto"],
         ),
-        "git_tag" => object(
-            serde_json::json!({"action":string("create, list, or delete"),"name":string("Tag name"),"commit":string("Optional target revision"),"message":string("Optional annotated tag message")}),
-            &["action"],
+        "git_tag_list" => object(serde_json::json!({}), &[]),
+        "git_tag_create" => object(
+            serde_json::json!({"name":string("Tag name"),"commit":string("Optional target revision"),"message":string("Optional annotated tag message")}),
+            &["name"],
         ),
-        "git_stash" => object(
-            serde_json::json!({"action":string("list, save, apply, pop, or drop"),"message":string("Optional stash message"),"index":string("Optional stash index"),"include_untracked":{"type":"boolean"}}),
-            &["action"],
+        "git_tag_delete" => object(serde_json::json!({"name":string("Tag name")}), &["name"]),
+        "git_stash_list" => object(serde_json::json!({}), &[]),
+        "git_stash_push" => object(
+            serde_json::json!({"message":string("Optional stash message"),"include_untracked":{"type":"boolean"}}),
+            &[],
         ),
-        "git_remote" => object(
-            serde_json::json!({"action":string("list, add, or remove"),"name":string("Remote name"),"url":string("Remote URL")}),
-            &["action"],
+        "git_stash_pop" | "git_stash_apply" | "git_stash_drop" => object(
+            serde_json::json!({"index":string("Optional stash index")}),
+            &[],
         ),
+        "git_remote_list" => object(serde_json::json!({}), &[]),
+        "git_remote_add" => object(
+            serde_json::json!({"name":string("Remote name"),"url":string("Remote URL")}),
+            &["name", "url"],
+        ),
+        "git_remote_remove" => object(serde_json::json!({"name":string("Remote name")}), &["name"]),
         "mcp_call" => object(
             serde_json::json!({"server_id":string("Core-owned MCP server identity"),"tool_name":string("Allowlisted MCP tool"),"params":{},"timeout_ms":integer()}),
             &["server_id", "tool_name"],
@@ -712,14 +741,13 @@ mod tests {
     }
 
     #[test]
-    fn glob_schema_accepts_a_single_mask_or_a_list() {
+    fn glob_schema_requires_a_single_mask_or_a_list() {
         let schema = builtin_input_schema("glob");
         let validator = jsonschema::validator_for(&schema).expect("glob schema compiles");
 
         for valid in [
-            serde_json::json!({}),
-            serde_json::json!({"path": "crates"}),
             serde_json::json!({"pattern": "**/*.rs"}),
+            serde_json::json!({"path": "crates", "pattern": "**/*.rs"}),
             serde_json::json!({"pattern": ["*.rs", "*.toml"], "limit": 50}),
         ] {
             assert!(
@@ -727,11 +755,35 @@ mod tests {
                 "expected valid glob input to pass schema: {valid}"
             );
         }
+        for invalid in [
+            serde_json::json!({}),
+            serde_json::json!({"path": "crates"}),
+            serde_json::json!({"pattern": []}),
+        ] {
+            assert!(
+                validator.validate(&invalid).is_err(),
+                "glob input without a mask must be rejected: {invalid}"
+            );
+        }
+
+        let list_schema = builtin_input_schema("list_dir");
+        let list_validator =
+            jsonschema::validator_for(&list_schema).expect("list_dir schema compiles");
+        for valid in [
+            serde_json::json!({}),
+            serde_json::json!({"path": "crates"}),
+            serde_json::json!({"path": "crates", "limit": 50}),
+        ] {
+            assert!(
+                list_validator.validate(&valid).is_ok(),
+                "expected valid list_dir input to pass schema: {valid}"
+            );
+        }
         assert!(
-            validator
-                .validate(&serde_json::json!({"pattern": []}))
+            list_validator
+                .validate(&serde_json::json!({"pattern": "**/*.rs"}))
                 .is_err(),
-            "empty pattern array must be rejected by schema"
+            "list_dir must not accept a glob mask"
         );
         assert!(
             validator
@@ -773,17 +825,20 @@ mod tests {
                 serde_json::json!(["path", "content"]),
             ),
             ("eva_workspace_run_command", serde_json::json!(["command"])),
-            ("eva_workspace_git", serde_json::json!(["action"])),
+            ("eva_workspace_git_status", serde_json::json!([])),
+            ("eva_workspace_git_diff", serde_json::json!([])),
+            ("eva_workspace_git_commit", serde_json::json!(["message"])),
+            ("eva_workspace_git_push", serde_json::json!([])),
         ] {
             let schema = builtin_input_schema(tool);
             assert_eq!(schema["type"], "object");
             assert_eq!(schema["additionalProperties"], false);
             assert_eq!(schema["required"], required);
+            assert!(
+                schema["properties"].get("action").is_none(),
+                "{tool} must name its action in the tool id, not in the input"
+            );
         }
-        assert_eq!(
-            builtin_input_schema("eva_workspace_git")["properties"]["action"]["enum"],
-            serde_json::json!(["status", "diff", "commit", "push"])
-        );
     }
 
     #[test]
@@ -820,6 +875,28 @@ mod tests {
     }
 
     #[test]
+    fn no_registered_tool_asks_for_an_action_discriminator() {
+        // The action belongs to the tool id: a model must be able to pick the
+        // operation by name without reading a per-tool `action` enum.
+        for manifest in crate::ToolRegistry::bootstrap().manifests() {
+            assert!(
+                manifest.input_schema["properties"].get("action").is_none(),
+                "{} still advertises an action property",
+                manifest.tool_id
+            );
+            let required = manifest.input_schema["required"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            assert!(
+                !required.iter().any(|field| field == "action"),
+                "{} still requires an action field",
+                manifest.tool_id
+            );
+        }
+    }
+
+    #[test]
     fn canonical_tool_id_rewrites_only_the_historical_separator() {
         assert_eq!(canonical_tool_id("git.status"), "git_status");
         assert_eq!(
@@ -843,6 +920,7 @@ mod tests {
         assert_eq!(tool_namespace("edit"), "filesystem");
         assert_eq!(tool_namespace("grep"), "filesystem");
         assert_eq!(tool_namespace("glob"), "filesystem");
+        assert_eq!(tool_namespace("list_dir"), "filesystem");
         assert_eq!(tool_namespace("file_move"), "filesystem");
         assert_eq!(tool_namespace("mkdir"), "filesystem");
         assert_eq!(tool_namespace("bash"), "shell");

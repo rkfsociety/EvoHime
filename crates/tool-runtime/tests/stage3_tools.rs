@@ -265,7 +265,11 @@ async fn test_read_only_behavior_inner() {
 
     let registry = ToolRegistry::bootstrap();
     let _ = registry
-        .execute(&ctx, "glob", json!({"path": "."}))
+        .execute(&ctx, "list_dir", json!({"path": "."}))
+        .await
+        .unwrap();
+    let _ = registry
+        .execute(&ctx, "glob", json!({"pattern": "**/*.txt"}))
         .await
         .unwrap();
     let _ = evohime_tool_runtime::filesystem::execute(&ctx, json!({"path": "test.txt"}))

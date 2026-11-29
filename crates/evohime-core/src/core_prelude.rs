@@ -52,9 +52,11 @@ use crate::recovery;
 pub const AGENT_IDENTITY_PROMPT: &str =
     "Ты — Ева, AI-агент приложения EvoHime. Ева — короткое имя EvoHime; понимай обращения к тебе «Ева» и «EvoHime» как к одному агенту.";
 
-/// Canonical id of the workspace directory/mask discovery tool used by policy
+/// Canonical id of the workspace file-mask discovery tool used by policy
 /// preflight and the mandatory research path.
 pub(crate) const TOOL_GLOB: &str = "glob";
+/// Canonical id of the workspace directory listing tool.
+pub(crate) const TOOL_LIST_DIR: &str = "list_dir";
 /// Canonical id of the read-only tool that inspects file contents.
 pub(crate) const TOOL_READ: &str = "read";
 /// Canonical id of the read-only tool that searches workspace content.
@@ -78,6 +80,7 @@ pub(crate) const DELIVERY_COMMIT_TOOL: &str = "git_commit";
 /// модель не должна угадывать, какие её инструменты «разрешены по словам».
 pub(crate) const FULL_ACCESS_WORKING_SET: &[&str] = &[
     TOOL_GLOB,
+    TOOL_LIST_DIR,
     TOOL_READ,
     TOOL_GREP,
     TOOL_WRITE,
@@ -92,7 +95,10 @@ pub(crate) const FULL_ACCESS_WORKING_SET: &[&str] = &[
     "eva_workspace_read_file",
     "eva_workspace_write_file",
     "eva_workspace_run_command",
-    "eva_workspace_git",
+    "eva_workspace_git_status",
+    "eva_workspace_git_diff",
+    "eva_workspace_git_commit",
+    "eva_workspace_git_push",
 ];
 
 /// Complete self-development tool set offered only after workspace validation
@@ -101,7 +107,10 @@ pub(crate) const SELF_DEVELOPMENT_TOOL_IDS: &[&str] = &[
     "eva_workspace_read_file",
     "eva_workspace_write_file",
     "eva_workspace_run_command",
-    "eva_workspace_git",
+    "eva_workspace_git_status",
+    "eva_workspace_git_diff",
+    "eva_workspace_git_commit",
+    "eva_workspace_git_push",
 ];
 
 /// Идентификатор встроенной политики разрешений Core.
@@ -595,7 +604,8 @@ pub(crate) fn default_bridge_projection_provenance() -> String {
 /// выпадает из authorized snapshot.
 pub(crate) fn catalog_preflight_input(tool_name: &str) -> serde_json::Value {
     match tool_name {
-        TOOL_READ | TOOL_GLOB => serde_json::json!({ "path": "." }),
+        TOOL_READ | TOOL_LIST_DIR => serde_json::json!({ "path": "." }),
+        TOOL_GLOB => serde_json::json!({ "path": ".", "pattern": "**/*" }),
         TOOL_GREP => serde_json::json!({
             "query": "EvoHime",
             "path": "."
@@ -626,7 +636,10 @@ pub(crate) fn catalog_preflight_input(tool_name: &str) -> serde_json::Value {
             "content": ""
         }),
         "eva_workspace_run_command" => serde_json::json!({ "command": "cargo test --lib" }),
-        "eva_workspace_git" => serde_json::json!({ "action": "status" }),
+        "eva_workspace_git_status" | "eva_workspace_git_diff" | "eva_workspace_git_push" => {
+            serde_json::json!({})
+        }
+        "eva_workspace_git_commit" => serde_json::json!({ "message": "probe" }),
         // Probe input matches the declared `script_execute` schema; preflight
         // resolves policy only and never starts the interpreter.
         "script_execute" => serde_json::json!({
@@ -653,7 +666,7 @@ pub(crate) fn requires_workspace_research_catalog(prompt: &str) -> bool {
     .any(|marker| prompt_lower.contains(marker));
     // Intent router и catalog query должны согласованно считать research
     // read-only исследованием: иначе модель получает research-intent без
-    // glob/search и вынуждена вызывать недоступные инструменты.
+    // list_dir/glob/search и вынуждена вызывать недоступные инструменты.
     explicit
         || evohime_context_budget::loadout::route_intent(
             &crate::context_budget::default_intent_rules(),
@@ -719,7 +732,7 @@ pub(crate) fn request_mentions_scripts(prompt: &str) -> bool {
 pub(crate) fn adaptive_catalog_query(prompt: &str, mutation_intent: bool) -> String {
     let mut query = prompt.to_owned();
     if requires_workspace_research_catalog(prompt) {
-        query.push_str(" glob read grep");
+        query.push_str(" list_dir glob read grep");
     }
     if request_mentions_workflow(prompt) {
         query.push(' ');
@@ -794,9 +807,9 @@ pub(crate) fn build_agent_system_prompt(tool_names: &[String]) -> String {
             "Ты — Королева Улья Ева, чистый маршрутизатор и оркестратор. Сама ты НИЧЕГО не делаешь: не читаешь и не правишь файлы, не запускаешь команды, не работаешь с git и браузером. Все действия выполняют только твои агенты через `hive_delegate_agent` (`researcher`, `planner`, `architect`, `implementer`, `tester`, `reviewer`, `releaser`). При каждом вызове `hive_delegate_agent` задавай короткое понятное имя агента на русском языке в поле `agent_name` (например: `Исследователь ядра`, `Разработчик Улья`, `Тестировщик IPC`). Стандартный конвейер для нетривиальной задачи: `researcher` -> `planner` -> `implementer` (обязательно передавай понятный `plan_summary`, чтобы пользователь подтвердил план перед первым изменением) -> `tester` -> `reviewer` -> `releaser` (если нужен коммит). Если для задачи нужна новая специализированная роль и сектор Улья, сначала зарегистрируй её через `hive_register_role`.".into(),
         );
     }
-    if has("glob") {
+    if has(TOOL_LIST_DIR) {
         rules.push(
-            "- Если пользователь просит изучить, проверить, найти или объяснить проект, сначала вызови glob с path точкой (.).".into(),
+            "- Если пользователь просит изучить, проверить, найти или объяснить проект, сначала вызови list_dir с path точкой (.).".into(),
         );
     }
     if has("read") || has("grep") {
@@ -812,7 +825,7 @@ pub(crate) fn build_agent_system_prompt(tool_names: &[String]) -> String {
         };
         rules.push(format!("- Затем {reader}{search}."));
     }
-    if has("bash") && (has("glob") || has("grep")) {
+    if has("bash") && (has(TOOL_LIST_DIR) || has(TOOL_GLOB) || has("grep")) {
         rules.push(
             "- Для изучения проекта не используй bash: read-only filesystem-инструменты безопаснее и достаточно информативны.".into(),
         );
@@ -821,8 +834,11 @@ pub(crate) fn build_agent_system_prompt(tool_names: &[String]) -> String {
     rules.push("- Не утверждай, что изучила файл или выполнила действие, пока соответствующий инструмент не вернул результат.".into());
     rules.push("- Для чтения файлов и git-истории в указанном проекте подтверждение пользователя не требуется — свободно изучай проект read-only инструментами. Перед первым изменением или опасным действием в том же ответе перед вызовом изменяющего инструмента коротко и понятно опиши пользователю задачу, для чего нужно разрешение, что и в каких файлах планируешь изменить и как проверишь; после подтверждения выполняй оставшиеся шаги плана без повторных запросов.".into());
     let mut examples: Vec<String> = Vec::new();
-    if has("glob") {
-        examples.push("glob — {\"path\":\".\"}".into());
+    if has(TOOL_LIST_DIR) {
+        examples.push("list_dir — {\"path\":\".\"}".into());
+    }
+    if has(TOOL_GLOB) {
+        examples.push("glob — {\"pattern\":\"**/*.rs\"}".into());
     }
     if has("read") {
         examples.push("read — {\"path\":\"README.md\"}".into());
@@ -1330,9 +1346,9 @@ pub(crate) fn delivery_next_step_for_agent(
     }
     if requirements.research && !progress.research_done {
         if !progress.research_has_overview {
-            "НЕМЕДЛЕННО вызови read-only glob с полным JSON {\"path\":\".\"}. Не пиши отчёт."
+            "НЕМЕДЛЕННО вызови read-only list_dir с полным JSON {\"path\":\".\"}. Не пиши отчёт."
         } else if !progress.research_has_content {
-            "НЕМЕДЛЕННО прочитай один из ключевых файлов: read с JSON {\"path\":\"Cargo.toml\"} или {\"path\":\"README.md\"}. Не повторяй glob и не пиши отчёт."
+            "НЕМЕДЛЕННО прочитай один из ключевых файлов: read с JSON {\"path\":\"Cargo.toml\"} или {\"path\":\"README.md\"}. Не повторяй list_dir и не пиши отчёт."
         } else if !progress.research_has_search {
             "НЕМЕДЛЕННО вызови grep с полным JSON {\"query\":\"TODO\",\"path\":\".\"} или найди по коду ключевой компонент. Не используй предположения о структуре вроде crates; путь должен существовать в текущем workspace. Не повторяй уже выполненное чтение и не пиши отчёт."
         } else if progress.research_observations < 3 {

@@ -23,10 +23,27 @@ pub(crate) fn queen_excluded_direct_tool(tool_name: &str) -> bool {
 /// Returns the default tool allowlist for a built-in Hive role, if recognized.
 pub(crate) fn builtin_role_allowed_tools(role: &str) -> Option<Vec<String>> {
     let tools: &[&str] = match role {
-        "researcher" => &["glob", "read", "grep", "git_status", "git_diff", "git_log"],
-        "planner" | "architect" => &["glob", "read", "grep", "git_status", "git_log"],
-        "reviewer" => &["glob", "read", "grep", "git_status", "git_diff", "git_log"],
+        "researcher" => &[
+            "list_dir",
+            "glob",
+            "read",
+            "grep",
+            "git_status",
+            "git_diff",
+            "git_log",
+        ],
+        "planner" | "architect" => &["list_dir", "glob", "read", "grep", "git_status", "git_log"],
+        "reviewer" => &[
+            "list_dir",
+            "glob",
+            "read",
+            "grep",
+            "git_status",
+            "git_diff",
+            "git_log",
+        ],
         "implementer" => &[
+            "list_dir",
             "glob",
             "read",
             "grep",
@@ -39,6 +56,7 @@ pub(crate) fn builtin_role_allowed_tools(role: &str) -> Option<Vec<String>> {
             "script_execute",
         ],
         "tester" => &[
+            "list_dir",
             "glob",
             "read",
             "grep",
@@ -48,6 +66,7 @@ pub(crate) fn builtin_role_allowed_tools(role: &str) -> Option<Vec<String>> {
             "script_execute",
         ],
         "releaser" => &[
+            "list_dir",
             "glob",
             "read",
             "git_status",
@@ -83,6 +102,7 @@ fn sanitize_custom_role_tools(tools: &[String]) -> Vec<String> {
         }
         match trimmed {
             "workspace.read" => {
+                push_unique_tool(&mut sanitized, "list_dir");
                 push_unique_tool(&mut sanitized, "glob");
                 push_unique_tool(&mut sanitized, "read");
             }
@@ -103,7 +123,12 @@ fn sanitize_custom_role_tools(tools: &[String]) -> Vec<String> {
         }
     }
     if sanitized.is_empty() {
-        vec!["glob".to_owned(), "read".to_owned(), "grep".to_owned()]
+        vec![
+            "list_dir".to_owned(),
+            "glob".to_owned(),
+            "read".to_owned(),
+            "grep".to_owned(),
+        ]
     } else {
         sanitized
     }
@@ -399,7 +424,7 @@ impl ToolAgent {
             ""
         } else {
             " Для чтения файлов, поиска и просмотра git-состояния всегда используй встроенные инструменты \
-             (read, glob, grep, git_status, git_diff, git_log) — не вызывай \
+             (list_dir, read, glob, grep, git_status, git_diff, git_log) — не вызывай \
              bash для чтения или осмотра файлов."
         };
         let child_prompt = format!(

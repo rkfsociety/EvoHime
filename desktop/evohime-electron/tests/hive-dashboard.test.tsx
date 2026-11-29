@@ -319,7 +319,7 @@ describe('hive dashboard', () => {
           event('hive_state.snapshot', snapshot()),
           event('approval.required', {
             approval_id: 'apr-pulse-1',
-            tool_name: 'eva_workspace_git',
+            tool_name: 'eva_workspace_git_commit',
             permission: 'GitWrite',
             scope: 'D:/eva',
             preview: { summary: 'Разрешить commit recovery-задачи?' }
@@ -1017,7 +1017,7 @@ describe('hive dashboard', () => {
             taskId: 'task-apr-1',
             payload: {
               approval_id: 'apr-chat-1',
-              tool_name: 'eva_workspace_git',
+              tool_name: 'eva_workspace_git_push',
               permission: 'GitWrite',
               scope: 'origin/main',
               preview: { summary: 'Разрешить push изменений?' }

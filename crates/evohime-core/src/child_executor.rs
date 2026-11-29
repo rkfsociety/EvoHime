@@ -73,8 +73,12 @@ pub(crate) fn canonical_capability(value: &str) -> Option<&'static str> {
         | "eva_workspace_read_file"
         | "eva_workspace_write_file"
         | "eva_workspace_run_command"
-        | "eva_workspace_git" => None,
-        "fs.read" | "workspace.read" | "read" | "glob" => Some("workspace.read"),
+        | "eva_workspace_git"
+        | "eva_workspace_git_status"
+        | "eva_workspace_git_diff"
+        | "eva_workspace_git_commit"
+        | "eva_workspace_git_push" => None,
+        "fs.read" | "workspace.read" | "read" | "glob" | "list_dir" => Some("workspace.read"),
         "workspace.search" | "grep" => Some("workspace.search"),
         "git_diff" => Some("git_diff"),
         "git_status" => Some("git_status"),
@@ -102,31 +106,31 @@ pub(crate) fn builtin_profile(role: &str) -> Option<AgentRoleProfile> {
     let (objective, tools) = match role {
         "coordinator" => (
             "Coordinate bounded read-only child work",
-            vec!["grep", "glob", "git_status", "git_diff"],
+            vec!["grep", "list_dir", "glob", "git_status", "git_diff"],
         ),
         "researcher" => (
             "Gather and summarize bounded repository evidence",
-            vec!["grep", "glob", "git_status", "git_diff"],
+            vec!["grep", "list_dir", "glob", "git_status", "git_diff"],
         ),
         "planner" => (
             "Draft a bounded plan without applying changes",
-            vec!["grep", "glob"],
+            vec!["grep", "list_dir", "glob"],
         ),
         "implementer" => (
             "Prepare an authorized change without writing as a child",
-            vec!["grep", "glob", "git_status", "git_diff"],
+            vec!["grep", "list_dir", "glob", "git_status", "git_diff"],
         ),
         "tester" => (
             "Review a bounded test plan without executing it",
-            vec!["grep", "glob", "git_status", "git_diff"],
+            vec!["grep", "list_dir", "glob", "git_status", "git_diff"],
         ),
         "reviewer" => (
             "Review bounded changes against requirements",
-            vec!["grep", "glob", "git_status", "git_diff"],
+            vec!["grep", "list_dir", "glob", "git_status", "git_diff"],
         ),
         "security-reviewer" => (
             "Review bounded trust boundaries without mutating state",
-            vec!["grep", "glob", "git_status", "git_diff"],
+            vec!["grep", "list_dir", "glob", "git_status", "git_diff"],
         ),
         _ => return None,
     };
@@ -1522,7 +1526,7 @@ fn role_tool_plan(
         .iter()
         .any(|capability| capability == "workspace.read")
     {
-        plan.push(("glob", json!({ "path": "." })));
+        plan.push(("list_dir", json!({ "path": "." })));
     }
     if effective
         .iter()
@@ -1563,10 +1567,14 @@ fn collect_tool_evidence(output: &mut RoleRunOutput, tool_name: &str, structured
                 }
             }
         }
-        "glob" => {
+        "list_dir" => {
             output
                 .findings
-                .push("glob: каталог workspace прочитан".into());
+                .push("list_dir: каталог workspace прочитан".into());
+            output.sources.push("workspace:.".into());
+        }
+        "glob" => {
+            output.findings.push("glob: файлы по маске найдены".into());
             output.sources.push("workspace:.".into());
         }
         "git_status" => {

@@ -17,6 +17,7 @@ const SUBAGENT_OUTPUT_BYTES: usize = 32 * 1024;
 const SUBAGENT_TOOL_ALLOWLIST: &[&str] = &[
     "read",
     "glob",
+    "list_dir",
     "grep",
     "file_stat",
     "git_status",
@@ -2727,7 +2728,10 @@ impl ToolAgent {
                         },
                     }
                 } else if escalation_remaining.get(&call.name).copied().unwrap_or(0) > 0
-                    && !matches!(call.name.as_str(), TOOL_READ | TOOL_GLOB | TOOL_GREP)
+                    && !matches!(
+                        call.name.as_str(),
+                        TOOL_READ | TOOL_LIST_DIR | TOOL_GLOB | TOOL_GREP
+                    )
                 {
                     if let Some(remaining) = escalation_remaining.get_mut(&call.name) {
                         *remaining = remaining.saturating_sub(1);
@@ -3271,7 +3275,8 @@ impl ToolAgent {
                 }
                 if delivery_requirements.research && outcome.ok {
                     research_observations += 1;
-                    research_has_overview |= call.name == TOOL_GLOB;
+                    research_has_overview |=
+                        matches!(call.name.as_str(), TOOL_LIST_DIR | TOOL_GLOB);
                     research_has_content |= matches!(call.name.as_str(), TOOL_READ | TOOL_GREP);
                     research_has_search |= call.name == TOOL_GREP;
                 }
@@ -3343,7 +3348,10 @@ impl ToolAgent {
                     failures_without_success += 1;
                     if *failures >= 3
                         && !commit_blocked
-                        && !matches!(call.name.as_str(), TOOL_READ | TOOL_GLOB | TOOL_GREP)
+                        && !matches!(
+                            call.name.as_str(),
+                            TOOL_READ | TOOL_LIST_DIR | TOOL_GLOB | TOOL_GREP
+                        )
                     {
                         escalation_remaining.insert(call.name.clone(), 2);
                     }
@@ -3551,8 +3559,11 @@ impl ToolAgent {
                         recovery.push_str(" Сначала вызови git_diff или read для актуального файла, затем сформируй новый patch по фактическому содержимому.");
                     }
                     let mut retry_examples: Vec<String> = Vec::new();
+                    if tool_names.iter().any(|name| name == TOOL_LIST_DIR) {
+                        retry_examples.push("list_dir={\"path\":\".\"}".into());
+                    }
                     if tool_names.iter().any(|name| name == TOOL_GLOB) {
-                        retry_examples.push("glob={\"path\":\".\"}".into());
+                        retry_examples.push("glob={\"pattern\":\"**/*.rs\"}".into());
                     }
                     if tool_names.iter().any(|name| name == TOOL_READ) {
                         retry_examples.push("read={\"path\":\"README.md\"}".into());
@@ -3788,6 +3799,7 @@ mod tests {
         for allowed in [
             "read",
             "glob",
+            "list_dir",
             "grep",
             "file_stat",
             "git_status",

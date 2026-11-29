@@ -50,8 +50,22 @@ pub const TOOL_READ_FILE: &str = "eva_workspace_read_file";
 pub const TOOL_WRITE_FILE: &str = "eva_workspace_write_file";
 /// Canonical id of the workspace command tool.
 pub const TOOL_RUN_COMMAND: &str = "eva_workspace_run_command";
-/// Canonical id of the workspace git tool.
-pub const TOOL_GIT: &str = "eva_workspace_git";
+/// Canonical id of the workspace git status tool.
+pub const TOOL_GIT_STATUS: &str = "eva_workspace_git_status";
+/// Canonical id of the workspace git diff tool.
+pub const TOOL_GIT_DIFF: &str = "eva_workspace_git_diff";
+/// Canonical id of the workspace git commit tool.
+pub const TOOL_GIT_COMMIT: &str = "eva_workspace_git_commit";
+/// Canonical id of the workspace git push tool.
+pub const TOOL_GIT_PUSH: &str = "eva_workspace_git_push";
+
+/// Self-development tools that inspect or mutate the isolated checkout through Git.
+pub const GIT_TOOL_IDS: &[&str] = &[
+    TOOL_GIT_STATUS,
+    TOOL_GIT_DIFF,
+    TOOL_GIT_COMMIT,
+    TOOL_GIT_PUSH,
+];
 
 /// Failures of the self-development loop.
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -80,9 +94,6 @@ pub enum SelfDevelopmentError {
     /// `git push` was requested while the checkout is dirty.
     #[error("git push requires a clean workspace; uncommitted changes detected")]
     PushRequiresCleanWorkspace,
-    /// The git sub-command is unknown.
-    #[error("unsupported git action: {0}")]
-    UnsupportedGitAction(String),
     /// The caller profile is not allowed to use self-development tools.
     #[error("profile {0} is not permitted to use eva_workspace_* tools")]
     ProfileNotPermitted(String),
@@ -611,40 +622,6 @@ fn validate_npx_prettier_command(
     Ok(())
 }
 
-/// Git actions the Queen may request.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum GitAction {
-    /// Show the working tree status.
-    Status,
-    /// Show the current diff.
-    Diff,
-    /// Commit staged changes with a message.
-    Commit,
-    /// Push the current branch.
-    Push,
-}
-
-impl GitAction {
-    /// Parse the tool argument.
-    pub fn parse(action: &str) -> Result<Self, SelfDevelopmentError> {
-        match action.trim().to_ascii_lowercase().as_str() {
-            "status" => Ok(Self::Status),
-            "diff" => Ok(Self::Diff),
-            "commit" => Ok(Self::Commit),
-            "push" => Ok(Self::Push),
-            other => Err(SelfDevelopmentError::UnsupportedGitAction(
-                other.to_string(),
-            )),
-        }
-    }
-
-    /// `true` when the action mutates or publishes the checkout.
-    #[must_use]
-    pub fn is_publishing(self) -> bool {
-        matches!(self, Self::Push)
-    }
-}
-
 /// Guard evaluated before a `git push`.
 pub fn ensure_push_allowed(
     gate: &TestGate,
@@ -665,8 +642,14 @@ pub const READ_FILE_NAME: &str = TOOL_READ_FILE;
 pub const WRITE_FILE_NAME: &str = TOOL_WRITE_FILE;
 /// Tool id for running allow-listed verification commands.
 pub const RUN_COMMAND_NAME: &str = TOOL_RUN_COMMAND;
-/// Tool id for status, diff, commit and guarded push operations.
-pub const GIT_NAME: &str = TOOL_GIT;
+/// Tool id for the workspace status operation.
+pub const GIT_STATUS_NAME: &str = TOOL_GIT_STATUS;
+/// Tool id for the workspace diff operation.
+pub const GIT_DIFF_NAME: &str = TOOL_GIT_DIFF;
+/// Tool id for the workspace commit operation.
+pub const GIT_COMMIT_NAME: &str = TOOL_GIT_COMMIT;
+/// Tool id for the guarded workspace push operation.
+pub const GIT_PUSH_NAME: &str = TOOL_GIT_PUSH;
 /// Capability label exposed by each Self-Tool manifest.
 pub const CAPABILITY_CLASS: &str = SELF_DEVELOPMENT_CAPABILITY;
 /// Permission for self-workspace reads.
@@ -726,13 +709,15 @@ struct RunCommandInput {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct GitInput {
-    action: String,
-    #[serde(default)]
+struct EmptyInput {}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CommitInput {
     message: String,
 }
 
-/// Executes one of the four self-development tools in the configured checkout.
+/// Executes one of the self-development tools in the configured checkout.
 pub async fn execute(
     ctx: &ToolContext,
     name: &str,
@@ -774,7 +759,10 @@ pub async fn execute(
         TOOL_READ_FILE => read_file(&workspace, input).await,
         TOOL_WRITE_FILE => write_file(&workspace, input, gate).await,
         TOOL_RUN_COMMAND => run_command(&workspace, input, gate).await,
-        TOOL_GIT => git(&workspace, input, gate).await,
+        TOOL_GIT_STATUS => git_status_tool(&workspace, input).await,
+        TOOL_GIT_DIFF => git_diff_tool(&workspace, input).await,
+        TOOL_GIT_COMMIT => git_commit_tool(&workspace, input, gate).await,
+        TOOL_GIT_PUSH => git_push_tool(&workspace, input, gate).await,
         _ => Err(ToolError::UnknownTool(name.to_owned())),
     }
 }
@@ -960,75 +948,111 @@ async fn run_command_process(
     })
 }
 
-async fn git(
+async fn git_status_tool(workspace: &EvaWorkspace, value: Value) -> Result<ToolResult, ToolError> {
+    let _: EmptyInput = parse_input(TOOL_GIT_STATUS, value)?;
+    let output = run_process(
+        "git",
+        &["-c", "core.hooksPath=", "status", "--short", "--branch"],
+        workspace.root(),
+        Duration::from_secs(60),
+    )
+    .await?;
+    if !output.status.success() {
+        return process_error("git status", output);
+    }
+    process_result("git status".into(), output)
+}
+
+async fn git_diff_tool(workspace: &EvaWorkspace, value: Value) -> Result<ToolResult, ToolError> {
+    let _: EmptyInput = parse_input(TOOL_GIT_DIFF, value)?;
+    let output = run_process(
+        "git",
+        &["-c", "core.hooksPath=", "diff", "--"],
+        workspace.root(),
+        Duration::from_secs(60),
+    )
+    .await?;
+    if !output.status.success() {
+        return process_error("git diff", output);
+    }
+    process_result("git diff".into(), output)
+}
+
+async fn git_commit_tool(
     workspace: &EvaWorkspace,
     value: Value,
     gate: &mut TestGate,
 ) -> Result<ToolResult, ToolError> {
-    let input: GitInput = parse_input(TOOL_GIT, value)?;
-    let action = GitAction::parse(&input.action).map_err(exec_error)?;
-    if action == GitAction::Commit {
-        if input.message.trim().is_empty() || input.message.len() > 256 {
-            return Err(ToolError::InvalidInput {
-                tool: TOOL_GIT.into(),
-                message: "commit requires a message of 1..256 bytes".into(),
-            });
-        }
-        let status = git_status(workspace).await?;
-        if !gate.workspace_was_clean() || !only_self_modified_paths(&status, gate.modified_paths())
-        {
-            return Err(exec_error(SelfDevelopmentError::PushRequiresCleanWorkspace));
-        }
-        return git_commit(workspace, &input.message, gate).await;
+    let input: CommitInput = parse_input(TOOL_GIT_COMMIT, value)?;
+    if input.message.trim().is_empty() || input.message.len() > 256 {
+        return Err(ToolError::InvalidInput {
+            tool: TOOL_GIT_COMMIT.into(),
+            message: "commit requires a message of 1..256 bytes".into(),
+        });
     }
-    if action == GitAction::Push {
-        let status = git_status(workspace).await?;
-        ensure_push_allowed(gate, !status.trim().is_empty()).map_err(exec_error)?;
-        let current_head = git_head(workspace).await?;
-        if gate.tested_head.as_deref() != Some(current_head.as_str())
-            || gate.committed_head.as_deref() != Some(current_head.as_str())
-        {
-            return Err(ToolError::Execution(
-                "workspace HEAD changed outside the self-development commit".into(),
-            ));
-        }
+    let status = git_status(workspace).await?;
+    if !gate.workspace_was_clean() || !only_self_modified_paths(&status, gate.modified_paths()) {
+        return Err(exec_error(SelfDevelopmentError::PushRequiresCleanWorkspace));
     }
-    let args: Vec<&str> = match action {
-        GitAction::Status => vec!["status", "--short", "--branch"],
-        GitAction::Diff => vec!["diff", "--"],
-        GitAction::Commit => Vec::new(),
-        GitAction::Push => vec!["push"],
-    };
-    if action == GitAction::Push {
-        let output = run_process(
-            "git",
-            &[
-                "-c",
-                "core.hooksPath=",
-                "-c",
-                "push.followTags=false",
-                "push",
-                "--porcelain",
-                "origin",
-                "HEAD",
-            ],
-            workspace.root(),
-            Duration::from_secs(60),
-        )
-        .await?;
-        if !output.status.success() {
-            return process_error("git push", output);
-        }
-        gate.reset();
-        return process_result("git push".into(), output);
+    git_commit(workspace, &input.message, gate).await
+}
+
+async fn git_push_tool(
+    workspace: &EvaWorkspace,
+    value: Value,
+    gate: &mut TestGate,
+) -> Result<ToolResult, ToolError> {
+    let _: EmptyInput = parse_input(TOOL_GIT_PUSH, value)?;
+    let status = git_status(workspace).await?;
+    ensure_push_allowed(gate, !status.trim().is_empty()).map_err(exec_error)?;
+    let current_head = git_head(workspace).await?;
+    if gate.tested_head.as_deref() != Some(current_head.as_str())
+        || gate.committed_head.as_deref() != Some(current_head.as_str())
+    {
+        return Err(ToolError::Execution(
+            "workspace HEAD changed outside the self-development commit".into(),
+        ));
     }
-    let mut git_args = vec!["-c", "core.hooksPath="];
-    git_args.extend(args);
-    let output = run_process("git", &git_args, workspace.root(), Duration::from_secs(60)).await?;
+    let output = run_process(
+        "git",
+        &[
+            "-c",
+            "core.hooksPath=",
+            "-c",
+            "push.followTags=false",
+            "push",
+            "--porcelain",
+            "origin",
+            "HEAD",
+        ],
+        workspace.root(),
+        Duration::from_secs(60),
+    )
+    .await?;
     if !output.status.success() {
-        return process_error("git operation", output);
+        return process_error("git push", output);
     }
-    process_result(format!("git {}", input.action), output)
+    gate.reset();
+    process_result("git push".into(), output)
+}
+
+/// Returns the Git action word recorded for policy scoping when `name` is a
+/// self-development Git tool.
+#[must_use]
+pub fn git_action(name: &str) -> Option<&'static str> {
+    match name {
+        TOOL_GIT_STATUS => Some("status"),
+        TOOL_GIT_DIFF => Some("diff"),
+        TOOL_GIT_COMMIT => Some("commit"),
+        TOOL_GIT_PUSH => Some("push"),
+        _ => None,
+    }
+}
+
+/// Returns `true` for every self-development Git tool id.
+#[must_use]
+pub fn is_git_tool(name: &str) -> bool {
+    GIT_TOOL_IDS.contains(&name)
 }
 
 async fn git_status(workspace: &EvaWorkspace) -> Result<String, ToolError> {
@@ -1525,9 +1549,10 @@ mod tests {
         gate.record("cargo test --lib", 0);
         assert!(gate.has_passing_tests());
 
-        let committed = git(
-            &workspace,
-            json!({"action":"commit","message":"test: eva workspace loop"}),
+        let committed = execute(
+            &context,
+            TOOL_GIT_COMMIT,
+            json!({"message":"test: eva workspace loop"}),
             &mut gate,
         )
         .await;

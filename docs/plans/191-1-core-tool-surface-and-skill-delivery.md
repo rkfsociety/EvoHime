@@ -16,9 +16,10 @@ timeouts; меняется только способ объявления и п�
 1. Заполнить явные input schemas для всех инструментов, у которых сейчас
    срабатывает заглушка `{"input":{...}}`: `cargo_*`, `archive_*`, `logs_*`,
    `git_status`, `git_log`, `git_show`, `git_blame`, `git_changed_files`,
-   `git_branch`, `git_merge`, `git_rebase`, `git_reset`, `git_revert`,
-   `git_stash`, `git_tag`, `git_remote`, `file_stat`, `mkdir`,
-   `app_*`, `browser_*`, `utility_*`, `bash`, `mcp_call`,
+   `git_branch_list/create/switch/delete`, `git_merge`, `git_rebase`,
+   `git_reset`, `git_revert`, `git_stash_list/push/pop/apply/drop`,
+   `git_tag_list/create/delete`, `git_remote_list/add/remove`, `file_stat`,
+   `mkdir`, `app_*`, `browser_*`, `utility_*`, `bash`, `mcp_call`,
    `memory_search`, `agent_run`.
 2. Сверить каждую схему с полями, которые реально разбирает адаптер; для
    `edit` добавить обязательный `expected_hash`, для
@@ -33,6 +34,10 @@ timeouts; меняется только способ объявления и п�
    при пустом наборе изменений сохраняет текущий `nothing_to_commit`.
 5. Вывести ожидаемое число инструментов из каталога и передать его в
    `doctor`/`ipc_bridge_workspace_operations` вместо константы `32`.
+6. Не оставлять инструменты с обязательным `action`: действие входит в
+   идентификатор, чтобы модель выбирала операцию по имени. `git_branch`,
+   `git_remote`, `git_tag`, `git_stash` и `eva_workspace_git` разделяются на
+   action-именованные инструменты, а старые идентификаторы не регистрируются.
 
 ## Зависимости
 
@@ -63,8 +68,9 @@ session runtime не блокируют этап; при их отсутстви
 
 Unit: каждая зарегистрированная схема проходит `validate`, не является
 заглушкой, не содержит `additionalProperties: true`, все `required`-поля
-принимаются адаптером; неизвестный инструмент не попадает в `list()`;
-`git_commit` с посторонними изменениями в рабочем дереве не индексирует их.
+принимаются адаптером; ни один зарегистрированный инструмент не требует поле
+`action`; неизвестный инструмент не попадает в `list()`; `git_commit` с
+посторонними изменениями в рабочем дереве не индексирует их.
 Static: `registry_tests` больше не фиксирует литерал 66, а сравнивает с длиной
 каталога; ссылки на удалённые имена отсутствуют в `legacy_parser.rs` и
 `manifest.rs`.

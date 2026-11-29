@@ -335,6 +335,7 @@ impl ToolAgent {
                 let read_only = matches!(
                     name,
                     TOOL_READ
+                        | TOOL_LIST_DIR
                         | TOOL_GLOB
                         | TOOL_GREP
                         | "file_stat"

@@ -6,15 +6,23 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tokio::fs;
 
-/// Registry identifier for workspace file discovery.
+/// Registry identifier for workspace file discovery by glob mask.
 pub const NAME: &str = "glob";
 /// Short user-facing summary shown in tool catalogs.
-pub const DESCRIPTION: &str =
-    "Find workspace files by glob pattern (for example `**/*.rs`) or list one directory";
+pub const DESCRIPTION: &str = "Find workspace files by glob pattern (for example `**/*.rs`)";
 /// Permission required to inspect workspace entries.
 pub const PERMISSIONS: &[Permission] = &[Permission::FilesystemRead];
 /// Maximum time allowed for one discovery request.
 pub const TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Registry identifier for listing one workspace directory.
+pub const LIST_NAME: &str = "list_dir";
+/// Short user-facing summary of directory listing.
+pub const LIST_DESCRIPTION: &str = "List the entries of one workspace directory";
+/// Permission required to list workspace entries.
+pub const LIST_PERMISSIONS: &[Permission] = &[Permission::FilesystemRead];
+/// Maximum time allowed for one directory listing.
+pub const LIST_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_ENTRIES: usize = 4_096;
 const MAX_WALK_ENTRIES: usize = 200_000;
 const MAX_OUTPUT_BYTES: usize = 1024 * 1024;
@@ -37,15 +45,24 @@ const SKIP_DIR_NAMES: &[&str] = &[
 ];
 
 #[derive(Deserialize)]
-struct Input {
+#[serde(deny_unknown_fields)]
+struct GlobInput {
     #[serde(default = "default_path")]
     path: String,
-    /// One glob mask or a list of masks. Omitted means a plain directory
-    /// listing, which keeps the previous listing behaviour available.
+    /// One glob mask or a list of masks.
     #[serde(default, alias = "globs", alias = "glob", alias = "mask")]
     pattern: Option<super::StringOrVec>,
-    /// Maximum number of entries to return (default 200 for masks, 4096 for a
-    /// plain listing; hard maximum 4096).
+    /// Maximum number of matches to return (default 200, hard maximum 4096).
+    #[serde(default, deserialize_with = "super::deserialize_optional_usize")]
+    limit: Option<usize>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ListDirInput {
+    #[serde(default = "default_path")]
+    path: String,
+    /// Maximum number of entries to return (default 4096, hard maximum 4096).
     #[serde(default, deserialize_with = "super::deserialize_optional_usize")]
     limit: Option<usize>,
 }
@@ -54,27 +71,69 @@ fn default_path() -> String {
     ".".to_string()
 }
 
-/// Finds workspace entries by glob mask, or lists one directory.
+/// Finds workspace files by one or more glob masks.
 ///
 /// The pattern is matched against the workspace-relative path; `*` and `?`
 /// never cross a `/` boundary while `**` matches any number of segments. Every
 /// traversal stays inside [`crate::WorkspaceSandbox`] and skips generated or
-/// sensitive directories.
+/// sensitive directories. Directory listing is a separate `list_dir` tool so
+/// the name always states which operation the model is asking for.
 ///
 /// # Errors
 ///
 /// Returns [`ToolError`] for invalid input, missing paths, denied access, or
 /// filesystem failures.
 pub async fn execute(ctx: &ToolContext, value: serde_json::Value) -> Result<ToolResult, ToolError> {
-    let input: Input = serde_json::from_value(value).map_err(|error| ToolError::InvalidInput {
-        tool: NAME.to_string(),
-        message: error.to_string(),
-    })?;
-    let sandbox = ctx.sandbox()?;
-    let base = sandbox.resolve_existing(&input.path)?;
-    if !base.is_dir() {
+    let input: GlobInput =
+        serde_json::from_value(value).map_err(|error| ToolError::InvalidInput {
+            tool: NAME.to_string(),
+            message: error.to_string(),
+        })?;
+    let patterns = normalize_patterns(
+        &input
+            .pattern
+            .map(super::StringOrVec::into_vec)
+            .unwrap_or_default(),
+    )?;
+    if patterns.is_empty() {
         return Err(ToolError::InvalidInput {
             tool: NAME.to_string(),
+            message: "glob requires at least one pattern; use list_dir to list a directory".into(),
+        });
+    }
+    list_entries(ctx, NAME, input.path, Some(patterns), input.limit).await
+}
+
+/// Lists the entries of one workspace directory.
+///
+/// # Errors
+///
+/// Returns [`ToolError`] for invalid input, missing paths, denied access, or
+/// filesystem failures.
+pub async fn list_dir(
+    ctx: &ToolContext,
+    value: serde_json::Value,
+) -> Result<ToolResult, ToolError> {
+    let input: ListDirInput =
+        serde_json::from_value(value).map_err(|error| ToolError::InvalidInput {
+            tool: LIST_NAME.to_string(),
+            message: error.to_string(),
+        })?;
+    list_entries(ctx, LIST_NAME, input.path, None, input.limit).await
+}
+
+async fn list_entries(
+    ctx: &ToolContext,
+    tool: &str,
+    path: String,
+    patterns: Option<Vec<String>>,
+    requested_limit: Option<usize>,
+) -> Result<ToolResult, ToolError> {
+    let sandbox = ctx.sandbox()?;
+    let base = sandbox.resolve_existing(&path)?;
+    if !base.is_dir() {
+        return Err(ToolError::InvalidInput {
+            tool: tool.to_string(),
             message: "path must be a directory".to_string(),
         });
     }
@@ -84,26 +143,15 @@ pub async fn execute(ctx: &ToolContext, value: serde_json::Value) -> Result<Tool
         .to_string_lossy()
         .replace('\\', "/");
 
-    let patterns = match input.pattern {
-        Some(value) => value.into_vec(),
-        None => Vec::new(),
-    };
-    let patterns = normalize_patterns(&patterns)?;
-    let default_limit = if patterns.is_empty() {
-        MAX_ENTRIES
-    } else {
-        200
-    };
-    let limit = input
-        .limit
+    let default_limit = if patterns.is_some() { 200 } else { MAX_ENTRIES };
+    let limit = requested_limit
         .filter(|limit| *limit > 0)
         .unwrap_or(default_limit)
         .min(MAX_ENTRIES);
 
-    let mut items = if patterns.is_empty() {
-        list_directory(&base, &relative_base).await?
-    } else {
-        find_matches(&sandbox, &base, &patterns, limit).await?
+    let mut items = match &patterns {
+        Some(patterns) => find_matches(&sandbox, &base, patterns, limit).await?,
+        None => list_directory(&base, &relative_base).await?,
     };
     items.sort_by(|left, right| left.relative.cmp(&right.relative));
 
@@ -134,12 +182,6 @@ pub async fn execute(ctx: &ToolContext, value: serde_json::Value) -> Result<Tool
         output.push_str("\n... [listing truncated]");
     }
 
-    let matches = bounded
-        .iter()
-        .map(|(_, rendered)| rendered.clone())
-        .collect::<Vec<_>>();
-    // `entries` keeps the previous listing contract readable for callers that
-    // only ask for names; `matches` is the same list under the glob wording.
     let entries = bounded
         .iter()
         .map(|(item, _)| item.relative.clone())
@@ -155,16 +197,16 @@ pub async fn execute(ctx: &ToolContext, value: serde_json::Value) -> Result<Tool
         })
         .collect::<Vec<_>>();
 
-    Ok(ToolResult {
-        output,
-        structured: json!({
-            "path": input.path,
-            "matches": matches,
-            "entries": entries,
-            "details": details,
-            "truncated": truncated,
-        }),
-    })
+    let mut structured = json!({
+        "path": path,
+        "entries": entries.clone(),
+        "details": details,
+        "truncated": truncated,
+    });
+    if patterns.is_some() {
+        structured["matches"] = json!(entries);
+    }
+    Ok(ToolResult { output, structured })
 }
 
 struct Entry {
@@ -491,12 +533,39 @@ mod tests {
         std_fs::write(dir.path().join("file1.txt"), "content1").expect("write");
         std_fs::write(dir.path().join("file2.txt"), "content2").expect("write");
 
-        let result = execute(&context(dir.path()), json!({}))
+        let result = list_dir(&context(dir.path()), json!({}))
             .await
             .expect("list succeeds");
 
         assert!(result.output.contains("file1.txt"));
         assert!(result.output.contains("file2.txt"));
+        assert!(result.structured.get("matches").is_none());
+    }
+
+    #[tokio::test]
+    async fn list_dir_rejects_a_glob_pattern() {
+        let dir = tempdir().expect("tempdir");
+        let error = list_dir(&context(dir.path()), json!({"pattern": "**/*.rs"}))
+            .await
+            .expect_err("list_dir must not accept a mask");
+        assert!(matches!(error, ToolError::InvalidInput { .. }));
+    }
+
+    #[tokio::test]
+    async fn glob_requires_a_pattern_and_points_to_list_dir() {
+        let dir = tempdir().expect("tempdir");
+        std_fs::write(dir.path().join("file1.txt"), "content1").expect("write");
+
+        let error = execute(&context(dir.path()), json!({}))
+            .await
+            .expect_err("glob without a pattern is rejected");
+        match error {
+            ToolError::InvalidInput { message, .. } => {
+                assert!(message.contains("list_dir"));
+                assert!(message.contains("pattern"));
+            }
+            other => panic!("unexpected error: {other}"),
+        }
     }
 
     #[tokio::test]
@@ -546,7 +615,7 @@ mod tests {
             .expect_err("traversal rejected");
         assert!(matches!(error, ToolError::InvalidInput { .. }));
 
-        let error = execute(&context(dir.path()), json!({"path": ".."}))
+        let error = list_dir(&context(dir.path()), json!({"path": ".."}))
             .await
             .expect_err("path traversal rejected");
         assert!(matches!(

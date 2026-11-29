@@ -238,6 +238,11 @@ mod tests {
         assert_eq!(metadata.path_form, "relative");
         assert_eq!(metadata.path_boundary_reason, "parent_traversal");
 
+        let list = classify_tool_path("list_dir", r#"{"path":".."}"#, &workspace())
+            .expect("list_dir belongs to the filesystem family");
+        assert_eq!(list.path_form, "relative");
+        assert_eq!(list.path_boundary_reason, "parent_traversal");
+
         let read = classify_tool_path("read", r#"{"path":"src/app.rs"}"#, &workspace())
             .expect("read still belongs to the filesystem family");
         assert_eq!(read.path_form, "relative");

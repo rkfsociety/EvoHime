@@ -603,8 +603,8 @@ projection несёт `report_status` из enum и `report_summary` не дли�
 
 Инструмент `agent_run` выполняет настоящий вложенный agent loop, а не
 заглушку: Core перехватывает вызов до реестра и запускает bounded read-only
-субагента с собственным task id. Субагент видит только `glob`/`read`/`grep`/
-`file_stat`, `git status/diff/log/show/blame/changed_files` и `memory_search`;
+субагента с собственным task id. Субагент видит только `list_dir`/`glob`/`read`/
+`grep`/`file_stat`, `git status/diff/log/show/blame/changed_files` и `memory_search`;
 его отдельная permission-сессия запрещает запись, shell, git write, браузер,
 MCP и микрофон, а workflow, `agent_run`, app и kernel-инструменты не попадают в
 каталог. `max_steps` ограничен 1–32 (по умолчанию 8), `timeout_ms` — не больше
@@ -1074,17 +1074,17 @@ provider-запрос, журнал и receipt без преобразовани
 | `filesystem_write` | `write` |
 | `filesystem_patch` | `edit` |
 | `filesystem_search` | `grep` |
-| `filesystem_list` | `glob` |
+| `filesystem_list` | `list_dir` |
 | `shell_execute` | `bash` |
 | `http_fetch` | `web_fetch` |
 | `filesystem_delete`/`move`/`copy`/`stat`/`mkdir` | `file_delete`/`file_move`/`file_copy`/`file_stat`/`mkdir` |
 | `process_run` | удалён: его роль полностью покрывает `bash` |
 
-- `glob` больше не только листинг: он принимает одну маску или список масок
-  (`**/*.rs`, `crates/*/Cargo.toml`), `path` и `limit`, обход остаётся внутри
-  `WorkspaceSandbox` и пропускает `.git`, `node_modules`, `target` и другие
-  сгенерированные каталоги. Без `pattern` поведение прежнее — листинг одного
-  каталога.
+- `glob` ищет файлы по обязательной маске (`**/*.rs`,
+  `crates/*/Cargo.toml`), а `list_dir` перечисляет один каталог. Обе операции
+  сохраняют обход внутри `WorkspaceSandbox` и пропускают `.git`, `node_modules`,
+  `target` и другие сгенерированные каталоги; пустой `pattern` больше не
+  включает листинг.
 - `process_run` удалён из реестра (`BUILTIN_TOOL_COUNT` 80 → 79), из JSON-схем
   и из `ExecutionPolicyProfile::default_for`; политика исполнения применяется к
   `bash` и `script_execute`.
@@ -1103,14 +1103,43 @@ provider-запрос, журнал и receipt без преобразовани
   `ToolRegistry::resolve_tool_id`, `legacy_parser` и `child_executor` принимают
   прежние формы только для уже сохранённых записей и не расширяют authority.
 - JSON-схемы переименованы в `crates/tool-runtime/schemas/` (`read.json`,
-  `write.json`, `edit.json`, `grep.json`, `bash.json`) и добавлена `glob.json`;
-  тесты реестра проверяют, что старые имена больше не резолвятся, а короткие
-  образуют полный набор.
+  `write.json`, `edit.json`, `grep.json`, `bash.json`) и добавлены
+  `glob.json`/`list_dir.json`; тесты реестра проверяют, что старые имена больше
+  не резолвятся, а короткие образуют полный набор.
 - Лексическое расширение адаптивного каталога понимает английские
   `find`/`search`/`grep` наравне с русскими основами, поэтому запрос
   «find needle» оставляет `grep` в loadout; при разрешённой mutation
   `write`/`edit` входят в loadout как обязательные и не вытесняются
   `tool_schema_reserve`.
+- `list_dir` не принимает `pattern` и не ищет по маске: листинг каталога и
+  поиск файлов больше не смешиваются в одном идентификаторе. `legacy_parser`
+  направляет текстовый `glob` с одним путём в `list_dir`, а структурный вызов
+  с `pattern` остаётся `glob`.
+
+### Действие в имени Git-инструмента (2026-11-29)
+
+Инструменты с обязательным полем `action` разделены на отдельные операции, так
+что имя само сообщает, что произойдёт:
+
+| Было | Стало |
+| --- | --- |
+| `git_branch` | `git_branch_list`, `git_branch_create`, `git_branch_switch`, `git_branch_delete` |
+| `git_tag` | `git_tag_list`, `git_tag_create`, `git_tag_delete` |
+| `git_stash` | `git_stash_list`, `git_stash_push`, `git_stash_pop`, `git_stash_apply`, `git_stash_drop` |
+| `git_remote` | `git_remote_list`, `git_remote_add`, `git_remote_remove` |
+| `eva_workspace_git` | `eva_workspace_git_status`, `eva_workspace_git_diff`, `eva_workspace_git_commit`, `eva_workspace_git_push` |
+
+- `BUILTIN_TOOL_COUNT` вырос с 79 до 94: разделение сохраняет все прежние
+  операции, включая `git_stash_apply`, `git_stash_drop` и
+  `eva_workspace_git_push`, а листинг каталога вынесен в отдельный `list_dir`.
+- Старые идентификаторы не регистрируются и резолвятся в `UnknownTool`;
+  исторические подписи в интерфейсе остаются, поэтому старые записи
+  транскриптов читаются без миграции.
+- Input schemas каждой операции перечисляют только её собственные поля;
+  обязательного `action` больше нет ни в одном объявлении.
+- Адаптивный каталог по-прежнему находит семейство по токену `branch`, `tag`,
+  `stash`, `remote`, а глаголы `create`, `switch`, `delete`, `list`, `save`,
+  `push` уточняют нужную операцию.
 
 ## Подтверждённые проверки checkout
 

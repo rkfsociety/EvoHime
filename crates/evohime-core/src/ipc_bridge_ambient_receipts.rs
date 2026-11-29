@@ -151,6 +151,7 @@ impl IpcBridge {
                     request.tool_name.as_str(),
                     "read"
                         | "glob"
+                        | "list_dir"
                         | "grep"
                         | "file_stat"
                         | "git_status"

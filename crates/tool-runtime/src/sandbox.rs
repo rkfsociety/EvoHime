@@ -121,7 +121,7 @@ impl WorkspaceSandbox {
             entries.join(", ")
         };
         format!(
-            "запрошенный workspace-relative путь `{requested}` не найден; проверь путь через glob для `{relative_directory}`. Доступные записи: {available}"
+            "запрошенный workspace-relative путь `{requested}` не найден; проверь путь через list_dir для `{relative_directory}`. Доступные записи: {available}"
         )
     }
 
@@ -206,7 +206,7 @@ mod tests {
             .resolve_existing("docs/missing/plan.md")
             .unwrap_err();
         let message = error.to_string();
-        assert!(message.contains("glob"));
+        assert!(message.contains("list_dir"));
         assert!(message.contains("docs"));
         assert!(message.contains("plan.md"));
     }

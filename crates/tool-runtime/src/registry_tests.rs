@@ -42,6 +42,15 @@ fn resolve_tool_id_accepts_the_historical_dotted_spelling_only() {
     assert_eq!(registry.resolve_tool_id("shell_execute"), None);
     assert_eq!(registry.resolve_tool_id("http_fetch"), None);
     assert_eq!(registry.resolve_tool_id("process_run"), None);
+    for retired in [
+        "git_branch",
+        "git_remote",
+        "git_tag",
+        "git_stash",
+        "eva_workspace_git",
+    ] {
+        assert_eq!(registry.resolve_tool_id(retired), None, "{retired}");
+    }
     assert_eq!(registry.resolve_tool_id("plain"), None);
 
     // The canonical short ids are the only spellings that dispatch.
@@ -51,6 +60,7 @@ fn resolve_tool_id_accepts_the_historical_dotted_spelling_only() {
         "edit",
         "grep",
         "glob",
+        "list_dir",
         "bash",
         "web_fetch",
         "file_delete",
@@ -86,6 +96,11 @@ fn canonical_tool_ids_follow_the_agent_lexicon() {
         "shell_execute",
         "http_fetch",
         "process_run",
+        "git_branch",
+        "git_remote",
+        "git_tag",
+        "git_stash",
+        "eva_workspace_git",
     ] {
         assert!(
             !names.contains(&retired),
@@ -98,6 +113,7 @@ fn canonical_tool_ids_follow_the_agent_lexicon() {
         "edit",
         "grep",
         "glob",
+        "list_dir",
         "bash",
         "web_fetch",
         "file_delete",
@@ -119,6 +135,62 @@ fn canonical_tool_ids_follow_the_agent_lexicon() {
                 && canonical.starts_with(|character: char| character.is_ascii_lowercase()),
             "{canonical} must follow the canonical agent lexicon"
         );
+    }
+}
+
+#[test]
+fn git_action_tools_name_their_action() {
+    let registry = ToolRegistry::bootstrap();
+    let names = registry
+        .list()
+        .iter()
+        .map(|tool| tool.name)
+        .collect::<Vec<_>>();
+
+    for (family, expected) in [
+        (
+            "branch",
+            &[
+                "git_branch_list",
+                "git_branch_create",
+                "git_branch_switch",
+                "git_branch_delete",
+            ][..],
+        ),
+        (
+            "tag",
+            &["git_tag_list", "git_tag_create", "git_tag_delete"][..],
+        ),
+        (
+            "stash",
+            &[
+                "git_stash_list",
+                "git_stash_push",
+                "git_stash_pop",
+                "git_stash_apply",
+                "git_stash_drop",
+            ][..],
+        ),
+        (
+            "remote",
+            &["git_remote_list", "git_remote_add", "git_remote_remove"][..],
+        ),
+        (
+            "self-development git",
+            &[
+                "eva_workspace_git_status",
+                "eva_workspace_git_diff",
+                "eva_workspace_git_commit",
+                "eva_workspace_git_push",
+            ][..],
+        ),
+    ] {
+        for tool in expected {
+            assert!(
+                names.contains(tool),
+                "{family} action tool {tool} is missing"
+            );
+        }
     }
 }
 
@@ -200,6 +272,7 @@ fn bootstrap_registers_read() {
         "file_copy",
         "file_delete",
         "glob",
+        "list_dir",
         "mkdir",
         "file_move",
         "edit",
@@ -208,7 +281,10 @@ fn bootstrap_registers_read() {
         "file_stat",
         "write",
         "git_blame",
-        "git_branch",
+        "git_branch_create",
+        "git_branch_delete",
+        "git_branch_list",
+        "git_branch_switch",
         "git_changed_files",
         "git_cherry_pick",
         "git_commit",
@@ -218,13 +294,21 @@ fn bootstrap_registers_read() {
         "git_pull",
         "git_push",
         "git_rebase",
-        "git_remote",
+        "git_remote_add",
+        "git_remote_list",
+        "git_remote_remove",
         "git_reset",
         "git_revert",
         "git_show",
-        "git_stash",
+        "git_stash_apply",
+        "git_stash_drop",
+        "git_stash_list",
+        "git_stash_pop",
+        "git_stash_push",
         "git_status",
-        "git_tag",
+        "git_tag_create",
+        "git_tag_delete",
+        "git_tag_list",
         "web_fetch",
         "logs_grep",
         "logs_tail",
@@ -238,7 +322,10 @@ fn bootstrap_registers_read() {
         "eva_workspace_read_file",
         "eva_workspace_write_file",
         "eva_workspace_run_command",
-        "eva_workspace_git",
+        "eva_workspace_git_status",
+        "eva_workspace_git_diff",
+        "eva_workspace_git_commit",
+        "eva_workspace_git_push",
     ] {
         assert!(
             tools.iter().any(|tool| tool.name == name),

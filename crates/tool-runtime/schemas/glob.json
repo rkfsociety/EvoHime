@@ -9,7 +9,7 @@
       "description": "Workspace-relative directory to search from (default `.`)"
     },
     "pattern": {
-      "description": "One glob mask or a list of masks (for example '**/*.rs'); omitted lists the directory",
+      "description": "One glob mask or a list of masks (for example '**/*.rs')",
       "anyOf": [
         { "type": "string" },
         { "type": "array", "items": { "type": "string" }, "minItems": 1 }
@@ -21,5 +21,6 @@
       "maximum": 4096
     }
   },
+  "required": ["pattern"],
   "additionalProperties": false
 }

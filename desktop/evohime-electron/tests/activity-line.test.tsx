@@ -66,7 +66,7 @@ describe('activity line', () => {
       <ActivityLine
         running={false}
         calls={[
-          { tool: 'glob', output: 'src-list-output', running: false },
+          { tool: 'list_dir', output: 'src-list-output', running: false },
           { tool: 'read', output: '# EvoHime', running: false }
         ]}
       />

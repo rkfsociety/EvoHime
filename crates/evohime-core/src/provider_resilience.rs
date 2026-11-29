@@ -104,19 +104,14 @@ pub fn default_tool_specs() -> Vec<evohime_model_gateway::ToolSpec> {
     vec![
         evohime_model_gateway::ToolSpec::function(
             "glob",
-            "List directory contents",
+            "Find workspace files by glob pattern",
             serde_json::json!({
                 "type": "object",
-                "properties": { "path": { "type": "string" } }
-            }),
-        ),
-        evohime_model_gateway::ToolSpec::function(
-            "read",
-            "Read file contents",
-            serde_json::json!({
-                "type": "object",
-                "properties": { "path": { "type": "string" } },
-                "required": ["path"]
+                "properties": {
+                    "path": { "type": "string" },
+                    "pattern": { "type": "string" }
+                },
+                "required": ["pattern"]
             }),
         ),
         evohime_model_gateway::ToolSpec::function(
@@ -131,6 +126,23 @@ pub fn default_tool_specs() -> Vec<evohime_model_gateway::ToolSpec> {
                 "required": ["query"]
             }),
         ),
+        evohime_model_gateway::ToolSpec::function(
+            "list_dir",
+            "List workspace directory contents",
+            serde_json::json!({
+                "type": "object",
+                "properties": { "path": { "type": "string" } }
+            }),
+        ),
+        evohime_model_gateway::ToolSpec::function(
+            "read",
+            "Read file contents",
+            serde_json::json!({
+                "type": "object",
+                "properties": { "path": { "type": "string" } },
+                "required": ["path"]
+            }),
+        ),
     ]
 }
 
@@ -140,6 +152,7 @@ pub fn filter_readonly_tools(
 ) -> Vec<evohime_model_gateway::ToolSpec> {
     let readonly_names = [
         "glob",
+        "list_dir",
         "read",
         "grep",
         "git_status",
@@ -203,6 +216,7 @@ mod tests {
     fn default_specs_include_readonly_tools() {
         let specs = default_tool_specs();
         assert!(specs.iter().any(|s| s.function.name == "glob"));
+        assert!(specs.iter().any(|s| s.function.name == "list_dir"));
         assert!(specs.iter().any(|s| s.function.name == "read"));
         assert!(specs.iter().any(|s| s.function.name == "grep"));
     }
@@ -210,13 +224,15 @@ mod tests {
     #[test]
     fn readonly_filter_removes_mutation_tools() {
         let all_specs = vec![
-            evohime_model_gateway::ToolSpec::function("glob", "List", serde_json::json!({})),
+            evohime_model_gateway::ToolSpec::function("glob", "Find", serde_json::json!({})),
+            evohime_model_gateway::ToolSpec::function("list_dir", "List", serde_json::json!({})),
             evohime_model_gateway::ToolSpec::function("write", "Write", serde_json::json!({})),
             evohime_model_gateway::ToolSpec::function("bash", "Execute", serde_json::json!({})),
         ];
         let readonly = filter_readonly_tools(&all_specs);
-        assert_eq!(readonly.len(), 1);
+        assert_eq!(readonly.len(), 2);
         assert_eq!(readonly[0].function.name, "glob");
+        assert_eq!(readonly[1].function.name, "list_dir");
     }
 
     #[test]
@@ -314,13 +330,15 @@ mod tests {
         let all_specs = vec![
             evohime_model_gateway::ToolSpec::function("grep", "Search", serde_json::json!({})),
             evohime_model_gateway::ToolSpec::function("read", "Read", serde_json::json!({})),
-            evohime_model_gateway::ToolSpec::function("glob", "List", serde_json::json!({})),
+            evohime_model_gateway::ToolSpec::function("list_dir", "List", serde_json::json!({})),
+            evohime_model_gateway::ToolSpec::function("glob", "Find", serde_json::json!({})),
         ];
         let readonly = filter_readonly_tools(&all_specs);
-        assert_eq!(readonly.len(), 3);
+        assert_eq!(readonly.len(), 4);
         assert_eq!(readonly[0].function.name, "grep");
         assert_eq!(readonly[1].function.name, "read");
-        assert_eq!(readonly[2].function.name, "glob");
+        assert_eq!(readonly[2].function.name, "list_dir");
+        assert_eq!(readonly[3].function.name, "glob");
     }
 
     #[test]

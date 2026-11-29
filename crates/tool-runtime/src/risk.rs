@@ -33,6 +33,7 @@ pub fn classify_call_risk(tool_name: &str, _input: &Value) -> ToolRiskLevel {
         "read"
         | "grep"
         | "glob"
+        | "list_dir"
         | "git_status"
         | "git_diff"
         | "git_log"
@@ -86,6 +87,7 @@ mod tests {
             "read",
             "grep",
             "glob",
+            "list_dir",
             "git_status",
             "git_diff",
             "browser_open",

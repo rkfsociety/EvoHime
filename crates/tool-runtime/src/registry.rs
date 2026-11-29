@@ -263,7 +263,7 @@ pub enum ToolPreflightDecision {
 /// the expected declared surface. A test asserts equality with the actual
 /// bootstrap result, so updating `bootstrap` without this constant fails the
 /// test suite.
-pub const BUILTIN_TOOL_COUNT: usize = 79;
+pub const BUILTIN_TOOL_COUNT: usize = 94;
 
 /// Registry for builtin tools, policy checks, approvals, and dispatch.
 #[derive(Clone)]
@@ -338,6 +338,12 @@ impl ToolRegistry {
             description: tools::list::DESCRIPTION,
             permissions: tools::list::PERMISSIONS,
             timeout: tools::list::TIMEOUT,
+        });
+        registry.register(ToolDefinition {
+            name: tools::list::LIST_NAME,
+            description: tools::list::LIST_DESCRIPTION,
+            permissions: tools::list::LIST_PERMISSIONS,
+            timeout: tools::list::LIST_TIMEOUT,
         });
         registry.register(ToolDefinition {
             name: tools::shell::NAME,
@@ -485,60 +491,135 @@ impl ToolRegistry {
         });
 
         // ======== Advanced Git Operations ========
-        registry.register(ToolDefinition {
-            name: tools::git_advanced::BRANCH_NAME,
-            description: tools::git_advanced::BRANCH_DESCRIPTION,
-            permissions: tools::git_advanced::BRANCH_PERMISSIONS,
-            timeout: tools::git_advanced::BRANCH_TIMEOUT,
-        });
-        registry.register(ToolDefinition {
-            name: tools::git_advanced::MERGE_NAME,
-            description: tools::git_advanced::MERGE_DESCRIPTION,
-            permissions: tools::git_advanced::MERGE_PERMISSIONS,
-            timeout: tools::git_advanced::MERGE_TIMEOUT,
-        });
-        registry.register(ToolDefinition {
-            name: tools::git_advanced::RESET_NAME,
-            description: tools::git_advanced::RESET_DESCRIPTION,
-            permissions: tools::git_advanced::RESET_PERMISSIONS,
-            timeout: tools::git_advanced::RESET_TIMEOUT,
-        });
-        registry.register(ToolDefinition {
-            name: tools::git_advanced::REVERT_NAME,
-            description: tools::git_advanced::REVERT_DESCRIPTION,
-            permissions: tools::git_advanced::REVERT_PERMISSIONS,
-            timeout: tools::git_advanced::REVERT_TIMEOUT,
-        });
-        registry.register(ToolDefinition {
-            name: tools::git_advanced::CHERRY_PICK_NAME,
-            description: tools::git_advanced::CHERRY_PICK_DESCRIPTION,
-            permissions: tools::git_advanced::CHERRY_PICK_PERMISSIONS,
-            timeout: tools::git_advanced::CHERRY_PICK_TIMEOUT,
-        });
-        registry.register(ToolDefinition {
-            name: tools::git_advanced::REBASE_NAME,
-            description: tools::git_advanced::REBASE_DESCRIPTION,
-            permissions: tools::git_advanced::REBASE_PERMISSIONS,
-            timeout: tools::git_advanced::REBASE_TIMEOUT,
-        });
-        registry.register(ToolDefinition {
-            name: tools::git_advanced::TAG_NAME,
-            description: tools::git_advanced::TAG_DESCRIPTION,
-            permissions: tools::git_advanced::TAG_PERMISSIONS,
-            timeout: tools::git_advanced::TAG_TIMEOUT,
-        });
-        registry.register(ToolDefinition {
-            name: tools::git_advanced::STASH_NAME,
-            description: tools::git_advanced::STASH_DESCRIPTION,
-            permissions: tools::git_advanced::STASH_PERMISSIONS,
-            timeout: tools::git_advanced::STASH_TIMEOUT,
-        });
-        registry.register(ToolDefinition {
-            name: tools::git_advanced::REMOTE_NAME,
-            description: tools::git_advanced::REMOTE_DESCRIPTION,
-            permissions: tools::git_advanced::REMOTE_PERMISSIONS,
-            timeout: tools::git_advanced::REMOTE_TIMEOUT,
-        });
+        for (name, description, permissions, timeout) in [
+            (
+                tools::git_advanced::BRANCH_LIST_NAME,
+                tools::git_advanced::BRANCH_LIST_DESCRIPTION,
+                tools::git_advanced::BRANCH_LIST_PERMISSIONS,
+                tools::git_advanced::BRANCH_LIST_TIMEOUT,
+            ),
+            (
+                tools::git_advanced::BRANCH_CREATE_NAME,
+                tools::git_advanced::BRANCH_CREATE_DESCRIPTION,
+                tools::git_advanced::BRANCH_CREATE_PERMISSIONS,
+                tools::git_advanced::BRANCH_CREATE_TIMEOUT,
+            ),
+            (
+                tools::git_advanced::BRANCH_SWITCH_NAME,
+                tools::git_advanced::BRANCH_SWITCH_DESCRIPTION,
+                tools::git_advanced::BRANCH_SWITCH_PERMISSIONS,
+                tools::git_advanced::BRANCH_SWITCH_TIMEOUT,
+            ),
+            (
+                tools::git_advanced::BRANCH_DELETE_NAME,
+                tools::git_advanced::BRANCH_DELETE_DESCRIPTION,
+                tools::git_advanced::BRANCH_DELETE_PERMISSIONS,
+                tools::git_advanced::BRANCH_DELETE_TIMEOUT,
+            ),
+            (
+                tools::git_advanced::MERGE_NAME,
+                tools::git_advanced::MERGE_DESCRIPTION,
+                tools::git_advanced::MERGE_PERMISSIONS,
+                tools::git_advanced::MERGE_TIMEOUT,
+            ),
+            (
+                tools::git_advanced::RESET_NAME,
+                tools::git_advanced::RESET_DESCRIPTION,
+                tools::git_advanced::RESET_PERMISSIONS,
+                tools::git_advanced::RESET_TIMEOUT,
+            ),
+            (
+                tools::git_advanced::REVERT_NAME,
+                tools::git_advanced::REVERT_DESCRIPTION,
+                tools::git_advanced::REVERT_PERMISSIONS,
+                tools::git_advanced::REVERT_TIMEOUT,
+            ),
+            (
+                tools::git_advanced::CHERRY_PICK_NAME,
+                tools::git_advanced::CHERRY_PICK_DESCRIPTION,
+                tools::git_advanced::CHERRY_PICK_PERMISSIONS,
+                tools::git_advanced::CHERRY_PICK_TIMEOUT,
+            ),
+            (
+                tools::git_advanced::REBASE_NAME,
+                tools::git_advanced::REBASE_DESCRIPTION,
+                tools::git_advanced::REBASE_PERMISSIONS,
+                tools::git_advanced::REBASE_TIMEOUT,
+            ),
+            (
+                tools::git_advanced::TAG_LIST_NAME,
+                tools::git_advanced::TAG_LIST_DESCRIPTION,
+                tools::git_advanced::TAG_LIST_PERMISSIONS,
+                tools::git_advanced::TAG_LIST_TIMEOUT,
+            ),
+            (
+                tools::git_advanced::TAG_CREATE_NAME,
+                tools::git_advanced::TAG_CREATE_DESCRIPTION,
+                tools::git_advanced::TAG_CREATE_PERMISSIONS,
+                tools::git_advanced::TAG_CREATE_TIMEOUT,
+            ),
+            (
+                tools::git_advanced::TAG_DELETE_NAME,
+                tools::git_advanced::TAG_DELETE_DESCRIPTION,
+                tools::git_advanced::TAG_DELETE_PERMISSIONS,
+                tools::git_advanced::TAG_DELETE_TIMEOUT,
+            ),
+            (
+                tools::git_advanced::STASH_LIST_NAME,
+                tools::git_advanced::STASH_LIST_DESCRIPTION,
+                tools::git_advanced::STASH_LIST_PERMISSIONS,
+                tools::git_advanced::STASH_LIST_TIMEOUT,
+            ),
+            (
+                tools::git_advanced::STASH_PUSH_NAME,
+                tools::git_advanced::STASH_PUSH_DESCRIPTION,
+                tools::git_advanced::STASH_PUSH_PERMISSIONS,
+                tools::git_advanced::STASH_PUSH_TIMEOUT,
+            ),
+            (
+                tools::git_advanced::STASH_POP_NAME,
+                tools::git_advanced::STASH_POP_DESCRIPTION,
+                tools::git_advanced::STASH_POP_PERMISSIONS,
+                tools::git_advanced::STASH_POP_TIMEOUT,
+            ),
+            (
+                tools::git_advanced::STASH_APPLY_NAME,
+                tools::git_advanced::STASH_APPLY_DESCRIPTION,
+                tools::git_advanced::STASH_APPLY_PERMISSIONS,
+                tools::git_advanced::STASH_APPLY_TIMEOUT,
+            ),
+            (
+                tools::git_advanced::STASH_DROP_NAME,
+                tools::git_advanced::STASH_DROP_DESCRIPTION,
+                tools::git_advanced::STASH_DROP_PERMISSIONS,
+                tools::git_advanced::STASH_DROP_TIMEOUT,
+            ),
+            (
+                tools::git_advanced::REMOTE_LIST_NAME,
+                tools::git_advanced::REMOTE_LIST_DESCRIPTION,
+                tools::git_advanced::REMOTE_LIST_PERMISSIONS,
+                tools::git_advanced::REMOTE_LIST_TIMEOUT,
+            ),
+            (
+                tools::git_advanced::REMOTE_ADD_NAME,
+                tools::git_advanced::REMOTE_ADD_DESCRIPTION,
+                tools::git_advanced::REMOTE_ADD_PERMISSIONS,
+                tools::git_advanced::REMOTE_ADD_TIMEOUT,
+            ),
+            (
+                tools::git_advanced::REMOTE_REMOVE_NAME,
+                tools::git_advanced::REMOTE_REMOVE_DESCRIPTION,
+                tools::git_advanced::REMOTE_REMOVE_PERMISSIONS,
+                tools::git_advanced::REMOTE_REMOVE_TIMEOUT,
+            ),
+        ] {
+            registry.register(ToolDefinition {
+                name,
+                description,
+                permissions,
+                timeout,
+            });
+        }
 
         // ======== Advanced Filesystem Operations ========
         registry.register(ToolDefinition {
@@ -712,8 +793,26 @@ impl ToolRegistry {
                 tools::self_development::COMMAND_TIMEOUT,
             ),
             (
-                tools::self_development::TOOL_GIT,
-                "Inspect, commit and guarded-push the isolated Eva workspace",
+                tools::self_development::TOOL_GIT_STATUS,
+                "Show the status of the isolated Eva workspace",
+                tools::self_development::GIT_PERMISSIONS,
+                tools::self_development::GIT_TIMEOUT,
+            ),
+            (
+                tools::self_development::TOOL_GIT_DIFF,
+                "Show the current diff of the isolated Eva workspace",
+                tools::self_development::GIT_PERMISSIONS,
+                tools::self_development::GIT_TIMEOUT,
+            ),
+            (
+                tools::self_development::TOOL_GIT_COMMIT,
+                "Commit verified self-development changes in the isolated Eva workspace",
+                tools::self_development::GIT_PERMISSIONS,
+                tools::self_development::GIT_TIMEOUT,
+            ),
+            (
+                tools::self_development::TOOL_GIT_PUSH,
+                "Push the isolated Eva workspace after a passing test run",
                 tools::self_development::GIT_PERMISSIONS,
                 tools::self_development::GIT_TIMEOUT,
             ),
@@ -1024,6 +1123,7 @@ impl ToolRegistry {
             tools::patch::NAME => tools::patch::execute(ctx, input).await,
             tools::search::NAME => tools::search::execute(ctx, input).await,
             tools::list::NAME => tools::list::execute(ctx, input).await,
+            tools::list::LIST_NAME => tools::list::list_dir(ctx, input).await,
             tools::shell::NAME => tools::shell::execute(ctx, input, cancellation.clone()).await,
             tools::script::NAME => tools::script::execute(ctx, input, cancellation.clone()).await,
             tools::git::STATUS_NAME => tools::git::status(ctx, input).await,
@@ -1065,7 +1165,18 @@ impl ToolRegistry {
             tools::http::NAME => tools::http::fetch(ctx, input).await,
 
             // Advanced Git Operations
-            tools::git_advanced::BRANCH_NAME => tools::git_advanced::branch(ctx, input).await,
+            tools::git_advanced::BRANCH_LIST_NAME => {
+                tools::git_advanced::branch_list(ctx, input).await
+            }
+            tools::git_advanced::BRANCH_CREATE_NAME => {
+                tools::git_advanced::branch_create(ctx, input).await
+            }
+            tools::git_advanced::BRANCH_SWITCH_NAME => {
+                tools::git_advanced::branch_switch(ctx, input).await
+            }
+            tools::git_advanced::BRANCH_DELETE_NAME => {
+                tools::git_advanced::branch_delete(ctx, input).await
+            }
             tools::git_advanced::MERGE_NAME => tools::git_advanced::merge(ctx, input).await,
             tools::git_advanced::RESET_NAME => tools::git_advanced::reset(ctx, input).await,
             tools::git_advanced::REVERT_NAME => tools::git_advanced::revert(ctx, input).await,
@@ -1073,9 +1184,35 @@ impl ToolRegistry {
                 tools::git_advanced::cherry_pick(ctx, input).await
             }
             tools::git_advanced::REBASE_NAME => tools::git_advanced::rebase(ctx, input).await,
-            tools::git_advanced::TAG_NAME => tools::git_advanced::tag(ctx, input).await,
-            tools::git_advanced::STASH_NAME => tools::git_advanced::stash(ctx, input).await,
-            tools::git_advanced::REMOTE_NAME => tools::git_advanced::remote(ctx, input).await,
+            tools::git_advanced::TAG_LIST_NAME => tools::git_advanced::tag_list(ctx, input).await,
+            tools::git_advanced::TAG_CREATE_NAME => {
+                tools::git_advanced::tag_create(ctx, input).await
+            }
+            tools::git_advanced::TAG_DELETE_NAME => {
+                tools::git_advanced::tag_delete(ctx, input).await
+            }
+            tools::git_advanced::STASH_LIST_NAME => {
+                tools::git_advanced::stash_list(ctx, input).await
+            }
+            tools::git_advanced::STASH_PUSH_NAME => {
+                tools::git_advanced::stash_push(ctx, input).await
+            }
+            tools::git_advanced::STASH_POP_NAME => tools::git_advanced::stash_pop(ctx, input).await,
+            tools::git_advanced::STASH_APPLY_NAME => {
+                tools::git_advanced::stash_apply(ctx, input).await
+            }
+            tools::git_advanced::STASH_DROP_NAME => {
+                tools::git_advanced::stash_drop(ctx, input).await
+            }
+            tools::git_advanced::REMOTE_LIST_NAME => {
+                tools::git_advanced::remote_list(ctx, input).await
+            }
+            tools::git_advanced::REMOTE_ADD_NAME => {
+                tools::git_advanced::remote_add(ctx, input).await
+            }
+            tools::git_advanced::REMOTE_REMOVE_NAME => {
+                tools::git_advanced::remote_remove(ctx, input).await
+            }
 
             // Advanced Filesystem Operations
             tools::filesystem_advanced::DELETE_NAME => {
@@ -1306,6 +1443,7 @@ fn canonical_policy_subject(
             | tools::patch::NAME
             | tools::search::NAME
             | tools::list::NAME
+            | tools::list::LIST_NAME
             | tools::filesystem_advanced::DELETE_NAME
             | tools::filesystem_advanced::MOVE_NAME
             | tools::filesystem_advanced::COPY_NAME
@@ -1382,7 +1520,7 @@ fn scope_from_context(
             .ok_or(ToolError::PermissionDenied(
                 tools::self_development::DENIED_PERMISSION,
             ))?;
-        if tool_name == tools::self_development::TOOL_GIT
+        if tools::self_development::is_git_tool(tool_name)
             || tool_name == tools::self_development::TOOL_RUN_COMMAND
         {
             let workspace = tools::self_development::EvaWorkspace::open(&root.to_string_lossy())
@@ -1425,13 +1563,10 @@ fn command_from_context(
         return Ok(Some(command.to_owned()));
     }
     if tool_name.starts_with(tools::self_development::TOOL_PREFIX) {
-        return Ok(Some(
-            input
-                .get("action")
-                .and_then(Value::as_str)
-                .unwrap_or(tool_name)
-                .to_string(),
-        ));
+        if let Some(action) = tools::self_development::git_action(tool_name) {
+            return Ok(Some(action.to_string()));
+        }
+        return Ok(Some(tool_name.to_string()));
     }
     let _ = ctx;
     Ok(command_from_input(tool_name, input))

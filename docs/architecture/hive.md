@@ -13,7 +13,8 @@
 не изменяют файлы установленного или запущенного бинарника EvoHime.
 
 Реестр публикует `eva_workspace_read_file`, `eva_workspace_write_file`,
-`eva_workspace_run_command` и `eva_workspace_git` под capability
+`eva_workspace_run_command`, `eva_workspace_git_status`, `eva_workspace_git_diff`,
+`eva_workspace_git_commit` и `eva_workspace_git_push` под capability
 `eva_self_development`. Core перед выдачей и исполнением проверяет доверенные
 role/depth: доступны только top-level Queen/coordinator, worker и sub-agent
 получают `PermissionDenied`. Файловые пути разрешаются относительно checkout;
@@ -583,7 +584,7 @@ ownership store или blind retry не добавляются.
 
 ## Королева-маршрутизатор и динамические ролевые агенты
 
-Королева (`hive_world && agent_depth == 0`) работает как чистый маршрутизатор и оркестратор: прямые файловые инструменты (`read`, `write`, `edit`, `glob`, `grep`, `mkdir`, `file_*`), `git_*`, `bash` и `browser_*` исключены из её каталога, а `delivery_requirements` не деградируют и закрываются структурированными отчётами дочерних ролей:
+Королева (`hive_world && agent_depth == 0`) работает как чистый маршрутизатор и оркестратор: прямые файловые инструменты (`read`, `write`, `edit`, `list_dir`, `glob`, `grep`, `mkdir`, `file_*`), `git_*`, `bash` и `browser_*` исключены из её каталога, а `delivery_requirements` не деградируют и закрываются структурированными отчётами дочерних ролей:
 
 - **`hive_delegate_agent`** запускает специализированную роль (`researcher`, `planner`, `architect`, `implementer`, `tester`, `reviewer`, `releaser` или зарегистрированную пользовательскую роль) на глубине `1`. Read-only роли выполняются в изолированной read-only сессии; изменяющие, тестовые и релизные роли наследуют `session_id` Королевы, требуют непустой `plan_summary` (выводимый в `ApprovalRequired` при первом подтверждении плана) и записывают проекции `child.workflow` (`running` → `accepted`/`failed`) в журнал Core для отображения активных агентов в `HiveStateSnapshot`.
 - **`hive_register_role`** регистрирует новую специализированную роль и её сектор в `persistent_agents` SQLite (`PersistentAgent`), после чего она сразу доступна для `hive_delegate_agent` и попадает в сектор 2D-сцены города Улья.
