@@ -56,5 +56,5 @@ Integration: observed/wrong sequence/args, approval denied then effect, retries,
 ## Критерии выхода
 
 - [ ] Verdict вычисляется только из observed normalized trace и не изменяет policy.
-- [ ] Внутренние ссылки разрешаются и git diff --check проходит.
+- [x] Внутренние ссылки разрешаются и git diff --check проходит.
 - [ ] Canonical docs обновляются только после подтверждённого поведения.
