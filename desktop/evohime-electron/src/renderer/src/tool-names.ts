@@ -18,7 +18,7 @@ const TOOL_LABELS: Record<string, string> = {
   run_analysis: 'Считаю во встроенном вычислителе',
   bash: 'Выполняю команду',
   browser_extract: 'Извлекаю данные со страницы',
-  browser_open: 'Открываю страницу',
+  browser_open_page: 'Открываю страницу',
   browser_session_click: 'Нажимаю на странице',
   browser_session_close: 'Закрываю вкладку',
   browser_session_navigate: 'Перехожу по адресу',
@@ -122,6 +122,8 @@ function canonicalToolId(id: string): string {
       return 'bash'
     case 'http':
       return 'web_fetch'
+    case 'browser':
+      return action === 'open' ? 'browser_open_page' : normalized
     case 'script':
       return action === 'execute' ? 'run_script' : normalized
     case 'analysis':

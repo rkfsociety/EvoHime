@@ -269,7 +269,7 @@ fn bootstrap_registers_read() {
         "archive_extract",
         "archive_list",
         "browser_extract",
-        "browser_open",
+        "browser_open_page",
         "cargo_build",
         "cargo_check",
         "cargo_clippy",
@@ -530,7 +530,7 @@ async fn cancellation_stops_non_shell_tool_in_parallel_execution_inner() {
             .execute_parallel(
                 &context,
                 vec![(
-                    "browser_open".into(),
+                    "browser_open_page".into(),
                     serde_json::json!({ "url": format!("{}/slow", server.uri()) }),
                 )],
                 token,
@@ -548,11 +548,11 @@ async fn cancellation_stops_non_shell_tool_in_parallel_execution_inner() {
 }
 
 #[test]
-fn registry_dispatches_browser_open_when_allowed() {
-    run_async_test_with_large_stack(registry_dispatches_browser_open_when_allowed_inner());
+fn registry_dispatches_browser_open_page_when_allowed() {
+    run_async_test_with_large_stack(registry_dispatches_browser_open_page_when_allowed_inner());
 }
 
-async fn registry_dispatches_browser_open_when_allowed_inner() {
+async fn registry_dispatches_browser_open_page_when_allowed_inner() {
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -590,11 +590,11 @@ async fn registry_dispatches_browser_open_when_allowed_inner() {
     let result = registry
         .execute(
             &context,
-            "browser_open",
+            "browser_open_page",
             serde_json::json!({ "url": format!("{}/page", server.uri()) }),
         )
         .await
-        .expect("browser_open should dispatch");
+        .expect("browser_open_page should dispatch");
     assert!(result.output.to_lowercase().contains("hi") || result.output.contains("hello"));
 }
 
@@ -610,7 +610,7 @@ fn scope_from_input_prefers_path_then_cwd_then_url() {
     );
     assert_eq!(
         scope_from_input(
-            "browser_open",
+            "browser_open_page",
             &serde_json::json!({ "url": "https://example.com" })
         ),
         "https://example.com"

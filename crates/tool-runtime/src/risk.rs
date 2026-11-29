@@ -40,7 +40,7 @@ pub fn classify_call_risk(tool_name: &str, _input: &Value) -> ToolRiskLevel {
         | "git_show"
         | "git_blame"
         | "git_changed_files"
-        | "browser_open"
+        | "browser_open_page"
         | "browser_extract"
         | "browser_session_read"
         | "browser_session_screenshot"
@@ -90,7 +90,7 @@ mod tests {
             "list_dir",
             "git_status",
             "git_diff",
-            "browser_open",
+            "browser_open_page",
             "browser_extract",
             "browser_session_read",
             "browser_session_screenshot",

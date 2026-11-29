@@ -499,16 +499,25 @@ const CROSS_LINGUAL_PREFIXES: &[(&str, &[&str])] = &[
     ("формат", &["fmt", "format", "cargo", "cargo_fmt"]),
     ("линт", &["clippy", "lint", "cargo", "cargo_clippy"]),
     // Browser / HTTP
-    ("браузер", &["browser", "web", "page", "browser_open"]),
-    ("сайт", &["browser", "web", "page", "url", "browser_open"]),
+    ("браузер", &["browser", "web", "page", "browser_open_page"]),
+    (
+        "сайт",
+        &["browser", "web", "page", "url", "browser_open_page"],
+    ),
     (
         "страниц",
-        &["browser", "web", "page", "browser_open", "browser_extract"],
+        &[
+            "browser",
+            "web",
+            "page",
+            "browser_open_page",
+            "browser_extract",
+        ],
     ),
-    ("откр", &["open", "read", "app_open", "browser_open"]),
+    ("откр", &["open", "read", "app_open", "browser_open_page"]),
     (
         "ссылк",
-        &["url", "browser", "http", "browser_open", "web_fetch"],
+        &["url", "browser", "http", "browser_open_page", "web_fetch"],
     ),
     ("запрос", &["http", "request", "fetch", "web_fetch"]),
     (
@@ -739,7 +748,10 @@ mod tests {
                 manifest("archive_extract", "Extract a tar.gz or zip archive"),
                 manifest("archive_list", "List contents of an archive"),
                 manifest("browser_extract", "Extract text from a web page"),
-                manifest("browser_open", "Open a web page and summarize its contents"),
+                manifest(
+                    "browser_open_page",
+                    "Open a page URL and summarize its main text",
+                ),
                 manifest("cargo_test", "Run cargo test in the workspace"),
                 manifest("list_dir", "List entries of a workspace directory"),
                 manifest("glob", "Find workspace files by glob pattern"),
@@ -791,7 +803,7 @@ mod tests {
             ("распакуй архив", "archive_extract"),
             ("посмотри последние строки логов", "logs_tail"),
             ("запусти тесты проекта", "cargo_test"),
-            ("открой сайт в браузере", "browser_open"),
+            ("открой сайт в браузере", "browser_open_page"),
             ("извлеки текст со страницы", "browser_extract"),
             ("вспомни прошлые решения из памяти", "memory_search"),
         ];
@@ -854,7 +866,7 @@ mod tests {
         assert!(projection
             .tools
             .iter()
-            .any(|tool| tool.tool_id == "browser_open"));
+            .any(|tool| tool.tool_id == "browser_open_page"));
         assert!(projection
             .tools
             .iter()

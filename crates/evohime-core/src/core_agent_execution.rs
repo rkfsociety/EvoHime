@@ -3826,7 +3826,7 @@ mod tests {
             "agent_run",
             "workflow_start",
             "workflow_status",
-            "browser_open",
+            "browser_open_page",
             "web_fetch",
             "app_open",
             "run_analysis",
@@ -4960,8 +4960,8 @@ mod conversation_history_tests {
             );
         }
         assert!(
-            advertised.iter().any(|name| name == "browser_open"),
-            "active browser_open should remain available; got {advertised:?}"
+            advertised.iter().any(|name| name == "browser_open_page"),
+            "active browser_open_page should remain available; got {advertised:?}"
         );
     }
 }

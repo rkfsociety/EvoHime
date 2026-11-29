@@ -7,9 +7,9 @@ use serde_json::{json, Value};
 use std::time::Duration;
 
 /// Registry identifier for opening and summarizing a web page.
-pub const OPEN_NAME: &str = "browser_open";
+pub const OPEN_NAME: &str = "browser_open_page";
 /// Short catalog description for [`open`].
-pub const OPEN_DESCRIPTION: &str = "Open a web page and summarize its contents";
+pub const OPEN_DESCRIPTION: &str = "Open a page URL and summarize its main text";
 /// Permission required to fetch a page for [`open`].
 pub const OPEN_PERMISSIONS: &[Permission] = &[Permission::BrowserAccess];
 /// Maximum duration for a page-open request.
@@ -392,7 +392,7 @@ mod tests {
                       <body>
                         <main>
                           <h1>Hello browser</h1>
-                          <p>This is a sample page for browser_open.</p>
+                          <p>This is a sample page for browser_open_page.</p>
                           <a href="/docs">Docs</a>
                         </main>
                       </body>

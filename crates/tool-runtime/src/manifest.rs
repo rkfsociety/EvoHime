@@ -414,7 +414,7 @@ pub fn builtin_input_schema(tool_id: &str) -> Value {
             serde_json::json!({"server_id":string("Core-owned MCP server identity"),"tool_name":string("Allowlisted MCP tool"),"params":{},"timeout_ms":integer()}),
             &["server_id", "tool_name"],
         ),
-        "browser_open" | "web_fetch" => object(
+        "browser_open_page" | "web_fetch" => object(
             serde_json::json!({"url":string("URL resolved by policy"),"max_chars":integer(),"timeout_ms":integer()}),
             &["url"],
         ),

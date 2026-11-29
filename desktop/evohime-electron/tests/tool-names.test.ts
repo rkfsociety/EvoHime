@@ -10,6 +10,12 @@ describe('tool names', () => {
     expect(toolLabel('analysis_run')).toBe('Считаю во встроенном вычислителе')
   })
 
+  it('maps the historical browser_open id to browser_open_page', () => {
+    expect(canonicalTool('browser_open')).toBe('browser_open_page')
+    expect(toolLabel('browser_open')).toBe('Открываю страницу')
+    expect(toolLabel('browser_extract')).toBe('Извлекаю данные со страницы')
+  })
+
   it('maps the historical filesystem listing to list_dir', () => {
     expect(canonicalTool('filesystem_list')).toBe('list_dir')
     expect(toolLabel('filesystem_list')).toBe('Смотрю содержимое папки')

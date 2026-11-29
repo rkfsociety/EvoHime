@@ -547,7 +547,7 @@ describe('trace transcript', () => {
 
   it('keeps the export boundary: a URL in tool output is masked, not rejected', () => {
     const trace = formatTrace(null, null, [], null, [], [
-      conversationEvent(1, 'tool_output', { tool_name: 'browser_open', output: 'opened https://example.test/page' })
+      conversationEvent(1, 'tool_output', { tool_name: 'browser_open_page', output: 'opened https://example.test/page' })
     ])
     expect(trace).toContain('opened [URL]')
     expect(trace).not.toContain('example.test')

@@ -8,8 +8,8 @@
 Имена инструментов — короткий агентский лексикон (`read`, `write`, `edit`,
 `grep`, `glob`, `bash`, `web_fetch`), а не длинные внутренние префиксы.
 Доменные инструменты сохраняют свои имена: `git_*`, `cargo_*`, `memory_search`,
-`goal_*`, `workflow_*`, `browser_*`, `archive_*`, `logs_*`, `mcp_call`,
-`agent_run`, `run_script`.
+`goal_*`, `workflow_*`, `browser_open_page`, `browser_extract`, `archive_*`,
+`logs_*`, `mcp_call`, `agent_run`, `run_script`.
 
 ## 1. Почему вызов отклоняется
 
@@ -43,7 +43,8 @@ git_diff          {"path":"crates/tool-runtime"}                 # единст�
 git_commit        {"message":"...","paths":["a/b.rs"]}           # только указанные пути или уже staged
 bash              {"program":"git","args":["diff","--check"],"cwd":"."}
 bash              {"command":"cd scripts && cargo test"}
-web_fetch         {"url":"https://example.com"}
+browser_open_page {"url":"https://example.com"}                 # страница и её основной текст
+web_fetch         {"url":"https://example.com"}                 # сырой HTTP-ответ
 run_script        {"interpreter":"powershell","script":"scripts/check.ps1","args":["-Verbose"],"cwd":"."}
 ```
 
@@ -64,6 +65,10 @@ provider-запрос без преобразований.
 + `args`, либо строку `command` (с необязательным префиксом `cd dir && ...`).
 Прежние `shell_execute` и `process_run` из каталога модели удалены; скрипты
 `.ps1`/`.py`/`.js` запускаются только через `run_script`.
+
+`browser_open_page` открывает страницу и выделяет основной текст, а `web_fetch`
+возвращает сырой HTTP-ответ; оба проходят SSRF-проверку, но нужны для разных
+задач: прочитать страницу или получить исходные данные по URL.
 
 `git_diff` принимает только `path`. Поля `reference` и `stat_only`
 принадлежат `git_show`; `git_diff` отклоняет их с `InvalidInput`, а не

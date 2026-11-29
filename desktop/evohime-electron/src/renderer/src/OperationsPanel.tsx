@@ -1108,6 +1108,7 @@ const TOOL_ACTION_LABELS: Record<string, string> = {
   eva_workspace_git_push: 'отправляет изменения из исходников',
   glob: 'ищет файлы по маске',
   list_dir: 'смотрит содержимое папки',
+  browser_open_page: 'открывает страницу',
   run_analysis: 'запускает анализ',
   run_script: 'запускает скрипт',
   goal_create: 'создаёт цель',

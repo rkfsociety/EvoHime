@@ -22,7 +22,7 @@ pub const LEGACY_TOOL_NAMES: &[&str] = &[
     "git_changed_files",
     "mcp_call",
     "memory_search",
-    "browser_open",
+    "browser_open_page",
     "browser_extract",
     "browser_session_navigate",
     "browser_session_read",
