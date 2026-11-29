@@ -311,18 +311,17 @@ switching already-configured providers or models in the composer:
   `session?: ChatSessionSettings` per chat (`chat.saveSessionSettings`), and
   composer pickers (`ChatProviderPicker`, `ModelPicker`, isolation selector)
   bind to the active `chatId`.
-- **Composer route selection:** the composer offers every transport in
-  `PROVIDER_KINDS` plus Codex CLI, not only the routes already configured in
-  settings; an unconfigured route stays selectable and is labelled as needing
-  a key, because the provider choice belongs to the task, not to the stored
-  active profile. Every stored vendor of the OpenAI-compatible transport is a
-  separate option keyed `${provider}:${profileId}` (`chatProviderOptionKey`),
-  and `chat.session.profileId` persists it. The widget never switches the
-  global API profile for an unconfigured route (`provider.select` rejects it);
-  instead it shows a hint pointing to settings. The catalogue request, the
-  persisted model key and the task itself all carry the same `profileId`,
-  because three keys can share one transport. A `model.catalog` event is
-  filtered by the route identity in `provider_catalog.provider`, since Core
-  broadcasts every answer to all listeners. If Core stays silent for 8 s, or
-  answers the route with an empty list, the picker reports the reason instead
-  of staying on «загрузка моделей…».
+- **Composer route selection:** the composer lists only routes that can run a
+  task — providers with a stored key plus an installed Codex CLI. A provider
+  without a key is not offered at all; when nothing is configured the widget
+  shows a single disabled «Настрой провайдера» entry pointing at settings.
+  Every stored vendor of the OpenAI-compatible transport is a separate option
+  keyed `${provider}:${profileId}` (`chatProviderOptionKey`), and
+  `chat.session.profileId` persists it. Selecting a route switches the global
+  API profile through `provider.select`. The catalogue request, the persisted
+  model key and the task itself all carry the same `profileId`, because three
+  keys can share one transport. A `model.catalog` event is filtered by the
+  route identity in `provider_catalog.provider`, since Core broadcasts every
+  answer to all listeners. If Core stays silent for 8 s, or answers the route
+  with an empty list, the picker reports the reason instead of staying on
+  «загрузка моделей…».

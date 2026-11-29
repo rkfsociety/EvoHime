@@ -33,7 +33,6 @@ interface ChatProviderOption {
   readonly provider: ChatProviderMode
   readonly profileId?: ProviderProfileId
   readonly label: string
-  readonly configured: boolean
 }
 
 /** Builds the `<select>` value for a provider/profile pair. */
@@ -67,30 +66,22 @@ export function parseChatProviderOptionKey(raw: string | null): { provider: Chat
  *
  * Every stored profile is a real endpoint with its own key and model, so each
  * one is listed separately: «OpenAI-compatible» alone would silently run the
- * task against whichever profile happened to be active in settings.
+ * task against whichever profile happened to be active in settings. A profile
+ * without a stored key cannot run a task, so it is not offered here.
  */
 function compatibleOptions(summary: ProviderSummary | null): readonly ChatProviderOption[] {
   const saved = summary?.compatibleProfiles ?? {}
   const activeId = summary?.provider === 'openai_compatible' ? summary.profileId : undefined
-  const ids = PROVIDER_PROFILE_IDS.filter((profileId) => saved[profileId] !== undefined || profileId === activeId)
-  if (ids.length === 0) {
-    return [{
-      key: 'openai_compatible',
-      provider: 'openai_compatible',
-      label: LABELS.openai_compatible,
-      configured: summary?.profiles?.openai_compatible?.configured === true
-    }]
-  }
-  return ids.map((profileId) => {
-    const active = profileId === activeId && summary?.provider === 'openai_compatible'
-    return {
-      key: chatProviderOptionKey('openai_compatible', profileId),
-      provider: 'openai_compatible' as const,
-      profileId,
-      label: PROVIDER_PROFILE_LABELS[profileId],
-      configured: saved[profileId]?.configured === true || (active && summary?.configured === true)
-    }
-  })
+  const activeConfigured = summary?.provider === 'openai_compatible' && summary.configured === true
+  const ids = PROVIDER_PROFILE_IDS.filter((profileId) => (
+    saved[profileId]?.configured === true || (profileId === activeId && activeConfigured)
+  ))
+  return ids.map((profileId) => ({
+    key: chatProviderOptionKey('openai_compatible', profileId),
+    provider: 'openai_compatible' as const,
+    profileId,
+    label: PROVIDER_PROFILE_LABELS[profileId]
+  }))
 }
 
 export interface ChatProviderPickerProps {
@@ -121,28 +112,23 @@ export function ChatProviderPicker({ connection, value, profileId = null, onChan
   const currentKey = chatProviderOptionKey(value, profileId)
 
   const options = useMemo(() => {
-    // The composer must offer every transport, not only the ones already
-    // configured in settings: the provider choice belongs here, and an
-    // unconfigured entry stays selectable (marked as needing a key) so the
-    // task route can be picked before visiting settings. Configured routes
-    // come first so a working provider is always one click away.
+    // Only routes that can actually run a task are offered: a provider without
+    // a stored key would fail at the first request. OpenAI-compatible vendors
+    // share one transport, so each stored key is its own entry.
     const apiOptions = PROVIDER_KINDS.flatMap((provider): readonly ChatProviderOption[] => (
       provider === 'openai_compatible'
         ? compatibleOptions(summary)
-        : [{
-            key: provider,
-            provider,
-            label: LABELS[provider],
-            configured: summary?.profiles?.[provider]?.configured === true
-          }]
+        : summary?.profiles?.[provider]?.configured === true
+          ? [{ key: provider, provider, label: LABELS[provider] }]
+          : []
     ))
     const withCodex: readonly ChatProviderOption[] = codex?.installed
       // Installation and readiness are different states. Keep an installed
       // CLI selectable even after a transient app-server/auth failure; the
       // model picker performs a fresh refresh when this route is selected.
-      ? [...apiOptions, { key: 'codex_cli', provider: 'codex_cli', label: LABELS.codex_cli, configured: true }]
+      ? [...apiOptions, { key: 'codex_cli', provider: 'codex_cli', label: LABELS.codex_cli }]
       : apiOptions
-    return [...withCodex].sort((left, right) => Number(right.configured) - Number(left.configured))
+    return withCodex
   }, [codex?.installed, summary])
 
   useEffect(() => {
@@ -156,7 +142,6 @@ export function ChatProviderPicker({ connection, value, profileId = null, onChan
       : undefined
     const preferred = activeCompatible
       ?? options.find((option) => option.provider === value)
-      ?? options.find((option) => option.configured)
       ?? options[0]
     if (preferred) onChange(preferred.provider, preferred.profileId)
   }, [currentKey, onChange, options, summary, value])
@@ -181,10 +166,9 @@ export function ChatProviderPicker({ connection, value, profileId = null, onChan
     if (!api || nextKey === currentKey || switching) return
     const option = options.find((item) => item.key === nextKey)
     if (!option) return
-    // A route without a stored key is a valid choice for the next task, but it
-    // must not become the active API profile: provider.select rejects it and
-    // the composer hint tells the user where the key belongs.
-    if (!perChat && option.provider !== 'codex_cli' && option.configured) {
+    // Every offered route has a stored key, so it can also become the active
+    // API profile. Codex CLI is a task route, not a stored profile.
+    if (!perChat && option.provider !== 'codex_cli') {
       setSwitching(true)
       try {
         const outcome = await api.invoke('provider.select', {
@@ -209,13 +193,12 @@ export function ChatProviderPicker({ connection, value, profileId = null, onChan
       <select
         aria-label={translate("Провайдер задачи")}
         value={options.some((option) => option.key === currentKey) ? currentKey : ''}
-        disabled={disabled || switching || !connected}
+        disabled={disabled || switching || !connected || options.length === 0}
         onChange={(event) => void select(event.target.value)}
       >
+        {options.length === 0 ? <option value="">{translate("Настрой провайдера")}</option> : null}
         {options.map((option) => (
-          <option key={option.key} value={option.key}>
-            {option.configured ? translate(option.label) : `${translate(option.label)} · ${translate("нужен ключ")}`}
-          </option>
+          <option key={option.key} value={option.key}>{translate(option.label)}</option>
         ))}
       </select>
       <span className="composer__select-chevron" aria-hidden="true"><UiIcon name="chevron-down" size={12} /></span>

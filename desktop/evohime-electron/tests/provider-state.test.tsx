@@ -127,8 +127,33 @@ describe('shared provider state', () => {
     })
   })
 
-  it('offers every transport, not only the ones configured in settings', async () => {
+  it('offers only routes that can actually run a task', async () => {
     current = summary(false)
+    render(
+      <ProviderStateProvider>
+        <ChatProviderPicker perChat connection="connected" value="ollama" onChange={() => undefined} />
+      </ProviderStateProvider>
+    )
+
+    const picker = await screen.findByRole('combobox', { name: 'Провайдер задачи' })
+    // LiteRouter, OpenAI-compatible and OpenAI Responses have no stored key,
+    // so offering them would only produce a failing task.
+    expect(picker.querySelector('option[value="literouter"]')).toBeNull()
+    expect(picker.querySelector('option[value="openai_compatible"]')).toBeNull()
+    expect(picker.querySelector('option[value="openai_responses"]')).toBeNull()
+    expect(picker.querySelector('option[value="ollama"]')).toBeTruthy()
+    // Nothing is marked as unconfigured: such routes are simply absent.
+    expect(picker.textContent).not.toContain('нужен ключ')
+  })
+
+  it('explains where to configure a provider when nothing is stored yet', async () => {
+    current = {
+      ...summary(false),
+      profiles: {
+        ...summary(false).profiles,
+        ollama: { model: '', baseUrl: '', tier: 'free', configured: false }
+      }
+    }
     render(
       <ProviderStateProvider>
         <ChatProviderPicker perChat connection="connected" value="literouter" onChange={() => undefined} />
@@ -136,15 +161,11 @@ describe('shared provider state', () => {
     )
 
     const picker = await screen.findByRole('combobox', { name: 'Провайдер задачи' })
-    expect(picker.querySelector('option[value="openai_compatible"]')).toBeTruthy()
-    expect(picker.querySelector('option[value="openai_responses"]')).toBeTruthy()
-    // A route without a stored key stays selectable and says what is missing.
-    const unconfigured = picker.querySelector('option[value="literouter"]')
-    expect(unconfigured?.textContent).toContain('нужен ключ')
-    expect(picker.querySelector('option[value="ollama"]')?.textContent).not.toContain('нужен ключ')
+    await waitFor(() => expect(picker.textContent).toContain('Настрой провайдера'))
+    expect((picker as HTMLSelectElement).disabled).toBe(true)
   })
 
-  it('lists each stored OpenAI-compatible vendor as its own option', async () => {
+  it('lists each configured OpenAI-compatible vendor as its own option', async () => {
     current = summaryWithCompatibleProfiles()
     const selected: Array<{ provider: ChatProviderMode; profileId?: ProviderProfileId }> = []
     render(
@@ -162,7 +183,8 @@ describe('shared provider state', () => {
     const picker = await screen.findByRole('combobox', { name: 'Провайдер задачи' })
     await waitFor(() => expect(picker.querySelector('option[value="openai_compatible:deepseek"]')).toBeTruthy())
     expect(picker.querySelector('option[value="openai_compatible:rout"]')).toBeTruthy()
-    expect(picker.querySelector('option[value="openai_compatible:openai"]')?.textContent).toContain('нужен ключ')
+    // A profile without a stored key cannot run a task, so it is not listed.
+    expect(picker.querySelector('option[value="openai_compatible:openai"]')).toBeNull()
     expect((picker as HTMLSelectElement).value).toBe('openai_compatible:deepseek')
 
     await userEvent.selectOptions(picker, 'openai_compatible:rout')

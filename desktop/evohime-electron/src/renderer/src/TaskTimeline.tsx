@@ -293,12 +293,9 @@ export function TaskTimeline({
     [api, chatId, chatIsolationMode, chatModel, chatProfileId, chatThinkingLevel, providerMode]
   )
 
-  // Mirrors the shell-side rule: a provider becomes the active API profile
-  // only once its key is stored. An unconfigured choice is still allowed in
-  // the composer — it just must not reach provider.select, which rejects it.
-  //
-  // The vendor profile is part of the question: three keys can share the
-  // OpenAI-compatible transport while only one of them is stored.
+  // Mirrors the shell-side rule: only a route with a stored key becomes the
+  // active API profile. The vendor profile is part of the question, because
+  // three keys can share the OpenAI-compatible transport.
   const routeConfigured = useCallback(
     (mode: ChatProviderMode, profileId?: ProviderProfileId | null): boolean => {
       if (mode === 'codex_cli') return true
@@ -329,15 +326,10 @@ export function TaskTimeline({
           : undefined
       const remembered = stored ?? profileModel ?? ''
       setChatModel(remembered)
-      const configured = routeConfigured(next, profileId)
-      if (next !== 'codex_cli' && !configured) {
-        setComposerNotice(translate('Провайдер выбран, но ключа нет — добавь его в настройках.'))
-      } else {
-        setComposerNotice(null)
-      }
-      // An unconfigured route still runs the next task, so the chat keeps it;
-      // only the global API profile switch waits for a stored key.
-      if (next !== 'codex_cli' && api && configured) {
+      setComposerNotice(null)
+      // The picker offers configured routes only, so this also handles a chat
+      // restored from disk whose route lost its key in the meantime.
+      if (next !== 'codex_cli' && api && routeConfigured(next, profileId)) {
         void api.invoke('provider.select', {
           provider: next,
           ...(profileId ? { profileId } : {})
