@@ -9,7 +9,8 @@ use std::time::Duration;
 /// Registry identifier for opening and summarizing a web page.
 pub const OPEN_NAME: &str = "browser_open_page";
 /// Short catalog description for [`open`].
-pub const OPEN_DESCRIPTION: &str = "Open a page URL and summarize its main text";
+pub const OPEN_DESCRIPTION: &str =
+    "Use for HTML pages you want to read as text. For APIs, JSON, or raw bytes use web_fetch.";
 /// Permission required to fetch a page for [`open`].
 pub const OPEN_PERMISSIONS: &[Permission] = &[Permission::BrowserAccess];
 /// Maximum duration for a page-open request.

@@ -8,7 +8,7 @@ use serde_json::json;
 use std::time::Duration;
 
 pub const NAME: &str = "web_fetch";
-pub const DESCRIPTION: &str = "Fetch an HTTP resource with SSRF protection";
+pub const DESCRIPTION: &str = "Use for APIs, JSON, XML, or when you need the raw response. For rendered HTML text use browser_open_page.";
 pub const PERMISSIONS: &[Permission] = &[Permission::BrowserAccess];
 pub const TIMEOUT: Duration = Duration::from_secs(20);
 const DEFAULT_MAX_CHARS: usize = 8_000;
