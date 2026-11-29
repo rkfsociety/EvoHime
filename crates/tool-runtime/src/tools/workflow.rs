@@ -31,9 +31,9 @@ pub(crate) fn definition(name: &'static str) -> crate::ToolDefinition {
         name,
         description: match name {
             CATALOG_NAME => "List fixed Core workflow templates and their runtime availability",
-            START_NAME => "Request a fixed Core workflow template after Core validation",
+            START_NAME => "Request a fixed Core workflow template; Core validates and authorizes this mutating operation before execution",
             STATUS_NAME => "Read bounded status for a workflow run in the current workspace",
-            _ => "Request cooperative cancellation of a workflow run in the current workspace",
+            _ => "Request cooperative cancellation of a workflow run; Core validates and authorizes this mutating operation before execution",
         },
         permissions: PERMISSIONS,
         timeout: TIMEOUT,

@@ -1304,6 +1304,12 @@ fn workflow_mutation_tools_are_marked_mutating_in_the_manifest() {
         assert_eq!(manifest.side_effect, crate::SideEffectClass::Mutating);
         assert_eq!(manifest.workspace_scope, "task");
         assert_eq!(manifest.approval, crate::ApprovalMode::Never);
+        assert!(
+            manifest
+                .description
+                .contains("Core validates and authorizes"),
+            "{name} must explain that Core authorizes the mutation"
+        );
     }
 }
 
