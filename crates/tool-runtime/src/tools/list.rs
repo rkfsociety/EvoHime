@@ -9,7 +9,7 @@ use tokio::fs;
 /// Registry identifier for workspace file discovery by glob mask.
 pub const NAME: &str = "glob";
 /// Short user-facing summary shown in tool catalogs.
-pub const DESCRIPTION: &str = "Find workspace files by glob pattern (for example `**/*.rs`)";
+pub const DESCRIPTION: &str = "Find workspace files by glob pattern (for example `**/*.rs`). Use list_dir for a plain directory listing; use glob only when you have a mask like **/*.rs.";
 /// Permission required to inspect workspace entries.
 pub const PERMISSIONS: &[Permission] = &[Permission::FilesystemRead];
 /// Maximum time allowed for one discovery request.
@@ -18,7 +18,7 @@ pub const TIMEOUT: Duration = Duration::from_secs(15);
 /// Registry identifier for listing one workspace directory.
 pub const LIST_NAME: &str = "list_dir";
 /// Short user-facing summary of directory listing.
-pub const LIST_DESCRIPTION: &str = "List the entries of one workspace directory";
+pub const LIST_DESCRIPTION: &str = "List the entries of one workspace directory. Use this for 'show folder contents'. For pattern-based search use glob.";
 /// Permission required to list workspace entries.
 pub const LIST_PERMISSIONS: &[Permission] = &[Permission::FilesystemRead];
 /// Maximum time allowed for one directory listing.
