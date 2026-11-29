@@ -808,12 +808,12 @@ fn registry_from_specs(specs: &[ToolSpec], mutation_allowed: bool) -> Vec<ToolRe
 }
 
 fn is_mutation_tool(name: &str) -> bool {
-    // `agent_run` делегирует bounded-задачу в отдельный backend. Сам вызов не
+    // `run_agent` делегирует bounded-задачу в отдельный backend. Сам вызов не
     // меняет workspace и не должен исчезать из read-only loadout только из-за
     // слова `run`; дочерний backend повторно проверяет свои capabilities.
     // `run_analysis` тоже считает только по переданным аргументам и не меняет
     // workspace, хотя в имени есть слово `run`.
-    if matches!(name, "agent_run" | "run_analysis") {
+    if matches!(name, "run_agent" | "run_analysis") {
         return false;
     }
 
@@ -1182,19 +1182,19 @@ mod tests {
     }
 
     #[test]
-    fn agent_run_is_available_for_a_safe_project_research_request() {
+    fn run_agent_is_available_for_a_safe_project_research_request() {
         let mut runtime = runtime();
         let messages = vec![
             ChatMessage::text(ChatRole::System, "системная политика"),
             ChatMessage::text(ChatRole::User, "Изучи проект и расскажи, как он устроен"),
         ];
-        let assembled = assemble(&mut runtime, &messages, &[spec("agent_run")]);
+        let assembled = assemble(&mut runtime, &messages, &[spec("run_agent")]);
 
-        assert!(assembled.check_tool_call("agent_run").is_ok());
+        assert!(assembled.check_tool_call("run_agent").is_ok());
         assert!(assembled
             .tool_specs
             .iter()
-            .any(|tool| tool.function.name == "agent_run"));
+            .any(|tool| tool.function.name == "run_agent"));
     }
 
     /// Окно, названное провайдером, должно доходить до планировщика: без этого
@@ -1581,7 +1581,7 @@ mod tests {
     #[test]
     fn run_analysis_is_read_only_despite_the_run_marker() {
         assert!(!is_mutation_tool("run_analysis"));
-        assert!(!is_mutation_tool("agent_run"));
+        assert!(!is_mutation_tool("run_agent"));
         assert!(is_mutation_tool("run_script"));
     }
 

@@ -601,16 +601,16 @@ Executor и legacy `SubmitChildRequest`/`SubmitChildReport` используют
 projection несёт `report_status` из enum и `report_summary` не длиннее 512
 символов.
 
-Инструмент `agent_run` выполняет настоящий вложенный agent loop, а не
+Инструмент `run_agent` выполняет настоящий вложенный agent loop, а не
 заглушку: Core перехватывает вызов до реестра и запускает bounded read-only
 субагента с собственным task id. Субагент видит только `list_dir`/`glob`/`read`/
 `grep`/`file_stat`, `git status/diff/log/show/blame/changed_files` и `memory_search`;
 его отдельная permission-сессия запрещает запись, shell, git write, браузер,
-MCP и микрофон, а workflow, `agent_run`, app и kernel-инструменты не попадают в
+MCP и микрофон, а workflow, `run_agent`, app и kernel-инструменты не попадают в
 каталог. `max_steps` ограничен 1–32 (по умолчанию 8), `timeout_ms` — не больше
 180 секунд, `model_route` закрепляет модель, а provider/profile наследуются от
 родителя. Глубина вложенности — один уровень: субагент не может запустить ещё
-одного (`agent_run cannot start a nested subagent`). События и tool chatter
+одного (`run_agent cannot start a nested subagent`). События и tool chatter
 субагента дренируются и не попадают ни в conversation log, ни в дашборд Улья;
 наружу возвращается только итоговый ответ и bounded метаданные.
 
@@ -969,7 +969,7 @@ Exact-SHA CI по этому изменению ожидает результа�
   ветки и возвращал fallback с единственным полем `input`. Модель видела эту
   схему, отправляла `{"input":{}}` в `git_status` и получала
   `this tool does not accept input`. Теперь явные схемы объявлены для
-  `git_status`/`git_changed_files` (пустой объект), каждого git-инструмента,
+  `git_status`/`git_list_changed_files` (пустой объект), каждого git-инструмента,
   `file_stat`/`mkdir`, `logs_*`, `cargo_*`, `archive_*` и legacy
   `browser_session_*`; тест
   `no_registered_builtin_tool_falls_back_to_the_generic_input_schema` не даёт
@@ -1017,7 +1017,7 @@ core-лог) — второй такой тихий сбой за вечер, о
 
 - Dispatch `ToolRegistry` сведён к одному `dispatch_builtin`; путь после
   durable approval больше не теряет `git_log`, `git_show`, `git_blame`,
-  `git_changed_files` и `workflow_*` (раньше они возвращали `UnknownTool`).
+  `git_list_changed_files` и `workflow_*` (раньше они возвращали `UnknownTool`).
 - В post-approval проверке прав `NeedsApproval` для второго разрешения вызова
   теперь даёт `ApprovalMismatch`: одобрение одного permission (`archive_create`
   требует два) не запускает инструмент с частичной авторизацией.
@@ -1125,6 +1125,10 @@ provider-запрос, журнал и receipt без преобразовани
 - `browser_open_page` заменил `browser_open`: имя прямо говорит, что инструмент
   открывает страницу, и не путается с legacy `browser_session_navigate`.
   `web_fetch` остался отдельным инструментом для сырого HTTP-ответа.
+- `workflow_status`/`workflow_catalog` стали `workflow_get_status`/
+  `workflow_get_catalog`, `git_changed_files` — `git_list_changed_files`, а
+  `agent_run` — `run_agent`: у всех четырёх в имени появилось действие.
+  Внутренние `agent_run_*` таблицы журнала не переименовывались, это не tool id.
 
 ### Действие в имени Git-инструмента (2026-11-29)
 

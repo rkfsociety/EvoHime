@@ -1114,9 +1114,9 @@ const TOOL_ACTION_LABELS: Record<string, string> = {
   goal_create: 'создаёт цель',
   goal_verify: 'проверяет цель',
   workflow_start: 'запускает workflow',
-  workflow_status: 'проверяет workflow',
+  workflow_get_status: 'проверяет workflow',
   workflow_cancel: 'отменяет workflow',
-  workflow_catalog: 'смотрит каталог workflow'
+  workflow_get_catalog: 'смотрит каталог workflow'
 }
 
 const QUEEN_ORCHESTRATION_TOOLS: ReadonlySet<string> = new Set([

@@ -261,7 +261,7 @@ fn bootstrap_registers_read() {
         "declared tool surface drifted from BUILTIN_TOOL_COUNT"
     );
     for name in [
-        "agent_run",
+        "run_agent",
         "run_analysis",
         "app_list",
         "app_open",
@@ -291,7 +291,7 @@ fn bootstrap_registers_read() {
         "git_branch_delete",
         "git_branch_list",
         "git_branch_switch",
-        "git_changed_files",
+        "git_list_changed_files",
         "git_cherry_pick",
         "git_commit",
         "git_diff",
@@ -322,9 +322,9 @@ fn bootstrap_registers_read() {
         "memory_search",
         "bash",
         "run_script",
-        "workflow_catalog",
+        "workflow_get_catalog",
         "workflow_start",
-        "workflow_status",
+        "workflow_get_status",
         "workflow_cancel",
         "eva_workspace_read_file",
         "eva_workspace_write_file",
@@ -1390,14 +1390,14 @@ fn post_approval_path_reaches_every_policy_dispatch_arm() {
         let dir = tempfile::tempdir().expect("workspace");
         let context = test_context(dir.path());
 
-        // `workflow_catalog` is allowed by policy but its adapter deliberately
+        // `workflow_get_catalog` is allowed by policy but its adapter deliberately
         // refuses outside the Core workflow runtime. Before the shared
         // dispatcher the post-approval table had no workflow arm, so the same
         // call surfaced as `UnknownTool` and the model could not recover.
         let error = registry
             .execute_after_durable_approval(
                 &context,
-                "workflow_catalog",
+                "workflow_get_catalog",
                 serde_json::json!({}),
                 tokio_util::sync::CancellationToken::new(),
             )
@@ -1414,7 +1414,7 @@ fn post_approval_path_reaches_every_policy_dispatch_arm() {
         let error = registry
             .execute_after_durable_approval(
                 &context,
-                "git_changed_files",
+                "git_list_changed_files",
                 serde_json::json!({}),
                 tokio_util::sync::CancellationToken::new(),
             )

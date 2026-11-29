@@ -14,7 +14,7 @@
  */
 
 const TOOL_LABELS: Record<string, string> = {
-  agent_run: 'Запускаю подзадачу',
+  run_agent: 'Запускаю подзадачу',
   run_analysis: 'Считаю во встроенном вычислителе',
   bash: 'Выполняю команду',
   browser_extract: 'Извлекаю данные со страницы',
@@ -40,7 +40,7 @@ const TOOL_LABELS: Record<string, string> = {
   git_branch_delete: 'Удаляю ветку',
   git_branch_list: 'Смотрю список веток',
   git_branch_switch: 'Переключаюсь на ветку',
-  git_changed_files: 'Смотрю изменённые файлы',
+  git_list_changed_files: 'Смотрю изменённые файлы',
   git_commit: 'Создаю коммит',
   git_diff: 'Смотрю изменения',
   git_log: 'Смотрю историю коммитов',
@@ -124,6 +124,14 @@ function canonicalToolId(id: string): string {
       return 'web_fetch'
     case 'browser':
       return action === 'open' ? 'browser_open_page' : normalized
+    case 'agent':
+      return action === 'run' ? 'run_agent' : normalized
+    case 'git':
+      return action === 'changed_files' ? 'git_list_changed_files' : normalized
+    case 'workflow':
+      if (action === 'status') return 'workflow_get_status'
+      if (action === 'catalog') return 'workflow_get_catalog'
+      return normalized
     case 'script':
       return action === 'execute' ? 'run_script' : normalized
     case 'analysis':

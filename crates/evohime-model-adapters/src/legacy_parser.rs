@@ -3,7 +3,7 @@ use std::borrow::Cow;
 
 /// Имена инструментов, которые допускаются в legacy-тексте ответа модели.
 pub const LEGACY_TOOL_NAMES: &[&str] = &[
-    "agent_run",
+    "run_agent",
     "glob",
     "list_dir",
     "read",
@@ -19,7 +19,7 @@ pub const LEGACY_TOOL_NAMES: &[&str] = &[
     "git_log",
     "git_show",
     "git_blame",
-    "git_changed_files",
+    "git_list_changed_files",
     "mcp_call",
     "memory_search",
     "browser_open_page",

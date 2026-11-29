@@ -77,12 +77,12 @@ pub struct ConversationExecutionContext {
     pub conversation_id: Option<String>,
     /// Optional immutable per-run binding for provider, model, and permission mode.
     pub session_binding: Option<crate::core_protocol::SessionBinding>,
-    /// When true this run is an internal `agent_run` subagent: only the
+    /// When true this run is an internal `run_agent` subagent: only the
     /// read-only tool allowlist is offered and writes stay denied.
     pub read_only_subagent: bool,
     /// Nesting depth of the current agent loop (`0` is the top-level task).
     ///
-    /// `agent_run` refuses to start another subagent once the limit is reached,
+    /// `run_agent` refuses to start another subagent once the limit is reached,
     /// so a model cannot build an unbounded recursion chain.
     pub agent_depth: u32,
     /// Optional Hive child role assigned by `hive_delegate_agent`

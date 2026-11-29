@@ -46,8 +46,8 @@ Core: `repository-research`, `plan-implement-review`,
 `once`/`interval`, а шаблон с обязательным approval помечен `unavailable`.
 
 Отдельного раздела составных задач в Electron-навигации нет. Через обычный чат
-Core предоставляет агенту закрытые инструменты `workflow_catalog`,
-`workflow_start`, `workflow_status` и `workflow_cancel`; registry adapter
+Core предоставляет агенту закрытые инструменты `workflow_get_catalog`,
+`workflow_start`, `workflow_get_status` и `workflow_cancel`; registry adapter
 отказывает вне Core agent runtime. `child`-узлы исполняет Core-owned
 `child_executor::RegisteredChildExecutor`: он выбирает только зарегистрированный
 профиль роли (persisted Agent Role Profile или Core-owned built-in), повторно

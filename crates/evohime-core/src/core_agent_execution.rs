@@ -1,6 +1,6 @@
 use super::*;
 
-/// Maximum nesting depth for `agent_run` subagents.
+/// Maximum nesting depth for `run_agent` subagents.
 ///
 /// The top-level task is depth `0`; a subagent may run at depth `1` but cannot
 /// start another subagent.
@@ -25,7 +25,7 @@ const SUBAGENT_TOOL_ALLOWLIST: &[&str] = &[
     "git_log",
     "git_show",
     "git_blame",
-    "git_changed_files",
+    "git_list_changed_files",
     "memory_search",
 ];
 
@@ -394,7 +394,7 @@ impl ToolAgent {
         let parsed = evohime_tool_runtime::agent::parse_input(&input)?;
         if context.agent_depth >= SUBAGENT_MAX_DEPTH {
             return Err(ToolError::Execution(
-                "agent_run cannot start a nested subagent".into(),
+                "run_agent cannot start a nested subagent".into(),
             ));
         }
         let depth = context.agent_depth.saturating_add(1);
@@ -466,7 +466,7 @@ impl ToolAgent {
             })
         };
         // `Box::pin` breaks the async-fn type cycle:
-        // agent_run -> run_once_inner -> agent_run.
+        // run_agent -> run_once_inner -> run_agent.
         let result = Box::pin(agent.run_once_with_cancellation(
             child_task_id,
             parsed.prompt,
@@ -492,7 +492,7 @@ impl ToolAgent {
                 );
                 let truncated = had_answer && bounded.len() < summary.len();
                 Ok(evohime_tool_runtime::ToolResult {
-                    output: format!("agent_run (depth={depth}, read-only):\n{bounded}"),
+                    output: format!("run_agent (depth={depth}, read-only):\n{bounded}"),
                     structured: serde_json::json!({
                         "summary": bounded,
                         "depth": depth,
@@ -507,9 +507,9 @@ impl ToolAgent {
                     ToolError::TimedOut(std::time::Duration::from_secs(seconds))
                 }
                 AgentRunError::Cancelled if timed_out => ToolError::TimedOut(timeout),
-                AgentRunError::Cancelled => ToolError::Execution("agent_run was cancelled".into()),
+                AgentRunError::Cancelled => ToolError::Execution("run_agent was cancelled".into()),
                 other => ToolError::Execution(bounded_tool_output(
-                    &format!("agent_run failed: {other}"),
+                    &format!("run_agent failed: {other}"),
                     2_048,
                 )),
             }),
@@ -566,7 +566,7 @@ impl ToolAgent {
         let workspace_path = canonical_workspace.to_string_lossy().into_owned();
 
         match tool_name {
-            "workflow_catalog" => {
+            "workflow_get_catalog" => {
                 if !input.as_object().is_some_and(serde_json::Map::is_empty) {
                     return Err(failure());
                 }
@@ -702,7 +702,7 @@ impl ToolAgent {
                     structured: serde_json::json!({ "run_id": run_id, "state": "pending", "error_code": "" }),
                 })
             }
-            "workflow_status" | "workflow_cancel" => {
+            "workflow_get_status" | "workflow_cancel" => {
                 let Some(journal) = &self.journal else {
                     return Ok(rejected("workflow_runtime_unavailable"));
                 };
@@ -740,7 +740,7 @@ impl ToolAgent {
                         self.selected_model.get().as_deref().unwrap_or("configured")
                     ),
                 );
-                if tool_name == "workflow_status" {
+                if tool_name == "workflow_get_status" {
                     let Some(projection) = runtime
                         .projection(&request.run_id)
                         .await
@@ -2749,7 +2749,7 @@ impl ToolAgent {
                     }
                 } else if read_only_subagent && !subagent_tool_allowed(&call.name) {
                     // Executed branches are selected by name, so a hallucinated
-                    // `workflow_start` or `agent_run` must be stopped here even
+                    // `workflow_start` or `run_agent` must be stopped here even
                     // though it was never offered in the subagent catalog.
                     recovery::ToolOutcome::from_error(
                         evohime_tool_runtime::ToolError::PermissionDenied(
@@ -3807,7 +3807,7 @@ mod tests {
             "git_log",
             "git_show",
             "git_blame",
-            "git_changed_files",
+            "git_list_changed_files",
             "memory_search",
         ] {
             assert!(
@@ -3823,9 +3823,9 @@ mod tests {
             "run_script",
             "git_commit",
             "git_push",
-            "agent_run",
+            "run_agent",
             "workflow_start",
-            "workflow_status",
+            "workflow_get_status",
             "browser_open_page",
             "web_fetch",
             "app_open",
@@ -4008,9 +4008,9 @@ mod tests {
         {
             let query = adaptive_catalog_query(prompt, false);
             for tool in [
-                "workflow_catalog",
+                "workflow_get_catalog",
                 "workflow_start",
-                "workflow_status",
+                "workflow_get_status",
                 "workflow_cancel",
             ] {
                 assert!(query.contains(tool), "{tool} missing for {prompt}");
@@ -4019,7 +4019,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn workflow_catalog_and_start_accept_read_only_child_templates() {
+    async fn workflow_get_catalog_and_start_accept_read_only_child_templates() {
         use evohime_model_gateway::{providers::mock::MockProvider, ModelGateway};
         use std::sync::Arc;
 
@@ -4054,7 +4054,7 @@ mod tests {
             .execute_workflow_tool(
                 &context,
                 "task-workflow-test",
-                "workflow_catalog",
+                "workflow_get_catalog",
                 serde_json::json!({}),
             )
             .await
@@ -4085,7 +4085,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn workflow_status_and_cancel_are_limited_to_the_starting_workspace() {
+    async fn workflow_get_status_and_cancel_are_limited_to_the_starting_workspace() {
         use evohime_model_gateway::{providers::mock::MockProvider, ModelGateway};
         use std::sync::Arc;
 
@@ -4144,7 +4144,7 @@ mod tests {
             )),
         };
 
-        for tool_name in ["workflow_status", "workflow_cancel"] {
+        for tool_name in ["workflow_get_status", "workflow_cancel"] {
             let result = agent
                 .execute_workflow_tool(
                     &context,

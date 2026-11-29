@@ -37,7 +37,7 @@ dispatch, честные input schemas, отсутствие рекламиру�
   `doctor.rs:409-420` не сигналит о деградации.
 - `adaptive_tool_catalog.rs:296-303` токенизирует только ASCII, а
   `191-201` при нулевом совпадении отдаёт алфавитно первые 8 инструментов, то
-  есть `agent_run`, `app_*`, `archive_*`, `browser_*`.
+  есть `run_agent`, `app_*`, `archive_*`, `browser_*`.
 - `adaptive_tool_catalog.rs:75-103` содержит `SelectionCache`, который не
   используется вне тестов.
 - `core_prelude.rs:651-777` собирает системный промпт из ~25 код-условий без
@@ -128,7 +128,7 @@ dispatch, честные input schemas, отсутствие рекламиру�
 
 - Переписывание sandbox, revision-safe boundary, SSRF-защиты или
   approval/receipt-механизма.
-- Реализация `agent_run` как настоящего subagent backend и восстановление
+- Реализация `run_agent` как настоящего subagent backend и восстановление
   `browser_session_*`.
 - Семантический (model-based) выбор инструментов как обязательный путь.
 - Исполнение skill-скриптов, install/network hooks или model invocation из

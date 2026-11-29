@@ -83,7 +83,7 @@ pub const BLAME_PERMISSIONS: &[Permission] = &[Permission::GitRead];
 pub const BLAME_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Stable registry identifier for changed-file listings.
-pub const CHANGED_FILES_NAME: &str = "git_changed_files";
+pub const CHANGED_FILES_NAME: &str = "git_list_changed_files";
 /// User-facing description of the changed-file listing tool.
 pub const CHANGED_FILES_DESCRIPTION: &str = "List changed files with status";
 /// Permission required to inspect changed-file status.

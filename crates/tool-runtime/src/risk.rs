@@ -39,7 +39,7 @@ pub fn classify_call_risk(tool_name: &str, _input: &Value) -> ToolRiskLevel {
         | "git_log"
         | "git_show"
         | "git_blame"
-        | "git_changed_files"
+        | "git_list_changed_files"
         | "browser_open_page"
         | "browser_extract"
         | "browser_session_read"
@@ -62,7 +62,7 @@ pub fn classify_call_risk(tool_name: &str, _input: &Value) -> ToolRiskLevel {
         | "mcp_call"
         | "browser_session_click"
         | "browser_session_type"
-        | "agent_run"
+        | "run_agent"
         // Запуск приложения меняет состояние рабочего стола, но не трогает
         // ни файлы, ни сеть от имени пользователя: это `Medium`, а не `High`
         // уровень `bash`, у которого произвольная командная строка.
@@ -130,7 +130,7 @@ mod tests {
             "mcp_call",
             "browser_session_click",
             "browser_session_type",
-            "agent_run",
+            "run_agent",
         ] {
             assert_eq!(classify_call_risk(tool, &json!({})), ToolRiskLevel::Medium);
         }

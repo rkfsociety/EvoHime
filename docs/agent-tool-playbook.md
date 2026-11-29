@@ -9,7 +9,7 @@
 `grep`, `glob`, `bash`, `web_fetch`), а не длинные внутренние префиксы.
 Доменные инструменты сохраняют свои имена: `git_*`, `cargo_*`, `memory_search`,
 `goal_*`, `workflow_*`, `browser_open_page`, `browser_extract`, `archive_*`,
-`logs_*`, `mcp_call`, `agent_run`, `run_script`.
+`logs_*`, `mcp_call`, `run_agent`, `run_script`.
 
 ## 1. Почему вызов отклоняется
 

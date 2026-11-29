@@ -169,7 +169,7 @@ const READ_ONLY_SIGNATURE_PREFIXES: &[&str] = &[
     "git_log:",
     "git_show:",
     "git_blame:",
-    "git_changed_files:",
+    "git_list_changed_files:",
 ];
 
 /// Bounded window of recent tool-call signatures used to suppress duplicate work.

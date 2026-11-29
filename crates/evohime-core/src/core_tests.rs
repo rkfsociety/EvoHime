@@ -257,12 +257,12 @@ mod tests {
         assert!(research.contains("grep — {\"query\":\"pattern\",\"path\":\".\"}"));
 
         let workflow = super::build_agent_system_prompt(&[
-            "workflow_catalog".into(),
+            "workflow_get_catalog".into(),
             "workflow_start".into(),
-            "workflow_status".into(),
+            "workflow_get_status".into(),
             "workflow_cancel".into(),
         ]);
-        assert!(workflow.contains("сначала вызови workflow_catalog"));
+        assert!(workflow.contains("сначала вызови workflow_get_catalog"));
         assert!(workflow.contains("available=true"));
     }
 

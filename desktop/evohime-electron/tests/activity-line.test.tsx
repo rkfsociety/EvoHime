@@ -32,7 +32,7 @@ describe('activity line', () => {
         active
         calls={[
           { tool: 'git_status', output: 'clean', running: false },
-          { tool: 'git_changed_files', output: 'src/app.ts', running: false }
+          { tool: 'git_list_changed_files', output: 'src/app.ts', running: false }
         ]}
       />
     )

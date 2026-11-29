@@ -95,7 +95,7 @@ pub(crate) fn signed_receipt(
                 | "git_log"
                 | "git_show"
                 | "git_blame"
-                | "git_changed_files"
+                | "git_list_changed_files"
                 | "workspace.list"
                 | "workspace.read"
                 | "workspace.search"

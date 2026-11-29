@@ -10,6 +10,14 @@ describe('tool names', () => {
     expect(toolLabel('analysis_run')).toBe('Считаю во встроенном вычислителе')
   })
 
+  it('maps noun-only ids to the verb-based tools', () => {
+    expect(canonicalTool('agent_run')).toBe('run_agent')
+    expect(canonicalTool('git_changed_files')).toBe('git_list_changed_files')
+    expect(canonicalTool('workflow_status')).toBe('workflow_get_status')
+    expect(canonicalTool('workflow_catalog')).toBe('workflow_get_catalog')
+    expect(toolLabel('agent_run')).toBe('Запускаю подзадачу')
+  })
+
   it('maps the historical browser_open id to browser_open_page', () => {
     expect(canonicalTool('browser_open')).toBe('browser_open_page')
     expect(toolLabel('browser_open')).toBe('Открываю страницу')

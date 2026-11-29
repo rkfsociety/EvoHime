@@ -15,17 +15,17 @@ timeouts; меняется только способ объявления и п�
 
 1. Заполнить явные input schemas для всех инструментов, у которых сейчас
    срабатывает заглушка `{"input":{...}}`: `cargo_*`, `archive_*`, `logs_*`,
-   `git_status`, `git_log`, `git_show`, `git_blame`, `git_changed_files`,
+   `git_status`, `git_log`, `git_show`, `git_blame`, `git_list_changed_files`,
    `git_branch_list/create/switch/delete`, `git_merge`, `git_rebase`,
    `git_reset`, `git_revert`, `git_stash_list/push/pop/apply/drop`,
    `git_tag_list/create/delete`, `git_remote_list/add/remove`, `file_stat`,
    `mkdir`, `app_*`, `browser_*`, `utility_*`, `bash`, `mcp_call`,
-   `memory_search`, `agent_run`.
+   `memory_search`, `run_agent`.
 2. Сверить каждую схему с полями, которые реально разбирает адаптер; для
    `edit` добавить обязательный `expected_hash`, для
    `write` сохранить опциональность, но описать инъекцию Core.
 3. Убрать из объявлений инструменты без исполнения: legacy `process.spawn` (нет
-   регистрации) и `browser_session_*` / `agent_run`, если backend не появляется
+   регистрации) и `browser_session_*` / `run_agent`, если backend не появляется
    в этом этапе. Удаление регистрации, реестровые записи и `legacy_parser.rs`
    правятся одним изменением, чтобы не осталось имён, которые модель может
    вызвать.
@@ -49,7 +49,7 @@ task-only commit для формы `git_commit`.
 
 ### Опциональные
 
-Восстановление `agent_run` через backend и `browser_session_*` через настоящий
+Восстановление `run_agent` через backend и `browser_session_*` через настоящий
 session runtime не блокируют этап; при их отсутствии инструменты просто не
 объявляются. Все обновлённые и новые tool id следуют каноническому `_`-лексикону
 плана 196.

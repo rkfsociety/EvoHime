@@ -92,7 +92,7 @@ pub fn builtin_input_schema(tool_id: &str) -> Value {
             serde_json::json!({"message":string("Commit message of 1..256 bytes")}),
             &["message"],
         ),
-        "workflow_catalog" => object(serde_json::json!({}), &[]),
+        "workflow_get_catalog" => object(serde_json::json!({}), &[]),
         "workflow_start" => object(
             serde_json::json!({
                 "template_id": string("Stable ID of a fixed Core-owned workflow template"),
@@ -105,7 +105,7 @@ pub fn builtin_input_schema(tool_id: &str) -> Value {
             }),
             &["template_id", "inputs"],
         ),
-        "workflow_status" | "workflow_cancel" => object(
+        "workflow_get_status" | "workflow_cancel" => object(
             serde_json::json!({"run_id":string("Durable workflow run ID in the current workspace")}),
             &["run_id"],
         ),
@@ -273,7 +273,7 @@ pub fn builtin_input_schema(tool_id: &str) -> Value {
             serde_json::json!({"path":string("Workspace-relative path")}),
             &["path"],
         ),
-        "agent_run" => object(
+        "run_agent" => object(
             serde_json::json!({"prompt":string("Task prompt"),"max_steps":integer(),"timeout_ms":integer(),"model_route":string("Optional model route")}),
             &["prompt"],
         ),
@@ -336,7 +336,7 @@ pub fn builtin_input_schema(tool_id: &str) -> Value {
         // Each Git tool declares its own closed schema. A shared superset used
         // to promise `reference`/`stat_only` on `git_diff`, so a model could
         // build a call the executor then rejected.
-        "git_status" | "git_changed_files" => object(serde_json::json!({}), &[]),
+        "git_status" | "git_list_changed_files" => object(serde_json::json!({}), &[]),
         "git_diff" => object(
             serde_json::json!({"path":string("Optional workspace path to limit the diff")}),
             &[],
@@ -798,12 +798,12 @@ mod tests {
     #[test]
     fn workflow_tool_schemas_are_explicit_and_closed() {
         for (tool, required) in [
-            ("workflow_catalog", serde_json::json!([])),
+            ("workflow_get_catalog", serde_json::json!([])),
             (
                 "workflow_start",
                 serde_json::json!(["template_id", "inputs"]),
             ),
-            ("workflow_status", serde_json::json!(["run_id"])),
+            ("workflow_get_status", serde_json::json!(["run_id"])),
             ("workflow_cancel", serde_json::json!(["run_id"])),
         ] {
             let schema = builtin_input_schema(tool);

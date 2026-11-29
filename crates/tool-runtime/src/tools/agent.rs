@@ -4,13 +4,13 @@ use serde_json::{json, Value};
 use std::time::Duration;
 
 /// Registry identifier for agent subtask delegation.
-pub const NAME: &str = "agent_run";
+pub const NAME: &str = "run_agent";
 /// Registry identifier for Hive role-based agent delegation.
 pub const HIVE_DELEGATE_NAME: &str = "hive_delegate_agent";
 /// Registry identifier for registering a new Hive role / sector.
 pub const HIVE_REGISTER_ROLE_NAME: &str = "hive_register_role";
 /// Input contract and fan-out guidance shown in tool catalogs.
-pub const DESCRIPTION: &str = "Spawn a budgeted read-only subagent with its own prompt. Input: { prompt, max_steps?, timeout_ms?, model_route? }. The subagent may read files, git history and memory, but cannot edit, run commands, browse, or delegate further. Fan-out by scheduling multiple agent_run steps without depends_on.";
+pub const DESCRIPTION: &str = "Spawn a budgeted read-only subagent with its own prompt. Input: { prompt, max_steps?, timeout_ms?, model_route? }. The subagent may read files, git history and memory, but cannot edit, run commands, browse, or delegate further. Fan-out by scheduling multiple run_agent steps without depends_on.";
 /// Description for Hive role-based agent delegation.
 pub const HIVE_DELEGATE_DESCRIPTION: &str = "Delegate a step to a specialized Hive worker role (researcher, planner, implementer, tester, reviewer, releaser, architect, or a registered custom role). Input: { role, prompt, agent_name?, department?, plan_summary?, scope?, acceptance_criteria?, max_steps?, timeout_ms?, model_route? }. Always set agent_name to a short human-readable Russian name (e.g. 'Исследователь ядра', 'Разработчик Улья'). Read-only roles (researcher, planner, architect, reviewer) run without user approval — use them for all file reading, search, link checks, git inspection, and planning. Only call mutating/verification roles (implementer, tester, releaser) AFTER research and planning are complete, providing a clear ready-to-execute plan_summary for user approval.";
 /// Description for registering a new Hive agent role and sector.
@@ -23,14 +23,14 @@ pub const PERMISSIONS: &[Permission] = &[];
 /// Maximum advertised wall-clock budget for agent delegation.
 pub const TIMEOUT: Duration = Duration::from_secs(180);
 
-/// Registry adapter for `agent_run`.
+/// Registry adapter for `run_agent`.
 ///
 /// The real nested loop lives in Core (`ToolAgent::execute_agent_run`), which
 /// intercepts the call before the registry. This adapter is the fail-closed
 /// fallback for direct registry consumers and tool simulation.
 pub async fn execute(_ctx: &ToolContext, _input: Value) -> Result<ToolResult, ToolError> {
     Err(ToolError::Execution(
-        "agent_run is executed by the Core agent loop".into(),
+        "run_agent is executed by the Core agent loop".into(),
     ))
 }
 
@@ -256,7 +256,7 @@ pub fn parse_hive_register_role_input(input: &Value) -> Result<HiveRegisterRoleI
 pub fn format_result(summary: &str, steps_run: usize, truncated: bool, depth: u32) -> ToolResult {
     ToolResult {
         output: format!(
-            "agent_run (depth={depth}, steps={steps_run}{}):\n{summary}",
+            "run_agent (depth={depth}, steps={steps_run}{}):\n{summary}",
             if truncated { ", truncated" } else { "" }
         ),
         structured: json!({

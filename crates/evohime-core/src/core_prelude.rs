@@ -629,7 +629,7 @@ pub(crate) fn catalog_preflight_input(tool_name: &str) -> serde_json::Value {
             "args": "{}"
         }),
         "workflow_start" => serde_json::json!({ "template_id": "probe", "inputs": {} }),
-        "workflow_status" | "workflow_cancel" => serde_json::json!({ "run_id": "probe" }),
+        "workflow_get_status" | "workflow_cancel" => serde_json::json!({ "run_id": "probe" }),
         "eva_workspace_read_file" => serde_json::json!({ "path": "Cargo.toml" }),
         "eva_workspace_write_file" => serde_json::json!({
             "path": ".evohime-catalog-probe",
@@ -692,9 +692,9 @@ pub(crate) fn request_allows_mutation(prompt: &str) -> bool {
 /// же список: расхождение отнимает у модели `workflow.*` ровно тогда, когда
 /// задача без них невыполнима.
 pub(crate) const WORKFLOW_TOOL_IDS: [&str; 4] = [
-    "workflow_catalog",
+    "workflow_get_catalog",
     "workflow_start",
-    "workflow_status",
+    "workflow_get_status",
     "workflow_cancel",
 ];
 
@@ -866,13 +866,13 @@ pub(crate) fn build_agent_system_prompt(tool_names: &[String]) -> String {
             "- Если задача многоэтапная или пользователь просит поставить цель, создавай её через goal_create только в текущем чате (понятные objective и success_criteria); не создавай постоянные workspace-цели. Если активного чата нет, сообщи об этом; каждый критерий подтверждай через goal_verify только после фактической проверки.".into(),
         );
     }
-    if has("workflow_catalog") {
+    if has("workflow_get_catalog") {
         rules.push(
-            "- Если пользователь просит запустить или проверить составной сценарий, сначала вызови workflow_catalog и выбирай только шаблоны с available=true. Если шаблон недоступен, сообщи указанный unavailable_reason; не обещай запуск и не подменяй сценарий ручным запуском узлов.".into(),
+            "- Если пользователь просит запустить или проверить составной сценарий, сначала вызови workflow_get_catalog и выбирай только шаблоны с available=true. Если шаблон недоступен, сообщи указанный unavailable_reason; не обещай запуск и не подменяй сценарий ручным запуском узлов.".into(),
         );
         if has("workflow_start") {
             rules.push(
-                "- Запускай только фиксированный шаблон через workflow_start; не создавай и не редактируй графы. Для продолжения используй run_id из ответа, workflow_status или workflow_cancel.".into(),
+                "- Запускай только фиксированный шаблон через workflow_start; не создавай и не редактируй графы. Для продолжения используй run_id из ответа, workflow_get_status или workflow_cancel.".into(),
             );
         }
     }

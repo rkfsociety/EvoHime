@@ -160,7 +160,7 @@ pub fn filter_readonly_tools(
         "git_log",
         "git_show",
         "git_blame",
-        "git_changed_files",
+        "git_list_changed_files",
     ];
     tools
         .iter()
