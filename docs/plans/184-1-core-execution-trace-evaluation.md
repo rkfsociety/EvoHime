@@ -41,5 +41,5 @@ versions.
 ## Критерии выхода
 
 - [x] Schema, stable reason codes and compatibility with old tool_trace_digest; no second trace store.
-- [ ] Внутренние ссылки разрешаются и git diff --check проходит.
+- [x] Внутренние ссылки разрешаются и git diff --check проходит.
 - [x] Canonical docs обновляются только после подтверждённого поведения.
