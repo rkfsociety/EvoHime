@@ -203,6 +203,7 @@ fn git_action_tools_name_their_action() {
 #[test]
 fn read_only_catalog_and_git_tools_use_read_permissions() {
     let registry = ToolRegistry::bootstrap();
+    let definitions = registry.list();
     for (tool, permission) in [
         ("app_list", Permission::FilesystemRead),
         ("git_branch_list", Permission::GitRead),
@@ -212,8 +213,7 @@ fn read_only_catalog_and_git_tools_use_read_permissions() {
         ("eva_workspace_git_status", Permission::GitRead),
         ("eva_workspace_git_diff", Permission::GitRead),
     ] {
-        let definition = registry
-            .list()
+        let definition = definitions
             .iter()
             .find(|definition| definition.name == tool)
             .unwrap_or_else(|| panic!("missing tool {tool}"));
@@ -228,6 +228,7 @@ fn read_only_catalog_and_git_tools_use_read_permissions() {
 #[test]
 fn git_mutation_tools_keep_write_permissions() {
     let registry = ToolRegistry::bootstrap();
+    let definitions = registry.list();
     for tool in [
         "git_branch_create",
         "git_tag_create",
@@ -236,8 +237,7 @@ fn git_mutation_tools_keep_write_permissions() {
         "eva_workspace_git_commit",
         "eva_workspace_git_push",
     ] {
-        let definition = registry
-            .list()
+        let definition = definitions
             .iter()
             .find(|definition| definition.name == tool)
             .unwrap_or_else(|| panic!("missing tool {tool}"));
