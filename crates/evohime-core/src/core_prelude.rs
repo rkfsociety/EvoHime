@@ -52,18 +52,24 @@ use crate::recovery;
 pub const AGENT_IDENTITY_PROMPT: &str =
     "Ты — Ева, AI-агент приложения EvoHime. Ева — короткое имя EvoHime; понимай обращения к тебе «Ева» и «EvoHime» как к одному агенту.";
 
-/// Канонические имена read-only filesystem-инструментов, используемые в
-/// policy preflight и в проверках обязательного исследовательского пути.
-pub(crate) const TOOL_FILESYSTEM_LIST: &str = "filesystem_list";
-/// Read-only filesystem tool used to inspect file contents.
-pub(crate) const TOOL_FILESYSTEM_READ: &str = "filesystem_read";
-/// Read-only filesystem tool used to search workspace content.
-pub(crate) const TOOL_FILESYSTEM_SEARCH: &str = "filesystem_search";
+/// Canonical id of the workspace directory/mask discovery tool used by policy
+/// preflight and the mandatory research path.
+pub(crate) const TOOL_GLOB: &str = "glob";
+/// Canonical id of the read-only tool that inspects file contents.
+pub(crate) const TOOL_READ: &str = "read";
+/// Canonical id of the read-only tool that searches workspace content.
+pub(crate) const TOOL_GREP: &str = "grep";
+/// Canonical id of the full-file writer.
+pub(crate) const TOOL_WRITE: &str = "write";
+/// Canonical id of the surgical editor.
+pub(crate) const TOOL_EDIT: &str = "edit";
+/// Canonical id of the command runner.
+pub(crate) const TOOL_BASH: &str = "bash";
 /// Tools that can perform a required workspace mutation. The delivery gate
 /// drops a mutation requirement when none of them is in the active loadout.
-pub(crate) const DELIVERY_MUTATION_TOOLS: &[&str] = &["filesystem_write", "filesystem_patch"];
+pub(crate) const DELIVERY_MUTATION_TOOLS: &[&str] = &[TOOL_WRITE, TOOL_EDIT];
 /// Tool that runs the required verification command (tests, build, diff check).
-pub(crate) const DELIVERY_VERIFICATION_TOOL: &str = "shell_execute";
+pub(crate) const DELIVERY_VERIFICATION_TOOL: &str = TOOL_BASH;
 /// Tool that records the required commit after a successful verification.
 pub(crate) const DELIVERY_COMMIT_TOOL: &str = "git_commit";
 /// Рабочий набор агента для режима полного доступа. Каждый id добавляется в
@@ -71,14 +77,14 @@ pub(crate) const DELIVERY_COMMIT_TOOL: &str = "git_commit";
 /// что список не расширяет authority. Полный доступ в композере означает, что
 /// модель не должна угадывать, какие её инструменты «разрешены по словам».
 pub(crate) const FULL_ACCESS_WORKING_SET: &[&str] = &[
-    "filesystem_list",
-    "filesystem_read",
-    "filesystem_search",
-    "filesystem_write",
-    "filesystem_patch",
-    "filesystem_mkdir",
-    "filesystem_stat",
-    "shell_execute",
+    TOOL_GLOB,
+    TOOL_READ,
+    TOOL_GREP,
+    TOOL_WRITE,
+    TOOL_EDIT,
+    "mkdir",
+    "file_stat",
+    TOOL_BASH,
     "script_execute",
     "git_status",
     "git_diff",
@@ -589,16 +595,16 @@ pub(crate) fn default_bridge_projection_provenance() -> String {
 /// выпадает из authorized snapshot.
 pub(crate) fn catalog_preflight_input(tool_name: &str) -> serde_json::Value {
     match tool_name {
-        TOOL_FILESYSTEM_READ | TOOL_FILESYSTEM_LIST => serde_json::json!({ "path": "." }),
-        TOOL_FILESYSTEM_SEARCH => serde_json::json!({
+        TOOL_READ | TOOL_GLOB => serde_json::json!({ "path": "." }),
+        TOOL_GREP => serde_json::json!({
             "query": "EvoHime",
             "path": "."
         }),
-        "filesystem_write" => serde_json::json!({
+        TOOL_WRITE => serde_json::json!({
             "path": ".evohime-catalog-probe",
             "content": ""
         }),
-        "filesystem_patch" => serde_json::json!({
+        TOOL_EDIT => serde_json::json!({
             // Preflight resolves the policy subject but does not apply a patch.
             // Use the existing workspace root so the tool stays in the catalog
             // even when the workspace has no files yet.
@@ -647,7 +653,7 @@ pub(crate) fn requires_workspace_research_catalog(prompt: &str) -> bool {
     .any(|marker| prompt_lower.contains(marker));
     // Intent router и catalog query должны согласованно считать research
     // read-only исследованием: иначе модель получает research-intent без
-    // filesystem_list/search и вынуждена вызывать недоступные инструменты.
+    // glob/search и вынуждена вызывать недоступные инструменты.
     explicit
         || evohime_context_budget::loadout::route_intent(
             &crate::context_budget::default_intent_rules(),
@@ -713,7 +719,7 @@ pub(crate) fn request_mentions_scripts(prompt: &str) -> bool {
 pub(crate) fn adaptive_catalog_query(prompt: &str, mutation_intent: bool) -> String {
     let mut query = prompt.to_owned();
     if requires_workspace_research_catalog(prompt) {
-        query.push_str(" filesystem_list filesystem_read filesystem_search");
+        query.push_str(" glob read grep");
     }
     if request_mentions_workflow(prompt) {
         query.push(' ');
@@ -723,9 +729,7 @@ pub(crate) fn adaptive_catalog_query(prompt: &str, mutation_intent: bool) -> Str
         query.push_str(" script_execute");
     }
     if mutation_intent {
-        query.push_str(
-            " filesystem_read filesystem_write filesystem_patch filesystem_mkdir shell_execute",
-        );
+        query.push_str(" read write edit mkdir bash");
     }
     query
 }
@@ -790,41 +794,41 @@ pub(crate) fn build_agent_system_prompt(tool_names: &[String]) -> String {
             "Ты — Королева Улья Ева, чистый маршрутизатор и оркестратор. Сама ты НИЧЕГО не делаешь: не читаешь и не правишь файлы, не запускаешь команды, не работаешь с git и браузером. Все действия выполняют только твои агенты через `hive_delegate_agent` (`researcher`, `planner`, `architect`, `implementer`, `tester`, `reviewer`, `releaser`). При каждом вызове `hive_delegate_agent` задавай короткое понятное имя агента на русском языке в поле `agent_name` (например: `Исследователь ядра`, `Разработчик Улья`, `Тестировщик IPC`). Стандартный конвейер для нетривиальной задачи: `researcher` -> `planner` -> `implementer` (обязательно передавай понятный `plan_summary`, чтобы пользователь подтвердил план перед первым изменением) -> `tester` -> `reviewer` -> `releaser` (если нужен коммит). Если для задачи нужна новая специализированная роль и сектор Улья, сначала зарегистрируй её через `hive_register_role`.".into(),
         );
     }
-    if has("filesystem_list") {
+    if has("glob") {
         rules.push(
-            "- Если пользователь просит изучить, проверить, найти или объяснить проект, сначала вызови filesystem_list с path точкой (.).".into(),
+            "- Если пользователь просит изучить, проверить, найти или объяснить проект, сначала вызови glob с path точкой (.).".into(),
         );
     }
-    if has("filesystem_read") || has("filesystem_search") {
-        let reader = if has("filesystem_read") {
+    if has("read") || has("grep") {
+        let reader = if has("read") {
             "прочитай подходящие manifest-файлы и документацию (например Cargo.toml, package.json, README и архитектурные документы)"
         } else {
             "прочитай подходящие файлы доступным инструментом"
         };
-        let search = if has("filesystem_search") {
-            ", а для поиска по коду используй filesystem_search"
+        let search = if has("grep") {
+            ", а для поиска по коду используй grep"
         } else {
             ""
         };
         rules.push(format!("- Затем {reader}{search}."));
     }
-    if has("shell_execute") && (has("filesystem_list") || has("filesystem_search")) {
+    if has("bash") && (has("glob") || has("grep")) {
         rules.push(
-            "- Для изучения проекта не используй shell_execute: read-only filesystem-инструменты безопаснее и достаточно информативны.".into(),
+            "- Для изучения проекта не используй bash: read-only filesystem-инструменты безопаснее и достаточно информативны.".into(),
         );
     }
     rules.push("- Не проси пользователя прислать структуру проекта, путь или команды, если workspace уже указан.".into());
     rules.push("- Не утверждай, что изучила файл или выполнила действие, пока соответствующий инструмент не вернул результат.".into());
     rules.push("- Для чтения файлов и git-истории в указанном проекте подтверждение пользователя не требуется — свободно изучай проект read-only инструментами. Перед первым изменением или опасным действием в том же ответе перед вызовом изменяющего инструмента коротко и понятно опиши пользователю задачу, для чего нужно разрешение, что и в каких файлах планируешь изменить и как проверишь; после подтверждения выполняй оставшиеся шаги плана без повторных запросов.".into());
     let mut examples: Vec<String> = Vec::new();
-    if has("filesystem_list") {
-        examples.push("filesystem_list — {\"path\":\".\"}".into());
+    if has("glob") {
+        examples.push("glob — {\"path\":\".\"}".into());
     }
-    if has("filesystem_read") {
-        examples.push("filesystem_read — {\"path\":\"README.md\"}".into());
+    if has("read") {
+        examples.push("read — {\"path\":\"README.md\"}".into());
     }
-    if has("filesystem_search") {
-        examples.push("filesystem_search — {\"query\":\"pattern\",\"path\":\".\"}".into());
+    if has("grep") {
+        examples.push("grep — {\"query\":\"pattern\",\"path\":\".\"}".into());
     }
     if examples.is_empty() {
         rules.push(
@@ -836,9 +840,9 @@ pub(crate) fn build_agent_system_prompt(tool_names: &[String]) -> String {
             examples.join("; ")
         ));
     }
-    if has("filesystem_read") {
+    if has("read") {
         rules.push(
-            "- Результат успешного filesystem_read содержит content_hash и готовый к копированию expected_hash — это один и тот же точный хеш файла. При изменении существующего файла передавай expected_hash из последнего чтения этого файла; Core подставит его, если ты пропустишь поле, но только для того же логического пути. Никогда не выдумывай и не пересчитывай хеш.".into(),
+            "- Результат успешного read содержит content_hash и готовый к копированию expected_hash — это один и тот же точный хеш файла. При изменении существующего файла передавай expected_hash из последнего чтения этого файла; Core подставит его, если ты пропустишь поле, но только для того же логического пути. Никогда не выдумывай и не пересчитывай хеш.".into(),
         );
     }
     if has("goal_create") {
@@ -857,15 +861,15 @@ pub(crate) fn build_agent_system_prompt(tool_names: &[String]) -> String {
         }
     }
     rules.push("- Если инструмент вернул ошибку, не завершай задачу: исправь аргументы по тексту ошибки и повтори вызов.".into());
-    if has("filesystem_patch") {
+    if has("edit") {
         rules.push(
-            "- filesystem_patch принимает только JSON с path, patch и expected_hash, например {\"path\":\"relative/file.rs\",\"expected_hash\":\"точный content_hash из filesystem_read\",\"patch\":\"--- a/relative/file.rs\\n+++ b/relative/file.rs\\n@@ ...\"}; поля edits и patches недопустимы.".into(),
+            "- edit принимает только JSON с path, patch и expected_hash, например {\"path\":\"relative/file.rs\",\"expected_hash\":\"точный content_hash из read\",\"patch\":\"--- a/relative/file.rs\\n+++ b/relative/file.rs\\n@@ ...\"}; поля edits и patches недопустимы.".into(),
         );
     }
     rules.push(
         "- Если вызов инструмента отклонён, сверь аргументы с его JSON-схемой: инструменту без аргументов (git_status) отправляй ровно {}, не оборачивай поля в input, не добавляй чужие поля (reference у git_diff) и не повторяй тот же мутирующий вызов. Полный разбор форматов — docs/agent-tool-playbook.md в исходниках проекта.".into(),
     );
-    let mutation_tools: Vec<&str> = ["filesystem_patch", "filesystem_write", "git_commit"]
+    let mutation_tools: Vec<&str> = ["edit", "write", "git_commit"]
         .into_iter()
         .filter(|name| has(name))
         .collect();
@@ -903,12 +907,12 @@ pub(crate) fn build_agent_system_prompt(tool_names: &[String]) -> String {
                 .push("git_push — только если пользователь явно попросил опубликовать изменения");
         }
         rules.push(format!(
-            "- Для Git используй специализированные инструменты: {}. Не заменяй эти вызовы shell_execute и не выполняй git-команды из неправильной директории.",
+            "- Для Git используй специализированные инструменты: {}. Не заменяй эти вызовы bash и не выполняй git-команды из неправильной директории.",
             git_rules.join("; ")
         ));
     } else {
         rules.push(
-            "- Git-инструментов в этой сессии нет: не вызывай git.* и не выполняй git-команды через shell_execute.".into(),
+            "- Git-инструментов в этой сессии нет: не вызывай git.* и не выполняй git-команды через bash.".into(),
         );
     }
     rules.push("- Все улучшения EvoHime выполняй самостоятельно через доступные инструменты Евы. Если попытка не удалась, не завершай задачу: зафиксируй причину в trace, дождись следующего шага настройки и повтори работу через инструменты до успешного результата.".into());
@@ -1214,7 +1218,7 @@ pub(crate) fn classify_shell_verification(
     )
 }
 
-/// Classifies verification outcomes across both `shell_execute` and structured
+/// Classifies verification outcomes across both `bash` and structured
 /// verification tools (`script_execute`, `cargo_test`, `cargo_check`,
 /// `cargo_clippy`, `cargo_build`, `cargo_fmt`).
 pub(crate) fn classify_tool_verification(
@@ -1223,7 +1227,7 @@ pub(crate) fn classify_tool_verification(
     outcome: &recovery::ToolOutcome,
 ) -> (Option<bool>, Option<bool>) {
     match tool_name {
-        "shell_execute" => classify_shell_verification(arguments, outcome),
+        TOOL_BASH => classify_shell_verification(arguments, outcome),
         "script_execute" => {
             let input = serde_json::from_str::<serde_json::Value>(arguments)
                 .unwrap_or(serde_json::Value::Null);
@@ -1326,20 +1330,20 @@ pub(crate) fn delivery_next_step_for_agent(
     }
     if requirements.research && !progress.research_done {
         if !progress.research_has_overview {
-            "НЕМЕДЛЕННО вызови read-only filesystem_list с полным JSON {\"path\":\".\"}. Не пиши отчёт."
+            "НЕМЕДЛЕННО вызови read-only glob с полным JSON {\"path\":\".\"}. Не пиши отчёт."
         } else if !progress.research_has_content {
-            "НЕМЕДЛЕННО прочитай один из ключевых файлов: filesystem_read с JSON {\"path\":\"Cargo.toml\"} или {\"path\":\"README.md\"}. Не повторяй filesystem_list и не пиши отчёт."
+            "НЕМЕДЛЕННО прочитай один из ключевых файлов: read с JSON {\"path\":\"Cargo.toml\"} или {\"path\":\"README.md\"}. Не повторяй glob и не пиши отчёт."
         } else if !progress.research_has_search {
-            "НЕМЕДЛЕННО вызови filesystem_search с полным JSON {\"query\":\"TODO\",\"path\":\".\"} или найди по коду ключевой компонент. Не используй предположения о структуре вроде crates; путь должен существовать в текущем workspace. Не повторяй уже выполненное чтение и не пиши отчёт."
+            "НЕМЕДЛЕННО вызови grep с полным JSON {\"query\":\"TODO\",\"path\":\".\"} или найди по коду ключевой компонент. Не используй предположения о структуре вроде crates; путь должен существовать в текущем workspace. Не повторяй уже выполненное чтение и не пиши отчёт."
         } else if progress.research_observations < 3 {
-            "НЕМЕДЛЕННО прочитай ещё один конкретный архитектурный файл через filesystem_read, например docs/architecture.md или docs/current-state.md. Не пиши отчёт."
+            "НЕМЕДЛЕННО прочитай ещё один конкретный архитектурный файл через read, например docs/architecture.md или docs/current-state.md. Не пиши отчёт."
         } else {
             "НЕМЕДЛЕННО подготовь итоговый отчёт по уже собранным данным. Не вызывай инструменты."
         }
     } else if !progress.mutation_done && requirements.mutation {
-        "НЕМЕДЛЕННО внеси требуемое изменение через filesystem_patch или filesystem_write (если для expected_hash или уточнения текста нужно сначала прочитать целевой файл через filesystem_read — прочитай его и сразу внеси правку). Не пиши отчёт и не задавай вопросов."
+        "НЕМЕДЛЕННО внеси требуемое изменение через edit или write (если для expected_hash или уточнения текста нужно сначала прочитать целевой файл через read — прочитай его и сразу внеси правку). Не пиши отчёт и не задавай вопросов."
     } else if !progress.verification_done && requirements.verification {
-        "НЕМЕДЛЕННО выполни проверку: для прямых команд (например git diff --check или cargo) используй shell_execute с полным JSON-объектом, а для скриптов проверки (.ps1/.py/.js) — script_execute. Не запускай интерпретаторы через shell_execute и не пиши отчёт."
+        "НЕМЕДЛЕННО выполни проверку: для прямых команд (например git diff --check или cargo) используй bash с полным JSON-объектом, а для скриптов проверки (.ps1/.py/.js) — script_execute. Не запускай интерпретаторы через bash и не пиши отчёт."
     } else if !progress.commit_done && requirements.commit {
         "НЕМЕДЛЕННО вызови git_commit с task-only сообщением и явным списком paths текущей задачи. Не пиши отчёт."
     } else {

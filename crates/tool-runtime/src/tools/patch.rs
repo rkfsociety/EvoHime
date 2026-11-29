@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 use std::time::Duration;
 
 /// Registry identifier for unified-diff or exact-text file patching.
-pub const NAME: &str = "filesystem_patch";
+pub const NAME: &str = "edit";
 /// Short user-facing summary shown in tool catalogs.
 pub const DESCRIPTION: &str =
     "Apply a unified diff or exact old_text/new_text replacement to one workspace file";
@@ -226,7 +226,7 @@ fn find_hunk_position(
                 None => String::new(),
             };
             Err(ToolError::Execution(format!(
-                "patch context mismatch{hint_info}; verify exact lines with filesystem_read or use old_text/new_text"
+                "patch context mismatch{hint_info}; verify exact lines with read or use old_text/new_text"
             )))
         }
         1 => Ok(matches[0]),
@@ -330,7 +330,7 @@ fn apply_exact_replace(
         .collect();
     match norm_matches.len() {
         0 => Err(ToolError::Execution(
-            "patch context mismatch: old_text was not found in file; verify exact text with filesystem_read"
+            "patch context mismatch: old_text was not found in file; verify exact text with read"
                 .into(),
         )),
         1 => {

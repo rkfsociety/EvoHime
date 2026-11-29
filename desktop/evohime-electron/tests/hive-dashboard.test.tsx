@@ -634,10 +634,10 @@ describe('hive dashboard', () => {
   it('shows queen actions without technical noise or unrelated tasks', async () => {
     render(<HiveDashboard connection="connected" events={[
       event('hive_state.snapshot', snapshot()),
-      event('tool.started', { tool_name: 'filesystem_read', arguments: '{"path":"README.md"}' }, 'eva-pulse-test'),
+      event('tool.started', { tool_name: 'read', arguments: '{"path":"README.md"}' }, 'eva-pulse-test'),
       event('tool.started', { tool_name: 'hive_delegate_agent', arguments: '{"role":"researcher","agent_name":"Исследователь"}' }, 'eva-pulse-test'),
       event('model.trace', { model: 'noise-model' }, 'eva-pulse-test'),
-      event('tool.started', { tool_name: 'filesystem_read', arguments: '{"path":"other.txt"}' }, 'unrelated-task')
+      event('tool.started', { tool_name: 'read', arguments: '{"path":"other.txt"}' }, 'unrelated-task')
     ]} />)
     const activity = await screen.findByLabelText('Ход работы Королевы')
     expect(within(activity).getByText('Королева Ева координирует агентов')).toBeTruthy()
@@ -675,8 +675,8 @@ describe('hive dashboard', () => {
           })),
           hiveConversationPage('history', [
             { kind: 'tool_started', taskId: parentTaskId, payload: { tool_name: 'hive_delegate_agent', arguments: '{}' } },
-            { kind: 'tool_started', taskId: activeChildTaskId, payload: { tool_name: 'filesystem_read', arguments: '{"path":"AGENTS.md"}' } },
-            { kind: 'tool_started', taskId: finishedChildTaskId, payload: { tool_name: 'filesystem_read', arguments: '{"path":"docs/architecture.md"}' } }
+            { kind: 'tool_started', taskId: activeChildTaskId, payload: { tool_name: 'read', arguments: '{"path":"AGENTS.md"}' } },
+            { kind: 'tool_started', taskId: finishedChildTaskId, payload: { tool_name: 'read', arguments: '{"path":"docs/architecture.md"}' } }
           ])
         ]}
       />
@@ -2213,7 +2213,7 @@ describe('hive dashboard', () => {
           sequence: 10,
           payload: {
             approval_id: 'apr-stale-1',
-            tool_name: 'shell_execute',
+            tool_name: 'bash',
             permission: 'ShellExecute',
             scope: 'workspace',
             preview: { summary: 'Запустить команду в workspace' }
@@ -2255,7 +2255,7 @@ describe('hive dashboard', () => {
           sequence: 20,
           payload: {
             approval_id: 'apr-stale-2',
-            tool_name: 'shell_execute',
+            tool_name: 'bash',
             permission: 'ShellExecute',
             scope: 'workspace',
             preview: { summary: 'Запустить команду в workspace' }

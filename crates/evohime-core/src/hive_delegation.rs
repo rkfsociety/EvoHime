@@ -23,59 +23,38 @@ pub(crate) fn queen_excluded_direct_tool(tool_name: &str) -> bool {
 /// Returns the default tool allowlist for a built-in Hive role, if recognized.
 pub(crate) fn builtin_role_allowed_tools(role: &str) -> Option<Vec<String>> {
     let tools: &[&str] = match role {
-        "researcher" => &[
-            "filesystem_list",
-            "filesystem_read",
-            "filesystem_search",
-            "git_status",
-            "git_diff",
-            "git_log",
-        ],
-        "planner" | "architect" => &[
-            "filesystem_list",
-            "filesystem_read",
-            "filesystem_search",
-            "git_status",
-            "git_log",
-        ],
-        "reviewer" => &[
-            "filesystem_list",
-            "filesystem_read",
-            "filesystem_search",
-            "git_status",
-            "git_diff",
-            "git_log",
-        ],
+        "researcher" => &["glob", "read", "grep", "git_status", "git_diff", "git_log"],
+        "planner" | "architect" => &["glob", "read", "grep", "git_status", "git_log"],
+        "reviewer" => &["glob", "read", "grep", "git_status", "git_diff", "git_log"],
         "implementer" => &[
-            "filesystem_list",
-            "filesystem_read",
-            "filesystem_search",
-            "filesystem_write",
-            "filesystem_patch",
-            "filesystem_edit",
-            "filesystem_delete",
+            "glob",
+            "read",
+            "grep",
+            "write",
+            "edit",
+            "file_delete",
             "git_status",
             "git_diff",
-            "shell_execute",
+            "bash",
             "script_execute",
         ],
         "tester" => &[
-            "filesystem_list",
-            "filesystem_read",
-            "filesystem_search",
+            "glob",
+            "read",
+            "grep",
             "git_status",
             "git_diff",
-            "shell_execute",
+            "bash",
             "script_execute",
         ],
         "releaser" => &[
-            "filesystem_list",
-            "filesystem_read",
+            "glob",
+            "read",
             "git_status",
             "git_diff",
             "git_log",
             "git_commit",
-            "shell_execute",
+            "bash",
             "script_execute",
         ],
         _ => return None,
@@ -104,20 +83,19 @@ fn sanitize_custom_role_tools(tools: &[String]) -> Vec<String> {
         }
         match trimmed {
             "workspace.read" => {
-                push_unique_tool(&mut sanitized, "filesystem_list");
-                push_unique_tool(&mut sanitized, "filesystem_read");
+                push_unique_tool(&mut sanitized, "glob");
+                push_unique_tool(&mut sanitized, "read");
             }
             "workspace.search" => {
-                push_unique_tool(&mut sanitized, "filesystem_search");
+                push_unique_tool(&mut sanitized, "grep");
             }
             "workspace.write" => {
-                push_unique_tool(&mut sanitized, "filesystem_write");
-                push_unique_tool(&mut sanitized, "filesystem_patch");
-                push_unique_tool(&mut sanitized, "filesystem_edit");
-                push_unique_tool(&mut sanitized, "filesystem_delete");
+                push_unique_tool(&mut sanitized, "write");
+                push_unique_tool(&mut sanitized, "edit");
+                push_unique_tool(&mut sanitized, "file_delete");
             }
             "test.execute" => {
-                push_unique_tool(&mut sanitized, "shell_execute");
+                push_unique_tool(&mut sanitized, "bash");
             }
             other => {
                 push_unique_tool(&mut sanitized, other);
@@ -125,11 +103,7 @@ fn sanitize_custom_role_tools(tools: &[String]) -> Vec<String> {
         }
     }
     if sanitized.is_empty() {
-        vec![
-            "filesystem_list".to_owned(),
-            "filesystem_read".to_owned(),
-            "filesystem_search".to_owned(),
-        ]
+        vec!["glob".to_owned(), "read".to_owned(), "grep".to_owned()]
     } else {
         sanitized
     }
@@ -142,11 +116,13 @@ fn role_requires_mutation_session(role: &str, allowed_tools: &[String]) -> bool 
     allowed_tools.iter().any(|tool| {
         matches!(
             tool.as_str(),
-            "filesystem_write"
-                | "filesystem_patch"
-                | "filesystem_edit"
-                | "filesystem_delete"
-                | "shell_execute"
+            "write"
+                | "edit"
+                | "mkdir"
+                | "file_delete"
+                | "file_move"
+                | "file_copy"
+                | "bash"
                 | "git_commit"
         )
     })
@@ -423,8 +399,8 @@ impl ToolAgent {
             ""
         } else {
             " Для чтения файлов, поиска и просмотра git-состояния всегда используй встроенные инструменты \
-             (filesystem_read, filesystem_list, filesystem_search, git_status, git_diff, git_log) — не вызывай \
-             shell_execute для чтения или осмотра файлов."
+             (read, glob, grep, git_status, git_diff, git_log) — не вызывай \
+             bash для чтения или осмотра файлов."
         };
         let child_prompt = format!(
             "[Hive Role: {role}]\nВыполни строго свою часть задачи в рамках назначенной роли ({role}). \

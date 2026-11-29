@@ -5,33 +5,45 @@
 не дублировались и не упирались в сандбокс. Документ описывает только
 существующее поведение Core и `tool-runtime`; новых гарантий он не вводит.
 
+Имена инструментов — короткий агентский лексикон (`read`, `write`, `edit`,
+`grep`, `glob`, `bash`, `web_fetch`), а не длинные внутренние префиксы.
+Доменные инструменты сохраняют свои имена: `git_*`, `cargo_*`, `memory_search`,
+`goal_*`, `workflow_*`, `browser_*`, `archive_*`, `logs_*`, `mcp_call`,
+`agent_run`, `script_execute`.
+
 ## 1. Почему вызов отклоняется
 
 | Симптом | Причина | Что делать |
 | --- | --- | --- |
 | `invalid type: ... expected ...`, `missing field` | аргументы не совпали со схемой инструмента | сверить формат из раздела 2 и повторить с полным JSON-объектом |
 | «повтор удалён Core» | второй идентичный вызов **мутирующего** инструмента в окне 6 шагов | не повторять тот же вызов: сменить аргумент, инструмент или шаг; read-only вызовы повторяются свободно |
-| `path not found` / отказ сандбокса | путь не существует либо выходит за workspace | сначала получить листинг родительского каталога |
+| `path not found` / отказ сандбокса | путь не существует либо выходит за workspace | сначала получить листинг родительского каталога через `glob` |
 | пустой результат поиска | литеральный режим без `regex` и другое написание | попробовать другой термин, `ignore_case` или `regex` (нужен ripgrep) |
-| таймаут | превышен `TIMEOUT` инструмента (для `filesystem_search` — 15 с) | сузить `path`, `glob` или `query` |
+| таймаут | превышен `TIMEOUT` инструмента (для `grep` и `glob` — 15 с) | сузить `path`, `glob`/`pattern` или `query` |
 
 ## 2. Канонические форматы вызовов
 
 Все пути — workspace-relative. Абсолютный путь в `path` даёт отказ сандбокса.
 
 ```text
-filesystem_list   {"path":"."}
-filesystem_read   {"path":"docs/README.md"}            # опционально limit/offset
-filesystem_search {"query":"ripgrep","path":"crates","glob":"*.rs","limit":50}
-filesystem_write  {"path":"docs/new.md","content":"..."}
-filesystem_patch  {"path":"a/b.rs","patch":"--- a/...","expected_hash":"<hash>"}
-filesystem_mkdir  {"path":"docs/new-dir"}
-filesystem_stat   {"path":"docs/README.md"}
-git_status        {}                                    # без обёртки input
-git_diff          {"path":"crates/tool-runtime"}        # единственное поле — path
-git_commit        {"message":"...","paths":["a/b.rs"]}  # только указанные пути или уже staged
-process_run       {"command":"git","args":["diff","--check"],"cwd":"."}
-shell_execute     {"program":"git","args":["status"],"cwd":"."}
+glob              {"path":"."}                                  # листинг каталога
+glob              {"pattern":"**/*.rs"}                          # поиск по маске
+glob              {"pattern":["crates/*/Cargo.toml","*.md"]}      # несколько масок
+read              {"path":"docs/README.md"}                      # опционально limit/offset
+grep              {"query":"ripgrep","path":"crates","glob":"*.rs","limit":50}
+write             {"path":"docs/new.md","content":"..."}
+edit              {"path":"a/b.rs","patch":"--- a/...","expected_hash":"<hash>"}
+mkdir             {"path":"docs/new-dir"}
+file_stat         {"path":"docs/README.md"}
+file_move         {"from":"a.txt","to":"b.txt","expected_hash":"<hash>"}
+file_copy         {"from":"a.txt","to":"b.txt","expected_hash":"<hash>"}
+file_delete       {"path":"a.txt","expected_hash":"<hash>"}
+git_status        {}                                             # без обёртки input
+git_diff          {"path":"crates/tool-runtime"}                 # единственное поле — path
+git_commit        {"message":"...","paths":["a/b.rs"]}           # только указанные пути или уже staged
+bash              {"program":"git","args":["diff","--check"],"cwd":"."}
+bash              {"command":"cd scripts && cargo test"}
+web_fetch         {"url":"https://example.com"}
 script_execute    {"interpreter":"powershell","script":"scripts/check.ps1","args":["-Verbose"],"cwd":"."}
 ```
 
@@ -40,6 +52,18 @@ script_execute    {"interpreter":"powershell","script":"scripts/check.ps1","args
 входных границах ради сохранённых записей и старых ответов модели, но новый
 вызов пиши канонически: именно эта строка попадает в журнал, receipt и
 provider-запрос без преобразований.
+
+`glob` заменяет прежний листинг каталога и одновременно ищет файлы по маске.
+`*` и `?` не пересекают `/`, `**` соответствует любому числу сегментов;
+маска без разделителя (`*.rs`) совпадает с именем файла на любой глубине.
+Обход остаётся внутри workspace и пропускает `.git`, `node_modules`, `target`
+и другие сгенерированные каталоги. Без `pattern` инструмент отдаёт листинг
+одного каталога, как раньше.
+
+`bash` — единственный инструмент запуска команд: он принимает либо `program`
++ `args`, либо строку `command` (с необязательным префиксом `cd dir && ...`).
+Прежние `shell_execute` и `process_run` из каталога модели удалены; скрипты
+`.ps1`/`.py`/`.js` запускаются только через `script_execute`.
 
 `git_diff` принимает только `path`. Поля `reference` и `stat_only`
 принадлежат `git_show`; `git_diff` отклоняет их с `InvalidInput`, а не
@@ -54,7 +78,7 @@ provider-запрос без преобразований.
 заранее проиндексированные изменения. Если `paths` не передан, индекс пуст, а в
 рабочем дереве есть незафиксированные файлы, вызов вернёт `InvalidInput`.
 
-`filesystem_search` дополнительно принимает синонимы `pattern` и `text` для
+`grep` дополнительно принимает синонимы `pattern` и `text` для
 `query`, строку или массив в `glob`, и флаг `regex`. Поиск литеральный по
 умолчанию: без ripgrep `regex: true` возвращает `InvalidInput`, поэтому для
 регулярных выражений проверяй наличие `rg` заранее.
@@ -69,30 +93,29 @@ allow-list: `powershell` (pwsh с fallback на powershell), `python` или
 ## 3. Одно изменение за шаг
 
 Если задача требует правки файлов, чтение — это подготовка, а не результат.
-После исчерпания подготовки следующим вызовом идёт `filesystem_write`,
-`filesystem_patch` или `git_commit`.
+После исчерпания подготовки следующим вызовом идёт `write`, `edit` или
+`git_commit`.
 
 Повторные чтения больше не блокируются: дедупликация Core удаляет только
 повтор **мутирующего** вызова в окне шести сигнатур, а успешная правка или
-коммит сбрасывают окно read-only вызовов. Поэтому `filesystem_read` того же
-пути после `filesystem_patch` — нормальный способ убедиться, что изменение
-применилось.
+коммит сбрасывают окно read-only вызовов. Поэтому `read` того же пути после
+`edit` — нормальный способ убедиться, что изменение применилось.
 
 ## 4. Перед правкой существующего файла
 
-1. `filesystem_read` — получить `content_hash`;
-2. `filesystem_patch` с этим `expected_hash` и контекстом реальных строк;
-3. при полной замене допустим `filesystem_write` с тем же `expected_hash`.
+1. `read` — получить `content_hash`;
+2. `edit` с этим `expected_hash` и контекстом реальных строк;
+3. при полной замене допустим `write` с тем же `expected_hash`.
 
 Хеш никогда не вычисляется самостоятельно и не переиспользуется после чужой
 правки: после неудачного патча файл нужно прочитать заново.
 
 ## 5. Порядок исследования проекта
 
-`filesystem_list(".")` → manifest-файлы (`Cargo.toml`, `package.json`) →
-`docs/README.md` и профильные документы → `filesystem_search` по коду.
-`shell_execute` для чтения кода не нужен: read-only файловые инструменты
-безопаснее и информативнее.
+`glob({"path":"."})` → manifest-файлы (`Cargo.toml`, `package.json`) →
+`docs/README.md` и профильные документы → `grep` по коду.
+`bash` для чтения кода не нужен: read-only файловые инструменты безопаснее и
+информативнее.
 
 ## 6. Локальная нагрузка
 

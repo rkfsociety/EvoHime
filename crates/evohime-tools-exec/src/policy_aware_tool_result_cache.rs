@@ -263,14 +263,14 @@ mod tests {
 
     #[test]
     fn mutating_manifest_defaults_to_never_and_expired_entry_is_not_reused() {
-        let m = metadata("filesystem_write".into(), "1".into(), Cacheability::Never).unwrap();
+        let m = metadata("write".into(), "1".into(), Cacheability::Never).unwrap();
         assert!(cache_key(&m, "input", "workspace", "account", "policy").is_err());
-        let m = metadata("filesystem_read".into(), "1".into(), Cacheability::ReadOnly).unwrap();
+        let m = metadata("read".into(), "1".into(), Cacheability::ReadOnly).unwrap();
         let key = cache_key(&m, "input", "workspace", "account", "policy").unwrap();
         let entry = CacheEntry {
             schema_version: 1,
             key,
-            tool_id: "filesystem_read".into(),
+            tool_id: "read".into(),
             tool_version: "1".into(),
             resource_scope: "workspace".into(),
             authority_scope: "account".into(),

@@ -149,8 +149,10 @@ impl IpcBridge {
                     evohime_receipts::runtime::MAX_CALL_INPUT_BYTES;
                 let read_only = matches!(
                     request.tool_name.as_str(),
-                    "filesystem_read"
-                        | "filesystem_list"
+                    "read"
+                        | "glob"
+                        | "grep"
+                        | "file_stat"
                         | "git_status"
                         | "git_diff"
                         | "git_log"

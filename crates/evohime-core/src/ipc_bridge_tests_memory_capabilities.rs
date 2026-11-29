@@ -790,7 +790,7 @@ fn capability_manifest_json(name: &str, version: &str, risk_class: &str) -> Stri
             "content_hash": "abcdef0123456789abcdef0123456789"
         }],
         "skills": [],
-        "allowed_tools": ["filesystem_read", "git_diff"],
+        "allowed_tools": ["read", "git_diff"],
         "allowed_domains": ["docs.example.com"],
         "protected_paths": ["src"],
         "risk_class": risk_class,
@@ -1515,7 +1515,7 @@ async fn list_verify_and_export_receipts_over_ipc() {
             action_id,
             task_id: "receipts-task".into(),
             run_id: "receipts-run".into(),
-            tool_name: "filesystem_read".into(),
+            tool_name: "read".into(),
             policy_id: "permission:FilesystemRead".into(),
             normalized_scope: "workspace".into(),
             input: serde_json::json!({"path":"a.txt"}),

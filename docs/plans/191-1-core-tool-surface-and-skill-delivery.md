@@ -17,12 +17,12 @@ timeouts; меняется только способ объявления и п�
    срабатывает заглушка `{"input":{...}}`: `cargo_*`, `archive_*`, `logs_*`,
    `git_status`, `git_log`, `git_show`, `git_blame`, `git_changed_files`,
    `git_branch`, `git_merge`, `git_rebase`, `git_reset`, `git_revert`,
-   `git_stash`, `git_tag`, `git_remote`, `filesystem_stat`, `filesystem_mkdir`,
-   `app_*`, `browser_*`, `utility_*`, `process_run`, `shell_execute`, `mcp_call`,
+   `git_stash`, `git_tag`, `git_remote`, `file_stat`, `mkdir`,
+   `app_*`, `browser_*`, `utility_*`, `bash`, `mcp_call`,
    `memory_search`, `agent_run`.
 2. Сверить каждую схему с полями, которые реально разбирает адаптер; для
-   `filesystem_patch` добавить обязательный `expected_hash`, для
-   `filesystem_write` сохранить опциональность, но описать инъекцию Core.
+   `edit` добавить обязательный `expected_hash`, для
+   `write` сохранить опциональность, но описать инъекцию Core.
 3. Убрать из объявлений инструменты без исполнения: legacy `process.spawn` (нет
    регистрации) и `browser_session_*` / `agent_run`, если backend не появляется
    в этом этапе. Удаление регистрации, реестровые записи и `legacy_parser.rs`

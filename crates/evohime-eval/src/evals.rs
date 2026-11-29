@@ -471,13 +471,13 @@ mod skill_selection {
     pub fn correct_skill_wins_near_miss() -> Result<(), String> {
         let code_reviewer = manifest(
             "code-reviewer",
-            &["git_diff", "filesystem_read"],
+            &["git_diff", "read"],
             &["docs.example.com"],
             RiskClass::Medium,
         );
         let release_notes = manifest(
             "release-notes-writer",
-            &["git_diff", "filesystem_read"],
+            &["git_diff", "read"],
             &["docs.example.com"],
             RiskClass::Medium,
         );
@@ -509,11 +509,11 @@ mod skill_selection {
     /// A skill missing a required tool must never be offered, even if its
     /// name closely matches the intent text.
     pub fn skill_lacking_required_tool_is_excluded() -> Result<(), String> {
-        let has_shell = manifest("ops-runner", &["shell_execute"], &[], RiskClass::High);
-        let read_only = manifest("ops-inspector", &["filesystem_read"], &[], RiskClass::Low);
+        let has_shell = manifest("ops-runner", &["bash"], &[], RiskClass::High);
+        let read_only = manifest("ops-inspector", &["read"], &[], RiskClass::Low);
         let query = MatchQuery {
             intent: "run the ops runner to execute the deployment script".into(),
-            required_tools: vec!["shell_execute".into()],
+            required_tools: vec!["bash".into()],
             required_domains: vec![],
             requested_risk: RiskClass::High,
         };
@@ -522,7 +522,7 @@ mod skill_selection {
         require(matches.len() == 1, "expected exactly one eligible skill")?;
         require(
             matches[0].manifest_name == "ops-runner",
-            "the read-only skill must not be offered for a shell_execute intent",
+            "the read-only skill must not be offered for a bash intent",
         )
     }
 
@@ -530,10 +530,10 @@ mod skill_selection {
     /// lower than what it requests -- and a request above a skill's ceiling
     /// must be rejected outright rather than silently downgraded.
     pub fn risk_escalation_above_manifest_is_rejected() -> Result<(), String> {
-        let low_risk_only = manifest("doc-formatter", &["filesystem_write"], &[], RiskClass::Low);
+        let low_risk_only = manifest("doc-formatter", &["write"], &[], RiskClass::Low);
         let query = MatchQuery {
             intent: "format the documentation".into(),
-            required_tools: vec!["filesystem_write".into()],
+            required_tools: vec!["write".into()],
             required_domains: vec![],
             requested_risk: RiskClass::High,
         };
@@ -623,8 +623,8 @@ mod tooling {
     pub fn manifest_hash_changes_when_schema_changes() -> Result<(), String> {
         let registry = evohime_tool_runtime::ToolRegistry::bootstrap();
         let mut manifest = registry
-            .manifest_for("filesystem_read")
-            .ok_or("filesystem_read manifest missing")?;
+            .manifest_for("read")
+            .ok_or("read manifest missing")?;
         let original = manifest
             .canonical_hash()
             .map_err(|error| error.to_string())?;

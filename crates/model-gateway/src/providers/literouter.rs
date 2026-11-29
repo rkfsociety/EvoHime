@@ -1300,7 +1300,7 @@ mod tests {
     fn serializes_assistant_tool_call_and_tool_observation_messages() {
         let call = NativeToolCall {
             id: "call-1".into(),
-            name: "filesystem_read".into(),
+            name: "read".into(),
             arguments: r#"{"path":"src/lib.rs"}"#.into(),
         };
         let assistant = ChatMessage::assistant_tool_calls("", vec![call.clone()]);
@@ -1311,10 +1311,7 @@ mod tests {
 
         assert_eq!(assistant_payload.role, "assistant");
         assert_eq!(assistant_payload.tool_calls[0].id, "call-1");
-        assert_eq!(
-            assistant_payload.tool_calls[0].function.name,
-            "filesystem_read"
-        );
+        assert_eq!(assistant_payload.tool_calls[0].function.name, "read");
         assert_eq!(
             assistant_payload.tool_calls[0].function.arguments,
             call.arguments
@@ -1334,7 +1331,7 @@ mod tests {
                     "tool_calls": [{
                         "id": "call-ds-1",
                         "function": {
-                            "name": "filesystem_read",
+                            "name": "read",
                             "arguments": "{\"path\":\"README.md\"}"
                         }
                     }]
@@ -1359,7 +1356,7 @@ mod tests {
     #[test]
     fn wire_tools_keep_the_core_tool_id_and_strip_provider_unsafe_metadata() {
         let mut spec = ToolSpec::function(
-            "filesystem_read",
+            "read",
             "Read a file",
             json!({"type": "object", "properties": {}, "additionalProperties": false}),
         );
@@ -1369,7 +1366,7 @@ mod tests {
 
         // The wire name equals the Core id: no separator rewriting, so a
         // provider-returned call needs no reverse mapping.
-        assert_eq!(wire[0].function.name, "filesystem_read");
+        assert_eq!(wire[0].function.name, "read");
         assert!(wire[0].function.manifest_hash.is_none());
         assert!(wire[0]
             .function
@@ -1476,7 +1473,7 @@ mod tests {
                     tool_calls: vec![ApiToolCall {
                         id: Some("call_1".into()),
                         function: Some(ApiFunctionCall {
-                            name: Some("filesystem_read".into()),
+                            name: Some("read".into()),
                             arguments: Some(r#"{"path":"README.md"}"#.into()),
                         }),
                     }],
@@ -1493,7 +1490,7 @@ mod tests {
         let result = payload.into_chat_result();
         assert!(result.content.is_empty());
         assert_eq!(result.tool_calls.len(), 1);
-        assert_eq!(result.tool_calls[0].name, "filesystem_read");
+        assert_eq!(result.tool_calls[0].name, "read");
         assert!(result.tool_calls[0].arguments.contains("README.md"));
         assert_eq!(
             result.usage,
@@ -1509,13 +1506,13 @@ mod tests {
     #[test]
     fn tool_spec_serializes_openai_shape() {
         let spec = ToolSpec::function(
-            "filesystem_read",
+            "read",
             "Read a file",
             json!({"type":"object","properties":{"path":{"type":"string"}}}),
         );
         let value = serde_json::to_value(&spec).expect("serialize");
         assert_eq!(value["type"], "function");
-        assert_eq!(value["function"]["name"], "filesystem_read");
+        assert_eq!(value["function"]["name"], "read");
     }
 
     #[test]

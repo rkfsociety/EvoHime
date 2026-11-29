@@ -103,10 +103,10 @@ describe('transcript', () => {
   it('collapses a run of tool calls into one activity line', () => {
     const { entries } = buildTranscript(
       stream(
-        event('ToolStarted', { tool_name: 'filesystem_list' }),
-        event('ToolOutput', { tool_name: 'filesystem_list', output: 'src\nCargo.toml' }),
-        event('ToolStarted', { tool_name: 'filesystem_read' }),
-        event('ToolOutput', { tool_name: 'filesystem_read', output: '# EvoHime' })
+        event('ToolStarted', { tool_name: 'glob' }),
+        event('ToolOutput', { tool_name: 'glob', output: 'src\nCargo.toml' }),
+        event('ToolStarted', { tool_name: 'read' }),
+        event('ToolOutput', { tool_name: 'read', output: '# EvoHime' })
       )
     )
 
@@ -114,18 +114,18 @@ describe('transcript', () => {
     expect(entries[0]).toMatchObject({ kind: 'activity', running: false })
     const activity = entries[0] as Extract<(typeof entries)[number], { kind: 'activity' }>
     expect(activity.calls).toEqual([
-      { tool: 'filesystem_list', output: 'src\nCargo.toml', running: false },
-      { tool: 'filesystem_read', output: '# EvoHime', running: false }
+      { tool: 'glob', output: 'src\nCargo.toml', running: false },
+      { tool: 'read', output: '# EvoHime', running: false }
     ])
   })
 
   it('starts a new activity line after the model speaks', () => {
     const { entries } = buildTranscript(
       stream(
-        event('ToolStarted', { tool_name: 'filesystem_list' }),
-        event('ToolOutput', { tool_name: 'filesystem_list', output: '.' }),
+        event('ToolStarted', { tool_name: 'glob' }),
+        event('ToolOutput', { tool_name: 'glob', output: '.' }),
         event('AssistantDelta', { content: 'Вижу Rust-проект.' }),
-        event('ToolStarted', { tool_name: 'filesystem_read' })
+        event('ToolStarted', { tool_name: 'read' })
       )
     )
 
@@ -135,7 +135,7 @@ describe('transcript', () => {
 
   it('keeps a running call visible until its output arrives', () => {
     const { entries, finished } = buildTranscript(
-      stream(event('ToolStarted', { tool_name: 'shell_execute' }))
+      stream(event('ToolStarted', { tool_name: 'bash' }))
     )
 
     expect(finished).toBe(false)
@@ -220,19 +220,19 @@ describe('transcript', () => {
       stream(
         event('ApprovalRequired', {
           approval_id: 'approval-1',
-          tool_name: 'filesystem_write',
+          tool_name: 'write',
           permission: 'write',
           scope: 'src/main.rs'
         })
       )
     )
-    expect(pending.approval).toMatchObject({ approvalId: 'approval-1', toolName: 'filesystem_write' })
+    expect(pending.approval).toMatchObject({ approvalId: 'approval-1', toolName: 'write' })
 
     const done = buildTranscript(
       stream(
         event('ApprovalRequired', {
           approval_id: 'approval-1',
-          tool_name: 'filesystem_write',
+          tool_name: 'write',
           permission: 'write',
           scope: 'src/main.rs'
         }),
@@ -245,7 +245,7 @@ describe('transcript', () => {
   it('keeps the structured approval preview for the safety UI', () => {
     const { approval } = buildTranscript(stream(event('ApprovalRequired', {
       approval_id: 'approval-2',
-      tool_name: 'shell_execute',
+      tool_name: 'bash',
       permission: 'ShellExecute',
       scope: 'crates',
       preview: {
@@ -273,11 +273,11 @@ describe('collapseTurnProgress', () => {
     const { entries, finished } = buildTranscript(
       stream(
         event('AssistantDelta', { content: 'Мысль 1.' }),
-        event('ToolStarted', { tool_name: 'filesystem_list' }),
-        event('ToolOutput', { tool_name: 'filesystem_list', output: 'a' }),
+        event('ToolStarted', { tool_name: 'glob' }),
+        event('ToolOutput', { tool_name: 'glob', output: 'a' }),
         event('AssistantDelta', { content: 'Мысль 2.' }),
-        event('ToolStarted', { tool_name: 'filesystem_read' }),
-        event('ToolOutput', { tool_name: 'filesystem_read', output: 'b' }),
+        event('ToolStarted', { tool_name: 'read' }),
+        event('ToolOutput', { tool_name: 'read', output: 'b' }),
         event('TaskCompleted', { final_message: 'Финальный ответ.' })
       )
     )
@@ -287,7 +287,7 @@ describe('collapseTurnProgress', () => {
 
     expect(collapsed.map((entry) => entry.kind)).toEqual(['activity', 'agent', 'result'])
     const activity = collapsed[0] as Extract<(typeof collapsed)[number], { kind: 'activity' }>
-    expect(activity.calls.map((call) => call.tool)).toEqual(['filesystem_list', 'filesystem_read'])
+    expect(activity.calls.map((call) => call.tool)).toEqual(['glob', 'read'])
     expect(activity.running).toBe(false)
     expect(collapsed[1]).toMatchObject({
       kind: 'agent',
@@ -302,7 +302,7 @@ describe('collapseTurnProgress', () => {
     const { entries, finished } = buildTranscript(
       stream(
         event('AssistantDelta', { content: 'Мысль.' }),
-        event('ToolStarted', { tool_name: 'filesystem_list' })
+        event('ToolStarted', { tool_name: 'glob' })
       )
     )
 
@@ -319,8 +319,8 @@ describe('collapseTurnProgress', () => {
     const { entries, finished } = buildTranscript(
       stream(
         event('AssistantDelta', { content: 'Мысль 1.' }),
-        event('ToolStarted', { tool_name: 'filesystem_list' }),
-        event('ToolOutput', { tool_name: 'filesystem_list', output: 'a' }),
+        event('ToolStarted', { tool_name: 'glob' }),
+        event('ToolOutput', { tool_name: 'glob', output: 'a' }),
         event('AssistantDelta', { content: 'Думаю дальше…' })
       )
     )
@@ -342,8 +342,8 @@ describe('collapseTurnProgress', () => {
     const { entries, finished } = buildTranscript(
       stream(
         event('AssistantDelta', { content: 'Мысль 1.' }),
-        event('ToolStarted', { tool_name: 'filesystem_list' }),
-        event('ToolOutput', { tool_name: 'filesystem_list', output: 'a' }),
+        event('ToolStarted', { tool_name: 'glob' }),
+        event('ToolOutput', { tool_name: 'glob', output: 'a' }),
         event('AssistantDelta', { content: 'Подробный финальный ответ.' }),
         event('TaskCompleted', { final_message: 'Подробный финальный ответ.' })
       )

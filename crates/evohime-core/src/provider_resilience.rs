@@ -103,7 +103,7 @@ pub fn handle_provider_error(
 pub fn default_tool_specs() -> Vec<evohime_model_gateway::ToolSpec> {
     vec![
         evohime_model_gateway::ToolSpec::function(
-            "filesystem_list",
+            "glob",
             "List directory contents",
             serde_json::json!({
                 "type": "object",
@@ -111,7 +111,7 @@ pub fn default_tool_specs() -> Vec<evohime_model_gateway::ToolSpec> {
             }),
         ),
         evohime_model_gateway::ToolSpec::function(
-            "filesystem_read",
+            "read",
             "Read file contents",
             serde_json::json!({
                 "type": "object",
@@ -120,7 +120,7 @@ pub fn default_tool_specs() -> Vec<evohime_model_gateway::ToolSpec> {
             }),
         ),
         evohime_model_gateway::ToolSpec::function(
-            "filesystem_search",
+            "grep",
             "Search file contents",
             serde_json::json!({
                 "type": "object",
@@ -139,9 +139,9 @@ pub fn filter_readonly_tools(
     tools: &[evohime_model_gateway::ToolSpec],
 ) -> Vec<evohime_model_gateway::ToolSpec> {
     let readonly_names = [
-        "filesystem_list",
-        "filesystem_read",
-        "filesystem_search",
+        "glob",
+        "read",
+        "grep",
         "git_status",
         "git_diff",
         "git_log",
@@ -202,33 +202,21 @@ mod tests {
     #[test]
     fn default_specs_include_readonly_tools() {
         let specs = default_tool_specs();
-        assert!(specs.iter().any(|s| s.function.name == "filesystem_list"));
-        assert!(specs.iter().any(|s| s.function.name == "filesystem_read"));
-        assert!(specs.iter().any(|s| s.function.name == "filesystem_search"));
+        assert!(specs.iter().any(|s| s.function.name == "glob"));
+        assert!(specs.iter().any(|s| s.function.name == "read"));
+        assert!(specs.iter().any(|s| s.function.name == "grep"));
     }
 
     #[test]
     fn readonly_filter_removes_mutation_tools() {
         let all_specs = vec![
-            evohime_model_gateway::ToolSpec::function(
-                "filesystem_list",
-                "List",
-                serde_json::json!({}),
-            ),
-            evohime_model_gateway::ToolSpec::function(
-                "filesystem_write",
-                "Write",
-                serde_json::json!({}),
-            ),
-            evohime_model_gateway::ToolSpec::function(
-                "shell_execute",
-                "Execute",
-                serde_json::json!({}),
-            ),
+            evohime_model_gateway::ToolSpec::function("glob", "List", serde_json::json!({})),
+            evohime_model_gateway::ToolSpec::function("write", "Write", serde_json::json!({})),
+            evohime_model_gateway::ToolSpec::function("bash", "Execute", serde_json::json!({})),
         ];
         let readonly = filter_readonly_tools(&all_specs);
         assert_eq!(readonly.len(), 1);
-        assert_eq!(readonly[0].function.name, "filesystem_list");
+        assert_eq!(readonly[0].function.name, "glob");
     }
 
     #[test]
@@ -324,27 +312,15 @@ mod tests {
     #[test]
     fn readonly_filter_preserves_read_only_tools_in_order() {
         let all_specs = vec![
-            evohime_model_gateway::ToolSpec::function(
-                "filesystem_search",
-                "Search",
-                serde_json::json!({}),
-            ),
-            evohime_model_gateway::ToolSpec::function(
-                "filesystem_read",
-                "Read",
-                serde_json::json!({}),
-            ),
-            evohime_model_gateway::ToolSpec::function(
-                "filesystem_list",
-                "List",
-                serde_json::json!({}),
-            ),
+            evohime_model_gateway::ToolSpec::function("grep", "Search", serde_json::json!({})),
+            evohime_model_gateway::ToolSpec::function("read", "Read", serde_json::json!({})),
+            evohime_model_gateway::ToolSpec::function("glob", "List", serde_json::json!({})),
         ];
         let readonly = filter_readonly_tools(&all_specs);
         assert_eq!(readonly.len(), 3);
-        assert_eq!(readonly[0].function.name, "filesystem_search");
-        assert_eq!(readonly[1].function.name, "filesystem_read");
-        assert_eq!(readonly[2].function.name, "filesystem_list");
+        assert_eq!(readonly[0].function.name, "grep");
+        assert_eq!(readonly[1].function.name, "read");
+        assert_eq!(readonly[2].function.name, "glob");
     }
 
     #[test]

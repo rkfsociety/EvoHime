@@ -4,12 +4,12 @@ use std::borrow::Cow;
 /// Имена инструментов, которые допускаются в legacy-тексте ответа модели.
 pub const LEGACY_TOOL_NAMES: &[&str] = &[
     "agent_run",
-    "filesystem_list",
-    "filesystem_read",
-    "filesystem_search",
-    "filesystem_write",
-    "filesystem_patch",
-    "shell_execute",
+    "glob",
+    "read",
+    "grep",
+    "write",
+    "edit",
+    "bash",
     "git_status",
     "git_diff",
     "git_commit",
@@ -29,7 +29,7 @@ pub const LEGACY_TOOL_NAMES: &[&str] = &[
     "browser_session_screenshot",
     "browser_session_type",
     "browser_session_close",
-    "http_fetch",
+    "web_fetch",
 ];
 
 /// Принимает и канонический id, и историческую форму с точками.
@@ -220,7 +220,7 @@ pub fn parse_natural_tool_intent(content: &str, iteration: usize) -> Option<Nati
             .filter(|value| value.is_object())
             .cloned()
             .unwrap_or(json_body);
-        let arguments = if name == "filesystem_search" || arguments.get("path").is_some() {
+        let arguments = if name == "grep" || arguments.get("path").is_some() {
             arguments
         } else {
             serde_json::json!({ "path": "." })
@@ -240,10 +240,10 @@ pub fn parse_natural_tool_intent(content: &str, iteration: usize) -> Option<Nati
         .split('`')
         .nth(1)
         .filter(|value| !value.contains('.'))
-        .unwrap_or(if name == "filesystem_list" { "." } else { "" });
+        .unwrap_or(if name == "glob" { "." } else { "" });
     let arguments = match name {
-        "filesystem_list" | "filesystem_read" => serde_json::json!({ "path": path }),
-        "filesystem_search" => serde_json::json!({ "query": path }),
+        "glob" | "read" => serde_json::json!({ "path": path }),
+        "grep" => serde_json::json!({ "query": path }),
         _ => return None,
     };
     Some(NativeToolCall {
@@ -313,7 +313,7 @@ pub fn parse_tagged_tool_call(content: &str, iteration: usize) -> Option<NativeT
     };
     if !matches!(
         name.as_str(),
-        "filesystem_list" | "filesystem_read" | "filesystem_search" | "git_status" | "git_diff"
+        "glob" | "read" | "grep" | "git_status" | "git_diff"
     ) {
         return None;
     }

@@ -159,14 +159,14 @@ async fn registry_requires_approval_for_write_inner() {
                     evohime_tool_runtime::self_development::TestGate::default(),
                 )),
             },
-            "filesystem_write",
+            "write",
             json!({"path":"a.txt","content":"x"}),
         )
         .await;
     assert!(matches!(
         result,
         Err(ToolError::NeedsApproval(details))
-            if details.tool == "filesystem_write" && details.input["path"] == "a.txt"
+            if details.tool == "write" && details.input["path"] == "a.txt"
     ));
 }
 
@@ -241,11 +241,11 @@ async fn shell_times_out_and_reports_timeout_inner() {
 }
 
 #[test]
-fn test_filesystem_read_only_behavior() {
-    run_async_test_with_large_stack(test_filesystem_read_only_behavior_inner());
+fn test_read_only_behavior() {
+    run_async_test_with_large_stack(test_read_only_behavior_inner());
 }
 
-async fn test_filesystem_read_only_behavior_inner() {
+async fn test_read_only_behavior_inner() {
     let dir = tempdir().unwrap();
     std::fs::write(dir.path().join("test.txt"), "content").unwrap();
     let ctx = ToolContext {
@@ -265,7 +265,7 @@ async fn test_filesystem_read_only_behavior_inner() {
 
     let registry = ToolRegistry::bootstrap();
     let _ = registry
-        .execute(&ctx, "filesystem_list", json!({"path": "."}))
+        .execute(&ctx, "glob", json!({"path": "."}))
         .await
         .unwrap();
     let _ = evohime_tool_runtime::filesystem::execute(&ctx, json!({"path": "test.txt"}))

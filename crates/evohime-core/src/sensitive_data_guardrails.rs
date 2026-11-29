@@ -278,7 +278,7 @@ pub fn default_policy(destination: impl Into<String>) -> PolicySnapshot {
     build_policy_snapshot(destination.into(), Action::Block)
 }
 
-/// Creates a redacting policy for local tool outputs (such as `filesystem_read`)
+/// Creates a redacting policy for local tool outputs (such as `read`)
 /// so a single matched key marker is redacted in-place instead of discarding
 /// the entire file output.
 pub fn tool_output_policy() -> PolicySnapshot {

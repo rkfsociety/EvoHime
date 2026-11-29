@@ -234,7 +234,7 @@ mod tests {
                 version: "1".into(),
                 content_hash: "abcdef0123456789abcdef0123456789".into(),
             }],
-            allowed_tools: vec!["filesystem_read".into(), "git_diff".into()],
+            allowed_tools: vec!["read".into(), "git_diff".into()],
             allowed_domains: vec!["docs.example.com".into()],
             protected_paths: vec!["src".into()],
             risk_class: RiskClass::Medium,
@@ -323,7 +323,7 @@ mod tests {
         );
 
         let mut high_risk_query = query();
-        high_risk_query.required_tools = vec!["shell_execute".into()];
+        high_risk_query.required_tools = vec!["bash".into()];
         assert_eq!(
             replace(&manifests, &high_risk_query, "reviewer"),
             Err(SelectionError::UnknownManifest)

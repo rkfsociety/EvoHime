@@ -330,7 +330,7 @@ function extractTests(payload: string): RepairTestResult[] {
 }
 
 function repairPrompt(summary: string, baseCommit: string): string {
-  return `Пользователь запустил repair-run EvoHime для собственного репозитория. Базовый commit: ${baseCommit}. Найди и исправь причину накопившихся ошибок: ${summary}. Работай только в текущем workspace. Сначала изучи фактические файлы и git status/diff, затем внеси минимальный patch через filesystem_patch или filesystem_write, запусти подходящие тесты и git diff --check. Не выполняй git_commit, git_push, удаление веток, изменение GitHub Actions, policy, updater, supervisor, receipt-кода или секретных файлов: commit и push будут отдельными действиями пользователя. Не объявляй успех без фактического результата тестов.`
+  return `Пользователь запустил repair-run EvoHime для собственного репозитория. Базовый commit: ${baseCommit}. Найди и исправь причину накопившихся ошибок: ${summary}. Работай только в текущем workspace. Сначала изучи фактические файлы и git status/diff, затем внеси минимальный patch через edit или write, запусти подходящие тесты и git diff --check. Не выполняй git_commit, git_push, удаление веток, изменение GitHub Actions, policy, updater, supervisor, receipt-кода или секретных файлов: commit и push будут отдельными действиями пользователя. Не объявляй успех без фактического результата тестов.`
 }
 
 function commitPrompt(branch: string): string {

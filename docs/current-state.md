@@ -170,7 +170,8 @@ capability and otherwise shows its unavailable state.
 
 ## Актуальный code baseline
 
-`shell_execute` и `process_run` перед созданием процесса совместно проверяют
+`bash` (единственный инструмент запуска команд; прежние `shell_execute` и
+`process_run` удалены) перед созданием процесса проверяет
 имя executable и аргументы: известные сетевые клиенты/туннели, домены
 `*.trycloudflare.com` и комбинации ссылок на `.env*`, SSH/AWS/Solana credentials,
 keystore или сигнатур секретов с upload/POST-признаками отклоняются fail-closed.
@@ -602,8 +603,8 @@ projection несёт `report_status` из enum и `report_summary` не дли�
 
 Инструмент `agent_run` выполняет настоящий вложенный agent loop, а не
 заглушку: Core перехватывает вызов до реестра и запускает bounded read-only
-субагента с собственным task id. Субагент видит только `filesystem_read/list/
-search/stat`, `git status/diff/log/show/blame/changed_files` и `memory_search`;
+субагента с собственным task id. Субагент видит только `glob`/`read`/`grep`/
+`file_stat`, `git status/diff/log/show/blame/changed_files` и `memory_search`;
 его отдельная permission-сессия запрещает запись, shell, git write, браузер,
 MCP и микрофон, а workflow, `agent_run`, app и kernel-инструменты не попадают в
 каталог. `max_steps` ограничен 1–32 (по умолчанию 8), `timeout_ms` — не больше
@@ -924,7 +925,7 @@ Kernel уже существовал как Core-owned runtime, но не был
 блокер: intent router классифицировал смешанный запрос как `inspect` (слова
 «проверь/найди/покажи» перевесили «добавь»), adaptive catalog выдал только
 read-only инструменты, а delivery gate продолжал требовать
-`filesystem_write`, пока не исчерпались 32 итерации; в UI оставался общий
+`write`, пока не исчерпались 32 итерации; в UI оставался общий
 `task_failed`.
 
 Исправлено в исходниках:
@@ -951,13 +952,13 @@ Exact-SHA CI по этому изменению ожидает результа�
 
 ### Лимит шагов и недоступный patch
 
-Задача `ac4358e2-09a7-461b-bbbc-9a5487018497` («добавить в композер вложение файлов через ctrl+v») в установленной версии с моделью `glm-5.3-flash-cheap:free` за 32 итерации сделала 31 успешный read-only вызов и ни одной правки, затем завершилась `task.failed` с `error_code=tool_iteration_limit` и без итогового текста. В model trace этой задачи в списке tools отсутствовал `filesystem_patch`: runtime требовал `expected_hash`, а catalog probe и declared schema его не передавали, поэтому probe не проходил preflight и инструмент молча выпадал из набора модели.
+Задача `ac4358e2-09a7-461b-bbbc-9a5487018497` («добавить в композер вложение файлов через ctrl+v») в установленной версии с моделью `glm-5.3-flash-cheap:free` за 32 итерации сделала 31 успешный read-only вызов и ни одной правки, затем завершилась `task.failed` с `error_code=tool_iteration_limit` и без итогового текста. В model trace этой задачи в списке tools отсутствовал `edit`: runtime требовал `expected_hash`, а catalog probe и declared schema его не передавали, поэтому probe не проходил preflight и инструмент молча выпадал из набора модели.
 
 Исправлено в исходниках:
 
-- `filesystem_patch` объявляет `expected_hash` обязательным в схеме и runtime, а его catalog probe передаёт placeholder: без этого preflight отклонял probe, инструмент выпадал из набора модели, и правка существующих файлов была недоступна; Core по-прежнему подставляет хеш последнего чтения, если модель опустила поле;
+- `edit` объявляет `expected_hash` обязательным в схеме и runtime, а его catalog probe передаёт placeholder: без этого preflight отклонял probe, инструмент выпадал из набора модели, и правка существующих файлов была недоступна; Core по-прежнему подставляет хеш последнего чтения, если модель опустила поле;
 - сверх лимита tool-итераций цикл делает один дополнительный tool-free вызов: инструменты убираются из запроса, напечатанный tool call не исполняется, задача завершается `task.completed` с текстом модели, а не `tool_iteration_limit`;
-- для задачи с обязательным изменением Core считает успешные шаги без правки и на 6/12/18-м шаге добавляет bounded guidance перейти к `filesystem_patch` или `filesystem_write` (`task.delivery_mutation_nudge`), максимум три раза.
+- для задачи с обязательным изменением Core считает успешные шаги без правки и на 6/12/18-м шаге добавляет bounded guidance перейти к `edit` или `write` (`task.delivery_mutation_nudge`), максимум три раза.
 
 ### Схемы инструментов и ложные повторы
 
@@ -969,7 +970,7 @@ Exact-SHA CI по этому изменению ожидает результа�
   схему, отправляла `{"input":{}}` в `git_status` и получала
   `this tool does not accept input`. Теперь явные схемы объявлены для
   `git_status`/`git_changed_files` (пустой объект), каждого git-инструмента,
-  `filesystem_stat`/`filesystem_mkdir`, `logs_*`, `cargo_*`, `archive_*` и legacy
+  `file_stat`/`mkdir`, `logs_*`, `cargo_*`, `archive_*` и legacy
   `browser_session_*`; тест
   `no_registered_builtin_tool_falls_back_to_the_generic_input_schema` не даёт
   вернуть заглушку.
@@ -979,7 +980,7 @@ Exact-SHA CI по этому изменению ожидает результа�
   поля через `serde(deny_unknown_fields)`: вызов с `reference` больше не
   превращается в diff всего дерева.
 - `RecentToolCalls::forget_reads` существовал, но не вызывался, поэтому повтор
-  `filesystem_read` или `git_status` после правки удалялся как дубликат с
+  `read` или `git_status` после правки удалялся как дубликат с
   guidance «Его повтор удалён Core». Теперь успешная правка или коммит
   сбрасывают окно read-only сигнатур, включая `git_status` и `git_diff`.
 - Recovery-подсказка для инструмента без аргументов требует передать `{}`
@@ -1026,7 +1027,7 @@ core-лог) — второй такой тихий сбой за вечер, о
   разрешение интерпретатора берётся из закрытого allow-list; раньше
   `validate_program_name` отклонял любой абсолютный путь к `pwsh`/`python`.
 - Retired `browser_session_*` остаются зарегистрированными, но исключены из
-  каталога модели; `process_run`, `eva_workspace_run_command` и
+  каталога модели; `bash`, `eva_workspace_run_command` и
   `script_execute` отнесены к риску `High`.
 - Ограничение: policy-subject для namespaced-путей (`uploads/`, `outputs/`,
   `scratch/`) вычисляется до namespace-резолва; см.
@@ -1035,7 +1036,7 @@ core-лог) — второй такой тихий сбой за вечер, о
 ### Канонический лексикон tool id
 
 Имена инструментов больше не подменяются перед отправкой провайдеру: id равен
-`filesystem_read`, `git_status`, `git_worktree_create` и попадает в prompt,
+`read`, `git_status`, `git_worktree_create` и попадает в prompt,
 provider-запрос, журнал и receipt без преобразований.
 
 - `provider_function_name` удалён из `crates/model-gateway/src/tools.rs`;
@@ -1061,6 +1062,50 @@ provider-запрос, журнал и receipt без преобразовани
   `EXPECTED_TOOL_COUNT` больше не задаётся литералом: он выводится из
   `evohime_tool_runtime::BUILTIN_TOOL_COUNT`, который сверяется с фактическим
   результатом `bootstrap` тестом реестра.
+
+### Короткий агентский лексикон инструментов (план 204, закрыт 2026-11-29)
+
+Канонические имена базовых инструментов сокращены до привычных агенту слов;
+длинные внутренние префиксы из каталога модели удалены полностью:
+
+| Было | Стало |
+| --- | --- |
+| `filesystem_read` | `read` |
+| `filesystem_write` | `write` |
+| `filesystem_patch` | `edit` |
+| `filesystem_search` | `grep` |
+| `filesystem_list` | `glob` |
+| `shell_execute` | `bash` |
+| `http_fetch` | `web_fetch` |
+| `filesystem_delete`/`move`/`copy`/`stat`/`mkdir` | `file_delete`/`file_move`/`file_copy`/`file_stat`/`mkdir` |
+| `process_run` | удалён: его роль полностью покрывает `bash` |
+
+- `glob` больше не только листинг: он принимает одну маску или список масок
+  (`**/*.rs`, `crates/*/Cargo.toml`), `path` и `limit`, обход остаётся внутри
+  `WorkspaceSandbox` и пропускает `.git`, `node_modules`, `target` и другие
+  сгенерированные каталоги. Без `pattern` поведение прежнее — листинг одного
+  каталога.
+- `process_run` удалён из реестра (`BUILTIN_TOOL_COUNT` 80 → 79), из JSON-схем
+  и из `ExecutionPolicyProfile::default_for`; политика исполнения применяется к
+  `bash` и `script_execute`.
+- `tool_namespace` получил явную таблицу `NAMESPACED_TOOL_FAMILIES`: короткий id
+  не содержит разделителя, поэтому capability-группировка (`filesystem`,
+  `shell`, `http`) объявлена для него напрямую и не выводится из позиции точки.
+- `context_budget::is_mutation_tool` дополнительно сверяется с явным
+  `MUTATION_TOOL_IDS` (`write`, `edit`, `file_*`, `mkdir`, `bash`,
+  `script_execute`): короткие имена больше не содержат эффект-слово, на которое
+  опирался прежний маркерный список.
+- `Permission`-enum не менялся: `shell_execute` и `filesystem_read` остаются
+  именами разрешений, а не инструментов. `permissions.json` и сохранённые
+  workspace/chat records миграции не требуют.
+- Транскрипты и receipts, записанные до переименования, продолжают читаться:
+  renderer сводит исторический id к короткому через `canonicalTool`, а
+  `ToolRegistry::resolve_tool_id`, `legacy_parser` и `child_executor` принимают
+  прежние формы только для уже сохранённых записей и не расширяют authority.
+- JSON-схемы переименованы в `crates/tool-runtime/schemas/` (`read.json`,
+  `write.json`, `edit.json`, `grep.json`, `bash.json`) и добавлена `glob.json`;
+  тесты реестра проверяют, что старые имена больше не резолвятся, а короткие
+  образуют полный набор.
 
 ## Подтверждённые проверки checkout
 

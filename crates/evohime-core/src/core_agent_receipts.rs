@@ -334,8 +334,10 @@ impl ToolAgent {
                     .map_err(evohime_tool_runtime::ToolError::Execution)?;
                 let read_only = matches!(
                     name,
-                    TOOL_FILESYSTEM_READ
-                        | TOOL_FILESYSTEM_LIST
+                    TOOL_READ
+                        | TOOL_GLOB
+                        | TOOL_GREP
+                        | "file_stat"
                         | "git_status"
                         | "git_diff"
                         | "workspace.list"

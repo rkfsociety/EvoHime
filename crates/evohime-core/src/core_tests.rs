@@ -127,7 +127,7 @@ mod tests {
         let content = concat!(
             "Прочитаю документ.\n",
             "<function_calls>\n",
-            "<invoke name=\"filesystem_read\">\n",
+            "<invoke name=\"read\">\n",
             "<parameter name=\"path\">README.md</parameter>\n",
             "</invoke>\n",
             "</function_calls>\n",
@@ -226,11 +226,10 @@ mod tests {
 
     #[test]
     fn agent_system_prompt_explains_workspace_research_flow() {
-        let prompt =
-            super::build_agent_system_prompt(&["filesystem_list".into(), "filesystem_read".into()]);
+        let prompt = super::build_agent_system_prompt(&["glob".into(), "read".into()]);
         assert!(!prompt.contains("C:\\Projects\\demo"));
         assert!(!prompt.contains("C:\\Users\\"));
-        assert!(prompt.contains("filesystem_list"));
+        assert!(prompt.contains("glob"));
         assert!(prompt.contains("не сформулировал конкретное поручение"));
         assert!(prompt.contains("Не проси пользователя прислать структуру"));
         assert!(prompt.contains("до успешного результата"));
@@ -238,23 +237,17 @@ mod tests {
 
     #[test]
     fn agent_system_prompt_only_names_tools_available_in_the_session() {
-        let prompt = super::build_agent_system_prompt(&[
-            "filesystem_read".into(),
-            "filesystem_write".into(),
-        ]);
+        let prompt = super::build_agent_system_prompt(&["read".into(), "write".into()]);
         assert!(prompt.contains("Используй только инструменты из списка ниже"));
-        assert!(prompt.contains("filesystem_read — {\"path\":\"README.md\"}"));
-        assert!(!prompt.contains("filesystem_list"));
-        assert!(!prompt.contains("filesystem_search"));
+        assert!(prompt.contains("read — {\"path\":\"README.md\"}"));
+        assert!(!prompt.contains("glob"));
+        assert!(!prompt.contains("grep"));
         assert!(prompt.contains("Git-инструментов в этой сессии нет"));
 
-        let research = super::build_agent_system_prompt(&[
-            "filesystem_list".into(),
-            "filesystem_read".into(),
-            "filesystem_search".into(),
-        ]);
-        assert!(research.contains("сначала вызови filesystem_list"));
-        assert!(research.contains("filesystem_search — {\"query\":\"pattern\",\"path\":\".\"}"));
+        let research =
+            super::build_agent_system_prompt(&["glob".into(), "read".into(), "grep".into()]);
+        assert!(research.contains("сначала вызови glob"));
+        assert!(research.contains("grep — {\"query\":\"pattern\",\"path\":\".\"}"));
 
         let workflow = super::build_agent_system_prompt(&[
             "workflow_catalog".into(),
@@ -269,15 +262,15 @@ mod tests {
     #[test]
     fn catalog_preflight_uses_safe_workspace_arguments_for_filesystem_tools() {
         assert_eq!(
-            super::catalog_preflight_input("filesystem_list"),
+            super::catalog_preflight_input("glob"),
             serde_json::json!({ "path": "." })
         );
         assert_eq!(
-            super::catalog_preflight_input("filesystem_read"),
+            super::catalog_preflight_input("read"),
             serde_json::json!({ "path": "." })
         );
         assert_eq!(
-            super::catalog_preflight_input("filesystem_search"),
+            super::catalog_preflight_input("grep"),
             serde_json::json!({ "query": "EvoHime", "path": "." })
         );
         // The declared kernel tool must stay in the authorized snapshot: its
@@ -293,22 +286,22 @@ mod tests {
             compiled.validate(&analysis_probe).is_ok(),
             "catalog probe must satisfy the declared analysis_run schema"
         );
-        // filesystem_patch must stay in the authorized snapshot too: an
+        // edit must stay in the authorized snapshot too: an
         // existing-file edit is impossible without it, and a probe rejected by
         // the runtime removes the tool from the model catalog silently.
-        let patch_probe = super::catalog_preflight_input("filesystem_patch");
-        let patch_schema = evohime_tool_runtime::builtin_input_schema("filesystem_patch");
+        let patch_probe = super::catalog_preflight_input("edit");
+        let patch_schema = evohime_tool_runtime::builtin_input_schema("edit");
         let patch_compiled =
-            jsonschema::validator_for(&patch_schema).expect("filesystem_patch schema compiles");
+            jsonschema::validator_for(&patch_schema).expect("edit schema compiles");
         assert!(
             patch_compiled.validate(&patch_probe).is_ok(),
-            "catalog probe must satisfy the declared filesystem_patch schema"
+            "catalog probe must satisfy the declared edit schema"
         );
         assert!(super::requires_workspace_research_catalog(
             "Изучи проект и расскажи, как он устроен"
         ));
         assert!(super::model_is_waiting_instead_of_reporting(
-            "Жду результата от filesystem_list"
+            "Жду результата от glob"
         ));
         assert!(!super::model_is_waiting_instead_of_reporting(
             "Проект состоит из Android-приложения и Gradle-модуля."
@@ -407,19 +400,19 @@ mod tests {
     fn parses_legacy_text_function_calls() {
         let content = r#"
 <function_calls>
-<invoke name="filesystem_list">
+<invoke name="glob">
 <parameter name="path">.</parameter>
 </invoke>
-<invoke name="shell_execute">
+<invoke name="bash">
 <parameter name="command">dir /B</parameter>
 </invoke>
         </function_calls>
 "#;
         let calls = super::parse_legacy_function_calls(content, 2);
         assert_eq!(calls.len(), 2);
-        assert_eq!(calls[0].name, "filesystem_list");
+        assert_eq!(calls[0].name, "glob");
         assert_eq!(calls[0].arguments, r#"{"path":"."}"#);
-        assert_eq!(calls[1].name, "shell_execute");
+        assert_eq!(calls[1].name, "bash");
         assert_eq!(calls[1].arguments, r#"{"command":"dir /B"}"#);
     }
 
@@ -427,27 +420,25 @@ mod tests {
     fn parses_json_function_call_blocks_for_mutating_tools() {
         let content = r#"
 <function_calls>
-[{"tool_name":"filesystem_patch","arguments":{"path":"tests/a.rs","patch":"--- a/tests/a.rs\n+++ b/tests/a.rs\n@@"}}]
+[{"tool_name":"edit","arguments":{"path":"tests/a.rs","patch":"--- a/tests/a.rs\n+++ b/tests/a.rs\n@@"}}]
 </function_calls>
 "#;
         let calls = super::parse_legacy_function_calls(content, 4);
         assert_eq!(calls.len(), 1);
-        assert_eq!(calls[0].name, "filesystem_patch");
+        assert_eq!(calls[0].name, "edit");
         assert!(calls[0].arguments.contains("tests/a.rs"));
     }
 
     #[test]
     fn parses_explicit_natural_filesystem_intent() {
         let call = super::parse_natural_tool_intent(
-            "Продолжу изучение. Вызываю filesystem_list для папки `crates`.",
+            "Продолжу изучение. Вызываю glob для папки `crates`.",
             3,
         )
         .expect("filesystem intent");
-        assert_eq!(call.name, "filesystem_list");
+        assert_eq!(call.name, "glob");
         assert_eq!(call.arguments, r#"{"path":"crates"}"#);
-        assert!(
-            super::parse_natural_tool_intent("Инструмент filesystem_list доступен.", 3).is_none()
-        );
+        assert!(super::parse_natural_tool_intent("Инструмент glob доступен.", 3).is_none());
     }
 
     #[test]
@@ -455,12 +446,12 @@ mod tests {
         let call = super::parse_natural_tool_intent(
             r#"Продолжу изучение.
 ```json
-{"tool":"filesystem_read","arguments":{"path":"Cargo.toml"}}
+{"tool":"read","arguments":{"path":"Cargo.toml"}}
 ```"#,
             4,
         )
         .expect("filesystem intent");
-        assert_eq!(call.name, "filesystem_read");
+        assert_eq!(call.name, "read");
         assert_eq!(call.arguments, r#"{"path":"Cargo.toml"}"#);
     }
 
@@ -498,7 +489,7 @@ mod tests {
                 let _ = events
                     .send(CoreEvent::ToolStarted {
                         task_id: task_id.clone(),
-                        tool_name: "filesystem_list".into(),
+                        tool_name: "glob".into(),
                         arguments: r#"{"path":"."}"#.into(),
                     })
                     .await;
@@ -552,12 +543,12 @@ mod tests {
         assert_eq!(tool_call.event_id, "tool.started");
         assert_eq!(
             tool_call.fields.get("tool_name").map(String::as_str),
-            Some("filesystem_list")
+            Some("glob")
         );
 
         let jsonl = coordinator.audit_jsonl().await;
         assert!(jsonl.contains("\"kind\":\"tool_call\""));
-        assert!(jsonl.contains("filesystem_list"));
+        assert!(jsonl.contains("glob"));
     }
 
     #[tokio::test]
@@ -682,7 +673,7 @@ mod tests {
     #[test]
     fn strips_legacy_function_blocks_from_user_facing_message() {
         let message = super::strip_legacy_function_blocks(
-            "Готово.\n<function_calls><invoke name=\"filesystem_read\" /></function_calls>",
+            "Готово.\n<function_calls><invoke name=\"read\" /></function_calls>",
         );
         assert_eq!(message, "Готово.");
     }
@@ -881,7 +872,7 @@ mod tests {
                 research_has_search: true,
             },
         );
-        assert!(mutation_step.contains("filesystem_patch"));
+        assert!(mutation_step.contains("edit"));
         assert!(!mutation_step.contains("Не вызывай read"));
         assert!(super::delivery_next_step(
             super::DeliveryRequirements {
@@ -917,14 +908,14 @@ mod tests {
         );
         assert!(queen_step.contains("hive_delegate_agent"));
         assert!(queen_step.contains("implementer"));
-        assert!(!queen_step.contains("filesystem_patch"));
+        assert!(!queen_step.contains("edit"));
     }
 
     #[test]
     fn reported_composer_request_counts_as_a_required_mutation() {
         // Regression: this prompt requested an edit but the intent router saw
         // more inspection keywords than the edit marker, so the delivery gate
-        // demanded filesystem_write from a read-only loadout.
+        // demanded write from a read-only loadout.
         let requirements = super::DeliveryRequirements::from_prompt(
             "Изучи исходный код EvoHime. Найди композер и конфигурацию моделей. \
              Проверь, есть ли в API параметр thinking, покажи отчёт и добавь \
@@ -989,10 +980,7 @@ mod tests {
             verification: true,
             ..Default::default()
         };
-        let dropped = requirements.degrade_unavailable(&[
-            "filesystem_read".to_string(),
-            "filesystem_search".to_string(),
-        ]);
+        let dropped = requirements.degrade_unavailable(&["read".to_string(), "grep".to_string()]);
         assert!(dropped.contains(&"mutation"));
         assert!(dropped.contains(&"verification"));
         assert!(!requirements.mutation);
@@ -1003,7 +991,7 @@ mod tests {
             ..Default::default()
         };
         assert!(supported
-            .degrade_unavailable(&["filesystem_write".to_string()])
+            .degrade_unavailable(&["write".to_string()])
             .is_empty());
         assert!(supported.mutation);
     }
@@ -1017,7 +1005,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            requirements.degrade_unavailable(&["filesystem_read".to_string()]),
+            requirements.degrade_unavailable(&["read".to_string()]),
             vec!["verification"]
         );
         assert!(!requirements.verification);
@@ -1029,7 +1017,7 @@ mod tests {
             ..Default::default()
         };
         assert!(supported
-            .degrade_unavailable(&["shell_execute".to_string()])
+            .degrade_unavailable(&["bash".to_string()])
             .is_empty());
         assert!(supported.verification);
     }
@@ -1051,43 +1039,39 @@ mod tests {
             ..Default::default()
         };
         assert!(supported
-            .degrade_unavailable(&["git_commit".to_string(), "shell_execute".to_string()])
+            .degrade_unavailable(&["git_commit".to_string(), "bash".to_string()])
             .is_empty());
         assert!(supported.commit);
     }
 
     #[test]
     fn parses_tagged_tool_call_format() {
-        let call = super::parse_tagged_tool_call(
-            r#"<tool_call>filesystem_read(path="README.md")</tool_call>"#,
-            4,
-        )
-        .expect("tagged tool call");
-        assert_eq!(call.name, "filesystem_read");
+        let call =
+            super::parse_tagged_tool_call(r#"<tool_call>read(path="README.md")</tool_call>"#, 4)
+                .expect("tagged tool call");
+        assert_eq!(call.name, "read");
         assert_eq!(call.arguments, r#"{"path":"README.md"}"#);
         let xml_call = super::parse_tagged_tool_call(
-            "<tool_name>filesystem_read</tool_name><tool_input>{\"path\": \"README.md\"}</tool_input>",
+            "<tool_name>read</tool_name><tool_input>{\"path\": \"README.md\"}</tool_input>",
             5,
         )
         .expect("structured tool call");
-        assert_eq!(xml_call.name, "filesystem_read");
+        assert_eq!(xml_call.name, "read");
         assert_eq!(xml_call.arguments, r#"{"path":"README.md"}"#);
-        let code_call = super::parse_tagged_tool_call(
-            r#"<tool_code>filesystem_read(path="README.md")</tool_code>"#,
-            6,
-        )
-        .expect("tool code call");
-        assert_eq!(code_call.name, "filesystem_read");
-        let plain_call = super::parse_plain_tool_call("filesystem_read\npath: README.md", 7)
-            .expect("plain tool call");
-        assert_eq!(plain_call.name, "filesystem_read");
+        let code_call =
+            super::parse_tagged_tool_call(r#"<tool_code>read(path="README.md")</tool_code>"#, 6)
+                .expect("tool code call");
+        assert_eq!(code_call.name, "read");
+        let plain_call =
+            super::parse_plain_tool_call("read\npath: README.md", 7).expect("plain tool call");
+        assert_eq!(plain_call.name, "read");
         assert_eq!(plain_call.arguments, r#"{"path":"README.md"}"#);
         let xml_named = super::parse_xml_named_tool_call(
-            "<filesystem_read><parameter>path>README.md</parameter></filesystem_read>",
+            "<read><parameter>path>README.md</parameter></read>",
             8,
         )
         .expect("xml named tool call");
-        assert_eq!(xml_named.name, "filesystem_read");
+        assert_eq!(xml_named.name, "read");
         assert_eq!(xml_named.arguments, r#"{"path":"README.md"}"#);
     }
 
@@ -1199,7 +1183,7 @@ mod tests {
                     thinking: None,
                     tool_calls: vec![NativeToolCall {
                         id: "call-1".into(),
-                        name: "filesystem_search".into(),
+                        name: "grep".into(),
                         arguments: r#"{"query":"needle"}"#.into(),
                     }],
                     usage: None,
@@ -1281,7 +1265,7 @@ mod tests {
             thinking: None,
             tool_calls: vec![NativeToolCall {
                 id: "list-0".into(),
-                name: "filesystem_list".into(),
+                name: "glob".into(),
                 arguments: r#"{"path":"."}"#.into(),
             }],
             usage: None,
@@ -1292,7 +1276,7 @@ mod tests {
                 thinking: None,
                 tool_calls: vec![NativeToolCall {
                     id: format!("read-{step}"),
-                    name: "filesystem_read".into(),
+                    name: "read".into(),
                     arguments: r#"{"path":"a.txt","limit":80}"#.into(),
                 }],
                 usage: None,
@@ -1302,7 +1286,7 @@ mod tests {
                 thinking: None,
                 tool_calls: vec![NativeToolCall {
                     id: format!("search-{step}"),
-                    name: "filesystem_search".into(),
+                    name: "grep".into(),
                     arguments: format!(r#"{{"query":"needle-{step}"}}"#),
                 }],
                 usage: None,
@@ -1331,7 +1315,7 @@ mod tests {
         let mut read_executions = 0_usize;
         while let Ok(event) = receiver.try_recv() {
             if let CoreEvent::ToolStarted { tool_name, .. } = event {
-                if tool_name == "filesystem_read" {
+                if tool_name == "read" {
                     read_executions += 1;
                 }
             }
@@ -1379,7 +1363,7 @@ mod tests {
                     thinking: None,
                     tool_calls: vec![NativeToolCall {
                         id: "call-1".into(),
-                        name: "filesystem_list".into(),
+                        name: "glob".into(),
                         arguments: r#"{"path":"."}"#.into(),
                     }],
                     usage: None,
@@ -1389,7 +1373,7 @@ mod tests {
                     thinking: None,
                     tool_calls: vec![NativeToolCall {
                         id: "call-2".into(),
-                        name: "filesystem_list".into(),
+                        name: "glob".into(),
                         arguments: r#"{"path":".."}"#.into(),
                     }],
                     usage: None,
@@ -1399,7 +1383,7 @@ mod tests {
                     thinking: None,
                     tool_calls: vec![NativeToolCall {
                         id: "call-3".into(),
-                        name: "filesystem_read".into(),
+                        name: "read".into(),
                         arguments: r#"{"path":"inside.txt"}"#.into(),
                     }],
                     usage: None,
@@ -1436,11 +1420,13 @@ mod tests {
         }
         let boundary_rejection = observed
             .iter()
-            .position(|event| matches!(
-                event,
-                CoreEvent::ToolOutput { tool_name, output, .. }
-                    if tool_name == "filesystem_list" && output.contains("workspace boundary denied")
-            ))
+            .position(|event| {
+                matches!(
+                    event,
+                    CoreEvent::ToolOutput { tool_name, output, .. }
+                        if tool_name == "glob" && output.contains("workspace boundary denied")
+                )
+            })
             .expect("sandbox boundary rejection is reported");
         let retry_success = observed
             .iter()
@@ -1448,7 +1434,7 @@ mod tests {
                 matches!(
                     event,
                     CoreEvent::ToolOutput { tool_name, output, .. }
-                        if tool_name == "filesystem_read" && output.contains("inside workspace")
+                        if tool_name == "read" && output.contains("inside workspace")
                 )
             })
             .expect("model retries with an in-workspace file");
@@ -1797,7 +1783,7 @@ mod tests {
             .permissions()
             .create_approval(
                 task_id,
-                "filesystem_write",
+                "write",
                 evohime_permissions::Permission::FilesystemWrite,
                 "notes.txt",
             )

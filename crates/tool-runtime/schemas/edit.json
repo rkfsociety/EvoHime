@@ -1,0 +1,1 @@
+{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"https://evohime.local/tools/edit.json","title":"edit","type":"object","required":["path","expected_hash"],"properties":{"path":{"type":"string"},"patch":{"type":"string","maxLength":131072},"old_text":{"type":"string"},"new_text":{"type":"string"},"expected_hash":{"type":"string"}},"additionalProperties":false}

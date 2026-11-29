@@ -142,11 +142,11 @@ mod tests {
         // and no reverse lookup when the model answers. Providers that accept
         // only `[a-zA-Z0-9_-]` get an id that already satisfies them.
         let spec = ToolSpec::function(
-            "filesystem_read",
+            "read",
             "Read a file",
             serde_json::json!({"type": "object", "properties": {}}),
         );
-        assert_eq!(spec.function.name, "filesystem_read");
+        assert_eq!(spec.function.name, "read");
         assert!(!spec.function.name.contains('.'));
     }
 }

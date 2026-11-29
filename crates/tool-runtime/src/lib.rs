@@ -98,8 +98,6 @@ pub use tools::logs;
 pub use tools::mcp;
 /// Project memory tool adapter.
 pub use tools::memory;
-/// Process management tool adapter.
-pub use tools::process;
 /// Queen self-development tools and their safety gates.
 pub use tools::self_development;
 /// Patch, search, shell, and file-writing adapters.

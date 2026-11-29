@@ -22,14 +22,42 @@ pub fn canonical_tool_id(name: &str) -> String {
 
 /// Returns the namespace segment of a tool id.
 ///
-/// Builtin ids are `<namespace>_<action>[_<detail>]` (`filesystem_read`), and
-/// historical records may still carry the dotted spelling (`filesystem.read`).
+/// Builtin ids are `<namespace>_<action>[_<detail>]` (`git_status`), and
+/// historical records may still carry the dotted spelling (`git.status`).
 /// Both forms split on the same boundary, so grouping and filtering by tool
 /// family never depends on the separator that happens to be in the record.
+///
+/// The short agent-facing names (`read`, `write`, `edit`, `grep`, `glob`,
+/// `bash`, `web_fetch`, `file_*`, `mkdir`) carry no namespace segment, so their
+/// family is declared explicitly: a tool keeps its capability grouping no
+/// matter how short its canonical id becomes.
 pub fn tool_namespace(tool_id: &str) -> &str {
+    if let Some((family, _)) = NAMESPACED_TOOL_FAMILIES
+        .iter()
+        .find(|(_, id)| *id == tool_id)
+    {
+        return family;
+    }
     let end = tool_id.find(['_', '.']).unwrap_or(tool_id.len());
     tool_id.get(..end).unwrap_or(tool_id)
 }
+
+/// Explicit capability family for tools whose canonical id has no namespace
+/// prefix.
+const NAMESPACED_TOOL_FAMILIES: &[(&str, &str)] = &[
+    ("filesystem", "read"),
+    ("filesystem", "write"),
+    ("filesystem", "edit"),
+    ("filesystem", "grep"),
+    ("filesystem", "glob"),
+    ("filesystem", "file_delete"),
+    ("filesystem", "file_move"),
+    ("filesystem", "file_copy"),
+    ("filesystem", "file_stat"),
+    ("filesystem", "mkdir"),
+    ("shell", "bash"),
+    ("http", "web_fetch"),
+];
 
 /// Canonical input-schema catalog for builtin tools.  The registry and Core
 /// both consume this function; tool implementations remain responsible for
@@ -93,29 +121,29 @@ pub fn builtin_input_schema(tool_id: &str) -> Value {
             serde_json::json!({"text":string("Bounded UTF-8 input"),"mode":{"type":"string","enum":["lower","upper","snake","kebab","camel"]}}),
             &["text"],
         ),
-        "filesystem_read" => object(
+        "read" => object(
             serde_json::json!({"path":string("Workspace-relative file path"),"offset":{"type":"integer","minimum":1,"description":"1-based first line to return (default 1)"},"limit":{"type":"integer","minimum":1,"maximum":2000,"description":"Maximum lines to return (default 200)"}}),
             &["path"],
         ),
-        "filesystem_write" => object(
+        "write" => object(
             serde_json::json!({
                 "path": string("Logical namespace/path"),
                 "content": string("Complete UTF-8 content"),
-                "expected_hash": string("Required when overwriting an existing file (SHA-256 content_hash from filesystem_read); omit when creating a new file")
+                "expected_hash": string("Required when overwriting an existing file (SHA-256 content_hash from read); omit when creating a new file")
             }),
             &["path", "content"],
         ),
-        "filesystem_patch" => object(
+        "edit" => object(
             serde_json::json!({
                 "path": string("Logical namespace/path"),
                 "patch": string("Unified diff (optional if old_text and new_text are provided)"),
                 "old_text": string("Exact text snippet to replace (simpler alternative to unified diff patch)"),
                 "new_text": string("Replacement text for old_text"),
-                "expected_hash": string("SHA-256 hash from filesystem_read")
+                "expected_hash": string("SHA-256 hash from read")
             }),
             &["path", "expected_hash"],
         ),
-        "filesystem_delete" => serde_json::json!({
+        "file_delete" => serde_json::json!({
             "type": "object",
             "properties": {
                 "path": string("Logical namespace/path"),
@@ -123,7 +151,7 @@ pub fn builtin_input_schema(tool_id: &str) -> Value {
                     "type": "boolean",
                     "description": "Required (true) when deleting a directory; omit or false for files"
                 },
-                "expected_hash": string("Required when deleting a file (SHA-256 content_hash from filesystem_read); omit when deleting a directory")
+                "expected_hash": string("Required when deleting a file (SHA-256 content_hash from read); omit when deleting a directory")
             },
             "required": ["path"],
             "anyOf": [
@@ -144,15 +172,15 @@ pub fn builtin_input_schema(tool_id: &str) -> Value {
             serde_json::json!({"worktree_id":string("Core-generated task worktree identity"),"base_commit":string("Pinned base commit")}),
             &["worktree_id", "base_commit"],
         ),
-        "filesystem_move" => object(
+        "file_move" => object(
             serde_json::json!({
                 "from": string("Logical namespace/path"),
                 "to": string("Logical namespace/path"),
-                "expected_hash": string("Required when moving a file (SHA-256 content_hash from filesystem_read); omit when moving a directory")
+                "expected_hash": string("Required when moving a file (SHA-256 content_hash from read); omit when moving a directory")
             }),
             &["from", "to"],
         ),
-        "filesystem_copy" => serde_json::json!({
+        "file_copy" => serde_json::json!({
             "type": "object",
             "properties": {
                 "from": string("Logical namespace/path"),
@@ -161,7 +189,7 @@ pub fn builtin_input_schema(tool_id: &str) -> Value {
                     "type": "boolean",
                     "description": "Required (true) when copying a directory; omit or false for files"
                 },
-                "expected_hash": string("Required when copying a file (SHA-256 content_hash from filesystem_read); omit when copying a directory")
+                "expected_hash": string("Required when copying a file (SHA-256 content_hash from read); omit when copying a directory")
             },
             "required": ["from", "to"],
             "anyOf": [
@@ -170,7 +198,7 @@ pub fn builtin_input_schema(tool_id: &str) -> Value {
             ],
             "additionalProperties": false
         }),
-        "filesystem_search" => object(
+        "grep" => object(
             serde_json::json!({
                 "query": {
                     "description": "Literal text or list of texts to match (any matches; treated as ripgrep regex when regex=true)",
@@ -204,11 +232,26 @@ pub fn builtin_input_schema(tool_id: &str) -> Value {
             }),
             &["query"],
         ),
-        "filesystem_list" => object(
-            serde_json::json!({"path":string("Workspace-relative directory")}),
+        "glob" => object(
+            serde_json::json!({
+                "path": string("Workspace-relative directory to search from (default `.`)"),
+                "pattern": {
+                    "description": "One glob mask or a list of masks (for example '**/*.rs' or ['crates/*/Cargo.toml']); omitted lists the directory",
+                    "anyOf": [
+                        {"type": "string"},
+                        {"type": "array", "items": {"type": "string"}, "minItems": 1}
+                    ]
+                },
+                "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 4096,
+                    "description": "Maximum entries to return (default 200 for masks, 4096 for a plain listing)"
+                }
+            }),
             &[],
         ),
-        "filesystem_stat" | "filesystem_mkdir" => object(
+        "file_stat" | "mkdir" => object(
             serde_json::json!({"path":string("Workspace-relative path")}),
             &["path"],
         ),
@@ -340,7 +383,7 @@ pub fn builtin_input_schema(tool_id: &str) -> Value {
             serde_json::json!({"server_id":string("Core-owned MCP server identity"),"tool_name":string("Allowlisted MCP tool"),"params":{},"timeout_ms":integer()}),
             &["server_id", "tool_name"],
         ),
-        "browser_open" | "http_fetch" => object(
+        "browser_open" | "web_fetch" => object(
             serde_json::json!({"url":string("URL resolved by policy"),"max_chars":integer(),"timeout_ms":integer()}),
             &["url"],
         ),
@@ -356,11 +399,7 @@ pub fn builtin_input_schema(tool_id: &str) -> Value {
             serde_json::json!({"query":string("Optional substring filter"),"limit":integer()}),
             &[],
         ),
-        "process_run" => object(
-            serde_json::json!({"command":string("Executable name; launched directly without a shell"),"args":{"type":"array","items":{"type":"string"}},"cwd":string("Working directory inside the task workspace"),"timeout_ms":integer()}),
-            &["command"],
-        ),
-        "shell_execute" | "process.spawn" => serde_json::json!({
+        "bash" => serde_json::json!({
             "type": "object",
             "properties": {
                 "program": string("Executable name or path (preferred over legacy command); launched directly without a shell"),
@@ -616,7 +655,7 @@ mod tests {
             description: "Read".into(),
             input_schema: serde_json::json!({"type":"object","properties":{"path":{"type":"string"}},"required":["path"]}),
             output_schema: serde_json::json!({"type":"object"}),
-            capability_class: "filesystem_read".into(),
+            capability_class: "read".into(),
             side_effect: SideEffectClass::ReadOnly,
             provider_identity: "builtin".into(),
             required_permissions: vec![Permission::FilesystemRead],
@@ -654,14 +693,52 @@ mod tests {
     }
 
     #[test]
-    fn process_run_schema_matches_the_direct_executor_input() {
-        let schema = builtin_input_schema("process_run");
+    fn bash_schema_declares_the_direct_executor_input() {
+        let schema = builtin_input_schema("bash");
 
-        assert_eq!(schema["required"], serde_json::json!(["command"]));
+        assert_eq!(schema["required"], serde_json::json!([]));
+        assert_eq!(
+            schema["anyOf"],
+            serde_json::json!([
+                {"required": ["program"]},
+                {"required": ["command"]}
+            ])
+        );
+        assert_eq!(schema["properties"]["program"]["type"], "string");
         assert_eq!(schema["properties"]["command"]["type"], "string");
         assert_eq!(schema["properties"]["args"]["type"], "array");
         assert_eq!(schema["properties"]["cwd"]["type"], "string");
         assert!(schema["properties"].get("input").is_none());
+    }
+
+    #[test]
+    fn glob_schema_accepts_a_single_mask_or_a_list() {
+        let schema = builtin_input_schema("glob");
+        let validator = jsonschema::validator_for(&schema).expect("glob schema compiles");
+
+        for valid in [
+            serde_json::json!({}),
+            serde_json::json!({"path": "crates"}),
+            serde_json::json!({"pattern": "**/*.rs"}),
+            serde_json::json!({"pattern": ["*.rs", "*.toml"], "limit": 50}),
+        ] {
+            assert!(
+                validator.validate(&valid).is_ok(),
+                "expected valid glob input to pass schema: {valid}"
+            );
+        }
+        assert!(
+            validator
+                .validate(&serde_json::json!({"pattern": []}))
+                .is_err(),
+            "empty pattern array must be rejected by schema"
+        );
+        assert!(
+            validator
+                .validate(&serde_json::json!({"limit": 4097}))
+                .is_err(),
+            "limit above 4096 must be rejected by schema"
+        );
     }
 
     #[test]
@@ -713,8 +790,8 @@ mod tests {
     fn patch_schema_requires_the_revision_precondition_the_executor_reads() {
         // tools/patch.rs deserializes expected_hash as a required field. The
         // declared schema must say the same, otherwise the catalog probe is
-        // rejected and filesystem_patch silently leaves the model catalog.
-        let schema = builtin_input_schema("filesystem_patch");
+        // rejected and edit silently leaves the model catalog.
+        let schema = builtin_input_schema("edit");
 
         assert_eq!(
             schema["required"],
@@ -755,11 +832,21 @@ mod tests {
 
     #[test]
     fn tool_namespace_splits_both_canonical_and_historical_ids() {
-        assert_eq!(tool_namespace("filesystem_read"), "filesystem");
+        // Historical and dotted spellings keep their family.
         assert_eq!(tool_namespace("filesystem.read"), "filesystem");
         assert_eq!(tool_namespace("git_worktree_create"), "git");
         assert_eq!(tool_namespace("git.worktree.create"), "git");
-        assert_eq!(tool_namespace("shell_execute"), "shell");
+        // Short agent-facing ids carry no namespace segment, so their family is
+        // declared explicitly instead of being read off the id.
+        assert_eq!(tool_namespace("read"), "filesystem");
+        assert_eq!(tool_namespace("write"), "filesystem");
+        assert_eq!(tool_namespace("edit"), "filesystem");
+        assert_eq!(tool_namespace("grep"), "filesystem");
+        assert_eq!(tool_namespace("glob"), "filesystem");
+        assert_eq!(tool_namespace("file_move"), "filesystem");
+        assert_eq!(tool_namespace("mkdir"), "filesystem");
+        assert_eq!(tool_namespace("bash"), "shell");
+        assert_eq!(tool_namespace("web_fetch"), "http");
         // An id without a separator is its own namespace.
         assert_eq!(tool_namespace("plain"), "plain");
     }
@@ -795,10 +882,9 @@ mod tests {
     }
 
     #[test]
-    fn filesystem_search_schema_accepts_single_and_array_queries_and_globs() {
-        let schema = builtin_input_schema("filesystem_search");
-        let validator =
-            jsonschema::validator_for(&schema).expect("filesystem_search schema compiles");
+    fn grep_schema_accepts_single_and_array_queries_and_globs() {
+        let schema = builtin_input_schema("grep");
+        let validator = jsonschema::validator_for(&schema).expect("grep schema compiles");
 
         for valid in [
             serde_json::json!({"query": "needle"}),
@@ -807,7 +893,7 @@ mod tests {
         ] {
             assert!(
                 validator.validate(&valid).is_ok(),
-                "expected valid filesystem_search input to pass schema: {valid}"
+                "expected valid grep input to pass schema: {valid}"
             );
         }
 
@@ -826,9 +912,9 @@ mod tests {
     }
 
     #[test]
-    fn shell_execute_schema_accepts_program_or_legacy_command() {
-        let schema = builtin_input_schema("shell_execute");
-        let validator = jsonschema::validator_for(&schema).expect("shell_execute schema compiles");
+    fn bash_schema_accepts_program_or_legacy_command() {
+        let schema = builtin_input_schema("bash");
+        let validator = jsonschema::validator_for(&schema).expect("bash schema compiles");
 
         assert!(validator
             .validate(&serde_json::json!({"program": "git", "args": ["--version"]}))
@@ -838,19 +924,19 @@ mod tests {
             .is_ok());
         assert!(
             validator.validate(&serde_json::json!({})).is_err(),
-            "shell_execute must require either program or command"
+            "bash must require either program or command"
         );
     }
 
     #[test]
-    fn filesystem_move_copy_delete_schemas_match_executor_contracts() {
-        let move_schema = builtin_input_schema("filesystem_move");
+    fn file_move_copy_delete_schemas_match_executor_contracts() {
+        let move_schema = builtin_input_schema("file_move");
         assert!(
             move_schema["properties"].get("recursive").is_none(),
-            "filesystem_move must not advertise ignored recursive parameter"
+            "file_move must not advertise ignored recursive parameter"
         );
         let move_validator =
-            jsonschema::validator_for(&move_schema).expect("filesystem_move schema compiles");
+            jsonschema::validator_for(&move_schema).expect("file_move schema compiles");
         assert!(move_validator
             .validate(&serde_json::json!({"from": "a.txt", "to": "b.txt", "expected_hash": "abc"}))
             .is_ok());
@@ -861,9 +947,9 @@ mod tests {
             .validate(&serde_json::json!({"from": "dir_a", "to": "dir_b", "recursive": true}))
             .is_err());
 
-        let copy_schema = builtin_input_schema("filesystem_copy");
+        let copy_schema = builtin_input_schema("file_copy");
         let copy_validator =
-            jsonschema::validator_for(&copy_schema).expect("filesystem_copy schema compiles");
+            jsonschema::validator_for(&copy_schema).expect("file_copy schema compiles");
         assert!(copy_validator
             .validate(&serde_json::json!({"from": "a.txt", "to": "b.txt", "expected_hash": "abc"}))
             .is_ok());
@@ -874,12 +960,12 @@ mod tests {
             copy_validator
                 .validate(&serde_json::json!({"from": "a.txt", "to": "b.txt"}))
                 .is_err(),
-            "filesystem_copy must require expected_hash (file) or recursive (directory)"
+            "file_copy must require expected_hash (file) or recursive (directory)"
         );
 
-        let delete_schema = builtin_input_schema("filesystem_delete");
+        let delete_schema = builtin_input_schema("file_delete");
         let delete_validator =
-            jsonschema::validator_for(&delete_schema).expect("filesystem_delete schema compiles");
+            jsonschema::validator_for(&delete_schema).expect("file_delete schema compiles");
         assert!(delete_validator
             .validate(&serde_json::json!({"path": "a.txt", "expected_hash": "abc"}))
             .is_ok());
@@ -890,7 +976,7 @@ mod tests {
             delete_validator
                 .validate(&serde_json::json!({"path": "a.txt"}))
                 .is_err(),
-            "filesystem_delete must require expected_hash (file) or recursive (directory)"
+            "file_delete must require expected_hash (file) or recursive (directory)"
         );
     }
 

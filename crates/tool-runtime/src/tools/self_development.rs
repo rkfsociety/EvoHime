@@ -928,7 +928,7 @@ async fn run_command_process(
         .kill_on_drop(true)
         .env("GIT_TERMINAL_PROMPT", "0");
     let mut child = child.spawn().map_err(io_error)?;
-    let profile = ExecutionPolicyProfile::resolve("shell_execute")
+    let profile = ExecutionPolicyProfile::resolve("bash")
         .map_err(|error| ToolError::Execution(error.to_string()))?;
     let _guard = ProcessGuard::attach(&child, &profile)
         .map_err(|error| ToolError::Execution(format!("process guard unavailable: {error}")))?;
@@ -1235,7 +1235,7 @@ async fn run_process(
         .kill_on_drop(true)
         .env("GIT_TERMINAL_PROMPT", "0");
     let mut child = command.spawn().map_err(io_error)?;
-    let profile = ExecutionPolicyProfile::resolve("shell_execute")
+    let profile = ExecutionPolicyProfile::resolve("bash")
         .map_err(|error| ToolError::Execution(error.to_string()))?;
     let _guard = ProcessGuard::attach(&child, &profile)
         .map_err(|error| ToolError::Execution(format!("process guard unavailable: {error}")))?;

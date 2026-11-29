@@ -810,6 +810,25 @@ fn is_mutation_tool(name: &str) -> bool {
         return false;
     }
 
+    // Short canonical ids no longer spell their effect out (`edit`, `bash`,
+    // `mkdir`, `file_move`), so the mutation set is declared explicitly. The
+    // marker list below still covers the namespaced ids (`git_commit`,
+    // `cargo_build`, `script_execute`) and any catalog tool that keeps an
+    // effect word.
+    const MUTATION_TOOL_IDS: [&str; 8] = [
+        "write",
+        "edit",
+        "file_delete",
+        "file_move",
+        "file_copy",
+        "mkdir",
+        "bash",
+        "script_execute",
+    ];
+    if MUTATION_TOOL_IDS.contains(&name) {
+        return true;
+    }
+
     const MUTATION_MARKERS: [&str; 8] = [
         "write", "delete", "remove", "create", "apply", "commit", "exec", "run",
     ];
@@ -1142,7 +1161,7 @@ mod tests {
             ChatMessage::text(ChatRole::System, "системная политика"),
             ChatMessage::text(ChatRole::User, "проверь репозиторий"),
         ];
-        let assembled = assemble(&mut runtime, &messages, &[spec("filesystem_read")]);
+        let assembled = assemble(&mut runtime, &messages, &[spec("read")]);
         assert!(assembled.is_ready());
         assert_eq!(assembled.messages.len(), 2);
         assert_eq!(assembled.messages[0].role, ChatRole::System);
@@ -1206,7 +1225,7 @@ mod tests {
             ChatMessage::text(ChatRole::User, secret),
             ChatMessage::text(ChatRole::Tool, format!("вывод инструмента {secret}")),
         ];
-        let assembled = assemble(&mut runtime, &messages, &[spec("filesystem_read")]);
+        let assembled = assemble(&mut runtime, &messages, &[spec("read")]);
         let serialized =
             serde_json::to_string(&assembled.projection()).expect("projection serializes");
         assert!(!serialized.contains(secret));
@@ -1249,12 +1268,12 @@ mod tests {
                 String::new(),
                 vec![evohime_model_gateway::NativeToolCall {
                     id: "call_1".into(),
-                    name: "filesystem_read".into(),
+                    name: "read".into(),
                     arguments: serde_json::json!({"path": "README.md"}).to_string(),
                 }],
             ),
             ChatMessage::tool_observation("call_1", big_tool_output),
-            ChatMessage::text(ChatRole::User, "Немедленно вызови filesystem_patch"),
+            ChatMessage::text(ChatRole::User, "Немедленно вызови edit"),
         ];
         let assembled = runtime.assemble(ContextAssembleInput {
             task_id: "task",
@@ -1285,7 +1304,7 @@ mod tests {
             assembled
                 .messages
                 .iter()
-                .any(|message| message.content == "Немедленно вызови filesystem_patch"),
+                .any(|message| message.content == "Немедленно вызови edit"),
             "latest user nudge must also remain in context"
         );
     }
@@ -1329,12 +1348,12 @@ mod tests {
                 "вызываю",
                 vec![NativeToolCall {
                     id: "call-1".to_string(),
-                    name: "filesystem_read".to_string(),
+                    name: "read".to_string(),
                     arguments: "{}".to_string(),
                 }],
             ),
         ];
-        let assembled = assemble(&mut runtime, &messages, &[spec("filesystem_read")]);
+        let assembled = assemble(&mut runtime, &messages, &[spec("read")]);
         let parts: Vec<&str> = assembled
             .ledger()
             .mandatory_parts
@@ -1354,13 +1373,13 @@ mod tests {
                 "вызываю",
                 vec![NativeToolCall {
                     id: "call-1".to_string(),
-                    name: "filesystem_read".to_string(),
+                    name: "read".to_string(),
                     arguments: "{}".to_string(),
                 }],
             ),
             ChatMessage::tool_observation("call-1", "результат"),
         ];
-        let assembled = assemble(&mut runtime, &messages, &[spec("filesystem_read")]);
+        let assembled = assemble(&mut runtime, &messages, &[spec("read")]);
         let parts: Vec<&str> = assembled
             .ledger()
             .mandatory_parts
@@ -1409,7 +1428,7 @@ mod tests {
             model: "gpt-4o-mini",
             now: 1_000_000,
             messages: &messages,
-            specs: &[spec("filesystem_read")],
+            specs: &[spec("read")],
             intent_prompt: task_prompt(&messages),
             mutation_authorized: false,
             open_questions: &[],
@@ -1473,11 +1492,7 @@ mod tests {
             ChatMessage::text(ChatRole::System, "системная политика"),
             ChatMessage::text(ChatRole::User, "проверь репозиторий"),
         ];
-        let specs = vec![
-            spec("task.status"),
-            spec("filesystem_read"),
-            spec("filesystem_write"),
-        ];
+        let specs = vec![spec("task.status"), spec("read"), spec("write")];
         let assembled = assemble(&mut runtime, &messages, &specs);
         let names: Vec<&str> = assembled
             .tool_specs
@@ -1488,9 +1503,9 @@ mod tests {
             names.contains(&"task.status"),
             "обязательные всегда в loadout"
         );
-        assert!(names.contains(&"filesystem_read"));
+        assert!(names.contains(&"read"));
         assert!(
-            !names.contains(&"filesystem_write"),
+            !names.contains(&"write"),
             "read-only intent не даёт mutation-инструмент"
         );
     }
@@ -1502,17 +1517,13 @@ mod tests {
             ChatMessage::text(ChatRole::System, "системная политика"),
             ChatMessage::text(ChatRole::User, "проверь репозиторий"),
         ];
-        let assembled = assemble(
-            &mut runtime,
-            &messages,
-            &[spec("filesystem_read"), spec("filesystem_write")],
-        );
+        let assembled = assemble(&mut runtime, &messages, &[spec("read"), spec("write")]);
         let miss = assembled
-            .check_tool_call("filesystem_write")
+            .check_tool_call("write")
             .expect_err("mutation is out of loadout");
-        assert_eq!(miss.tool_id, "filesystem_write");
+        assert_eq!(miss.tool_id, "write");
         assert!(!miss.policy_reason.is_empty());
-        assert!(assembled.check_tool_call("filesystem_read").is_ok());
+        assert!(assembled.check_tool_call("read").is_ok());
     }
 
     #[test]
@@ -1522,21 +1533,18 @@ mod tests {
             ChatMessage::text(ChatRole::System, "системная политика"),
             ChatMessage::text(ChatRole::User, "проверь репозиторий"),
         ];
-        let assembled = assemble_with_full_access(
-            &mut runtime,
-            &messages,
-            &[spec("filesystem_read"), spec("filesystem_write")],
-        );
+        let assembled =
+            assemble_with_full_access(&mut runtime, &messages, &[spec("read"), spec("write")]);
         let names: Vec<&str> = assembled
             .tool_specs
             .iter()
             .map(|spec| spec.function.name.as_str())
             .collect();
         assert!(
-            names.contains(&"filesystem_write"),
+            names.contains(&"write"),
             "полный доступ не должен зависеть от формулировки prompt"
         );
-        assert!(assembled.check_tool_call("filesystem_write").is_ok());
+        assert!(assembled.check_tool_call("write").is_ok());
     }
 
     #[test]
@@ -1546,17 +1554,13 @@ mod tests {
             ChatMessage::text(ChatRole::System, "системная политика"),
             ChatMessage::text(ChatRole::User, "исправь файл конфигурации"),
         ];
-        let assembled = assemble(
-            &mut runtime,
-            &messages,
-            &[spec("filesystem_read"), spec("filesystem_write")],
-        );
-        assert!(assembled.check_tool_call("filesystem_write").is_ok());
+        let assembled = assemble(&mut runtime, &messages, &[spec("read"), spec("write")]);
+        assert!(assembled.check_tool_call("write").is_ok());
         let write = assembled
             .loadout
             .tools
             .iter()
-            .find(|tool| tool.id == "filesystem_write")
+            .find(|tool| tool.id == "write")
             .expect("mutation tool selected");
         assert!(write.approval_required);
         assert!(write.permission_label.contains("approval"));
@@ -1568,7 +1572,7 @@ mod tests {
             ChatMessage::text(ChatRole::System, "системная политика"),
             ChatMessage::text(ChatRole::User, "проверь репозиторий"),
         ];
-        let specs = vec![spec("filesystem_read")];
+        let specs = vec![spec("read")];
         let left = assemble(&mut runtime(), &messages, &specs);
         let right = assemble(&mut runtime(), &messages, &specs);
         assert_eq!(
@@ -1588,7 +1592,7 @@ mod tests {
         for _ in 0..12 {
             messages.push(ChatMessage::text(ChatRole::Tool, block.clone()));
         }
-        let assembled = assemble(&mut runtime, &messages, &[spec("filesystem_read")]);
+        let assembled = assemble(&mut runtime, &messages, &[spec("read")]);
         assert!(assembled.is_ready());
         assert!(assembled.messages.len() < messages.len());
         let ledger = assembled.ledger();
@@ -1627,14 +1631,14 @@ mod tests {
             ChatMessage::text(ChatRole::System, "системная политика"),
             ChatMessage::text(ChatRole::User, "проверь репозиторий"),
         ];
-        let assembled = assemble(&mut runtime, &messages, &[spec("filesystem_read")]);
+        let assembled = assemble(&mut runtime, &messages, &[spec("read")]);
         let event = crate::CoreEvent::ModelContext {
             task_id: "task".to_string(),
             workspace_path: "C:/work".to_string(),
             model: "gpt-4o-mini".to_string(),
             system_prompt: evohime_model_provenance::OMITTED_SYSTEM_PROMPT_MARKER.into(),
             user_prompt: evohime_model_provenance::OMITTED_MESSAGE_MARKER.into(),
-            tools: vec!["filesystem_read".to_string()],
+            tools: vec!["read".to_string()],
             estimated_tokens: 42,
             context_limit_tokens: 128_000,
             context: Some(Box::new(assembled.projection())),
@@ -1676,7 +1680,7 @@ mod tests {
             legacy.user_prompt,
             evohime_model_provenance::OMITTED_MESSAGE_MARKER
         );
-        assert_eq!(legacy.tools, vec!["filesystem_read".to_string()]);
+        assert_eq!(legacy.tools, vec!["read".to_string()]);
         assert_eq!(legacy.estimated_tokens, 42);
         assert_eq!(legacy.context_limit_tokens, 128_000);
     }
@@ -1810,7 +1814,7 @@ mod tests {
             model: "gpt-4o-mini",
             now: 1_000_000,
             messages: &messages,
-            specs: &[spec("filesystem_read"), spec("filesystem_write")],
+            specs: &[spec("read"), spec("write")],
             intent_prompt: "поработай над интерфейсом и создай скилы",
             mutation_authorized: false,
             open_questions: &[],
@@ -1821,7 +1825,7 @@ mod tests {
             summarizer: &mut NoSummarizer,
         });
         assert_eq!(assembled.loadout.decision.intent, "edit");
-        assert!(assembled.check_tool_call("filesystem_write").is_ok());
+        assert!(assembled.check_tool_call("write").is_ok());
     }
 
     #[test]
@@ -1839,7 +1843,7 @@ mod tests {
             model: "gpt-4o-mini",
             now: 1_000_000,
             messages: &messages,
-            specs: &[spec("filesystem_read"), spec("filesystem_write")],
+            specs: &[spec("read"), spec("write")],
             intent_prompt: task_prompt(&messages),
             mutation_authorized: false,
             open_questions: &["нужно исправь конфигурацию".to_string()],
@@ -1850,7 +1854,7 @@ mod tests {
             summarizer: &mut NoSummarizer,
         });
         assert_eq!(assembled.loadout.decision.intent, "edit");
-        assert!(assembled.check_tool_call("filesystem_write").is_ok());
+        assert!(assembled.check_tool_call("write").is_ok());
     }
 
     #[test]

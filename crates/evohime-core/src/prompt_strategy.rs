@@ -2580,7 +2580,7 @@ mod tests {
             CapabilityTrust::Unknown,
             false,
             false,
-            &["filesystem_read".into()],
+            &["read".into()],
         ));
     }
 

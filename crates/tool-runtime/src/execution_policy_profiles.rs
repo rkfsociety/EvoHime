@@ -120,11 +120,11 @@ impl ExecutionPolicyProfile {
     ///
     /// ```
     /// use evohime_tool_runtime::execution_policy_profiles::ExecutionPolicyProfile;
-    /// let profile = ExecutionPolicyProfile::default_for("shell_execute").unwrap();
+    /// let profile = ExecutionPolicyProfile::default_for("bash").unwrap();
     /// assert!(profile.validate().is_ok());
     /// ```
     pub fn default_for(tool: &str) -> Result<Self, ExecutionPolicyError> {
-        if !matches!(tool, "shell_execute" | "process_run" | "script_execute") {
+        if !matches!(tool, "bash" | "script_execute") {
             return Err(ExecutionPolicyError::UnsupportedTool);
         }
         Ok(Self {
@@ -241,7 +241,7 @@ pub fn validate_program_name(program: &str) -> Result<(), ExecutionPolicyError> 
         )
     {
         return Err(ExecutionPolicyError::InvalidProfile(
-            "program must be a direct executable name (script interpreters like node/python are disallowed; use filesystem_patch or filesystem_write to edit files)",
+            "program must be a direct executable name (script interpreters like node/python are disallowed; use edit or write to edit files)",
         ));
     }
     Ok(())
@@ -304,7 +304,7 @@ pub fn validate_process_egress(program: &str, args: &[String]) -> Result<(), Exe
 /// Screens script arguments with the same egress markers as a direct command.
 ///
 /// [`validate_program_name`] deliberately bans shell interpreters for
-/// `shell_execute`. `script_execute` instead picks its interpreter from a
+/// `bash`. `script_execute` instead picks its interpreter from a
 /// closed allow-list, so the binary is not caller-selected; only the arguments
 /// still need the bounded secret-exfiltration check.
 pub fn validate_script_arguments(args: &[String]) -> Result<(), ExecutionPolicyError> {
@@ -508,7 +508,7 @@ mod tests {
 
     #[test]
     fn profile_is_bounded_and_hashed() {
-        let resolved = ExecutionPolicyProfile::resolve("shell_execute").unwrap();
+        let resolved = ExecutionPolicyProfile::resolve("bash").unwrap();
         assert_eq!(resolved.profile.schema_version, 1);
         assert_eq!(resolved.profile_hash.len(), 64);
         assert_eq!(resolved.profile.network, NetworkPolicy::Deny);

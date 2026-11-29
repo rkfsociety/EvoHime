@@ -772,7 +772,7 @@ mod tests {
     #[test]
     fn tools_probe_reports_unavailable_tools_without_hiding_names() {
         let mut value = snapshot();
-        value.tools.unavailable_tools = vec!["shell_execute".into()];
+        value.tools.unavailable_tools = vec!["bash".into()];
         let report = DoctorReport::from_snapshot(&value).unwrap();
         let tools_check = report
             .checks
@@ -780,11 +780,7 @@ mod tests {
             .find(|check| check.id == "tools")
             .unwrap();
         assert_eq!(tools_check.status, CheckStatus::Warn);
-        assert!(tools_check
-            .details
-            .as_deref()
-            .unwrap()
-            .contains("shell_execute"));
+        assert!(tools_check.details.as_deref().unwrap().contains("bash"));
     }
 
     #[test]

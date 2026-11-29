@@ -32,8 +32,6 @@ pub mod mcp;
 pub mod memory;
 /// Revision-checked unified-diff patching.
 pub mod patch;
-/// Bounded process inspection and lifecycle tools.
-pub mod process;
 /// Allow-listed interpreter script execution for workspace scripts.
 pub mod script;
 /// Sandboxed workspace content search.
@@ -46,6 +44,22 @@ pub mod shell;
 pub mod workflow;
 /// Revision-safe workspace file writing.
 pub mod write;
+
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+pub(crate) enum StringOrVec {
+    One(String),
+    Many(Vec<String>),
+}
+
+impl StringOrVec {
+    pub(crate) fn into_vec(self) -> Vec<String> {
+        match self {
+            Self::One(value) => vec![value],
+            Self::Many(values) => values,
+        }
+    }
+}
 
 #[derive(serde::Deserialize)]
 #[serde(untagged)]

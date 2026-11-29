@@ -31,7 +31,7 @@ only the `custom` entry accepts a user-supplied HTTPS or loopback URL.
 | Rout | `https://api.rout.my/v1` |
 | AnyModel | `https://anymodel.org/v1` |
 
-Core tool ids are provider-safe by construction: `filesystem_read`,
+Core tool ids are provider-safe by construction: `read`,
 `git_status`. The declared function name is sent unchanged, so a returned
 tool call needs no reverse mapping and the same spelling appears in the prompt,
 the request, the receipts, and the logs. Only Core-owned metadata such as the

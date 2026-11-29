@@ -758,7 +758,7 @@ pub(crate) fn codex_command_tool_name(command: &str) -> String {
     } else {
         compact
     };
-    format!("shell_execute: {compact}")
+    format!("bash: {compact}")
 }
 
 pub(crate) fn resolve_codex_executable() -> PathBuf {

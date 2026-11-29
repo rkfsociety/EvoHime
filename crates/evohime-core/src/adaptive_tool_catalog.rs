@@ -349,70 +349,47 @@ fn expand_query_tokens(query: &str) -> BTreeSet<String> {
 const CROSS_LINGUAL_PREFIXES: &[(&str, &[&str])] = &[
     // Filesystem
     ("файл", &["file", "files", "filesystem"]),
-    ("прочит", &["read", "filesystem_read"]),
-    ("чита", &["read", "filesystem_read"]),
-    ("чтен", &["read", "filesystem_read"]),
-    ("содержим", &["read", "filesystem_read"]),
-    ("запи", &["write", "filesystem_write"]),
-    ("пиш", &["write", "filesystem_write"]),
-    (
-        "созда",
-        &["create", "write", "filesystem_write", "filesystem_mkdir"],
-    ),
-    ("сохран", &["write", "save", "filesystem_write"]),
-    ("исправ", &["patch", "edit", "filesystem_patch"]),
-    ("редакт", &["patch", "edit", "filesystem_patch"]),
-    ("патч", &["patch", "filesystem_patch"]),
-    ("замен", &["patch", "replace", "filesystem_patch"]),
-    ("спис", &["list", "filesystem_list"]),
+    ("прочит", &["read"]),
+    ("чита", &["read"]),
+    ("чтен", &["read"]),
+    ("содержим", &["read"]),
+    ("запи", &["write"]),
+    ("пиш", &["write"]),
+    ("созда", &["create", "write", "mkdir"]),
+    ("сохран", &["write", "save"]),
+    ("исправ", &["patch", "edit"]),
+    ("редакт", &["patch", "edit"]),
+    ("патч", &["patch", "edit"]),
+    ("замен", &["patch", "replace", "edit"]),
+    ("спис", &["list", "glob"]),
     ("покаж", &["show", "list"]),
     (
         "директор",
-        &[
-            "directory",
-            "directories",
-            "list",
-            "mkdir",
-            "filesystem_list",
-            "filesystem_mkdir",
-        ],
+        &["directory", "directories", "list", "mkdir", "glob"],
     ),
     (
         "папк",
-        &[
-            "directory",
-            "directories",
-            "list",
-            "mkdir",
-            "filesystem_list",
-            "filesystem_mkdir",
-        ],
+        &["directory", "directories", "list", "mkdir", "glob"],
     ),
     (
         "каталог",
-        &[
-            "directory",
-            "directories",
-            "list",
-            "catalog",
-            "filesystem_list",
-        ],
+        &["directory", "directories", "list", "catalog", "glob"],
     ),
-    ("дерев", &["list", "filesystem_list"]),
-    ("структур", &["list", "filesystem_list"]),
-    ("найд", &["search", "find", "grep", "filesystem_search"]),
-    ("поиск", &["search", "find", "grep", "filesystem_search"]),
-    ("поищ", &["search", "find", "grep", "filesystem_search"]),
-    ("ищ", &["search", "find", "filesystem_search"]),
-    ("удал", &["delete", "remove", "filesystem_delete"]),
-    ("сотр", &["delete", "remove", "filesystem_delete"]),
-    ("перемест", &["move", "rename", "filesystem_move"]),
-    ("перенес", &["move", "rename", "filesystem_move"]),
-    ("переимен", &["move", "rename", "filesystem_move"]),
-    ("копир", &["copy", "filesystem_copy"]),
-    ("скопир", &["copy", "filesystem_copy"]),
-    ("размер", &["stat", "metadata", "filesystem_stat"]),
-    ("метадан", &["stat", "metadata", "filesystem_stat"]),
+    ("дерев", &["list", "glob"]),
+    ("структур", &["list", "glob"]),
+    ("найд", &["search", "find", "grep"]),
+    ("поиск", &["search", "find", "grep"]),
+    ("поищ", &["search", "find", "grep"]),
+    ("ищ", &["search", "find", "grep"]),
+    ("удал", &["delete", "remove", "file_delete"]),
+    ("сотр", &["delete", "remove", "file_delete"]),
+    ("перемест", &["move", "rename", "file_move"]),
+    ("перенес", &["move", "rename", "file_move"]),
+    ("переимен", &["move", "rename", "file_move"]),
+    ("копир", &["copy", "file_copy"]),
+    ("скопир", &["copy", "file_copy"]),
+    ("размер", &["stat", "metadata", "file_stat"]),
+    ("метадан", &["stat", "metadata", "file_stat"]),
     // Git
     ("гит", &["git", "repository"]),
     ("репозитор", &["git", "repository"]),
@@ -433,7 +410,7 @@ const CROSS_LINGUAL_PREFIXES: &[(&str, &[&str])] = &[
             "changed",
             "git_diff",
             "git_changed_files",
-            "filesystem_patch",
+            "edit",
         ],
     ),
     (
@@ -477,35 +454,22 @@ const CROSS_LINGUAL_PREFIXES: &[(&str, &[&str])] = &[
         ],
     ),
     // Shell / Script / Process / Cargo
-    ("команд", &["shell", "execute", "command", "shell_execute"]),
-    ("терминал", &["shell", "execute", "shell_execute"]),
-    ("консол", &["shell", "execute", "shell_execute"]),
-    (
-        "выполн",
-        &["execute", "run", "shell_execute", "process_run"],
-    ),
-    (
-        "запуст",
-        &[
-            "run",
-            "execute",
-            "start",
-            "shell_execute",
-            "process_run",
-            "cargo_test",
-        ],
-    ),
+    ("команд", &["shell", "execute", "command", "bash"]),
+    ("терминал", &["shell", "execute", "bash"]),
+    ("консол", &["shell", "execute", "bash"]),
+    ("выполн", &["execute", "run", "bash"]),
+    ("запуст", &["run", "execute", "start", "bash", "cargo_test"]),
     ("скрипт", &["script", "scripts", "script_execute"]),
     ("пайтон", &["script", "python", "script_execute"]),
     ("питон", &["script", "python", "script_execute"]),
-    ("процесс", &["process", "run", "process_run"]),
+    ("процесс", &["process", "run", "bash"]),
     (
         "программ",
         &[
             "process",
             "app",
             "application",
-            "process_run",
+            "bash",
             "app_open",
             "app_list",
         ],
@@ -542,24 +506,15 @@ const CROSS_LINGUAL_PREFIXES: &[(&str, &[&str])] = &[
         "страниц",
         &["browser", "web", "page", "browser_open", "browser_extract"],
     ),
-    (
-        "откр",
-        &[
-            "open",
-            "read",
-            "app_open",
-            "browser_open",
-            "filesystem_read",
-        ],
-    ),
+    ("откр", &["open", "read", "app_open", "browser_open"]),
     (
         "ссылк",
-        &["url", "browser", "http", "browser_open", "http_fetch"],
+        &["url", "browser", "http", "browser_open", "web_fetch"],
     ),
-    ("запрос", &["http", "request", "fetch", "http_fetch"]),
+    ("запрос", &["http", "request", "fetch", "web_fetch"]),
     (
         "скач",
-        &["http", "request", "fetch", "pull", "http_fetch", "git_pull"],
+        &["http", "request", "fetch", "pull", "web_fetch", "git_pull"],
     ),
     // Archive
     (
@@ -672,7 +627,7 @@ mod tests {
     fn deterministic_selection_is_bounded_and_stable() {
         let projection = build_projection(
             &[
-                manifest("filesystem_read", "read files"),
+                manifest("read", "read files"),
                 manifest("git_status", "show status"),
             ],
             "p",
@@ -680,17 +635,17 @@ mod tests {
         )
         .unwrap();
         let result = select_deterministic(&projection, "read file", 1).unwrap();
-        assert_eq!(result.selected_ids, ["filesystem_read"]);
+        assert_eq!(result.selected_ids, ["read"]);
         assert!(result.cache_key.starts_with("sha256:"));
     }
 
     #[test]
     fn resolve_tool_call_name_accepts_the_legacy_dotted_spelling_from_the_loadout() {
-        let allowed = vec!["filesystem_list".to_string(), "git_status".to_string()];
+        let allowed = vec!["glob".to_string(), "git_status".to_string()];
 
         assert_eq!(
-            resolve_tool_call_name("filesystem_list", &allowed).as_deref(),
-            Some("filesystem_list")
+            resolve_tool_call_name("glob", &allowed).as_deref(),
+            Some("glob")
         );
         // Pre-rename spelling from a cached prompt or an older model answer.
         assert_eq!(
@@ -699,15 +654,15 @@ mod tests {
         );
         // A tool outside the loadout stays unknown; the alias never grants it.
         assert_eq!(resolve_tool_call_name("filesystem.read", &allowed), None);
-        assert_eq!(resolve_tool_call_name("shell_execute", &allowed), None);
+        assert_eq!(resolve_tool_call_name("bash", &allowed), None);
     }
 
     #[test]
     fn resolve_tool_call_name_requires_a_dotted_legacy_form() {
-        let allowed = vec!["filesystem_list".to_string()];
+        let allowed = vec!["glob".to_string()];
         assert_eq!(
-            resolve_tool_call_name("filesystem_list", &allowed).as_deref(),
-            Some("filesystem_list")
+            resolve_tool_call_name("glob", &allowed).as_deref(),
+            Some("glob")
         );
         // Underscore names are matched exactly; no fuzzy rewriting happens.
         assert_eq!(resolve_tool_call_name("filesystem", &allowed), None);
@@ -721,7 +676,7 @@ mod tests {
     fn model_ids_cannot_escalate_or_duplicate() {
         let projection = build_projection(&[manifest("safe.read", "read")], "p", "g").unwrap();
         assert!(matches!(
-            validate_model_ids(&projection, &["shell_execute".into()], "x", 8),
+            validate_model_ids(&projection, &["bash".into()], "x", 8),
             Err(CatalogError::UnknownSelectedTool(_))
         ));
         assert!(matches!(
@@ -787,15 +742,9 @@ mod tests {
                 manifest("browser_extract", "Extract text from a web page"),
                 manifest("browser_open", "Open a web page and summarize its contents"),
                 manifest("cargo_test", "Run cargo test in the workspace"),
-                manifest(
-                    "filesystem_list",
-                    "List files and directories in the workspace",
-                ),
-                manifest("filesystem_read", "Read UTF-8 files from the workspace"),
-                manifest(
-                    "filesystem_search",
-                    "Search workspace files by regex or substring",
-                ),
+                manifest("glob", "List files and directories in the workspace"),
+                manifest("read", "Read UTF-8 files from the workspace"),
+                manifest("grep", "Search workspace files by regex or substring"),
                 manifest(
                     "git_branch",
                     "List, create, checkout, or delete git branches",
@@ -833,8 +782,8 @@ mod tests {
         let projection = realistic_catalog();
 
         let cases = [
-            ("прочитай файл конфига", "filesystem_read"),
-            ("найди функцию в коде", "filesystem_search"),
+            ("прочитай файл конфига", "read"),
+            ("найди функцию в коде", "grep"),
             ("покажи ветки репозитория", "git_branch"),
             ("упакуй файлы в архив", "archive_create"),
             ("распакуй архив", "archive_extract"),

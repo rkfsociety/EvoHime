@@ -195,7 +195,7 @@ Core хранит versioned SEARCH/REPLACE, bounded patch, structured JSON и
 whole-file протоколы с `model_profile_id`. Каждое определение требует SHA-256
 precondition; parse и dry-run выполняются до effect, stale/ambiguous edits
 отклоняются fail-closed. Repair feedback ограничен тремя попытками. Реальная
-запись делегируется approved `filesystem_write`/`filesystem_patch` через
+запись делегируется approved `write`/`edit` через
 Revision-Safe Workspace Files, а IPC 245/event 90 и Electron показывают только
 redacted metadata.
 

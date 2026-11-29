@@ -13,12 +13,15 @@
 бюджет шагов и всё равно был записан как завершённый:
 - 33 model call: 32 tool-capable шага и один tool-free финальный шаг
   (`tools_count=0`) при `DEFAULT_TOOL_ITERATIONS = 32`;
-- 34 tool call, все `ok`; 18 из 20 `filesystem_read` — один и тот же
+- 34 tool call, все `ok`; 18 из 20 вызовов чтения файла (`read`, тогда
+  `filesystem_read`) — один и тот же
   `crates/tool-runtime/src/registry.rs`, включая три вызова с идентичными
-  аргументами; ещё 6 из 7 `filesystem_search` — тоже по `tool-runtime`;
+  аргументами; ещё 6 из 7 поисков (`grep`, тогда `filesystem_search`) — тоже по
+  `tool-runtime`;
 - 189 812 байт tool output, контекст вырос с 14 206 до 73 241 токена
   (окно 108 800), компрессия не включалась;
-- после единственного `filesystem_write` 27 шагов не изменили ни одного файла;
+- после единственной записи файла (`write`, тогда `filesystem_write`) 27 шагов не
+  изменили ни одного файла;
 - события о лимите нет в conversation journal: `task.iteration_limit_final_answer`
   пишется только в `logs/model-trace.jsonl` (`core_agent_execution.rs:1137-1147`),
   а терминальное событие проецируется как `status=completed`

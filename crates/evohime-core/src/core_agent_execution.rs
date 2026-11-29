@@ -15,10 +15,10 @@ const SUBAGENT_OUTPUT_BYTES: usize = 32 * 1024;
 /// workflow, delegation, browser, app, kernel and mutation tools must never be
 /// reachable from a background subagent without a human-visible approval.
 const SUBAGENT_TOOL_ALLOWLIST: &[&str] = &[
-    "filesystem_read",
-    "filesystem_list",
-    "filesystem_search",
-    "filesystem_stat",
+    "read",
+    "glob",
+    "grep",
+    "file_stat",
     "git_status",
     "git_diff",
     "git_log",
@@ -102,12 +102,7 @@ fn model_tool_observation(
     guarded_output: &str,
     structured: &serde_json::Value,
 ) -> String {
-    if !succeeded
-        || !matches!(
-            tool_name,
-            TOOL_FILESYSTEM_READ | "filesystem_write" | "filesystem_patch"
-        )
-    {
+    if !succeeded || !matches!(tool_name, TOOL_READ | TOOL_WRITE | TOOL_EDIT) {
         return guarded_output.to_owned();
     }
 
@@ -152,7 +147,7 @@ fn inject_observed_expected_hash(
     input: &mut serde_json::Value,
     observed_revisions: &std::collections::HashMap<String, String>,
 ) -> bool {
-    if !matches!(tool_name, "filesystem_write" | "filesystem_patch") {
+    if !matches!(tool_name, TOOL_WRITE | TOOL_EDIT) {
         return false;
     }
     let Some(object) = input.as_object_mut() else {
@@ -189,10 +184,7 @@ fn update_observed_file_revision(
     structured: &serde_json::Value,
     observed_revisions: &mut std::collections::HashMap<String, String>,
 ) {
-    if !matches!(
-        tool_name,
-        TOOL_FILESYSTEM_READ | "filesystem_write" | "filesystem_patch"
-    ) {
+    if !matches!(tool_name, TOOL_READ | TOOL_WRITE | TOOL_EDIT) {
         return;
     }
     let path = serde_json::from_str::<serde_json::Value>(arguments)
@@ -276,13 +268,13 @@ fn commit_block_reason(
     let missing_verification = requirements.verification_command && !verification_test_passed;
     match (missing_verification, missing_diff) {
         (true, true) => Some(
-            "git_commit blocked: сначала успешно выполни обязательную проверку (script_execute для .ps1/.py/.js или shell_execute для cargo/npm) и git diff --check",
+            "git_commit blocked: сначала успешно выполни обязательную проверку (script_execute для .ps1/.py/.js или bash для cargo/npm) и git diff --check",
         ),
         (true, false) => Some(
-            "git_commit blocked: git diff --check уже пройден, но не выполнена обязательная проверка или скрипт из запроса (используй script_execute для .ps1/.py/.js или shell_execute для cargo/npm)",
+            "git_commit blocked: git diff --check уже пройден, но не выполнена обязательная проверка или скрипт из запроса (используй script_execute для .ps1/.py/.js или bash для cargo/npm)",
         ),
         (false, true) => Some(
-            "git_commit blocked: обязательная проверка пройдена, но не выполнен git diff --check через shell_execute",
+            "git_commit blocked: обязательная проверка пройдена, но не выполнен git diff --check через bash",
         ),
         (false, false) => None,
     }
@@ -298,7 +290,7 @@ fn commit_is_blocked_by_delivery_gate(
 
 /// Serializes guardrail-redacted tool arguments for the conversation trace and
 /// bounds them so one oversized value (for example an entire file body passed
-/// to `filesystem_write`) cannot push the `tool.started` event past the bounded
+/// to `write`) cannot push the `tool.started` event past the bounded
 /// conversation payload limit and drop it from the journal.
 fn bounded_tool_arguments(input: &serde_json::Value) -> String {
     const MAX_TOOL_ARGUMENT_BYTES: usize = 8 * 1024;
@@ -367,12 +359,12 @@ fn mutation_nudge_message(available: &[String], steps_without_mutation: usize) -
     if tools.is_empty() {
         return None;
     }
-    let has_patch = tools.contains(&"filesystem_patch");
-    let has_write = tools.contains(&"filesystem_write");
+    let has_patch = tools.contains(&TOOL_EDIT);
+    let has_write = tools.contains(&TOOL_WRITE);
     let mutation_guidance = match (has_patch, has_write) {
-        (true, true) => " Для точечной правки уже прочитанного файла используй filesystem_patch (передай old_text/new_text или unified diff patch); для нового файла или полной замены — filesystem_write.",
-        (true, false) => " Для точечной правки уже прочитанного файла используй filesystem_patch (передай old_text/new_text или unified diff patch).",
-        (false, true) => " Для нового файла или полной замены используй filesystem_write.",
+        (true, true) => " Для точечной правки уже прочитанного файла используй edit (передай old_text/new_text или unified diff patch); для нового файла или полной замены — write.",
+        (true, false) => " Для точечной правки уже прочитанного файла используй edit (передай old_text/new_text или unified diff patch).",
+        (false, true) => " Для нового файла или полной замены используй write.",
         (false, false) => "",
     };
     Some(format!(
@@ -1096,7 +1088,7 @@ impl ToolAgent {
             || (context.workspace_root.as_os_str().is_empty() && eva_workspace_isolated)
         {
             // Self-development tools own a separate successful-test gate. Do
-            // not require the unrelated task-workspace `shell_execute` and
+            // not require the unrelated task-workspace `bash` and
             // `git_commit` tools for this isolated recovery route.
             delivery_requirements.research = false;
             delivery_requirements.mutation = false;
@@ -2140,9 +2132,9 @@ impl ToolAgent {
                     // Legacy models often print an entire future plan in one
                     // response. Respect the one-tool-per-step contract and
                     // execute only the first new, valid safe call. The
-                    // directory read below is also invalid for filesystem_read.
+                    // directory read below is also invalid for read.
                     if let Some(call) = parsed_legacy_calls.into_iter().find(|call| {
-                        let invalid_directory_read = call.name == TOOL_FILESYSTEM_READ
+                        let invalid_directory_read = call.name == TOOL_READ
                             && serde_json::from_str::<serde_json::Value>(&call.arguments)
                                 .ok()
                                 .and_then(|value| {
@@ -2306,7 +2298,7 @@ impl ToolAgent {
                     )
                 } else {
                     format!(
-                        "Ты уже выполняла точно такой вызов {tool_name}. Его повтор удалён Core. Самостоятельно выбери следующий новый шаг: используй другой подтверждённый путь или filesystem_search, затем продолжи исследование/реализацию. Не повторяй последний вызов и не завершай задачу отчётом."
+                        "Ты уже выполняла точно такой вызов {tool_name}. Его повтор удалён Core. Самостоятельно выбери следующий новый шаг: используй другой подтверждённый путь или grep, затем продолжи исследование/реализацию. Не повторяй последний вызов и не завершай задачу отчётом."
                     )
                 };
                 if tool_calls.is_empty() && has_next_step {
@@ -2730,10 +2722,7 @@ impl ToolAgent {
                         },
                     }
                 } else if escalation_remaining.get(&call.name).copied().unwrap_or(0) > 0
-                    && !matches!(
-                        call.name.as_str(),
-                        TOOL_FILESYSTEM_READ | TOOL_FILESYSTEM_LIST | TOOL_FILESYSTEM_SEARCH
-                    )
+                    && !matches!(call.name.as_str(), TOOL_READ | TOOL_GLOB | TOOL_GREP)
                 {
                     if let Some(remaining) = escalation_remaining.get_mut(&call.name) {
                         *remaining = remaining.saturating_sub(1);
@@ -3277,12 +3266,9 @@ impl ToolAgent {
                 }
                 if delivery_requirements.research && outcome.ok {
                     research_observations += 1;
-                    research_has_overview |= call.name == TOOL_FILESYSTEM_LIST;
-                    research_has_content |= matches!(
-                        call.name.as_str(),
-                        TOOL_FILESYSTEM_READ | TOOL_FILESYSTEM_SEARCH
-                    );
-                    research_has_search |= call.name == TOOL_FILESYSTEM_SEARCH;
+                    research_has_overview |= call.name == TOOL_GLOB;
+                    research_has_content |= matches!(call.name.as_str(), TOOL_READ | TOOL_GREP);
+                    research_has_search |= call.name == TOOL_GREP;
                 }
                 if call.name == evohime_tool_runtime::agent::HIVE_DELEGATE_NAME && outcome.ok {
                     let structured = &outcome.structured;
@@ -3352,10 +3338,7 @@ impl ToolAgent {
                     failures_without_success += 1;
                     if *failures >= 3
                         && !commit_blocked
-                        && !matches!(
-                            call.name.as_str(),
-                            TOOL_FILESYSTEM_READ | TOOL_FILESYSTEM_LIST | TOOL_FILESYSTEM_SEARCH
-                        )
+                        && !matches!(call.name.as_str(), TOOL_READ | TOOL_GLOB | TOOL_GREP)
                     {
                         escalation_remaining.insert(call.name.clone(), 2);
                     }
@@ -3378,7 +3361,7 @@ impl ToolAgent {
                         .get("status")
                         .and_then(serde_json::Value::as_str)
                         != Some("nothing_to_commit");
-                if call.name == "shell_execute" {
+                if call.name == TOOL_BASH {
                     let arguments = call.arguments.to_lowercase();
                     let legacy_diff = arguments.contains("diff") && arguments.contains("check");
                     let legacy_test = arguments.contains("test")
@@ -3434,7 +3417,7 @@ impl ToolAgent {
                     || (!delivery_requirements.verification_command
                         && lightweight_verification_passed))
                     && (!delivery_requirements.diff_check || diff_check_passed);
-                // Temporary exception: patch context is typed by filesystem_patch in wave III.
+                // Temporary exception: patch context is typed by edit in wave III.
                 // Until then this hint may inspect only that specific recovery marker.
                 let patch_context_mismatch = outcome
                     .output
@@ -3560,19 +3543,18 @@ impl ToolAgent {
                         })
                         .unwrap_or_default();
                     if patch_context_mismatch {
-                        recovery.push_str(" Сначала вызови git_diff или filesystem_read для актуального файла, затем сформируй новый patch по фактическому содержимому.");
+                        recovery.push_str(" Сначала вызови git_diff или read для актуального файла, затем сформируй новый patch по фактическому содержимому.");
                     }
                     let mut retry_examples: Vec<String> = Vec::new();
-                    if tool_names.iter().any(|name| name == TOOL_FILESYSTEM_LIST) {
-                        retry_examples.push("filesystem_list={\"path\":\".\"}".into());
+                    if tool_names.iter().any(|name| name == TOOL_GLOB) {
+                        retry_examples.push("glob={\"path\":\".\"}".into());
                     }
-                    if tool_names.iter().any(|name| name == TOOL_FILESYSTEM_READ) {
-                        retry_examples.push("filesystem_read={\"path\":\"README.md\"}".into());
+                    if tool_names.iter().any(|name| name == TOOL_READ) {
+                        retry_examples.push("read={\"path\":\"README.md\"}".into());
                     }
-                    if tool_names.iter().any(|name| name == TOOL_FILESYSTEM_SEARCH) {
-                        retry_examples.push(
-                            "filesystem_search={\"query\":\"нужный текст\",\"path\":\".\"}".into(),
-                        );
+                    if tool_names.iter().any(|name| name == TOOL_GREP) {
+                        retry_examples
+                            .push("grep={\"query\":\"нужный текст\",\"path\":\".\"}".into());
                     }
                     let retry_hint = if retry_examples.is_empty() {
                         "Для другого инструмента укажи все его обязательные поля.".to_string()
@@ -3799,10 +3781,10 @@ mod tests {
     #[test]
     fn subagent_tool_allowlist_stays_read_only() {
         for allowed in [
-            "filesystem_read",
-            "filesystem_list",
-            "filesystem_search",
-            "filesystem_stat",
+            "read",
+            "glob",
+            "grep",
+            "file_stat",
             "git_status",
             "git_diff",
             "git_log",
@@ -3817,17 +3799,17 @@ mod tests {
             );
         }
         for denied in [
-            "filesystem_write",
-            "filesystem_patch",
-            "filesystem_delete",
-            "shell_execute",
+            "write",
+            "edit",
+            "file_delete",
+            "bash",
             "git_commit",
             "git_push",
             "agent_run",
             "workflow_start",
             "workflow_status",
             "browser_open",
-            "http_fetch",
+            "web_fetch",
             "app_open",
             "analysis_run",
             "mcp_call",
@@ -3905,7 +3887,7 @@ mod tests {
                     thinking: None,
                     tool_calls: vec![NativeToolCall {
                         id: "search-1".into(),
-                        name: "filesystem_search".into(),
+                        name: "grep".into(),
                         arguments: r#"{"query":"needle"}"#.into(),
                     }],
                     usage: None,
@@ -3995,11 +3977,11 @@ mod tests {
         let prompt = "Создай файл hello.py с одной строкой print hello.";
         let query = adaptive_catalog_query(prompt, request_allows_mutation(prompt));
 
-        assert!(query.contains("filesystem_write"));
-        assert!(query.contains("filesystem_patch"));
-        assert!(query.contains("filesystem_mkdir"));
-        assert!(query.contains("shell_execute"));
-        assert!(query.contains("filesystem_read"));
+        assert!(query.contains("write"));
+        assert!(query.contains("edit"));
+        assert!(query.contains("mkdir"));
+        assert!(query.contains("bash"));
+        assert!(query.contains("read"));
     }
 
     #[test]
@@ -4185,10 +4167,7 @@ mod tests {
             );
 
             let query = adaptive_catalog_query(prompt, mutation_intent);
-            assert!(
-                query.contains("shell_execute"),
-                "command tool missing: {query}"
-            );
+            assert!(query.contains("bash"), "command tool missing: {query}");
         }
     }
 
@@ -4200,8 +4179,8 @@ mod tests {
             "add request was classified read-only: {prompt}"
         );
         let query = adaptive_catalog_query(prompt, true);
-        assert!(query.contains("filesystem_patch"));
-        assert!(query.contains("filesystem_write"));
+        assert!(query.contains("edit"));
+        assert!(query.contains("write"));
     }
 
     #[test]
@@ -4221,7 +4200,7 @@ mod tests {
     }
 
     #[test]
-    fn filesystem_read_model_observation_includes_revision_metadata_and_guarded_preview() {
+    fn read_model_observation_includes_revision_metadata_and_guarded_preview() {
         let hash = "9df4fb8b1493eb11ad820926c914c3e31ea7af3433dda2705870e2f1b2171f75";
         let structured = serde_json::json!({
             "content_hash": hash,
@@ -4229,12 +4208,8 @@ mod tests {
             "preview": "raw structured preview must not be used",
         });
 
-        let observation = model_tool_observation(
-            "filesystem_read",
-            true,
-            "<sensitive_data_blocked>",
-            &structured,
-        );
+        let observation =
+            model_tool_observation("read", true, "<sensitive_data_blocked>", &structured);
         let observation: serde_json::Value =
             serde_json::from_str(&observation).expect("structured read observation");
 
@@ -4248,21 +4223,21 @@ mod tests {
     }
 
     #[test]
-    fn filesystem_read_metadata_is_omitted_when_failed_or_incomplete() {
+    fn read_metadata_is_omitted_when_failed_or_incomplete() {
         let hash = "9df4fb8b1493eb11ad820926c914c3e31ea7af3433dda2705870e2f1b2171f75";
         let complete = serde_json::json!({"content_hash": hash, "revision": 42});
         let missing_hash = serde_json::json!({"revision": 42});
 
         assert_eq!(
-            model_tool_observation("filesystem_read", false, "read failed", &complete),
+            model_tool_observation("read", false, "read failed", &complete),
             "read failed"
         );
         assert_eq!(
-            model_tool_observation("filesystem_read", true, "read output", &missing_hash),
+            model_tool_observation("read", true, "read output", &missing_hash),
             "read output"
         );
         assert_eq!(
-            model_tool_observation("filesystem_search", true, "search output", &complete),
+            model_tool_observation("grep", true, "search output", &complete),
             "search output"
         );
     }
@@ -4300,7 +4275,7 @@ mod tests {
         let content = "y".repeat(MAX_TRACE_TOOL_OUTPUT_BYTES * 2);
         let event = crate::CoreEvent::ToolOutput {
             task_id: "task-1".into(),
-            tool_name: "filesystem_read".into(),
+            tool_name: "read".into(),
             output: bounded_tool_output(&content, MAX_TRACE_TOOL_OUTPUT_BYTES),
         };
         let payload = serde_json::to_vec(&event).expect("tool output serializes");
@@ -4320,7 +4295,7 @@ mod tests {
         let guarded = redact_boundary_text("tool", &content).expect("tool output is scanned");
         assert_eq!(guarded.len(), content.len());
         let observation = model_tool_observation(
-            "filesystem_read",
+            "read",
             true,
             &guarded,
             &serde_json::json!({"content_hash": hash, "revision": 7}),
@@ -4338,7 +4313,7 @@ mod tests {
 
         let mut same_path = serde_json::json!({"path":"workspace/README.md","content":"updated"});
         assert!(inject_observed_expected_hash(
-            "filesystem_write",
+            "write",
             &mut same_path,
             &observed
         ));
@@ -4346,7 +4321,7 @@ mod tests {
 
         let mut different_path = serde_json::json!({"path":"Cargo.toml","content":"updated"});
         assert!(!inject_observed_expected_hash(
-            "filesystem_write",
+            "write",
             &mut different_path,
             &observed
         ));
@@ -4358,7 +4333,7 @@ mod tests {
             "expected_hash":"caller-supplied"
         });
         assert!(!inject_observed_expected_hash(
-            "filesystem_write",
+            "write",
             &mut explicit_hash,
             &observed
         ));
@@ -4371,7 +4346,7 @@ mod tests {
         let mut observed = std::collections::HashMap::new();
 
         update_observed_file_revision(
-            "filesystem_read",
+            "read",
             r#"{"path":"README.md"}"#,
             true,
             &serde_json::json!({"content_hash":hash}),
@@ -4380,7 +4355,7 @@ mod tests {
         assert_eq!(observed.get("workspace:README.md"), Some(&hash.to_owned()));
 
         update_observed_file_revision(
-            "filesystem_write",
+            "write",
             r#"{"path":"README.md"}"#,
             false,
             &serde_json::Value::Null,
@@ -4428,7 +4403,7 @@ mod tests {
                     thinking: None,
                     tool_calls: vec![NativeToolCall {
                         id: "read-1".into(),
-                        name: "filesystem_read".into(),
+                        name: "read".into(),
                         arguments: r#"{"path":"README.md"}"#.into(),
                     }],
                     usage: None,
@@ -4438,7 +4413,7 @@ mod tests {
                     thinking: None,
                     tool_calls: vec![NativeToolCall {
                         id: "write-1".into(),
-                        name: "filesystem_write".into(),
+                        name: "write".into(),
                         arguments: r#"{"path":"README.md","content":"updated"}"#.into(),
                     }],
                     usage: None,
@@ -4481,7 +4456,7 @@ mod tests {
         assert!(observed.iter().any(|event| matches!(
             event,
             crate::CoreEvent::ToolOutput { tool_name, output, .. }
-                if tool_name == "filesystem_write" && output == "updated README.md"
+                if tool_name == "write" && output == "updated README.md"
         )));
     }
 
@@ -4504,7 +4479,7 @@ mod tests {
         let decision = Ok(registry
             .preflight(
                 &context,
-                "filesystem_write",
+                "write",
                 &serde_json::json!({"path":"hello.py","content":"print(1)"}),
             )
             .await
@@ -4530,7 +4505,7 @@ mod tests {
         let decision = Ok(denied
             .preflight(
                 &context,
-                "filesystem_write",
+                "write",
                 &serde_json::json!({"path":"hello.py","content":"print(1)"}),
             )
             .await
@@ -4540,10 +4515,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn catalog_probe_keeps_filesystem_patch_available_for_existing_file_edits() {
+    async fn catalog_probe_keeps_edit_available_for_existing_file_edits() {
         // Regression: the runtime required expected_hash, but the catalog probe
         // (and the declared schema) omitted it, so preflight rejected the probe
-        // and filesystem_patch silently left the model catalog. The model could
+        // and edit silently left the model catalog. The model could
         // not edit an existing file and kept re-reading it.
         let workspace = tempfile::tempdir().expect("workspace tempdir");
         let context = ToolContext {
@@ -4559,9 +4534,9 @@ mod tests {
             )),
         };
         let registry = ToolRegistry::bootstrap();
-        let probe = super::super::catalog_preflight_input("filesystem_patch");
+        let probe = super::super::catalog_preflight_input("edit");
         let decision = registry
-            .preflight(&context, "filesystem_patch", &probe)
+            .preflight(&context, "edit", &probe)
             .await
             .expect("patch preflight runs");
 
@@ -4644,16 +4619,13 @@ mod conversation_history_tests {
 
     #[test]
     fn tools_outside_the_session_catalog_produce_a_recoverable_hint() {
-        let available = vec![
-            "filesystem_read".to_string(),
-            "filesystem_write".to_string(),
-        ];
-        assert!(session_tool_miss("filesystem_read", &available).is_none());
-        let miss = session_tool_miss("filesystem_list", &available).expect("missing tool");
+        let available = vec!["read".to_string(), "write".to_string()];
+        assert!(session_tool_miss("read", &available).is_none());
+        let miss = session_tool_miss("glob", &available).expect("missing tool");
         assert!(!miss.ok);
         assert_eq!(miss.kind, Some(recovery::ToolFailureKind::InvalidInput));
-        assert!(miss.output.contains("filesystem_list"));
-        assert!(miss.output.contains("filesystem_read, filesystem_write"));
+        assert!(miss.output.contains("glob"));
+        assert!(miss.output.contains("read, write"));
         assert_eq!(miss.structured["error_code"], "tool_not_in_session");
     }
 
@@ -4770,29 +4742,22 @@ mod conversation_history_tests {
 
     #[test]
     fn mutation_nudge_names_only_tools_available_in_the_session() {
-        let with_patch = vec![
-            "filesystem_read".to_string(),
-            "filesystem_write".to_string(),
-            "filesystem_patch".to_string(),
-        ];
+        let with_patch = vec!["read".to_string(), "write".to_string(), "edit".to_string()];
         let message = mutation_nudge_message(&with_patch, 6).expect("nudge");
-        assert!(message.contains("filesystem_patch"));
-        assert!(message.contains("filesystem_write"));
+        assert!(message.contains("edit"));
+        assert!(message.contains("write"));
         assert!(message.contains("6"));
 
-        let without_patch = vec![
-            "filesystem_read".to_string(),
-            "filesystem_write".to_string(),
-        ];
+        let without_patch = vec!["read".to_string(), "write".to_string()];
         let message = mutation_nudge_message(&without_patch, 6).expect("nudge");
-        assert!(!message.contains("filesystem_patch"));
+        assert!(!message.contains("edit"));
 
-        let patch_only = vec!["filesystem_patch".to_string()];
+        let patch_only = vec!["edit".to_string()];
         let message = mutation_nudge_message(&patch_only, 6).expect("nudge");
-        assert!(message.contains("filesystem_patch"));
-        assert!(!message.contains("filesystem_write"));
+        assert!(message.contains("edit"));
+        assert!(!message.contains("write"));
 
-        let read_only = vec!["filesystem_read".to_string()];
+        let read_only = vec!["read".to_string()];
         assert!(mutation_nudge_message(&read_only, 6).is_none());
     }
 

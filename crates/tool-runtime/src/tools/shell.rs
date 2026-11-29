@@ -16,12 +16,12 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 /// Registry identifier for direct program execution.
-pub const NAME: &str = "shell_execute";
+pub const NAME: &str = "bash";
 /// Short user-facing summary shown in tool catalogs.
 pub const DESCRIPTION: &str = "Execute a program directly inside the workspace";
 /// Permission required before a process may be started.
 pub const PERMISSIONS: &[Permission] = &[Permission::ShellExecute];
-/// Maximum execution deadline accepted by the registry for `shell_execute`.
+/// Maximum execution deadline accepted by the registry for `bash`.
 pub const TIMEOUT: Duration =
     Duration::from_millis(crate::execution_policy_profiles::MAX_TIMEOUT_MS);
 const DEFAULT_TIMEOUT_MS: u64 = 60_000;

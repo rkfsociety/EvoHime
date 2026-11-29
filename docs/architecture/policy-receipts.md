@@ -124,7 +124,7 @@ model-attempt ID, выбранной моделью и purpose вызова.
 ## Execution Policy Profiles v1
 
 `evohime-tool-runtime::execution_policy_profiles` — единственный resolver для
-зарегистрированных `shell_execute` и `process_run`. Versioned profile содержит
+зарегистрированных инструментов запуска команд: `bash` и `script_execute`. Versioned profile содержит
 explicit network/environment policy, bounded timeout/output, mandatory process
 tree cleanup и backend requirement; command text и user `env` не выбирают
 policy. Environment наследуется только через scrubbed allow-list.

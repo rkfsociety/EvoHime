@@ -883,8 +883,7 @@ impl IpcBridge {
                 "error_code": "invalid_request"
             });
         }
-        let resolved = match evohime_tool_runtime::ExecutionPolicyProfile::resolve("shell_execute")
-        {
+        let resolved = match evohime_tool_runtime::ExecutionPolicyProfile::resolve("bash") {
             Ok(value) => value,
             Err(error) => {
                 return serde_json::json!({

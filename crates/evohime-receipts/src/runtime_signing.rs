@@ -85,8 +85,10 @@ pub(crate) fn signed_receipt(
     if kind == "pre_action"
         && matches!(
             request.tool_name.as_str(),
-            "filesystem_read"
-                | "filesystem_list"
+            "read"
+                | "glob"
+                | "grep"
+                | "file_stat"
                 | "git_status"
                 | "git_diff"
                 | "git_log"

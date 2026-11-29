@@ -253,10 +253,9 @@ pub async fn run_bounded(
     manifest: &WorkspaceBootstrapManifest,
 ) -> Result<Vec<serde_json::Value>, BootstrapManifestError> {
     validate_manifest(manifest)?;
-    let profile = evohime_tool_runtime::execution_policy_profiles::ExecutionPolicyProfile::resolve(
-        "process_run",
-    )
-    .map_err(|_| BootstrapManifestError::UnsupportedEffect)?;
+    let profile =
+        evohime_tool_runtime::execution_policy_profiles::ExecutionPolicyProfile::resolve("bash")
+            .map_err(|_| BootstrapManifestError::UnsupportedEffect)?;
     let mut results = Vec::with_capacity(manifest.steps.len());
     for step in &manifest.steps {
         if step.network != NetworkRequirement::None {

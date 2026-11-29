@@ -24,17 +24,102 @@ fn resolve_tool_id_accepts_the_historical_dotted_spelling_only() {
     let registry = ToolRegistry::bootstrap();
 
     assert_eq!(registry.resolve_tool_id("git.status"), Some("git_status"));
-    assert_eq!(
-        registry.resolve_tool_id("filesystem.read"),
-        Some("filesystem_read")
-    );
     assert_eq!(registry.resolve_tool_id("git_status"), Some("git_status"));
+    // A dotted name still resolves when its underscore form is registered.
+    assert_eq!(
+        registry.resolve_tool_id("git.worktree.create"),
+        Some("git_worktree_create")
+    );
 
-    // No alias is invented: an unregistered name stays unknown, and a dotted
-    // name that does not map onto a registered id is rejected.
+    // No alias is invented: an unregistered name stays unknown. The retired
+    // long ids are gone from the canonical surface, so a stale durable record
+    // fails closed instead of silently dispatching to a different tool.
     assert_eq!(registry.resolve_tool_id("git.unknown"), None);
     assert_eq!(registry.resolve_tool_id("shell.run"), None);
+    assert_eq!(registry.resolve_tool_id("filesystem.read"), None);
+    assert_eq!(registry.resolve_tool_id("filesystem_read"), None);
+    assert_eq!(registry.resolve_tool_id("filesystem.list"), None);
+    assert_eq!(registry.resolve_tool_id("shell_execute"), None);
+    assert_eq!(registry.resolve_tool_id("http_fetch"), None);
+    assert_eq!(registry.resolve_tool_id("process_run"), None);
     assert_eq!(registry.resolve_tool_id("plain"), None);
+
+    // The canonical short ids are the only spellings that dispatch.
+    for name in [
+        "read",
+        "write",
+        "edit",
+        "grep",
+        "glob",
+        "bash",
+        "web_fetch",
+        "file_delete",
+        "file_move",
+        "file_copy",
+        "file_stat",
+        "mkdir",
+    ] {
+        assert_eq!(registry.resolve_tool_id(name), Some(name), "{name}");
+    }
+}
+
+#[test]
+fn canonical_tool_ids_follow_the_agent_lexicon() {
+    let registry = ToolRegistry::bootstrap();
+    let names = registry
+        .list()
+        .iter()
+        .map(|tool| tool.name)
+        .collect::<Vec<_>>();
+
+    for retired in [
+        "filesystem_read",
+        "filesystem_write",
+        "filesystem_patch",
+        "filesystem_search",
+        "filesystem_list",
+        "filesystem_delete",
+        "filesystem_move",
+        "filesystem_copy",
+        "filesystem_stat",
+        "filesystem_mkdir",
+        "shell_execute",
+        "http_fetch",
+        "process_run",
+    ] {
+        assert!(
+            !names.contains(&retired),
+            "retired tool id {retired} is still registered"
+        );
+    }
+    for canonical in [
+        "read",
+        "write",
+        "edit",
+        "grep",
+        "glob",
+        "bash",
+        "web_fetch",
+        "file_delete",
+        "file_move",
+        "file_copy",
+        "file_stat",
+        "mkdir",
+    ] {
+        assert!(
+            names.contains(&canonical),
+            "canonical tool {canonical} is missing"
+        );
+        assert!(
+            canonical
+                .chars()
+                .all(|character| character.is_ascii_lowercase()
+                    || character.is_ascii_digit()
+                    || character == '_')
+                && canonical.starts_with(|character: char| character.is_ascii_lowercase()),
+            "{canonical} must follow the canonical agent lexicon"
+        );
+    }
 }
 
 #[test]
@@ -86,7 +171,7 @@ fn self_development_tools_are_only_available_to_the_queen() {
 }
 
 #[test]
-fn bootstrap_registers_filesystem_read() {
+fn bootstrap_registers_read() {
     let registry = ToolRegistry::bootstrap();
     let tools = registry.list();
     // Exact-count bound: adding or removing a declared tool must update
@@ -112,16 +197,16 @@ fn bootstrap_registers_filesystem_read() {
         "cargo_clippy",
         "cargo_fmt",
         "cargo_test",
-        "filesystem_copy",
-        "filesystem_delete",
-        "filesystem_list",
-        "filesystem_mkdir",
-        "filesystem_move",
-        "filesystem_patch",
-        "filesystem_read",
-        "filesystem_search",
-        "filesystem_stat",
-        "filesystem_write",
+        "file_copy",
+        "file_delete",
+        "glob",
+        "mkdir",
+        "file_move",
+        "edit",
+        "read",
+        "grep",
+        "file_stat",
+        "write",
         "git_blame",
         "git_branch",
         "git_changed_files",
@@ -140,13 +225,12 @@ fn bootstrap_registers_filesystem_read() {
         "git_stash",
         "git_status",
         "git_tag",
-        "http_fetch",
+        "web_fetch",
         "logs_grep",
         "logs_tail",
         "mcp_call",
         "memory_search",
-        "process_run",
-        "shell_execute",
+        "bash",
         "workflow_catalog",
         "workflow_start",
         "workflow_status",
@@ -189,14 +273,8 @@ async fn parallel_calls_complete_independently_inner() {
         .execute_parallel(
             &context,
             vec![
-                (
-                    "filesystem_read".into(),
-                    serde_json::json!({"path":"a.txt"}),
-                ),
-                (
-                    "filesystem_read".into(),
-                    serde_json::json!({"path":"b.txt"}),
-                ),
+                ("read".into(), serde_json::json!({"path":"a.txt"})),
+                ("read".into(), serde_json::json!({"path":"b.txt"})),
             ],
             tokio_util::sync::CancellationToken::new(),
         )
@@ -236,12 +314,7 @@ async fn cancellation_stops_call_inner() {
     let token = tokio_util::sync::CancellationToken::new();
     token.cancel();
     let result = registry
-        .execute_cancellable(
-            &context,
-            "filesystem_read",
-            serde_json::json!({"path":"a.txt"}),
-            token,
-        )
+        .execute_cancellable(&context, "read", serde_json::json!({"path":"a.txt"}), token)
         .await;
     assert!(matches!(result, Err(ToolError::Execution(message)) if message == "tool cancelled"));
 }
@@ -299,7 +372,7 @@ async fn cancellation_propagates_into_shell_execution_inner() {
             registry
                 .execute_cancellable(
                     &context,
-                    "shell_execute",
+                    "bash",
                     serde_json::json!({"program":program,"args":args}),
                     token,
                 )
@@ -434,14 +507,11 @@ async fn registry_dispatches_browser_open_when_allowed_inner() {
 #[test]
 fn scope_from_input_prefers_path_then_cwd_then_url() {
     assert_eq!(
-        scope_from_input(
-            "filesystem_write",
-            &serde_json::json!({ "path": "src\\main.rs" })
-        ),
+        scope_from_input("write", &serde_json::json!({ "path": "src\\main.rs" })),
         "src/main.rs"
     );
     assert_eq!(
-        scope_from_input("shell_execute", &serde_json::json!({ "cwd": "scripts" })),
+        scope_from_input("bash", &serde_json::json!({ "cwd": "scripts" })),
         "scripts"
     );
     assert_eq!(
@@ -532,7 +602,7 @@ async fn policy_denies_shell_subject_after_cd_prefix_is_resolved_inner() {
     let error = registry
         .execute(
             &context,
-            "shell_execute",
+            "bash",
             serde_json::json!({"command": "cd nested && rm -rf target"}),
         )
         .await
@@ -585,7 +655,7 @@ async fn policy_denies_canonical_path_despite_relative_alias_inner() {
     let error = registry
         .execute(
             &context,
-            "filesystem_read",
+            "read",
             serde_json::json!({ "path": "secrets/../secrets/token.txt" }),
         )
         .await
@@ -671,7 +741,7 @@ async fn ask_mode_creates_scoped_approval_inner() {
     let err = registry
         .execute(
             &context,
-            "filesystem_write",
+            "write",
             serde_json::json!({ "path": "notes/todo.txt", "content": "x" }),
         )
         .await
@@ -716,7 +786,7 @@ async fn approval_is_bound_to_exact_call_and_rechecks_deny_inner() {
         "content": "approved"
     });
     let approval_id = match registry
-        .execute(&context, "filesystem_write", original.clone())
+        .execute(&context, "write", original.clone())
         .await
         .expect_err("ask mode should require approval")
     {
@@ -736,7 +806,7 @@ async fn approval_is_bound_to_exact_call_and_rechecks_deny_inner() {
         registry
             .execute_after_approval(
                 &context,
-                "filesystem_write",
+                "write",
                 changed,
                 approval_id,
                 CancellationToken::new(),
@@ -756,7 +826,7 @@ async fn approval_is_bound_to_exact_call_and_rechecks_deny_inner() {
         registry
             .execute_after_approval(
                 &context,
-                "filesystem_write",
+                "write",
                 original,
                 approval_id,
                 CancellationToken::new(),
@@ -781,7 +851,7 @@ async fn denied_approval_is_rejected_when_rechecked_inner() {
         .create_approval_scoped_for_call(
             Uuid::new_v4(),
             None,
-            "filesystem_write",
+            "write",
             evohime_permissions::Permission::FilesystemWrite,
             "notes/todo.txt",
             &input,
@@ -810,7 +880,7 @@ async fn denied_approval_is_rejected_when_rechecked_inner() {
         registry
             .execute_after_approval(
                 &context,
-                "filesystem_write",
+                "write",
                 input,
                 request.id,
                 CancellationToken::new(),
@@ -855,7 +925,7 @@ async fn granted_approval_is_consumed_before_execution_and_cannot_replay_inner()
         "content": "written once"
     });
     let approval_id = match registry
-        .execute(&context, "filesystem_write", input.clone())
+        .execute(&context, "write", input.clone())
         .await
         .expect_err("ask mode should require approval")
     {
@@ -870,14 +940,14 @@ async fn granted_approval_is_consumed_before_execution_and_cannot_replay_inner()
     let (first, second) = tokio::join!(
         registry.execute_after_approval(
             &context,
-            "filesystem_write",
+            "write",
             input.clone(),
             approval_id,
             CancellationToken::new(),
         ),
         registry.execute_after_approval(
             &context,
-            "filesystem_write",
+            "write",
             input,
             approval_id,
             CancellationToken::new(),
@@ -916,7 +986,7 @@ async fn post_approval_path_revalidates_patch_input_inner() {
         .create_approval_scoped_for_call(
             task_id,
             None,
-            "filesystem_patch",
+            "edit",
             evohime_permissions::Permission::FilesystemWrite,
             "notes/todo.txt",
             &malformed,
@@ -945,7 +1015,7 @@ async fn post_approval_path_revalidates_patch_input_inner() {
         registry
             .execute_after_approval(
                 &context,
-                "filesystem_patch",
+                "edit",
                 malformed,
                 request.id,
                 CancellationToken::new(),
@@ -987,7 +1057,7 @@ async fn oversized_patch_is_rejected_before_approval_inner() {
     let error = registry
         .execute(
             &context,
-            "filesystem_patch",
+            "edit",
             serde_json::json!({
                 "path": "file.txt",
                 "patch": "a".repeat(tools::patch::MAX_PATCH_BYTES + 1)

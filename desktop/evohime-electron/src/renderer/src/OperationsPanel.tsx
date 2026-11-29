@@ -14,6 +14,7 @@ import { UiIcon } from './UiIcon'
 import type { UiIconName } from './UiIcon'
 import { HiveCityScene, type HiveCityMapPayload } from './components/hive'
 import { catalogErrorMessage, safeCatalogErrorCode } from './catalog-error'
+import { canonicalTool } from './tool-names'
 import {
   applyConversationEvents,
   applyInitialConversationHistory,
@@ -1095,13 +1096,13 @@ const QUEEN_ACTIVITY_EVENTS: ReadonlySet<string> = new Set([
 const TOOL_ACTION_LABELS: Record<string, string> = {
   hive_delegate_agent: 'поручает задачу агенту',
   hive_register_role: 'создаёт роль агента',
-  filesystem_read: 'читает файл',
+  read: 'читает файл',
   eva_workspace_read_file: 'читает файл',
-  filesystem_patch: 'правит файл',
+  edit: 'правит файл',
   eva_workspace_write_file: 'пишет файл',
   eva_workspace_run_command: 'запускает команду',
   eva_workspace_git: 'работает с git',
-  filesystem_list: 'смотрит содержимое папки',
+  glob: 'смотрит содержимое папки',
   analysis_run: 'запускает анализ',
   goal_create: 'создаёт цель',
   goal_verify: 'проверяет цель',
@@ -1142,11 +1143,12 @@ function shortText(value: string, max: number): string {
 
 /** «читает файл AGENTS.md» по событию `tool.started`. */
 function describeToolStart(body: Record<string, unknown>, actor = ''): string {
-  const tool = typeof body['tool_name'] === 'string' ? body['tool_name'] : 'инструмент'
+  const raw = typeof body['tool_name'] === 'string' ? body['tool_name'] : 'инструмент'
+  const tool = canonicalTool(raw)
   if (actor === 'Королева Ева' && !QUEEN_ORCHESTRATION_TOOLS.has(tool)) {
     return 'координирует агентов'
   }
-  const action = TOOL_ACTION_LABELS[tool] ?? `вызывает ${tool}`
+  const action = TOOL_ACTION_LABELS[tool] ?? `вызывает ${raw}`
   let target = ''
   if (typeof body['arguments'] === 'string') {
     try {

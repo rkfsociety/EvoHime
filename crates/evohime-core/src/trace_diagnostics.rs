@@ -176,7 +176,7 @@ mod tests {
     #[test]
     fn distinguishes_absolute_external_path_without_retaining_it() {
         let metadata = classify_tool_path(
-            "filesystem_read",
+            "read",
             &serde_json::json!({"path": external_path()}).to_string(),
             &workspace(),
         )
@@ -194,7 +194,7 @@ mod tests {
             "/work/Bombox/README.md"
         };
         let metadata = classify_tool_path(
-            "filesystem_read",
+            "read",
             &serde_json::json!({"path": path}).to_string(),
             &workspace(),
         )
@@ -207,27 +207,19 @@ mod tests {
     #[test]
     fn identifies_traversal_secret_and_logical_paths() {
         let traversal = classify_tool_path(
-            "filesystem_read",
+            "read",
             r#"{"path":"workspace/../secret.txt"}"#,
             &workspace(),
         )
         .unwrap();
         assert_eq!(traversal.path_boundary_reason, "parent_traversal");
 
-        let secret = classify_tool_path(
-            "filesystem_read",
-            r#"{"path":"config/.env.local"}"#,
-            &workspace(),
-        )
-        .unwrap();
+        let secret =
+            classify_tool_path("read", r#"{"path":"config/.env.local"}"#, &workspace()).unwrap();
         assert_eq!(secret.path_boundary_reason, "secret_path");
 
-        let logical = classify_tool_path(
-            "filesystem_read",
-            r#"{"path":"uploads/trace.md"}"#,
-            &workspace(),
-        )
-        .unwrap();
+        let logical =
+            classify_tool_path("read", r#"{"path":"uploads/trace.md"}"#, &workspace()).unwrap();
         assert_eq!(logical.path_form, "logical");
         assert_eq!(logical.path_scope, "workspace_namespace");
         assert_eq!(logical.path_boundary_reason, "not_path_specific");
@@ -235,15 +227,20 @@ mod tests {
 
     #[test]
     fn ignores_non_filesystem_tools_and_malformed_arguments() {
-        assert!(classify_tool_path("shell_execute", r#"{"path":"x"}"#, &workspace()).is_none());
-        assert!(classify_tool_path("filesystem_read", "not-json", &workspace()).is_none());
+        assert!(classify_tool_path("bash", r#"{"path":"x"}"#, &workspace()).is_none());
+        assert!(classify_tool_path("read", "not-json", &workspace()).is_none());
     }
 
     #[test]
-    fn recognizes_underscore_filesystem_aliases_in_historical_traces() {
-        let metadata = classify_tool_path("filesystem_list", r#"{"path":".."}"#, &workspace())
-            .expect("underscore alias is a filesystem tool");
+    fn classifies_short_agent_facing_filesystem_ids() {
+        let metadata = classify_tool_path("glob", r#"{"path":".."}"#, &workspace())
+            .expect("glob still belongs to the filesystem family");
         assert_eq!(metadata.path_form, "relative");
         assert_eq!(metadata.path_boundary_reason, "parent_traversal");
+
+        let read = classify_tool_path("read", r#"{"path":"src/app.rs"}"#, &workspace())
+            .expect("read still belongs to the filesystem family");
+        assert_eq!(read.path_form, "relative");
+        assert_eq!(read.path_boundary_reason, "not_path_specific");
     }
 }

@@ -332,7 +332,7 @@ mod tests {
             manifest_hash: "b".repeat(64),
             workspace_anchors: vec!["workspace".into()],
             operation_scopes: vec!["read".into()],
-            permissions: vec!["filesystem_read".into()],
+            permissions: vec!["read".into()],
             tool_identities: vec!["files.read".into()],
             network_routes: vec![],
             adapter_scopes: vec![],

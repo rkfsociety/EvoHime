@@ -15,14 +15,14 @@ afterEach(() => cleanup())
 
 describe('activity line', () => {
   it('keeps the summary line stable without a flickering subline while a call is running', () => {
-    render(<ActivityLine calls={[{ tool: 'filesystem_read', output: null, running: true }]} running active />)
+    render(<ActivityLine calls={[{ tool: 'read', output: null, running: true }]} running active />)
 
     const summaryButton = screen.getByRole('button', { name: /1 действие · читаю файл/ })
     expect(summaryButton).toBeTruthy()
     expect(summaryButton.textContent).not.toContain('Выполняю:')
     expect(screen.queryByText(/Выполняю:/)).toBeNull()
     expect(screen.queryByText(/Последнее:/)).toBeNull()
-    expect(screen.queryByText('filesystem_read')).toBeNull()
+    expect(screen.queryByText('read')).toBeNull()
   })
 
   it('hides any subline between consecutive calls when nothing is currently running', () => {
@@ -66,8 +66,8 @@ describe('activity line', () => {
       <ActivityLine
         running={false}
         calls={[
-          { tool: 'filesystem_list', output: 'src-list-output', running: false },
-          { tool: 'filesystem_read', output: '# EvoHime', running: false }
+          { tool: 'glob', output: 'src-list-output', running: false },
+          { tool: 'read', output: '# EvoHime', running: false }
         ]}
       />
     )
@@ -109,7 +109,7 @@ describe('activity line', () => {
   })
 
   it('counts with the right Russian plural', () => {
-    const call = { tool: 'filesystem_read', output: 'x', running: false } as const
+    const call = { tool: 'read', output: 'x', running: false } as const
     const { rerender } = render(<ActivityLine calls={[call]} running={false} />)
     expect(screen.getByText(/^1 действие/)).toBeTruthy()
 

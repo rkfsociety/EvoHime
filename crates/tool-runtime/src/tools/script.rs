@@ -458,7 +458,7 @@ mod tests {
 
     #[test]
     fn resolved_interpreter_path_is_not_treated_as_a_shell_program() {
-        // `shell_execute` bans interpreter names and absolute paths via
+        // `bash` bans interpreter names and absolute paths via
         // `validate_program_name`; a script run is allowed to use an absolute
         // interpreter path resolved from PATH.
         let powershell = interpreter_spec("powershell").unwrap();

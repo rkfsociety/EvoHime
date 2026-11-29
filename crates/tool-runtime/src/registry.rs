@@ -263,7 +263,7 @@ pub enum ToolPreflightDecision {
 /// the expected declared surface. A test asserts equality with the actual
 /// bootstrap result, so updating `bootstrap` without this constant fails the
 /// test suite.
-pub const BUILTIN_TOOL_COUNT: usize = 80;
+pub const BUILTIN_TOOL_COUNT: usize = 79;
 
 /// Registry for builtin tools, policy checks, approvals, and dispatch.
 #[derive(Clone)]
@@ -282,7 +282,7 @@ impl ToolRegistry {
     ///
     /// ```
     /// let registry = evohime_tool_runtime::ToolRegistry::bootstrap();
-    /// assert!(registry.list().iter().any(|tool| tool.name == "filesystem_read"));
+    /// assert!(registry.list().iter().any(|tool| tool.name == "read"));
     /// ```
     pub fn bootstrap() -> Self {
         Self::bootstrap_with_permissions(PermissionEngine::new())
@@ -602,14 +602,6 @@ impl ToolRegistry {
             description: tools::app::LIST_DESCRIPTION,
             permissions: tools::app::LIST_PERMISSIONS,
             timeout: tools::app::LIST_TIMEOUT,
-        });
-
-        // ======== Process Operations ========
-        registry.register(ToolDefinition {
-            name: tools::process::NAME,
-            description: tools::process::DESCRIPTION,
-            permissions: tools::process::PERMISSIONS,
-            timeout: tools::process::TIMEOUT,
         });
 
         // ======== Cargo/Rust Build Tools ========
@@ -1109,9 +1101,6 @@ impl ToolRegistry {
             tools::app::OPEN_NAME => tools::app::open(ctx, input).await,
             tools::app::LIST_NAME => tools::app::list(ctx, input).await,
 
-            // Process Operations
-            tools::process::NAME => tools::process::execute(ctx, input).await,
-
             // Cargo/Rust Build Tools
             tools::cargo::BUILD_NAME => tools::cargo::build(ctx, input).await,
             tools::cargo::TEST_NAME => tools::cargo::test(ctx, input).await,
@@ -1317,14 +1306,36 @@ fn canonical_policy_subject(
             | tools::patch::NAME
             | tools::search::NAME
             | tools::list::NAME
+            | tools::filesystem_advanced::DELETE_NAME
+            | tools::filesystem_advanced::MOVE_NAME
+            | tools::filesystem_advanced::COPY_NAME
+            | tools::filesystem_advanced::STAT_NAME
+            | tools::filesystem_advanced::MKDIR_NAME
     );
     if !is_path_tool {
         return Ok(None);
     }
 
     let sandbox = ctx.sandbox()?;
-    let path = input.get("path").and_then(Value::as_str).unwrap_or(".");
-    let resolved = if tool_name == tools::write::NAME {
+    // Move and copy declare both endpoints; `from` is the source that already
+    // exists and is the path a deny rule must match.
+    let path_key = if matches!(
+        tool_name,
+        tools::filesystem_advanced::MOVE_NAME | tools::filesystem_advanced::COPY_NAME
+    ) {
+        "from"
+    } else {
+        "path"
+    };
+    let path = input.get(path_key).and_then(Value::as_str).unwrap_or(".");
+    let resolved = if matches!(
+        tool_name,
+        tools::write::NAME
+            | tools::filesystem_advanced::DELETE_NAME
+            | tools::filesystem_advanced::MOVE_NAME
+            | tools::filesystem_advanced::COPY_NAME
+            | tools::filesystem_advanced::MKDIR_NAME
+    ) {
         sandbox.resolve_for_write(path)?
     } else {
         sandbox.resolve_existing_for_tool(path, tool_name)?
@@ -1343,6 +1354,9 @@ fn scope_from_input(tool_name: &str, input: &Value) -> String {
     }
     if let Some(path) = input.get("path").and_then(Value::as_str) {
         return path.replace('\\', "/");
+    }
+    if let Some(from) = input.get("from").and_then(Value::as_str) {
+        return from.replace('\\', "/");
     }
     if let Some(cwd) = input.get("cwd").and_then(Value::as_str) {
         return cwd.replace('\\', "/");

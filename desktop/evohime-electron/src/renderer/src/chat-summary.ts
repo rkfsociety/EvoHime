@@ -1,5 +1,6 @@
 import type { ChatRecord, CoreEvent } from '@shared/api'
 
+import { canonicalTool } from './tool-names'
 import { filterEventsForChat } from './trace-filter'
 
 export type SummaryTaskStatus = 'running' | 'completed' | 'failed' | 'cancelled'
@@ -443,24 +444,22 @@ export function parseBackgroundRunsEvent(events: readonly CoreEvent[]): readonly
 }
 
 /**
- * Normalizes only the tool id inside a synthetic shell name.
+ * Normalizes a tool id inside a synthetic shell name.
  *
  * The command text after `: ` belongs to the user and must survive verbatim:
  * `shell.execute: pwsh -File check.ps1` keeps its `.ps1` extension. Only the id
- * before the separator may carry the historical dotted spelling.
+ * before the separator is resolved to its canonical short form through the
+ * shared lookup, so audio recorded before the rename still classifies.
  */
 function normalizeToolName(toolName: string): string {
-  const separator = toolName.indexOf(': ')
-  if (separator === -1) return toolName.replace(/\./g, '_')
-  const id = toolName.slice(0, separator).replace(/\./g, '_')
-  return `${id}${toolName.slice(separator)}`
+  return canonicalTool(toolName)
 }
 
-const SHELL_COMMAND_PREFIX = 'shell_execute: '
+const SHELL_COMMAND_PREFIX = 'bash: '
 
 function isShellTool(toolName: string): boolean {
   const name = normalizeToolName(toolName)
-  return name === 'shell_execute' || name.startsWith('shell_execute:') || name === 'terminal_execute'
+  return name === 'bash' || name.startsWith('bash:') || name === 'terminal_execute'
 }
 
 function extractShellCommand(toolName: string, root: Record<string, unknown> | null): string {
@@ -487,12 +486,15 @@ function extractTouchedFile(
 ): { readonly path: string; readonly action: 'read' | 'write' } | null {
   const name = normalizeToolName(toolName)
   const isWrite =
-    name.startsWith('filesystem_write')
-    || name.startsWith('filesystem_patch')
-    || name.startsWith('filesystem_create')
-    || name.startsWith('filesystem_delete')
+    name === 'write'
+    || name === 'edit'
+    || name === 'create'
+    || name === 'file_delete'
+    || name === 'file_move'
+    || name === 'file_copy'
+    || name === 'mkdir'
     || name === 'apply_patch'
-  const isRead = name.startsWith('filesystem_read')
+  const isRead = name === 'read'
   if (!isWrite && !isRead) return null
 
   const path = readString(root, ['path', 'relative_path', 'file_path', 'target_path'])

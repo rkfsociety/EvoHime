@@ -11,7 +11,7 @@
 6. Встроить session-query как read-only context retrieval до планирования и при смене стратегии. Запрос scoped к текущему workspace/task и разрешённым memory views; агент получает citations/refs, summaries и trust metadata, а не необработанную историю.
 7. Recovery сверяет active assignments, task generation, deadlines и child handoff state. Повторное присоединение допустимо только к тому же idempotency/source revision; неизвестный исход остаётся unknown.
 8. Ошибки и остановки выдавать typed outcomes, не маскировать успешным completion и не выполнять внешние side effects из recovery.
-9. Вести read coverage на task scope: path, revision и покрытые диапазоны строк из `structured` результата `filesystem_read`. Повторное чтение уже покрытого диапазона при неизменной revision даёт `no-progress`/`strategy_change_required`, а не новый шаг бюджета; `forget_reads` ограничивается изменённым path.
+9. Вести read coverage на task scope: path, revision и покрытые диапазоны строк из `structured` результата `read`. Повторное чтение уже покрытого диапазона при неизменной revision даёт `no-progress`/`strategy_change_required`, а не новый шаг бюджета; `forget_reads` ограничивается изменённым path.
 10. Зарезервированный tool-free финальный шаг завершать typed outcome `budget_exhausted` со счётчиками, а терминальное событие задачи обязано нести этот статус. Delivery requirements, не выполненные к моменту лимита, не отбрасываются молча и не превращаются в обычный `completed`.
 
 ### Приоритетный срез по trace evidence

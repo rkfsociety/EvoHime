@@ -197,8 +197,8 @@ mod tests {
             manifest_hash: "b".repeat(64),
             workspace_anchors: vec!["workspace".into()],
             operation_scopes: vec!["workspace".into()],
-            permissions: vec!["shell_execute".into()],
-            tool_identities: vec!["shell_execute".into()],
+            permissions: vec!["bash".into()],
+            tool_identities: vec!["bash".into()],
             network_routes: vec![],
             adapter_scopes: vec![],
             secret_refs: Vec::<SecretRefPurpose>::new(),
@@ -224,7 +224,7 @@ mod tests {
         let binding = gate
             .preflight(
                 "action",
-                "shell_execute",
+                "bash",
                 "workspace",
                 &input,
                 PolicyOutcome::Allowed,
@@ -233,7 +233,7 @@ mod tests {
         assert!(gate
             .recheck_before_effect(
                 &binding,
-                "shell_execute",
+                "bash",
                 "workspace",
                 &serde_json::json!({"program":"del","args":[]}),
                 PolicyOutcome::Allowed
@@ -247,7 +247,7 @@ mod tests {
         let decision = gate
             .preflight(
                 "action",
-                "shell_execute",
+                "bash",
                 "workspace",
                 &serde_json::json!({}),
                 PolicyOutcome::Denied,
@@ -264,7 +264,7 @@ mod tests {
         let binding = gate
             .preflight(
                 "action",
-                "shell_execute",
+                "bash",
                 "workspace",
                 &input,
                 PolicyOutcome::Allowed,

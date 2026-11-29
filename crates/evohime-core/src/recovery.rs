@@ -70,12 +70,12 @@ pub fn recovery_hint(
 ) -> String {
     match kind {
         ToolFailureKind::NotFound => format!(
-            "Путь не найден. Используй filesystem_search по фрагменту имени `{tool_name}`; пути должны быть workspace-relative."
+            "Путь не найден. Используй grep по фрагменту имени `{tool_name}`; пути должны быть workspace-relative."
         ),
         ToolFailureKind::InvalidInput => {
-            if matches!(tool_name, "process_run" | "shell_execute") {
+            if tool_name == crate::TOOL_BASH {
                 format!(
-                    "Проверь ограничения и схему {tool_name}: для изменения или создания файлов используй `filesystem_patch` или `filesystem_write` (не запускай `node`, `python` и другие скриптовые интерпретаторы через `{tool_name}` и не передавай `env`). Схема: {schema}"
+                    "Проверь ограничения и схему {tool_name}: для изменения или создания файлов используй `edit` или `write` (не запускай `node`, `python` и другие скриптовые интерпретаторы через `{tool_name}` и не передавай `env`). Схема: {schema}"
                 )
             } else if schema.get("additionalProperties") == Some(&Value::Bool(true)) {
                 format!("Проверь обязательные поля инструмента {tool_name}: {description}")
@@ -99,7 +99,7 @@ pub fn recovery_hint(
             "Вызов запрещён политикой; не повторяй тот же вызов, выбери разрешённый путь или сообщи хозяину о требуемом permission.".into()
         }
         ToolFailureKind::Denied(DenialSource::WorkspaceBoundary) => {
-            "Запрошенный путь вышел за выбранный workspace и не был прочитан или изменён. Продолжай только внутри выбранного workspace: используй workspace-relative путь, при необходимости начни с filesystem_list с {\"path\":\".\"}; не используй абсолютный путь или `..` и не пытайся обходить границу.".into()
+            "Запрошенный путь вышел за выбранный workspace и не был прочитан или изменён. Продолжай только внутри выбранного workspace: используй workspace-relative путь, при необходимости начни с glob с {\"path\":\".\"}; не используй абсолютный путь или `..` и не пытайся обходить границу.".into()
         }
         ToolFailureKind::Denied(DenialSource::User) => {
             "Хозяин отклонил этот вызов; не повторяй его без изменения способа или явного нового разрешения.".into()
@@ -115,10 +115,10 @@ pub fn recovery_hint(
                 .get("stderr")
                 .and_then(Value::as_str)
                 .unwrap_or("<stderr отсутствует>");
-            if tool_name == "shell_execute"
+            if tool_name == crate::TOOL_BASH
                 && stderr.contains("could not find `Cargo.toml`")
             {
-                return "Cargo не нашёл Cargo.toml в выбранном workspace. Не повторяй cargo с теми же аргументами: сначала вызови filesystem_list с {\"path\":\".\"}, прочитай подходящие файлы и создай Cargo.toml через filesystem_write, если это должен быть новый Rust-проект; затем повтори проверку из workspace-relative cwd.".into();
+                return "Cargo не нашёл Cargo.toml в выбранном workspace. Не повторяй cargo с теми же аргументами: сначала вызови glob с {\"path\":\".\"}, прочитай подходящие файлы и создай Cargo.toml через write, если это должен быть новый Rust-проект; затем повтори проверку из workspace-relative cwd.".into();
             }
             format!("Команда завершилась с ошибкой. Первые строки stderr: {}", stderr.lines().take(5).collect::<Vec<_>>().join("\n"))
         }
@@ -159,10 +159,10 @@ fn canonical_json(value: &Value) -> String {
 /// inserts, so a tool named `git_status` is matched exactly and never
 /// shadowed by a longer id.
 const READ_ONLY_SIGNATURE_PREFIXES: &[&str] = &[
-    "filesystem_read:",
-    "filesystem_list:",
-    "filesystem_search:",
-    "filesystem_stat:",
+    "read:",
+    "glob:",
+    "grep:",
+    "file_stat:",
     "git_status:",
     "git_diff:",
     "git_log:",
@@ -242,19 +242,19 @@ mod recent_tests {
     #[test]
     fn canonical_signatures_ignore_object_spacing_and_key_order() {
         assert_eq!(
-            canonical_call_signature("filesystem_read", r#"{"path": "a", "line": 1}"#),
-            canonical_call_signature("filesystem_read", r#"{"line":1,"path":"a"}"#)
+            canonical_call_signature("read", r#"{"path": "a", "line": 1}"#),
+            canonical_call_signature("read", r#"{"line":1,"path":"a"}"#)
         );
     }
 
     #[test]
     fn recent_window_allows_rework_after_eviction_and_forgets_reads() {
         let mut recent = RecentToolCalls::new(2);
-        assert!(recent.remember("filesystem_read:{\"path\":\"a\"}".into()));
-        assert!(!recent.remember("filesystem_read:{\"path\":\"a\"}".into()));
+        assert!(recent.remember("read:{\"path\":\"a\"}".into()));
+        assert!(!recent.remember("read:{\"path\":\"a\"}".into()));
         recent.remember("git_status:null".into());
         recent.forget_reads();
-        assert!(recent.remember("filesystem_read:{\"path\":\"a\"}".into()));
+        assert!(recent.remember("read:{\"path\":\"a\"}".into()));
     }
 
     #[test]
@@ -295,12 +295,12 @@ mod recent_tests {
     #[test]
     fn lifetime_budget_blocks_identical_calls_regardless_of_interleaving() {
         let mut budget = LifetimeToolCallBudget::new(3);
-        let signature = "filesystem_read:{\"path\":\"a\"}";
+        let signature = "read:{\"path\":\"a\"}";
         // The loop is smeared across other distinct calls: the sliding window
         // would keep allowing these, the lifetime budget must not.
         for _ in 0..3 {
             assert!(budget.try_execute(signature));
-            assert!(budget.try_execute("filesystem_search:{\"query\":\"b\"}"));
+            assert!(budget.try_execute("grep:{\"query\":\"b\"}"));
         }
         assert!(
             !budget.try_execute(signature),
@@ -308,7 +308,7 @@ mod recent_tests {
         );
         assert_eq!(budget.executed(signature), 3);
         assert!(
-            budget.try_execute("filesystem_search:{\"query\":\"c\"}"),
+            budget.try_execute("grep:{\"query\":\"c\"}"),
             "distinct calls must not be affected"
         );
     }
@@ -316,7 +316,7 @@ mod recent_tests {
     #[test]
     fn lifetime_budget_resets_after_mutation() {
         let mut budget = LifetimeToolCallBudget::new(2);
-        let signature = "filesystem_read:{\"path\":\"a\"}";
+        let signature = "read:{\"path\":\"a\"}";
         assert!(budget.try_execute(signature));
         assert!(budget.try_execute(signature));
         assert!(!budget.try_execute(signature));
@@ -543,7 +543,7 @@ mod tests {
     fn errors_keep_their_typed_category() {
         assert_eq!(
             ToolOutcome::from_error(ToolError::NotFound {
-                tool: "filesystem_read".into(),
+                tool: "read".into(),
                 path: "missing.txt".into(),
                 hint: String::new(),
             })
@@ -576,11 +576,11 @@ mod tests {
     fn classify_toolerror_notfound_priority_1() {
         let outcome = classify_tool_outcome(
             Err(ToolError::NotFound {
-                tool: "filesystem_read".into(),
+                tool: "read".into(),
                 path: "missing.txt".into(),
                 hint: "файл не найден".into(),
             }),
-            "resource not found for filesystem_read: missing.txt".into(),
+            "resource not found for read: missing.txt".into(),
         );
         assert!(!outcome.ok);
         assert_eq!(outcome.kind, Some(ToolFailureKind::NotFound));
@@ -590,10 +590,10 @@ mod tests {
     fn classify_toolerror_invalidinput_priority_2() {
         let outcome = classify_tool_outcome(
             Err(ToolError::InvalidInput {
-                tool: "shell_execute".into(),
+                tool: "bash".into(),
                 message: "program is required".into(),
             }),
-            "invalid input for shell_execute: program is required".into(),
+            "invalid input for bash: program is required".into(),
         );
         assert!(!outcome.ok);
         assert_eq!(outcome.kind, Some(ToolFailureKind::InvalidInput));
@@ -624,7 +624,7 @@ mod tests {
     }
 
     #[test]
-    fn classify_shell_execute_exit_code_nonzero_priority_5() {
+    fn classify_bash_exit_code_nonzero_priority_5() {
         let outcome = classify_tool_outcome(
             Ok(ToolResult {
                 output: "command failed".into(),
@@ -641,7 +641,7 @@ mod tests {
     }
 
     #[test]
-    fn classify_filesystem_read_success_ok_true() {
+    fn classify_read_success_ok_true() {
         let outcome = classify_tool_outcome(
             Ok(ToolResult {
                 output: "file content here".into(),
@@ -710,13 +710,13 @@ mod tests {
     #[test]
     fn recovery_hint_notfound_recommends_search() {
         let hint = recovery_hint(
-            "filesystem_read",
+            "read",
             ToolFailureKind::NotFound,
             &json!({"path": "src/missing.rs"}),
             &json!({"type": "object", "properties": {"path": {"type": "string"}}}),
             "читать файл",
         );
-        assert!(hint.contains("filesystem_search"));
+        assert!(hint.contains("grep"));
         assert!(hint.contains("workspace-relative"));
     }
 
@@ -731,7 +731,7 @@ mod tests {
             "required": ["path", "content"]
         });
         let hint = recovery_hint(
-            "filesystem_write",
+            "write",
             ToolFailureKind::InvalidInput,
             &json!({"path": "test.txt"}),
             &schema,
@@ -768,7 +768,7 @@ mod tests {
     #[test]
     fn recovery_hint_denied_policy_refuses_retry() {
         let hint = recovery_hint(
-            "shell_execute",
+            "bash",
             ToolFailureKind::Denied(DenialSource::Policy),
             &json!({}),
             &json!({"type": "object"}),
@@ -793,7 +793,7 @@ mod tests {
     #[test]
     fn recovery_hint_nonzero_exit_shows_stderr() {
         let hint = recovery_hint(
-            "shell_execute",
+            "bash",
             ToolFailureKind::NonZeroExit,
             &json!({"stderr": "error: undefined reference\nerror: failed to link\nother"}),
             &json!({"type": "object"}),
@@ -805,7 +805,7 @@ mod tests {
     #[test]
     fn recovery_hint_cargo_missing_manifest_requires_setup_before_retry() {
         let hint = recovery_hint(
-            "shell_execute",
+            "bash",
             ToolFailureKind::NonZeroExit,
             &json!({
                 "stderr": "error: could not find `Cargo.toml` in `C:\\workspace` or any parent directory"
@@ -814,15 +814,15 @@ mod tests {
             "выполнить cargo test",
         );
         assert!(hint.contains("Не повторяй cargo"));
-        assert!(hint.contains("filesystem_list"));
+        assert!(hint.contains("glob"));
         assert!(hint.contains("Cargo.toml"));
-        assert!(hint.contains("filesystem_write"));
+        assert!(hint.contains("write"));
     }
 
     #[test]
     fn recovery_hint_timeout_suggests_narrowing() {
         let hint = recovery_hint(
-            "shell_execute",
+            "bash",
             ToolFailureKind::Timeout,
             &json!({}),
             &json!({"type": "object"}),
@@ -835,7 +835,7 @@ mod tests {
     #[test]
     fn recovery_hint_denial_escalation_describes_block() {
         let hint = recovery_hint(
-            "filesystem_patch",
+            "edit",
             ToolFailureKind::Denied(DenialSource::Escalation),
             &json!({}),
             &json!({"type": "object"}),
@@ -846,15 +846,15 @@ mod tests {
     }
 
     #[test]
-    fn recovery_hint_invalidinput_for_process_run_points_to_filesystem_tools() {
+    fn recovery_hint_invalidinput_for_bash_points_to_filesystem_tools() {
         let hint = recovery_hint(
-            "process_run",
+            "bash",
             ToolFailureKind::InvalidInput,
             &Value::Null,
             &json!({"type": "object", "properties": {"command": {"type": "string"}}}),
             "запустить процесс",
         );
-        assert!(hint.contains("filesystem_patch"));
-        assert!(hint.contains("filesystem_write"));
+        assert!(hint.contains("edit"));
+        assert!(hint.contains("write"));
     }
 }

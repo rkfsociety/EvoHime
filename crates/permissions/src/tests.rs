@@ -22,12 +22,7 @@ fn approval_is_one_shot() {
         let engine = PermissionEngine::new();
         let task_id = Uuid::new_v4();
         let request = engine
-            .create_approval(
-                task_id,
-                "filesystem_write",
-                Permission::FilesystemWrite,
-                "a.txt",
-            )
+            .create_approval(task_id, "write", Permission::FilesystemWrite, "a.txt")
             .await;
         assert_eq!(request.task_id, task_id);
         assert_eq!(
@@ -54,7 +49,7 @@ fn approval_call_hash_is_canonical_and_scope_is_normalized() {
             .create_approval_scoped_for_call(
                 Uuid::new_v4(),
                 None,
-                "filesystem_write",
+                "write",
                 Permission::FilesystemWrite,
                 r#".\src\main.rs"#,
                 &input,
@@ -69,7 +64,7 @@ fn approval_call_hash_is_canonical_and_scope_is_normalized() {
                     CallIdentity {
                         task_id: request.task_id,
                         session_id: None,
-                        tool_name: "filesystem_write",
+                        tool_name: "write",
                         permission: Permission::FilesystemWrite,
                         scope: "src/main.rs",
                         input: &equivalent,
@@ -91,7 +86,7 @@ fn claimed_approval_is_removed_atomically() {
             .create_approval_scoped_for_call(
                 task_id,
                 None,
-                "filesystem_write",
+                "write",
                 Permission::FilesystemWrite,
                 "a.txt",
                 &input,
@@ -106,7 +101,7 @@ fn claimed_approval_is_removed_atomically() {
                     CallIdentity {
                         task_id,
                         session_id: None,
-                        tool_name: "filesystem_write",
+                        tool_name: "write",
                         permission: Permission::FilesystemWrite,
                         scope: "a.txt",
                         input: &input,
@@ -122,7 +117,7 @@ fn claimed_approval_is_removed_atomically() {
                     CallIdentity {
                         task_id,
                         session_id: None,
-                        tool_name: "filesystem_write",
+                        tool_name: "write",
                         permission: Permission::FilesystemWrite,
                         scope: "a.txt",
                         input: &input,
@@ -215,7 +210,7 @@ fn grant_remembers_path_for_session() {
             .create_approval_scoped(
                 task,
                 Some(session),
-                "filesystem_write",
+                "write",
                 Permission::FilesystemWrite,
                 "tmp/note.txt",
             )
@@ -259,7 +254,7 @@ fn audit_sender_receives_pending_and_resolved() {
         let request = engine
             .create_approval(
                 Uuid::new_v4(),
-                "shell_execute",
+                "bash",
                 Permission::ShellExecute,
                 "workspace",
             )
@@ -688,7 +683,7 @@ fn approval_matches_detects_different_inputs() {
             .create_approval_scoped_for_call(
                 task_id,
                 None,
-                "shell_execute",
+                "bash",
                 Permission::ShellExecute,
                 "workspace",
                 &input1,
@@ -704,7 +699,7 @@ fn approval_matches_detects_different_inputs() {
         );
 
         // Different input has different hash
-        let different_hash = canonical_call_hash("shell_execute", "workspace", &input2);
+        let different_hash = canonical_call_hash("bash", "workspace", &input2);
         assert_ne!(request.call_hash, different_hash);
         assert!(!engine.approval_matches(request.id, &different_hash).await);
     });
@@ -721,7 +716,7 @@ fn approval_matches_rejects_denied_approval() {
             .create_approval_scoped_for_call(
                 task_id,
                 None,
-                "shell_execute",
+                "bash",
                 Permission::ShellExecute,
                 "workspace",
                 &input,
@@ -749,7 +744,7 @@ fn approval_matches_rejects_pending_approval() {
             .create_approval_scoped_for_call(
                 task_id,
                 None,
-                "filesystem_write",
+                "write",
                 Permission::FilesystemWrite,
                 "file.txt",
                 &input,
@@ -804,7 +799,7 @@ fn approval_for_file_write_rejects_different_content() {
             .create_approval_scoped_for_call(
                 task_id,
                 None,
-                "filesystem_write",
+                "write",
                 Permission::FilesystemWrite,
                 "src/main.rs",
                 &input1,
@@ -813,7 +808,7 @@ fn approval_for_file_write_rejects_different_content() {
         engine.resolve(request.id, true).await.expect("granted");
 
         // Same path but different content should not match
-        let different_hash = canonical_call_hash("filesystem_write", "src/main.rs", &input2);
+        let different_hash = canonical_call_hash("write", "src/main.rs", &input2);
         assert!(!engine.approval_matches(request.id, &different_hash).await);
     });
 }
@@ -857,7 +852,7 @@ fn hard_deny_policy_stops_granted_approval_execution() {
             .create_approval_scoped_for_call(
                 task_id,
                 None,
-                "shell_execute",
+                "bash",
                 Permission::ShellExecute,
                 "workspace",
                 &input,
@@ -914,7 +909,7 @@ fn approval_scope_normalization_consistent_with_hash() {
             .create_approval_scoped_for_call(
                 task_id,
                 None,
-                "filesystem_write",
+                "write",
                 Permission::FilesystemWrite,
                 r".\src\main.rs",
                 &input,
@@ -926,7 +921,7 @@ fn approval_scope_normalization_consistent_with_hash() {
         assert!(request.scope.contains("src/main.rs"));
 
         // And hash should match
-        let expected_hash = canonical_call_hash("filesystem_write", &request.scope, &input);
+        let expected_hash = canonical_call_hash("write", &request.scope, &input);
         assert_eq!(request.call_hash, expected_hash);
         assert!(engine.approval_matches(request.id, &expected_hash).await);
     });

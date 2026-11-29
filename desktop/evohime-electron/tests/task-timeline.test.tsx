@@ -868,7 +868,7 @@ describe('task timeline', () => {
     view.rerender(
       <TaskTimeline
         connection="connected"
-        events={[event('tool.started', { tool_name: 'filesystem_read' }, taskId)]}
+        events={[event('tool.started', { tool_name: 'read' }, taskId)]}
         workspace="C:\\work\\repo"
         chatId="chat-1"
         onChatTouched={() => {}}
@@ -889,8 +889,8 @@ describe('task timeline', () => {
       <TaskTimeline
         connection="connected"
         events={[
-          event('tool.output', { tool_name: 'filesystem_read', output: 'ok' }, taskId),
-          event('tool.started', { tool_name: 'filesystem_read' }, taskId)
+          event('tool.output', { tool_name: 'read', output: 'ok' }, taskId),
+          event('tool.started', { tool_name: 'read' }, taskId)
         ]}
         workspace="C:\\work\\repo"
         chatId="chat-1"
@@ -981,7 +981,7 @@ describe('task timeline', () => {
         connection="connected"
         events={[event('approval.required', {
           approval_id: 'approval-1',
-          tool_name: 'filesystem_write',
+          tool_name: 'write',
           permission: 'FilesystemWrite',
           scope: 'src/app.ts',
           preview: { kind: 'file_write', summary: 'Записать файл (42 байт)', path: 'src/app.ts' }
@@ -991,7 +991,7 @@ describe('task timeline', () => {
       />
     )
 
-    expect(await screen.findByText('Нужно разрешение: filesystem_write')).toBeTruthy()
+    expect(await screen.findByText('Нужно разрешение: write')).toBeTruthy()
     expect(screen.getByText('Записать файл (42 байт)')).toBeTruthy()
     await userEvent.click(screen.getByRole('button', { name: 'Разрешить' }))
     await waitFor(() => expect(calls.at(-1)).toEqual({
@@ -1028,8 +1028,8 @@ describe('task timeline', () => {
         events: [
           conversationProjection(1, 'e-1', 'user_message_accepted', 'task-thought', { content: 'Проверь проект' }),
           conversationProjection(2, 'e-2', 'assistant_message_delta', 'task-thought', { content: 'Начну с изучения папки проекта.' }),
-          conversationProjection(3, 'e-3', 'tool_started', 'task-thought', { tool_name: 'filesystem_list' }),
-          conversationProjection(4, 'e-4', 'tool_output', 'task-thought', { tool_name: 'filesystem_list', output: 'README.md' }),
+          conversationProjection(3, 'e-3', 'tool_started', 'task-thought', { tool_name: 'glob' }),
+          conversationProjection(4, 'e-4', 'tool_output', 'task-thought', { tool_name: 'glob', output: 'README.md' }),
           conversationProjection(5, 'e-5', 'task_completed', 'task-thought', { final_message: 'Готово, всё в порядке.' })
         ].map((event) => ({ ...event, conversationId: 'chat-thought' })),
         hasMoreBefore: false,

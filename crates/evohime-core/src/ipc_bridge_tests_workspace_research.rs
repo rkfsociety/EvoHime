@@ -676,7 +676,7 @@ async fn reconciliation_command_executes_only_new_read_only_action_inner() {
             action_id: old_action_id,
             task_id: task_id.to_string(),
             run_id: task_id.to_string(),
-            tool_name: "shell_execute".into(),
+            tool_name: "bash".into(),
             policy_id: "permission:ShellExecute".into(),
             normalized_scope: "workspace".into(),
             input: serde_json::json!({"program":"echo","args":[]}),
@@ -702,7 +702,7 @@ async fn reconciliation_command_executes_only_new_read_only_action_inner() {
             generated::command_envelope::Command::ReconcilePendingReceiptAction(
                 generated::ReconcilePendingReceiptAction {
                     old_action_id: old_action_id.to_string(),
-                    tool_name: "filesystem_read".into(),
+                    tool_name: "read".into(),
                     input_json: r#"{"path":"observed.txt"}"#.into(),
                     workspace_path: root.display().to_string(),
                 },

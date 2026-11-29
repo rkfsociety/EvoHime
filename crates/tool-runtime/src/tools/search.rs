@@ -8,7 +8,7 @@ use tokio::process::{Child, Command};
 use unicode_normalization::UnicodeNormalization;
 
 /// Registry identifier for workspace text search.
-pub const NAME: &str = "filesystem_search";
+pub const NAME: &str = "grep";
 /// Short user-facing summary shown in tool catalogs.
 pub const DESCRIPTION: &str =
     "Search text in workspace files (ripgrep when available, built-in walk fallback otherwise)";
@@ -49,27 +49,11 @@ const MAX_FALLBACK_FILE_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_FALLBACK_LINE_CHARS: usize = 16 * 1024;
 
 #[derive(Deserialize)]
-#[serde(untagged)]
-enum StringOrVec {
-    One(String),
-    Many(Vec<String>),
-}
-
-impl StringOrVec {
-    fn into_vec(self) -> Vec<String> {
-        match self {
-            Self::One(value) => vec![value],
-            Self::Many(values) => values,
-        }
-    }
-}
-
-#[derive(Deserialize)]
 struct Input {
     #[serde(alias = "pattern", alias = "text")]
-    query: StringOrVec,
+    query: super::StringOrVec,
     path: Option<String>,
-    glob: Option<StringOrVec>,
+    glob: Option<super::StringOrVec>,
     #[serde(default, deserialize_with = "super::deserialize_optional_usize")]
     limit: Option<usize>,
     /// Treat `query` as a ripgrep regular expression. Defaults to a literal
@@ -115,7 +99,7 @@ pub async fn execute(ctx: &ToolContext, value: Value) -> Result<ToolResult, Tool
     };
     let globs: Vec<String> = input
         .glob
-        .map(StringOrVec::into_vec)
+        .map(super::StringOrVec::into_vec)
         .unwrap_or_default()
         .into_iter()
         .filter(|glob| !glob.trim().is_empty())

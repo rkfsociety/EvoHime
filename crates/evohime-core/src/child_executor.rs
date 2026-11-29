@@ -74,15 +74,16 @@ pub(crate) fn canonical_capability(value: &str) -> Option<&'static str> {
         | "eva_workspace_write_file"
         | "eva_workspace_run_command"
         | "eva_workspace_git" => None,
-        "fs.read" | "workspace.read" | "filesystem_read" | "filesystem_list" => {
-            Some("workspace.read")
-        }
-        "workspace.search" | "filesystem_search" => Some("workspace.search"),
+        "fs.read" | "workspace.read" | "read" | "glob" => Some("workspace.read"),
+        "workspace.search" | "grep" => Some("workspace.search"),
         "git_diff" => Some("git_diff"),
         "git_status" => Some("git_status"),
         // Durable child requests, receipts, and grants written before the tool
-        // ids were renamed still carry the dotted spelling. They resolve to the
-        // same read-only capability and never grant anything else.
+        // ids were shortened still carry the previous read-only ids in both the
+        // underscore and the dotted spelling. They resolve to the same
+        // read-only capability and never grant anything else.
+        "filesystem_read" | "filesystem_list" => Some("workspace.read"),
+        "filesystem_search" => Some("workspace.search"),
         "filesystem.read" | "filesystem.list" => Some("workspace.read"),
         "filesystem.search" => Some("workspace.search"),
         "git.diff" => Some("git_diff"),
@@ -101,61 +102,31 @@ pub(crate) fn builtin_profile(role: &str) -> Option<AgentRoleProfile> {
     let (objective, tools) = match role {
         "coordinator" => (
             "Coordinate bounded read-only child work",
-            vec![
-                "filesystem_search",
-                "filesystem_list",
-                "git_status",
-                "git_diff",
-            ],
+            vec!["grep", "glob", "git_status", "git_diff"],
         ),
         "researcher" => (
             "Gather and summarize bounded repository evidence",
-            vec![
-                "filesystem_search",
-                "filesystem_list",
-                "git_status",
-                "git_diff",
-            ],
+            vec!["grep", "glob", "git_status", "git_diff"],
         ),
         "planner" => (
             "Draft a bounded plan without applying changes",
-            vec!["filesystem_search", "filesystem_list"],
+            vec!["grep", "glob"],
         ),
         "implementer" => (
             "Prepare an authorized change without writing as a child",
-            vec![
-                "filesystem_search",
-                "filesystem_list",
-                "git_status",
-                "git_diff",
-            ],
+            vec!["grep", "glob", "git_status", "git_diff"],
         ),
         "tester" => (
             "Review a bounded test plan without executing it",
-            vec![
-                "filesystem_search",
-                "filesystem_list",
-                "git_status",
-                "git_diff",
-            ],
+            vec!["grep", "glob", "git_status", "git_diff"],
         ),
         "reviewer" => (
             "Review bounded changes against requirements",
-            vec![
-                "filesystem_search",
-                "filesystem_list",
-                "git_status",
-                "git_diff",
-            ],
+            vec!["grep", "glob", "git_status", "git_diff"],
         ),
         "security-reviewer" => (
             "Review bounded trust boundaries without mutating state",
-            vec![
-                "filesystem_search",
-                "filesystem_list",
-                "git_status",
-                "git_diff",
-            ],
+            vec!["grep", "glob", "git_status", "git_diff"],
         ),
         _ => return None,
     };
@@ -1543,7 +1514,7 @@ fn role_tool_plan(
         .any(|capability| capability == "workspace.search")
     {
         plan.push((
-            "filesystem_search",
+            "grep",
             json!({ "query": query, "limit": 8, "ignore_case": true }),
         ));
     }
@@ -1551,7 +1522,7 @@ fn role_tool_plan(
         .iter()
         .any(|capability| capability == "workspace.read")
     {
-        plan.push(("filesystem_list", json!({ "path": "." })));
+        plan.push(("glob", json!({ "path": "." })));
     }
     if effective
         .iter()
@@ -1567,15 +1538,13 @@ fn role_tool_plan(
 
 fn collect_tool_evidence(output: &mut RoleRunOutput, tool_name: &str, structured: &Value) {
     match tool_name {
-        "filesystem_search" => {
+        "grep" => {
             let count = structured
                 .get("matches")
                 .and_then(Value::as_array)
                 .map(Vec::len)
                 .unwrap_or_default();
-            output
-                .findings
-                .push(format!("filesystem_search: совпадений {count}"));
+            output.findings.push(format!("grep: совпадений {count}"));
             if let Some(matches) = structured.get("matches").and_then(Value::as_array) {
                 for item in matches.iter().take(crate::child_contracts::MAX_SOURCES) {
                     let path = item.get("path").and_then(Value::as_str).unwrap_or("");
@@ -1594,10 +1563,10 @@ fn collect_tool_evidence(output: &mut RoleRunOutput, tool_name: &str, structured
                 }
             }
         }
-        "filesystem_list" => {
+        "glob" => {
             output
                 .findings
-                .push("filesystem_list: каталог workspace прочитан".into());
+                .push("glob: каталог workspace прочитан".into());
             output.sources.push("workspace:.".into());
         }
         "git_status" => {
@@ -1797,7 +1766,7 @@ mod tests {
 
     /// Worker request with a budget wide enough to finance a lazy fan-out.
     fn worker_with_ceiling(ceiling: u32, tool_calls: u64) -> TypedChildTaskRequest {
-        request("researcher", &["fs.read", "filesystem_search"])
+        request("researcher", &["fs.read", "grep"])
             .with_budget(
                 ChildBudget::new()
                     .with_tokens(16_000)
@@ -1807,7 +1776,7 @@ mod tests {
             .with_delegation(DelegationGrant {
                 max_children: ceiling,
                 ..delegation_grant(
-                    &["filesystem_search"],
+                    &["grep"],
                     Some(
                         ChildBudget::new()
                             .with_tokens(4_000)
@@ -2011,9 +1980,9 @@ mod tests {
         let workspace = workspace_with_file();
         let executor = RegisteredChildExecutor::new(journal.clone(), workspace.path())
             .with_tools(Some(Arc::new(ToolRegistry::bootstrap())));
-        let hop1 = request("researcher", &["fs.read", "filesystem_search"])
+        let hop1 = request("researcher", &["fs.read", "grep"])
             .with_delegation(delegation_grant(
-                &["filesystem_search"],
+                &["grep"],
                 Some(
                     ChildBudget::new()
                         .with_tokens(4_000)
@@ -2352,13 +2321,13 @@ mod tests {
         let (journal, _database_dir) = journal();
         let workspace = workspace_with_file();
         let executor = RegisteredChildExecutor::new(journal, workspace.path());
-        let hop1 = request("researcher", &["fs.read", "filesystem_search"]);
+        let hop1 = request("researcher", &["fs.read", "grep"]);
         let remaining =
             executor.remaining_budget(&hop1, &finished_run(1), std::time::Duration::ZERO);
         assert_eq!(remaining.max_tool_calls, Some(3), "one call already spent");
 
         let grant = delegation_grant(
-            &["filesystem_search"],
+            &["grep"],
             Some(
                 ChildBudget::new()
                     .with_tokens(4_000)
@@ -2381,7 +2350,7 @@ mod tests {
         assert!(nested.delegation.is_none());
         assert!(nested.grants_are_subset_of(&hop1.grants));
         assert_eq!(nested.grants.len(), 1);
-        assert_eq!(nested.grants[0].grant_type, "filesystem_search");
+        assert_eq!(nested.grants[0].grant_type, "grep");
         let budget = nested.budget.as_ref().expect("nested budget");
         assert_eq!(budget.max_tokens, Some(4_000));
         assert_eq!(budget.max_tool_calls, Some(2));
@@ -2394,7 +2363,7 @@ mod tests {
         let (journal, _database_dir) = journal();
         let workspace = workspace_with_file();
         let executor = RegisteredChildExecutor::new(journal, workspace.path());
-        let hop1 = request("researcher", &["fs.read", "filesystem_search"]);
+        let hop1 = request("researcher", &["fs.read", "grep"]);
         let remaining =
             executor.remaining_budget(&hop1, &finished_run(0), std::time::Duration::ZERO);
         let context = crate::child_execution_context::ChildExecutionContext::new(
@@ -2421,7 +2390,7 @@ mod tests {
             delegated_request(
                 &hop1,
                 &delegation_grant(
-                    &["filesystem_search"],
+                    &["grep"],
                     Some(
                         ChildBudget::new()
                             .with_tokens(9_000)
@@ -2441,12 +2410,7 @@ mod tests {
 
     #[tokio::test]
     async fn hop_two_cannot_request_write_shell_network_or_elevation() {
-        for capability in [
-            "workspace.write",
-            "shell_execute",
-            "network.fetch",
-            "elevation",
-        ] {
+        for capability in ["workspace.write", "bash", "network.fetch", "elevation"] {
             let (journal, _database_dir) = journal();
             let workspace = workspace_with_file();
             let executor = RegisteredChildExecutor::new(journal, workspace.path())
@@ -2540,7 +2504,7 @@ mod tests {
         for capability in [
             "workspace.write",
             "fs.write",
-            "shell_execute",
+            "bash",
             "network.fetch",
             "elevation",
         ] {
