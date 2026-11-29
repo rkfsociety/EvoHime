@@ -46,7 +46,10 @@ impl ServiceHandler for MediaVoiceService {
                     input_schema: serde_json::json!({
                         "type": "object",
                         "required": ["prompt"],
-                        "properties": { "prompt": { "type": "string" } }
+                        "properties": {
+                            "prompt": { "type": "string" },
+                            "spool_dir": { "type": "string" }
+                        }
                     }),
                     required_permissions: vec!["media.generate".to_owned()],
                     supports_streaming: false,
@@ -105,9 +108,11 @@ impl ServiceHandler for MediaVoiceService {
                         .to_owned(),
                     input_schema: serde_json::json!({
                         "type": "object",
-                        "required": ["declared_mime", "bytes_base64"],
+                        "required": ["declared_mime"],
                         "properties": {
                             "declared_mime": { "type": "string" },
+                            "spool_dir": { "type": "string" },
+                            "blob": { "type": "object" },
                             "bytes_base64": { "type": "string" }
                         }
                     }),
@@ -136,13 +141,19 @@ impl ServiceHandler for MediaVoiceService {
     ) -> Result<serde_json::Value, ServiceContractError> {
         match capability {
             "media.generate_image" => {
+                let spool_dir = payload
+                    .get(evohime_service_contract::spool::SPOOL_DIR_PROPERTY)
+                    .and_then(|v| v.as_str())
+                    .filter(|value| !value.trim().is_empty())
+                    .map(std::path::PathBuf::from);
                 let request: image_generation::ImageGenerationServiceRequest =
                     serde_json::from_value(payload).map_err(|error| {
                         ServiceContractError::invalid_input(format!(
                             "invalid image generation request: {error}"
                         ))
                     })?;
-                let outputs = image_generation::run_image_generation(request)?;
+                let outputs =
+                    image_generation::run_image_generation(spool_dir.as_deref(), request)?;
                 serde_json::to_value(serde_json::json!({ "outputs": outputs })).map_err(|error| {
                     ServiceContractError::new(
                         evohime_service_contract::ServiceErrorCode::Internal,
@@ -244,22 +255,51 @@ impl ServiceHandler for MediaVoiceService {
                 }
             }
             "media.validate_image" => {
-                use base64::Engine;
+                let spool_dir = payload
+                    .get(evohime_service_contract::spool::SPOOL_DIR_PROPERTY)
+                    .and_then(|v| v.as_str())
+                    .filter(|value| !value.trim().is_empty());
                 let declared_mime = payload
                     .get("declared_mime")
                     .and_then(|v| v.as_str())
                     .ok_or_else(|| {
                         ServiceContractError::invalid_input("declared_mime must be a string")
                     })?;
-                let bytes_b64 = payload
-                    .get("bytes_base64")
-                    .and_then(|v| v.as_str())
-                    .ok_or_else(|| {
-                        ServiceContractError::invalid_input("bytes_base64 must be a string")
-                    })?;
-                let bytes = base64::engine::general_purpose::STANDARD
-                    .decode(bytes_b64)
-                    .map_err(|_| ServiceContractError::invalid_input("invalid_base64_image"))?;
+                // Способ доставки байтов выбирает вызывающая сторона: ссылка на
+                // спул (текущий протокол) или встроенный base64 (старый Core).
+                let bytes = match payload.get("blob") {
+                    Some(value) => {
+                        let blob: evohime_service_contract::spool::SpoolBlobRef =
+                            serde_json::from_value(value.clone()).map_err(|_| {
+                                ServiceContractError::invalid_input("blob is not a spool reference")
+                            })?;
+                        let Some(spool_dir) = spool_dir else {
+                            return Err(ServiceContractError::invalid_input(
+                                "spool_dir must be a non-empty string",
+                            ));
+                        };
+                        evohime_service_contract::spool::read_spool_blob(
+                            std::path::Path::new(spool_dir),
+                            &blob,
+                        )?
+                    }
+                    None => {
+                        use base64::Engine;
+                        let encoded = payload
+                            .get("bytes_base64")
+                            .and_then(|v| v.as_str())
+                            .ok_or_else(|| {
+                                ServiceContractError::invalid_input(
+                                    "blob or bytes_base64 must be present",
+                                )
+                            })?;
+                        base64::engine::general_purpose::STANDARD
+                            .decode(encoded)
+                            .map_err(|_| {
+                                ServiceContractError::invalid_input("invalid_base64_image")
+                            })?
+                    }
+                };
                 let validated = image_validation::validate_output(declared_mime, bytes)
                     .map_err(|err| ServiceContractError::invalid_input(err.to_string()))?;
                 Ok(serde_json::json!({

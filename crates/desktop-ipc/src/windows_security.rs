@@ -168,6 +168,56 @@ pub fn harden_file_owner_only(path: &std::path::Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Owner-only, protected DACL for an existing directory, including inheritable
+/// entries so files created inside keep the same protection.
+///
+/// `create_protected_directory` only applies the descriptor while creating a
+/// directory; this variant hardens a directory that already exists and makes
+/// the descriptor inherited by its contents. It is what temporary blob spools
+/// use: the directory lives under the data directory, its contents are written
+/// by two processes of the same user, and the OS must not widen them.
+pub fn harden_directory_owner_only(path: &std::path::Path) -> io::Result<()> {
+    if !path.is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "directory does not exist",
+        ));
+    }
+    let sid = current_user_sid()?;
+    let sddl = format!("D:P(A;OICI;FA;;;{sid})(A;OICI;FA;;;SY)");
+    let wide_sddl: Vec<u16> = sddl.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut descriptor: PSECURITY_DESCRIPTOR = std::ptr::null_mut();
+    if unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            wide_sddl.as_ptr(),
+            SDDL_REVISION_1,
+            &mut descriptor,
+            std::ptr::null_mut(),
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    let wide_path: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let applied = unsafe {
+        SetFileSecurityW(
+            wide_path.as_ptr(),
+            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+            descriptor,
+        )
+    };
+    let error = io::Error::last_os_error();
+    unsafe { LocalFree(descriptor as HLOCAL) };
+    if applied == 0 {
+        return Err(error);
+    }
+    Ok(())
+}
+
 /// DACL of an existing file in SDDL form.
 ///
 /// Reads back what Windows actually stored, so a caller (or a test) can
@@ -442,5 +492,32 @@ mod tests {
             .expect("expected DACL normalizes");
         assert_eq!(dacl, expected);
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_hardened_directory_is_inherited_by_files_created_inside() {
+        let sid = current_user_sid().expect("current user SID");
+        let directory = std::env::temp_dir().join(format!(
+            "evohime-harden-dir-{}-{}",
+            std::process::id(),
+            line!()
+        ));
+        std::fs::create_dir_all(&directory).expect("directory creates");
+        harden_directory_owner_only(&directory).expect("DACL applies");
+        let file = directory.join("blob.bin");
+        std::fs::write(&file, b"payload").expect("file writes");
+        // Файл получает ACE каталога по наследованию; Windows не переносит на
+        // него защитный флаг `P` — важен сам состав доступа: владелец и SYSTEM.
+        let dacl = file_dacl_sddl(&file).expect("DACL reads back");
+        let expected = normalize_dacl_sddl(&format!("D:(A;;FA;;;{sid})(A;;FA;;;SY)"))
+            .expect("expected DACL normalizes");
+        assert_eq!(dacl, expected);
+        let directory_dacl = file_dacl_sddl(&directory).expect("directory DACL reads back");
+        assert!(
+            directory_dacl.contains(&format!("(A;OICI;FA;;;{sid})")),
+            "directory must inherit to its contents: {directory_dacl}"
+        );
+        let _ = std::fs::remove_dir_all(&directory);
+        assert!(harden_directory_owner_only(&directory).is_err());
     }
 }

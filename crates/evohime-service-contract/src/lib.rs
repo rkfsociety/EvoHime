@@ -13,6 +13,8 @@
 //! them uniformly without compile-time coupling to module internals.
 
 mod auth;
+/// Out-of-band blob transfer for payloads larger than one contract frame.
+pub mod spool;
 
 use std::collections::BTreeSet;
 use std::io::{self, Read, Write};

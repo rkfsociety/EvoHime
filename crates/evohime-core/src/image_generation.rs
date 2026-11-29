@@ -2,8 +2,17 @@
 //!
 //! Prompts and provider bytes stay ephemeral. Durable rows store request hashes,
 //! route/capability snapshots and verified ArtifactStore references only.
+//!
+//! Image bytes are exchanged with `evohime-media-voice` out of band: a
+//! contract frame is capped at `1 MiB`, while one accepted picture may be
+//! `8 MiB`, so encoding them into the JSON payload could never work. Core
+//! creates a private spool directory per invocation, writes the inputs there,
+//! passes [`evohime_service_contract::spool::SpoolBlobRef`] descriptors and
+//! reads the validated outputs back from the same directory before it is
+//! removed.
 
 use evohime_model_gateway::provider_contract::ImageOutputOperation;
+use evohime_service_contract::spool::{write_spool_blob, SpoolBlobRef, MAX_SPOOL_BLOBS};
 use sha2::{Digest, Sha256};
 
 /// Current Core image-generation contract version.
@@ -30,6 +39,13 @@ pub const MAX_PIXELS: u64 = 16 * 1024 * 1024;
 pub const MAX_DECODED_BYTES: usize = 64 * 1024 * 1024;
 /// Stable ArtifactStore binary content kind.
 pub const ARTIFACT_KIND: &str = "generated_image";
+/// Frame budget available to an inline (legacy, spool-less) service payload.
+///
+/// A frame carries the whole JSON request, so the base64 images must fit inside
+/// [`evohime_service_contract::MAX_SERVICE_FRAME_BYTES`] together with the
+/// prompt and routing fields; the remainder is reserved for that envelope.
+const MAX_SERVICE_FRAME_BYTES_FOR_LEGACY: usize =
+    evohime_service_contract::MAX_SERVICE_FRAME_BYTES - 8 * 1024;
 
 /// MIME type accepted after byte-signature and platform decoder validation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -84,6 +100,111 @@ struct ServiceValidatedOutput {
     height: u32,
     /// Original encoded image bytes, held only until ArtifactStore publication.
     bytes: Vec<u8>,
+}
+
+/// Одноразовый каталог обмена байтами с `evohime-media-voice`.
+///
+/// Кадр контракта ограничен `1 МиБ`, а одно принятое изображение — `8 МиБ`,
+/// поэтому картинки передаются файлами: каталог принадлежит ровно одному
+/// вызову и удаляется при уничтожении значения. На Windows DACL каталога
+/// делается owner-only, чтобы содержимое не стало доступно шире данных ядра.
+pub(crate) struct MediaSpool {
+    directory: std::path::PathBuf,
+    counter: std::sync::atomic::AtomicUsize,
+}
+
+impl MediaSpool {
+    /// Создаёт пустой каталог вызова и закрывает к нему доступ для всех, кроме владельца.
+    fn create(root: &std::path::Path) -> Result<Self, ImageValidationError> {
+        if std::fs::create_dir_all(root).is_err() {
+            return Err(ImageValidationError::DecoderUnavailable);
+        }
+        // Сервис принимает только абсолютный путь: относительный он трактовал
+        // бы от своего рабочего каталога.
+        let root =
+            std::fs::canonicalize(root).map_err(|_| ImageValidationError::DecoderUnavailable)?;
+        #[cfg(windows)]
+        {
+            if evohime_desktop_ipc::windows_security::harden_directory_owner_only(&root).is_err() {
+                return Err(ImageValidationError::DecoderUnavailable);
+            }
+        }
+        let unique = format!(
+            "invoke-{}-{}-{}",
+            std::process::id(),
+            image_now_ms(),
+            uuid::Uuid::now_v7()
+        );
+        let directory = root.join(unique);
+        if std::fs::create_dir(&directory).is_err() {
+            return Err(ImageValidationError::DecoderUnavailable);
+        }
+        Ok(Self {
+            directory,
+            counter: std::sync::atomic::AtomicUsize::new(0),
+        })
+    }
+
+    /// Абсолютный путь каталога, который уходит сервису.
+    fn path(&self) -> &std::path::Path {
+        &self.directory
+    }
+
+    /// Кладёт байты в каталог и возвращает ссылку для кадра.
+    fn write(&self, bytes: &[u8]) -> Result<SpoolBlobRef, ImageValidationError> {
+        let index = self
+            .counter
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if index >= MAX_SPOOL_BLOBS {
+            return Err(ImageValidationError::LimitExceeded);
+        }
+        write_spool_blob(&self.directory, &format!("input-{index}.image"), bytes)
+            .map_err(|_| ImageValidationError::DecodeFailed)
+    }
+
+    /// Читает и проверяет один результат сервиса.
+    fn read(&self, reference: &SpoolBlobRef) -> Result<Vec<u8>, ImageValidationError> {
+        evohime_service_contract::spool::read_spool_blob(&self.directory, reference)
+            .map_err(|_| ImageValidationError::DecodeFailed)
+    }
+}
+
+impl Drop for MediaSpool {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.directory);
+    }
+}
+
+/// Удаляет каталоги обмена, оставшиеся от прерванных исполнений.
+///
+/// Каталог живёт только на время одного вызова, поэтому при штатном
+/// завершении его удаляет [`MediaSpool`]; после аварии или остановки Core он
+/// остался бы на диске вместе с картинками. Возраст ограничен: свежий каталог
+/// может принадлежать параллельно работающему исполнению.
+pub fn prune_media_spool(older_than: std::time::Duration) {
+    let root = crate::paths::get_data_directory()
+        .join("runtime")
+        .join("media-spool");
+    let Ok(entries) = std::fs::read_dir(&root) else {
+        return;
+    };
+    let now = std::time::SystemTime::now();
+    for entry in entries.flatten() {
+        let Ok(metadata) = entry.metadata() else {
+            continue;
+        };
+        if !metadata.is_dir() {
+            continue;
+        }
+        let stale = metadata
+            .modified()
+            .ok()
+            .and_then(|modified| now.duration_since(modified).ok())
+            .is_some_and(|age| age > older_than);
+        if stale {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
 }
 
 /// Typed refusal from Core-side image validation.
@@ -311,6 +432,212 @@ mod tests {
         }
     }
 
+    /// Мок `media-voice`, который ведёт себя как настоящий сервис: читает входы
+    /// из спула, пишет туда же результаты и никогда не кладёт байты в кадр.
+    struct MockMediaVoiceTransport {
+        png: Vec<u8>,
+        calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        input_image_calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl crate::module_registry::ServiceTransport for MockMediaVoiceTransport {
+        fn send(
+            &self,
+            request: evohime_service_contract::ServiceRequest,
+        ) -> crate::module_registry::ServiceFuture<
+            '_,
+            Result<
+                evohime_service_contract::ServiceResponse,
+                evohime_service_contract::ServiceContractError,
+            >,
+        > {
+            Box::pin(async move {
+                match request {
+                    evohime_service_contract::ServiceRequest::Invoke {
+                        request_id,
+                        capability,
+                        payload,
+                        ..
+                    } if capability == "media.validate_image" => {
+                        // Мок принимает оба способа доставки, как настоящий сервис.
+                        let bytes = match payload.get("blob") {
+                            Some(value) => {
+                                let blob: evohime_service_contract::spool::SpoolBlobRef =
+                                    serde_json::from_value(value.clone())
+                                        .expect("blob ref decodes");
+                                let spool_dir = payload
+                                    .get("spool_dir")
+                                    .and_then(serde_json::Value::as_str)
+                                    .expect("spool_dir is passed out of band");
+                                evohime_service_contract::spool::read_spool_blob(
+                                    std::path::Path::new(spool_dir),
+                                    &blob,
+                                )
+                                .expect("spooled input is readable")
+                            }
+                            None => {
+                                use base64::Engine;
+                                let encoded = payload
+                                    .get("bytes_base64")
+                                    .and_then(serde_json::Value::as_str)
+                                    .expect("legacy inline bytes");
+                                base64::engine::general_purpose::STANDARD
+                                    .decode(encoded)
+                                    .expect("legacy inline bytes decode")
+                            }
+                        };
+                        Ok(evohime_service_contract::ServiceResponse::InvokeResult {
+                            request_id,
+                            payload: serde_json::json!({
+                                "mime_type": "image/png",
+                                "width": 1,
+                                "height": 1,
+                                "sha256": evohime_service_contract::spool::spool_sha256_hex(&bytes),
+                            }),
+                        })
+                    }
+                    evohime_service_contract::ServiceRequest::Invoke {
+                        request_id,
+                        capability,
+                        payload,
+                        ..
+                    } if capability == "media.generate_image" => {
+                        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        let inputs = payload
+                            .get("input_images")
+                            .and_then(serde_json::Value::as_array)
+                            .map(|items| items.len())
+                            .unwrap_or(0);
+                        let mask = usize::from(
+                            payload
+                                .get("mask_image")
+                                .map(serde_json::Value::is_object)
+                                .unwrap_or(false),
+                        );
+                        self.input_image_calls
+                            .fetch_add(inputs + mask, std::sync::atomic::Ordering::SeqCst);
+                        match payload.get("spool_dir").and_then(serde_json::Value::as_str) {
+                            Some(spool_dir) => {
+                                assert!(payload.get("input_images").is_none_or(|images| {
+                                    images.as_array().is_none_or(|items| {
+                                        items.iter().all(|item| {
+                                            item.get("blob").is_some()
+                                                && item.get("bytes_base64").is_none()
+                                        })
+                                    })
+                                }));
+                                let blob = evohime_service_contract::spool::write_spool_blob(
+                                    std::path::Path::new(spool_dir),
+                                    "output-0.image",
+                                    &self.png,
+                                )
+                                .expect("spooled output is written");
+                                Ok(evohime_service_contract::ServiceResponse::InvokeResult {
+                                    request_id,
+                                    payload: serde_json::json!({
+                                        "outputs": [{
+                                            "mime_type": "image/png",
+                                            "width": 1,
+                                            "height": 1,
+                                            "blob": blob,
+                                        }],
+                                    }),
+                                })
+                            }
+                            None => {
+                                use base64::Engine;
+                                Ok(evohime_service_contract::ServiceResponse::InvokeResult {
+                                    request_id,
+                                    payload: serde_json::json!({
+                                        "outputs": [{
+                                            "mime_type": "image/png",
+                                            "width": 1,
+                                            "height": 1,
+                                            "bytes_base64": base64::engine::general_purpose::STANDARD
+                                                .encode(&self.png),
+                                        }],
+                                    }),
+                                })
+                            }
+                        }
+                    }
+                    _ => Ok(evohime_service_contract::ServiceResponse::Pong {
+                        contract_version: evohime_service_contract::SERVICE_CONTRACT_VERSION,
+                    }),
+                }
+            })
+        }
+    }
+
+    fn media_voice_registry(
+        png: Vec<u8>,
+        calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        input_image_calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    ) -> crate::module_registry::ModuleRegistry {
+        media_voice_registry_with_schema(png, calls, input_image_calls, true)
+    }
+
+    /// Тот же мок, но с выбором объявленной схемы: `spool_advertised = false`
+    /// воспроизводит старый сервис, который спул ещё не умеет.
+    fn media_voice_registry_with_schema(
+        png: Vec<u8>,
+        calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        input_image_calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        spool_advertised: bool,
+    ) -> crate::module_registry::ModuleRegistry {
+        let schema = || {
+            if spool_advertised {
+                serde_json::json!({
+                    "type": "object",
+                    "properties": { "spool_dir": { "type": "string" } }
+                })
+            } else {
+                serde_json::json!({ "type": "object" })
+            }
+        };
+        let registry = crate::module_registry::ModuleRegistry::new();
+        let descriptor = evohime_service_contract::ServiceDescriptor {
+            service_id: "media-voice".to_owned(),
+            version: "0.0.4".to_owned(),
+            contract_version: evohime_service_contract::SERVICE_CONTRACT_VERSION,
+            capabilities: vec![
+                evohime_service_contract::ServiceCapabilityDescriptor {
+                    name: "media.validate_image".to_owned(),
+                    description: "Mock validate_image".to_owned(),
+                    input_schema: schema(),
+                    required_permissions: vec!["media.read".to_owned()],
+                    supports_streaming: false,
+                },
+                evohime_service_contract::ServiceCapabilityDescriptor {
+                    name: "media.generate_image".to_owned(),
+                    description: "Mock generate_image".to_owned(),
+                    input_schema: schema(),
+                    required_permissions: vec!["media.generate".to_owned()],
+                    supports_streaming: false,
+                },
+            ],
+        };
+        registry
+            .register(
+                descriptor,
+                std::sync::Arc::new(MockMediaVoiceTransport {
+                    png,
+                    calls,
+                    input_image_calls,
+                }),
+            )
+            .expect("mock media-voice registers");
+        registry
+    }
+
+    /// Картинка, чей base64-вид не влезал бы в кадр контракта.
+    fn oversized_png_payload() -> Vec<u8> {
+        let size = 2 * evohime_service_contract::MAX_SERVICE_FRAME_BYTES;
+        let mut bytes = vec![0x5a_u8; size];
+        bytes[..8].copy_from_slice(b"\x89PNG\r\n\x1a\n");
+        bytes
+    }
+
     #[cfg(windows)]
     #[tokio::test]
     async fn generated_png_is_decoded_published_and_projected_as_metadata() {
@@ -333,117 +660,15 @@ mod tests {
                 input_image_calls: input_image_calls.clone(),
             }),
         ));
+        let spool_root =
+            std::env::temp_dir().join(format!("evohime-image-spool-{}", uuid::Uuid::now_v7()));
         let runtime = ImageGenerationRuntime::new(journal.clone(), gateway.clone())
-            .with_module_registry({
-                struct MockMediaVoiceTransport {
-                    png_base64: String,
-                    calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
-                    input_image_calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
-                }
-                impl crate::module_registry::ServiceTransport for MockMediaVoiceTransport {
-                    fn send(
-                        &self,
-                        request: evohime_service_contract::ServiceRequest,
-                    ) -> crate::module_registry::ServiceFuture<
-                        '_,
-                        Result<
-                            evohime_service_contract::ServiceResponse,
-                            evohime_service_contract::ServiceContractError,
-                        >,
-                    > {
-                        Box::pin(async move {
-                            match request {
-                                evohime_service_contract::ServiceRequest::Invoke {
-                                    request_id,
-                                    capability,
-                                    ..
-                                } if capability == "media.validate_image" => {
-                                    Ok(evohime_service_contract::ServiceResponse::InvokeResult {
-                                        request_id,
-                                        payload: serde_json::json!({
-                                            "mime_type": "image/png",
-                                            "width": 1,
-                                            "height": 1,
-                                            "sha256": "0".repeat(64),
-                                        }),
-                                    })
-                                }
-                                evohime_service_contract::ServiceRequest::Invoke {
-                                    request_id,
-                                    capability,
-                                    payload,
-                                    ..
-                                } if capability == "media.generate_image" => {
-                                    self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                                    let inputs = payload
-                                        .get("input_images")
-                                        .and_then(serde_json::Value::as_array)
-                                        .map(|items| items.len())
-                                        .unwrap_or(0);
-                                    let mask = usize::from(
-                                        payload
-                                            .get("mask_image")
-                                            .map(serde_json::Value::is_object)
-                                            .unwrap_or(false),
-                                    );
-                                    self.input_image_calls.fetch_add(
-                                        inputs + mask,
-                                        std::sync::atomic::Ordering::SeqCst,
-                                    );
-                                    Ok(evohime_service_contract::ServiceResponse::InvokeResult {
-                                        request_id,
-                                        payload: serde_json::json!({
-                                            "outputs": [{
-                                                "mime_type": "image/png",
-                                                "width": 1,
-                                                "height": 1,
-                                                "bytes_base64": self.png_base64,
-                                            }],
-                                        }),
-                                    })
-                                }
-                                _ => Ok(evohime_service_contract::ServiceResponse::Pong {
-                                    contract_version:
-                                        evohime_service_contract::SERVICE_CONTRACT_VERSION,
-                                }),
-                            }
-                        })
-                    }
-                }
-                let registry = crate::module_registry::ModuleRegistry::new();
-                let descriptor = evohime_service_contract::ServiceDescriptor {
-                    service_id: "media-voice".to_owned(),
-                    version: "0.0.4".to_owned(),
-                    contract_version: evohime_service_contract::SERVICE_CONTRACT_VERSION,
-                    capabilities: vec![
-                        evohime_service_contract::ServiceCapabilityDescriptor {
-                            name: "media.validate_image".to_owned(),
-                            description: "Mock validate_image".to_owned(),
-                            input_schema: serde_json::json!({ "type": "object" }),
-                            required_permissions: vec!["media.read".to_owned()],
-                            supports_streaming: false,
-                        },
-                        evohime_service_contract::ServiceCapabilityDescriptor {
-                            name: "media.generate_image".to_owned(),
-                            description: "Mock generate_image".to_owned(),
-                            input_schema: serde_json::json!({ "type": "object" }),
-                            required_permissions: vec!["media.generate".to_owned()],
-                            supports_streaming: false,
-                        },
-                    ],
-                };
-                registry
-                    .register(
-                        descriptor,
-                        std::sync::Arc::new(MockMediaVoiceTransport {
-                            png_base64: base64::engine::general_purpose::STANDARD.encode(&png),
-                            calls: calls.clone(),
-                            input_image_calls: input_image_calls.clone(),
-                        }),
-                    )
-                    .expect("mock media-voice registers");
-                registry
-            });
+            .with_spool_root(&spool_root)
+            .with_module_registry(media_voice_registry(
+                png.clone(),
+                calls.clone(),
+                input_image_calls.clone(),
+            ));
         let projection = runtime
             .start(
                 "client-image-test",
@@ -548,6 +773,7 @@ mod tests {
         drop(runtime);
         drop(journal);
         let _ = std::fs::remove_file(path);
+        let _ = std::fs::remove_dir_all(&spool_root);
     }
 
     #[cfg(windows)]
@@ -601,6 +827,154 @@ mod tests {
             .expect("cancelled job remains queryable");
         assert_eq!(projection.state, "cancelled");
         assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+        drop(runtime);
+        drop(journal);
+        let _ = std::fs::remove_file(path);
+    }
+
+    /// Входное изображение крупнее кадра контракта (1 МиБ) обязано доезжать до
+    /// сервиса через спул: раньше base64-полезная нагрузка не проходила
+    /// `encode_frame`, и заявка падала с `input_decode_failed`.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn oversized_input_image_crosses_the_service_frame_through_the_spool() {
+        let path = std::env::temp_dir().join(format!(
+            "evohime-image-spool-input-{}.db",
+            uuid::Uuid::now_v7()
+        ));
+        let journal = crate::EventJournal::open(&path).expect("journal opens");
+        let png = oversized_png_payload();
+        assert!(
+            png.len() > evohime_service_contract::MAX_SERVICE_FRAME_BYTES,
+            "the input must exceed one contract frame"
+        );
+        let spool_root = std::env::temp_dir().join(format!(
+            "evohime-image-spool-input-{}",
+            uuid::Uuid::now_v7()
+        ));
+        // Сначала публикуем крупный вход как артефакт, затем просим Edit.
+        // Провайдер возвращает маленький валидный PNG, а вход обязан быть
+        // крупным: проверяется именно путь передачи входных байтов.
+        let output_png = {
+            use base64::Engine;
+            base64::engine::general_purpose::STANDARD
+                .decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADUlEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC")
+                .expect("test PNG decodes from base64")
+        };
+        let admin = ImageGenerationRuntime::new(
+            journal.clone(),
+            std::sync::Arc::new(evohime_model_gateway::ModelGateway::from_provider(
+                std::sync::Arc::new(TestImageProvider {
+                    png: output_png.clone(),
+                    calls: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+                    input_image_calls: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+                }),
+            )),
+        )
+        .with_module_registry(media_voice_registry(
+            output_png,
+            std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        ))
+        .with_spool_root(&spool_root);
+        let locator = {
+            let database = journal.database().lock().await;
+            let store =
+                evohime_local_storage::domains::workflow::ArtifactStore::new(database.connection());
+            store
+                .offload_bytes(
+                    "image_input",
+                    "client-spool-test",
+                    "client-spool-test",
+                    &png,
+                    evohime_context_budget::item::Privacy::Workspace,
+                    image_now_ms(),
+                )
+                .expect("input artifact is published")
+                .reference
+                .locator
+        };
+        let projection = admin
+            .start(
+                "client-spool-test",
+                ImageGenerationRequest {
+                    job_id: "image-job-spool".into(),
+                    idempotency_key: "image-job-spool".into(),
+                    operation: ImageOutputOperation::Edit,
+                    prompt: "make it blue".into(),
+                    width: 1,
+                    height: 1,
+                    count: 1,
+                    mime_type: "image/png".into(),
+                    deadline_ms: None,
+                    input_images: vec![ImageArtifactInput {
+                        locator,
+                        mime_type: "image/png".into(),
+                        artifact_kind: "image_input".into(),
+                    }],
+                    mask_image: None,
+                },
+            )
+            .await
+            .expect("a multi-megabyte input must not be rejected by the frame size");
+        assert_eq!(projection.state, "completed");
+        drop(admin);
+        drop(journal);
+        let _ = std::fs::remove_file(path);
+        let _ = std::fs::remove_dir_all(&spool_root);
+    }
+
+    /// Новый Core обязан работать со старым `media-voice`, который спул ещё не
+    /// объявляет: модули обновляются независимо, и «обновить сервис раньше
+    /// ядра» не должно ломать создание картинок.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn legacy_service_without_spool_still_generates() {
+        let path =
+            std::env::temp_dir().join(format!("evohime-image-legacy-{}.db", uuid::Uuid::now_v7()));
+        let journal = crate::EventJournal::open(&path).expect("journal opens");
+        use base64::Engine;
+        let png = base64::engine::general_purpose::STANDARD
+            .decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADUlEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC")
+            .expect("test PNG decodes from base64");
+        let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let runtime = ImageGenerationRuntime::new(
+            journal.clone(),
+            std::sync::Arc::new(evohime_model_gateway::ModelGateway::from_provider(
+                std::sync::Arc::new(TestImageProvider {
+                    png: png.clone(),
+                    calls: calls.clone(),
+                    input_image_calls: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+                }),
+            )),
+        )
+        .with_module_registry(media_voice_registry_with_schema(
+            png,
+            calls.clone(),
+            std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            false,
+        ));
+        let projection = runtime
+            .start(
+                "client-legacy-test",
+                ImageGenerationRequest {
+                    job_id: "image-job-legacy".into(),
+                    idempotency_key: "image-job-legacy".into(),
+                    operation: ImageOutputOperation::Generate,
+                    prompt: "a single pixel".into(),
+                    width: 1,
+                    height: 1,
+                    count: 1,
+                    mime_type: "image/png".into(),
+                    deadline_ms: None,
+                    input_images: Vec::new(),
+                    mask_image: None,
+                },
+            )
+            .await
+            .expect("a legacy service without spool support still completes");
+        assert_eq!(projection.state, "completed");
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
         drop(runtime);
         drop(journal);
         let _ = std::fs::remove_file(path);
@@ -868,6 +1242,7 @@ pub struct ImageGenerationRuntime {
     verified_artifacts: std::sync::Arc<std::sync::Mutex<std::collections::HashSet<(String, u64)>>>,
     slots: std::sync::Arc<tokio::sync::Semaphore>,
     module_registry: Option<crate::module_registry::ModuleRegistry>,
+    spool_root: std::path::PathBuf,
 }
 
 impl ImageGenerationRuntime {
@@ -898,7 +1273,21 @@ impl ImageGenerationRuntime {
             )),
             slots: std::sync::Arc::new(tokio::sync::Semaphore::new(4)),
             module_registry: None,
+            spool_root: crate::paths::get_data_directory()
+                .join("runtime")
+                .join("media-spool"),
         }
+    }
+
+    /// Переопределяет корень каталогов обмена (тесты и диагностика).
+    pub fn with_spool_root(mut self, spool_root: impl Into<std::path::PathBuf>) -> Self {
+        self.spool_root = spool_root.into();
+        self
+    }
+
+    /// Создаёт пустой каталог обмена внутри корня рантайма.
+    fn new_spool(&self) -> Result<MediaSpool, ImageValidationError> {
+        MediaSpool::create(&self.spool_root)
     }
 
     /// Attaches the runtime [`crate::module_registry::ModuleRegistry`] used to
@@ -911,25 +1300,64 @@ impl ImageGenerationRuntime {
         self
     }
 
+    /// Сообщает, объявил ли модуль `media-voice` спул-обмен в схеме
+    /// возможности. Это и есть согласование протокола: модули обновляются
+    /// независимо, и новый Core обязан уметь работать со старым сервисом.
+    fn service_supports_spool(&self, capability: &str) -> bool {
+        let Some(registry) = &self.module_registry else {
+            return false;
+        };
+        registry
+            .capability(capability)
+            .and_then(|descriptor| {
+                descriptor
+                    .input_schema
+                    .get("properties")
+                    .and_then(|properties| {
+                        properties.get(evohime_service_contract::spool::SPOOL_DIR_PROPERTY)
+                    })
+                    .map(|_| ())
+            })
+            .is_some()
+    }
+
     async fn validate_image_via_service(
         &self,
         declared_mime: &str,
         bytes: Vec<u8>,
     ) -> Result<ValidatedImage, ImageValidationError> {
-        use base64::Engine;
         let mime = validate_header(declared_mime, &bytes)?;
         let Some(registry) = &self.module_registry else {
             return Err(ImageValidationError::DecoderUnavailable);
         };
-        let bytes_base64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
+        let spool = self.new_spool()?;
+        let spool_supported = self.service_supports_spool("media.validate_image");
+        let payload = if spool_supported {
+            let blob = spool.write(&bytes)?;
+            // Путь обязан быть UTF-8: JSON-кадр не может нести байты пути, а
+            // молчаливая потеря символов увела бы сервис в чужой каталог.
+            let spool_dir = spool
+                .path()
+                .to_str()
+                .ok_or(ImageValidationError::DecoderUnavailable)?;
+            serde_json::json!({
+                "declared_mime": declared_mime,
+                "spool_dir": spool_dir,
+                "blob": blob,
+            })
+        } else {
+            // Старый сервис без спула: встроенный base64 в пределах кадра.
+            use base64::Engine;
+            serde_json::json!({
+                "declared_mime": declared_mime,
+                "bytes_base64": base64::engine::general_purpose::STANDARD.encode(&bytes),
+            })
+        };
         let response = registry
             .invoke_if_ready(
                 format!("media-validate-{}", crate::sha256_hex(&bytes)),
                 "media.validate_image",
-                serde_json::json!({
-                    "declared_mime": declared_mime,
-                    "bytes_base64": bytes_base64,
-                }),
+                payload,
                 None,
                 |_| Ok(()),
             )
@@ -1260,6 +1688,11 @@ impl ImageGenerationRuntime {
     /// `evohime-media-voice` (план 203.1): провайдерский вызов и валидация
     /// вывода выполняются в сервисе, ядро владеет только durable-состоянием
     /// заявки и публикацией артефактов.
+    ///
+    /// Байты изображений идут через [`MediaSpool`], а не внутри кадра: кадр
+    /// сервисного контракта ограничен `1 МиБ`, одно изображение — `8 МиБ`.
+    /// Старый сервис без спула (модули обновляются независимо) принимает
+    /// base64 внутри кадра; такой обмен остаётся ограничен размером кадра.
     async fn generate_via_service(
         &self,
         request: &ImageGenerationRequest,
@@ -1267,18 +1700,51 @@ impl ImageGenerationRuntime {
         inputs: &[(String, Vec<u8>)],
         mask_index: Option<usize>,
     ) -> Result<Vec<ServiceValidatedOutput>, ImageGenerationError> {
-        use base64::Engine;
-        let encode = |bytes: &[u8]| base64::engine::general_purpose::STANDARD.encode(bytes);
+        let spool_supported = self.service_supports_spool("media.generate_image");
+        // Старый сервис принимает байты только внутри кадра. Отправлять ему
+        // base64 заведомо больше лимита — гарантированный сбой транспорта,
+        // поэтому причина называется честно, а не как неизвестный исход.
+        if !spool_supported {
+            let encoded_bytes: usize = inputs.iter().map(|(_, bytes)| bytes.len()).sum();
+            if encoded_bytes.saturating_mul(4) / 3 + 64 > MAX_SERVICE_FRAME_BYTES_FOR_LEGACY {
+                return Err(ImageGenerationError::Unsupported(
+                    "media_service_spool_unavailable",
+                ));
+            }
+        }
+        // Каталог обмена нужен только при спул-протоколе: старый сервис берёт
+        // байты из кадра, и создавать для него каталог было бы мусором.
+        let spool = if spool_supported {
+            Some(
+                self.new_spool()
+                    .map_err(|_| ImageGenerationError::InvalidRequest("media_spool_unavailable"))?,
+            )
+        } else {
+            None
+        };
+        let write_input =
+            |mime: &String, bytes: &Vec<u8>| -> Result<serde_json::Value, ImageGenerationError> {
+                if let Some(spool) = spool.as_ref() {
+                    let blob = spool.write(bytes).map_err(|_| {
+                        ImageGenerationError::InvalidRequest("media_spool_unavailable")
+                    })?;
+                    return Ok(serde_json::json!({ "mime_type": mime, "blob": blob }));
+                }
+                use base64::Engine;
+                Ok(serde_json::json!({
+                    "mime_type": mime,
+                    "bytes_base64": base64::engine::general_purpose::STANDARD.encode(bytes),
+                }))
+            };
         let input_images = inputs[..mask_index.unwrap_or(inputs.len())]
             .iter()
-            .map(|(mime, bytes)| {
-                serde_json::json!({ "mime_type": mime, "bytes_base64": encode(bytes) })
-            })
-            .collect::<Vec<_>>();
-        let mask_image = mask_index.and_then(|index| inputs.get(index)).map(
-            |(mime, bytes)| serde_json::json!({ "mime_type": mime, "bytes_base64": encode(bytes) }),
-        );
-        let payload = serde_json::json!({
+            .map(|(mime, bytes)| write_input(mime, bytes))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mask_image = mask_index
+            .and_then(|index| inputs.get(index))
+            .map(|(mime, bytes)| write_input(mime, bytes))
+            .transpose()?;
+        let mut payload = serde_json::json!({
             "route": self.route_id,
             "operation": request.operation,
             "prompt": request.prompt,
@@ -1291,6 +1757,15 @@ impl ImageGenerationRuntime {
             "input_images": input_images,
             "mask_image": mask_image,
         });
+        if let Some(spool) = spool.as_ref() {
+            let spool_dir = spool
+                .path()
+                .to_str()
+                .ok_or(ImageGenerationError::InvalidRequest(
+                    "media_spool_unavailable",
+                ))?;
+            payload["spool_dir"] = serde_json::Value::String(spool_dir.to_owned());
+        }
         let request_id = format!(
             "media-generate-{}",
             crate::sha256_hex(payload.to_string().as_bytes())
@@ -1323,6 +1798,9 @@ impl ImageGenerationRuntime {
                     "provider_output_bytes_limit" => "provider_output_bytes_limit",
                     "provider_output_count_mismatch" => "provider_output_count_mismatch",
                     "provider_output_validation_failed" => "provider_output_validation_failed",
+                    // Каталог обмена недоступен — локальная ошибка исполнения,
+                    // а не неопределённый исход провайдера.
+                    "media_spool_unavailable" => "media_spool_unavailable",
                     _ => return Err(ImageGenerationError::UnknownOutcome),
                 };
                 return Err(ImageGenerationError::InvalidRequest(reason));
@@ -1337,6 +1815,11 @@ impl ImageGenerationRuntime {
             .get("outputs")
             .and_then(serde_json::Value::as_array)
             .ok_or(ImageGenerationError::UnknownOutcome)?;
+        if outputs.len() > MAX_SPOOL_BLOBS {
+            return Err(ImageGenerationError::InvalidRequest(
+                "provider_output_count_mismatch",
+            ));
+        }
         let mut validated = Vec::with_capacity(outputs.len());
         for output in outputs {
             let mime_type = output
@@ -1353,15 +1836,29 @@ impl ImageGenerationRuntime {
                 .and_then(serde_json::Value::as_u64)
                 .and_then(|value| u32::try_from(value).ok())
                 .ok_or(ImageGenerationError::UnknownOutcome)?;
-            let bytes_base64 = output
-                .get("bytes_base64")
-                .and_then(serde_json::Value::as_str)
-                .ok_or(ImageGenerationError::UnknownOutcome)?;
-            let bytes = base64::engine::general_purpose::STANDARD
-                .decode(bytes_base64)
-                .map_err(|_| {
-                    ImageGenerationError::InvalidRequest("provider_output_decode_failed")
-                })?;
+            let bytes = match output.get("blob") {
+                Some(value) => {
+                    let reference: SpoolBlobRef = serde_json::from_value(value.clone())
+                        .map_err(|_| ImageGenerationError::UnknownOutcome)?;
+                    let spool = spool.as_ref().ok_or(ImageGenerationError::UnknownOutcome)?;
+                    spool.read(&reference).map_err(|_| {
+                        ImageGenerationError::InvalidRequest("provider_output_decode_failed")
+                    })?
+                }
+                // Старый сервис без спула возвращает байты прямо в кадре.
+                None => {
+                    use base64::Engine;
+                    let encoded = output
+                        .get("bytes_base64")
+                        .and_then(serde_json::Value::as_str)
+                        .ok_or(ImageGenerationError::UnknownOutcome)?;
+                    base64::engine::general_purpose::STANDARD
+                        .decode(encoded)
+                        .map_err(|_| {
+                            ImageGenerationError::InvalidRequest("provider_output_decode_failed")
+                        })?
+                }
+            };
             validated.push(ServiceValidatedOutput {
                 mime_type: mime_type.to_owned(),
                 width,

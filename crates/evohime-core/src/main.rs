@@ -496,6 +496,9 @@ async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             recovered,
             "image generation recovery completed before IPC startup"
         );
+        // Каталоги обмена переживают аварию Core: подчищаем всё, что старше
+        // часа, чтобы брошенные картинки не лежали на диске.
+        evohime_core::image_generation::prune_media_spool(std::time::Duration::from_secs(3600));
     }
     let workflow_recovery = bridge
         .recover_workflow_runs_on_startup()
