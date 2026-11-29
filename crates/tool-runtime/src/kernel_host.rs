@@ -1,4 +1,4 @@
-//! Kernel host contract used by the declared `analysis_run` tool.
+//! Kernel host contract used by the declared `run_analysis` tool.
 //!
 //! The tool runtime only knows this trait and the bounded request/result
 //! vocabulary below. Session ownership, admission, limits, idempotency and

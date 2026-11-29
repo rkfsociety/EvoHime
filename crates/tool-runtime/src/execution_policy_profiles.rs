@@ -124,7 +124,7 @@ impl ExecutionPolicyProfile {
     /// assert!(profile.validate().is_ok());
     /// ```
     pub fn default_for(tool: &str) -> Result<Self, ExecutionPolicyError> {
-        if !matches!(tool, "bash" | "script_execute") {
+        if !matches!(tool, "bash" | "run_script") {
             return Err(ExecutionPolicyError::UnsupportedTool);
         }
         Ok(Self {
@@ -304,7 +304,7 @@ pub fn validate_process_egress(program: &str, args: &[String]) -> Result<(), Exe
 /// Screens script arguments with the same egress markers as a direct command.
 ///
 /// [`validate_program_name`] deliberately bans shell interpreters for
-/// `bash`. `script_execute` instead picks its interpreter from a
+/// `bash`. `run_script` instead picks its interpreter from a
 /// closed allow-list, so the binary is not caller-selected; only the arguments
 /// still need the bounded secret-exfiltration check.
 pub fn validate_script_arguments(args: &[String]) -> Result<(), ExecutionPolicyError> {

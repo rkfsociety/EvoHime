@@ -51,6 +51,8 @@ const NAMESPACED_TOOL_FAMILIES: &[(&str, &str)] = &[
     ("filesystem", "grep"),
     ("filesystem", "glob"),
     ("filesystem", "list_dir"),
+    ("analysis", "run_analysis"),
+    ("script", "run_script"),
     ("filesystem", "file_delete"),
     ("filesystem", "file_move"),
     ("filesystem", "file_copy"),
@@ -70,7 +72,7 @@ pub fn builtin_input_schema(tool_id: &str) -> Value {
     match tool_id {
         // Declared kernel surface keeps one source of truth: the tool module
         // owns the schema, and the manifest derives it instead of a stub.
-        "analysis_run" => crate::tools::analysis::input_schema(),
+        "run_analysis" => crate::tools::analysis::input_schema(),
         "eva_workspace_read_file" => object(
             serde_json::json!({"path":string("Path relative to the isolated Eva workspace")}),
             &["path"],
@@ -444,7 +446,7 @@ pub fn builtin_input_schema(tool_id: &str) -> Value {
             ],
             "additionalProperties": false
         }),
-        "script_execute" => object(
+        "run_script" => object(
             serde_json::json!({
                 "interpreter": {"type":"string","enum":crate::tools::script::interpreter_ids(),"description":"Interpreter to run the script with"},
                 "script": string("Workspace-relative path to the script file"),
@@ -921,6 +923,8 @@ mod tests {
         assert_eq!(tool_namespace("grep"), "filesystem");
         assert_eq!(tool_namespace("glob"), "filesystem");
         assert_eq!(tool_namespace("list_dir"), "filesystem");
+        assert_eq!(tool_namespace("run_analysis"), "analysis");
+        assert_eq!(tool_namespace("run_script"), "script");
         assert_eq!(tool_namespace("file_move"), "filesystem");
         assert_eq!(tool_namespace("mkdir"), "filesystem");
         assert_eq!(tool_namespace("bash"), "shell");

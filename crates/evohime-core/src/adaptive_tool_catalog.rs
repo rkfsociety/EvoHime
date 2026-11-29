@@ -458,9 +458,9 @@ const CROSS_LINGUAL_PREFIXES: &[(&str, &[&str])] = &[
     ("консол", &["shell", "execute", "bash"]),
     ("выполн", &["execute", "run", "bash"]),
     ("запуст", &["run", "execute", "start", "bash", "cargo_test"]),
-    ("скрипт", &["script", "scripts", "script_execute"]),
-    ("пайтон", &["script", "python", "script_execute"]),
-    ("питон", &["script", "python", "script_execute"]),
+    ("скрипт", &["script", "scripts", "run_script"]),
+    ("пайтон", &["script", "python", "run_script"]),
+    ("питон", &["script", "python", "run_script"]),
     ("процесс", &["process", "run", "bash"]),
     (
         "программ",
@@ -582,8 +582,8 @@ const CROSS_LINGUAL_PREFIXES: &[(&str, &[&str])] = &[
         &["workflow", "workflow_catalog", "workflow_start"],
     ),
     ("шаблон", &["workflow", "template", "workflow_catalog"]),
-    ("анализ", &["analysis", "computation", "analysis_run"]),
-    ("вычисл", &["analysis", "computation", "analysis_run"]),
+    ("анализ", &["analysis", "computation", "run_analysis"]),
+    ("вычисл", &["analysis", "computation", "run_analysis"]),
 ];
 
 #[cfg(test)]
@@ -732,7 +732,7 @@ mod tests {
     fn realistic_catalog() -> ToolCatalogProjection {
         build_projection(
             &[
-                manifest("analysis_run", "Run one bounded computation"),
+                manifest("run_analysis", "Run one bounded computation"),
                 manifest("app_list", "List the applications that app_open can open"),
                 manifest("app_open", "Open a desktop application"),
                 manifest("archive_create", "Create a tar.gz or zip archive"),
@@ -774,7 +774,7 @@ mod tests {
             Some("git_log")
         );
         assert!(result.selected_ids.contains(&"git_show".to_string()));
-        assert!(!result.selected_ids.contains(&"analysis_run".to_string()));
+        assert!(!result.selected_ids.contains(&"run_analysis".to_string()));
     }
 
     #[test]

@@ -9,7 +9,7 @@
 `grep`, `glob`, `bash`, `web_fetch`), а не длинные внутренние префиксы.
 Доменные инструменты сохраняют свои имена: `git_*`, `cargo_*`, `memory_search`,
 `goal_*`, `workflow_*`, `browser_*`, `archive_*`, `logs_*`, `mcp_call`,
-`agent_run`, `script_execute`.
+`agent_run`, `run_script`.
 
 ## 1. Почему вызов отклоняется
 
@@ -44,7 +44,7 @@ git_commit        {"message":"...","paths":["a/b.rs"]}           # только 
 bash              {"program":"git","args":["diff","--check"],"cwd":"."}
 bash              {"command":"cd scripts && cargo test"}
 web_fetch         {"url":"https://example.com"}
-script_execute    {"interpreter":"powershell","script":"scripts/check.ps1","args":["-Verbose"],"cwd":"."}
+run_script        {"interpreter":"powershell","script":"scripts/check.ps1","args":["-Verbose"],"cwd":"."}
 ```
 
 Имя инструмента — канонический id с разделителем `_`; точки в нём не
@@ -63,7 +63,7 @@ provider-запрос без преобразований.
 `bash` — единственный инструмент запуска команд: он принимает либо `program`
 + `args`, либо строку `command` (с необязательным префиксом `cd dir && ...`).
 Прежние `shell_execute` и `process_run` из каталога модели удалены; скрипты
-`.ps1`/`.py`/`.js` запускаются только через `script_execute`.
+`.ps1`/`.py`/`.js` запускаются только через `run_script`.
 
 `git_diff` принимает только `path`. Поля `reference` и `stat_only`
 принадлежат `git_show`; `git_diff` отклоняет их с `InvalidInput`, а не
@@ -88,7 +88,7 @@ provider-запрос без преобразований.
 умолчанию: без ripgrep `regex: true` возвращает `InvalidInput`, поэтому для
 регулярных выражений проверяй наличие `rg` заранее.
 
-`script_execute` запускает скрипт-файл из воркспейса интерпретатором из
+`run_script` запускает скрипт-файл из воркспейса интерпретатором из
 allow-list: `powershell` (pwsh с fallback на powershell), `python` или
 `node`. Скрипт передаётся только файлом (позиционный путь, семантика
 `-File` для PowerShell), инлайн-код запрещён: ключи `-Command`, `-c`, `-e`

@@ -811,15 +811,17 @@ fn is_mutation_tool(name: &str) -> bool {
     // `agent_run` делегирует bounded-задачу в отдельный backend. Сам вызов не
     // меняет workspace и не должен исчезать из read-only loadout только из-за
     // слова `run`; дочерний backend повторно проверяет свои capabilities.
-    if name == "agent_run" {
+    // `run_analysis` тоже считает только по переданным аргументам и не меняет
+    // workspace, хотя в имени есть слово `run`.
+    if matches!(name, "agent_run" | "run_analysis") {
         return false;
     }
 
     // Short canonical ids no longer spell their effect out (`edit`, `bash`,
     // `mkdir`, `file_move`), so the mutation set is declared explicitly. The
-    // marker list below still covers the namespaced ids (`git_commit`,
-    // `cargo_build`, `script_execute`) and any catalog tool that keeps an
-    // effect word.
+    // marker list below still covers action-named ids (`git_commit`,
+    // `cargo_build`, `run_script`) and any catalog tool that keeps an effect
+    // word.
     const MUTATION_TOOL_IDS: [&str; 8] = [
         "write",
         "edit",
@@ -828,7 +830,7 @@ fn is_mutation_tool(name: &str) -> bool {
         "file_copy",
         "mkdir",
         "bash",
-        "script_execute",
+        "run_script",
     ];
     if MUTATION_TOOL_IDS.contains(&name) {
         return true;
@@ -1574,6 +1576,13 @@ mod tests {
             .expect("mutation tool selected");
         assert!(write.approval_required);
         assert!(write.permission_label.contains("approval"));
+    }
+
+    #[test]
+    fn run_analysis_is_read_only_despite_the_run_marker() {
+        assert!(!is_mutation_tool("run_analysis"));
+        assert!(!is_mutation_tool("agent_run"));
+        assert!(is_mutation_tool("run_script"));
     }
 
     #[test]

@@ -851,7 +851,7 @@ impl ToolRegistry {
     /// Attaches the Core-owned analysis kernel host to this registry.
     ///
     /// The builder keeps existing constructors source-compatible: a registry
-    /// without a host still registers `analysis_run`, but every call fails
+    /// without a host still registers `run_analysis`, but every call fails
     /// closed with `analysis_kernel_unavailable` instead of executing in
     /// process. `Clone` preserves the host because it is an `Arc`.
     pub fn with_kernel_host(mut self, host: std::sync::Arc<dyn crate::KernelHost>) -> Self {

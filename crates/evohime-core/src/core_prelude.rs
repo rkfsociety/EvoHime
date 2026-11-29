@@ -88,7 +88,7 @@ pub(crate) const FULL_ACCESS_WORKING_SET: &[&str] = &[
     "mkdir",
     "file_stat",
     TOOL_BASH,
-    "script_execute",
+    "run_script",
     "git_status",
     "git_diff",
     "git_commit",
@@ -622,9 +622,9 @@ pub(crate) fn catalog_preflight_input(tool_name: &str) -> serde_json::Value {
             "patch": "--- a/.\n+++ b/.\n@@\n",
             "expected_hash": "0000000000000000000000000000000000000000000000000000000000000000"
         }),
-        // Probe input must satisfy the declared `analysis_run` schema, otherwise
+        // Probe input must satisfy the declared `run_analysis` schema, otherwise
         // the side-effect-free kernel tool drops out of the authorized snapshot.
-        "analysis_run" => serde_json::json!({
+        "run_analysis" => serde_json::json!({
             "operation": "json_parse",
             "args": "{}"
         }),
@@ -640,9 +640,9 @@ pub(crate) fn catalog_preflight_input(tool_name: &str) -> serde_json::Value {
             serde_json::json!({})
         }
         "eva_workspace_git_commit" => serde_json::json!({ "message": "probe" }),
-        // Probe input matches the declared `script_execute` schema; preflight
+        // Probe input matches the declared `run_script` schema; preflight
         // resolves policy only and never starts the interpreter.
-        "script_execute" => serde_json::json!({
+        "run_script" => serde_json::json!({
             "interpreter": "powershell",
             "script": "."
         }),
@@ -739,7 +739,7 @@ pub(crate) fn adaptive_catalog_query(prompt: &str, mutation_intent: bool) -> Str
         query.push_str(&WORKFLOW_TOOL_IDS.join(" "));
     }
     if request_mentions_scripts(prompt) {
-        query.push_str(" script_execute");
+        query.push_str(" run_script");
     }
     if mutation_intent {
         query.push_str(" read write edit mkdir bash");
@@ -1235,7 +1235,7 @@ pub(crate) fn classify_shell_verification(
 }
 
 /// Classifies verification outcomes across both `bash` and structured
-/// verification tools (`script_execute`, `cargo_test`, `cargo_check`,
+/// verification tools (`run_script`, `cargo_test`, `cargo_check`,
 /// `cargo_clippy`, `cargo_build`, `cargo_fmt`).
 pub(crate) fn classify_tool_verification(
     tool_name: &str,
@@ -1244,7 +1244,7 @@ pub(crate) fn classify_tool_verification(
 ) -> (Option<bool>, Option<bool>) {
     match tool_name {
         TOOL_BASH => classify_shell_verification(arguments, outcome),
-        "script_execute" => {
+        "run_script" => {
             let input = serde_json::from_str::<serde_json::Value>(arguments)
                 .unwrap_or(serde_json::Value::Null);
             let script = input
@@ -1359,7 +1359,7 @@ pub(crate) fn delivery_next_step_for_agent(
     } else if !progress.mutation_done && requirements.mutation {
         "НЕМЕДЛЕННО внеси требуемое изменение через edit или write (если для expected_hash или уточнения текста нужно сначала прочитать целевой файл через read — прочитай его и сразу внеси правку). Не пиши отчёт и не задавай вопросов."
     } else if !progress.verification_done && requirements.verification {
-        "НЕМЕДЛЕННО выполни проверку: для прямых команд (например git diff --check или cargo) используй bash с полным JSON-объектом, а для скриптов проверки (.ps1/.py/.js) — script_execute. Не запускай интерпретаторы через bash и не пиши отчёт."
+        "НЕМЕДЛЕННО выполни проверку: для прямых команд (например git diff --check или cargo) используй bash с полным JSON-объектом, а для скриптов проверки (.ps1/.py/.js) — run_script. Не запускай интерпретаторы через bash и не пиши отчёт."
     } else if !progress.commit_done && requirements.commit {
         "НЕМЕДЛЕННО вызови git_commit с task-only сообщением и явным списком paths текущей задачи. Не пиши отчёт."
     } else {

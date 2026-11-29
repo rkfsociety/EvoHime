@@ -15,7 +15,7 @@
 
 const TOOL_LABELS: Record<string, string> = {
   agent_run: 'Запускаю подзадачу',
-  analysis_run: 'Считаю во встроенном вычислителе',
+  run_analysis: 'Считаю во встроенном вычислителе',
   bash: 'Выполняю команду',
   browser_extract: 'Извлекаю данные со страницы',
   browser_open: 'Открываю страницу',
@@ -78,7 +78,7 @@ const TOOL_LABELS: Record<string, string> = {
   memory_search: 'Ищу в памяти',
   mkdir: 'Создаю папку',
   read: 'Читаю файл',
-  script_execute: 'Запускаю скрипт',
+  run_script: 'Запускаю скрипт',
   web_fetch: 'Запрашиваю данные по сети',
   write: 'Записываю файл'
 }
@@ -122,6 +122,10 @@ function canonicalToolId(id: string): string {
       return 'bash'
     case 'http':
       return 'web_fetch'
+    case 'script':
+      return action === 'execute' ? 'run_script' : normalized
+    case 'analysis':
+      return action === 'run' ? 'run_analysis' : normalized
     default:
       return normalized
   }

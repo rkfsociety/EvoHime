@@ -1118,7 +1118,7 @@ fn set_all_modes_never_touches_microphone_listen() {
 }
 
 #[test]
-fn script_execute_defaults_to_ask_and_serializes_snake_case() {
+fn script_permission_defaults_to_ask_and_serializes_snake_case() {
     block_on(async {
         let engine = PermissionEngine::new();
         assert_eq!(
@@ -1131,6 +1131,7 @@ fn script_execute_defaults_to_ask_and_serializes_snake_case() {
             PermissionDecision::NeedsApproval
         );
     });
+    // This is the serialized Permission variant, not the `run_script` tool id.
     assert_eq!(
         serde_json::to_string(&Permission::ScriptExecute).unwrap(),
         "\"script_execute\""

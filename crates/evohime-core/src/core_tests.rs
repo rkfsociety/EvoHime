@@ -286,16 +286,16 @@ mod tests {
         );
         // The declared kernel tool must stay in the authorized snapshot: its
         // probe input has to satisfy the same schema the model sees.
-        let analysis_probe = super::catalog_preflight_input("analysis_run");
+        let analysis_probe = super::catalog_preflight_input("run_analysis");
         assert_eq!(
             analysis_probe,
             serde_json::json!({ "operation": "json_parse", "args": "{}" })
         );
-        let schema = evohime_tool_runtime::builtin_input_schema("analysis_run");
-        let compiled = jsonschema::validator_for(&schema).expect("analysis_run schema compiles");
+        let schema = evohime_tool_runtime::builtin_input_schema("run_analysis");
+        let compiled = jsonschema::validator_for(&schema).expect("run_analysis schema compiles");
         assert!(
             compiled.validate(&analysis_probe).is_ok(),
-            "catalog probe must satisfy the declared analysis_run schema"
+            "catalog probe must satisfy the declared run_analysis schema"
         );
         // edit must stay in the authorized snapshot too: an
         // existing-file edit is impossible without it, and a probe rejected by
@@ -814,7 +814,7 @@ mod tests {
         );
         assert_eq!(
             super::classify_tool_verification(
-                "script_execute",
+                "run_script",
                 r#"{"interpreter":"powershell","script":"scripts/documentation.tests.ps1"}"#,
                 &success,
             ),
@@ -822,7 +822,7 @@ mod tests {
         );
         assert_eq!(
             super::classify_tool_verification(
-                "script_execute",
+                "run_script",
                 r#"{"interpreter":"powershell","script":"scripts/pre-push-check.ps1"}"#,
                 &failed,
             ),
@@ -830,7 +830,7 @@ mod tests {
         );
         assert_eq!(
             super::classify_tool_verification(
-                "script_execute",
+                "run_script",
                 r#"{"interpreter":"python","script":"scripts/generate.py"}"#,
                 &success,
             ),

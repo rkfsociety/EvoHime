@@ -9,12 +9,12 @@ use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
 /// Registry identifier for workspace script execution.
-pub const NAME: &str = "script_execute";
+pub const NAME: &str = "run_script";
 /// Short user-facing summary shown in tool catalogs.
 pub const DESCRIPTION: &str = "Run a workspace script with an allow-listed interpreter (PowerShell, Python or Node); the script file must already exist in the workspace";
 /// Permission required before a script interpreter may be started.
 pub const PERMISSIONS: &[Permission] = &[Permission::ScriptExecute];
-/// Maximum execution deadline accepted by the registry for `script_execute`.
+/// Maximum execution deadline accepted by the registry for `run_script`.
 pub const TIMEOUT: Duration =
     Duration::from_millis(crate::execution_policy_profiles::MAX_TIMEOUT_MS);
 /// Maximum size of a script file this tool will execute.

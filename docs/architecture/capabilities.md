@@ -73,12 +73,12 @@ Builtin manifests материализуются один раз при реги
 переиспользуются registry-кэшем для loadout, preflight и IPC-выдачи; изменение
 регистрации заменяет соответствующую запись кэша.
 
-### `script_execute`: скрипты под контролем
+### `run_script`: скрипты под контролем
 
 Прямой запуск программ (`bash`) не проводит команды через оболочку:
 интерпретаторы (`cmd`, `pwsh`, `python`, `node` и остальные) заблокированы
 политикой `validate_program_name`. Запуск скриптов выделен в отдельный
-инструмент `script_execute` с собственным правом `ScriptExecute`
+инструмент `run_script` с собственным правом `ScriptExecute`
 (по умолчанию `Ask`):
 
 - интерпретатор выбирается из allow-list — `powershell` (`pwsh` с fallback
@@ -95,7 +95,7 @@ Builtin manifests материализуются один раз при реги
 - retired-инструменты `browser_session_*` остаются зарегистрированными ради
   сохранённых вызовов, но не попадают в каталог модели: их dispatch всегда
   возвращает `legacy_disabled`, поэтому предлагать их бессмысленно;
-- `bash`, `eva_workspace_run_command` и `script_execute`
+- `bash`, `eva_workspace_run_command` и `run_script`
   классифицируются как риск `High`.
 
 Установленные toolkit-версии хранятся в SQLite `toolkit_versions`, переходы и
@@ -189,10 +189,10 @@ authority: Core владеет `AnalysisKernelSessionV1`, лимитами, obje
 ephemeral и не сериализуется. Лимиты включают lifetime/idle timeout, request
 rate и output budget; чувствительные inline markers fail-closed.
 
-### Declared agent surface: `analysis_run`
+### Declared agent surface: `run_analysis`
 
 Агент не получает доступ к `KernelRuntime` напрямую. Единственный путь —
-объявленный инструмент `analysis_run` в `crates/tool-runtime`, чья схема и
+объявленный инструмент `run_analysis` в `crates/tool-runtime`, чья схема и
 host-контракт описаны ниже; второй dispatch в Core не создаётся.
 
 - **Декларация.** `crates/tool-runtime/src/tools/analysis.rs` владеет id,
@@ -222,7 +222,7 @@ host-контракт описаны ниже; второй dispatch в Core н�
   вызов возвращает `ToolError::Execution("analysis_kernel_unavailable")`.
   In-process fallback, обходящий supervisor worker, отсутствует. `Clone`
   сохраняет host, потому что копируется `Arc`.
-- **Каталог.** `catalog_preflight_input("analysis_run")` возвращает
+- **Каталог.** `catalog_preflight_input("run_analysis")` возвращает
   `{"operation":"json_parse","args":"{}"}`, поэтому side-effect-free
   инструмент проходит preflight и остаётся в авторизованном snapshot; probe
   проверяется той же схемой в Core tests.
@@ -442,7 +442,7 @@ revision/registry/policy/grant/query/selector/limit и инвалидирует�
 привычные модели слова: `read`, `write`, `edit`, `grep`, `glob`, `list_dir`,
 `bash`, `web_fetch`, `file_delete`, `file_move`, `file_copy`, `file_stat`,
 `mkdir`. `bash` — единственный инструмент запуска команд (`program` + `args`
-или строка `command`), `script_execute` отвечает только за `.ps1`/`.py`/`.js`;
+или строка `command`), `run_script` отвечает только за `.ps1`/`.py`/`.js`;
 прежний `process_run` не регистрируется. `glob` только ищет файлы по
 обязательной маске (`**/*.rs`), а `list_dir` только перечисляет один каталог.
 Обход остаётся внутри `WorkspaceSandbox`, пропускает сгенерированные каталоги,

@@ -269,10 +269,10 @@ fn commit_block_reason(
     let missing_verification = requirements.verification_command && !verification_test_passed;
     match (missing_verification, missing_diff) {
         (true, true) => Some(
-            "git_commit blocked: сначала успешно выполни обязательную проверку (script_execute для .ps1/.py/.js или bash для cargo/npm) и git diff --check",
+            "git_commit blocked: сначала успешно выполни обязательную проверку (run_script для .ps1/.py/.js или bash для cargo/npm) и git diff --check",
         ),
         (true, false) => Some(
-            "git_commit blocked: git diff --check уже пройден, но не выполнена обязательная проверка или скрипт из запроса (используй script_execute для .ps1/.py/.js или bash для cargo/npm)",
+            "git_commit blocked: git diff --check уже пройден, но не выполнена обязательная проверка или скрипт из запроса (используй run_script для .ps1/.py/.js или bash для cargo/npm)",
         ),
         (false, true) => Some(
             "git_commit blocked: обязательная проверка пройдена, но не выполнен git diff --check через bash",
@@ -3820,6 +3820,7 @@ mod tests {
             "edit",
             "file_delete",
             "bash",
+            "run_script",
             "git_commit",
             "git_push",
             "agent_run",
@@ -3828,7 +3829,7 @@ mod tests {
             "browser_open",
             "web_fetch",
             "app_open",
-            "analysis_run",
+            "run_analysis",
             "mcp_call",
         ] {
             assert!(!subagent_tool_allowed(denied), "{denied} must not leak");
@@ -4772,13 +4773,13 @@ mod conversation_history_tests {
             verification_command: true,
         };
         let both = commit_block_reason(requirements, false, false).expect("both missing");
-        assert!(both.contains("script_execute"));
+        assert!(both.contains("run_script"));
         assert!(both.contains("git diff --check"));
 
         let only_verification =
             commit_block_reason(requirements, false, true).expect("verification missing");
         assert!(only_verification.contains("git diff --check уже пройден"));
-        assert!(only_verification.contains("script_execute"));
+        assert!(only_verification.contains("run_script"));
 
         let only_diff = commit_block_reason(requirements, true, false).expect("diff missing");
         assert!(only_diff.contains("обязательная проверка пройдена"));

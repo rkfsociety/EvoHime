@@ -53,7 +53,7 @@ pub(crate) fn builtin_role_allowed_tools(role: &str) -> Option<Vec<String>> {
             "git_status",
             "git_diff",
             "bash",
-            "script_execute",
+            "run_script",
         ],
         "tester" => &[
             "list_dir",
@@ -63,7 +63,7 @@ pub(crate) fn builtin_role_allowed_tools(role: &str) -> Option<Vec<String>> {
             "git_status",
             "git_diff",
             "bash",
-            "script_execute",
+            "run_script",
         ],
         "releaser" => &[
             "list_dir",
@@ -74,7 +74,7 @@ pub(crate) fn builtin_role_allowed_tools(role: &str) -> Option<Vec<String>> {
             "git_log",
             "git_commit",
             "bash",
-            "script_execute",
+            "run_script",
         ],
         _ => return None,
     };
@@ -148,6 +148,7 @@ fn role_requires_mutation_session(role: &str, allowed_tools: &[String]) -> bool 
                 | "file_move"
                 | "file_copy"
                 | "bash"
+                | "run_script"
                 | "git_commit"
         )
     })

@@ -48,10 +48,10 @@ pub fn classify_call_risk(tool_name: &str, _input: &Value) -> ToolRiskLevel {
         | "goal_create"
         | "goal_verify"
         | "app_list"
-        // `analysis_run` лишь считает по уже переданным аргументам: у него нет
+        // `run_analysis` лишь считает по уже переданным аргументам: у него нет
         // ни файловых, ни сетевых, ни shell-прав, а объекты остаются внутри
         // task-scoped kernel-сессии.
-        | "analysis_run"
+        | "run_analysis"
         | "web_fetch" => ToolRiskLevel::None,
 
         "git_pull" | "browser_session_navigate" => ToolRiskLevel::Low,
@@ -68,9 +68,9 @@ pub fn classify_call_risk(tool_name: &str, _input: &Value) -> ToolRiskLevel {
         // уровень `bash`, у которого произвольная командная строка.
         | "app_open" => ToolRiskLevel::Medium,
 
-        // `script_execute` запускает произвольный код из файла воркспейса, поэтому
+        // `run_script` запускает произвольный код из файла воркспейса, поэтому
         // его влияние такое же широкое, как у `bash`.
-        "bash" | "git_push" | "eva_workspace_run_command" | "script_execute" => ToolRiskLevel::High,
+        "bash" | "git_push" | "eva_workspace_run_command" | "run_script" => ToolRiskLevel::High,
 
         _ => ToolRiskLevel::Medium,
     }
@@ -95,7 +95,7 @@ mod tests {
             "browser_session_read",
             "browser_session_screenshot",
             "memory_search",
-            "analysis_run",
+            "run_analysis",
         ] {
             assert_eq!(
                 classify_call_risk(tool, &json!({})),
@@ -142,7 +142,7 @@ mod tests {
             "bash",
             "git_push",
             "eva_workspace_run_command",
-            "script_execute",
+            "run_script",
         ] {
             assert_eq!(classify_call_risk(tool, &json!({})), ToolRiskLevel::High);
         }

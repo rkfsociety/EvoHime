@@ -48,6 +48,8 @@ fn resolve_tool_id_accepts_the_historical_dotted_spelling_only() {
         "git_tag",
         "git_stash",
         "eva_workspace_git",
+        "script_execute",
+        "analysis_run",
     ] {
         assert_eq!(registry.resolve_tool_id(retired), None, "{retired}");
     }
@@ -101,6 +103,8 @@ fn canonical_tool_ids_follow_the_agent_lexicon() {
         "git_tag",
         "git_stash",
         "eva_workspace_git",
+        "script_execute",
+        "analysis_run",
     ] {
         assert!(
             !names.contains(&retired),
@@ -121,6 +125,8 @@ fn canonical_tool_ids_follow_the_agent_lexicon() {
         "file_copy",
         "file_stat",
         "mkdir",
+        "run_script",
+        "run_analysis",
     ] {
         assert!(
             names.contains(&canonical),
@@ -256,7 +262,7 @@ fn bootstrap_registers_read() {
     );
     for name in [
         "agent_run",
-        "analysis_run",
+        "run_analysis",
         "app_list",
         "app_open",
         "archive_create",
@@ -315,6 +321,7 @@ fn bootstrap_registers_read() {
         "mcp_call",
         "memory_search",
         "bash",
+        "run_script",
         "workflow_catalog",
         "workflow_start",
         "workflow_status",
@@ -1204,21 +1211,21 @@ impl crate::KernelHost for StubKernelHost {
 }
 
 #[test]
-fn analysis_run_is_declared_once_with_a_closed_manifest() {
+fn run_analysis_is_declared_once_with_a_closed_manifest() {
     let registry = ToolRegistry::bootstrap();
     let registered = registry
         .list()
         .into_iter()
-        .filter(|tool| tool.name == "analysis_run")
+        .filter(|tool| tool.name == "run_analysis")
         .count();
-    assert_eq!(registered, 1, "analysis_run must be declared exactly once");
+    assert_eq!(registered, 1, "run_analysis must be declared exactly once");
 
     let manifest = registry
-        .manifest_for("analysis_run")
-        .expect("analysis_run has a manifest");
+        .manifest_for("run_analysis")
+        .expect("run_analysis has a manifest");
     manifest
         .validate()
-        .expect("analysis_run manifest validates");
+        .expect("run_analysis manifest validates");
     assert_eq!(manifest.capability_class, "local_computation");
     assert_eq!(manifest.side_effect, crate::SideEffectClass::ReadOnly);
     assert_eq!(manifest.approval, crate::ApprovalMode::Never);
@@ -1232,10 +1239,10 @@ fn analysis_run_is_declared_once_with_a_closed_manifest() {
     );
     let properties = manifest.input_schema["properties"]
         .as_object()
-        .expect("analysis_run schema declares properties");
+        .expect("run_analysis schema declares properties");
     assert!(
         !properties.contains_key("input"),
-        "analysis_run must not fall back to the generic input stub"
+        "run_analysis must not fall back to the generic input stub"
     );
 }
 
@@ -1272,7 +1279,7 @@ fn registry_without_kernel_host_fails_closed() {
         let error = registry
             .execute(
                 &context,
-                "analysis_run",
+                "run_analysis",
                 serde_json::json!({"operation": "json_parse", "args": "{}"}),
             )
             .await
@@ -1313,7 +1320,7 @@ fn kernel_host_survives_clone_and_receives_task_binding() {
         let result = cloned
             .execute(
                 &context,
-                "analysis_run",
+                "run_analysis",
                 serde_json::json!({"operation": "csv_summary", "args": "a,b\n1,2\n"}),
             )
             .await
@@ -1329,7 +1336,7 @@ fn kernel_host_survives_clone_and_receives_task_binding() {
 }
 
 #[test]
-fn analysis_run_rejects_invalid_shape_before_reaching_the_host() {
+fn run_analysis_rejects_invalid_shape_before_reaching_the_host() {
     run_async_test_with_large_stack(async {
         let host = std::sync::Arc::new(StubKernelHost {
             calls: std::sync::atomic::AtomicUsize::new(0),
@@ -1351,7 +1358,7 @@ fn analysis_run_rejects_invalid_shape_before_reaching_the_host() {
         let error = registry
             .execute(
                 &context,
-                "analysis_run",
+                "run_analysis",
                 serde_json::json!({"operation": "filesystem"}),
             )
             .await
@@ -1421,9 +1428,9 @@ fn post_approval_path_reaches_every_policy_dispatch_arm() {
 }
 
 #[test]
-fn script_execute_preview_shows_the_exact_interpreter_invocation() {
+fn run_script_preview_shows_the_exact_interpreter_invocation() {
     let preview = approval_preview(
-        "script_execute",
+        "run_script",
         "workspace",
         None,
         &serde_json::json!({

@@ -37,6 +37,7 @@ const SHARED_CAPABILITIES: readonly { readonly id: string; readonly label: strin
   { id: 'read', label: 'Чтение файлов рабочей области' },
   { id: 'write', label: 'Запись файлов рабочей области' },
   { id: 'bash', label: 'Запуск команд' },
+  // Идентификатор Permission::ScriptExecute, а не tool id `run_script`.
   { id: 'script_execute', label: 'Запуск скриптов' },
   { id: 'git_read', label: 'Чтение Git' },
   { id: 'git_write', label: 'Запись в Git' },

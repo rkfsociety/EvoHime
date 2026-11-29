@@ -180,7 +180,7 @@ keystore или сигнатур секретов с upload/POST-признак�
 кода произвольного executable; при отсутствии process-level guarantee внешний
 dispatch получает typed `unsupported`/`blocked` outcome.
 
-Запуск скриптов выделен в отдельный инструмент `script_execute` с правом
+Запуск скриптов выделен в отдельный инструмент `run_script` с правом
 `ScriptExecute` (по умолчанию `Ask`): интерпретатор из allow-list
 (`powershell`/`python`/`node`) запускает скрипт-файл внутри workspace напрямую,
 без оболочки; инлайн-код (`-Command`, `-c`, `-e`) запрещён, вывод и время
@@ -870,19 +870,19 @@ Kernel уже существовал как Core-owned runtime, но не был
 инструментом, поэтому агент не мог его вызвать. Этап 192.1 добавляет
 декларацию и host-контракт без второй реализации dispatch:
 
-- `crates/tool-runtime/src/tools/analysis.rs` объявляет `analysis_run`
+- `crates/tool-runtime/src/tools/analysis.rs` объявляет `run_analysis`
   (canonical schema, пустые permissions, `ReadOnly`, `approval = Never`,
   `workspace_scope = "task"`, bounded inline размер), а
   `builtin_input_schema` возвращает эту схему вместо заглушки;
 - `crates/tool-runtime/src/kernel_host.rs` объявляет трейт `KernelHost` и
   bounded типы запроса/результата с stable typed кодами ошибок;
 - `ToolRegistry` получает `Option<Arc<dyn KernelHost>>`, builder
-  `with_kernel_host` и accessor; без host `analysis_run` зарегистрирован, но
+  `with_kernel_host` и accessor; без host `run_analysis` зарегистрирован, но
   каждый вызов возвращает `analysis_kernel_unavailable` — in-process fallback
   отсутствует;
-- `catalog_preflight_input("analysis_run")` проходит объявленную схему, поэтому
+- `catalog_preflight_input("run_analysis")` проходит объявленную схему, поэтому
   инструмент остаётся в авторизованном snapshot;
-- `classify_call_risk("analysis_run")` = `None`.
+- `classify_call_risk("run_analysis")` = `None`.
 
 Этапы 192.2–192.3 также реализованы в исходниках: `CoreKernelHost` подключён к `ToolRegistry::with_kernel_host` в `main.rs` поверх общей с `IpcBridge` карты `analysis_kernels`, добавлена IPC-команда `ListAnalysisKernels` (tag `291`) и панель `AnalysisKernelPanel` в `OperationsPanel`; Rust CI подтверждается после push. (Исторически этап 192.1 не создавал host-реализацию и вкладку «Анализ»:)
 они остаются этапами 192.2–192.4, и до их реализации вызов из агента
@@ -1023,12 +1023,12 @@ core-лог) — второй такой тихий сбой за вечер, о
   требует два) не запускает инструмент с частичной авторизацией.
 - `mcp_call` объявляет модели `server_id`/`tool_name`: Core разрешает их в
   `url`/`method` до вызова исполнителя, поэтому схема и runtime согласованы.
-- `script_execute` проходит собственную проверку egress по аргументам, а
+- `run_script` проходит собственную проверку egress по аргументам, а
   разрешение интерпретатора берётся из закрытого allow-list; раньше
   `validate_program_name` отклонял любой абсолютный путь к `pwsh`/`python`.
 - Retired `browser_session_*` остаются зарегистрированными, но исключены из
   каталога модели; `bash`, `eva_workspace_run_command` и
-  `script_execute` отнесены к риску `High`.
+  `run_script` отнесены к риску `High`.
 - Ограничение: policy-subject для namespaced-путей (`uploads/`, `outputs/`,
   `scratch/`) вычисляется до namespace-резолва; см.
   `docs/architecture/context-knowledge.md`.
@@ -1087,13 +1087,13 @@ provider-запрос, журнал и receipt без преобразовани
   включает листинг.
 - `process_run` удалён из реестра (`BUILTIN_TOOL_COUNT` 80 → 79), из JSON-схем
   и из `ExecutionPolicyProfile::default_for`; политика исполнения применяется к
-  `bash` и `script_execute`.
+  `bash` и `run_script`.
 - `tool_namespace` получил явную таблицу `NAMESPACED_TOOL_FAMILIES`: короткий id
   не содержит разделителя, поэтому capability-группировка (`filesystem`,
   `shell`, `http`) объявлена для него напрямую и не выводится из позиции точки.
 - `context_budget::is_mutation_tool` дополнительно сверяется с явным
   `MUTATION_TOOL_IDS` (`write`, `edit`, `file_*`, `mkdir`, `bash`,
-  `script_execute`): короткие имена больше не содержат эффект-слово, на которое
+  `run_script`): короткие имена больше не содержат эффект-слово, на которое
   опирался прежний маркерный список.
 - `Permission`-enum не менялся: `shell_execute` и `filesystem_read` остаются
   именами разрешений, а не инструментов. `permissions.json` и сохранённые
@@ -1115,6 +1115,13 @@ provider-запрос, журнал и receipt без преобразовани
   поиск файлов больше не смешиваются в одном идентификаторе. `legacy_parser`
   направляет текстовый `glob` с одним путём в `list_dir`, а структурный вызов
   с `pattern` остаётся `glob`.
+- `run_script` заменил `script_execute`: имя теперь в порядке «действие +
+  объект» и читается рядом с `bash`. Право осталось `ScriptExecute`, а его
+  сериализованное имя `script_execute` — это идентификатор permission, не tool
+  id.
+- `run_analysis` заменил `analysis_run`; инструмент по-прежнему только считает
+  по переданным аргументам и не считается mutation, несмотря на слово `run` в
+  имени.
 
 ### Действие в имени Git-инструмента (2026-11-29)
 

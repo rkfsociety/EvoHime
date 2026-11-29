@@ -1,4 +1,4 @@
-//! Core-owned analysis kernel host for the declared `analysis_run` tool.
+//! Core-owned analysis kernel host for the declared `run_analysis` tool.
 //!
 //! This implementation reuses the existing IPC kernel runtime, session storage,
 //! and supervisor worker. It does not create a second runtime, duplicate dispatch,
@@ -24,12 +24,12 @@ use sha2::Digest;
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
-/// Canonical hash of the `analysis_run` tool manifest for use in session policy.
+/// Canonical hash of the `run_analysis` tool manifest for use in session policy.
 ///
 /// This is a deterministically computed SHA-256 digest of the canonical JSON
 /// representation of the tool's manifest. It is computed once and used to bind
 /// kernel sessions to the exact declared tool contract.
-pub fn analysis_run_manifest_hash() -> &'static str {
+pub fn run_analysis_manifest_hash() -> &'static str {
     static HASH: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     HASH.get_or_init(|| {
         let registry = evohime_tool_runtime::ToolRegistry::bootstrap();
@@ -37,12 +37,12 @@ pub fn analysis_run_manifest_hash() -> &'static str {
             Some(manifest) => match manifest.canonical_hash() {
                 Ok(hash) => hash,
                 Err(error) => {
-                    tracing::warn!(%error, "failed to compute canonical hash for analysis_run manifest; using agent policy hash");
+                    tracing::warn!(%error, "failed to compute canonical hash for run_analysis manifest; using agent policy hash");
                     AGENT_KERNEL_POLICY_HASH.to_string()
                 }
             },
             None => {
-                tracing::warn!("analysis_run tool manifest not found; using agent policy hash");
+                tracing::warn!("run_analysis tool manifest not found; using agent policy hash");
                 AGENT_KERNEL_POLICY_HASH.to_string()
             }
         };
@@ -240,7 +240,7 @@ impl CoreKernelHost {
             task_id,
             workspace_id,
             runtime_version: "trusted-local-1".into(),
-            package_manifest_hash: analysis_run_manifest_hash().into(),
+            package_manifest_hash: run_analysis_manifest_hash().into(),
             policy_hash: AGENT_KERNEL_POLICY_HASH.into(),
             status: KernelStatus::Created,
             revision: 0,
@@ -696,7 +696,7 @@ mod tests {
 
     #[test]
     fn manifest_hash_is_valid_sha256() {
-        let hash = analysis_run_manifest_hash();
+        let hash = run_analysis_manifest_hash();
         assert_eq!(hash.len(), 64);
         assert!(hash.chars().all(|c| c.is_ascii_hexdigit()));
     }
@@ -744,7 +744,7 @@ mod tests {
         assert_eq!(sessions.len(), 1);
         assert_eq!(
             sessions[0].package_manifest_hash,
-            analysis_run_manifest_hash()
+            run_analysis_manifest_hash()
         );
         assert_eq!(sessions[0].policy_hash, AGENT_KERNEL_POLICY_HASH);
     }
