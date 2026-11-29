@@ -2169,8 +2169,7 @@ mod tests {
 
     #[test]
     fn hive_route_uses_separate_api_key() {
-        static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _guard = HIVE_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let prev_hive_key = env::var("HIVE_API_KEY").ok();
         let prev_hive_profile = env::var("HIVE_PROVIDER_PROFILE").ok();
         let prev_routes = env::var("MODEL_ROUTES_JSON").ok();
