@@ -28,7 +28,7 @@ impl ToolRiskLevel {
 /// Classifies a resolved tool call (name + actual JSON input) by risk tier.
 /// This is evaluated after a concrete tool call has been resolved, before
 /// execution begins.
-pub fn classify_call_risk(tool_name: &str, _input: &Value) -> ToolRiskLevel {
+pub fn classify_call_risk(tool_name: &str, input: &Value) -> ToolRiskLevel {
     match tool_name {
         "read"
         | "grep"
@@ -70,7 +70,16 @@ pub fn classify_call_risk(tool_name: &str, _input: &Value) -> ToolRiskLevel {
 
         // `run_script` запускает произвольный код из файла воркспейса, поэтому
         // его влияние такое же широкое, как у `bash`.
-        "bash" | "git_push" | "eva_workspace_run_command" | "run_script" => ToolRiskLevel::High,
+        "bash" | "git_push" | "git_rebase" | "file_delete" | "eva_workspace_run_command"
+        | "run_script" => ToolRiskLevel::High,
+
+        // A hard reset discards uncommitted changes; soft and mixed only move
+        // repository pointers/index state and retain the working tree.
+        // `git_push` is already High for normal pushes and remains High for
+        // force=true, so a force request can never bypass the high-risk gate.
+        "git_reset" if input.get("mode").and_then(Value::as_str) == Some("hard") => {
+            ToolRiskLevel::High
+        }
 
         _ => ToolRiskLevel::Medium,
     }
@@ -141,11 +150,31 @@ mod tests {
         for tool in [
             "bash",
             "git_push",
+            "file_delete",
+            "git_rebase",
             "eva_workspace_run_command",
             "run_script",
         ] {
             assert_eq!(classify_call_risk(tool, &json!({})), ToolRiskLevel::High);
         }
+    }
+
+    #[test]
+    fn classifies_reset_by_mode_and_keeps_force_push_high_risk() {
+        for mode in ["soft", "mixed"] {
+            assert_eq!(
+                classify_call_risk("git_reset", &json!({"mode": mode})),
+                ToolRiskLevel::Medium
+            );
+        }
+        assert_eq!(
+            classify_call_risk("git_reset", &json!({"mode": "hard"})),
+            ToolRiskLevel::High
+        );
+        assert_eq!(
+            classify_call_risk("git_push", &json!({"force": true})),
+            ToolRiskLevel::High
+        );
     }
 
     #[test]
