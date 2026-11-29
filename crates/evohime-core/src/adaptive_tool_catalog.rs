@@ -344,8 +344,9 @@ fn expand_query_tokens(query: &str) -> BTreeSet<String> {
     expanded
 }
 
-/// Cross-lingual prefix rules mapping Russian (and common stem) query tokens
-/// onto canonical English/tool_id tokens used in tool manifests.
+/// Prefix rules mapping Russian (and common stem) query tokens, plus English
+/// discovery verbs, onto canonical English/tool_id tokens used in tool
+/// manifests.
 const CROSS_LINGUAL_PREFIXES: &[(&str, &[&str])] = &[
     // Filesystem
     ("файл", &["file", "files", "filesystem"]),
@@ -381,6 +382,12 @@ const CROSS_LINGUAL_PREFIXES: &[(&str, &[&str])] = &[
     ("поиск", &["search", "find", "grep"]),
     ("поищ", &["search", "find", "grep"]),
     ("ищ", &["search", "find", "grep"]),
+    // English discovery verbs must resolve to the same group: a prompt such
+    // as "find needle" otherwise matches only `glob` by its description and
+    // drops `grep` from the loadout.
+    ("find", &["search", "grep"]),
+    ("search", &["find", "grep"]),
+    ("grep", &["find", "search"]),
     ("удал", &["delete", "remove", "file_delete"]),
     ("сотр", &["delete", "remove", "file_delete"]),
     ("перемест", &["move", "rename", "file_move"]),
@@ -803,6 +810,19 @@ mod tests {
                 result.selected_ids
             );
         }
+    }
+
+    #[test]
+    fn english_discovery_verbs_keep_search_tools_in_the_catalog() {
+        let projection = realistic_catalog();
+        let result = select_deterministic(&projection, "find needle", 8).unwrap();
+
+        assert_eq!(result.fallback, None);
+        assert!(
+            result.selected_ids.iter().any(|id| id == "grep"),
+            "discovery query must keep grep in the loadout; got {:?}",
+            result.selected_ids
+        );
     }
 
     #[test]

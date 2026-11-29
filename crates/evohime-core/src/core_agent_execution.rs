@@ -1719,6 +1719,7 @@ impl ToolAgent {
         let mut goal_verified_in_run = false;
         let mut created_goal_id_in_run: Option<String> = None;
         let mut goal_verify_nudged = false;
+        let mut empty_final_recovery_attempted = false;
         let max_reroutes = 1_u32;
         let mut provenance_source_refs = project_instruction_refs;
         provenance_source_refs.extend(strategy_example_refs);
@@ -2451,7 +2452,11 @@ impl ToolAgent {
                     continue;
                 }
                 let mut final_message = strip_legacy_function_blocks(&result.content);
-                if final_message.trim().is_empty() && has_next_step {
+                if final_message.trim().is_empty()
+                    && has_next_step
+                    && !empty_final_recovery_attempted
+                {
+                    empty_final_recovery_attempted = true;
                     write_model_trace(
                         "task.empty_final_recovery",
                         serde_json::json!({
@@ -4458,6 +4463,58 @@ mod tests {
             crate::CoreEvent::ToolOutput { tool_name, output, .. }
                 if tool_name == "write" && output == "updated README.md"
         )));
+    }
+
+    #[test]
+    fn empty_final_answer_recovery_is_bounded() {
+        std::thread::Builder::new()
+            .name("evohime-empty-final-recovery-test".into())
+            .stack_size(16 * 1024 * 1024)
+            .spawn(|| {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .expect("test runtime builds")
+                    .block_on(empty_final_answer_recovery_is_bounded_inner());
+            })
+            .expect("test thread starts")
+            .join()
+            .expect("test thread completes");
+    }
+
+    async fn empty_final_answer_recovery_is_bounded_inner() {
+        use evohime_model_gateway::{providers::mock::MockProvider, ModelGateway};
+        use std::sync::Arc;
+
+        let workspace = tempfile::tempdir().expect("workspace tempdir");
+        std::fs::write(workspace.path().join("README.md"), "initial").expect("fixture writes");
+        // The model keeps returning no visible text. The one repair request must
+        // not turn into an unbounded loop; after it, Core reports the bounded
+        // fallback instead of calling the model forever.
+        let provider = MockProvider::new("mock", Vec::new());
+        let permissions = PermissionEngine::new();
+        permissions.set_all_modes(PermissionMode::Allow).await;
+        let agent = super::super::ToolAgent::new(
+            Arc::new(ModelGateway::from_provider(Arc::new(provider))),
+            Arc::new(ToolRegistry::bootstrap_with_permissions(permissions)),
+        );
+        let (event_tx, _event_rx) = tokio::sync::mpsc::channel(32);
+        let events = crate::EventSink::new(event_tx);
+
+        let result = agent
+            .run_once(
+                "task-empty-final",
+                "Измени содержимое существующего файла README.md.",
+                workspace.path(),
+                &events,
+            )
+            .await
+            .expect("task finishes with the bounded fallback");
+
+        assert_eq!(
+            result,
+            "Не удалось получить текстовый итог от модели после выполнения задачи."
+        );
     }
 
     #[tokio::test]

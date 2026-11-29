@@ -384,13 +384,13 @@ impl ContextRuntime {
         } = input;
         // 1. Tool loadout: только релевантный набор schemas, полный registry
         //    остаётся в Core. Intent берётся из текущей задачи, а не из истории.
-        let registry = registry_from_specs(specs);
         let mut decision = route_intent(&self.rules, intent_prompt, open_questions);
         // Полный доступ — это разрешение, а не повод угадывать намерение по
         // словам: preflight уже подтвердил write-инструменты без approval.
         if mutation_authorized {
             decision.allows_mutation = true;
         }
+        let registry = registry_from_specs(specs, decision.allows_mutation);
         let schema_estimator = |schema: &str| (schema.len() as u32).div_ceil(3) + 16;
         let provider_window = self.model_window(model);
         let model_override = self.model_context_overrides.get(model);
@@ -760,7 +760,7 @@ fn repair_tool_pairs(messages: Vec<ChatMessage>) -> Vec<ChatMessage> {
         .collect()
 }
 
-fn registry_from_specs(specs: &[ToolSpec]) -> Vec<ToolRegistryEntry> {
+fn registry_from_specs(specs: &[ToolSpec], mutation_allowed: bool) -> Vec<ToolRegistryEntry> {
     specs
         .iter()
         .map(|spec| {
@@ -772,6 +772,11 @@ fn registry_from_specs(specs: &[ToolSpec]) -> Vec<ToolRegistryEntry> {
             let mandatory = MANDATORY_CAPABILITY_MARKERS
                 .iter()
                 .any(|marker| name.contains(marker));
+            // Delivery требует хотя бы один инструмент изменения файла, и
+            // порог `tool_schema_reserve` не должен вытеснять оба в пользу
+            // дополнительных read-only схем. Флаг действует только для уже
+            // разрешённой mutation, поэтому read-only loadout не расширяется.
+            let mutation_critical = mutation_allowed && is_delivery_mutation_tool(&name);
             ToolRegistryEntry {
                 id: name.clone(),
                 capability,
@@ -796,7 +801,7 @@ fn registry_from_specs(specs: &[ToolSpec]) -> Vec<ToolRegistryEntry> {
                 } else {
                     format!("{name}: только чтение")
                 },
-                mandatory_for_capability: mandatory,
+                mandatory_for_capability: mandatory || mutation_critical,
             }
         })
         .collect()
@@ -835,6 +840,11 @@ fn is_mutation_tool(name: &str) -> bool {
     MUTATION_MARKERS
         .iter()
         .any(|marker| name.to_lowercase().contains(marker))
+}
+
+/// Tools that can satisfy the delivery `mutation` requirement.
+fn is_delivery_mutation_tool(name: &str) -> bool {
+    name == crate::core_prelude::TOOL_WRITE || name == crate::core_prelude::TOOL_EDIT
 }
 
 /// Core-owned реализация [`OffloadSink`] поверх artifact store.
