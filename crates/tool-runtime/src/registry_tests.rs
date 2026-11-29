@@ -201,6 +201,55 @@ fn git_action_tools_name_their_action() {
 }
 
 #[test]
+fn read_only_catalog_and_git_tools_use_read_permissions() {
+    let registry = ToolRegistry::bootstrap();
+    for (tool, permission) in [
+        ("app_list", Permission::FilesystemRead),
+        ("git_branch_list", Permission::GitRead),
+        ("git_tag_list", Permission::GitRead),
+        ("git_stash_list", Permission::GitRead),
+        ("git_remote_list", Permission::GitRead),
+        ("eva_workspace_git_status", Permission::GitRead),
+        ("eva_workspace_git_diff", Permission::GitRead),
+    ] {
+        let definition = registry
+            .list()
+            .iter()
+            .find(|definition| definition.name == tool)
+            .unwrap_or_else(|| panic!("missing tool {tool}"));
+        assert_eq!(
+            definition.permissions,
+            &[permission],
+            "wrong permission for {tool}"
+        );
+    }
+}
+
+#[test]
+fn git_mutation_tools_keep_write_permissions() {
+    let registry = ToolRegistry::bootstrap();
+    for tool in [
+        "git_branch_create",
+        "git_tag_create",
+        "git_stash_push",
+        "git_remote_add",
+        "eva_workspace_git_commit",
+        "eva_workspace_git_push",
+    ] {
+        let definition = registry
+            .list()
+            .iter()
+            .find(|definition| definition.name == tool)
+            .unwrap_or_else(|| panic!("missing tool {tool}"));
+        assert_eq!(
+            definition.permissions,
+            &[Permission::GitWrite],
+            "wrong permission for {tool}"
+        );
+    }
+}
+
+#[test]
 fn legacy_dotted_name_resolves_to_the_canonical_manifest() {
     let registry = ToolRegistry::bootstrap();
     let manifest = registry

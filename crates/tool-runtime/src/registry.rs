@@ -795,13 +795,13 @@ impl ToolRegistry {
             (
                 tools::self_development::TOOL_GIT_STATUS,
                 "Show the status of the isolated Eva workspace",
-                tools::self_development::GIT_PERMISSIONS,
+                tools::self_development::GIT_READ_PERMISSIONS,
                 tools::self_development::GIT_TIMEOUT,
             ),
             (
                 tools::self_development::TOOL_GIT_DIFF,
                 "Show the current diff of the isolated Eva workspace",
-                tools::self_development::GIT_PERMISSIONS,
+                tools::self_development::GIT_READ_PERMISSIONS,
                 tools::self_development::GIT_TIMEOUT,
             ),
             (

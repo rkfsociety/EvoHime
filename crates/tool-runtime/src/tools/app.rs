@@ -19,7 +19,7 @@ pub const OPEN_TIMEOUT: Duration = Duration::from_secs(15);
 
 pub const LIST_NAME: &str = "app_list";
 pub const LIST_DESCRIPTION: &str = "List the applications that app_open can open";
-pub const LIST_PERMISSIONS: &[Permission] = &[Permission::ShellExecute];
+pub const LIST_PERMISSIONS: &[Permission] = &[Permission::FilesystemRead];
 pub const LIST_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Сколько записей возвращает `app_list` без явного запроса: каталог машины

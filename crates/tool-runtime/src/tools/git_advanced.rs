@@ -15,7 +15,7 @@ pub const BRANCH_LIST_NAME: &str = "git_branch_list";
 /// User-facing description of branch listing.
 pub const BRANCH_LIST_DESCRIPTION: &str = "List local and remote git branches";
 /// Permission required to list branches.
-pub const BRANCH_LIST_PERMISSIONS: &[Permission] = &[Permission::GitWrite];
+pub const BRANCH_LIST_PERMISSIONS: &[Permission] = &[Permission::GitRead];
 /// Maximum runtime for a branch listing.
 pub const BRANCH_LIST_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -439,7 +439,7 @@ pub const TAG_LIST_NAME: &str = "git_tag_list";
 /// User-facing description of tag listing.
 pub const TAG_LIST_DESCRIPTION: &str = "List repository tags";
 /// Permission required to list tags.
-pub const TAG_LIST_PERMISSIONS: &[Permission] = &[Permission::GitWrite];
+pub const TAG_LIST_PERMISSIONS: &[Permission] = &[Permission::GitRead];
 /// Maximum runtime for a tag listing.
 pub const TAG_LIST_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -536,7 +536,7 @@ pub const STASH_LIST_NAME: &str = "git_stash_list";
 /// User-facing description of stash listing.
 pub const STASH_LIST_DESCRIPTION: &str = "List repository stashes";
 /// Permission required to list stashes.
-pub const STASH_LIST_PERMISSIONS: &[Permission] = &[Permission::GitWrite];
+pub const STASH_LIST_PERMISSIONS: &[Permission] = &[Permission::GitRead];
 /// Maximum runtime for a stash listing.
 pub const STASH_LIST_TIMEOUT: Duration = Duration::from_secs(20);
 
@@ -671,7 +671,7 @@ pub const REMOTE_LIST_NAME: &str = "git_remote_list";
 /// User-facing description of remote listing.
 pub const REMOTE_LIST_DESCRIPTION: &str = "List configured git remotes and their URLs";
 /// Permission required to list remotes.
-pub const REMOTE_LIST_PERMISSIONS: &[Permission] = &[Permission::GitWrite];
+pub const REMOTE_LIST_PERMISSIONS: &[Permission] = &[Permission::GitRead];
 /// Maximum runtime for a remote listing.
 pub const REMOTE_LIST_TIMEOUT: Duration = Duration::from_secs(15);
 

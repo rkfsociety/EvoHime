@@ -660,6 +660,8 @@ pub const WRITE_PERMISSIONS: &[Permission] = &[Permission::FilesystemWrite];
 pub const COMMAND_PERMISSIONS: &[Permission] = &[Permission::ShellExecute];
 /// Permission for self-workspace Git reads and mutations.
 pub const GIT_PERMISSIONS: &[Permission] = &[Permission::GitWrite];
+/// Permission for read-only self-workspace Git operations.
+pub const GIT_READ_PERMISSIONS: &[Permission] = &[Permission::GitRead];
 /// Read operation timeout.
 pub const READ_TIMEOUT: Duration = Duration::from_secs(10);
 /// Write operation timeout.
