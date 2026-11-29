@@ -16,7 +16,8 @@ const MAX_CARGO_OUTPUT_BYTES: usize = 1024 * 1024;
 /// Registry identifier for the Cargo build action.
 pub const BUILD_NAME: &str = "cargo_build";
 /// Human-readable description shown for the Cargo build action.
-pub const BUILD_DESCRIPTION: &str = "Build Rust project (cargo build)";
+pub const BUILD_DESCRIPTION: &str =
+    "Build Rust project (cargo build). Use instead of bash with 'cargo build'.";
 /// Permission required before invoking Cargo build.
 pub const BUILD_PERMISSIONS: &[Permission] = &[Permission::ShellExecute];
 /// Maximum time allowed for a Cargo build invocation.
@@ -169,7 +170,8 @@ pub async fn test(ctx: &ToolContext, input: Value) -> Result<ToolResult, ToolErr
 /// Registry identifier for the Cargo formatting action.
 pub const FMT_NAME: &str = "cargo_fmt";
 /// Human-readable description shown for the Cargo formatting action.
-pub const FMT_DESCRIPTION: &str = "Format Rust code (cargo fmt)";
+pub const FMT_DESCRIPTION: &str =
+    "Format Rust code (cargo fmt). Use instead of bash with 'cargo fmt'.";
 /// Permission required because formatting may write workspace files.
 pub const FMT_PERMISSIONS: &[Permission] = &[Permission::FilesystemWrite];
 /// Maximum time allowed for a formatting invocation.
@@ -232,7 +234,8 @@ pub async fn fmt(ctx: &ToolContext, input: Value) -> Result<ToolResult, ToolErro
 /// Registry identifier for the Clippy action.
 pub const CLIPPY_NAME: &str = "cargo_clippy";
 /// Human-readable description shown for the Clippy action.
-pub const CLIPPY_DESCRIPTION: &str = "Run Rust linter (cargo clippy)";
+pub const CLIPPY_DESCRIPTION: &str =
+    "Run Rust linter (cargo clippy). Use instead of bash with 'cargo clippy'.";
 /// Permission required before invoking Clippy.
 pub const CLIPPY_PERMISSIONS: &[Permission] = &[Permission::ShellExecute];
 /// Maximum time allowed for a Clippy invocation.
@@ -298,7 +301,8 @@ pub async fn clippy(ctx: &ToolContext, input: Value) -> Result<ToolResult, ToolE
 /// Registry identifier for the Cargo check action.
 pub const CHECK_NAME: &str = "cargo_check";
 /// Human-readable description shown for the Cargo check action.
-pub const CHECK_DESCRIPTION: &str = "Type-check Rust code without building (cargo check)";
+pub const CHECK_DESCRIPTION: &str =
+    "Type-check Rust code without building (cargo check). Use instead of bash with 'cargo check'.";
 /// Permission required before invoking Cargo check.
 pub const CHECK_PERMISSIONS: &[Permission] = &[Permission::ShellExecute];
 /// Maximum time allowed for a Cargo check invocation.
