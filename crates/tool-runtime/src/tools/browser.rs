@@ -19,7 +19,7 @@ pub const OPEN_TIMEOUT: Duration = Duration::from_secs(20);
 /// Registry identifier for extracting selected page elements.
 pub const EXTRACT_NAME: &str = "browser_extract";
 /// Short catalog description for [`extract`].
-pub const EXTRACT_DESCRIPTION: &str = "Extract data from a web page using a CSS selector";
+pub const EXTRACT_DESCRIPTION: &str = "Extract specific elements from a web page using a CSS selector. Use when you know the selector; for a full-page text summary use browser_open_page.";
 /// Permission required to fetch a page for [`extract`].
 pub const EXTRACT_PERMISSIONS: &[Permission] = &[Permission::BrowserAccess];
 /// Maximum duration for an extraction request.
