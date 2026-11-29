@@ -86,7 +86,7 @@ pub const BLAME_TIMEOUT: Duration = Duration::from_secs(10);
 /// Stable registry identifier for changed-file listings.
 pub const CHANGED_FILES_NAME: &str = "git_list_changed_files";
 /// User-facing description of the changed-file listing tool.
-pub const CHANGED_FILES_DESCRIPTION: &str = "List changed files with status";
+pub const CHANGED_FILES_DESCRIPTION: &str = "List changed files with status. Use when you only need file names + status; for full branch/ahead-behind info use git_status.";
 /// Permission required to inspect changed-file status.
 pub const CHANGED_FILES_PERMISSIONS: &[Permission] = &[Permission::GitRead];
 /// Maximum runtime for a changed-file listing.
