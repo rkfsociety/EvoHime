@@ -89,7 +89,8 @@ pub async fn build(ctx: &ToolContext, input: Value) -> Result<ToolResult, ToolEr
 /// Registry identifier for the Cargo test action.
 pub const TEST_NAME: &str = "cargo_test";
 /// Human-readable description shown for the Cargo test action.
-pub const TEST_DESCRIPTION: &str = "Run Rust tests (cargo test)";
+pub const TEST_DESCRIPTION: &str =
+    "Run Rust tests (cargo test). Use instead of bash with 'cargo test'.";
 /// Permission required before invoking Cargo test.
 pub const TEST_PERMISSIONS: &[Permission] = &[Permission::ShellExecute];
 /// Maximum time allowed for a Cargo test invocation.
