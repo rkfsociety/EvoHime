@@ -408,7 +408,7 @@ pub async fn execute(ctx: &ToolContext, value: Value) -> Result<ToolResult, Tool
     })?;
     Ok(ToolResult {
         output: format!("applied {hunks_applied} hunk(s)"),
-        structured: json!({"path": input.path, "hunks_applied": hunks_applied, "bytes": result.len(), "content_hash": file_ref.content_hash, "revision": file_ref.revision, "namespace": file_ref.namespace.as_str(), "change_set": {"status": "observed", "path": file_ref.path}}),
+        structured: json!({"path": input.path, "hunks_applied": hunks_applied, "bytes": result.len(), "content_hash": file_ref.content_hash, "new_hash": file_ref.content_hash, "revision": file_ref.revision, "namespace": file_ref.namespace.as_str(), "change_set": {"status": "observed", "path": file_ref.path}}),
     })
 }
 
@@ -509,6 +509,10 @@ mod tests {
         .await
         .expect("shifted hunk should succeed");
         assert_eq!(result.structured["hunks_applied"], 1);
+        assert_eq!(
+            result.structured["new_hash"],
+            result.structured["content_hash"]
+        );
 
         let updated = std_fs::read_to_string(dir.path().join("README.md")).expect("read");
         assert!(updated.contains("line 23\nline 24 updated\nline 25"));
@@ -540,6 +544,10 @@ mod tests {
         .await
         .expect("exact replace succeeds");
         assert_eq!(result.structured["hunks_applied"], 1);
+        assert_eq!(
+            result.structured["new_hash"],
+            result.structured["content_hash"]
+        );
 
         let updated = std_fs::read_to_string(dir.path().join("win.txt")).expect("read");
         assert_eq!(updated, "alpha\r\nbeta2\r\ngamma\r\n");

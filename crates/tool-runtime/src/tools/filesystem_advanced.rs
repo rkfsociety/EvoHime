@@ -2,6 +2,7 @@ use crate::{ToolContext, ToolError, ToolResult};
 use evohime_permissions::Permission;
 use serde::Deserialize;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::time::Duration;
 use tokio::fs;
 
@@ -274,7 +275,8 @@ async fn copy_dir_recursive(src: &std::path::Path, dst: &std::path::Path) -> std
 /// Registry identifier for workspace file metadata lookup.
 pub const STAT_NAME: &str = "file_stat";
 /// Catalog summary for file and directory metadata lookup.
-pub const STAT_DESCRIPTION: &str = "Get file or directory metadata (size, modified, permissions)";
+pub const STAT_DESCRIPTION: &str =
+    "Get file or directory metadata (size, modified, permissions, and SHA-256 hash for files)";
 /// Permission required to inspect workspace metadata.
 pub const STAT_PERMISSIONS: &[Permission] = &[Permission::FilesystemRead];
 /// Maximum runtime for one metadata lookup.
@@ -307,6 +309,14 @@ pub async fn stat(ctx: &ToolContext, input: Value) -> Result<ToolResult, ToolErr
     let is_dir = metadata.is_dir();
     let is_file = metadata.is_file();
     let size = metadata.len();
+    let hash = if is_file {
+        let bytes = fs::read(&target)
+            .await
+            .map_err(|e| ToolError::Execution(format!("stat hash failed: {e}")))?;
+        Some(hex::encode(Sha256::digest(bytes)))
+    } else {
+        None
+    };
     let modified = metadata
         .modified()
         .ok()
@@ -324,12 +334,13 @@ pub async fn stat(ctx: &ToolContext, input: Value) -> Result<ToolResult, ToolErr
 
     Ok(ToolResult {
         output: format!(
-            "Path: {}\nType: {}\nSize: {} bytes\nModified: {:?}\nPermissions: {:?}",
+            "Path: {}\nType: {}\nSize: {} bytes\nModified: {:?}\nPermissions: {:?}\nHash: {:?}",
             opts.path,
             if is_dir { "directory" } else { "file" },
             size,
             modified,
-            mode
+            mode,
+            hash
         ),
         structured: json!({
             "path": opts.path,
@@ -337,7 +348,8 @@ pub async fn stat(ctx: &ToolContext, input: Value) -> Result<ToolResult, ToolErr
             "is_file": is_file,
             "size_bytes": size,
             "modified_timestamp": modified,
-            "permissions": mode
+            "permissions": mode,
+            "hash": hash
         }),
     })
 }
@@ -511,6 +523,10 @@ mod tests {
 
         assert!(result.output.contains("test.txt"));
         assert!(result.output.contains("file"));
+        assert_eq!(
+            result.structured["hash"],
+            json!(hex::encode(Sha256::digest(b"content")))
+        );
     }
 
     #[cfg(unix)]

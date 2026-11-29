@@ -57,6 +57,6 @@ pub async fn execute(ctx: &ToolContext, value: Value) -> Result<ToolResult, Tool
     let change = if existed { "updated" } else { "created" };
     Ok(ToolResult {
         output: format!("{change} {}", input.path),
-        structured: json!({"path": input.path, "bytes": input.content.len(), "change": change, "content_hash": file_ref.content_hash, "revision": file_ref.revision, "namespace": file_ref.namespace.as_str(), "change_set": {"status": "observed", "path": file_ref.path}}),
+        structured: json!({"path": input.path, "bytes": input.content.len(), "change": change, "content_hash": file_ref.content_hash, "new_hash": file_ref.content_hash, "revision": file_ref.revision, "namespace": file_ref.namespace.as_str(), "change_set": {"status": "observed", "path": file_ref.path}}),
     })
 }
