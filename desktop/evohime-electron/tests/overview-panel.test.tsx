@@ -51,7 +51,7 @@ describe('OverviewPanel', () => {
   it('ограничивает раскрытый список и сообщает, сколько событий скрыто', async () => {
     const user = userEvent.setup()
     const events = Array.from({ length: 9 }, (_, index) =>
-      event(900 + index, 'task.failed', { error: `сбой ${index}` })
+      event(900 + index, 'task.failed', { error: `сбой ${index}` }, `task-${index}`)
     )
     render(<OverviewPanel connection="connected" workspace={null} events={events} />)
 
@@ -75,8 +75,7 @@ describe('OverviewPanel', () => {
     expect(within(screen.getByLabelText('Последние события')).getByText('listening')).toBeTruthy()
   })
 
-  it('отличает старую ошибку от последнего успешного состояния задачи', async () => {
-    const user = userEvent.setup()
+  it('отличает старую ошибку от последнего успешного состояния задачи', () => {
     render(
       <OverviewPanel
         connection="connected"
@@ -90,8 +89,30 @@ describe('OverviewPanel', () => {
 
     expect(screen.getAllByText('0')).toHaveLength(2)
     const section = within(attentionSection())
-    await user.click(section.getByRole('button', { name: /Ошибки задач/ }))
-    expect(section.getByText('история')).toBeTruthy()
+    // Завершённая задача не попадает в группы текущих сигналов.
+    expect(section.queryByRole('button', { name: /Ошибки задач/ })).toBeNull()
+    expect(section.getByText(/Ошибок, ожидающих решений/)).toBeTruthy()
+  })
+
+  it('не считает зомби-задачи без финального статуса текущими ошибками', () => {
+    // Задача прервана закрытием приложения: task.failed есть, а завершающего
+    // события нет, и вся активность задачи — до маркера старта текущего Core.
+    // Панель показывает её как историю журнала, а не активную проблему.
+    render(
+      <OverviewPanel
+        connection="connected"
+        workspace={null}
+        events={[
+          event(11, 'task.failed', { error: 'прервано закрытием' }, 'dead-task'),
+          event(20, 'ledger.recovery_decision', { body: { kind: 'recovery_decision', decision: 'core_start' } }, 'core')
+        ]}
+      />
+    )
+
+    const section = within(attentionSection())
+    // Группа не показывается вовсе: текущих сигналов нет.
+    expect(section.queryByRole('button', { name: /Ошибки задач/ })).toBeNull()
+    expect(section.getByText(/Ошибок, ожидающих решений/)).toBeTruthy()
   })
 
   it('раскрывает полный payload события', async () => {
