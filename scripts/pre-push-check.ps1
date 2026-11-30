@@ -1,11 +1,17 @@
 ﻿#Requires -Version 7.0
 param(
-  # Итоговая точка сравнения. По умолчанию origin/main; HEAD~1 удобен для локальной
-  # проверки последнего коммита, когда origin/main уже совпадает с HEAD.
+  # Итоговая точка сравнения. По умолчанию origin/main; конкретный коммит или
+  # HEAD~1 удобны для локальной проверки отдельных уходящих коммитов.
   [string]$BaseRef = 'origin/main'
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+
+# Некомпилирующая проверка релизных метаданных перед push:
+# - исходники публикуемого модуля изменены -> его версия обязана быть поднята;
+# - поднятая версия требует секции в release-notes/<module>.md;
+# - поднятая версия требует свободного тега module-<module>-v<версия> в origin.
+# Компиляция, тесты, fmt и typecheck перед push не выполняются: их делает CI.
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
 Push-Location $repoRoot
@@ -16,112 +22,211 @@ try {
     $baseRef = 'HEAD~1'
   }
 
-  $changedFiles = @(git diff --name-only "$baseRef..HEAD")
+  $changedFiles = @(git diff --name-only "${baseRef}..HEAD")
   if ($LASTEXITCODE -ne 0) {
     throw "Failed to collect changed files against $baseRef"
   }
-
   if ($changedFiles.Count -eq 0) {
-    Write-Host 'pre-push-check: no outgoing changes against origin/main.'
+    Write-Host "pre-push-check: no outgoing changes against $baseRef."
     exit 0
   }
 
-  $touchesRust = [bool]($changedFiles | Where-Object { $_ -match '(^Cargo\.(toml|lock)$|^crates/|\.rs$)' })
-  $touchesRouterOrVersions = [bool]($changedFiles | Where-Object { $_ -match '^(release-versions/|release-notes/|scripts/module-router|crates/evohime-core/Cargo\.toml$)' })
-  $touchesElectron = [bool]($changedFiles | Where-Object { $_ -match '^desktop/evohime-electron/' })
-  $touchesProto = [bool]($changedFiles | Where-Object { $_ -match '^(crates/desktop-ipc/proto/|desktop/evohime-electron/src/shared/)' })
+  $manifest = Get-Content -LiteralPath (Join-Path $repoRoot 'modules.manifest.json') -Raw | ConvertFrom-Json
 
-  if ($touchesRust) {
-    Write-Host 'pre-push-check: checking Cargo.lock (--locked metadata)...'
-    cargo metadata --locked --format-version 1 *> $null
-    if ($LASTEXITCODE -ne 0) {
-      throw 'Cargo.lock is out of sync with Cargo.toml. Run: cargo metadata --format-version 1 | Out-Null'
+  # --- 1. Исходные области модулей: пути из `paths:` их workflow -------------
+  function Get-WorkflowSourcePaths([string]$workflowRel) {
+    $wfPath = Join-Path $repoRoot $workflowRel
+    if (-not (Test-Path -LiteralPath $wfPath -PathType Leaf)) { return @() }
+    $wfRaw = Get-Content -LiteralPath $wfPath -Raw
+    $entries = @()
+    if ($wfRaw -match '(?s)paths:\s*\[([^\]]*)\]') {
+      $entries = @($Matches[1] -split ',' | ForEach-Object { $_.Trim().Trim('"', "'") } | Where-Object { $_ })
+    } elseif ($wfRaw -match '(?ms)paths:\s*\r?\n((?:[ \t]*-[ \t]*[^\r\n]+\r?\n)+)') {
+      $entries = @($Matches[1] -split '\r?\n' | ForEach-Object {
+        if ($_ -match '^[ \t]*-[ \t]*(.+?)\s*$') { $Matches[1].Trim('"', "'") }
+      } | Where-Object { $_ })
     }
+    # Релизные метаданные и сами workflow не считаются исходниками модуля.
+    return @($entries | Where-Object { $_ -notmatch '^(release-versions/|release-notes/|\.github/)' })
+  }
 
-    Write-Host 'pre-push-check: checking rustfmt (cargo fmt --all -- --check)...'
-    cargo fmt --all -- --check
-    if ($LASTEXITCODE -ne 0) {
-      throw 'Formatting check failed. Run: cargo fmt --all'
+  # Пути, встречающиеся в нескольких модулях (общие контракты, Cargo.lock,
+  # общие каталоги тестов), не требуют автоподъятия версий: владелец решает,
+  # для каких модулей изменение значимо, а пути существуют ради PR-триггеров CI.
+  $pathOwners = @{}
+  foreach ($mod in $manifest.modules) {
+    foreach ($entry in (Get-WorkflowSourcePaths $mod.workflow)) {
+      if (-not $pathOwners.ContainsKey($entry)) {
+        $pathOwners[$entry] = [System.Collections.Generic.List[string]]::new()
+      }
+      $pathOwners[$entry].Add([string]$mod.id)
     }
   }
 
-  if ($touchesRouterOrVersions) {
+  function ConvertTo-GlobRegex([string]$pattern) {
+    $sb = [System.Text.StringBuilder]::new()
+    [void]$sb.Append('^')
+    for ($i = 0; $i -lt $pattern.Length; $i++) {
+      $c = $pattern[$i]
+      if ($c -eq '*') {
+        if ($i + 1 -lt $pattern.Length -and $pattern[$i + 1] -eq '*') {
+          [void]$sb.Append('.*')
+          $i++
+        } else {
+          [void]$sb.Append('[^/]*')
+        }
+      } elseif ($c -match '[\\\.\+\?\(\)\[\]\{\}\|\^\$]') {
+        [void]$sb.Append('\').Append($c)
+      } else {
+        [void]$sb.Append($c)
+      }
+    }
+    [void]$sb.Append('$')
+    return $sb.ToString()
+  }
+
+  $dedicated = @{}
+  $sharedGlobs = [System.Collections.Generic.List[string]]::new()
+  foreach ($glob in $pathOwners.Keys) {
+    if ($pathOwners[$glob].Count -eq 1) {
+      $dedicated[$glob] = ConvertTo-GlobRegex $glob
+    } else {
+      $sharedGlobs.Add($glob)
+    }
+  }
+
+  $touchedModules = [System.Collections.Generic.HashSet[string]]::new()
+  $touchedShared = [System.Collections.Generic.List[string]]::new()
+  foreach ($file in $changedFiles) {
+    $matched = $false
+    foreach ($glob in $dedicated.Keys) {
+      $isDirPattern = $glob.EndsWith('/')
+      if (($isDirPattern -and $file.StartsWith($glob)) -or
+          (-not $isDirPattern -and $file -match $dedicated[$glob])) {
+        [void]$touchedModules.Add($pathOwners[$glob][0])
+        $matched = $true
+        break
+      }
+    }
+    if (-not $matched) {
+      foreach ($glob in $sharedGlobs) {
+        $isDirPattern = $glob.EndsWith('/')
+        if (($isDirPattern -and $file.StartsWith($glob)) -or
+            (-not $isDirPattern -and $file -match (ConvertTo-GlobRegex $glob))) {
+          $touchedShared.Add($file)
+          break
+        }
+      }
+    }
+  }
+
+  if ($touchedShared.Count -gt 0) {
+    $sample = (($touchedShared | Sort-Object -Unique) | Select-Object -First 3) -join ', '
+    Write-Host ("pre-push-check: note - {0} changed file(s) match shared module paths ({1}...); bump versions only for modules where the change is meaningful." -f $touchedShared.Count, $sample)
+  }
+
+  # --- 2. Версии и заметки затронутых модулей --------------------------------
+  function ConvertTo-ReleaseVersion([string]$text) {
+    if ($text -notmatch '^(\d+)\.(\d+)\.(\d+)$') { return $null }
+    return [pscustomobject]@{
+      Text = $Matches[0]
+      Parts = @([int]$Matches[1], [int]$Matches[2], [int]$Matches[3])
+    }
+  }
+
+  $failures = [System.Collections.Generic.List[string]]::new()
+  $raisedModules = [System.Collections.Generic.List[string]]::new()
+
+  foreach ($mod in $manifest.modules) {
+    $id = [string]$mod.id
+    $versionFile = [string]$mod.version_file
+    $versionPath = Join-Path $repoRoot $versionFile
+    if (-not (Test-Path -LiteralPath $versionPath -PathType Leaf)) {
+      $failures.Add("Missing version file for '$id': $versionFile")
+      continue
+    }
+    $headText = (Get-Content -LiteralPath $versionPath -Raw).Trim()
+    $headVersion = ConvertTo-ReleaseVersion $headText
+    if ($null -eq $headVersion) {
+      $failures.Add("Invalid version in ${versionFile}: '$headText'")
+      continue
+    }
+
+    $baseOutput = @(git show "${baseRef}:$versionFile" 2>$null)
+    $baseVersion = $null
+    if ($LASTEXITCODE -eq 0 -and $baseOutput.Count -gt 0) {
+      $baseVersion = ConvertTo-ReleaseVersion (($baseOutput -join '').Trim())
+    }
+
+    $raised = if ($null -eq $baseVersion) {
+      $true
+    } else {
+      $cmp = 0
+      for ($i = 0; $i -lt 3; $i++) {
+        if ($headVersion.Parts[$i] -gt $baseVersion.Parts[$i]) { $cmp = 1; break }
+        if ($headVersion.Parts[$i] -lt $baseVersion.Parts[$i]) { $cmp = -1; break }
+      }
+      $cmp -gt 0
+    }
+
+    $isTouched = $touchedModules.Contains($id)
+    if ($isTouched -and -not $raised) {
+      $failures.Add("Sources of module '$id' changed in outgoing commits, but $versionFile was not raised (still $($headVersion.Text)). Bump the version per project rule 14.")
+    }
+    if ($raised -and -not $isTouched) {
+      Write-Host "pre-push-check: note - version of '$id' raised without dedicated source changes; the module workflow will rebuild."
+    }
+    if (-not $raised) { continue }
+
+    $raisedModules.Add("${id}@$($headVersion.Text)")
+    $notesPath = Join-Path $repoRoot "release-notes/$id.md"
+    if (Test-Path -LiteralPath $notesPath -PathType Leaf) {
+      $notes = Get-Content -LiteralPath $notesPath -Raw
+      $sectionCount = ([regex]::Matches($notes, "(?m)^##\s*$([regex]::Escape($headVersion.Text))\s*$")).Count
+      if ($sectionCount -eq 0) {
+        $failures.Add("release-notes/$id.md has no '## $($headVersion.Text)' section for the raised version (project rule 14).")
+      } elseif ($sectionCount -gt 1) {
+        $failures.Add("release-notes/$id.md has $sectionCount '## $($headVersion.Text)' sections; expected exactly one.")
+      }
+    } else {
+      Write-Host "pre-push-check: note - no release-notes/$id.md; skipped notes check for '$id'."
+    }
+  }
+
+  # --- 3. Теги: поднятая версия должна иметь свободный тег в origin ----------
+  if ($raisedModules.Count -gt 0) {
+    $remoteTags = @(git ls-remote origin 'refs/tags/module-*')
+    if ($LASTEXITCODE -ne 0) {
+      $failures.Add('git ls-remote failed; cannot verify release tags in origin.')
+    } else {
+      foreach ($entry in $raisedModules) {
+        $entryParts = $entry -split '@', 2
+        $tag = "module-$($entryParts[0])-v$($entryParts[1])"
+        if (@($remoteTags) -match [regex]::Escape("refs/tags/$tag")) {
+          $failures.Add("Tag '$tag' already exists in origin; raise the version of '$($entryParts[0])' further or the release build will not start.")
+        }
+      }
+    }
+  }
+
+  # Согласованность реестра с маркерами и workflow — только при изменении метаданных.
+  if ($changedFiles | Where-Object { $_ -match '^(release-versions/|release-notes/|modules\.manifest\.json)' }) {
     Write-Host 'pre-push-check: validating modules.manifest.json...'
     & pwsh -NoProfile -File (Join-Path $PSScriptRoot 'check-modules-manifest.ps1')
     if ($LASTEXITCODE -ne 0) {
       throw 'check-modules-manifest.ps1 failed.'
     }
-    Write-Host 'pre-push-check: running module-router smoke & decoupling guard tests...'
-    & pwsh -NoProfile -File (Join-Path $PSScriptRoot 'module-router.tests.ps1')
-    if ($LASTEXITCODE -ne 0) {
-      throw 'module-router.tests.ps1 failed.'
-    }
   }
 
-  # Узкие тесты изменившихся Rust-крейтов: ловят расхождение тестов с кодом
-  # (например, с изменившимися текстами промптов) до пуша, а не в CI после него.
-  $rustCrateDirs = @($changedFiles |
-    ForEach-Object { if ($_ -match '^crates/([^/]+)/') { $Matches[1] } } |
-    Sort-Object -Unique)
-  if ($rustCrateDirs.Count -gt 0) {
-    Write-Host 'pre-push-check: resolving changed crates via cargo metadata...'
-    $metadataJson = cargo metadata --locked --format-version 1 | ConvertFrom-Json
-    if ($LASTEXITCODE -ne 0) {
-      throw 'cargo metadata failed.'
+  if ($failures.Count -gt 0) {
+    Write-Host 'pre-push-check: FAILED:'
+    foreach ($failure in $failures) {
+      Write-Host ("  - " + $failure)
     }
-    $dirToPackage = @{}
-    foreach ($package in $metadataJson.packages) {
-      $manifestPath = ($package.manifest_path -replace '\\', '/')
-      if ($manifestPath -match '/crates/([^/]+)/Cargo.toml$') {
-        $hasLibTarget = [bool]($package.targets | Where-Object {
-          $_.kind -contains 'lib' -or $_.kind -contains 'rlib'
-        })
-        $dirToPackage[$Matches[1]] = [PSCustomObject]@{ Name = $package.name; HasLib = $hasLibTarget }
-      }
-    }
-    foreach ($crateDir in $rustCrateDirs) {
-      if (-not $dirToPackage.ContainsKey($crateDir)) { continue }
-      $packageName = $dirToPackage[$crateDir].Name
-      if ($dirToPackage[$crateDir].HasLib) {
-        $cargoArgs = @('test', '--locked', '-p', $packageName, '--lib')
-      } else {
-        # Крейт без lib-цели: прогоняем его bin/test-цели без флага --lib.
-        $cargoArgs = @('test', '--locked', '-p', $packageName)
-      }
-      if ($changedFiles | Where-Object { $_ -like ('crates/' + $crateDir + '/tests/*') }) {
-        $cargoArgs += '--tests'
-      }
-      Write-Host ("pre-push-check: running narrow tests for crate '{0}' (cargo {1})..." -f $packageName, ($cargoArgs -join ' '))
-      cargo @cargoArgs *> $null
-      if ($LASTEXITCODE -ne 0) {
-        cargo @cargoArgs
-        throw ("Narrow tests failed for crate '{0}'. Fix before push." -f $packageName)
-      }
-    }
+    exit 1
   }
 
-  if ($touchesElectron) {
-    Push-Location (Join-Path $repoRoot 'desktop/evohime-electron')
-    try {
-      if ($touchesProto) {
-        Write-Host 'pre-push-check: checking IPC protocol sync (npm run check:protocol)...'
-        npm run check:protocol
-        if ($LASTEXITCODE -ne 0) {
-          throw 'npm run check:protocol failed.'
-        }
-      }
-
-      Write-Host 'pre-push-check: running Electron typecheck (npm run typecheck)...'
-      npm run typecheck
-      if ($LASTEXITCODE -ne 0) {
-        throw 'npm run typecheck failed.'
-      }
-    } finally {
-      Pop-Location
-    }
-  }
-
-  Write-Host 'pre-push-check: all fast pre-push checks passed.'
+  Write-Host 'pre-push-check: version and release-notes checks passed.'
 } finally {
   Pop-Location
 }
