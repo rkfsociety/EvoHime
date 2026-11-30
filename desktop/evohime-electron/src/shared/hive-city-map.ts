@@ -893,6 +893,8 @@ export interface HoneycombVehicleDispatch {
   readonly finalTargetNodeId?: string | undefined
   /** Путь к файлу для поездок `file_access` (личная машина агента к модулю). */
   readonly filePath?: string | undefined
+  /** Род операции файловой поездки (`read`/`write`). */
+  readonly accessKind?: string | undefined
   readonly startedAtMs: number
 }
 

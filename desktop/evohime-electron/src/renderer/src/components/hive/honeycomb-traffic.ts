@@ -121,6 +121,20 @@ function computeLanePose(
   }
 }
 
+/**
+ * Встречная машина на подъезде к перекрёстку: если встречная уже въехала
+ * (далека от начала встречного сегмента), уступить, иначе — разъехаться по
+ * полосам (правые полосы не пересекаются физически).
+ */
+function singleLaneConflict(
+  peer: ActiveVehicle,
+  _vehicle: ActiveVehicle,
+  remaining: number,
+  stepPx: number
+): boolean {
+  return peer.segmentProgressPx > Math.max(4, stepPx * 2) || remaining <= 4
+}
+
 export interface TrafficSimulationState {
   readonly vehicles: Map<string, ActiveVehicle>
   readonly completedDispatchIds: Set<string>
@@ -230,9 +244,11 @@ export function stepTrafficSimulation(
     return
   }
 
-  // При перестройке/расширении города перепривязываем машины к новому графу дорог.
+  // Машины не телепортируются: при перестройке/расширении города поездка
+  // сохраняется, машина перезапускается строго от своего источника (дома
+  // агента или Цитадели) и едет тот же маршрут заново по новому графу.
   if (state.lastRevision !== world.revision) {
-    state.vehicles.clear()
+    state.completedDispatchIds.clear()
     state.lastRevision = world.revision
   }
 
@@ -286,7 +302,9 @@ export function stepTrafficSimulation(
       role: dispatch.role,
       cargo: dispatch.cargo,
       isFileAccess: dispatch.cargo === 'file_access',
-      carryingFileCargo: false,
+      // write-поездка: машина выезжает с грузом (изменения файла) и везёт его к дому файла;
+      // read-поездка: едет пустой, груз берёт у дома и везёт обратно.
+      carryingFileCargo: dispatch.cargo === 'file_access' && dispatch.accessKind === 'write',
       waypoints,
       segmentIndex: initialSegment,
       segmentProgressPx: initialProgress,
@@ -334,6 +352,9 @@ export function stepTrafficSimulation(
     // 1) на том же сегменте;
     // 2) на следующем сегменте за узлом `toId` (чтобы не врезаться на стыке сегментов и светофорах);
     // 3) на слияниях/примыканиях (впереди по курсу с тем же направлением).
+    // 4) пересечение перекрёстка запрещено, пока он занят другой машиной
+    //    (в том числе встречной): машины физически не могут проехать сквозь
+    //    друг друга.
     let blockedByAhead = false
     const dirX = Math.cos(vehicle.angleRad)
     const dirY = Math.sin(vehicle.angleRad)
@@ -359,6 +380,26 @@ export function stepTrafficSimulation(
         }
         continue
       }
+      // Узкая подъездная дорога (driveway): встречный разъезд невозможен,
+      // ждём, пока встречная машина её покинет.
+      if (
+        edge?.kind === 'driveway' &&
+        peerFrom === toId &&
+        peerTo === fromId
+      ) {
+        blockedByAhead = true
+        break
+      }
+      // Перекрёсток `toId` занят встречной/поперечной машиной: ждать.
+      if (
+        toNode.kind === 'intersection' &&
+        peerFrom === toId &&
+        peerTo === fromId &&
+        remaining <= VEHICLE_STOP_LINE_PX + stepPx
+      ) {
+        blockedByAhead = singleLaneConflict(peer, vehicle, remaining, stepPx)
+        break
+      }
       const relX = peer.x - vehicle.x
       const relY = peer.y - vehicle.y
       const forwardDist = relX * dirX + relY * dirY
@@ -378,8 +419,8 @@ export function stepTrafficSimulation(
     if (!blockedBySignal && !blockedByAhead) {
       let crossedSegment = false
       let curSegLen = segLen
-      // Для файловой поездки: прибыв к узлу модуля (середина маршрута),
-      // машина «забирает груз» — содержимое файла — и везёт его обратно агенту.
+      // Для read-поездки: прибав к дому файла, машина «забирает груз» —
+      // содержимое файла — и везёт его обратно агенту.
       if (vehicle.isFileAccess && !vehicle.carryingFileCargo) {
         const midIdx = Math.floor((vehicle.waypoints.length - 1) / 2)
         if (vehicle.segmentIndex + 1 === midIdx && remaining <= Math.max(4, stepPx * 2)) {

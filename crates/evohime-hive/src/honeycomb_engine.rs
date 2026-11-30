@@ -339,6 +339,7 @@ impl HoneycombEngine {
             to_node_id: format!("{primary_id}:citadel"),
             final_target_node_id: None,
             file_path: None,
+            access_kind: None,
             started_at_ms: now_ms,
         };
 
@@ -420,6 +421,9 @@ impl HoneycombEngine {
             .find(|c| c.id == primary_id)
             .map(|city| {
                 let normalized = file_path.replace('\\', "/");
+                if normalized == "workspace" {
+                    return Some(format!("{primary_id}:citadel"));
+                }
                 city.modules
                     .iter()
                     .filter(|m| {
@@ -468,6 +472,7 @@ impl HoneycombEngine {
             to_node_id: module_id.clone(),
             final_target_node_id: None,
             file_path: Some(file_path.to_string()),
+            access_kind: Some(access_kind.to_string()),
             started_at_ms: now_ms,
         };
         let _ = access_kind;
@@ -795,6 +800,7 @@ impl HoneycombEngine {
             to_node_id: destination,
             final_target_node_id: None,
             file_path: None,
+            access_kind: None,
             started_at_ms: now_ms,
         };
 
@@ -861,6 +867,7 @@ impl HoneycombEngine {
             to_node_id: format!("{primary_id}:citadel"),
             final_target_node_id: Some(target_sector),
             file_path: None,
+            access_kind: None,
             started_at_ms: now_ms,
         };
 

@@ -5,7 +5,9 @@ use crate::persistent_agent_registry::{
 };
 use evohime_tool_runtime::{ToolContext, ToolError, ToolResult};
 
-/// File tools of delegated Hive child agents gated on vehicle round trips.
+/// Tools of delegated Hive child agents gated on vehicle round trips: every
+/// workspace interaction (files, search, git, shell) physically drives the
+/// agent's car to the target building and back before the result is revealed.
 pub(crate) const HIVE_FILE_GATE_TOOLS: &[&str] = &[
     "read",
     "write",
@@ -16,6 +18,12 @@ pub(crate) const HIVE_FILE_GATE_TOOLS: &[&str] = &[
     "file_delete",
     "file_move",
     "file_copy",
+    "file_stat",
+    "git_status",
+    "git_diff",
+    "git_log",
+    "bash",
+    "run_script",
 ];
 
 const HIVE_CHILD_OUTPUT_BYTES: usize = 24 * 1024;

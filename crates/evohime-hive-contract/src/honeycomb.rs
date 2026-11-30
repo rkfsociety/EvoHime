@@ -203,6 +203,10 @@ pub struct HoneycombVehicleDispatch {
     /// Accessed file path for `file_access` trips, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file_path: Option<String>,
+    /// Access kind of a `file_access` trip (`read` or `write`): write trips
+    /// carry the modification outbound and the result back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access_kind: Option<String>,
     /// Dispatch start timestamp in Unix milliseconds.
     pub started_at_ms: i64,
 }

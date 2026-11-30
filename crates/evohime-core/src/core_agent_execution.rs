@@ -143,21 +143,25 @@ fn workspace_file_revision_key(path: &str) -> Option<String> {
     Some(format!("{}:{relative_path}", namespace.as_str()))
 }
 
-/// Extracts `(file_path, access_kind)` from a file tool call input so the Hive
-/// child's personal vehicle can drive to the owning module building. Returns
-/// `None` for calls without a workspace-relative target (e.g. plain `glob`).
+/// Extracts `(file_path, access_kind)` from a tool call input so the Hive
+/// child's personal vehicle physically drives to the target building. Falls
+/// back to the workspace root node for calls without a path (git/shell).
 fn file_gate_target(tool_name: &str, input: &serde_json::Value) -> Option<(String, String)> {
+    let access_kind = match tool_name {
+        "read" | "list_dir" | "glob" | "grep" | "file_stat" => "read",
+        "write" | "edit" | "file_delete" | "file_move" | "file_copy" => "write",
+        "git_status" | "git_diff" | "git_log" => "read",
+        "bash" | "run_script" => "exec",
+        _ => return None,
+    };
     let path = input
         .get("path")
         .and_then(serde_json::Value::as_str)
         .map(str::trim)
-        .filter(|path| !path.is_empty() && *path != ".")?;
-    let access_kind = match tool_name {
-        "read" | "list_dir" | "glob" | "grep" => "read",
-        "write" | "edit" | "file_delete" | "file_move" | "file_copy" => "write",
-        _ => return None,
-    };
-    Some((path.to_owned(), access_kind.to_owned()))
+        .filter(|path| !path.is_empty() && *path != ".")
+        .map(str::to_owned)
+        .unwrap_or_else(|| "workspace".to_owned());
+    Some((path, access_kind.to_owned()))
 }
 
 fn inject_observed_expected_hash(
