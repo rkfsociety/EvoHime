@@ -41,6 +41,8 @@ pub async fn execute(_ctx: &ToolContext, input: Value) -> Result<ToolResult, Too
     ))
 }
 
+/// Parses and validates the `tool_search` input: a non-empty query of at most
+/// 512 characters, returned as the trimmed catalog lookup query.
 pub fn parse_search(value: Value) -> Result<String, ToolError> {
     let input: SearchInput =
         serde_json::from_value(value).map_err(|error| ToolError::InvalidInput {
@@ -56,6 +58,8 @@ pub fn parse_search(value: Value) -> Result<String, ToolError> {
     Ok(input.query)
 }
 
+/// Parses and validates the `tool_describe` input: a non-empty identifier of
+/// at most 128 characters, returned as the catalog tool id to inspect.
 pub fn parse_describe(value: Value) -> Result<String, ToolError> {
     let input: DescribeInput =
         serde_json::from_value(value).map_err(|error| ToolError::InvalidInput {
