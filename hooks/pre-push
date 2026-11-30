@@ -1,0 +1,27 @@
+#!/bin/sh
+# Git pre-push hook: blocks pushing to main when release metadata checks fail
+# (module versions not raised, missing release-notes sections, taken tags).
+# The check itself lives in scripts/pre-push-check.ps1; enable this hook with:
+#   git config core.hooksPath hooks
+
+z40=0000000000000000000000000000000000000000
+
+while read local_ref local_sha remote_ref remote_sha; do
+  case "$remote_ref" in
+    refs/heads/main)
+      # Pushing to main: run the version/notes/tag gate. The remote sha from
+      # stdin is the exact pre-push state of main (the local origin/main ref
+      # may be stale); fall back to it only when the remote branch is new.
+      if [ "$remote_sha" = "$z40" ]; then
+        exec pwsh -NoProfile -File "$(dirname "$0")/../scripts/pre-push-check.ps1" -BaseRef origin/main
+      else
+        exec pwsh -NoProfile -File "$(dirname "$0")/../scripts/pre-push-check.ps1" -BaseRef "$remote_sha"
+      fi
+      ;;
+    refs/heads/*)
+      # Other branches are not release lines: no gate.
+      ;;
+  esac
+done
+
+exit 0
