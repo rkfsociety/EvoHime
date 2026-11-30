@@ -684,6 +684,7 @@ impl evohime_hive_contract::HiveCoordinator for crate::TaskCoordinator {
                 task_id: request.task_id,
                 prompt: request.prompt,
                 workspace_root: request.workspace_root.map(std::path::PathBuf::from),
+                hive_project_root: request.project_root.map(std::path::PathBuf::from),
                 preferred_route_hint: request.preferred_route_hint,
                 conversation: None,
                 goal_id: None,

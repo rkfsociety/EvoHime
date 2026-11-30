@@ -26,6 +26,9 @@ const SUBAGENT_TOOL_ALLOWLIST: &[&str] = &[
     "git_show",
     "git_blame",
     "git_list_changed_files",
+    "git_branch_list",
+    "git_tag_list",
+    "git_remote_list",
     "memory_search",
 ];
 
@@ -49,7 +52,7 @@ pub(crate) fn tool_call_arguments(raw: &str) -> serde_json::Value {
     }
 }
 
-/// Denies every mutating or external permission for one subagent session.
+/// Default permissions for one Hive session when no project override exists.
 fn hive_world_permission_modes() -> [(
     evohime_permissions::Permission,
     evohime_permissions::PermissionMode,
@@ -66,6 +69,68 @@ fn hive_world_permission_modes() -> [(
         (Permission::BrowserAccess, PermissionMode::Ask),
         (Permission::McpCall, PermissionMode::Ask),
     ]
+}
+
+fn hive_project_tool_permission(
+    tool_name: &str,
+    permissions: crate::hive_settings::HiveProjectPermissions,
+    enforce_project_permissions: bool,
+) -> Option<evohime_permissions::Permission> {
+    if !enforce_project_permissions {
+        return None;
+    }
+    use evohime_permissions::Permission;
+    let denied = match tool_name {
+        "write"
+        | "edit"
+        | "file_delete"
+        | "file_move"
+        | "file_copy"
+        | "mkdir"
+        | "archive_extract"
+        | "git_worktree_create"
+        | "git_worktree_remove" => !permissions.edit,
+        "bash" | "run_script" => !permissions.run_commands,
+        name if name.starts_with("cargo_") && name != "cargo_fmt" => !permissions.run_commands,
+        "cargo_fmt" => !permissions.edit,
+        "git_commit" => !permissions.commit,
+        "git_push" => !permissions.push,
+        name if name.starts_with("git_") => !matches!(
+            name,
+            "git_commit"
+                | "git_push"
+                | "git_status"
+                | "git_diff"
+                | "git_log"
+                | "git_show"
+                | "git_blame"
+                | "git_list_changed_files"
+                | "git_branch_list"
+                | "git_tag_list"
+                | "git_remote_list"
+                | "git_worktree_preflight"
+        ),
+        _ => false,
+    };
+    if !denied {
+        return None;
+    }
+    Some(match tool_name {
+        "write" | "edit" | "file_delete" | "file_move" | "file_copy" | "mkdir" => {
+            Permission::FilesystemWrite
+        }
+        "bash" | "run_script" => Permission::ShellExecute,
+        "cargo_fmt" => Permission::FilesystemWrite,
+        name if name.starts_with("cargo_") => Permission::ShellExecute,
+        _ => Permission::GitWrite,
+    })
+}
+
+fn hive_project_read_allowed(
+    permissions: crate::hive_settings::HiveProjectPermissions,
+    enforce_project_permissions: bool,
+) -> bool {
+    !enforce_project_permissions || permissions.read
 }
 
 async fn apply_read_only_subagent_modes(
@@ -407,6 +472,7 @@ impl ToolAgent {
         parent_task_id: &str,
         parent_binding: Option<&crate::SessionBinding>,
         hive_world: bool,
+        hive_project_root: Option<&std::path::Path>,
         input: serde_json::Value,
         cancellation: &CancellationToken,
     ) -> Result<evohime_tool_runtime::ToolResult, evohime_tool_runtime::ToolError> {
@@ -464,6 +530,7 @@ impl ToolAgent {
         };
         let execution_context = ConversationExecutionContext {
             preferred_route_hint: hive_world.then(|| "hive".to_owned()),
+            hive_project_root: hive_project_root.map(std::path::Path::to_path_buf),
             history: Vec::new(),
             continuation_attempt: None,
             defer_completion_event: true,
@@ -850,11 +917,48 @@ impl ToolAgent {
             execution_context.preferred_route_hint.as_deref(),
             Some("hive" | "hive_fallback")
         );
+        let workspace_root = workspace_root.into();
+        let permission_root = execution_context
+            .hive_project_root
+            .as_ref()
+            .unwrap_or(&workspace_root);
+        let project_permission_session =
+            hive_world && execution_context.hive_project_root.is_some();
+        let hive_project_permissions = if project_permission_session {
+            match self.journal.as_ref() {
+                Some(journal) => journal
+                    .hive_settings()
+                    .await
+                    .ok()
+                    .and_then(|settings| {
+                        settings
+                            .project_permissions
+                            .iter()
+                            .find(|(path, _)| {
+                                crate::hive_settings::paths_refer_to_same_repo(
+                                    path,
+                                    &permission_root.to_string_lossy(),
+                                )
+                            })
+                            .map(|(_, permissions)| *permissions)
+                    })
+                    .or_else(|| Some(crate::hive_settings::HiveProjectPermissions::default())),
+                None => Some(crate::hive_settings::HiveProjectPermissions::default()),
+            }
+        } else {
+            None
+        };
+        let effective_hive_permissions = hive_project_permissions.unwrap_or_default();
+        let hive_permissions_configured =
+            hive_world && execution_context.hive_project_root.is_some();
+        let enforce_project_permission_session = hive_world && hive_permissions_configured;
         let owns_permission_session = execution_context.inherited_permission_session_id.is_none();
         let run_permission_session_id =
             if let Some(inherited) = execution_context.inherited_permission_session_id {
                 Some(inherited)
-            } else if execution_context.read_only_subagent {
+            } else if execution_context.read_only_subagent
+                && (!hive_world || !hive_permissions_configured)
+            {
                 // A subagent gets its own session that allows reading only. The
                 // Hive/global mode may permit writes or approvals and must not leak
                 // into background delegation.
@@ -863,7 +967,74 @@ impl ToolAgent {
                 Some(session_id)
             } else if hive_world {
                 let session_id = uuid::Uuid::new_v4();
-                for (permission, mode) in hive_world_permission_modes() {
+                let modes = if project_permission_session {
+                    Some(effective_hive_permissions)
+                        .map(|permissions| {
+                            use evohime_permissions::{Permission, PermissionMode};
+                            [
+                                (
+                                    Permission::FilesystemRead,
+                                    if permissions.read {
+                                        PermissionMode::Allow
+                                    } else {
+                                        PermissionMode::Deny
+                                    },
+                                ),
+                                (
+                                    Permission::GitRead,
+                                    if permissions.read {
+                                        PermissionMode::Allow
+                                    } else {
+                                        PermissionMode::Deny
+                                    },
+                                ),
+                                (Permission::MemorySearch, PermissionMode::Allow),
+                                (
+                                    Permission::FilesystemWrite,
+                                    if permissions.edit {
+                                        PermissionMode::Allow
+                                    } else {
+                                        PermissionMode::Deny
+                                    },
+                                ),
+                                (
+                                    Permission::ShellExecute,
+                                    if permissions.run_commands {
+                                        PermissionMode::Allow
+                                    } else {
+                                        PermissionMode::Deny
+                                    },
+                                ),
+                                (
+                                    Permission::ScriptExecute,
+                                    if permissions.run_commands {
+                                        PermissionMode::Allow
+                                    } else {
+                                        PermissionMode::Deny
+                                    },
+                                ),
+                                (Permission::GitWrite, PermissionMode::Allow),
+                                (Permission::BrowserAccess, PermissionMode::Ask),
+                                (Permission::McpCall, PermissionMode::Ask),
+                            ]
+                        })
+                        .unwrap_or_else(hive_world_permission_modes)
+                } else {
+                    hive_world_permission_modes()
+                };
+                for (permission, mode) in modes {
+                    let mode = if execution_context.read_only_subagent
+                        && !enforce_project_permission_session
+                    {
+                        match permission {
+                            evohime_permissions::Permission::FilesystemRead
+                            | evohime_permissions::Permission::GitRead
+                            | evohime_permissions::Permission::MemorySearch => mode,
+                            _ => evohime_permissions::PermissionMode::Deny,
+                        }
+                    } else {
+                        mode
+                    };
                     self.tools
                         .permissions()
                         .set_session_mode(session_id, permission, mode)
@@ -913,6 +1084,7 @@ impl ToolAgent {
     ) -> Result<String, AgentRunError> {
         let ConversationExecutionContext {
             preferred_route_hint: preferred_route,
+            hive_project_root,
             history: conversation_history,
             continuation_attempt,
             defer_completion_event,
@@ -934,6 +1106,8 @@ impl ToolAgent {
         };
         // World boundary: Hive and chat tasks never share memory scopes.
         let hive_world = matches!(preferred_route.as_deref(), Some("hive" | "hive_fallback"));
+        let enforce_project_permission_session = hive_world && hive_project_root.is_some();
+        let project_permission_session = hive_project_root.is_some();
         let pinned_selected_model = session_binding
             .as_ref()
             .and_then(|binding| binding.model.as_deref())
@@ -972,7 +1146,7 @@ impl ToolAgent {
             }
         };
         let workspace_root: std::path::PathBuf = workspace_root.into();
-        let hive_settings_loaded = if hive_world {
+        let hive_settings_loaded = if hive_world || project_permission_session {
             match &self.journal {
                 Some(journal) => journal.hive_settings().await.ok(),
                 None => None,
@@ -980,6 +1154,32 @@ impl ToolAgent {
         } else {
             None
         };
+        let effective_hive_permissions = if project_permission_session {
+            let project_root = hive_project_root
+                .as_deref()
+                .map(|path| path.to_string_lossy().into_owned());
+            project_root
+                .as_deref()
+                .and_then(|project_root| {
+                    hive_settings_loaded
+                        .as_ref()
+                        .map(|settings| (project_root, settings))
+                })
+                .and_then(|(project_root, settings)| {
+                    settings
+                        .project_permissions
+                        .iter()
+                        .find(|(path, _)| {
+                            crate::hive_settings::paths_refer_to_same_repo(path, project_root)
+                        })
+                        .map(|(_, permissions)| *permissions)
+                })
+                .unwrap_or_default()
+        } else {
+            crate::hive_settings::HiveProjectPermissions::default()
+        };
+        let project_read_allowed =
+            hive_project_read_allowed(effective_hive_permissions, project_permission_session);
         let hive_reasoning_effort = hive_settings_loaded
             .as_ref()
             .and_then(|settings| settings.hive_reasoning_effort.as_deref())
@@ -1101,10 +1301,41 @@ impl ToolAgent {
                 ));
                 continue;
             }
-            let decision = self
+            let mut decision = self
                 .tools
                 .preflight(&context, tool.name, &catalog_preflight_input(tool.name))
                 .await;
+            if enforce_project_permission_session
+                && !project_read_allowed
+                && matches!(
+                    tool.name,
+                    "read"
+                        | "list_dir"
+                        | "glob"
+                        | "grep"
+                        | "file_stat"
+                        | "git_status"
+                        | "git_diff"
+                        | "git_log"
+                        | "git_show"
+                        | "git_blame"
+                        | "git_list_changed_files"
+                )
+            {
+                decision = Ok(evohime_tool_runtime::ToolPreflightDecision::Denied(
+                    evohime_permissions::Permission::FilesystemRead,
+                ));
+            }
+            let project_tool_permission = hive_project_tool_permission(
+                tool.name,
+                effective_hive_permissions,
+                enforce_project_permission_session,
+            );
+            if let Some(permission) = project_tool_permission {
+                decision = Ok(evohime_tool_runtime::ToolPreflightDecision::Denied(
+                    permission,
+                ));
+            }
             preflight.push((tool.name, decision));
         }
         let mutation_authorized = preflight.iter().any(|(name, decision)| {
@@ -1304,7 +1535,7 @@ impl ToolAgent {
         }
         let mut system_prompt = format!(
             "{}\n\n{}\nProject instruction snapshot: {}",
-            build_agent_system_prompt(&tool_names).replace(
+            build_agent_system_prompt(&tool_names, hive_world).replace(
                 "{eva_workspace_path}",
                 context
                     .eva_workspace_root
@@ -2797,6 +3028,36 @@ impl ToolAgent {
                             evohime_permissions::Permission::ShellExecute,
                         ),
                     )
+                } else if enforce_project_permission_session
+                    && !hive_project_read_allowed(effective_hive_permissions, true)
+                    && matches!(
+                        call.name.as_str(),
+                        "read"
+                            | "list_dir"
+                            | "glob"
+                            | "grep"
+                            | "file_stat"
+                            | "git_status"
+                            | "git_diff"
+                            | "git_log"
+                            | "git_show"
+                            | "git_blame"
+                            | "git_list_changed_files"
+                    )
+                {
+                    recovery::ToolOutcome::from_error(
+                        evohime_tool_runtime::ToolError::PermissionDenied(
+                            evohime_permissions::Permission::FilesystemRead,
+                        ),
+                    )
+                } else if let Some(permission) = hive_project_tool_permission(
+                    &call.name,
+                    effective_hive_permissions,
+                    enforce_project_permission_session,
+                ) {
+                    recovery::ToolOutcome::from_error(
+                        evohime_tool_runtime::ToolError::PermissionDenied(permission),
+                    )
                 } else if let Some(reason) = commit_block_message {
                     recovery::ToolOutcome::from_error(evohime_tool_runtime::ToolError::Execution(
                         reason.to_string(),
@@ -2883,6 +3144,7 @@ impl ToolAgent {
                                 &task_id,
                                 session_binding.as_ref(),
                                 hive_world,
+                                hive_project_root.as_deref(),
                                 input,
                                 &cancellation,
                             )
@@ -2897,6 +3159,7 @@ impl ToolAgent {
                                 super::hive_delegation::HiveDelegateRequest {
                                     context: &context,
                                     parent_task_id: &task_id,
+                                    project_root: hive_project_root.as_deref(),
                                     parent_binding: session_binding.as_ref(),
                                     hive_world,
                                     events,
@@ -3254,7 +3517,7 @@ impl ToolAgent {
                                         "approval denied: mutation not performed",
                                     )
                                 } else {
-                                    if !read_only_subagent {
+                                    if !read_only_subagent && !enforce_project_permission_session {
                                         if let Some(session_id) = context.session_id {
                                             grant_session_plan_execution_permissions(
                                                 self.tools.permissions(),
@@ -3887,11 +4150,11 @@ fn tool_preflight_can_be_offered(
 mod tests {
     use super::{
         adaptive_catalog_query, apply_read_only_subagent_modes, apply_session_permission_mode,
-        bounded_tool_output, grant_session_plan_execution_permissions,
-        inject_observed_expected_hash, model_tool_observation, request_allows_mutation,
-        subagent_tool_allowed, tool_call_arguments, tool_preflight_can_be_offered,
-        update_observed_file_revision, ToolAgent, MAX_TRACE_TOOL_OUTPUT_BYTES,
-        TOOL_OUTPUT_TRUNCATION_SUFFIX,
+        bounded_tool_output, grant_session_plan_execution_permissions, hive_project_read_allowed,
+        hive_project_tool_permission, inject_observed_expected_hash, model_tool_observation,
+        request_allows_mutation, subagent_tool_allowed, tool_call_arguments,
+        tool_preflight_can_be_offered, update_observed_file_revision, ToolAgent,
+        MAX_TRACE_TOOL_OUTPUT_BYTES, TOOL_OUTPUT_TRUNCATION_SUFFIX,
     };
     use crate::logging::redact_boundary_text;
     use crate::sensitive_data_guardrails;
@@ -3957,6 +4220,80 @@ mod tests {
         }
     }
 
+    #[test]
+    fn project_permissions_gate_each_mutation_category() {
+        let permissions = crate::hive_settings::HiveProjectPermissions::default();
+        assert!(hive_project_read_allowed(permissions, true));
+        assert!(hive_project_read_allowed(permissions, false));
+        assert!(!hive_project_read_allowed(
+            crate::hive_settings::HiveProjectPermissions {
+                read: false,
+                ..permissions
+            },
+            true
+        ));
+        assert_eq!(
+            hive_project_tool_permission("write", permissions, true),
+            Some(Permission::FilesystemWrite)
+        );
+        assert_eq!(
+            hive_project_tool_permission("cargo_test", permissions, true),
+            Some(Permission::ShellExecute)
+        );
+        assert_eq!(
+            hive_project_tool_permission("git_commit", permissions, true),
+            Some(Permission::GitWrite)
+        );
+        assert_eq!(
+            hive_project_tool_permission("git_push", permissions, true),
+            Some(Permission::GitWrite)
+        );
+        assert_eq!(
+            hive_project_tool_permission("git_status", permissions, true),
+            None
+        );
+        assert_eq!(
+            hive_project_tool_permission("git_push", permissions, false),
+            None
+        );
+        assert_eq!(
+            hive_project_tool_permission("git_branch_create", permissions, true),
+            Some(Permission::GitWrite)
+        );
+        assert_eq!(
+            hive_project_tool_permission("cargo_fmt", permissions, true),
+            Some(Permission::FilesystemWrite)
+        );
+
+        let enabled = crate::hive_settings::HiveProjectPermissions {
+            edit: true,
+            run_commands: true,
+            commit: true,
+            push: true,
+            ..permissions
+        };
+        for tool in [
+            "write",
+            "edit",
+            "file_delete",
+            "bash",
+            "cargo_test",
+            "cargo_fmt",
+            "git_commit",
+            "git_push",
+        ] {
+            assert_eq!(
+                hive_project_tool_permission(tool, enabled, true),
+                None,
+                "{tool}"
+            );
+        }
+        assert_eq!(
+            hive_project_tool_permission("git_branch_create", enabled, true),
+            Some(Permission::GitWrite)
+        );
+    }
+
     #[tokio::test]
     async fn nested_agent_run_is_rejected_before_any_model_call() {
         use evohime_model_gateway::{providers::mock::MockProvider, ModelGateway};
@@ -3986,6 +4323,7 @@ mod tests {
                 "task-parent",
                 None,
                 false,
+                None,
                 serde_json::json!({"prompt": "nested"}),
                 &tokio_util::sync::CancellationToken::new(),
             )
@@ -4059,6 +4397,7 @@ mod tests {
                 "task-parent",
                 None,
                 false,
+                None,
                 serde_json::json!({
                     "prompt": "find needle",
                     "max_steps": 2,

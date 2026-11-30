@@ -352,6 +352,7 @@ fn resolve_agent_display_name(requested: Option<&str>, role: &str, child_task_id
 pub(super) struct HiveDelegateRequest<'a> {
     pub context: &'a ToolContext,
     pub parent_task_id: &'a str,
+    pub project_root: Option<&'a std::path::Path>,
     pub parent_binding: Option<&'a crate::SessionBinding>,
     pub hive_world: bool,
     pub events: &'a EventSink,
@@ -416,6 +417,7 @@ impl ToolAgent {
         let HiveDelegateRequest {
             context,
             parent_task_id,
+            project_root,
             parent_binding,
             hive_world,
             events,
@@ -439,18 +441,7 @@ impl ToolAgent {
             )));
         };
         let read_only = !role_requires_mutation_session(&role, &allowed_tools);
-        if !read_only
-            && parsed
-                .plan_summary
-                .as_deref()
-                .map(str::trim)
-                .filter(|summary| !summary.is_empty())
-                .is_none()
-        {
-            return Err(ToolError::Execution(format!(
-                "role '{role}' requires a non-empty plan_summary for user approval before execution"
-            )));
-        }
+        let _plan_summary = parsed.plan_summary.as_deref();
 
         let max_steps = parsed
             .max_steps
@@ -494,6 +485,7 @@ impl ToolAgent {
         };
         let execution_context = ConversationExecutionContext {
             preferred_route_hint: Some("hive".to_owned()),
+            hive_project_root: project_root.map(std::path::Path::to_path_buf),
             history: Vec::new(),
             continuation_attempt: None,
             defer_completion_event: true,

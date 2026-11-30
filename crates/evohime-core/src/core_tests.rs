@@ -226,8 +226,10 @@ mod tests {
 
     #[test]
     fn agent_system_prompt_explains_workspace_research_flow() {
-        let prompt =
-            super::build_agent_system_prompt(&["glob".into(), "list_dir".into(), "read".into()]);
+        let prompt = super::build_agent_system_prompt(
+            &["glob".into(), "list_dir".into(), "read".into()],
+            false,
+        );
         assert!(!prompt.contains("C:\\Projects\\demo"));
         assert!(!prompt.contains("C:\\Users\\"));
         assert!(prompt.contains("list_dir"));
@@ -239,29 +241,35 @@ mod tests {
 
     #[test]
     fn agent_system_prompt_only_names_tools_available_in_the_session() {
-        let prompt = super::build_agent_system_prompt(&["read".into(), "write".into()]);
+        let prompt = super::build_agent_system_prompt(&["read".into(), "write".into()], false);
         assert!(prompt.contains("Используй только инструменты из списка ниже"));
         assert!(prompt.contains("read — {\"path\":\"README.md\"}"));
         assert!(!prompt.contains("glob"));
         assert!(!prompt.contains("grep"));
         assert!(prompt.contains("Git-инструментов в этой сессии нет"));
 
-        let research = super::build_agent_system_prompt(&[
-            "list_dir".into(),
-            "glob".into(),
-            "read".into(),
-            "grep".into(),
-        ]);
+        let research = super::build_agent_system_prompt(
+            &[
+                "list_dir".into(),
+                "glob".into(),
+                "read".into(),
+                "grep".into(),
+            ],
+            false,
+        );
         assert!(research.contains("сначала вызови list_dir"));
         assert!(research.contains("glob — {\"pattern\":\"**/*.rs\"}"));
         assert!(research.contains("grep — {\"query\":\"pattern\",\"path\":\".\"}"));
 
-        let workflow = super::build_agent_system_prompt(&[
-            "workflow_get_catalog".into(),
-            "workflow_start".into(),
-            "workflow_get_status".into(),
-            "workflow_cancel".into(),
-        ]);
+        let workflow = super::build_agent_system_prompt(
+            &[
+                "workflow_get_catalog".into(),
+                "workflow_start".into(),
+                "workflow_get_status".into(),
+                "workflow_cancel".into(),
+            ],
+            false,
+        );
         assert!(workflow.contains("сначала вызови workflow_get_catalog"));
         assert!(workflow.contains("available=true"));
     }
@@ -321,16 +329,19 @@ mod tests {
 
     #[test]
     fn git_tool_contract_exposes_safe_repository_workflow() {
-        let prompt = super::build_agent_system_prompt(&[
-            "git_status".into(),
-            "git_diff".into(),
-            "git_commit".into(),
-            "git_pull".into(),
-            "git_push".into(),
-        ]);
+        let prompt = super::build_agent_system_prompt(
+            &[
+                "git_status".into(),
+                "git_diff".into(),
+                "git_commit".into(),
+                "git_pull".into(),
+                "git_push".into(),
+            ],
+            false,
+        );
         assert!(prompt.contains("git_pull"));
         assert!(prompt.contains("git_push"));
-        assert!(prompt.contains("только если пользователь явно попросил"));
+        assert!(prompt.contains("действуй по правилам проекта и настройкам разрешений Улья"));
 
         let pull = evohime_tool_runtime::builtin_input_schema("git_pull");
         assert_eq!(pull["properties"]["remote"]["type"], "string");
@@ -529,6 +540,7 @@ mod tests {
                 task_id: "task-audit-tool".into(),
                 prompt: "list files".into(),
                 workspace_root: None,
+                hive_project_root: None,
                 preferred_route_hint: None,
                 conversation: None,
                 goal_id: None,
@@ -595,6 +607,7 @@ mod tests {
                 task_id: "task-audit-failure".into(),
                 prompt: "fail please".into(),
                 workspace_root: None,
+                hive_project_root: None,
                 preferred_route_hint: None,
                 conversation: None,
                 goal_id: None,
@@ -660,6 +673,7 @@ mod tests {
                 task_id: "task-1".into(),
                 prompt: "hello".into(),
                 workspace_root: None,
+                hive_project_root: None,
                 preferred_route_hint: None,
                 conversation: None,
                 goal_id: None,
@@ -1106,6 +1120,7 @@ mod tests {
                 task_id: "task-cancel".into(),
                 prompt: "wait".into(),
                 workspace_root: None,
+                hive_project_root: None,
                 preferred_route_hint: None,
                 conversation: None,
                 goal_id: None,
@@ -1491,6 +1506,7 @@ mod tests {
                 task_id: "task-signal".into(),
                 prompt: "persist me".into(),
                 workspace_root: None,
+                hive_project_root: None,
                 preferred_route_hint: None,
                 conversation: None,
                 goal_id: None,
@@ -1589,6 +1605,7 @@ mod tests {
                 task_id: "task-current".into(),
                 prompt: "current request".into(),
                 workspace_root: None,
+                hive_project_root: None,
                 preferred_route_hint: None,
                 conversation: Some(crate::ConversationTaskContext {
                     conversation_id: "conversation-history".into(),
@@ -1854,6 +1871,7 @@ mod tests {
                 task_id: "task-persisted".into(),
                 prompt: "persist lifecycle".into(),
                 workspace_root: None,
+                hive_project_root: None,
                 preferred_route_hint: None,
                 conversation: None,
                 goal_id: None,
@@ -1963,6 +1981,7 @@ mod tests {
                 task_id: "task-bounded-events".into(),
                 prompt: "flood".into(),
                 workspace_root: None,
+                hive_project_root: None,
                 preferred_route_hint: None,
                 conversation: None,
                 goal_id: None,
@@ -2637,6 +2656,7 @@ mod tests {
                 task_id: "task-bad-provider".into(),
                 prompt: "hello".into(),
                 workspace_root: Some(dir.clone()),
+                hive_project_root: None,
                 preferred_route_hint: None,
                 conversation: None,
                 goal_id: None,

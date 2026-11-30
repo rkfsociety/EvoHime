@@ -448,6 +448,8 @@ message StartTask {
   string isolation_mode = 13;
   // Optional per-chat thinking / reasoning effort level ("auto", "off", "low", "medium", "high").
   string reasoning_effort = 14;
+  // Original registered Hive project path retained across task worktrees.
+  string hive_project_root = 15;
 }
 
 // Bounded read-only workspace browsing for the native Files surface.

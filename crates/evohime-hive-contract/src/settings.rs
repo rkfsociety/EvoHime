@@ -26,6 +26,43 @@ use std::process::Stdio;
 use evohime_model_gateway::ProviderLimits;
 use serde::{Deserialize, Serialize};
 
+/// Per-project permissions configured by the user in the Hive dashboard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HiveProjectPermissions {
+    /// Allow agents to read project files and Git history.
+    #[serde(default = "default_project_read")]
+    pub read: bool,
+    /// Allow agents to create, edit, and delete project files.
+    #[serde(default)]
+    pub edit: bool,
+    /// Allow agents to execute commands and tests.
+    #[serde(default)]
+    pub run_commands: bool,
+    /// Allow agents to create Git commits.
+    #[serde(default)]
+    pub commit: bool,
+    /// Allow agents to publish commits to a configured Git remote.
+    #[serde(default)]
+    pub push: bool,
+}
+
+fn default_project_read() -> bool {
+    true
+}
+
+impl Default for HiveProjectPermissions {
+    fn default() -> Self {
+        Self {
+            read: true,
+            edit: false,
+            run_commands: false,
+            commit: false,
+            push: false,
+        }
+    }
+}
+
 /// Version of the persisted [`HiveSettings`] contract.
 pub const HIVE_SETTINGS_SCHEMA_VERSION: u32 = 2;
 /// Default per-worker sub-agent ceiling.
@@ -140,6 +177,9 @@ pub struct HiveSettings {
     /// Optional external Git repositories watched by Queen observation cycle.
     #[serde(default)]
     pub watched_repositories: Vec<String>,
+    /// Explicit per-project permission overrides, keyed by validated checkout path.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub project_permissions: std::collections::BTreeMap<String, HiveProjectPermissions>,
     /// Optional isolated provider profile for Hive (e.g. `"literouter"`, `"rout"`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hive_provider_profile: Option<String>,
@@ -236,6 +276,7 @@ impl Default for HiveSettings {
             daily_budget_usd: DEFAULT_DAILY_BUDGET_USD,
             eva_workspace_path: None,
             watched_repositories: Vec::new(),
+            project_permissions: std::collections::BTreeMap::new(),
             hive_provider_profile: None,
             hive_model: None,
             hive_fallback_provider_profile: None,
@@ -492,6 +533,17 @@ impl HiveSettings {
         for path in &self.watched_repositories {
             validate_eva_workspace_path(path)?;
         }
+        if self.project_permissions.len() > 256
+            || self.project_permissions.keys().any(|path| {
+                path.trim() != path
+                    || path.len() > 4_096
+                    || !std::path::Path::new(path).is_absolute()
+            })
+        {
+            return Err(HiveSettingsError::InvalidEvaWorkspace(
+                "project permission paths must be bounded absolute paths".into(),
+            ));
+        }
         Ok(())
     }
 
@@ -708,6 +760,7 @@ impl HiveSettings {
         serde_json::json!({
             "schema_version": HIVE_SETTINGS_SCHEMA_VERSION,
             "fields": [
+                {"name": "project_permissions", "type": "map_of_project_path_to_explicit_permissions", "default": {}},
                 {"name": "max_subagents_per_worker", "type": "u32", "zero": "unbounded_up_to_total"},
                 {"name": "max_parallel_subagents", "type": "u32", "zero": "unbounded_up_to_worker_ceiling"},
                 {"name": "max_total_subagents_per_workflow", "type": "u32", "zero": "invalid"},

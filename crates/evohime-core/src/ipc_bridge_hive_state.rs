@@ -723,6 +723,7 @@ impl IpcBridge {
         let response = match key.trim() {
             "eva_workspace_path" => self.save_eva_workspace_path(value).await,
             "watched_repositories" => self.save_watched_repositories(value).await,
+            "project_permissions" => self.save_project_permissions(value).await,
             "hive_provider_profile" => self.save_hive_provider_profile(value).await,
             "hive_model" => self.save_hive_model(value).await,
             "hive_fallback_provider_profile" => {
@@ -760,6 +761,56 @@ impl IpcBridge {
         Ok(response)
     }
 
+    /// Persists explicit permission overrides for validated Hive projects.
+    pub(crate) async fn save_project_permissions(&self, value: &str) -> Result<Vec<u8>, String> {
+        let mut settings = self.journal.hive_settings().await?;
+        let parsed: std::collections::BTreeMap<
+            String,
+            crate::hive_settings::HiveProjectPermissions,
+        > = match serde_json::from_str(value) {
+            Ok(parsed) => parsed,
+            Err(error) => {
+                return serde_json::to_vec(&serde_json::json!({
+                    "accepted": false,
+                    "setting_key": "project_permissions",
+                    "error_code": format!("invalid project permissions: {error}"),
+                }))
+                .map_err(|error| error.to_string());
+            }
+        };
+        if parsed.len() > 256 {
+            return serde_json::to_vec(&serde_json::json!({
+                "accepted": false,
+                "setting_key": "project_permissions",
+                "error_code": "Слишком много проектов.",
+            }))
+            .map_err(|error| error.to_string());
+        }
+        for path in parsed.keys() {
+            let is_registered = settings
+                .all_workspace_paths()
+                .iter()
+                .any(|project| crate::hive_settings::paths_refer_to_same_repo(project, path));
+            if path.len() > 4_096 || !std::path::Path::new(path).is_absolute() || !is_registered {
+                return serde_json::to_vec(&serde_json::json!({
+                    "accepted": false,
+                    "setting_key": "project_permissions",
+                    "error_code": "Разрешения можно задать только для добавленного проекта.",
+                }))
+                .map_err(|error| error.to_string());
+            }
+        }
+        settings.project_permissions = parsed;
+        self.journal.save_hive_settings(&settings).await?;
+        serde_json::to_vec(&serde_json::json!({
+            "accepted": true,
+            "setting_key": "project_permissions",
+            "project_permissions": settings.project_permissions,
+            "error_code": "",
+        }))
+        .map_err(|error| error.to_string())
+    }
+
     /// Builds the read-only hive snapshot from the durable child projection
     /// window and the validated hive settings.
     ///
@@ -789,6 +840,7 @@ impl IpcBridge {
         crate::hive_state::HiveStateSnapshot {
             daily_budget_usd: settings.daily_budget_usd,
             eva_workspace_path: settings.eva_workspace_path().map(str::to_owned),
+            project_permissions: settings.project_permissions.clone(),
             hive_provider_profile: settings.hive_provider_profile.clone(),
             hive_model: settings.hive_model.clone(),
             hive_fallback_provider_profile: settings.hive_fallback_provider_profile.clone(),

@@ -616,6 +616,7 @@ fn build_start_task(request: HiveTaskDispatchRequest) -> generated::StartTask {
         task_id: request.task_id,
         prompt: request.prompt,
         workspace_path: request.workspace_root.unwrap_or_default(),
+        hive_project_root: request.project_root.unwrap_or_default(),
         preferred_route_hint: request.preferred_route_hint.unwrap_or_default(),
         execution_kind: "agent".into(),
         conversation_id: "hive-system-chat".into(),
@@ -656,6 +657,7 @@ fn snapshot_to_settings(snapshot: &HiveStateSnapshot) -> HiveSettings {
         daily_budget_usd: snapshot.daily_budget_usd,
         eva_workspace_path: snapshot.eva_workspace_path.clone(),
         watched_repositories,
+        project_permissions: snapshot.project_permissions.clone(),
         hive_provider_profile: snapshot.hive_provider_profile.clone(),
         hive_model: snapshot.hive_model.clone(),
         hive_fallback_provider_profile: snapshot.hive_fallback_provider_profile.clone(),
@@ -1074,6 +1076,10 @@ impl HiveCoordinator for IpcCoordinator {
         let journal = Arc::clone(&self.journal);
         Box::pin(async move {
             let lease = if let Some(ref root) = request.workspace_root {
+                request.project_root = Some(root.clone());
+                evohime_hive::worktree::synchronize_checkout(Path::new(root))
+                    .await
+                    .map_err(HiveContractError::Unavailable)?;
                 let prepared = evohime_hive::worktree::prepare_for_task(
                     Some(journal.as_ref()),
                     &request.task_id,
@@ -2438,6 +2444,7 @@ mod tests {
             task_id: "eva-pulse-12345678-1234-1234-1234-1234567890ab".into(),
             prompt: "Run proactive evolution".into(),
             workspace_root: Some("D:\\github\\EvoHime".into()),
+            project_root: Some("D:\\github\\EvoHime".into()),
             preferred_route_hint: Some("hive_fallback".into()),
         });
         assert_eq!(start.conversation_id, "hive-system-chat");
@@ -2473,6 +2480,28 @@ mod tests {
         assert_eq!(restored.hive_reasoning_effort.as_deref(), Some("high"));
         assert_eq!(restored.hive_max_context_tokens, Some(256_000));
         assert_eq!(restored.hive_context_compression_tokens, Some(240_000));
+    }
+
+    #[test]
+    fn snapshot_to_settings_preserves_project_permissions() {
+        let path = "D:\\projects\\demo".to_owned();
+        let permissions = evohime_hive_contract::HiveProjectPermissions {
+            read: true,
+            edit: true,
+            run_commands: false,
+            commit: true,
+            push: false,
+        };
+        let mut project_permissions = std::collections::BTreeMap::new();
+        project_permissions.insert(path.clone(), permissions);
+        let snapshot = HiveStateSnapshot {
+            project_permissions,
+            ..HiveStateSnapshot::empty(&HiveSettings::default())
+        };
+        assert_eq!(
+            snapshot_to_settings(&snapshot).project_permissions[&path],
+            permissions
+        );
     }
 
     // -------------------------------------------------------------------

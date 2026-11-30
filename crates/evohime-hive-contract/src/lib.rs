@@ -33,6 +33,8 @@ pub mod team_resource_budget;
 /// Bounded team SOP protocol contracts and session state machine.
 pub mod team_sop_protocols;
 
+pub use settings::HiveProjectPermissions;
+
 /// Boxed `Send` future used for object-safe async contract traits.
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -80,6 +82,9 @@ pub struct HiveTaskDispatchRequest {
     pub prompt: String,
     /// Optional workspace root override.
     pub workspace_root: Option<String>,
+    /// Original registered project root, retained when `workspace_root` becomes a task worktree.
+    #[serde(default)]
+    pub project_root: Option<String>,
     /// Isolated route hint (for example, `"hive"` or `"hive_fallback"`).
     pub preferred_route_hint: Option<String>,
 }

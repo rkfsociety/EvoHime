@@ -9,8 +9,8 @@ use evohime_model_gateway::ProviderLimits;
 use serde::{Deserialize, Serialize};
 
 use crate::settings::{
-    HiveProviderRouteSettings, HiveSettings, DEFAULT_LLM_DISPATCH_INTERVAL_SECS,
-    DEFAULT_LOCAL_OBSERVATION_INTERVAL_SECS,
+    HiveProjectPermissions, HiveProviderRouteSettings, HiveSettings,
+    DEFAULT_LLM_DISPATCH_INTERVAL_SECS, DEFAULT_LOCAL_OBSERVATION_INTERVAL_SECS,
 };
 
 /// Version of the serialized [`HiveStateSnapshot`] contract.
@@ -377,6 +377,9 @@ pub struct HiveStateSnapshot {
     /// Validated list of Git repositories watched by the hive.
     #[serde(default)]
     pub watched_repositories: Vec<WatchedRepoProject>,
+    /// Per-project permissions explicitly configured by the user.
+    #[serde(default)]
+    pub project_permissions: std::collections::BTreeMap<String, HiveProjectPermissions>,
     /// Isolated provider profile configured for the hive, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hive_provider_profile: Option<String>,
@@ -479,6 +482,7 @@ impl Default for HiveStateSnapshot {
             daily_budget_usd: settings.daily_budget_usd,
             eva_workspace_path: None,
             watched_repositories: Vec::new(),
+            project_permissions: settings.project_permissions.clone(),
             hive_provider_profile: None,
             hive_model: None,
             hive_fallback_provider_profile: None,

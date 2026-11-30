@@ -51,6 +51,8 @@ pub enum CoreCommand {
         prompt: String,
         /// Корень workspace, в котором выполняется задача, если он задан.
         workspace_root: Option<PathBuf>,
+        /// Original Hive project path preserved across detached task worktrees.
+        hive_project_root: Option<PathBuf>,
         /// Подсказка для выбора модели/маршрута; runtime проверяет её сам.
         preferred_route_hint: Option<String>,
         /// Conversation history scope for chat-submitted tasks.

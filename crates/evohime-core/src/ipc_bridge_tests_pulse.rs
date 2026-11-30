@@ -215,3 +215,68 @@ async fn set_hive_setting_daily_budget_usd() {
         2.5
     );
 }
+
+#[tokio::test]
+async fn project_permissions_require_a_registered_project_and_round_trip() {
+    let directory = tempfile::tempdir().expect("data directory");
+    let journal =
+        EventJournal::open(directory.path().join("project-permissions.db")).expect("journal opens");
+    let bridge = IpcBridge::new(journal.clone());
+    let checkout = tempfile::tempdir().expect("project checkout");
+    let init = std::process::Command::new("git")
+        .args(["init", "--quiet"])
+        .current_dir(checkout.path())
+        .status()
+        .expect("git init");
+    assert!(init.success());
+    let path = checkout.path().to_string_lossy().into_owned();
+    let permissions = serde_json::json!({
+        (path.clone()): { "read": true, "edit": true, "run_commands": false, "commit": false, "push": false }
+    });
+    let rejected = bridge
+        .save_project_permissions(&permissions.to_string())
+        .await
+        .expect("unregistered project rejection is returned");
+    let rejected: serde_json::Value = serde_json::from_slice(&rejected).expect("rejection json");
+    assert_eq!(rejected["accepted"], false);
+    let malformed = bridge
+        .save_project_permissions(
+            &serde_json::json!({
+                (path.clone()): { "read": true, "unexpected": true }
+            })
+            .to_string(),
+        )
+        .await
+        .expect("malformed permission rejection is returned");
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&malformed).expect("error payload")["accepted"],
+        false
+    );
+
+    let mut settings = journal.hive_settings().await.expect("settings load");
+    settings.watched_repositories.push(path.clone());
+    journal
+        .save_hive_settings(&settings)
+        .await
+        .expect("register project");
+    let saved = bridge
+        .save_project_permissions(&permissions.to_string())
+        .await
+        .expect("registered project permissions save");
+    let saved: serde_json::Value = serde_json::from_slice(&saved).expect("saved json");
+    assert_eq!(saved["accepted"], true);
+    assert_eq!(
+        journal
+            .hive_settings()
+            .await
+            .expect("settings reload")
+            .project_permissions[&path],
+        crate::hive_settings::HiveProjectPermissions {
+            read: true,
+            edit: true,
+            run_commands: false,
+            commit: false,
+            push: false,
+        }
+    );
+}

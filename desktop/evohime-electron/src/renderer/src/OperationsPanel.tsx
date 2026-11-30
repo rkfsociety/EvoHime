@@ -337,6 +337,7 @@ interface HiveStateView {
     readonly lastScannedAtMs: number | null
     readonly currentTask: string | null
   }[]
+  readonly projectPermissions: Readonly<Record<string, HiveProjectPermissionsView>>
   readonly hiveProviderProfile: string | null
   readonly hiveModel: string | null
   readonly hiveFallbackProviderProfile: string | null
@@ -359,6 +360,22 @@ interface HiveStateView {
   readonly hiveContextCompressionTokens: number | null
   readonly observationStatus: string
   readonly nextWakeAtMs: number | null
+}
+
+interface HiveProjectPermissionsView {
+  readonly read: boolean
+  readonly edit: boolean
+  readonly run_commands: boolean
+  readonly commit: boolean
+  readonly push: boolean
+}
+
+const DEFAULT_HIVE_PROJECT_PERMISSIONS: HiveProjectPermissionsView = {
+  read: true,
+  edit: false,
+  run_commands: false,
+  commit: false,
+  push: false
 }
 
 interface HiveProviderRouteSettingsView {
@@ -645,7 +662,20 @@ function parseHiveState(event: { readonly payload: string } | undefined): HiveSt
            const eva = typeof root['eva_workspace_path'] === 'string' ? root['eva_workspace_path'] : ''
            return !sameRepositoryPath(item.path, eva)
          })
-       : [],
+        : [],
+    projectPermissions: Object.fromEntries(Object.entries(record(root['project_permissions']))
+      .filter(([, value]) => value !== null && typeof value === 'object' && !Array.isArray(value))
+      .slice(0, 256)
+      .map(([path, value]) => {
+        const permissions = value as Record<string, unknown>
+        return [path.slice(0, 4_096), {
+          read: permissions['read'] !== false,
+          edit: permissions['edit'] === true,
+          run_commands: permissions['run_commands'] === true,
+          commit: permissions['commit'] === true,
+          push: permissions['push'] === true
+        } satisfies HiveProjectPermissionsView]
+      })),
     hiveProviderProfile: typeof root['hive_provider_profile'] === 'string' && root['hive_provider_profile'].trim().length > 0
       ? root['hive_provider_profile'].slice(0, 128)
       : null,
@@ -1823,6 +1853,7 @@ export function HiveDashboard({
   const [evaWorkspaceError, setEvaWorkspaceError] = useState<string | null>(null)
   const [evaWorkspaceBusy, setEvaWorkspaceBusy] = useState(false)
   const [watchedRepositories, setWatchedRepositories] = useState<readonly string[]>([])
+  const [projectPermissions, setProjectPermissions] = useState<Readonly<Record<string, HiveProjectPermissionsView>>>({})
   const [newRepoDraft, setNewRepoDraft] = useState('')
   const [watchedReposBusy, setWatchedReposBusy] = useState(false)
   const [watchedReposError, setWatchedReposError] = useState<string | null>(null)
@@ -1983,6 +2014,10 @@ export function HiveDashboard({
     if (!hive) return
     setWatchedRepositories(hive.watchedRepositories.map((repository) => repository.path))
   }, [watchedReposKey])
+  useEffect(() => {
+    if (!hive) return
+    setProjectPermissions(hive.projectPermissions)
+  }, [hive?.projectPermissions])
   useEffect(() => {
     if (!hive) return
     setHiveProviderProfile(hive.hiveProviderProfile ?? '')
@@ -3058,6 +3093,40 @@ export function HiveDashboard({
       setWatchedReposBusy(false)
     }
   }, [api, requestSnapshot, startCityMapBurst, watchedRepositories])
+
+  const updateProjectPermission = useCallback(async (
+    path: string,
+    permission: keyof HiveProjectPermissionsView,
+    enabled: boolean
+  ): Promise<void> => {
+    if (!api) return
+    const existingKey = Object.keys(projectPermissions).find((key) => sameRepositoryPath(key, path)) ?? path
+    const previous = projectPermissions
+    const next = {
+      ...projectPermissions,
+      [existingKey]: {
+        ...(projectPermissions[existingKey] ?? DEFAULT_HIVE_PROJECT_PERMISSIONS),
+        [permission]: enabled
+      }
+    }
+    setProjectPermissions(next)
+    setWatchedReposError(null)
+    try {
+      const outcome = await api.invoke('core.setHiveSetting', {
+        key: 'project_permissions',
+        value: JSON.stringify(next)
+      })
+      if (!outcome.ok) {
+        setProjectPermissions(previous)
+        setWatchedReposError(outcome.message)
+        return
+      }
+      requestSnapshot()
+    } catch {
+      setProjectPermissions(previous)
+      setWatchedReposError('Не удалось сохранить разрешения проекта: Core не ответил.')
+    }
+  }, [api, projectPermissions, requestSnapshot])
 
   const saveHiveProviderSettings = useCallback(async (): Promise<void> => {
     if (!api) return
@@ -4277,6 +4346,31 @@ export function HiveDashboard({
                       {watchedRepositories.map((repo) => (
                         <li key={repo} className="hive-watched-repos__item">
                           <span className="hive-watched-repos__path" title={repo}>{repo}</span>
+                          <div className="hive-project-permissions" aria-label={`${translate('Разрешения проекта')} ${repo}`}>
+                            {([
+                              ['read', 'Чтение'],
+                              ['edit', 'Редактирование'],
+                              ['run_commands', 'Команды и тесты'],
+                              ['commit', 'Коммиты'],
+                              ['push', 'Push']
+                            ] as const).map(([permission, label]) => {
+                              const current = Object.entries(projectPermissions)
+                                .find(([path]) => sameRepositoryPath(path, repo))?.[1]
+                                ?? DEFAULT_HIVE_PROJECT_PERMISSIONS
+                              return (
+                                <label key={permission}>
+                                  <input
+                                    type="checkbox"
+                                    aria-label={`${translate(label)} — ${repo}`}
+                                    checked={current[permission]}
+                                    disabled={!connected || watchedReposBusy}
+                                    onChange={(event) => void updateProjectPermission(repo, permission, event.target.checked)}
+                                  />
+                                  {translate(label)}
+                                </label>
+                              )
+                            })}
+                          </div>
                           <button
                             type="button"
                             className="hive-watched-repos__remove"

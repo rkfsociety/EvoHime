@@ -46,6 +46,7 @@ pub(super) async fn handle(state: Arc<Mutex<CoordinatorState>>, command: CoreCom
             task_id,
             prompt,
             workspace_root,
+            hive_project_root,
             preferred_route_hint,
             conversation,
             goal_id,
@@ -518,6 +519,9 @@ pub(super) async fn handle(state: Arc<Mutex<CoordinatorState>>, command: CoreCom
                                 workspace_root.clone(),
                                 ConversationExecutionContext {
                                     preferred_route_hint: preferred_route_hint.clone(),
+                                    hive_project_root: hive_project_root
+                                        .clone()
+                                        .or_else(|| Some(workspace_root.clone())),
                                     history: conversation_history.clone(),
                                     continuation_attempt: current_attempt,
                                     defer_completion_event: is_continuation_run,
@@ -1502,6 +1506,7 @@ mod timeout_tests {
                 task_id: task_id.into(),
                 prompt: "Finish the active goal".into(),
                 workspace_root: Some(workspace),
+                hive_project_root: None,
                 preferred_route_hint: None,
                 conversation: None,
                 goal_id: Some(goal_id.into()),
@@ -1721,6 +1726,7 @@ mod timeout_tests {
                 task_id: "task-cont-fail".into(),
                 prompt: "Run failing continuation".into(),
                 workspace_root: Some(workspace),
+                hive_project_root: None,
                 preferred_route_hint: None,
                 conversation: None,
                 goal_id: Some(goal_id.into()),
@@ -1966,6 +1972,7 @@ mod timeout_tests {
                 task_id: task_id.into(),
                 prompt: "Create a goal and finish it".into(),
                 workspace_root: Some(workspace),
+                hive_project_root: None,
                 preferred_route_hint: None,
                 conversation: None,
                 goal_id: None,

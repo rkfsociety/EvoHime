@@ -295,6 +295,7 @@ impl HiveSignalReceiver {
                 task_id: task_id.clone(),
                 prompt,
                 workspace_root: None,
+                project_root: None,
                 preferred_route_hint: Some(preferred_route_hint),
             })
             .await

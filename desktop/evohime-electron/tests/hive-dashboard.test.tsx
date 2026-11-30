@@ -1454,6 +1454,30 @@ describe('hive dashboard', () => {
     expect(evaInput.value).toBe('C:\\github\\EvoHime')
   })
 
+  it('ui_can_set_per_project_autonomy_permissions', async () => {
+    render(
+      <HiveDashboard
+        connection="connected"
+        events={[event('hive_state.snapshot', snapshot({ watched_repositories: ['D:/repo-one'] }))]}
+      />
+    )
+    await userEvent.click(await screen.findByRole('button', { name: 'Настройки улья' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Настройки улья' })
+    const edit = within(dialog).getByRole('checkbox', { name: 'Редактирование — D:/repo-one' })
+    await userEvent.click(edit)
+    await waitFor(() => {
+      expect(calls).toContainEqual({
+        command: 'core.setHiveSetting',
+        payload: {
+          key: 'project_permissions',
+          value: JSON.stringify({
+            'D:/repo-one': { read: true, edit: true, run_commands: false, commit: false, push: false }
+          })
+        }
+      })
+    })
+  })
+
   it('ui_can_save_hive_api_key', async () => {
     render(
       <HiveDashboard

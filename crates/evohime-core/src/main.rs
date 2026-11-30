@@ -395,6 +395,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 task_id: task_id.clone(),
                 prompt,
                 workspace_root: Some(workspace_root),
+                hive_project_root: None,
                 preferred_route_hint: None,
                 conversation: None,
                 goal_id: None,

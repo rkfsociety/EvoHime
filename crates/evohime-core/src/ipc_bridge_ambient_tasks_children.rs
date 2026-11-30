@@ -318,6 +318,9 @@ impl IpcBridge {
                                 prompt: start.prompt,
                                 workspace_root: (!start.workspace_path.is_empty())
                                     .then(|| std::path::PathBuf::from(start.workspace_path)),
+                                hive_project_root: (!start.hive_project_root.is_empty()).then(
+                                    || std::path::PathBuf::from(start.hive_project_root.clone()),
+                                ),
                                 preferred_route_hint,
                                 conversation: conversation_context,
                                 goal_id: (!start.goal_id.is_empty()).then_some(start.goal_id),

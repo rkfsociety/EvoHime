@@ -66,6 +66,8 @@ impl AgentRunError {
 pub struct ConversationExecutionContext {
     /// Preferred route hint already validated by the Core runtime.
     pub preferred_route_hint: Option<String>,
+    /// Original project root for Hive tasks dispatched inside temporary worktrees.
+    pub hive_project_root: Option<std::path::PathBuf>,
     /// Prior user and assistant messages in chronological order.
     pub history: Vec<ChatMessage>,
     /// 1-based continuation attempt number when executed inside a goal continuation loop.

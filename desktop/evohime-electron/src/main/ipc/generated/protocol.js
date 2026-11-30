@@ -11289,6 +11289,7 @@ export const evohime = $root.evohime = (() => {
                  * @property {string|null} [permissionMode] StartTask permissionMode
                  * @property {string|null} [isolationMode] StartTask isolationMode
                  * @property {string|null} [reasoningEffort] StartTask reasoningEffort
+                 * @property {string|null} [hiveProjectRoot] StartTask hiveProjectRoot
                  * @property {Array.<Uint8Array>} [$unknowns] Unknown fields preserved while decoding when enabled
                  */
 
@@ -11433,6 +11434,14 @@ export const evohime = $root.evohime = (() => {
                 StartTask.prototype.reasoningEffort = "";
 
                 /**
+                 * StartTask hiveProjectRoot.
+                 * @member {string} hiveProjectRoot
+                 * @memberof evohime.desktop.v1.StartTask
+                 * @instance
+                 */
+                StartTask.prototype.hiveProjectRoot = "";
+
+                /**
                  * Encodes the specified StartTask message. Does not implicitly {@link evohime.desktop.v1.StartTask.verify|verify} messages.
                  * @function encode
                  * @memberof evohime.desktop.v1.StartTask
@@ -11476,6 +11485,8 @@ export const evohime = $root.evohime = (() => {
                         writer.uint32(/* id 13, wireType 2 =*/106).string(message.isolationMode);
                     if (message.reasoningEffort != null && $Object.hasOwnProperty.call(message, "reasoningEffort") && message.reasoningEffort !== "")
                         writer.uint32(/* id 14, wireType 2 =*/114).string(message.reasoningEffort);
+                    if (message.hiveProjectRoot != null && $Object.hasOwnProperty.call(message, "hiveProjectRoot") && message.hiveProjectRoot !== "")
+                        writer.uint32(/* id 15, wireType 2 =*/122).string(message.hiveProjectRoot);
                     if (message.$unknowns != null && $Object.hasOwnProperty.call(message, "$unknowns"))
                         for (let i = 0; i < message.$unknowns.length; ++i)
                             writer.raw(message.$unknowns[i]);
@@ -11644,6 +11655,15 @@ export const evohime = $root.evohime = (() => {
                                     message.reasoningEffort = value;
                                 else
                                     delete message.reasoningEffort;
+                                continue;
+                            }
+                        case 15: {
+                                if (wireType !== 2)
+                                    break;
+                                if ((value = reader.stringVerify()).length)
+                                    message.hiveProjectRoot = value;
+                                else
+                                    delete message.hiveProjectRoot;
                                 continue;
                             }
                         }

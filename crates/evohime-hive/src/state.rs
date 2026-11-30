@@ -160,6 +160,7 @@ impl HiveStateSnapshotExt for HiveStateSnapshot {
                     current_task: None,
                 })
                 .collect(),
+            project_permissions: settings.project_permissions.clone(),
             hive_provider_profile: settings.hive_provider_profile.clone(),
             hive_model: settings.hive_model.clone(),
             hive_fallback_provider_profile: settings.hive_fallback_provider_profile.clone(),
