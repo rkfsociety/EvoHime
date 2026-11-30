@@ -965,6 +965,8 @@ impl HoneycombEngine {
 
         let mut modules = Vec::new();
         for (idx, b) in island.buildings.iter().enumerate() {
+            // Город растёт наружу без потолка колец: первые 6 модулей на кольце 2,
+            // далее по 10 модулей на каждом следующем кольце.
             let ring: u16 = if idx < 6 {
                 2
             } else {
@@ -984,6 +986,7 @@ impl HoneycombEngine {
                 file_count: b.file_count,
                 line_count: b.line_count,
                 language: b.language.clone(),
+                file_houses: b.file_houses.clone(),
             });
         }
 

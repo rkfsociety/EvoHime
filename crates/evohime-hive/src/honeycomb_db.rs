@@ -19,7 +19,7 @@ use rusqlite::{params, Connection, OpenFlags};
 use thiserror::Error;
 
 /// Current SQLite schema version of the Hive database.
-pub const HIVE_DB_SCHEMA_VERSION: u32 = 1;
+pub const HIVE_DB_SCHEMA_VERSION: u32 = 2;
 
 /// Maximum number of delta events stored in the replay window.
 const MAX_STORED_EVENTS: i64 = 2_000;
@@ -195,6 +195,7 @@ impl HiveDatabase {
         let tx = self.conn.transaction()?;
 
         tx.execute("DELETE FROM hive_edges", [])?;
+        tx.execute("DELETE FROM hive_file_houses", [])?;
         tx.execute("DELETE FROM hive_modules", [])?;
         tx.execute("DELETE FROM hive_agents", [])?;
         tx.execute("DELETE FROM hive_sectors", [])?;
@@ -273,6 +274,15 @@ impl HiveDatabase {
                         module.language,
                     ],
                 )?;
+
+                for (house_index, house_path) in module.file_houses.iter().enumerate() {
+                    tx.execute(
+                        "INSERT INTO hive_file_houses (
+                            module_id, city_id, house_index, relative_path
+                         ) VALUES (?1, ?2, ?3, ?4)",
+                        params![module.id, city.id, house_index as i64, house_path],
+                    )?;
+                }
             }
 
             for edge in &city.edges {
@@ -525,10 +535,26 @@ impl HiveDatabase {
                 file_count: row.get(7)?,
                 line_count: row.get::<_, i64>(8)?.max(0) as u64,
                 language: row.get(9)?,
+                file_houses: Vec::new(),
             })
         })?;
-        rows.collect::<Result<Vec<_>, _>>()
-            .map_err(HiveDbError::from)
+        let mut modules = rows.collect::<Result<Vec<_>, _>>()?;
+
+        let mut house_stmt = self.conn.prepare(
+            "SELECT module_id, relative_path
+             FROM hive_file_houses
+             WHERE city_id = ?1
+             ORDER BY module_id ASC, house_index ASC",
+        )?;
+        let house_rows = house_stmt.query_map([city_id], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        for (module_id, house_path) in house_rows.collect::<Result<Vec<_>, _>>()? {
+            if let Some(module) = modules.iter_mut().find(|m| m.id == module_id) {
+                module.file_houses.push(house_path);
+            }
+        }
+        Ok(modules)
     }
 
     fn load_edges_for_city(&self, city_id: &str) -> Result<Vec<HoneycombEdge>, HiveDbError> {
@@ -655,6 +681,13 @@ fn migrate_if_needed(conn: &mut Connection, db_path: Option<&Path>) -> Result<()
             line_count INTEGER NOT NULL,
             language TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS hive_file_houses (
+            module_id TEXT NOT NULL REFERENCES hive_modules(id) ON DELETE CASCADE,
+            city_id TEXT NOT NULL REFERENCES hive_cities(id) ON DELETE CASCADE,
+            house_index INTEGER NOT NULL,
+            relative_path TEXT NOT NULL,
+            PRIMARY KEY (module_id, house_index)
+        );
         CREATE TABLE IF NOT EXISTS hive_edges (
             id TEXT PRIMARY KEY,
             city_id TEXT NOT NULL REFERENCES hive_cities(id) ON DELETE CASCADE,
@@ -749,5 +782,63 @@ mod tests {
         // Writing on read-only connection must fail.
         let write_attempt = ro_db.conn.execute("DELETE FROM hive_cities", []);
         assert!(write_attempt.is_err());
+    }
+
+    #[test]
+    fn round_trips_module_file_houses() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db_path = dir.path().join("hive.db");
+
+        let mut db = HiveDatabase::open(&db_path).expect("open rw");
+        let world = HoneycombWorldState {
+            schema_version: HONEYCOMB_WORLD_SCHEMA_VERSION,
+            paused: true,
+            queen_working: false,
+            primary_city_id: "city-primary".to_string(),
+            cities: vec![HoneycombCity {
+                id: "city-primary".to_string(),
+                project_name: "EvoHime".to_string(),
+                is_primary: true,
+                has_queen_citadel: true,
+                citadel_exits_count: 1,
+                world_center_x: 0.0,
+                world_center_y: 0.0,
+                max_ring: 2,
+                sectors: vec![],
+                modules: vec![HoneycombModuleNode {
+                    id: "city-primary:mod:crates/evohime-hive".to_string(),
+                    city_id: "city-primary".to_string(),
+                    coord: HoneycombHexCoord { q: 0, r: 2 },
+                    ring: 2,
+                    name: "evohime-hive".to_string(),
+                    kind: "citadel".to_string(),
+                    relative_path: "crates/evohime-hive".to_string(),
+                    file_count: 3,
+                    line_count: 1_500,
+                    language: "rust".to_string(),
+                    file_houses: vec![
+                        "crates/evohime-hive/src/lib.rs".to_string(),
+                        "crates/evohime-hive/src/honeycomb_engine.rs".to_string(),
+                    ],
+                }],
+                edges: vec![],
+            }],
+            intercity_links: vec![],
+            active_dispatches: vec![],
+            revision: 3,
+        };
+        db.save_world_state(&world).expect("save world");
+
+        let ro_db = HiveDatabase::open_read_only(&db_path).expect("open ro");
+        let loaded = ro_db
+            .load_world_state(true, false, vec![])
+            .expect("load ro");
+        let module = &loaded.cities[0].modules[0];
+        assert_eq!(module.file_houses.len(), 2);
+        assert_eq!(module.file_houses[0], "crates/evohime-hive/src/lib.rs");
+        assert_eq!(
+            module.file_houses[1],
+            "crates/evohime-hive/src/honeycomb_engine.rs"
+        );
     }
 }

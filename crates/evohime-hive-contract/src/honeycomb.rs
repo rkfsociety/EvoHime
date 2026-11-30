@@ -140,6 +140,9 @@ pub struct HoneycombModuleNode {
     pub line_count: u64,
     /// Primary programming language.
     pub language: String,
+    /// Relative paths of source files (one file house each), sorted and bounded.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub file_houses: Vec<String>,
 }
 
 /// Dependency or runtime edge linking two project modules.

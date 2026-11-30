@@ -168,10 +168,28 @@ function resolveDispatchWaypoints(
   const toNodeId = resolveAgentCellNodeId(world, graph, dispatch.toNodeId, dispatch.agentId)
 
   if (dispatch.cargo === 'file_access') {
-    // Личная машина агента: полный реальный маршрут дом -> модуль (файл) -> дом.
-    // Машина обязана вернуться в соту агента, только тогда груз «содержимое
-    // файла» считается доставленным.
-    const outbound = findRoadPath(graph, fromNodeId, toNodeId)
+    // Личная машина агента едет к дому конкретного файла (1 файл = 1 дом) и
+    // возвращается: полный реальный маршрут дом -> дом файла -> дом. Машина
+    // обязана вернуться в соту агента, только тогда груз «содержимое файла»
+    // считается доставленным.
+    const filePath = dispatch.filePath
+    let targetNodeId = toNodeId
+    if (filePath && primaryCity) {
+      const ownerModule = primaryCity.modules.find(
+        (m) =>
+          filePath.startsWith(
+            `${m.relativePath.replace(/\/$/, '')}/`
+          ) || filePath.startsWith(m.relativePath)
+      )
+      const houseIdx = ownerModule?.fileHouses?.indexOf(filePath) ?? -1
+      if (ownerModule && houseIdx >= 0) {
+        const houseId = `${ownerModule.id}:file:${houseIdx}`
+        if (graph.nodes.has(houseId)) {
+          targetNodeId = houseId
+        }
+      }
+    }
+    const outbound = findRoadPath(graph, fromNodeId, targetNodeId)
     if (outbound.length > 1) {
       const back = [...outbound].reverse()
       return [...outbound, ...back.slice(1)]

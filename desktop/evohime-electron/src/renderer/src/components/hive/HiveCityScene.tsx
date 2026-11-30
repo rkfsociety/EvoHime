@@ -80,6 +80,12 @@ type SelectedTarget =
   | { readonly kind: 'project_hub'; readonly city: HoneycombCity }
   | { readonly kind: 'sector'; readonly city: HoneycombCity; readonly sector: HoneycombSector }
   | { readonly kind: 'module'; readonly city: HoneycombCity; readonly module: HoneycombModuleNode }
+  | {
+      readonly kind: 'file_house'
+      readonly city: HoneycombCity
+      readonly module: HoneycombModuleNode
+      readonly filePath: string
+    }
 
 function buildFallbackWorld(status: string, queenWorking: boolean): HoneycombWorldState {
   const paused = status === 'disabled' || status === 'sleeping' || status === 'waiting_for_limits'
@@ -198,6 +204,18 @@ export function HiveCityScene({
       if (sector) return { kind: 'sector', city, sector }
       const mod = city.modules.find((m) => m.id === selectedId)
       if (mod) return { kind: 'module', city, module: mod }
+      // Дом файла: `<module-id>:file:<idx>` — раскрываем в модуль + путь.
+      const fileMatch = /^([^:]+(?:::[^:]+)*):file:(\d+)$/.exec(selectedId)
+      if (fileMatch) {
+        const modById = city.modules.find((m) => m.id === selectedId.slice(0, selectedId.indexOf(':file:')))
+        if (modById) {
+          const houseIdx = Number(fileMatch[2])
+          const filePath = modById.fileHouses?.[houseIdx]
+          if (filePath !== undefined) {
+            return { kind: 'file_house', city, module: modById, filePath }
+          }
+        }
+      }
     }
     return null
   }, [selectedId, world.cities])
@@ -670,13 +688,15 @@ export function HiveCityScene({
         // Мягкая тень (имитация глубины при виде сверху 90°).
         ctx.save()
         ctx.shadowColor = 'rgba(0, 0, 0, 0.55)'
-        ctx.shadowBlur = placement.kind === 'citadel' ? 24 : 12
-        ctx.shadowOffsetY = 4
+        ctx.shadowBlur = placement.kind === 'citadel' ? 24 : placement.kind === 'file_house' ? 4 : 12
+        ctx.shadowOffsetY = placement.kind === 'file_house' ? 2 : 4
         traceHexPath(ctx, pose.x, pose.y, r, placement.rotationRad)
         if (placement.kind === 'citadel') {
           ctx.fillStyle = '#1e1b2e'
         } else if (placement.kind === 'project_hub') {
           ctx.fillStyle = '#172554'
+        } else if (placement.kind === 'file_house') {
+          ctx.fillStyle = '#101b2c'
         } else {
           ctx.fillStyle = '#162032'
         }
@@ -685,7 +705,13 @@ export function HiveCityScene({
 
         // Внешняя фаска и контур соты.
         traceHexPath(ctx, pose.x, pose.y, r, placement.rotationRad)
-        ctx.lineWidth = isSelected ? 2.8 : placement.kind === 'citadel' ? 2.4 : 1.8
+        ctx.lineWidth = isSelected
+          ? 2.8
+          : placement.kind === 'citadel'
+            ? 2.4
+            : placement.kind === 'file_house'
+              ? 1.0
+              : 1.8
         ctx.strokeStyle = isSelected
           ? '#fde047'
           : placement.kind === 'citadel'
@@ -694,7 +720,9 @@ export function HiveCityScene({
               : '#a16207'
             : placement.kind === 'project_hub'
               ? '#38bdf8'
-              : '#64748b'
+              : placement.kind === 'file_house'
+                ? 'rgba(96, 165, 250, 0.55)'
+                : '#64748b'
         ctx.stroke()
 
         // Внутренняя фаска и ядро Цитадели / крыша модуля.
@@ -715,6 +743,16 @@ export function HiveCityScene({
           traceHexPath(ctx, pose.x, pose.y, r * 0.45, placement.rotationRad)
           ctx.fillStyle = '#1d324d'
           ctx.fill()
+        } else if (placement.kind === 'file_house') {
+          // Дом файла: маленькая «страничка» в центре, видна при достаточном зуме.
+          if (cam.zoom >= 0.55) {
+            ctx.fillStyle = 'rgba(147, 197, 253, 0.75)'
+            ctx.fillRect(pose.x - 2.4, pose.y - 3.0, 4.8, 6.0)
+            ctx.fillStyle = '#0b1424'
+            for (let line = -1.8; line <= 1.4; line += 1.6) {
+              ctx.fillRect(pose.x - 1.4, pose.y + line, 2.8, 0.6)
+            }
+          }
         }
 
         // Метки выходов Цитадели (перпендикулярно граням).
@@ -867,7 +905,9 @@ export function HiveCityScene({
                   ? `Узел проекта: ${selectedTarget.city.projectName}`
                   : selectedTarget.kind === 'sector'
                     ? selectedTarget.sector.label
-                    : selectedTarget.module.name}
+                    : selectedTarget.kind === 'file_house'
+                      ? `Файл: ${selectedTarget.filePath.split('/').pop()}`
+                      : selectedTarget.module.name}
             </strong>
             <button type="button" onClick={() => setSelectedId(null)} aria-label="Закрыть инспектор">
               ×
@@ -902,6 +942,15 @@ export function HiveCityScene({
               Кольцо {selectedTarget.module.ring} · {selectedTarget.module.relativePath} ·{' '}
               {selectedTarget.module.fileCount} файлов
             </p>
+          ) : null}
+          {selectedTarget.kind === 'file_house' ? (
+            <div>
+              <p>Дом файла · кольцо {selectedTarget.module.ring}</p>
+              <p>
+                <code>{selectedTarget.filePath}</code>
+              </p>
+              <p>Модуль: {selectedTarget.module.name}</p>
+            </div>
           ) : null}
         </aside>
       ) : null}

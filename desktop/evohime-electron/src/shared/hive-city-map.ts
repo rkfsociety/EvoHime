@@ -859,6 +859,8 @@ export interface HoneycombModuleNode {
   readonly fileCount: number
   readonly lineCount: number
   readonly language: string
+  /** Относительные пути файлов модуля (1 файл = 1 дом), отсортированы. */
+  readonly fileHouses?: readonly string[] | undefined
 }
 
 export interface HoneycombEdge {
