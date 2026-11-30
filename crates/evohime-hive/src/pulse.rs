@@ -2811,8 +2811,7 @@ mod tests {
             decide(&report, 1_000),
             ObservationDecision::WaitingForLimits {
                 wake_at_ms: Some(
-                    1_000 + DEFAULT_LOCAL_OBSERVATION_INTERVAL_SECS.saturating_mul(1_000)
-                        as i64,
+                    1_000 + DEFAULT_LOCAL_OBSERVATION_INTERVAL_SECS.saturating_mul(1_000) as i64,
                 ),
                 reason: "provider_window_exhausted"
             }
