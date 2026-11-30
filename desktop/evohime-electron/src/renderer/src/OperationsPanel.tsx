@@ -3,6 +3,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 
 import { HIVE_SYSTEM_CHAT_ID } from '@shared/api'
 import type { AmbientProposal, AmbientProposalList, ChatProviderMode, ConnectionState, ConversationEventProjection, CoreEvent, LimitResetSchedule, ModelTier, ProviderLimits, ProviderSummary, RepairStatus } from '@shared/api'
+import { activeHoneycombDispatches as importActiveHoneycombDispatches } from '@shared/hive-city-map'
 import { LimitResetScheduleFields, formatResetTime, parseResetTime } from './ModelSettingsBlock'
 
 import { useShellApi } from './shell-api'
@@ -3634,8 +3635,12 @@ export function HiveDashboard({
         activeDispatches: []
       }
     }
-    return honeycombWorld
-  }, [activeAgentsCount, honeycombWorld, paused, proactiveEvolutionEnabled, queenWorking])
+    const activeAgents = hive?.activeAgents ?? []
+    const activeDispatches = importActiveHoneycombDispatches(honeycombWorld, activeAgents)
+    return activeDispatches.length === honeycombWorld.activeDispatches.length
+      ? honeycombWorld
+      : { ...honeycombWorld, activeDispatches }
+  }, [activeAgentsCount, honeycombWorld, hive?.activeAgents, paused, proactiveEvolutionEnabled, queenWorking])
 
   return (
     <section className="hive-console" aria-label={translate('Улей (Hive)')}>

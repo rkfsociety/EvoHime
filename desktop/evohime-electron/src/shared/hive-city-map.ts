@@ -898,6 +898,36 @@ export interface HoneycombVehicleDispatch {
   readonly startedAtMs: number
 }
 
+/** Minimal live Hive projection used to cap moving vehicles to active agents. */
+export interface ActiveHiveAgentReference {
+  readonly displayName?: string
+  readonly role: string
+}
+
+/** Keeps at most one current Honeycomb trip per active Hive agent. */
+export function activeHoneycombDispatches(
+  world: HoneycombWorldState,
+  activeAgents: readonly ActiveHiveAgentReference[]
+): readonly HoneycombVehicleDispatch[] {
+  if (activeAgents.length === 0) return []
+  const agentsById = new Map(
+    world.cities.flatMap((city) => city.sectors.flatMap((sector) => sector.agents))
+      .map((agent) => [agent.id, agent] as const)
+  )
+  const newestByAgent = new Map<string, HoneycombVehicleDispatch>()
+  for (const dispatch of world.activeDispatches) {
+    const agent = agentsById.get(dispatch.agentId)
+    if (!agent?.busy || agent.activeTripId !== dispatch.id) continue
+    const previous = newestByAgent.get(dispatch.agentId)
+    if (!previous || dispatch.startedAtMs > previous.startedAtMs) {
+      newestByAgent.set(dispatch.agentId, dispatch)
+    }
+  }
+  return [...newestByAgent.values()]
+    .sort((left, right) => right.startedAtMs - left.startedAtMs)
+    .slice(0, activeAgents.length)
+}
+
 export type HoneycombMutationEvent =
   | { readonly type: 'sector.create'; readonly cityId: string; readonly sector: HoneycombSector }
   | { readonly type: 'sector.remove'; readonly cityId: string; readonly sectorId: string }

@@ -114,6 +114,30 @@ impl HoneycombEngine {
             paused_since_ms: None,
             next_id_seq: 1,
         };
+        // Trip deadlines are process-local. Persisted dispatches from an
+        // earlier daemon generation can never arrive, so park those agents and
+        // remove the stale vehicles before publishing the first world snapshot.
+        let has_runtime_state = !engine.world.active_dispatches.is_empty()
+            || engine.world.cities.iter().any(|city| {
+                city.sectors.iter().any(|sector| {
+                    sector
+                        .agents
+                        .iter()
+                        .any(|agent| agent.busy || agent.active_trip_id.is_some())
+                })
+            });
+        if has_runtime_state {
+            engine.world.active_dispatches.clear();
+            for city in &mut engine.world.cities {
+                for sector in &mut city.sectors {
+                    for agent in &mut sector.agents {
+                        agent.active_trip_id = None;
+                        agent.busy = false;
+                    }
+                }
+            }
+            engine.world.revision = engine.world.revision.saturating_add(1);
+        }
         engine.recompute_intercity_layout();
         engine.db.save_world_state(&engine.world)?;
         Ok(engine)
@@ -147,16 +171,7 @@ impl HoneycombEngine {
         self.world.paused = paused;
         self.world.queen_working = next_queen_working;
         if should_park {
-            self.world.active_dispatches.clear();
-            self.return_trip_ids.clear();
-            for city in &mut self.world.cities {
-                for sector in &mut city.sectors {
-                    for agent in &mut sector.agents {
-                        agent.busy = false;
-                        agent.active_trip_id = None;
-                    }
-                }
-            }
+            self.clear_active_dispatches();
         }
         if changed {
             self.world.revision = self.world.revision.saturating_add(1);
@@ -314,19 +329,7 @@ impl HoneycombEngine {
         };
 
         // Remove any prior active dispatch for this agent before starting the return trip.
-        let mut stale_ids = Vec::new();
-        self.world.active_dispatches.retain(|existing| {
-            if existing.agent_id == agent_id {
-                stale_ids.push(existing.id.clone());
-                false
-            } else {
-                true
-            }
-        });
-        for stale in stale_ids {
-            self.trip_arrivals_ms.remove(&stale);
-            self.return_trip_ids.remove(&stale);
-        }
+        self.clear_agent_dispatches(&agent_id, now_ms)?;
 
         let trip_id = self.alloc_id("return");
         let dispatch = HoneycombVehicleDispatch {
@@ -445,21 +448,9 @@ impl HoneycombEngine {
             });
         };
 
-        // The agent's car is a single vehicle: replace any prior dispatch of this
-        // agent (including an unfinished file trip) with the new one.
-        let mut stale_ids = Vec::new();
-        self.world.active_dispatches.retain(|existing| {
-            if existing.agent_id == agent_id {
-                stale_ids.push(existing.id.clone());
-                false
-            } else {
-                true
-            }
-        });
-        for stale in stale_ids {
-            self.trip_arrivals_ms.remove(&stale);
-            self.return_trip_ids.remove(&stale);
-        }
+        // One agent owns one moving vehicle, even when file-access requests
+        // arrive before its previous trip has completed.
+        self.clear_agent_dispatches(&agent_id, now_ms)?;
 
         let trip_id = self.alloc_id("file");
         let dispatch = HoneycombVehicleDispatch {
@@ -480,6 +471,7 @@ impl HoneycombEngine {
         if let Some(city) = self.world.cities.iter_mut().find(|c| c.id == primary_id) {
             for sector in &mut city.sectors {
                 if let Some(agent) = sector.agents.iter_mut().find(|a| a.id == agent_id) {
+                    agent.busy = true;
                     agent.active_trip_id = Some(trip_id.clone());
                 }
             }
@@ -521,6 +513,54 @@ impl HoneycombEngine {
             .collect();
         for trip_id in expired {
             self.finish_arrived_trip(&trip_id, now_ms);
+        }
+    }
+
+    fn clear_agent_dispatches(&mut self, agent_id: &str, now_ms: i64) -> Result<(), HiveDbError> {
+        let stale_ids = self
+            .world
+            .active_dispatches
+            .iter()
+            .filter(|dispatch| dispatch.agent_id == agent_id)
+            .map(|dispatch| dispatch.id.clone())
+            .collect::<Vec<_>>();
+        if stale_ids.is_empty() {
+            return Ok(());
+        }
+        self.world
+            .active_dispatches
+            .retain(|dispatch| dispatch.agent_id != agent_id);
+        for stale_id in &stale_ids {
+            self.trip_arrivals_ms.remove(stale_id);
+            self.return_trip_ids.remove(stale_id);
+        }
+        for city in &mut self.world.cities {
+            for sector in &mut city.sectors {
+                for agent in &mut sector.agents {
+                    if agent.id == agent_id {
+                        agent.active_trip_id = None;
+                    }
+                }
+            }
+        }
+        let events = stale_ids
+            .into_iter()
+            .map(|dispatch_id| HoneycombMutationEvent::VehicleArrived { dispatch_id })
+            .collect::<Vec<_>>();
+        self.commit_events(&events, now_ms)
+    }
+
+    fn clear_active_dispatches(&mut self) {
+        self.world.active_dispatches.clear();
+        self.return_trip_ids.clear();
+        self.trip_arrivals_ms.clear();
+        for city in &mut self.world.cities {
+            for sector in &mut city.sectors {
+                for agent in &mut sector.agents {
+                    agent.busy = false;
+                    agent.active_trip_id = None;
+                }
+            }
         }
     }
 
@@ -790,6 +830,8 @@ impl HoneycombEngine {
             }
             return Ok(events);
         }
+
+        self.clear_agent_dispatches(&agent_id, now_ms)?;
 
         let trip_id = self.alloc_id("trip");
         let citadel_node = format!("{primary_id}:citadel");
@@ -1443,6 +1485,33 @@ mod tests {
             .read_delta_since(rev_before_pause, 256)
             .expect("delta");
         assert!(delta.requires_full_resync);
+    }
+
+    #[test]
+    fn restart_discards_process_local_trip_deadlines_and_parks_agents() {
+        let directory = tempfile::tempdir().expect("temp directory");
+        let db_path = directory.path().join("hive.db");
+        {
+            let db = HiveDatabase::open(&db_path).expect("database");
+            let mut engine =
+                HoneycombEngine::open(db, Some("C:/github/EvoHime"), &[]).expect("engine");
+            engine
+                .set_active_mode(true, false, true)
+                .expect("activate hive");
+            engine
+                .dispatch_relay_step(RelayStage::Execution, "documentation research", None, 1_000)
+                .expect("dispatch");
+            assert_eq!(engine.world().active_dispatches.len(), 1);
+        }
+
+        let db = HiveDatabase::open(&db_path).expect("reopen database");
+        let engine = HoneycombEngine::open(db, Some("C:/github/EvoHime"), &[]).expect("restart");
+        assert!(engine.world().active_dispatches.is_empty());
+        assert!(engine.world().cities[0]
+            .sectors
+            .iter()
+            .flat_map(|sector| &sector.agents)
+            .all(|agent| !agent.busy && agent.active_trip_id.is_none()));
     }
 
     #[test]

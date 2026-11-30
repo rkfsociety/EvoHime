@@ -8,6 +8,7 @@ import {
   MIN_CAMERA_ZOOM
 } from '../src/renderer/src/components/hive'
 import { buildHoneycombStudioWorld } from '../src/renderer/src/hive-studio-simulation'
+import { activeHoneycombDispatches } from '../src/shared/hive-city-map'
 
 describe('HiveCityScene (2D Canvas)', () => {
   afterEach(() => {
@@ -60,5 +61,23 @@ describe('HiveCityScene (2D Canvas)', () => {
     fireEvent.pointerMove(canvas, { clientX: 160, clientY: 140, pointerId: 1 })
     fireEvent.pointerUp(canvas, { button: 1, pointerId: 1 })
     expect(screen.getByTestId('hive-city-scene').className).not.toContain('hive-city-scene--panning')
+  })
+
+  it('shows only one live vehicle for one active Hive agent', () => {
+    const world = buildHoneycombStudioWorld({
+      stage: 'pipeline',
+      paused: false,
+      evaSourceConfigured: true,
+      projectCount: 1,
+      agentCount: 4,
+      exitsOverride: 'auto',
+      remodelSeed: 0
+    })
+    const dispatches = activeHoneycombDispatches(world, [
+      { role: 'executor', displayName: 'Индексация модулей' }
+    ])
+
+    expect(dispatches).toHaveLength(1)
+    expect(dispatches[0]?.agentId).toBeTruthy()
   })
 })
