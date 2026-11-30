@@ -552,8 +552,6 @@ impl HoneycombEngine {
 
     fn clear_active_dispatches(&mut self) {
         self.world.active_dispatches.clear();
-        self.return_trip_ids.clear();
-        self.trip_arrivals_ms.clear();
         for city in &mut self.world.cities {
             for sector in &mut city.sectors {
                 for agent in &mut sector.agents {
