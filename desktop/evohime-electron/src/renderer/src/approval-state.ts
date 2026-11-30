@@ -69,3 +69,40 @@ export function collectRecoveryBlockedTaskIds(events: readonly CoreEvent[]): Rea
   }
   return blocked
 }
+
+/**
+ * Sequence of the most recent Core (re)start marker in the journal.
+ *
+ * Core writes `ledger.recovery_decision` with decision `core_start` once per
+ * process start, so a task whose newest journal event is below this marker
+ * belonged to a previous session: its process is gone and the task can no
+ * longer produce live signals. Zero means no marker was seen — the whole
+ * buffer is then treated as the current session (fresh journal).
+ */
+export function collectSessionStartSequence(events: readonly CoreEvent[]): number {
+  let marker = 0
+  for (const event of events) {
+    if (event.eventType !== 'ledger.recovery_decision') continue
+    const parsed = parsePayloadObject(event.payload)
+    const body = parsed?.['body']
+    const decision = body !== null && typeof body === 'object' && !Array.isArray(body)
+      ? (body as Record<string, unknown>)['decision']
+      : parsed?.['decision']
+    if (decision === 'core_start' && event.sequenceId > marker) marker = event.sequenceId
+  }
+  return marker
+}
+
+/**
+ * True when the task has any journal event after the last Core restart marker,
+ * i.e. it was alive in the current Core session. Without a marker every task
+ * counts as current-session (see [`collectSessionStartSequence`]).
+ */
+export function taskSurvivesRestart(
+  events: readonly CoreEvent[],
+  taskId: string,
+  sessionStartSequence: number
+): boolean {
+  if (sessionStartSequence === 0) return true
+  return events.some((candidate) => candidate.taskId === taskId && candidate.sequenceId > sessionStartSequence)
+}

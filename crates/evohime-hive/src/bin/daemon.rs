@@ -668,6 +668,9 @@ fn snapshot_to_settings(snapshot: &HiveStateSnapshot) -> HiveSettings {
         hive_quota_reset_utc_midnight: snapshot.hive_quota_reset_utc_midnight,
         hive_fallback_quota_reset_utc_midnight: snapshot.hive_fallback_quota_reset_utc_midnight,
         proactive_evolution_enabled: snapshot.proactive_evolution_enabled,
+        hive_reasoning_effort: snapshot.hive_reasoning_effort.clone(),
+        hive_max_context_tokens: snapshot.hive_max_context_tokens,
+        hive_context_compression_tokens: snapshot.hive_context_compression_tokens,
         hive_provider_configs: snapshot.hive_provider_configs.clone(),
         hive_fallback_provider_configs: snapshot.hive_fallback_provider_configs.clone(),
         ..HiveSettings::default()
@@ -1926,6 +1929,20 @@ impl HoneycombRuntime {
         guard.complete_delegation(role, topic, now_ms).ok()
     }
 
+    fn dispatch_file_access(
+        &self,
+        role: &str,
+        topic: &str,
+        file_path: &str,
+        access_kind: &str,
+        now_ms: i64,
+    ) -> Option<evohime_hive_contract::honeycomb::HoneycombTripStatus> {
+        let mut guard = self.engine.lock().ok()?;
+        guard
+            .dispatch_file_access(role, topic, file_path, access_kind, now_ms)
+            .ok()
+    }
+
     fn sync_maintenance(&self, state: &HiveStateSnapshot, settings: &HiveSettings, now_ms: i64) {
         let Ok(mut guard) = self.engine.lock() else {
             return;
@@ -2206,6 +2223,34 @@ where
             )
             .await;
         }
+        HiveObservationControlRequest::AgentFileAccess {
+            role,
+            topic,
+            file_path,
+            access_kind,
+        } => {
+            let Some(status) = honeycomb.dispatch_file_access(
+                &role,
+                &topic,
+                &file_path,
+                &access_kind,
+                unix_now_ms(),
+            ) else {
+                return;
+            };
+            let response_bytes = match serde_json::to_vec(&status) {
+                Ok(bytes) => bytes,
+                Err(error) => {
+                    tracing::error!(error = %error, "failed to serialize HoneycombTripStatus");
+                    return;
+                }
+            };
+            let _ = tokio::time::timeout(
+                OBSERVATION_CONTROL_WRITE_TIMEOUT,
+                transport::write_frame(&mut stream, &response_bytes),
+            )
+            .await;
+        }
         HiveObservationControlRequest::NotifySettingsChanged => {
             let controller = HiveObservationController::new(daemon);
             controller.notify_settings_changed();
@@ -2386,6 +2431,20 @@ mod tests {
         let restored = snapshot_to_settings(&snapshot);
         assert_eq!(restored.local_observation_interval_secs, 15);
         assert_eq!(restored.llm_dispatch_interval_secs, 600);
+    }
+
+    #[test]
+    fn snapshot_to_settings_preserves_reasoning_effort_and_context_tokens() {
+        let snapshot = HiveStateSnapshot {
+            hive_reasoning_effort: Some("high".to_owned()),
+            hive_max_context_tokens: Some(256_000),
+            hive_context_compression_tokens: Some(240_000),
+            ..HiveStateSnapshot::empty(&HiveSettings::default())
+        };
+        let restored = snapshot_to_settings(&snapshot);
+        assert_eq!(restored.hive_reasoning_effort.as_deref(), Some("high"));
+        assert_eq!(restored.hive_max_context_tokens, Some(256_000));
+        assert_eq!(restored.hive_context_compression_tokens, Some(240_000));
     }
 
     // -------------------------------------------------------------------

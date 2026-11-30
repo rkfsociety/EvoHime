@@ -5,6 +5,7 @@ import type { ConnectionState, CoreEvent } from '@shared/api'
 
 import { useShellApi } from './shell-api'
 import { HardwareFitEvidencePanel } from './HardwareFitEvidencePanel'
+import { collectSessionStartSequence, taskSurvivesRestart } from './approval-state'
 
 interface Props {
   readonly connection: ConnectionState
@@ -36,10 +37,13 @@ export function OverviewPanel({ connection, events, workspace }: Props): React.J
   const currentAttention = attention.filter((event) => isCurrentSignal(event, events))
   const errors = events.filter((event) => event.eventType.includes('failed') || event.eventType.includes('error'))
   const currentErrors = errors.filter((event) => isCurrentSignal(event, events))
+  // Группы показывают только текущие сигналы; записи задач, умерших вместе с
+  // закрытием приложения и никогда не получивших финального статуса, остаются
+  // историей журнала (трейс, operations), а не вечными «активными ошибками».
   const groups = [...IMPORTANT_EVENTS].map((eventType) => ({
     eventType,
     label: translate(LABELS[eventType]),
-    items: events.filter((event) => event.eventType === eventType)
+    items: events.filter((event) => event.eventType === eventType && isCurrentSignal(event, events))
   })).filter((group) => group.items.length > 0)
 
   return (
@@ -106,19 +110,19 @@ export function OverviewPanel({ connection, events, workspace }: Props): React.J
                   </button>
                   {open ? (
                     <ol className="overview-group__events">
-                      {preview.map((event) => (
-                        <li key={`${event.sequenceId}-${event.eventType}`} className={isCurrentSignal(event, events) ? 'overview-event--current' : 'overview-event--history'}>
+                      {preview.length > 0 ? preview.map((event) => (
+                        <li key={`${event.sequenceId}-${event.eventType}`} className="overview-event--current">
                           <span className="overview-group__sequence">#{translate(event.sequenceId)}</span>
                           <span className="overview-group__detail">{translate(summarize(event.payload))}</span>
                           {event.taskId ? <small className="overview-group__task">task: {translate(event.taskId)}</small> : null}
-                          <span className="overview-group__state">{translate(isCurrentSignal(event, events) ? translate("текущее") : translate("история"))}</span>
+                          <span className="overview-group__state">{translate("текущее")}</span>
                           <span className="overview-group__actions">
                             <button type="button" onClick={() => setDetails(details === eventKey(event) ? null : eventKey(event))}>
                               {translate(details === eventKey(event) ? translate("Скрыть") : translate("Подробнее"))}
                             </button>
                             <button type="button" onClick={() => {
                               if (!api) return
-                              void api.writeClipboardText(formatEvent(event, isCurrentSignal(event, events))).then((ok) => {
+                              void api.writeClipboardText(formatEvent(event, true)).then((ok) => {
                                 if (!ok) return
                                 setCopied(eventKey(event))
                                 window.setTimeout(() => setCopied(null), 1400)
@@ -129,7 +133,7 @@ export function OverviewPanel({ connection, events, workspace }: Props): React.J
                           </span>
                           {details === eventKey(event) ? <pre className="overview-group__payload">{translate(formatPayload(event.payload))}</pre> : null}
                         </li>
-                      ))}
+                      )) : null}
                       {hidden > 0 ? (
                         <li className="overview-group__more">{translate("Ещё")} {translate(hidden)} {translate("— остальные смотри в трейсе чата.")}</li>
                       ) : null}
@@ -195,21 +199,25 @@ function eventKey(event: CoreEvent): string {
   return `${event.sequenceId}-${event.eventType}`
 }
 
+function latestTerminalFor(events: readonly CoreEvent[], taskId: string): CoreEvent | undefined {
+  return events.find((candidate) =>
+    candidate.taskId === taskId &&
+    (candidate.eventType === 'task.completed' || candidate.eventType === 'task.failed' || candidate.eventType === 'task.stopped')
+  )
+}
+
 /** A failed task is current only while it is the latest terminal state for that task. */
 function isCurrentSignal(event: CoreEvent, events: readonly CoreEvent[]): boolean {
   if (event.eventType === 'task.failed') {
-    const latestTerminal = events.find((candidate) =>
-      candidate.taskId === event.taskId &&
-      (candidate.eventType === 'task.completed' || candidate.eventType === 'task.failed' || candidate.eventType === 'task.stopped')
-    )
-    return latestTerminal === event
+    if (latestTerminalFor(events, event.taskId) !== event) return false
+    // Задача прошлого сеанса Core (процесс уже завершён) не может быть живой
+    // проблемой: её падение осталось в истории журнала.
+    return taskSurvivesRestart(events, event.taskId, collectSessionStartSequence(events))
   }
   if (event.eventType === 'approval.required') {
-    return !events.some((candidate) =>
-      candidate.taskId === event.taskId &&
-      candidate.sequenceId > event.sequenceId &&
-      (candidate.eventType === 'task.completed' || candidate.eventType === 'task.failed' || candidate.eventType === 'task.stopped')
-    )
+    if (latestTerminalFor(events, event.taskId)) return false
+    // Задача прошлого сеанса Core не может подтвердить или отклонить запрос.
+    return taskSurvivesRestart(events, event.taskId, collectSessionStartSequence(events))
   }
   // For operational signals there is no universal acknowledgement event.
   // Keep the latest record visible as current and older records as history.

@@ -52,7 +52,7 @@ export interface RoadGraph {
 export interface HexCellPlacement {
   readonly id: string
   readonly cityId: string
-  readonly kind: 'citadel' | 'project_hub' | 'sector' | 'agent_home' | 'module'
+  readonly kind: 'citadel' | 'project_hub' | 'sector' | 'agent_home' | 'module' | 'file_house'
   readonly ring: number
   readonly x: number
   readonly y: number
@@ -62,6 +62,8 @@ export interface HexCellPlacement {
   readonly exitAngles: readonly number[]
   readonly sectorId?: string | undefined
   readonly agentSlot?: number | undefined
+  /** Путь файла для домов-файлов (kind = `file_house`). */
+  readonly filePath?: string | undefined
 }
 
 export interface SectorArcPlacement {
@@ -132,8 +134,11 @@ export function getRingCellRadius(ring: number, expansion = 0): number {
 
 /** Вычисляет радиус внешней гексагональной соты-забора города (единый источник истины). */
 export function getCityOuterHexRadius(maxRing: number, expansion = 0): number {
+  // +47: дома файлов сидят на двух рядах за сотами своего кольца.
   const contentRadius =
-    maxRing <= 0 ? CITADEL_HEX_RADIUS + 28 : getRingCellRadius(maxRing, expansion) + CELL_HEX_RADIUS + 20
+    maxRing <= 0
+      ? CITADEL_HEX_RADIUS + 28
+      : getRingCellRadius(maxRing, expansion) + CELL_HEX_RADIUS + 47 + 20
   return contentRadius / Math.cos(Math.PI / 6)
 }
 
@@ -634,6 +639,45 @@ export function buildWorldRoadGraphAndPlacements(world: HoneycombWorldState): {
           rotationRad: approachAngle,
           exitAngles: []
         })
+
+        // Дома файлов внутри сектора модуля: 1 файл = 1 дом, каждый со своей
+        // подъездной дорогой к тому же кольцу. Дома раскладываются дугой вокруг
+        // головного дома модуля со стороны внешнего кольца.
+        const houses = mod.fileHouses ?? []
+        if (houses.length > 0) {
+          const houseRadius = 8.5
+          const houseCount = houses.length
+          const outwardAngle = Math.atan2(pos.y - city.worldCenterY, pos.x - city.worldCenterX)
+          const arcSpan = Math.min(Math.PI * 0.9, 0.16 * houseCount + 0.1)
+          const houseCellR = getRingCellRadius(ring, expansion) + 30
+          houses.forEach((housePath, houseIdx) => {
+            // Два ряда, чтобы при большом числе файлов дома не уезжали далеко.
+            const rowIdx = houseIdx % 2
+            const rowPos = houseIdx / 2
+            const rows = Math.ceil(houseCount / 2)
+            const t = rows > 1 ? rowPos / (rows - 1) - 0.5 : 0
+            const angle =
+              outwardAngle + t * arcSpan + (rowIdx === 0 ? -0.055 : 0.055)
+            const rad = houseCellR + rowIdx * 17
+            const hx = city.worldCenterX + Math.cos(angle) * rad
+            const hy = city.worldCenterY + Math.sin(angle) * rad
+            const houseId = `${mod.id}:file:${houseIdx}`
+            const houseApproach = connectCellToRingSegment(houseId, hx, hy, ring, houseRadius)
+            placements.set(houseId, {
+              id: houseId,
+              cityId: city.id,
+              kind: 'file_house',
+              ring,
+              x: hx,
+              y: hy,
+              radius: houseRadius,
+              rotationRad: houseApproach,
+              exitAngles: [],
+              sectorId: mod.id,
+              filePath: housePath
+            })
+          })
+        }
       })
     }
 

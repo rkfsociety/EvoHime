@@ -143,6 +143,27 @@ fn workspace_file_revision_key(path: &str) -> Option<String> {
     Some(format!("{}:{relative_path}", namespace.as_str()))
 }
 
+/// Extracts `(file_path, access_kind)` from a tool call input so the Hive
+/// child's personal vehicle physically drives to the target building. Falls
+/// back to the workspace root node for calls without a path (git/shell).
+fn file_gate_target(tool_name: &str, input: &serde_json::Value) -> Option<(String, String)> {
+    let access_kind = match tool_name {
+        "read" | "list_dir" | "glob" | "grep" | "file_stat" => "read",
+        "write" | "edit" | "file_delete" | "file_move" | "file_copy" => "write",
+        "git_status" | "git_diff" | "git_log" => "read",
+        "bash" | "run_script" => "exec",
+        _ => return None,
+    };
+    let path = input
+        .get("path")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|path| !path.is_empty() && *path != ".")
+        .map(str::to_owned)
+        .unwrap_or_else(|| "workspace".to_owned());
+    Some((path, access_kind.to_owned()))
+}
+
 fn inject_observed_expected_hash(
     tool_name: &str,
     input: &mut serde_json::Value,
@@ -439,6 +460,7 @@ impl ToolAgent {
             proactivity: self.proactivity.clone(),
             workflow_registry: Arc::clone(&self.workflow_registry),
             workflow_state: Arc::clone(&self.workflow_state),
+            hive_child_file_gate: Arc::clone(&self.hive_child_file_gate),
         };
         let execution_context = ConversationExecutionContext {
             preferred_route_hint: hive_world.then(|| "hive".to_owned()),
@@ -910,13 +932,25 @@ impl ToolAgent {
         } else {
             None
         };
+        // World boundary: Hive and chat tasks never share memory scopes.
+        let hive_world = matches!(preferred_route.as_deref(), Some("hive" | "hive_fallback"));
         let pinned_selected_model = session_binding
             .as_ref()
             .and_then(|binding| binding.model.as_deref())
             .map(str::trim)
             .filter(|model| !model.is_empty())
             .map(str::to_owned)
-            .or_else(|| self.selected_model.get().map(|model| model.to_string()));
+            .or_else(|| {
+                // Hive resolves its model from the isolated `hive` route and
+                // the durable `hive_model` setting. Letting the shell's chat
+                // model selection flow into a Hive request would dispatch the
+                // isolated Hive provider a model it was never configured with.
+                if hive_world {
+                    None
+                } else {
+                    self.selected_model.get().map(|model| model.to_string())
+                }
+            });
         let ledger_route = session_route_pin.as_deref().or(preferred_route.as_deref());
         let route_default_model = ledger_route
             .and_then(|route| self.gateway.route_model_name(route).ok())
@@ -927,8 +961,6 @@ impl ToolAgent {
             .unwrap_or_else(|| self.gateway.provider_kind())
             .as_str()
             .to_owned();
-        // World boundary: Hive and chat tasks never share memory scopes.
-        let hive_world = matches!(preferred_route.as_deref(), Some("hive" | "hive_fallback"));
         let is_hive_queen = hive_world && agent_depth == 0 && child_role.is_none();
         let task_id = task_id.into();
         let prompt = prompt.into();
@@ -3113,6 +3145,28 @@ impl ToolAgent {
                             result = result => result,
                         }
                     } else {
+                        // Hive delegated child: file tools are gated on the
+                        // agent's personal car driving to the owning module
+                        // building and back before the result is revealed.
+                        if context.agent_depth >= 1
+                            && super::hive_delegation::HIVE_FILE_GATE_TOOLS
+                                .contains(&call.name.as_str())
+                        {
+                            let file_target = file_gate_target(&call.name, &input);
+                            if let Some((file_path, access_kind)) = file_target {
+                                let trip_ok = self
+                                    .hive_child_file_gate
+                                    .wait_for_file_access_trip(
+                                        &file_path,
+                                        &access_kind,
+                                        &cancellation,
+                                    )
+                                    .await;
+                                if !trip_ok {
+                                    return Err(AgentRunError::Cancelled);
+                                }
+                            }
+                        }
                         tokio::select! {
                             _ = cancellation.cancelled() => return Err(AgentRunError::Cancelled),
                             result = self.execute_tool_with_receipt(&context, &call.name, input, cancellation.clone()) => result,

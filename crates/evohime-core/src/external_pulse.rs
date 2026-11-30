@@ -94,6 +94,25 @@ impl ExternalHiveObservationProxy {
         .await
     }
 
+    /// Dispatches the delegated agent's personal vehicle to a project module
+    /// building and back; the caller waits for the round-trip arrival before
+    /// the file tool result is revealed to the agent.
+    pub async fn agent_file_access(
+        &self,
+        role: &str,
+        topic: &str,
+        file_path: &str,
+        access_kind: &str,
+    ) -> Result<evohime_hive_contract::honeycomb::HoneycombTripStatus, String> {
+        self.send_json_request(HiveObservationControlRequest::AgentFileAccess {
+            role: role.to_owned(),
+            topic: topic.to_owned(),
+            file_path: file_path.to_owned(),
+            access_kind: access_kind.to_owned(),
+        })
+        .await
+    }
+
     async fn send_request(
         &self,
         request: HiveObservationControlRequest,
@@ -238,7 +257,8 @@ mod tests {
                 | HiveObservationControlRequest::GetHoneycombDelta { .. }
                 | HiveObservationControlRequest::DispatchAgentTask { .. }
                 | HiveObservationControlRequest::PollTripArrival { .. }
-                | HiveObservationControlRequest::CompleteAgentTask { .. } => {
+                | HiveObservationControlRequest::CompleteAgentTask { .. }
+                | HiveObservationControlRequest::AgentFileAccess { .. } => {
                     HiveObservationSnapshot {
                         schema_version: 1,
                         owner: "hive_observation".to_owned(),

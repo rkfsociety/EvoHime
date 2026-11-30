@@ -338,6 +338,8 @@ impl HoneycombEngine {
             from_node_id: sector_id,
             to_node_id: format!("{primary_id}:citadel"),
             final_target_node_id: None,
+            file_path: None,
+            access_kind: None,
             started_at_ms: now_ms,
         };
 
@@ -354,6 +356,149 @@ impl HoneycombEngine {
         self.trip_arrivals_ms
             .insert(trip_id.clone(), now_ms.saturating_add(travel_ms));
         self.return_trip_ids.insert(trip_id.clone());
+        self.world.active_dispatches.push(dispatch.clone());
+        self.commit_events(
+            &[HoneycombMutationEvent::VehicleDispatch { dispatch }],
+            now_ms,
+        )?;
+        Ok(self.build_trip_status(&trip_id, &agent_id, now_ms))
+    }
+
+    /// Dispatches the agent's personal vehicle from its cell to the project module
+    /// building that owns `file_path` (or the nearest outer module as fallback) and
+    /// back. The round-trip is one dispatch: the renderer drives the car to the
+    /// module and the engine only reports arrival after both legs complete.
+    pub fn dispatch_file_access(
+        &mut self,
+        role: &str,
+        topic: &str,
+        file_path: &str,
+        access_kind: &str,
+        now_ms: i64,
+    ) -> Result<HoneycombTripStatus, HiveDbError> {
+        if self.world.paused {
+            self.set_active_mode(true, false, true)?;
+        }
+        self.sync_pause_clock(now_ms);
+        let stage = relay_stage_for_role_slug(role);
+        let target_role = stage.role();
+        let primary_id = self.world.primary_city_id.clone();
+
+        // Find the agent's cell; fall back to any agent of the role.
+        let matched = self
+            .world
+            .cities
+            .iter()
+            .find(|c| c.id == primary_id)
+            .and_then(|city| {
+                city.sectors
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, s)| s.role == target_role)
+                    .find_map(|(sector_idx, s)| {
+                        s.agents
+                            .iter()
+                            .find(|a| a.topic == topic)
+                            .or_else(|| s.agents.first())
+                            .map(|a| (a.id.clone(), s.id.clone(), sector_idx, city.sectors.len()))
+                    })
+            });
+        let Some((agent_id, sector_id, _sector_idx, _sector_count)) = matched else {
+            return Ok(HoneycombTripStatus {
+                trip_id: String::new(),
+                agent_id: String::new(),
+                arrived: true,
+                eta_ms: 0,
+            });
+        };
+
+        // Pick the module building whose relative path is the closest prefix of
+        // the accessed file path; fall back to the largest module.
+        let target_module = self
+            .world
+            .cities
+            .iter()
+            .find(|c| c.id == primary_id)
+            .map(|city| {
+                let normalized = file_path.replace('\\', "/");
+                if normalized == "workspace" {
+                    return Some(format!("{primary_id}:citadel"));
+                }
+                city.modules
+                    .iter()
+                    .filter(|m| {
+                        normalized
+                            .starts_with(&format!("{}/", m.relative_path.trim_end_matches('/')))
+                            || normalized.starts_with(m.relative_path.as_str())
+                    })
+                    .max_by_key(|m| m.relative_path.len())
+                    .or_else(|| city.modules.iter().max_by_key(|m| m.line_count))
+                    .map(|m| m.id.clone())
+            })
+            .unwrap_or(None);
+        let Some(module_id) = target_module else {
+            return Ok(HoneycombTripStatus {
+                trip_id: String::new(),
+                agent_id: String::new(),
+                arrived: true,
+                eta_ms: 0,
+            });
+        };
+
+        // The agent's car is a single vehicle: replace any prior dispatch of this
+        // agent (including an unfinished file trip) with the new one.
+        let mut stale_ids = Vec::new();
+        self.world.active_dispatches.retain(|existing| {
+            if existing.agent_id == agent_id {
+                stale_ids.push(existing.id.clone());
+                false
+            } else {
+                true
+            }
+        });
+        for stale in stale_ids {
+            self.trip_arrivals_ms.remove(&stale);
+            self.return_trip_ids.remove(&stale);
+        }
+
+        let trip_id = self.alloc_id("file");
+        let dispatch = HoneycombVehicleDispatch {
+            id: trip_id.clone(),
+            city_id: primary_id.clone(),
+            agent_id: agent_id.clone(),
+            role: target_role,
+            cargo: HoneycombCargoType::FileAccess,
+            from_node_id: sector_id,
+            to_node_id: module_id.clone(),
+            final_target_node_id: None,
+            file_path: Some(file_path.to_string()),
+            access_kind: Some(access_kind.to_string()),
+            started_at_ms: now_ms,
+        };
+        let _ = access_kind;
+
+        if let Some(city) = self.world.cities.iter_mut().find(|c| c.id == primary_id) {
+            for sector in &mut city.sectors {
+                if let Some(agent) = sector.agents.iter_mut().find(|a| a.id == agent_id) {
+                    agent.active_trip_id = Some(trip_id.clone());
+                }
+            }
+        }
+
+        // One round trip: agent cell -> module -> agent cell. Travel time scales
+        // with the number of ring hops between the agent sector (ring 1) and the
+        // module ring, clamped to keep the file gate responsive.
+        let module_ring = self
+            .world
+            .cities
+            .iter()
+            .find(|c| c.id == primary_id)
+            .and_then(|city| city.modules.iter().find(|m| m.id == module_id))
+            .map(|m| u64::from(m.ring))
+            .unwrap_or(2);
+        let travel_ms = (1_200 + module_ring.saturating_sub(1) * 900).clamp(1_200, 9_000) as i64;
+        self.trip_arrivals_ms
+            .insert(trip_id.clone(), now_ms.saturating_add(travel_ms));
         self.world.active_dispatches.push(dispatch.clone());
         self.commit_events(
             &[HoneycombMutationEvent::VehicleDispatch { dispatch }],
@@ -428,6 +573,13 @@ impl HoneycombEngine {
             }
         }
         self.world.revision = self.world.revision.saturating_add(1);
+        let _ = self.db.append_mutation_events(
+            self.world.revision,
+            &[HoneycombMutationEvent::VehicleArrived {
+                dispatch_id: trip_id.to_owned(),
+            }],
+            now_ms,
+        );
         let _ = self.db.save_world_state(&self.world);
     }
 
@@ -654,6 +806,8 @@ impl HoneycombEngine {
             from_node_id: citadel_node,
             to_node_id: destination,
             final_target_node_id: None,
+            file_path: None,
+            access_kind: None,
             started_at_ms: now_ms,
         };
 
@@ -719,6 +873,8 @@ impl HoneycombEngine {
             from_node_id: origin_sector,
             to_node_id: format!("{primary_id}:citadel"),
             final_target_node_id: Some(target_sector),
+            file_path: None,
+            access_kind: None,
             started_at_ms: now_ms,
         };
 
@@ -823,6 +979,8 @@ impl HoneycombEngine {
 
         let mut modules = Vec::new();
         for (idx, b) in island.buildings.iter().enumerate() {
+            // Город растёт наружу без потолка колец: первые 6 модулей на кольце 2,
+            // далее по 10 модулей на каждом следующем кольце.
             let ring: u16 = if idx < 6 {
                 2
             } else {
@@ -842,6 +1000,7 @@ impl HoneycombEngine {
                 file_count: b.file_count,
                 line_count: b.line_count,
                 language: b.language.clone(),
+                file_houses: b.file_houses.clone(),
             });
         }
 
@@ -1396,6 +1555,29 @@ mod tests {
     }
 
     #[test]
+    fn arrived_trip_publishes_vehicle_arrived_delta_event() {
+        let db = HiveDatabase::open_in_memory().expect("in-memory db");
+        let mut engine = HoneycombEngine::open(db, Some("C:/github/EvoHime"), &[]).expect("open");
+        let initial = engine
+            .dispatch_for_delegation("researcher", "план-1", 5_000)
+            .expect("dispatch");
+        let revision_after_dispatch = engine.world().revision;
+        let _ = engine.poll_trip_arrival(&initial.trip_id, 60_000);
+        assert!(engine.world().active_dispatches.is_empty());
+
+        // The delta stream must remove a finished one-shot trip, otherwise the
+        // renderer keeps the car on the roads until a full resync.
+        let delta = engine
+            .database()
+            .read_delta_since(revision_after_dispatch, 256)
+            .expect("delta");
+        assert!(!delta.requires_full_resync);
+        assert!(delta.events.iter().any(
+            |event| matches!(event, HoneycombMutationEvent::VehicleArrived { dispatch_id } if dispatch_id == &initial.trip_id)
+        ));
+    }
+
+    #[test]
     fn delegation_round_trip_drives_outbound_and_return_with_matching_role() {
         let db = HiveDatabase::open_in_memory().expect("in-memory db");
         let mut engine = HoneycombEngine::open(db, Some("C:/github/EvoHime"), &[]).expect("open");
@@ -1432,5 +1614,60 @@ mod tests {
         let agent = &engine.world().cities[0].sectors[0].agents[0];
         assert!(!agent.busy);
         assert!(agent.active_trip_id.is_none());
+    }
+
+    #[test]
+    fn file_access_round_trip_gates_arrival_until_car_returns() {
+        let db = HiveDatabase::open_in_memory().expect("in-memory db");
+        let mut engine = HoneycombEngine::open(db, Some("C:/github/EvoHime"), &[]).expect("open");
+        engine.set_active_mode(true, false, true).expect("active");
+
+        let outbound = engine
+            .dispatch_for_delegation("researcher", "Исследователь Марк", 1_000)
+            .expect("outbound");
+        let arrived = engine.poll_trip_arrival(&outbound.trip_id, 60_000);
+        assert!(arrived.arrived);
+
+        // Модуль нужен, чтобы машина знала, куда ехать за файлом.
+        engine
+            .remodel_city_from_checkout(
+                "city-eva",
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR")),
+                61_000,
+            )
+            .expect("remodel");
+        assert!(!engine.world().cities[0].modules.is_empty());
+
+        let trip = engine
+            .dispatch_file_access(
+                "researcher",
+                "Исследователь Марк",
+                "crates/evohime-hive/src/lib.rs",
+                "read",
+                62_000,
+            )
+            .expect("file access dispatch");
+        assert!(!trip.arrived);
+        assert_eq!(engine.world().active_dispatches.len(), 1);
+        let dispatch = &engine.world().active_dispatches[0];
+        assert_eq!(dispatch.cargo, HoneycombCargoType::FileAccess);
+        assert_eq!(
+            dispatch.file_path.as_deref(),
+            Some("crates/evohime-hive/src/lib.rs")
+        );
+        // Личная машина: прежних dispatch того же агента больше нет.
+        assert!(engine
+            .world()
+            .active_dispatches
+            .iter()
+            .all(|d| d.id == trip.trip_id));
+
+        // До истечения ETA файл «не прочитан» (поездка не завершена).
+        let mid = engine.poll_trip_arrival(&trip.trip_id, 63_000);
+        assert!(!mid.arrived);
+
+        let done = engine.poll_trip_arrival(&trip.trip_id, 120_000);
+        assert!(done.arrived);
+        assert!(engine.world().active_dispatches.is_empty());
     }
 }

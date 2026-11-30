@@ -42,10 +42,13 @@ pub const MAX_CITY_MAP_PAYLOAD_BYTES: usize = 256 * 1024;
 pub const MAX_SATELLITES: usize = 12;
 
 /// Maximum number of buildings inside one island.
-pub const MAX_BUILDINGS_PER_ISLAND: usize = 48;
+pub const MAX_BUILDINGS_PER_ISLAND: usize = 128;
 
 /// Maximum number of edges inside one island.
-pub const MAX_EDGES_PER_ISLAND: usize = 128;
+pub const MAX_EDGES_PER_ISLAND: usize = 256;
+
+/// Maximum number of file houses (1 file = 1 house) rendered per module.
+pub const MAX_FILES_PER_MODULE: usize = 96;
 
 /// Maximum directory traversal depth (relative to the repository root).
 pub const MAX_SCAN_DEPTH: usize = 6;
@@ -400,6 +403,10 @@ pub struct CityBuilding {
     pub height_weight_bp: u16,
     /// Primary language of the module (`"rust"`, `"typescript"`, ...).
     pub language: String,
+    /// Relative paths of counted source files (one future file house each),
+    /// canonically sorted and bounded by [`MAX_FILES_PER_MODULE`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub file_houses: Vec<String>,
 }
 
 /// One dependency/IPC edge between two buildings of the same island.
@@ -1004,6 +1011,7 @@ pub fn embedded_capital_island() -> CityIsland {
             line_count: u64::try_from(entries.len() - index).unwrap_or(1),
             height_weight_bp: 150,
             language: (*language).to_owned(),
+            file_houses: Vec::new(),
         });
     }
     // Deterministic architecture spine of the embedded capital, so the map
@@ -1814,6 +1822,7 @@ pub fn scan_island(
     let mut total_files = 0u64;
     let mut total_lines = 0u64;
     let mut building_stats: BTreeMap<String, (u64, u64)> = BTreeMap::new();
+    let mut building_file_houses: BTreeMap<String, Vec<String>> = BTreeMap::new();
     if budget.expired() {
         return Err(CityIslandUnavailableReason::ScanTimeout);
     }
@@ -1842,6 +1851,12 @@ pub fn scan_island(
                 .or_insert((0, 0));
             entry.0 += 1;
             entry.1 += lines;
+            let houses = building_file_houses
+                .entry(owner.relative_path.clone())
+                .or_default();
+            if houses.len() < MAX_FILES_PER_MODULE {
+                houses.push(file.relative_path.clone());
+            }
         }
     }
     for candidate in &candidates {
@@ -1857,6 +1872,11 @@ pub fn scan_island(
                 kind: candidate.district,
             });
         let district_id = district.id.clone();
+        let mut houses = building_file_houses
+            .remove(&candidate.relative_path)
+            .unwrap_or_default();
+        houses.sort();
+        houses.dedup();
         buildings.push(CityBuilding {
             id: if candidate.relative_path.is_empty() {
                 ".".to_owned()
@@ -1875,6 +1895,7 @@ pub fn scan_island(
             line_count: stats.1,
             height_weight_bp: 150,
             language: candidate.language.clone(),
+            file_houses: houses,
         });
     }
 
@@ -3124,6 +3145,7 @@ desktop-bridge = { path = "crates/desktop-bridge" }
                     line_count: u64::try_from(10_000 + building_index).unwrap_or(10_000),
                     height_weight_bp: 500,
                     language: "rust".to_owned(),
+                    file_houses: Vec::new(),
                 });
             }
             let mut edges = Vec::new();
@@ -3180,6 +3202,7 @@ desktop-bridge = { path = "crates/desktop-bridge" }
                 line_count: 900_000,
                 height_weight_bp: 1000,
                 language: "rust".to_owned(),
+                file_houses: Vec::new(),
             });
             for building_index in 0..150 {
                 let id = format!("mod/{satellite_index:02}/{building_index:03}-module-row");
@@ -3193,6 +3216,7 @@ desktop-bridge = { path = "crates/desktop-bridge" }
                     line_count: u64::try_from(building_index).unwrap_or(0),
                     height_weight_bp: 150,
                     language: "rust".to_owned(),
+                    file_houses: Vec::new(),
                 });
             }
             let island = CityIsland {

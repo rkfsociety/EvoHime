@@ -255,6 +255,52 @@ describe('buildHoneycombStudioWorld', () => {
     expect(pausedAgain.queenWorking).toBe(false)
     expect(pausedAgain.activeDispatches).toHaveLength(0)
   })
+
+  it('removes a finished one-shot trip on vehicle.arrived delta', () => {
+    const base = buildHoneycombStudioWorld({
+      stage: 'pipeline',
+      paused: false,
+      evaSourceConfigured: true,
+      projectCount: 1,
+      agentCount: 1,
+      exitsOverride: 'auto',
+      remodelSeed: 0
+    })
+    const dispatch = {
+      id: 'file-77',
+      cityId: base.primaryCityId,
+      agentId: 'agent-1',
+      role: 'executor' as const,
+      cargo: 'file_access' as const,
+      fromNodeId: `${base.primaryCityId}:sector:0`,
+      toNodeId: `${base.primaryCityId}:citadel`,
+      startedAtMs: 1_700_000_000_000
+    }
+    const dispatchDelta = parseHoneycombWorldDelta({
+      schemaVersion: 2,
+      fromRevision: base.revision,
+      toRevision: base.revision + 1,
+      requiresFullResync: false,
+      events: [{ type: 'vehicle.dispatch', dispatch }]
+    })
+    expect(dispatchDelta).not.toBeNull()
+    const withVehicle = applyHoneycombDelta(base, dispatchDelta!)
+    expect(withVehicle.activeDispatches).toHaveLength(2)
+
+    const arrivedDelta = parseHoneycombWorldDelta({
+      schemaVersion: 2,
+      fromRevision: withVehicle.revision,
+      toRevision: withVehicle.revision + 1,
+      requiresFullResync: false,
+      events: [{ type: 'vehicle.arrived', dispatchId: 'file-77' }]
+    })
+    expect(arrivedDelta).not.toBeNull()
+    const afterArrival = applyHoneycombDelta(withVehicle, arrivedDelta!)
+    expect(afterArrival.activeDispatches).toHaveLength(1)
+    expect(
+      afterArrival.activeDispatches.some((d) => d.id === 'file-77')
+    ).toBe(false)
+  })
 })
 
 describe('honeycomb geometry & traffic', () => {

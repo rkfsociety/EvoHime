@@ -865,7 +865,7 @@ impl ModelGateway {
                 configured: route.configured(),
                 available_models: available_models.get(name).cloned().unwrap_or_default(),
                 billing_mode: if route.provider == ProviderKind::LiteRouter
-                    && route.literouter.model.ends_with(":free")
+                    && crate::config::is_free_tier_model(&route.literouter.model)
                 {
                     "free".to_string()
                 } else {
@@ -1874,7 +1874,7 @@ impl ModelGateway {
                     } else {
                         1
                     }
-                } else if model.ends_with(":free") {
+                } else if crate::config::is_free_tier_model(&model) {
                     0
                 } else {
                     1

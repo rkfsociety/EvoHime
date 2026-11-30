@@ -138,6 +138,9 @@ impl ToolAgent {
             proactivity: None,
             workflow_registry: Arc::new(crate::workflow_registry::WorkflowRegistry::bootstrap()),
             workflow_state: Arc::new(crate::core_agent::WorkflowRuntimeState::new()),
+            hive_child_file_gate: Arc::new(
+                super::core_agent::hive_delegation::HiveChildVehicleGate::new(),
+            ),
         }
     }
 

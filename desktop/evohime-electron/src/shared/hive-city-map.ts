@@ -817,6 +817,7 @@ export type HoneycombCargoType =
   | 'decision'
   | 'comms_request'
   | 'comms_approved'
+  | 'file_access'
 
 export interface HoneycombHexCoord {
   readonly q: number
@@ -858,6 +859,8 @@ export interface HoneycombModuleNode {
   readonly fileCount: number
   readonly lineCount: number
   readonly language: string
+  /** Относительные пути файлов модуля (1 файл = 1 дом), отсортированы. */
+  readonly fileHouses?: readonly string[] | undefined
 }
 
 export interface HoneycombEdge {
@@ -888,6 +891,10 @@ export interface HoneycombVehicleDispatch {
   readonly toNodeId: string
   /** Если задано — после заезда к Королеве за разрешением машина едет к целевому агенту. */
   readonly finalTargetNodeId?: string | undefined
+  /** Путь к файлу для поездок `file_access` (личная машина агента к модулю). */
+  readonly filePath?: string | undefined
+  /** Род операции файловой поездки (`read`/`write`). */
+  readonly accessKind?: string | undefined
   readonly startedAtMs: number
 }
 
@@ -903,6 +910,7 @@ export type HoneycombMutationEvent =
   | { readonly type: 'edge.unlink'; readonly cityId: string; readonly edgeId: string }
   | { readonly type: 'comms.authorize'; readonly cityId: string; readonly fromAgentId: string; readonly toAgentId: string }
   | { readonly type: 'vehicle.dispatch'; readonly dispatch: HoneycombVehicleDispatch }
+  | { readonly type: 'vehicle.arrived'; readonly dispatchId: string }
 
 export interface HoneycombCity {
   readonly id: string
@@ -1081,6 +1089,13 @@ export function applyHoneycombDelta(
         sawVehicleDispatch = true
         if (!activeDispatches.some((d) => d.id === event.dispatch.id)) {
           activeDispatches.push(event.dispatch)
+        }
+        break
+      }
+      case 'vehicle.arrived': {
+        const arrivedIdx = activeDispatches.findIndex((d) => d.id === event.dispatchId)
+        if (arrivedIdx >= 0) {
+          activeDispatches.splice(arrivedIdx, 1)
         }
         break
       }

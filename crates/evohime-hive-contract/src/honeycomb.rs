@@ -59,6 +59,9 @@ pub enum HoneycombCargoType {
     CommsRequest,
     /// Approved inter-agent communication continuing to the target agent.
     CommsApproved,
+    /// File access trip: an agent's personal car driving to a project module
+    /// building and back carrying the read/write result.
+    FileAccess,
 }
 
 /// Axial hex coordinate inside a ring.
@@ -137,6 +140,9 @@ pub struct HoneycombModuleNode {
     pub line_count: u64,
     /// Primary programming language.
     pub language: String,
+    /// Relative paths of source files (one file house each), sorted and bounded.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub file_houses: Vec<String>,
 }
 
 /// Dependency or runtime edge linking two project modules.
@@ -194,6 +200,13 @@ pub struct HoneycombVehicleDispatch {
     /// Final target agent/sector node after Queen comms approval, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub final_target_node_id: Option<String>,
+    /// Accessed file path for `file_access` trips, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_path: Option<String>,
+    /// Access kind of a `file_access` trip (`read` or `write`): write trips
+    /// carry the modification outbound and the result back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access_kind: Option<String>,
     /// Dispatch start timestamp in Unix milliseconds.
     pub started_at_ms: i64,
 }
@@ -291,6 +304,16 @@ pub enum HoneycombMutationEvent {
     VehicleDispatch {
         /// Active dispatch payload.
         dispatch: HoneycombVehicleDispatch,
+    },
+    /// Removes an arrived or replaced vehicle dispatch from the active list.
+    ///
+    /// Without this event the renderer keeps a finished one-shot trip on the
+    /// roads until a full resync, so a single agent appeared to flood the city
+    /// with cars during rapid file access.
+    #[serde(rename = "vehicle.arrived", rename_all = "camelCase")]
+    VehicleArrived {
+        /// Identifier of the removed dispatch (`HoneycombVehicleDispatch::id`).
+        dispatch_id: String,
     },
 }
 

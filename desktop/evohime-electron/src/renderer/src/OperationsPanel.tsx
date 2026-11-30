@@ -23,7 +23,7 @@ import {
   prependConversationEvents,
   resumeAtRetainedBoundary
 } from './conversation-projection'
-import { collectRecoveryBlockedTaskIds, collectResolvedApprovalIds } from './approval-state'
+import { collectRecoveryBlockedTaskIds, collectResolvedApprovalIds, collectSessionStartSequence, taskSurvivesRestart } from './approval-state'
 
 interface Props {
   readonly connection: ConnectionState
@@ -2687,6 +2687,10 @@ export function HiveDashboard({
     () => collectRecoveryBlockedTaskIds(events),
     [events]
   )
+  const sessionStartSequence = useMemo(
+    () => collectSessionStartSequence(events),
+    [events]
+  )
   const resolvedApprovals = useMemo(
     () => collectResolvedApprovalIds([...events, ...hiveApprovalEvents, ...hiveChatEvents], [...resolvedApprovalIds, ...resolvedLocally]),
     [events, hiveApprovalEvents, hiveChatEvents, resolvedApprovalIds, resolvedLocally]
@@ -2698,6 +2702,7 @@ export function HiveDashboard({
     const newestFirst = [...hiveApprovalEvents].sort((left, right) => right.sequenceId - left.sequenceId)
     const terminated = (event: CoreEvent): boolean =>
       (event.taskId.length > 0 && recoveryBlockedTaskIds.has(event.taskId))
+      || (event.taskId.length > 0 && !taskSurvivesRestart(events, event.taskId, sessionStartSequence))
       || hiveApprovalEvents.some((candidate) => candidate.taskId === event.taskId
         && candidate.sequenceId > event.sequenceId && terminalTypes.has(candidate.eventType))
     for (const event of newestFirst) {
@@ -2710,7 +2715,7 @@ export function HiveDashboard({
     return [...byId.entries()]
       .filter(([approvalId]) => !resolvedApprovals.has(approvalId))
       .map(([, item]) => item.request)
-  }, [hiveApprovalEvents, recoveryBlockedTaskIds, resolvedApprovals])
+  }, [hiveApprovalEvents, recoveryBlockedTaskIds, resolvedApprovals, events, sessionStartSequence])
 
   const approvalsFromConversationLog = useMemo(() => {
     const terminalTypes = new Set(['task.completed', 'task.failed', 'task.stopped'])
@@ -2719,6 +2724,7 @@ export function HiveDashboard({
     for (const event of orderedEvents) {
       if (event.eventType !== 'approval.required') continue
       if (event.taskId.length > 0 && recoveryBlockedTaskIds.has(event.taskId)) continue
+      if (event.taskId.length > 0 && !taskSurvivesRestart(events, event.taskId, sessionStartSequence)) continue
       if (orderedEvents.some((candidate) => candidate.taskId === event.taskId
         && candidate.sequenceId > event.sequenceId && terminalTypes.has(candidate.eventType))) continue
       const request = parseApprovalRequest(event)
@@ -2726,7 +2732,7 @@ export function HiveDashboard({
       requests.set(request.approvalId, { request, sequence: event.sequenceId })
     }
     return [...requests.values()].map((entry) => entry.request)
-  }, [hiveChatEvents, recoveryBlockedTaskIds, resolvedApprovals])
+  }, [hiveChatEvents, recoveryBlockedTaskIds, resolvedApprovals, events, sessionStartSequence])
   const effectiveActiveApprovals = useMemo(() => {
     const merged = new Map<string, ApprovalRequestView>()
     for (const request of activeApprovals) merged.set(request.approvalId, request)
