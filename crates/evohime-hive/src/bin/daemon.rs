@@ -668,6 +668,9 @@ fn snapshot_to_settings(snapshot: &HiveStateSnapshot) -> HiveSettings {
         hive_quota_reset_utc_midnight: snapshot.hive_quota_reset_utc_midnight,
         hive_fallback_quota_reset_utc_midnight: snapshot.hive_fallback_quota_reset_utc_midnight,
         proactive_evolution_enabled: snapshot.proactive_evolution_enabled,
+        hive_reasoning_effort: snapshot.hive_reasoning_effort.clone(),
+        hive_max_context_tokens: snapshot.hive_max_context_tokens,
+        hive_context_compression_tokens: snapshot.hive_context_compression_tokens,
         hive_provider_configs: snapshot.hive_provider_configs.clone(),
         hive_fallback_provider_configs: snapshot.hive_fallback_provider_configs.clone(),
         ..HiveSettings::default()
@@ -2428,6 +2431,20 @@ mod tests {
         let restored = snapshot_to_settings(&snapshot);
         assert_eq!(restored.local_observation_interval_secs, 15);
         assert_eq!(restored.llm_dispatch_interval_secs, 600);
+    }
+
+    #[test]
+    fn snapshot_to_settings_preserves_reasoning_effort_and_context_tokens() {
+        let snapshot = HiveStateSnapshot {
+            hive_reasoning_effort: Some("high".to_owned()),
+            hive_max_context_tokens: Some(256_000),
+            hive_context_compression_tokens: Some(240_000),
+            ..HiveStateSnapshot::empty(&HiveSettings::default())
+        };
+        let restored = snapshot_to_settings(&snapshot);
+        assert_eq!(restored.hive_reasoning_effort.as_deref(), Some("high"));
+        assert_eq!(restored.hive_max_context_tokens, Some(256_000));
+        assert_eq!(restored.hive_context_compression_tokens, Some(240_000));
     }
 
     // -------------------------------------------------------------------
