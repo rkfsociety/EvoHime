@@ -19,10 +19,30 @@ use rusqlite::{params, Connection, OpenFlags};
 use thiserror::Error;
 
 /// Current SQLite schema version of the Hive database.
-pub const HIVE_DB_SCHEMA_VERSION: u32 = 2;
+pub const HIVE_DB_SCHEMA_VERSION: u32 = 3;
 
 /// Maximum number of delta events stored in the replay window.
 const MAX_STORED_EVENTS: i64 = 2_000;
+
+/// Durable result of one Queen project survey.
+///
+/// The record is keyed by the canonical workspace path and carries the
+/// repository fingerprint the summary was built from. Later observation cycles
+/// can reuse the summary while the fingerprint is unchanged instead of paying
+/// for a full re-study after every daemon restart.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectSurveyRecord {
+    /// Canonical workspace path the survey belongs to.
+    pub workspace_path: String,
+    /// Repository fingerprint that the summary describes.
+    pub fingerprint: String,
+    /// Bounded Queen summary used as context by later cycles.
+    pub summary: String,
+    /// Unix milliseconds of the last update.
+    pub updated_at_ms: i64,
+    /// Monotonic revision of the survey record.
+    pub revision: u64,
+}
 
 /// Typed error returned by [`HiveDatabase`] operations.
 #[derive(Debug, Error)]
@@ -82,6 +102,57 @@ impl HiveDatabase {
         )?;
         conn.execute_batch("PRAGMA query_only = ON;")?;
         Ok(Self { conn })
+    }
+
+    /// Loads the durable survey record for one workspace, if present.
+    pub fn load_project_survey(
+        &self,
+        workspace_path: &str,
+    ) -> Result<Option<ProjectSurveyRecord>, HiveDbError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT workspace_path, fingerprint, summary, updated_at_ms, revision
+             FROM hive_project_surveys
+             WHERE workspace_path = ?1",
+        )?;
+        let mut rows = stmt.query_map([workspace_path], |row| {
+            Ok(ProjectSurveyRecord {
+                workspace_path: row.get(0)?,
+                fingerprint: row.get(1)?,
+                summary: row.get(2)?,
+                updated_at_ms: row.get(3)?,
+                revision: row.get::<_, i64>(4)?.max(0) as u64,
+            })
+        })?;
+        match rows.next() {
+            Some(Ok(record)) => Ok(Some(record)),
+            Some(Err(error)) => Err(HiveDbError::Sqlite(error)),
+            None => Ok(None),
+        }
+    }
+
+    /// Inserts or replaces the durable survey record for its workspace.
+    ///
+    /// The stored revision is incremented on every update so callers can detect
+    /// a newer survey without comparing the full summary.
+    pub fn save_project_survey(&self, record: &ProjectSurveyRecord) -> Result<(), HiveDbError> {
+        self.conn.execute(
+            "INSERT INTO hive_project_surveys (
+                workspace_path, fingerprint, summary, updated_at_ms, revision
+             ) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(workspace_path) DO UPDATE SET
+                fingerprint = excluded.fingerprint,
+                summary = excluded.summary,
+                updated_at_ms = excluded.updated_at_ms,
+                revision = hive_project_surveys.revision + 1",
+            params![
+                record.workspace_path.as_str(),
+                record.fingerprint.as_str(),
+                record.summary.as_str(),
+                record.updated_at_ms,
+                record.revision.min(i64::MAX as u64) as i64,
+            ],
+        )?;
+        Ok(())
     }
 
     /// Loads the persisted world state across all registered project cities.
@@ -708,6 +779,13 @@ fn migrate_if_needed(conn: &mut Connection, db_path: Option<&Path>) -> Result<()
             revision INTEGER NOT NULL,
             event_json TEXT NOT NULL,
             created_at_ms INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS hive_project_surveys (
+            workspace_path TEXT PRIMARY KEY,
+            fingerprint TEXT NOT NULL,
+            summary TEXT NOT NULL,
+            updated_at_ms INTEGER NOT NULL,
+            revision INTEGER NOT NULL
         );",
     )?;
     tx.execute(
@@ -840,5 +918,49 @@ mod tests {
             module.file_houses[1],
             "crates/evohime-hive/src/honeycomb_engine.rs"
         );
+    }
+
+    #[test]
+    fn round_trips_project_survey_and_increments_revision() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = HiveDatabase::open(&dir.path().join("hive.db")).expect("open rw");
+        let workspace = "D:/eva-workspace";
+
+        assert!(db
+            .load_project_survey(workspace)
+            .expect("load missing")
+            .is_none());
+
+        db.save_project_survey(&ProjectSurveyRecord {
+            workspace_path: workspace.to_string(),
+            fingerprint: "commit:clean".to_string(),
+            summary: "Первый обзор проекта".to_string(),
+            updated_at_ms: 10,
+            revision: 1,
+        })
+        .expect("save first");
+        let first = db
+            .load_project_survey(workspace)
+            .expect("load first")
+            .expect("record");
+        assert_eq!(first.fingerprint, "commit:clean");
+        assert_eq!(first.summary, "Первый обзор проекта");
+        assert_eq!(first.revision, 1);
+
+        db.save_project_survey(&ProjectSurveyRecord {
+            workspace_path: workspace.to_string(),
+            fingerprint: "commit-2:clean".to_string(),
+            summary: "Обновлённый обзор проекта".to_string(),
+            updated_at_ms: 20,
+            revision: 1,
+        })
+        .expect("save second");
+        let second = db
+            .load_project_survey(workspace)
+            .expect("load second")
+            .expect("record");
+        assert_eq!(second.fingerprint, "commit-2:clean");
+        assert_eq!(second.summary, "Обновлённый обзор проекта");
+        assert_eq!(second.revision, 2);
     }
 }

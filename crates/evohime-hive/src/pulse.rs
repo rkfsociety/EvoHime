@@ -13,6 +13,7 @@
 
 use std::collections::HashSet;
 use std::future::Future;
+use std::path::Path;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
@@ -23,6 +24,7 @@ use evohime_hive_contract::{
 };
 use evohime_model_gateway::ModelGatewayConfig;
 
+use crate::honeycomb_db::ProjectSurveyRecord;
 use crate::observation::{self, HiveChildState, MinimalChildWorkflowPayload, HIVE_REPLAY_WINDOW};
 use crate::pulse_boundary::{self, EvaPulseSignal, EvaPulseSignalKind, HiveSignalReceiver};
 use crate::settings::{
@@ -40,6 +42,8 @@ const MAX_REPORTED_FAILURES: usize = 8;
 const MAX_SEEN_FAILURES: usize = 512;
 /// Maximum number of uncompleted roadmap items passed to the Queen in one cycle.
 const MAX_ROADMAP_ITEMS: usize = 30;
+/// Maximum number of characters kept from a durable project survey summary.
+const MAX_SURVEY_SUMMARY_CHARS: usize = 12_000;
 /// Fallback Level 1 monitoring interval used when settings cannot be read.
 const FALLBACK_LOCAL_OBSERVATION_INTERVAL: Duration =
     Duration::from_secs(DEFAULT_LOCAL_OBSERVATION_INTERVAL_SECS);
@@ -130,6 +134,12 @@ pub struct ObservationCycleReport {
     pub eva_workspace_path: Option<String>,
     /// Whether proactive evolution is enabled in `HiveSettings`.
     pub proactive_evolution_enabled: bool,
+    /// Fingerprint of the current primary workspace state.
+    pub project_fingerprint: Option<String>,
+    /// Whether the project changed since the last durable survey.
+    pub initial_survey_required: bool,
+    /// Durable summary of the last completed project survey, when available.
+    pub survey_summary: Option<String>,
     /// Uncompleted `[ ]` roadmap items eligible for proactive evolution.
     pub roadmap_items: Vec<RoadmapItem>,
     /// Active provider profile identifier (e.g. `"literouter"`, `"routmy"`).
@@ -174,13 +184,28 @@ pub(crate) enum ObservationDecision {
         /// Newly failed child ids.
         failed_workers: Vec<String>,
     },
-    /// Dispatch one proactive self-development task from the roadmap.
+    /// Dispatch the one-time project survey that builds the Hive's project map.
+    Survey,
+    /// Dispatch one autonomous work task (plans, improvements, or a report).
     Evolve {
         /// Candidate uncompleted roadmap items for the Queen to choose from.
         items: Vec<RoadmapItem>,
     },
     /// Nothing needs attention.
     AllGood,
+}
+
+/// Durable storage for the Queen's project survey.
+///
+/// The observation daemon owns the lifecycle: it loads the previous summary to
+/// avoid re-studying an unchanged checkout and saves a new record after a
+/// successful survey task.
+pub trait ProjectSurveyStore: Send + Sync {
+    /// Loads the survey record for one canonical workspace path.
+    fn load(&self, workspace_path: &str) -> Result<Option<ProjectSurveyRecord>, String>;
+
+    /// Persists a completed survey record.
+    fn save(&self, record: &ProjectSurveyRecord) -> Result<(), String>;
 }
 
 /// Source of one bounded Level 1 local observation.
@@ -197,6 +222,15 @@ pub trait ObservationProbe: Send + Sync {
         _task_id: &str,
         _eva_workspace_path: Option<&str>,
         _items: &[RoadmapItem],
+    ) {
+    }
+
+    /// Records that the one-time project survey was dispatched.
+    fn mark_initial_survey_dispatched(
+        &self,
+        _task_id: &str,
+        _eva_workspace_path: Option<&str>,
+        _fingerprint: Option<&str>,
     ) {
     }
 
@@ -229,12 +263,22 @@ pub trait ObservationTaskSink: Send + Sync {
         Box::pin(async { Err("fallback_provider_unavailable".to_owned()) })
     }
 
-    /// Dispatches one proactive evolution task for candidate roadmap items and returns its task id.
+    /// Dispatches one proactive work task and returns its task id.
     fn dispatch_evolution(
         &self,
         items: &[RoadmapItem],
         eva_workspace_path: Option<&str>,
+        survey_summary: Option<&str>,
     ) -> ObservationFuture<'_, Result<String, String>>;
+
+    /// Dispatches the one-time project survey before autonomous work starts.
+    fn dispatch_initial_survey(
+        &self,
+        _previous_summary: Option<&str>,
+        _eva_workspace_path: Option<&str>,
+    ) -> ObservationFuture<'_, Result<String, String>> {
+        Box::pin(async { Err("initial_survey_unavailable".to_owned()) })
+    }
 
     /// Cancels an active task (such as an in-flight proactive evolution task).
     fn cancel_task(&self, _task_id: &str) -> ObservationFuture<'_, Result<(), String>> {
@@ -352,14 +396,19 @@ impl HiveObservationDaemon {
         gateway_config: Option<ModelGatewayConfig>,
         workspace_provider: Arc<dyn WorkspaceProvider>,
         coordinator: Arc<dyn HiveCoordinator>,
+        survey_store: Option<Arc<dyn ProjectSurveyStore>>,
         telemetry: Option<Arc<dyn HiveTelemetrySink>>,
     ) -> Self {
         let receiver = HiveSignalReceiver::new(coordinator).with_journal(Arc::clone(&journal));
-        let probe = Arc::new(JournalObservationProbe::new(
+        let mut probe = JournalObservationProbe::new(
             Arc::clone(&journal),
             gateway_config.clone(),
             workspace_provider,
-        ));
+        );
+        if let Some(store) = survey_store {
+            probe = probe.with_survey_store(store);
+        }
+        let probe = Arc::new(probe);
         let sink = Arc::new(
             CoordinatorObservationTaskSink::new_with_receiver(
                 receiver,
@@ -724,6 +773,71 @@ impl Inner {
                 self.publish(HIVE_OBSERVATION_OBSERVING, next_wake_at(local_interval), "");
                 local_interval
             }
+            ObservationDecision::Survey => {
+                if !report.route_is_primary {
+                    self.publish(
+                        HIVE_OBSERVATION_WAITING_FOR_LIMITS,
+                        next_wake_at(local_interval),
+                        "primary_route_unavailable",
+                    );
+                    self.log(
+                        "warning",
+                        "hive.initial_survey_skipped",
+                        serde_json::json!({ "reason": "primary_route_unavailable" }),
+                    );
+                    return local_interval;
+                }
+                match self
+                    .tasks
+                    .dispatch_initial_survey(
+                        report.survey_summary.as_deref(),
+                        report.eva_workspace_path.as_deref(),
+                    )
+                    .await
+                {
+                    Ok(task_id) => {
+                        self.mark_llm_dispatched();
+                        self.probe.mark_initial_survey_dispatched(
+                            &task_id,
+                            report.eva_workspace_path.as_deref(),
+                            report.project_fingerprint.as_deref(),
+                        );
+                        self.log(
+                            "info",
+                            "hive.initial_survey_dispatched",
+                            serde_json::json!({
+                                "task_id": task_id,
+                                "has_previous_summary": report.survey_summary.is_some(),
+                            }),
+                        );
+                    }
+                    Err(error)
+                        if is_all_models_exhausted_error(&error)
+                            || error == "hive_quota_exhausted" =>
+                    {
+                        self.publish(
+                            HIVE_OBSERVATION_WAITING_FOR_LIMITS,
+                            next_wake_at(local_interval),
+                            "provider_limits_exhausted",
+                        );
+                        self.log(
+                            "warning",
+                            "hive.initial_survey_waiting_for_limits",
+                            serde_json::json!({ "error": error }),
+                        );
+                        return local_interval;
+                    }
+                    Err(error) => {
+                        self.log(
+                            "warning",
+                            "hive.initial_survey_failed",
+                            serde_json::json!({ "error": error }),
+                        );
+                    }
+                }
+                self.publish(HIVE_OBSERVATION_OBSERVING, next_wake_at(local_interval), "");
+                local_interval
+            }
             ObservationDecision::Evolve { items } => {
                 if !report.route_is_primary {
                     self.publish(
@@ -743,7 +857,11 @@ impl Inner {
                 }
                 match self
                     .tasks
-                    .dispatch_evolution(&items, report.eva_workspace_path.as_deref())
+                    .dispatch_evolution(
+                        &items,
+                        report.eva_workspace_path.as_deref(),
+                        report.survey_summary.as_deref(),
+                    )
                     .await
                 {
                     Ok(task_id) => {
@@ -1010,6 +1128,9 @@ pub(crate) fn decide(report: &ObservationCycleReport, now_ms: i64) -> Observatio
         && report.eva_workspace_path.is_some()
         && !report.evolution_in_flight
     {
+        if report.initial_survey_required {
+            return ObservationDecision::Survey;
+        }
         return ObservationDecision::Evolve {
             items: report.roadmap_items.clone(),
         };
@@ -1101,9 +1222,24 @@ struct PendingEvolutionItem {
     text: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PendingEvolutionKind {
+    Survey,
+    Work,
+}
+
 struct PendingEvolution {
     task_id: String,
+    kind: PendingEvolutionKind,
+    workspace: Option<String>,
+    fingerprint: Option<String>,
     items: Vec<PendingEvolutionItem>,
+}
+
+struct CompletedSurvey {
+    workspace: String,
+    fingerprint: String,
+    summary: String,
 }
 
 enum EvolutionOutcome {
@@ -1137,6 +1273,7 @@ pub(crate) struct JournalObservationProbe {
     journal: Arc<dyn HiveJournalProvider>,
     gateway_config: Option<ModelGatewayConfig>,
     workspace_provider: Arc<dyn WorkspaceProvider>,
+    survey_store: Option<Arc<dyn ProjectSurveyStore>>,
     seen_failures: std::sync::Mutex<HashSet<String>>,
     pending_recoveries: std::sync::Mutex<Vec<PendingRecovery>>,
     pending_evolutions: std::sync::Mutex<Vec<PendingEvolution>>,
@@ -1155,12 +1292,19 @@ impl JournalObservationProbe {
             journal,
             gateway_config,
             workspace_provider,
+            survey_store: None,
             seen_failures: std::sync::Mutex::new(HashSet::new()),
             pending_recoveries: std::sync::Mutex::new(Vec::new()),
             pending_evolutions: std::sync::Mutex::new(Vec::new()),
             handled_evolutions: std::sync::Mutex::new(HashSet::new()),
             first_scan: AtomicBool::new(true),
         }
+    }
+
+    /// Attaches durable project-survey storage.
+    pub(crate) fn with_survey_store(mut self, store: Arc<dyn ProjectSurveyStore>) -> Self {
+        self.survey_store = Some(store);
+        self
     }
 
     fn record_handled_evolution(&self, item_key: &str) {
@@ -1174,54 +1318,72 @@ impl JournalObservationProbe {
         handled.insert(item_key.to_owned());
     }
 
-    fn reconcile_pending_evolutions(&self, records: &[HiveEventRecord]) {
+    fn reconcile_pending_evolutions(&self, records: &[HiveEventRecord]) -> Option<CompletedSurvey> {
         let mut pending = self
             .pending_evolutions
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if pending.is_empty() {
-            return;
+            return None;
         }
         let mut still_pending = Vec::with_capacity(pending.len());
+        let mut completed_survey = None;
         for entry in pending.drain(..) {
             match evolution_task_outcome(records, &entry.task_id) {
                 Some(EvolutionOutcome::Succeeded) => {
-                    // The Queen marked the completed item as `[x]` in the roadmap file;
-                    // the remaining candidate items stay eligible for future cycles.
+                    if entry.kind == PendingEvolutionKind::Survey {
+                        if let (Some(workspace), Some(fingerprint)) =
+                            (entry.workspace.clone(), entry.fingerprint.clone())
+                        {
+                            completed_survey = Some(CompletedSurvey {
+                                workspace,
+                                fingerprint,
+                                summary: survey_summary_for_task(records, &entry.task_id),
+                            });
+                        }
+                    }
+                    // A completed work task usually marks its roadmap item as `[x]`;
+                    // remaining candidates stay eligible for future cycles.
                 }
                 Some(EvolutionOutcome::Skipped) => {
-                    for item in &entry.items {
-                        self.record_handled_evolution(&item.item_key);
-                    }
-                }
-                Some(EvolutionOutcome::Failed(details)) => {
-                    let matched_by_text: Vec<&PendingEvolutionItem> = entry
-                        .items
-                        .iter()
-                        .filter(|item| !item.text.is_empty() && details.contains(&item.text))
-                        .collect();
-                    if !matched_by_text.is_empty() {
-                        for item in matched_by_text {
+                    if entry.kind == PendingEvolutionKind::Work {
+                        for item in &entry.items {
                             self.record_handled_evolution(&item.item_key);
                         }
-                    } else {
-                        let matched_by_file: Vec<&PendingEvolutionItem> = entry
+                    }
+                    // A skipped survey is not a successful study; retry next cycle.
+                }
+                Some(EvolutionOutcome::Failed(details)) => {
+                    if entry.kind == PendingEvolutionKind::Work {
+                        let matched_by_text: Vec<&PendingEvolutionItem> = entry
                             .items
                             .iter()
-                            .filter(|item| {
-                                !item.file_path.is_empty() && details.contains(&item.file_path)
-                            })
+                            .filter(|item| !item.text.is_empty() && details.contains(&item.text))
                             .collect();
-                        if !matched_by_file.is_empty() {
-                            for item in matched_by_file {
+                        if !matched_by_text.is_empty() {
+                            for item in matched_by_text {
                                 self.record_handled_evolution(&item.item_key);
                             }
                         } else {
-                            for item in &entry.items {
-                                self.record_handled_evolution(&item.item_key);
+                            let matched_by_file: Vec<&PendingEvolutionItem> = entry
+                                .items
+                                .iter()
+                                .filter(|item| {
+                                    !item.file_path.is_empty() && details.contains(&item.file_path)
+                                })
+                                .collect();
+                            if !matched_by_file.is_empty() {
+                                for item in matched_by_file {
+                                    self.record_handled_evolution(&item.item_key);
+                                }
+                            } else {
+                                for item in &entry.items {
+                                    self.record_handled_evolution(&item.item_key);
+                                }
                             }
                         }
                     }
+                    // A failed survey is retried next cycle.
                 }
                 None => {
                     still_pending.push(entry);
@@ -1229,6 +1391,7 @@ impl JournalObservationProbe {
             }
         }
         *pending = still_pending;
+        completed_survey
     }
 
     fn collect_roadmap_items(&self, settings: &HiveSettings) -> Vec<RoadmapItem> {
@@ -1398,7 +1561,32 @@ impl ObservationProbe for JournalObservationProbe {
             .collect();
         pending.push(PendingEvolution {
             task_id: task_id.to_owned(),
+            kind: PendingEvolutionKind::Work,
+            workspace: None,
+            fingerprint: None,
             items: pending_items,
+        });
+    }
+
+    fn mark_initial_survey_dispatched(
+        &self,
+        task_id: &str,
+        eva_workspace_path: Option<&str>,
+        fingerprint: Option<&str>,
+    ) {
+        let mut pending = self
+            .pending_evolutions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if pending.len() >= 32 {
+            pending.remove(0);
+        }
+        pending.push(PendingEvolution {
+            task_id: task_id.to_owned(),
+            kind: PendingEvolutionKind::Survey,
+            workspace: eva_workspace_path.map(str::to_owned),
+            fingerprint: fingerprint.map(str::to_owned),
+            items: Vec::new(),
         });
     }
 
@@ -1486,7 +1674,7 @@ impl ObservationProbe for JournalObservationProbe {
                 &observation,
             );
             let in_flight = self.reconcile_pending_recoveries(&records);
-            self.reconcile_pending_evolutions(&records);
+            let completed_survey = self.reconcile_pending_evolutions(&records);
             let evolution_in_flight = !self
                 .pending_evolutions
                 .lock()
@@ -1500,6 +1688,43 @@ impl ObservationProbe for JournalObservationProbe {
             } else {
                 Vec::new()
             };
+            let eva_workspace_path = settings.primary_workspace_path().map(str::to_owned);
+            let project_fingerprint = eva_workspace_path
+                .as_deref()
+                .and_then(|path| compute_project_fingerprint(Path::new(path)));
+            let mut survey_record =
+                match (self.survey_store.as_ref(), eva_workspace_path.as_deref()) {
+                    (Some(store), Some(path)) => store.load(path).ok().flatten(),
+                    _ => None,
+                };
+            if let Some(completed) = completed_survey {
+                if let Some(store) = self.survey_store.as_ref() {
+                    let record = ProjectSurveyRecord {
+                        workspace_path: completed.workspace,
+                        fingerprint: completed.fingerprint,
+                        summary: completed.summary,
+                        updated_at_ms: now_ms,
+                        revision: 1,
+                    };
+                    match store.save(&record) {
+                        Ok(()) => survey_record = Some(record),
+                        Err(error) => tracing::warn!(
+                            error = %error,
+                            "failed to persist durable project survey"
+                        ),
+                    }
+                }
+            }
+            let initial_survey_required = self.survey_store.is_some()
+                && settings.proactive_evolution_enabled
+                && eva_workspace_path.is_some()
+                && match (&project_fingerprint, &survey_record) {
+                    (Some(current), Some(record)) => record.fingerprint != *current,
+                    (Some(_), None) => true,
+                    (None, None) => true,
+                    (None, Some(_)) => false,
+                };
+            let survey_summary = survey_record.map(|record| record.summary);
             let rate_limit_model = observation.model.as_str();
             let rate_limited_until_ms = if rate_limit_model.is_empty() {
                 None
@@ -1548,7 +1773,6 @@ impl ObservationProbe for JournalObservationProbe {
                 primary_token_quota_exhausted
                     .then(|| quota_wake_at(now_ms, settings.hive_quota_reset_utc_midnight))
             });
-            let eva_workspace_path = settings.primary_workspace_path().map(str::to_owned);
             Ok(ObservationCycleReport {
                 local_observation_interval_secs: settings.local_observation_interval_secs,
                 llm_dispatch_interval_secs: settings.llm_dispatch_interval_secs,
@@ -1562,6 +1786,9 @@ impl ObservationProbe for JournalObservationProbe {
                 route_is_primary,
                 eva_workspace_path,
                 proactive_evolution_enabled: settings.proactive_evolution_enabled,
+                project_fingerprint,
+                initial_survey_required,
+                survey_summary,
                 roadmap_items,
                 selected_provider,
                 fallback_provider,
@@ -1950,10 +2177,20 @@ impl ObservationTaskSink for CoordinatorObservationTaskSink {
 
     fn dispatch_evolution(
         &self,
-        items: &[RoadmapItem],
+        _items: &[RoadmapItem],
+        _eva_workspace_path: Option<&str>,
+        survey_summary: Option<&str>,
+    ) -> ObservationFuture<'_, Result<String, String>> {
+        let prompt = proactive_evolution_prompt(survey_summary);
+        self.dispatch_primary_task(prompt, EvaPulseSignalKind::EvolutionReview)
+    }
+
+    fn dispatch_initial_survey(
+        &self,
+        previous_summary: Option<&str>,
         _eva_workspace_path: Option<&str>,
     ) -> ObservationFuture<'_, Result<String, String>> {
-        let prompt = proactive_evolution_prompt(items);
+        let prompt = initial_survey_prompt(previous_summary);
         self.dispatch_primary_task(prompt, EvaPulseSignalKind::EvolutionReview)
     }
 
@@ -2086,49 +2323,113 @@ const PROJECT_CONTEXT_PREAMBLE: &str = "\
 3. Всё чтение файлов, поиск, проверку ссылок, `git status`/`git diff`/`git log` и подготовку плана выполняй строго через read-only роли (`researcher`, `planner`, `reviewer`) — они не требуют подтверждения пользователя. НЕ вызывай `implementer`, `tester` или `releaser` для чтения и разведки; запускай их только когда всё уже изучено и готов конкретный план реализации.\n\
 Только после отчёта агента переходи к планированию и делегированию следующих шагов.\n\n";
 
-fn format_roadmap_items_list(items: &[RoadmapItem]) -> String {
-    items
-        .iter()
-        .enumerate()
-        .map(|(index, item)| {
+fn initial_survey_prompt(previous_summary: Option<&str>) -> String {
+    let previous = previous_summary
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|value| {
             format!(
-                "{}. [{}:{}] {}",
-                index + 1,
-                item.file_path,
-                item.line,
-                item.text
+                "Ниже сохранённое предыдущее изучение. Проверь, что изменилось, и обнови отчёт, \
+                 не изучая всё заново:\n{value}\n\n"
             )
         })
-        .collect::<Vec<_>>()
-        .join("\n")
+        .unwrap_or_default();
+    format!(
+        "Ты — Королева Ева. Это первичное изучение проекта перед автономной работой.\n\n\
+         Полностью изучи проект и построй город Улья:\n\
+         1. Делегируй `researcher` глубокое изучение структуры проекта, модулей, ключевых файлов, планов, текущего состояния, истории и правил проекта. Для независимых областей запускай отдельных исследователей.\n\
+         2. Определи, какие специализированные роли и сектора нужны проекту, и зарегистрируй недостающие через `hive_register_role` с понятными русскими именами. Не дублируй уже существующие роли и не регистрируй встроенные `researcher`, `planner`, `implementer`, `tester`, `reviewer` и `releaser`.\n\
+         3. Не вноси изменений в код, не запускай опасные команды и не делай коммитов. Это только изучение и построение карты.\n\
+         4. Верни структурированный отчёт: что за проект, основные модули и связи, текущее состояние, риски, где искать планы и что стоит улучшить. Отчёт будет сохранён и использован в следующих циклах.\n\n\
+         {previous}"
+    )
 }
 
-fn proactive_evolution_prompt(items: &[RoadmapItem]) -> String {
-    if items.is_empty() {
-        return "Ты — Королева Ева. Ты работаешь в непрерывном автономном режиме 24/7. \
-Активных невыполненных пунктов в планах сейчас нет, поэтому проведи цикл самостоятельного изучения, анализа и улучшения проекта:\n\
-1. Изучи `AGENTS.md`, `docs/architecture.md`, `git log -n 5` и все нужные файлы/ссылки/тесты/логи (только read-only роль `researcher`, без подтверждения пользователя; задавай понятное русское имя в `agent_name`).\n\
-2. Проанализируй найденное и составь конкретный готовый план изменений (только read-only роль `planner`, без подтверждения пользователя).\n\
-3. Только когда всё изучено и план готов — реализуй одно безопасное улучшение с понятным `plan_summary` (роль `implementer`, запросит подтверждение пользователя на реализацию плана).\n\
-4. Проверь изменения тестами/линтерами (роль `tester`).\n\
-5. При успешной проверке создай task-only коммит (роль `releaser`).\n\
-6. Если подходящих изменений нет, запиши результаты анализа и верни ответ \"SKIP\"."
-            .to_owned();
-    }
-    let items_list = format_roadmap_items_list(items);
+fn proactive_evolution_prompt(survey_summary: Option<&str>) -> String {
+    let survey = survey_summary
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("Сохранённого изучения пока нет; опирайся на отчёты исследователей.");
     format!(
-        "Ты — Королева Ева. Ты работаешь в автономном режиме как чистый оркестратор. Вот список невыполненных задач из твоих файлов планов:\n\
-{items_list}\n\n\
-Проанализируй этот список. Выбери РОВНО ОДНУ задачу, которую твои агенты могут безопасно и качественно реализовать прямо сейчас.\n\n\
-Если задача требует слишком много ресурсов или ты не уверена в её безопасности, выбери другую. Если ВСЕ задачи слишком сложные, верни ответ \"SKIP\".\n\n\
-Если ты выбрала задачу, сама ничего не читай, не редактируй и не запускай команды — делегируй все шаги специализированным ролям через `hive_delegate_agent` с понятным русским именем в `agent_name`:\n\
-1. Изучи `AGENTS.md`, `docs/architecture.md`, `git log -n 5` и все нужные файлы/ссылки по задаче (только read-only роль `researcher` — без подтверждения пользователя).\n\
-2. Составь конкретный готовый план изменений (только read-only роль `planner` — без подтверждения пользователя).\n\
-3. Только после завершения изучения и подготовки плана — реализуй выбранную задачу с понятным `plan_summary` (роль `implementer`, запросит подтверждение пользователя на реализацию плана).\n\
-4. Запусти тесты и линтеры (роль `tester`).\n\
-5. Если успешно — сделай коммит (роль `releaser`), пуш и отметь пункт как `[x]` в файле планов.\n\
-6. Если не получилось — опиши проблему и верни \"FAILED: [причина]\"."
+        "Ты — Королева Ева. Ты работаешь в автономном режиме 24/7 как оркестратор Улья.\n\n\
+         Сохранённое изучение проекта (может быть неполным; сверяйся с актуальными файлами):\n\
+         {survey}\n\n\
+         Изучи актуальное состояние проекта и определи, что делать:\n\
+         1. Если в проекте есть нереализованные планы — выбери один наиболее полезный и безопасный и реализуй его.\n\
+         2. Если незавершённых планов нет — найди места для улучшения или оптимизации проекта, не ухудшая качество кода и работу продукта.\n\
+         3. Если улучшать или оптимизировать нечего — подготовь краткий отчёт о состоянии проекта и продолжай следить за его развитием. В этом случае не вноси изменения и начни ответ словом \"SKIP\".\n\n\
+         Правила работы: сама ничего не читай, не редактируй и не запускай — все исследования, планирование, изменения, тесты и коммит выполняй через специализированные роли `hive_delegate_agent` с понятным русским именем в `agent_name`:\n\
+         - `researcher` — изучение проекта, планов, текущего состояния и истории;\n\
+         - `planner` — конкретный план изменений;\n\
+         - `implementer` — реализация только после согласованного плана (обязательно передай `plan_summary`, пользователь подтвердит план);\n\
+         - `tester` — тесты и линтеры;\n\
+         - `reviewer` — проверка результата;\n\
+         - `releaser` — коммит и, если нужно, пуш.\n\n\
+         Работай только с безопасными изменениями. Не ухудшай качество кода, не ломай существующее поведение и не изменяй установленную версию продукта. Если подходящей работы нет, верни \"SKIP\" и краткий отчёт."
     )
+}
+
+fn survey_summary_for_task(records: &[HiveEventRecord], task_id: &str) -> String {
+    let mut summary = None;
+    for record in records {
+        if record.event_type != "task.completed" {
+            continue;
+        }
+        if extract_event_task_id(&record.payload).as_deref() != Some(task_id) {
+            continue;
+        }
+        let message = extract_event_text_field(&record.payload, "TaskCompleted", "final_message");
+        summary = Some(bounded_survey_summary(&message));
+    }
+    summary
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| "Изучение завершено без текстового отчёта.".to_owned())
+}
+
+fn bounded_survey_summary(text: &str) -> String {
+    text.trim().chars().take(MAX_SURVEY_SUMMARY_CHARS).collect()
+}
+
+/// Computes the durable fingerprint used to decide whether a project survey is stale.
+///
+/// The fingerprint combines the current commit, porcelain status, and numstat
+/// diffs. A clean checkout therefore produces a stable value across daemon
+/// restarts without reading the whole repository into memory.
+fn compute_project_fingerprint(root: &Path) -> Option<String> {
+    let commit = git_output(root, &["rev-parse", "HEAD"])?;
+    let status = git_output(root, &["status", "--porcelain=v1"])?;
+    let mut material = String::with_capacity(commit.len() + status.len() + 256);
+    material.push_str(commit.trim());
+    material.push('\n');
+    material.push_str(&status);
+    if !status.trim().is_empty() {
+        if let Some(diff) = git_output(root, &["diff", "--numstat"]) {
+            material.push_str(&diff);
+        }
+        if let Some(diff) = git_output(root, &["diff", "--cached", "--numstat"]) {
+            material.push_str(&diff);
+        }
+    }
+    Some(format!(
+        "{:032x}",
+        crate::city_map::fnv1a_128(material.as_bytes())
+    ))
+}
+
+fn git_output(root: &Path, args: &[&str]) -> Option<String> {
+    let output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(root)
+        .args(args.iter().copied())
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
 fn evolution_item_key(
@@ -2251,7 +2552,32 @@ fn recovery_task_prompt(incident: &str, workspace_path: Option<&str>) -> String 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashMap;
     use std::sync::atomic::AtomicUsize;
+
+    #[derive(Default)]
+    struct FakeSurveyStore {
+        records: std::sync::Mutex<HashMap<String, ProjectSurveyRecord>>,
+    }
+
+    impl ProjectSurveyStore for FakeSurveyStore {
+        fn load(&self, workspace_path: &str) -> Result<Option<ProjectSurveyRecord>, String> {
+            let records = self
+                .records
+                .lock()
+                .map_err(|_| "fake survey store poisoned".to_owned())?;
+            Ok(records.get(workspace_path).cloned())
+        }
+
+        fn save(&self, record: &ProjectSurveyRecord) -> Result<(), String> {
+            let mut records = self
+                .records
+                .lock()
+                .map_err(|_| "fake survey store poisoned".to_owned())?;
+            records.insert(record.workspace_path.clone(), record.clone());
+            Ok(())
+        }
+    }
 
     struct FakeProbe {
         report: ObservationCycleReport,
@@ -2306,6 +2632,7 @@ mod tests {
             &self,
             _items: &[RoadmapItem],
             _eva_workspace_path: Option<&str>,
+            _survey_summary: Option<&str>,
         ) -> ObservationFuture<'_, Result<String, String>> {
             self.evolution_calls.fetch_add(1, Ordering::SeqCst);
             Box::pin(async move { Ok("task-evolution".into()) })
@@ -2326,6 +2653,9 @@ mod tests {
             route_is_primary: true,
             eva_workspace_path: None,
             proactive_evolution_enabled: false,
+            project_fingerprint: None,
+            initial_survey_required: false,
+            survey_summary: None,
             roadmap_items: Vec::new(),
             selected_provider: Some("literouter".to_owned()),
             fallback_provider: None,
@@ -2668,6 +2998,25 @@ mod tests {
         assert_eq!(
             decide(&report, 1_700_000_000_000),
             ObservationDecision::AllGood
+        );
+    }
+
+    #[test]
+    fn decide_surveys_before_autonomous_work() {
+        let mut report = healthy_report();
+        report.proactive_evolution_enabled = true;
+        report.eva_workspace_path = Some("/workspace".to_owned());
+        report.initial_survey_required = true;
+
+        assert_eq!(
+            decide(&report, 1_700_000_000_000),
+            ObservationDecision::Survey
+        );
+
+        report.initial_survey_required = false;
+        assert_eq!(
+            decide(&report, 1_700_000_000_000),
+            ObservationDecision::Evolve { items: Vec::new() }
         );
     }
 
@@ -3038,6 +3387,30 @@ mod tests {
         assert!(status.success());
     }
 
+    fn init_git_repo_with_commit(dir: &std::path::Path) {
+        init_git_repo(dir);
+        for (key, value) in [("user.email", "test@example.com"), ("user.name", "Test")] {
+            let status = std::process::Command::new("git")
+                .args(["config", key, value])
+                .current_dir(dir)
+                .status()
+                .expect("git config runs");
+            assert!(status.success());
+        }
+        let status = std::process::Command::new("git")
+            .args(["add", "-A"])
+            .current_dir(dir)
+            .status()
+            .expect("git add runs");
+        assert!(status.success());
+        let status = std::process::Command::new("git")
+            .args(["commit", "-qm", "initial"])
+            .current_dir(dir)
+            .status()
+            .expect("git commit runs");
+        assert!(status.success());
+    }
+
     #[tokio::test]
     async fn pulse_creates_proactive_task_from_roadmap() {
         let directory = tempfile::tempdir().expect("temp dir");
@@ -3124,16 +3497,77 @@ mod tests {
             assert!(!next_req.prompt.contains("Add proactive metrics endpoint"));
         }
 
-        let prompt = proactive_evolution_prompt(&[RoadmapItem {
-            file_path: "docs/development-plan.md".into(),
-            line: 3,
-            text: "Add proactive metrics endpoint".into(),
-        }]);
-        assert!(prompt.contains("Add proactive metrics endpoint"));
-        assert!(prompt.contains("docs/development-plan.md:3"));
+        let prompt = proactive_evolution_prompt(None);
+        assert!(prompt.contains("Изучи актуальное состояние проекта"));
+        assert!(!prompt.contains("Add proactive metrics endpoint"));
+        assert!(!prompt.contains("docs/development-plan.md"));
         assert!(prompt.contains("hive_delegate_agent"));
         assert!(prompt.contains("сама ничего не читай, не редактируй и не запускай"));
-        assert!(prompt.contains("[x]"));
+        assert!(prompt.contains("нереализованные планы"));
+        assert!(prompt.contains("улучшения или оптимизации"));
+    }
+
+    #[tokio::test]
+    async fn survey_is_persisted_and_reused_until_project_changes() {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let repo_dir = directory.path().join("eva-repo");
+        std::fs::create_dir_all(repo_dir.join("docs")).expect("docs dir");
+        std::fs::write(repo_dir.join("docs/architecture.md"), "# Architecture\n")
+            .expect("write architecture");
+        init_git_repo_with_commit(&repo_dir);
+        let repo_path = repo_dir.to_string_lossy().into_owned();
+
+        let journal = Arc::new(MockJournal::default());
+        let settings = HiveSettings {
+            eva_workspace_path: Some(repo_path.clone()),
+            proactive_evolution_enabled: true,
+            ..HiveSettings::default()
+        };
+        journal.save_settings(&settings);
+
+        let store = Arc::new(FakeSurveyStore::default());
+        let probe = JournalObservationProbe::new(
+            journal.clone(),
+            None,
+            Arc::new(MockWorkspaceProvider::default()),
+        )
+        .with_survey_store(store.clone());
+
+        let report = probe.observe().await.expect("observe");
+        assert!(report.initial_survey_required);
+        assert_eq!(decide(&report, now_millis()), ObservationDecision::Survey);
+        let fingerprint = report
+            .project_fingerprint
+            .clone()
+            .expect("project fingerprint");
+
+        probe.mark_initial_survey_dispatched("survey-task", Some(&repo_path), Some(&fingerprint));
+        journal.record_event(
+            "task.completed",
+            "survey-task",
+            serde_json::json!({
+                "task_id": "survey-task",
+                "TaskCompleted": {
+                    "task_id": "survey-task",
+                    "final_message": "Карта проекта",
+                },
+            }),
+        );
+
+        let report = probe.observe().await.expect("observe after survey");
+        assert!(!report.initial_survey_required);
+        assert_eq!(report.survey_summary.as_deref(), Some("Карта проекта"));
+        let stored = store
+            .load(&repo_path)
+            .expect("load survey")
+            .expect("stored survey");
+        assert_eq!(stored.summary, "Карта проекта");
+        assert_eq!(stored.fingerprint, fingerprint);
+
+        // A second unchanged cycle reuses the durable record instead of re-studying.
+        let report = probe.observe().await.expect("observe unchanged project");
+        assert!(!report.initial_survey_required);
+        assert_eq!(report.survey_summary.as_deref(), Some("Карта проекта"));
     }
 
     #[tokio::test]
@@ -3275,22 +3709,19 @@ mod tests {
     }
 
     #[test]
-    fn pulse_includes_project_context_in_prompt() {
-        let evolution = proactive_evolution_prompt(&[RoadmapItem {
-            file_path: "docs/development-plan.md".into(),
-            line: 1,
-            text: "Add metrics".into(),
-        }]);
+    fn pulse_prompts_keep_context_and_open_ended_evolution() {
+        let evolution = proactive_evolution_prompt(Some("Сохранённая карта проекта"));
         let recovery = recovery_task_prompt("worker crashed", Some("D:/eva"));
 
         assert!(recovery.starts_with("ПЕРЕД ТЕМ КАК ПЛАНИРОВАТЬ ИЗМЕНЕНИЯ"));
         assert!(recovery.contains("hive_delegate_agent"));
-        for prompt in [&evolution, &recovery] {
-            assert!(prompt.contains("AGENTS.md"));
-            assert!(prompt.contains("docs/architecture.md"));
-            assert!(prompt.contains("git log -n 5"));
-        }
+        assert!(recovery.contains("AGENTS.md"));
+        assert!(recovery.contains("docs/architecture.md"));
+        assert!(recovery.contains("git log -n 5"));
+        assert!(evolution.contains("Сохранённая карта проекта"));
         assert!(evolution.contains("hive_delegate_agent"));
+        assert!(!evolution.contains("docs/development-plan.md"));
+        assert!(!evolution.contains("TODO.md"));
     }
 
     #[tokio::test]
@@ -3364,31 +3795,33 @@ mod tests {
     }
 
     #[test]
-    fn pulse_prompt_asks_queen_to_choose() {
-        let items = vec![
-            RoadmapItem {
-                file_path: "docs/development-plan.md".into(),
-                line: 4,
-                text: "Implement pulse task selection".into(),
-            },
-            RoadmapItem {
-                file_path: "TODO.md".into(),
-                line: 2,
-                text: "Refactor logging".into(),
-            },
-        ];
-        let prompt = proactive_evolution_prompt(&items);
+    fn pulse_work_prompt_is_open_ended() {
+        let prompt = proactive_evolution_prompt(None);
 
         assert!(prompt.contains(
-            "Ты — Королева Ева. Ты работаешь в автономном режиме как чистый оркестратор."
+            "Ты — Королева Ева. Ты работаешь в автономном режиме 24/7 как оркестратор Улья."
         ));
-        assert!(prompt.contains("1. [docs/development-plan.md:4] Implement pulse task selection"));
-        assert!(prompt.contains("2. [TODO.md:2] Refactor logging"));
-        assert!(prompt.contains("Выбери РОВНО ОДНУ задачу"));
-        assert!(prompt.contains("верни ответ \"SKIP\""));
-        assert!(prompt.contains("сама ничего не читай, не редактируй и не запускай"));
+        assert!(prompt.contains("Если в проекте есть нереализованные планы"));
+        assert!(prompt.contains("найди места для улучшения или оптимизации"));
+        assert!(prompt.contains("подготовь краткий отчёт"));
+        assert!(prompt.contains("начни ответ словом \"SKIP\""));
         assert!(prompt.contains("hive_delegate_agent"));
-        assert!(prompt.contains("FAILED: [причина]"));
+        assert!(prompt.contains("plan_summary"));
+        assert!(!prompt.contains("docs/development-plan.md"));
+        assert!(!prompt.contains("TODO.md"));
+    }
+
+    #[test]
+    fn initial_survey_prompt_asks_for_full_study_and_city() {
+        let prompt = initial_survey_prompt(None);
+        assert!(prompt.contains("Полностью изучи проект и построй город Улья"));
+        assert!(prompt.contains("hive_register_role"));
+        assert!(prompt.contains("hive_delegate_agent") || prompt.contains("researcher"));
+        assert!(prompt.contains("Отчёт будет сохранён"));
+
+        let updated = initial_survey_prompt(Some("Предыдущая карта"));
+        assert!(updated.contains("Предыдущая карта"));
+        assert!(updated.contains("не изучая всё заново"));
     }
 
     #[tokio::test]
@@ -3500,6 +3933,7 @@ mod tests {
             &self,
             _items: &[RoadmapItem],
             _eva_workspace_path: Option<&str>,
+            _survey_summary: Option<&str>,
         ) -> ObservationFuture<'_, Result<String, String>> {
             Box::pin(async move { Ok("task-evo".to_owned()) })
         }
@@ -3931,6 +4365,7 @@ mod tests {
                 &self,
                 _items: &[RoadmapItem],
                 _eva_workspace_path: Option<&str>,
+                _survey_summary: Option<&str>,
             ) -> ObservationFuture<'_, Result<String, String>> {
                 Box::pin(async { Ok("eva-pulse-evo-1".to_owned()) })
             }

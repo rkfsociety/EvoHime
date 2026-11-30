@@ -21,11 +21,12 @@ use evohime_hive::city_map::{
     RepoFingerprint, CAPITAL_ISLAND_ID, MAX_REPO_SCAN_DURATION, MAX_SATELLITES,
     MAX_TOTAL_SCAN_DURATION,
 };
+use evohime_hive::honeycomb_db::ProjectSurveyRecord;
 #[cfg(unix)]
 use evohime_hive::pulse::HIVE_OBSERVATION_CONTROL_SOCKET_ENV;
 use evohime_hive::pulse::{
     HiveObservationControlRequest, HiveObservationController, HiveObservationDaemon,
-    DEFAULT_HIVE_OBSERVATION_CONTROL_PIPE, HIVE_OBSERVATION_CONTROL_PIPE_ENV,
+    ProjectSurveyStore, DEFAULT_HIVE_OBSERVATION_CONTROL_PIPE, HIVE_OBSERVATION_CONTROL_PIPE_ENV,
 };
 use evohime_hive::settings::HiveSettings;
 use evohime_hive::state::{HiveStateSnapshot, HiveStateSnapshotExt as _};
@@ -1753,20 +1754,23 @@ async fn main() -> ExitCode {
     let maintenance_gateway_config = gateway_config.clone();
     let control_journal = Arc::clone(&journal);
     let control_gateway_config = gateway_config.clone();
+    let honeycomb_runtime = HoneycombRuntime::open_default(
+        settings.eva_workspace_path.as_deref(),
+        &settings.watched_repositories,
+    );
+    let survey_store: Option<Arc<dyn ProjectSurveyStore>> =
+        Some(Arc::new(honeycomb_runtime.clone()));
     let daemon = HiveObservationDaemon::start(
         journal,
         gateway_config,
         workspace_provider,
         coordinator,
+        survey_store,
         telemetry,
     );
     let control_daemon = daemon.clone();
     let city_map_runtime = CityMapRuntime::new();
     let control_city_map = city_map_runtime.clone();
-    let honeycomb_runtime = HoneycombRuntime::open_default(
-        settings.eva_workspace_path.as_deref(),
-        &settings.watched_repositories,
-    );
     let control_honeycomb = honeycomb_runtime.clone();
     let control_ctx = ControlServerContext {
         daemon: control_daemon,
@@ -1991,6 +1995,30 @@ impl HoneycombRuntime {
                 }
             }
         }
+    }
+}
+
+impl ProjectSurveyStore for HoneycombRuntime {
+    fn load(&self, workspace_path: &str) -> Result<Option<ProjectSurveyRecord>, String> {
+        let guard = self
+            .engine
+            .lock()
+            .map_err(|_| "hive_survey_store_lock_poisoned".to_owned())?;
+        guard
+            .database()
+            .load_project_survey(workspace_path)
+            .map_err(|error| error.to_string())
+    }
+
+    fn save(&self, record: &ProjectSurveyRecord) -> Result<(), String> {
+        let guard = self
+            .engine
+            .lock()
+            .map_err(|_| "hive_survey_store_lock_poisoned".to_owned())?;
+        guard
+            .database()
+            .save_project_survey(record)
+            .map_err(|error| error.to_string())
     }
 }
 
@@ -2481,6 +2509,7 @@ mod tests {
             &self,
             _items: &[RoadmapItem],
             _eva_workspace_path: Option<&str>,
+            _survey_summary: Option<&str>,
         ) -> ObservationFuture<'_, Result<String, String>> {
             Box::pin(async { Err("noop".to_owned()) })
         }
