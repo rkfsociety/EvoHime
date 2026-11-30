@@ -984,8 +984,20 @@ pub(crate) fn decide(report: &ObservationCycleReport, now_ms: i64) -> Observatio
         }
     }
     if report.provider_window_exhausted && !fallback_for_recovery {
+        // A filled rolling window is a short stop, not a hard provider limit:
+        // the earliest window slot (minute/hour/4h/day) frees at a known
+        // moment, and the dispatch gateway paces requests while the pulse
+        // sleeps. Sleeping until that exact slot keeps the hive working at the
+        // configured rate instead of parking for a whole hour/day window.
+        let wake_at_ms = report.provider_window_wake_at_ms.unwrap_or_else(|| {
+            now_ms.saturating_add(
+                i64::try_from(DEFAULT_LOCAL_OBSERVATION_INTERVAL_SECS)
+                    .unwrap_or(60)
+                    .saturating_mul(1_000),
+            )
+        });
         return ObservationDecision::WaitingForLimits {
-            wake_at_ms: report.provider_window_wake_at_ms,
+            wake_at_ms: Some(wake_at_ms),
             reason: "provider_window_exhausted",
         };
     }
@@ -2791,6 +2803,21 @@ mod tests {
                 reason: "provider_window_exhausted"
             }
         );
+
+        // A filled window without a known oldest dispatch still wakes after one
+        // observation interval instead of sleeping with an unknown wake time.
+        report.provider_window_wake_at_ms = None;
+        assert_eq!(
+            decide(&report, 1_000),
+            ObservationDecision::WaitingForLimits {
+                wake_at_ms: Some(
+                    1_000 + DEFAULT_LOCAL_OBSERVATION_INTERVAL_SECS.saturating_mul(1_000)
+                        as i64,
+                ),
+                reason: "provider_window_exhausted"
+            }
+        );
+        report.provider_window_wake_at_ms = Some(2_000);
 
         report.provider_window_exhausted = false;
         assert_eq!(

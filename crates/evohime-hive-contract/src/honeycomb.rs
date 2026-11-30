@@ -305,6 +305,16 @@ pub enum HoneycombMutationEvent {
         /// Active dispatch payload.
         dispatch: HoneycombVehicleDispatch,
     },
+    /// Removes an arrived or replaced vehicle dispatch from the active list.
+    ///
+    /// Without this event the renderer keeps a finished one-shot trip on the
+    /// roads until a full resync, so a single agent appeared to flood the city
+    /// with cars during rapid file access.
+    #[serde(rename = "vehicle.arrived", rename_all = "camelCase")]
+    VehicleArrived {
+        /// Identifier of the removed dispatch (`HoneycombVehicleDispatch::id`).
+        dispatch_id: String,
+    },
 }
 
 /// Complete state of a single project city on the shared 2D map.

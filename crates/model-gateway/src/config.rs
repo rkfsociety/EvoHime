@@ -102,13 +102,23 @@ impl RequestPacingConfig {
         if !self.enabled {
             return None;
         }
-        let interval_ms = if model.trim().to_ascii_lowercase().ends_with(":free") {
+        let interval_ms = if is_free_tier_model(model) {
             self.free_interval_ms
         } else {
             self.interval_ms
         };
         (interval_ms > 0).then(|| Duration::from_millis(interval_ms))
     }
+}
+
+/// Whether a model id denotes a free provider tier.
+///
+/// Routers use different free suffixes (`:free` on LiteRouter, `@free` on
+/// rout.my), so a suffix-only check silently applied the paid interval to free
+/// rout.my models and their pacing never protected the free-tier window.
+pub fn is_free_tier_model(model: &str) -> bool {
+    let trimmed = model.trim().to_ascii_lowercase();
+    trimmed.ends_with(":free") || trimmed.ends_with("@free")
 }
 
 /// Optional per-model token pricing in USD per 1M tokens.
@@ -1857,6 +1867,26 @@ mod tests {
             }
             .interval_for_model("model"),
             None
+        );
+    }
+
+    #[test]
+    fn free_tier_detection_covers_router_free_suffixes() {
+        assert!(is_free_tier_model("glm-5.3-flash:free"));
+        assert!(is_free_tier_model("z-ai/glm-5.3-flash@free"));
+        assert!(is_free_tier_model("  Model@FREE  "));
+        assert!(!is_free_tier_model("deepseek-chat"));
+        assert!(!is_free_tier_model("model:freedom"));
+        // The free pacing interval applies to every free-tier spelling, so a
+        // rout.my model is no longer paced as a paid one.
+        let pacing = RequestPacingConfig {
+            enabled: true,
+            interval_ms: 1_000,
+            free_interval_ms: 7_000,
+        };
+        assert_eq!(
+            pacing.interval_for_model("z-ai/glm-5.3-flash@free"),
+            Some(Duration::from_millis(7_000))
         );
     }
 

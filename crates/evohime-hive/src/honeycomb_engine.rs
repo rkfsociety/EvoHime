@@ -573,6 +573,13 @@ impl HoneycombEngine {
             }
         }
         self.world.revision = self.world.revision.saturating_add(1);
+        let _ = self.db.append_mutation_events(
+            self.world.revision,
+            &[HoneycombMutationEvent::VehicleArrived {
+                dispatch_id: trip_id.to_owned(),
+            }],
+            now_ms,
+        );
         let _ = self.db.save_world_state(&self.world);
     }
 
@@ -1545,6 +1552,29 @@ mod tests {
         assert!(done.arrived);
         assert_eq!(done.eta_ms, 0);
         assert!(engine.world().active_dispatches.is_empty());
+    }
+
+    #[test]
+    fn arrived_trip_publishes_vehicle_arrived_delta_event() {
+        let db = HiveDatabase::open_in_memory().expect("in-memory db");
+        let mut engine = HoneycombEngine::open(db, Some("C:/github/EvoHime"), &[]).expect("open");
+        let initial = engine
+            .dispatch_for_delegation("researcher", "план-1", 5_000)
+            .expect("dispatch");
+        let revision_after_dispatch = engine.world().revision;
+        let _ = engine.poll_trip_arrival(&initial.trip_id, 60_000);
+        assert!(engine.world().active_dispatches.is_empty());
+
+        // The delta stream must remove a finished one-shot trip, otherwise the
+        // renderer keeps the car on the roads until a full resync.
+        let delta = engine
+            .database()
+            .read_delta_since(revision_after_dispatch, 256)
+            .expect("delta");
+        assert!(!delta.requires_full_resync);
+        assert!(delta.events.iter().any(
+            |event| matches!(event, HoneycombMutationEvent::VehicleArrived { dispatch_id } if dispatch_id == &initial.trip_id)
+        ));
     }
 
     #[test]

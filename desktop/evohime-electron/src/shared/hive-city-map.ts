@@ -910,6 +910,7 @@ export type HoneycombMutationEvent =
   | { readonly type: 'edge.unlink'; readonly cityId: string; readonly edgeId: string }
   | { readonly type: 'comms.authorize'; readonly cityId: string; readonly fromAgentId: string; readonly toAgentId: string }
   | { readonly type: 'vehicle.dispatch'; readonly dispatch: HoneycombVehicleDispatch }
+  | { readonly type: 'vehicle.arrived'; readonly dispatchId: string }
 
 export interface HoneycombCity {
   readonly id: string
@@ -1088,6 +1089,13 @@ export function applyHoneycombDelta(
         sawVehicleDispatch = true
         if (!activeDispatches.some((d) => d.id === event.dispatch.id)) {
           activeDispatches.push(event.dispatch)
+        }
+        break
+      }
+      case 'vehicle.arrived': {
+        const arrivedIdx = activeDispatches.findIndex((d) => d.id === event.dispatchId)
+        if (arrivedIdx >= 0) {
+          activeDispatches.splice(arrivedIdx, 1)
         }
         break
       }
