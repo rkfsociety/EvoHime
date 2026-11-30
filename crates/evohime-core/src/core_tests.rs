@@ -2356,6 +2356,123 @@ mod tests {
         let _ = std::fs::remove_dir_all(workspace);
     }
 
+    /// The shell's chat model selection is a chat-scoped preference. A Hive
+    /// task resolves its model from the isolated `hive` route and the durable
+    /// `hive_model` setting, so the global selection must never reach the
+    /// provider dispatch for a Hive task.
+    #[tokio::test]
+    async fn hive_task_ignores_global_selected_model() {
+        use crate::{ConversationExecutionContext, SelectedModel};
+        use evohime_model_gateway::{
+            providers::{ChatFuture, ChatMessage, ModelProvider, ProviderKind, TokenStream},
+            tools::{ChatResult, ToolSpec},
+        };
+
+        struct ModelRecorder {
+            default_model: String,
+            seen: Arc<std::sync::Mutex<Vec<Option<String>>>>,
+        }
+
+        impl ModelProvider for ModelRecorder {
+            fn kind(&self) -> ProviderKind {
+                ProviderKind::Mock
+            }
+
+            fn model_name(&self) -> &str {
+                &self.default_model
+            }
+
+            fn base_url(&self) -> &str {
+                "https://example.invalid/v1"
+            }
+
+            fn stream_chat(&self, _messages: &[ChatMessage]) -> TokenStream {
+                Box::pin(futures_util::stream::empty())
+            }
+
+            fn chat_with_tools(
+                &self,
+                model: Option<&str>,
+                _messages: &[ChatMessage],
+                _tools: &[ToolSpec],
+            ) -> ChatFuture {
+                let seen = self.seen.clone();
+                let recorded = model.map(str::to_owned);
+                Box::pin(async move {
+                    seen.lock().expect("lock").push(recorded);
+                    Ok(ChatResult {
+                        content: "done".into(),
+                        thinking: None,
+                        tool_calls: Vec::new(),
+                        usage: None,
+                    })
+                })
+            }
+        }
+
+        let seen_hive = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen_chat = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut routes: std::collections::HashMap<String, Arc<dyn ModelProvider>> =
+            std::collections::HashMap::new();
+        routes.insert(
+            "hive".into(),
+            Arc::new(ModelRecorder {
+                default_model: "hive-route-model".into(),
+                seen: seen_hive.clone(),
+            }),
+        );
+        routes.insert(
+            "default".into(),
+            Arc::new(ModelRecorder {
+                default_model: "chat-route-model".into(),
+                seen: seen_chat.clone(),
+            }),
+        );
+        let gateway = Arc::new(ModelGateway::from_routes("default", routes).expect("gateway"));
+        let selected_model = SelectedModel::default();
+        selected_model.set("chat-user-model");
+        let agent = ToolAgent::new(gateway, Arc::new(ToolRegistry::bootstrap()))
+            .with_selected_model(selected_model.clone());
+        let workspace = std::env::temp_dir().join(format!(
+            "evohime-hive-ignores-global-model-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&workspace).expect("create workspace");
+        let (tx, _rx) = tokio::sync::mpsc::channel(32);
+
+        let fut_hive = agent.execute_in_conversation(
+            "task-hive-model".into(),
+            "hello hive".into(),
+            workspace.clone(),
+            ConversationExecutionContext {
+                preferred_route_hint: Some("hive".into()),
+                ..Default::default()
+            },
+            CancellationToken::new(),
+            EventSink::new(tx.clone()),
+        );
+        let fut_chat = agent.execute_in_conversation(
+            "task-chat-model".into(),
+            "hello chat".into(),
+            workspace.clone(),
+            ConversationExecutionContext::default(),
+            CancellationToken::new(),
+            EventSink::new(tx.clone()),
+        );
+        let (res_hive, res_chat) = tokio::join!(fut_hive, fut_chat);
+        assert_eq!(res_hive.expect("hive task succeeds"), "done");
+        assert_eq!(res_chat.expect("chat task succeeds"), "done");
+        // The Hive dispatch must not carry the chat selection: `None` means
+        // the provider keeps its own isolated route model. The chat dispatch
+        // keeps the user's model.
+        assert_eq!(seen_hive.lock().expect("lock").as_slice(), &[None]);
+        assert_eq!(
+            seen_chat.lock().expect("lock").as_slice(),
+            &[Some("chat-user-model".to_string())]
+        );
+        let _ = std::fs::remove_dir_all(workspace);
+    }
+
     #[tokio::test]
     async fn session_binding_isolates_parallel_permission_modes() {
         use crate::{ConversationExecutionContext, SessionBinding};

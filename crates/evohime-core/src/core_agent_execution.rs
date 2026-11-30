@@ -910,13 +910,25 @@ impl ToolAgent {
         } else {
             None
         };
+        // World boundary: Hive and chat tasks never share memory scopes.
+        let hive_world = matches!(preferred_route.as_deref(), Some("hive" | "hive_fallback"));
         let pinned_selected_model = session_binding
             .as_ref()
             .and_then(|binding| binding.model.as_deref())
             .map(str::trim)
             .filter(|model| !model.is_empty())
             .map(str::to_owned)
-            .or_else(|| self.selected_model.get().map(|model| model.to_string()));
+            .or_else(|| {
+                // Hive resolves its model from the isolated `hive` route and
+                // the durable `hive_model` setting. Letting the shell's chat
+                // model selection flow into a Hive request would dispatch the
+                // isolated Hive provider a model it was never configured with.
+                if hive_world {
+                    None
+                } else {
+                    self.selected_model.get().map(|model| model.to_string())
+                }
+            });
         let ledger_route = session_route_pin.as_deref().or(preferred_route.as_deref());
         let route_default_model = ledger_route
             .and_then(|route| self.gateway.route_model_name(route).ok())
@@ -927,8 +939,6 @@ impl ToolAgent {
             .unwrap_or_else(|| self.gateway.provider_kind())
             .as_str()
             .to_owned();
-        // World boundary: Hive and chat tasks never share memory scopes.
-        let hive_world = matches!(preferred_route.as_deref(), Some("hive" | "hive_fallback"));
         let is_hive_queen = hive_world && agent_depth == 0 && child_role.is_none();
         let task_id = task_id.into();
         let prompt = prompt.into();
