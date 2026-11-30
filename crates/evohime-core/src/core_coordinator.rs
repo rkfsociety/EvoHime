@@ -733,8 +733,8 @@ impl TaskCoordinator {
             c @ CoreCommand::ConversationBridgeAdapters { .. } => {
                 models_tail::handle(state, c).await
             }
-            c @ CoreCommand::GetTaskSnapshot { .. } => models_tail::handle(state, c).await,
-            c @ CoreCommand::RestoreTaskSnapshot { .. } => models_tail::handle(state, c).await,
+            c @ CoreCommand::GetTaskSnapshot { .. } => build::handle(state, c).await,
+            c @ CoreCommand::RestoreTaskSnapshot { .. } => build::handle(state, c).await,
             c @ CoreCommand::GetBuildPolicy { .. } => build::handle(state, c).await,
             c @ CoreCommand::SaveBuildPolicy { .. } => build::handle(state, c).await,
             c @ CoreCommand::ApplyApprovedBuild { .. } => build::handle(state, c).await,
@@ -803,8 +803,8 @@ impl TaskCoordinator {
             c @ CoreCommand::SubmitChildReport { .. } => {
                 capabilities_runtime::handle(state, c).await
             }
-            c @ CoreCommand::IndexWorkspace { .. } => capabilities_runtime::handle(state, c).await,
-            c @ CoreCommand::RebuildIndex { .. } => capabilities_runtime::handle(state, c).await,
+            c @ CoreCommand::IndexWorkspace { .. } => workspace::handle(state, c).await,
+            c @ CoreCommand::RebuildIndex { .. } => workspace::handle(state, c).await,
             c @ CoreCommand::CancelWorkspaceIndex { .. } => {
                 capabilities_runtime::handle(state, c).await
             }
@@ -836,5 +836,103 @@ impl TaskCoordinator {
                 workspace_children::handle(state, c).await
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod routing_tests {
+    use super::*;
+
+    /// Регрессия инцидента 2026-11-30: IndexWorkspace/RebuildIndex
+    /// маршрутизировались в `capabilities_runtime`, а GetTaskSnapshot/
+    /// RestoreTaskSnapshot — в `models_tail`, где веток для них не было.
+    /// `unreachable!` в доменном обработчике убивал командный воркер
+    /// координатора, после чего Core переставал отвечать на любые команды.
+    /// Тест требует, чтобы каждая команда доходила до своего домена и
+    /// получала ответ вместо падения воркера.
+    #[tokio::test]
+    async fn workspace_index_and_snapshot_commands_reach_their_domain() {
+        let journal = crate::EventJournal::open(
+            tempfile::tempdir()
+                .expect("temp dir")
+                .path()
+                .join("routing-regression.db"),
+        )
+        .expect("journal");
+        let (coordinator, _events) = TaskCoordinator::new_with_journal(8, None, journal);
+
+        // Индексация workspace: ответ приходит из workspace-домена даже
+        // без настроенного storage journal (ошибка конфигурации, не падение).
+        let (reply, response) = tokio::sync::oneshot::channel();
+        coordinator
+            .dispatch(CoreCommand::RebuildIndex {
+                workspace_path: r"C:\does-not-exist".into(),
+                enable_embeddings: false,
+                reply,
+            })
+            .await
+            .expect("RebuildIndex must be accepted");
+        let rebuild = response
+            .await
+            .expect("command worker must stay alive after RebuildIndex");
+        assert!(rebuild.is_err(), "missing workspace must fail gracefully");
+
+        let (reply, response) = tokio::sync::oneshot::channel();
+        coordinator
+            .dispatch(CoreCommand::IndexWorkspace {
+                workspace_path: r"C:\does-not-exist".into(),
+                enable_embeddings: false,
+                reply,
+            })
+            .await
+            .expect("IndexWorkspace must be accepted");
+        let index = response
+            .await
+            .expect("command worker must stay alive after IndexWorkspace");
+        assert!(index.is_err(), "missing workspace must fail gracefully");
+
+        // Снимки задачи: ответ из build-домена.
+        let (reply, response) = tokio::sync::oneshot::channel();
+        coordinator
+            .dispatch(CoreCommand::GetTaskSnapshot {
+                project_id: "p".into(),
+                task_id: "t".into(),
+                reply,
+            })
+            .await
+            .expect("GetTaskSnapshot must be accepted");
+        let snapshot = response
+            .await
+            .expect("command worker must stay alive after GetTaskSnapshot");
+        assert!(snapshot.is_err(), "unknown task must fail gracefully");
+
+        let (reply, response) = tokio::sync::oneshot::channel();
+        coordinator
+            .dispatch(CoreCommand::RestoreTaskSnapshot {
+                project_id: "p".into(),
+                task_id: "t".into(),
+                snapshot_id: "s".into(),
+                reply,
+            })
+            .await
+            .expect("RestoreTaskSnapshot must be accepted");
+        let restore = response
+            .await
+            .expect("command worker must stay alive after RestoreTaskSnapshot");
+        assert!(restore.is_err(), "unknown snapshot must fail gracefully");
+
+        // Воркер жив: следующая команда тоже получает ответ.
+        let (reply, response) = tokio::sync::oneshot::channel();
+        coordinator
+            .dispatch(CoreCommand::GetTaskSnapshot {
+                project_id: "p".into(),
+                task_id: "t".into(),
+                reply,
+            })
+            .await
+            .expect("follow-up command must be accepted");
+        let _ = response
+            .await
+            .expect("command worker must survive repeated commands");
     }
 }
