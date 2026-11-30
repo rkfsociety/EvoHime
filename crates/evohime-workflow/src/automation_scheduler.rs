@@ -1,4 +1,4 @@
-//! Deterministic Core-owned scheduler decisions for automation (plan 18.1).
+//! Deterministic, side-effect-free schedule decisions for automation.
 //!
 //! The scheduler produces a bounded slot decision. It does not execute an
 //! activity and it does not own approval or provider state. A caller persists
@@ -6,6 +6,7 @@
 //! automation runtime.
 
 use chrono::{DateTime, Datelike, FixedOffset, NaiveDate, TimeZone, Utc};
+use serde::{Deserialize, Serialize};
 
 /// Maximum number of missed schedule slots retained by the scheduler.
 pub const MAX_MISSED_SLOTS: u32 = 8;
@@ -33,7 +34,7 @@ pub struct SchedulerCursor {
 }
 
 /// Decision produced for the current daily schedule slot.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SchedulerDecision {
     /// The current slot is not due or has already been processed.
     NotDue,

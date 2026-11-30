@@ -6,6 +6,8 @@
 
 //! Isolated `workflow-engine` service module implementing `evohime-service-contract`.
 
+/// Deterministic schedule slot decisions without persistence or side effects.
+pub mod automation_scheduler;
 /// Bounded automation snapshots and side-effect-free simulation primitives.
 pub mod automation_simulation;
 #[allow(dead_code)]
@@ -36,6 +38,17 @@ impl ServiceHandler for WorkflowEngineService {
             version: env!("CARGO_PKG_VERSION").to_owned(),
             contract_version: SERVICE_CONTRACT_VERSION,
             capabilities: vec![
+                ServiceCapabilityDescriptor {
+                    name: "workflow.schedule_decide".to_owned(),
+                    description: "Determines the due state of one daily automation schedule."
+                        .to_owned(),
+                    input_schema: serde_json::json!({
+                        "type": "object",
+                        "required": ["hour", "minute", "timezone_minutes", "missed_grace_ms", "definition_id", "revision", "last_slot", "now_ms"]
+                    }),
+                    required_permissions: vec!["workflow.read".to_owned()],
+                    supports_streaming: false,
+                },
                 ServiceCapabilityDescriptor {
                     name: "workflow.list".to_owned(),
                     description: "Lists registered workflows and automation schedules.".to_owned(),
@@ -152,6 +165,61 @@ impl ServiceHandler for WorkflowEngineService {
         _caller_session_id: Option<&str>,
     ) -> Result<serde_json::Value, ServiceContractError> {
         match capability {
+            "workflow.schedule_decide" => {
+                #[derive(serde::Deserialize)]
+                struct ScheduleRequest {
+                    hour: u8,
+                    minute: u8,
+                    timezone_minutes: i32,
+                    missed_grace_ms: i64,
+                    definition_id: String,
+                    revision: u64,
+                    last_slot: Option<String>,
+                    now_ms: i64,
+                }
+                let request: ScheduleRequest = serde_json::from_value(payload).map_err(|err| {
+                    ServiceContractError::invalid_input(format!("invalid_schedule: {err}"))
+                })?;
+                let schedule = automation_scheduler::DailySchedule::new(
+                    request.hour,
+                    request.minute,
+                    request.timezone_minutes,
+                    request.missed_grace_ms,
+                )
+                .map_err(|err| {
+                    ServiceContractError::invalid_input(format!("invalid_schedule: {err:?}"))
+                })?;
+                let decision = schedule
+                    .decide(
+                        &request.definition_id,
+                        request.revision,
+                        &automation_scheduler::SchedulerCursor {
+                            last_slot: request.last_slot,
+                        },
+                        request.now_ms,
+                    )
+                    .map_err(|err| {
+                        ServiceContractError::invalid_input(format!("invalid_schedule: {err:?}"))
+                    })?;
+                let response = match decision {
+                    automation_scheduler::SchedulerDecision::NotDue => {
+                        serde_json::json!({ "decision": "not_due" })
+                    }
+                    automation_scheduler::SchedulerDecision::Trigger {
+                        slot,
+                        idempotency_key,
+                    } => {
+                        serde_json::json!({ "decision": "trigger", "slot": slot, "idempotency_key": idempotency_key })
+                    }
+                    automation_scheduler::SchedulerDecision::Missed {
+                        slot,
+                        idempotency_key,
+                    } => {
+                        serde_json::json!({ "decision": "missed", "slot": slot, "idempotency_key": idempotency_key })
+                    }
+                };
+                Ok(response)
+            }
             "workflow.list" => {
                 let dir = payload
                     .get("dir")
@@ -346,5 +414,30 @@ mod tests {
             },
         );
         assert!(matches!(resp, ServiceResponse::InvokeResult { .. }));
+
+        let decision = dispatch_request(
+            &svc,
+            ServiceRequest::Invoke {
+                request_id: "w-schedule".to_owned(),
+                capability: "workflow.schedule_decide".to_owned(),
+                payload: serde_json::json!({
+                    "hour": 12,
+                    "minute": 0,
+                    "timezone_minutes": 0,
+                    "missed_grace_ms": 300000,
+                    "definition_id": "daily.sync",
+                    "revision": 3,
+                    "last_slot": null,
+                    "now_ms": 1787572920000_i64
+                }),
+                caller_session_id: None,
+            },
+        );
+        assert!(matches!(decision, ServiceResponse::InvokeResult { .. }));
+        let ServiceResponse::InvokeResult { payload, .. } = decision else {
+            unreachable!("schedule decision must return an invoke result");
+        };
+        assert_eq!(payload["decision"], "trigger");
+        assert_eq!(payload["slot"], "2026-08-24T12:00:00+00:00");
     }
 }

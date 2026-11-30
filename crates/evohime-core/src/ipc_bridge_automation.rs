@@ -169,15 +169,10 @@ impl IpcBridge {
                 "error_code": "invalid_schedule_identity",
             });
         }
-        if crate::automation_scheduler::DailySchedule::new(
-            request.hour as u8,
-            request.minute as u8,
-            request.timezone_minutes,
-            request.missed_grace_ms,
-        )
-        .is_err()
-            || request.hour > 23
+        if request.hour > 23
             || request.minute > 59
+            || !(-1_439..=1_439).contains(&request.timezone_minutes)
+            || request.missed_grace_ms < 0
         {
             return serde_json::json!({
                 "saved": false,
@@ -471,33 +466,42 @@ impl IpcBridge {
                 .unwrap_or_default()
         };
         for schedule in schedules {
-            let Ok(policy) = crate::automation_scheduler::DailySchedule::new(
-                schedule.hour,
-                schedule.minute,
-                schedule.timezone_minutes,
-                schedule.missed_grace_ms,
-            ) else {
+            let decision = self
+                .invoke_required_service(
+                    "workflow.schedule_decide",
+                    serde_json::json!({
+                        "hour": schedule.hour,
+                        "minute": schedule.minute,
+                        "timezone_minutes": schedule.timezone_minutes,
+                        "missed_grace_ms": schedule.missed_grace_ms,
+                        "definition_id": schedule.definition_id,
+                        "revision": schedule.revision,
+                        "last_slot": schedule.last_slot,
+                        "now_ms": now,
+                    }),
+                )
+                .await;
+            let Ok(decision) = decision else { continue };
+            let decision_kind = decision.get("decision").and_then(serde_json::Value::as_str);
+            if decision_kind == Some("not_due") {
+                continue;
+            }
+            let Some(slot) = decision.get("slot").and_then(serde_json::Value::as_str) else {
                 continue;
             };
-            let cursor = crate::automation_scheduler::SchedulerCursor {
-                last_slot: schedule.last_slot.clone(),
+            let Some(idempotency_key) = decision
+                .get("idempotency_key")
+                .and_then(serde_json::Value::as_str)
+            else {
+                continue;
             };
-            let decision =
-                match policy.decide(&schedule.definition_id, schedule.revision, &cursor, now) {
-                    Ok(decision) => decision,
-                    Err(_) => continue,
-                };
-            let (slot, idempotency_key, missed) = match decision {
-                crate::automation_scheduler::SchedulerDecision::NotDue => continue,
-                crate::automation_scheduler::SchedulerDecision::Trigger {
-                    slot,
-                    idempotency_key,
-                } => (slot, idempotency_key, false),
-                crate::automation_scheduler::SchedulerDecision::Missed {
-                    slot,
-                    idempotency_key,
-                } => (slot, idempotency_key, true),
+            let missed = match decision_kind {
+                Some("trigger") => false,
+                Some("missed") => true,
+                _ => continue,
             };
+            let slot = slot.to_owned();
+            let idempotency_key = idempotency_key.to_owned();
             let mut database = self.journal.database().lock().await;
             let Some(definition) = evohime_local_storage::automation_store::get_definition(
                 database.connection(),

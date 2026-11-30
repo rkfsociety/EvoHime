@@ -17,3 +17,9 @@
 ## Проверка этапа
 - Зелёные CI-пайплайны `rag-memory.yml`, `remote-a2a.yml`, `workflow-engine.yml`, `core.yml`.
 - Контрактные тесты ядра на деградацию при временной остановке `workflow-engine` / `rag-memory` (базовый чат и локальные инструменты продолжают работать).
+
+## Статус реализации (2026-11-30)
+- `remote-a2a` — файлы runtime/адаптера и каналов уже удалены из `evohime-core`; дальнейшая работа по этому пункту не требуется.
+- `rag-memory` — `memory_extraction`, `memory_retrieval`, `project_knowledge_notebook` и связанные контракты перенесены; `workspace_rag*` всё ещё исполняются в ядре через Core-owned SQLite/persistence facade.
+- `workflow-engine` — ранее перенесены отдельные контракты и детерминированная симуляция, но запуск workflow и расписаний остаётся in-process в Core.
+- Текущий шаг: `automation_scheduler` перенесён в сервис `workflow-engine`; capability `workflow.schedule_decide` вычисляет решение расписания без доступа к БД, а Core сохраняет SQLite/CAS cursor и создаёт обычный запуск. Это первый рабочий срез делегирования планировщика, не перенос workflow runtime.
