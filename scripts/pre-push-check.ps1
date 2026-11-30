@@ -182,11 +182,18 @@ try {
     $notesPath = Join-Path $repoRoot "release-notes/$id.md"
     if (Test-Path -LiteralPath $notesPath -PathType Leaf) {
       $notes = Get-Content -LiteralPath $notesPath -Raw
-      $sectionCount = ([regex]::Matches($notes, "(?m)^##\s*$([regex]::Escape($headVersion.Text))\s*$")).Count
+      $versionHeaders = @([regex]::Matches($notes, '(?m)^##\s+(\d+\.\d+\.\d+)\s*$') | ForEach-Object { $_.Groups[1].Value })
+      $sectionCount = @($versionHeaders | Where-Object { $_ -eq $headVersion.Text }).Count
       if ($sectionCount -eq 0) {
         $failures.Add("release-notes/$id.md has no '## $($headVersion.Text)' section for the raised version (project rule 14).")
       } elseif ($sectionCount -gt 1) {
         $failures.Add("release-notes/$id.md has $sectionCount '## $($headVersion.Text)' sections; expected exactly one.")
+      }
+      # Публикуются только свежие релизы, поэтому в заметках хранится единственная
+      # секция текущей версии; секции прошлых версий никуда не попадают.
+      $staleHeaders = @($versionHeaders | Where-Object { $_ -ne $headVersion.Text })
+      if ($staleHeaders.Count -gt 0) {
+        $failures.Add("release-notes/$id.md has stale version sections ($($staleHeaders -join ', ')); keep only the '## $($headVersion.Text)' section — old module releases are deleted, so old notes are never used.")
       }
     } else {
       Write-Host "pre-push-check: note - no release-notes/$id.md; skipped notes check for '$id'."
