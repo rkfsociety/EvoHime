@@ -788,6 +788,17 @@ impl IpcBridge {
                 snapshot.gateway_entries().ok()
             }
             Ok(true) => {
+                // A credential rejection stays out of the in-memory cache: the
+                // user can fix or replace the key at any moment, and the
+                // preflight only auto-refreshes expired catalogs. Keeping the
+                // rejection cached would pin the route closed until Core
+                // restarts; the durable row still records the failure for the
+                // settings projection.
+                if snapshot.state
+                    == crate::free_provider_reliability_routing::ProviderCatalogState::CredentialRejected
+                {
+                    return None;
+                }
                 let Ok(mut cache) = self.provider_catalog_snapshots.write() else {
                     tracing::error!(
                         target: "model.catalog",
@@ -880,6 +891,21 @@ impl IpcBridge {
                     target: "model.catalog",
                     error_code = "provider_catalog_recovery_scope_mismatch",
                     "provider catalog recovery skipped a different route scope"
+                );
+                continue;
+            }
+            // A persisted credential rejection is a point-in-time judgment: the
+            // user may have fixed or replaced the key while Core was offline, and
+            // no background refresh ever retries this state. Hydrating it would
+            // block the route until the snapshot's full TTL, so it is left out of
+            // the cache and the next dispatch re-checks the credential live.
+            if snapshot.state
+                == crate::free_provider_reliability_routing::ProviderCatalogState::CredentialRejected
+            {
+                tracing::debug!(
+                    target: "model.catalog",
+                    error_code = "provider_catalog_recovery_credential_rejected_skipped",
+                    "provider catalog recovery skipped a credential-rejected snapshot"
                 );
                 continue;
             }

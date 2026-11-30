@@ -1,7 +1,7 @@
 use super::*;
 
 use crate::free_provider_reliability_routing::{
-    CatalogFailureCode, ProviderCatalogSnapshot, ProviderProfile,
+    CatalogFailureCode, ProviderCatalogSnapshot, ProviderCatalogState, ProviderProfile,
 };
 use evohime_model_gateway::{ModelGatewayConfig, ModelRouteConfig};
 use std::collections::HashMap;
@@ -416,6 +416,42 @@ async fn hydrates_configured_catalog_and_uses_it_after_refresh_failure() {
     assert_eq!(projection["models"][0]["id"], "model-a");
     let projection_text = serde_json::to_string(&projection).expect("projection serializes");
     assert!(!projection_text.contains("provider.example"));
+
+    // A persisted credential rejection must not hydrate into the blocking
+    // cache: the user may have fixed the key while Core was offline, and no
+    // background refresh ever retries this state. The next dispatch must
+    // re-check the credential live instead of failing closed for the TTL.
+    let rejected = ProviderCatalogSnapshot::failure(
+        &profile,
+        3,
+        "c".repeat(64),
+        ProviderCatalogState::CredentialRejected,
+        CatalogFailureCode::CredentialRejected,
+        4_000,
+        5_000,
+    )
+    .expect("credential-rejected snapshot");
+    let rejected_record = rejected.to_storage_record(&profile).expect("record");
+    {
+        let database = journal.database().lock().await;
+        assert!(evohime_local_storage::provider_profile_catalog_store::put(
+            database.connection(),
+            &rejected_record,
+        )
+        .expect("rejected snapshot stores"));
+    }
+    // Hydration skips the credential-rejected row fail-closed: it recovers
+    // nothing (the previous stale snapshot stays cached) and the next
+    // dispatch re-checks the credential live instead of blocking for the TTL.
+    assert_eq!(bridge.hydrate_provider_catalog_snapshots().await, 0);
+    let after_rejected = bridge
+        .provider_catalog_projection(&route, Some("model-a"))
+        .await;
+    assert_eq!(after_rejected["catalog"]["state"], "stale");
+    assert_eq!(
+        after_rejected["provider"]["credential_status"],
+        "configured"
+    );
     assert!(!projection_text.contains("test-key"));
 
     let account_id = "0123456789abcdef0123456789abcdef";
