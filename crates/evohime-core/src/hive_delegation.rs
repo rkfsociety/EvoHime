@@ -5,6 +5,19 @@ use crate::persistent_agent_registry::{
 };
 use evohime_tool_runtime::{ToolContext, ToolError, ToolResult};
 
+/// File tools of delegated Hive child agents gated on vehicle round trips.
+pub(crate) const HIVE_FILE_GATE_TOOLS: &[&str] = &[
+    "read",
+    "write",
+    "edit",
+    "list_dir",
+    "glob",
+    "grep",
+    "file_delete",
+    "file_move",
+    "file_copy",
+];
+
 const HIVE_CHILD_OUTPUT_BYTES: usize = 24 * 1024;
 const HIVE_CHILD_DEFAULT_STEPS: usize = 16;
 
@@ -161,12 +174,18 @@ async fn wait_for_trip_arrival(
 ) -> bool {
     const DELIVERY_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(250);
     const MAX_DELIVERY_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+    const MAX_FILE_ACCESS_WAIT: std::time::Duration = std::time::Duration::from_secs(45);
 
     if initial.arrived || initial.trip_id.is_empty() {
         return true;
     }
 
-    let deadline = tokio::time::Instant::now() + MAX_DELIVERY_WAIT;
+    let max_wait = if initial.trip_id.starts_with("file-") {
+        MAX_FILE_ACCESS_WAIT
+    } else {
+        MAX_DELIVERY_WAIT
+    };
+    let deadline = tokio::time::Instant::now() + max_wait;
     loop {
         if cancellation.is_cancelled() {
             return false;
@@ -212,6 +231,63 @@ async fn wait_for_hive_vehicle_return(
         return;
     };
     let _ = wait_for_trip_arrival(&proxy, initial, cancellation).await;
+}
+
+/// Context of a delegated Hive child agent that gates its file tool calls on
+/// personal-vehicle round trips to the owning project module building.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct HiveChildVehicleGate {
+    /// Delegated Hive role slug (e.g. `researcher`, `implementer`).
+    role: Arc<std::sync::RwLock<Option<String>>>,
+    /// Short task topic matching the delegated agent.
+    topic: Arc<std::sync::RwLock<Option<String>>>,
+}
+
+impl HiveChildVehicleGate {
+    /// Creates an empty gate; filled by `hive_delegate_agent` before the child run.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Binds the gate to a delegated `(role, topic)` pair.
+    pub fn bind(&self, role: &str, topic: &str) {
+        if let Ok(mut slot) = self.role.write() {
+            *slot = Some(role.to_owned());
+        }
+        if let Ok(mut slot) = self.topic.write() {
+            *slot = Some(topic.to_owned());
+        }
+    }
+
+    fn bound(&self) -> Option<(String, String)> {
+        let role = self.role.read().ok()?.clone()?;
+        let topic = self.topic.read().ok()?.clone()?;
+        Some((role, topic))
+    }
+
+    /// Dispatches the agent's personal vehicle to the module that owns
+    /// `file_path` and waits for the round-trip arrival. Returns `true` when the
+    /// tool call may proceed (trip finished, daemon absent, or cancelled-deadline).
+    pub async fn wait_for_file_access_trip(
+        &self,
+        file_path: &str,
+        access_kind: &str,
+        cancellation: &tokio_util::sync::CancellationToken,
+    ) -> bool {
+        let Some((role, topic)) = self.bound() else {
+            return true;
+        };
+        let proxy = crate::external_pulse::ExternalHiveObservationProxy::new();
+        let initial = match proxy
+            .agent_file_access(&role, &topic, file_path, access_kind)
+            .await
+        {
+            Ok(status) => status,
+            // Daemon not running: do not block file access.
+            Err(_) => return true,
+        };
+        wait_for_trip_arrival(&proxy, initial, cancellation).await
+    }
 }
 
 fn validate_role_slug(raw: &str) -> Result<String, ToolError> {
@@ -406,6 +482,7 @@ impl ToolAgent {
             proactivity: self.proactivity.clone(),
             workflow_registry: Arc::clone(&self.workflow_registry),
             workflow_state: Arc::clone(&self.workflow_state),
+            hive_child_file_gate: Arc::clone(&self.hive_child_file_gate),
         };
         let execution_context = ConversationExecutionContext {
             preferred_route_hint: Some("hive".to_owned()),
@@ -448,6 +525,10 @@ impl ToolAgent {
                 "hive_delegate_agent was cancelled while waiting for vehicle delivery".into(),
             ));
         }
+        // Bind the child's personal-vehicle file gate: every file tool call of
+        // this child drives its car to the owning module building and back
+        // before the tool result is revealed.
+        self.hive_child_file_gate.bind(&role, &display_name);
 
         let timed_out = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let timer = {

@@ -1926,6 +1926,20 @@ impl HoneycombRuntime {
         guard.complete_delegation(role, topic, now_ms).ok()
     }
 
+    fn dispatch_file_access(
+        &self,
+        role: &str,
+        topic: &str,
+        file_path: &str,
+        access_kind: &str,
+        now_ms: i64,
+    ) -> Option<evohime_hive_contract::honeycomb::HoneycombTripStatus> {
+        let mut guard = self.engine.lock().ok()?;
+        guard
+            .dispatch_file_access(role, topic, file_path, access_kind, now_ms)
+            .ok()
+    }
+
     fn sync_maintenance(&self, state: &HiveStateSnapshot, settings: &HiveSettings, now_ms: i64) {
         let Ok(mut guard) = self.engine.lock() else {
             return;
@@ -2191,6 +2205,34 @@ where
         }
         HiveObservationControlRequest::CompleteAgentTask { role, topic } => {
             let Some(status) = honeycomb.complete_delegation(&role, &topic, unix_now_ms()) else {
+                return;
+            };
+            let response_bytes = match serde_json::to_vec(&status) {
+                Ok(bytes) => bytes,
+                Err(error) => {
+                    tracing::error!(error = %error, "failed to serialize HoneycombTripStatus");
+                    return;
+                }
+            };
+            let _ = tokio::time::timeout(
+                OBSERVATION_CONTROL_WRITE_TIMEOUT,
+                transport::write_frame(&mut stream, &response_bytes),
+            )
+            .await;
+        }
+        HiveObservationControlRequest::AgentFileAccess {
+            role,
+            topic,
+            file_path,
+            access_kind,
+        } => {
+            let Some(status) = honeycomb.dispatch_file_access(
+                &role,
+                &topic,
+                &file_path,
+                &access_kind,
+                unix_now_ms(),
+            ) else {
                 return;
             };
             let response_bytes = match serde_json::to_vec(&status) {

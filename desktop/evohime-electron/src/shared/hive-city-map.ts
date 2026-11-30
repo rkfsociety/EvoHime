@@ -817,6 +817,7 @@ export type HoneycombCargoType =
   | 'decision'
   | 'comms_request'
   | 'comms_approved'
+  | 'file_access'
 
 export interface HoneycombHexCoord {
   readonly q: number
@@ -888,6 +889,8 @@ export interface HoneycombVehicleDispatch {
   readonly toNodeId: string
   /** Если задано — после заезда к Королеве за разрешением машина едет к целевому агенту. */
   readonly finalTargetNodeId?: string | undefined
+  /** Путь к файлу для поездок `file_access` (личная машина агента к модулю). */
+  readonly filePath?: string | undefined
   readonly startedAtMs: number
 }
 

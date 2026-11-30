@@ -586,6 +586,17 @@ export function HiveCityScene({
         ctx.arc(-0.8, 0, 1.7, 0, Math.PI * 2)
         ctx.fill()
 
+        // Личная машина агента везёт содержимое файла (обратная нога файловой поездки).
+        if (vehicle.isFileAccess && vehicle.carryingFileCargo) {
+          ctx.fillStyle = CARGO_COLORS[vehicle.cargo]
+          ctx.strokeStyle = '#020617'
+          ctx.lineWidth = 0.8
+          ctx.beginPath()
+          ctx.roundRect(-2.6, -4.6, 3.2, 2.6, 0.7)
+          ctx.fill()
+          ctx.stroke()
+        }
+
         ctx.fillStyle = vehicle.waitingAtSignal || vehicle.waitingForCarAhead ? '#ef4444' : '#fef08a'
         ctx.fillRect(4.2, -1.8, 1.2, 1.1)
         ctx.fillRect(4.2, 0.7, 1.2, 1.1)

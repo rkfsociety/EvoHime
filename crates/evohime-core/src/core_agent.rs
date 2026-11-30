@@ -899,6 +899,10 @@ pub struct ToolAgent {
     proactivity: Option<crate::ambient_registry::AmbientProactivityRegistry>,
     workflow_registry: Arc<crate::workflow_registry::WorkflowRegistry>,
     workflow_state: Arc<WorkflowRuntimeState>,
+    /// Personal-vehicle file gate of the currently delegated Hive child agent.
+    /// Empty when the run is not a Hive delegated child: file tools execute
+    /// immediately. Bound by `hive_delegate_agent` before the child run.
+    hive_child_file_gate: Arc<super::core_agent::hive_delegation::HiveChildVehicleGate>,
 }
 
 /// Жёсткий предел циклов `model -> tool` для одной задачи.
@@ -1178,6 +1182,7 @@ impl ToolAgent {
             proactivity: self.proactivity.clone(),
             workflow_registry: Arc::clone(&self.workflow_registry),
             workflow_state: Arc::clone(&self.workflow_state),
+            hive_child_file_gate: Arc::clone(&self.hive_child_file_gate),
         }
     }
 }

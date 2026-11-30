@@ -67,7 +67,8 @@ export const CARGO_COLORS: Record<HoneycombCargoType, string> = {
   analysis: '#f59e0b',
   decision: '#10b981',
   comms_request: '#f43f5e',
-  comms_approved: '#ec4899'
+  comms_approved: '#ec4899',
+  file_access: '#a3e635'
 }
 
 export interface ActiveVehicle {
@@ -76,6 +77,10 @@ export interface ActiveVehicle {
   readonly agentId: string
   readonly role: HoneycombAgentRole
   readonly cargo: HoneycombCargoType
+  /** true, когда личная машина агента едет к файлу с «пустым кузовом». */
+  readonly isFileAccess: boolean
+  /** true на обратной ноге файловой поездки: груз (содержимое файла) получен и везётся домой. */
+  carryingFileCargo: boolean
   waypoints: readonly string[]
   segmentIndex: number
   segmentProgressPx: number
@@ -161,6 +166,17 @@ function resolveDispatchWaypoints(
 
   const fromNodeId = resolveAgentCellNodeId(world, graph, dispatch.fromNodeId, dispatch.agentId)
   const toNodeId = resolveAgentCellNodeId(world, graph, dispatch.toNodeId, dispatch.agentId)
+
+  if (dispatch.cargo === 'file_access') {
+    // Личная машина агента: полный реальный маршрут дом -> модуль (файл) -> дом.
+    // Машина обязана вернуться в соту агента, только тогда груз «содержимое
+    // файла» считается доставленным.
+    const outbound = findRoadPath(graph, fromNodeId, toNodeId)
+    if (outbound.length > 1) {
+      const back = [...outbound].reverse()
+      return [...outbound, ...back.slice(1)]
+    }
+  }
 
   if (dispatch.finalTargetNodeId && dispatch.cargo === 'comms_request') {
     // Обязательный заезд к Королеве за разрешением, затем к целевому агенту.
@@ -251,6 +267,8 @@ export function stepTrafficSimulation(
       agentId: dispatch.agentId,
       role: dispatch.role,
       cargo: dispatch.cargo,
+      isFileAccess: dispatch.cargo === 'file_access',
+      carryingFileCargo: false,
       waypoints,
       segmentIndex: initialSegment,
       segmentProgressPx: initialProgress,
@@ -342,6 +360,14 @@ export function stepTrafficSimulation(
     if (!blockedBySignal && !blockedByAhead) {
       let crossedSegment = false
       let curSegLen = segLen
+      // Для файловой поездки: прибыв к узлу модуля (середина маршрута),
+      // машина «забирает груз» — содержимое файла — и везёт его обратно агенту.
+      if (vehicle.isFileAccess && !vehicle.carryingFileCargo) {
+        const midIdx = Math.floor((vehicle.waypoints.length - 1) / 2)
+        if (vehicle.segmentIndex + 1 === midIdx && remaining <= Math.max(4, stepPx * 2)) {
+          vehicle.carryingFileCargo = true
+        }
+      }
       vehicle.segmentProgressPx += stepPx
       while (vehicle.segmentProgressPx >= curSegLen) {
         vehicle.segmentProgressPx -= curSegLen

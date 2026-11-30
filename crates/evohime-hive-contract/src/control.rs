@@ -70,4 +70,17 @@ pub enum HiveObservationControlRequest {
         /// Short task topic used when dispatching the agent.
         topic: String,
     },
+    /// Dispatches the agent's personal vehicle from its cell to a project module
+    /// building and back. The agent's file tool call stays blocked until the
+    /// round-trip arrival, so file contents are only known after the car returns.
+    AgentFileAccess {
+        /// Delegated Hive role slug matching the agent's sector role.
+        role: String,
+        /// Short task topic matching the delegated agent.
+        topic: String,
+        /// Relative path of the accessed file, used to pick the target module.
+        file_path: String,
+        /// Access kind (`read` or `write`); write trips render with a distinct marker.
+        access_kind: String,
+    },
 }

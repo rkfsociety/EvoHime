@@ -143,6 +143,23 @@ fn workspace_file_revision_key(path: &str) -> Option<String> {
     Some(format!("{}:{relative_path}", namespace.as_str()))
 }
 
+/// Extracts `(file_path, access_kind)` from a file tool call input so the Hive
+/// child's personal vehicle can drive to the owning module building. Returns
+/// `None` for calls without a workspace-relative target (e.g. plain `glob`).
+fn file_gate_target(tool_name: &str, input: &serde_json::Value) -> Option<(String, String)> {
+    let path = input
+        .get("path")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|path| !path.is_empty() && *path != ".")?;
+    let access_kind = match tool_name {
+        "read" | "list_dir" | "glob" | "grep" => "read",
+        "write" | "edit" | "file_delete" | "file_move" | "file_copy" => "write",
+        _ => return None,
+    };
+    Some((path.to_owned(), access_kind.to_owned()))
+}
+
 fn inject_observed_expected_hash(
     tool_name: &str,
     input: &mut serde_json::Value,
@@ -439,6 +456,7 @@ impl ToolAgent {
             proactivity: self.proactivity.clone(),
             workflow_registry: Arc::clone(&self.workflow_registry),
             workflow_state: Arc::clone(&self.workflow_state),
+            hive_child_file_gate: Arc::clone(&self.hive_child_file_gate),
         };
         let execution_context = ConversationExecutionContext {
             preferred_route_hint: hive_world.then(|| "hive".to_owned()),
@@ -3056,6 +3074,28 @@ impl ToolAgent {
                             result = result => result,
                         }
                     } else {
+                        // Hive delegated child: file tools are gated on the
+                        // agent's personal car driving to the owning module
+                        // building and back before the result is revealed.
+                        if context.agent_depth >= 1
+                            && super::hive_delegation::HIVE_FILE_GATE_TOOLS
+                                .contains(&call.name.as_str())
+                        {
+                            let file_target = file_gate_target(&call.name, &input);
+                            if let Some((file_path, access_kind)) = file_target {
+                                let trip_ok = self
+                                    .hive_child_file_gate
+                                    .wait_for_file_access_trip(
+                                        &file_path,
+                                        &access_kind,
+                                        &cancellation,
+                                    )
+                                    .await;
+                                if !trip_ok {
+                                    return Err(AgentRunError::Cancelled);
+                                }
+                            }
+                        }
                         tokio::select! {
                             _ = cancellation.cancelled() => return Err(AgentRunError::Cancelled),
                             result = self.execute_tool_with_receipt(&context, &call.name, input, cancellation.clone()) => result,

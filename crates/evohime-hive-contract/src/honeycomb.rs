@@ -59,6 +59,9 @@ pub enum HoneycombCargoType {
     CommsRequest,
     /// Approved inter-agent communication continuing to the target agent.
     CommsApproved,
+    /// File access trip: an agent's personal car driving to a project module
+    /// building and back carrying the read/write result.
+    FileAccess,
 }
 
 /// Axial hex coordinate inside a ring.
@@ -194,6 +197,9 @@ pub struct HoneycombVehicleDispatch {
     /// Final target agent/sector node after Queen comms approval, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub final_target_node_id: Option<String>,
+    /// Accessed file path for `file_access` trips, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_path: Option<String>,
     /// Dispatch start timestamp in Unix milliseconds.
     pub started_at_ms: i64,
 }
