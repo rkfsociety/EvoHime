@@ -255,13 +255,6 @@ pub fn run_matrix<E: BenchmarkExecutor>(
     })
 }
 
-/// Runs a bounded challenge matrix against the currently supervised local model.
-///
-/// The only evaluator accepted by this adapter is `sha256:<digest>`, which
-/// compares a registered expected-output digest with bytes returned by real
-/// inference. Synthetic suites, setup dependencies, and security challenges
-/// are rejected because this executor does not provide their required owners.
-
 /// Versioned benchmark task definition with synthetic or external fixture binding.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct BenchmarkChallenge {
@@ -820,10 +813,10 @@ impl BenchmarkPolicy {
 /// # Example
 ///
 /// ```
-/// use evohime_core::agent_benchmark_matrix::{aggregate_attempts, AttemptResult};
+/// use evohime_workflow::agent_benchmark_matrix::{aggregate_attempts, AttemptResult};
 ///
 /// let metrics = aggregate_attempts(&[AttemptResult {
-///     outcome: evohime_core::agent_benchmark_matrix::AttemptOutcome::Passed,
+///     outcome: evohime_workflow::agent_benchmark_matrix::AttemptOutcome::Passed,
 ///     failure_class: None,
 ///     security_violation: false,
 ///     latency_ms: 12,

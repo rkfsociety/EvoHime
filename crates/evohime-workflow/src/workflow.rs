@@ -920,7 +920,7 @@ impl WorkflowGraph {
     /// # Example
     ///
     /// ```
-    /// use evohime_core::workflow::{
+    /// use evohime_workflow::workflow::{
     ///     ApprovalPolicy, CancellationPolicy, ExecutionPolicy, NodeType, RetryPolicy,
     ///     WorkflowBudget, WorkflowGraph, WorkflowNode, WORKFLOW_CONTRACT_VERSION,
     /// };
