@@ -198,10 +198,9 @@ mod tests {
             watched_repositories: vec![plain.path().to_string_lossy().into_owned()],
             ..HiveSettings::default()
         };
-        assert!(matches!(
-            not_git.validate(),
-            Err(HiveSettingsError::InvalidEvaWorkspace(_))
-        ));
+        // An ordinary project directory does not require Git (Git is only
+        // mandatory for the optional Eva self-development workspace).
+        assert!(not_git.validate().is_ok());
         assert!(HiveSettings::default().validate().is_ok());
     }
 

@@ -217,14 +217,13 @@ async fn adds_plain_directory_as_project_without_git_and_saves_permissions() {
         .expect("permissions for plain project save");
     let saved: serde_json::Value = serde_json::from_slice(&saved).expect("permission payload");
     assert_eq!(saved["accepted"], true);
-    assert_eq!(
-        journal
+    assert!(
+        !journal
             .hive_settings()
             .await
             .expect("settings reload")
             .project_permissions[&path]
-            .edit,
-        false
+            .edit
     );
 }
 

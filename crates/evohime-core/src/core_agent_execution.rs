@@ -460,6 +460,14 @@ fn mutation_nudge_message(available: &[String], steps_without_mutation: usize) -
     ))
 }
 
+/// Parent-scoped parameters for a spawned read-only subagent run.
+struct SubagentRunScope<'a> {
+    parent_task_id: &'a str,
+    parent_binding: Option<&'a crate::SessionBinding>,
+    hive_world: bool,
+    hive_project_root: Option<&'a std::path::Path>,
+}
+
 impl ToolAgent {
     /// Runs one bounded read-only subagent and returns only its final answer.
     ///
@@ -469,14 +477,18 @@ impl ToolAgent {
     async fn execute_agent_run(
         &self,
         context: &ToolContext,
-        parent_task_id: &str,
-        parent_binding: Option<&crate::SessionBinding>,
-        hive_world: bool,
-        hive_project_root: Option<&std::path::Path>,
+        scope: SubagentRunScope<'_>,
         input: serde_json::Value,
         cancellation: &CancellationToken,
     ) -> Result<evohime_tool_runtime::ToolResult, evohime_tool_runtime::ToolError> {
         use evohime_tool_runtime::ToolError;
+
+        let SubagentRunScope {
+            parent_task_id,
+            parent_binding,
+            hive_world,
+            hive_project_root,
+        } = scope;
 
         let parsed = evohime_tool_runtime::agent::parse_input(&input)?;
         if context.agent_depth >= SUBAGENT_MAX_DEPTH {
@@ -1160,11 +1172,7 @@ impl ToolAgent {
                 .map(|path| path.to_string_lossy().into_owned());
             project_root
                 .as_deref()
-                .and_then(|project_root| {
-                    hive_settings_loaded
-                        .as_ref()
-                        .map(|settings| (project_root, settings))
-                })
+                .zip(hive_settings_loaded.as_ref())
                 .and_then(|(project_root, settings)| {
                     settings
                         .project_permissions
@@ -3141,10 +3149,12 @@ impl ToolAgent {
                         let result = self
                             .execute_agent_run(
                                 &context,
-                                &task_id,
-                                session_binding.as_ref(),
-                                hive_world,
-                                hive_project_root.as_deref(),
+                                SubagentRunScope {
+                                    parent_task_id: &task_id,
+                                    parent_binding: session_binding.as_ref(),
+                                    hive_world,
+                                    hive_project_root: hive_project_root.as_deref(),
+                                },
                                 input,
                                 &cancellation,
                             )
@@ -4320,10 +4330,12 @@ mod tests {
         let error = agent
             .execute_agent_run(
                 &context,
-                "task-parent",
-                None,
-                false,
-                None,
+                SubagentRunScope {
+                    parent_task_id: "task-parent",
+                    parent_binding: None,
+                    hive_world: false,
+                    hive_project_root: None,
+                },
                 serde_json::json!({"prompt": "nested"}),
                 &tokio_util::sync::CancellationToken::new(),
             )
@@ -4394,10 +4406,12 @@ mod tests {
         let result = agent
             .execute_agent_run(
                 &context,
-                "task-parent",
-                None,
-                false,
-                None,
+                SubagentRunScope {
+                    parent_task_id: "task-parent",
+                    parent_binding: None,
+                    hive_world: false,
+                    hive_project_root: None,
+                },
                 serde_json::json!({
                     "prompt": "find needle",
                     "max_steps": 2,

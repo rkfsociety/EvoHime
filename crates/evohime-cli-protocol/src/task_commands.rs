@@ -30,6 +30,7 @@ where
                     permission_mode: String::new(),
                     isolation_mode: String::new(),
                     reasoning_effort: String::new(),
+                    hive_project_root: String::new(),
                 },
             )),
         )

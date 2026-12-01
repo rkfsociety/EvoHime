@@ -1688,7 +1688,7 @@ impl ObservationProbe for JournalObservationProbe {
             } else {
                 Vec::new()
             };
-            let eva_workspace_path = settings.eva_workspace_path().map(str::to_owned);
+            let eva_workspace_path = settings.primary_workspace_path().map(str::to_owned);
             let project_fingerprint = eva_workspace_path
                 .as_deref()
                 .and_then(|path| compute_project_fingerprint(Path::new(path)));
@@ -3720,13 +3720,13 @@ mod tests {
         assert!(recovery.contains("AGENTS.md"));
         assert!(recovery.contains("docs/architecture.md"));
         assert!(recovery.contains("git log -n 5"));
-        assert!(recovery.contains("перед каждым коммитом или пушем"));
+        assert!(recovery.contains("перед коммитом или пушем"));
         assert!(recovery.contains("fetch"));
         assert!(evolution.contains("Сохранённая карта проекта"));
         assert!(evolution.contains("hive_delegate_agent"));
-        assert!(evolution.contains("разрешения, явно заданным для него в Улье"));
+        assert!(evolution.contains("разрешениям, явно заданным для него в Улье"));
         assert!(evolution.contains("не запрашивай подтверждение для действий"));
-        assert!(evolution.contains("GitHub Actions"));
+        assert!(evolution.contains("Перед коммитом и пушем"));
         assert!(!evolution.contains("docs/development-plan.md"));
         assert!(!evolution.contains("TODO.md"));
     }
