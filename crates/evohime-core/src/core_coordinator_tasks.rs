@@ -325,8 +325,9 @@ pub(super) async fn handle(state: Arc<Mutex<CoordinatorState>>, command: CoreCom
                     .iter()
                     .map(|entry| entry.relative_path.clone())
                     .collect::<Vec<_>>();
-                let mut skill_registry =
-                    crate::skill_registry::SkillRegistry::for_workspace(&project.workspace_path);
+                let mut skill_registry = crate::skill_registry::SkillRegistry::for_workspace(
+                    std::path::Path::new(&project.workspace_path),
+                );
                 let discovered_skills = skill_registry.discover_model_skills(
                     &format!("{} {}", task.title, task.description),
                     &std::collections::BTreeSet::new(),
