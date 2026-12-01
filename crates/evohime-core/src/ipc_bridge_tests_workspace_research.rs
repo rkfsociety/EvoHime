@@ -1208,6 +1208,17 @@ async fn hive_system_chat_accepts_tasks_across_different_workspaces() {
     std::fs::create_dir_all(&workspace_a).expect("workspace a creates");
     std::fs::create_dir_all(&workspace_b).expect("workspace b creates");
     let journal = EventJournal::open(&path).expect("journal opens");
+    // Симулируем существующую БД, где hive-system-chat был создан с пустым workspace_path.
+    journal
+        .accept_conversation_message(
+            "hive-system-chat",
+            &crate::task_memory::project_scope_id(""),
+            "task-hive-legacy",
+            "task-hive-legacy",
+            "Первичная запись",
+        )
+        .await
+        .expect("legacy hive-system-chat entry accepts");
     let (coordinator, mut events) = TaskCoordinator::new_with_journal(16, None, journal.clone());
     let bridge = IpcBridge::with_coordinator(journal, coordinator);
     let (mut client, server) = duplex(64 * 1024);
@@ -1219,7 +1230,6 @@ async fn hive_system_chat_accepts_tasks_across_different_workspaces() {
     };
 
     let cases = [
-        ("task-hive-empty-ws", String::new()),
         ("task-hive-ws-a", workspace_a.to_string_lossy().into_owned()),
         ("task-hive-ws-b", workspace_b.to_string_lossy().into_owned()),
     ];
