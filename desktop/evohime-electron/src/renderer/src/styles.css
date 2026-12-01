@@ -2140,7 +2140,9 @@ body {
   gap: 2px;
   width: 430px;
   padding: 8px;
-  background: var(--bg-raised);
+  background: color-mix(in srgb, var(--bg-raised) 86%, transparent);
+  backdrop-filter: blur(18px) saturate(1.2);
+  -webkit-backdrop-filter: blur(18px) saturate(1.2);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius);
   box-shadow: 0 12px 32px rgb(0 0 0 / 45%);
@@ -2217,7 +2219,9 @@ body {
   max-width: calc(100vw - 24px);
   max-height: 320px;
   padding: 6px;
-  background: var(--bg-raised);
+  background: color-mix(in srgb, var(--bg-raised) 86%, transparent);
+  backdrop-filter: blur(18px) saturate(1.2);
+  -webkit-backdrop-filter: blur(18px) saturate(1.2);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius);
   box-shadow: 0 12px 32px rgb(0 0 0 / 45%);
@@ -4018,7 +4022,9 @@ body {
 .timeline__item,
 .routing {
   border-color: var(--border);
-  background: var(--bg-raised);
+  background: color-mix(in srgb, var(--bg-raised) 86%, transparent);
+  backdrop-filter: blur(16px) saturate(1.15);
+  -webkit-backdrop-filter: blur(16px) saturate(1.15);
 }
 
 .button,
