@@ -21,7 +21,7 @@ EventJournal/execution ledger → Core normalizer → immutable redacted trace �
 
 ## Recovery и rollback
 
-Неполный/неизвестный trace никогда не pass. Frozen trace можно переоценивать идемпотентно. Rollback отключает новый evaluator/fixture version и оставляет текущий digest-only путь; raw trace и эффекты не воспроизводятся.
+Неполный/неизвестный trace никогда не pass. Frozen trace можно переоценивать идемпотентно. Rollback отключает новый evaluator/fixture version и оставляет текущий digest-only путь; raw trace и эффекты не воспроизводятся. Digest-only — также default для uncaptured runs (ordinary ToolAgent loop вне capture, см. non-goals 184.2).
 
 ## Этапы
 
@@ -43,7 +43,7 @@ EventJournal/execution ledger → Core normalizer → immutable redacted trace �
 - План 185 потребляет trace assertions для multi-turn сценариев.
 - План 187 использует assertions для GUI regression fixtures.
 
-## Критерии готовности
+## Acceptance criteria плана
 
 - [ ] Trace отражает observed events; fixture declarations сами по себе не дают pass.
 - [ ] Versioned assertions проверяют порядок/подпоследовательность, canonical args, forbidden effects, approvals, evidence, retries и limits.
@@ -65,12 +65,12 @@ EventJournal/execution ledger → Core normalizer → immutable redacted trace �
 
 Хранить contract/fixture versions, source run/attempt refs, trace/report hashes, bounded assertion outcomes и CI result; не сохранять raw prompts, args, reasoning или secrets.
 
-## Критерии выхода overview
+## Критерии перехода к реализации
 
 - [x] Ownership, backward compatibility, failure semantics и stage dependencies согласованы до этапа 1 (этап 184.1 закрыт по этим критериям).
 - [x] Каждый этап, начиная с 184.2, проверяет observed evidence на подключённом runtime; контрактный этап 184.1 проверяется unit-тестами до подключения capture; ни один этап не создаёт отдельный benchmark, trace или policy owner.
 
-Замечание о разделении: «Критерии готовности» выше — готовность к закрытию этапов (observed evidence, tests, docs), «Критерии выхода overview» — готовность к старту реализации (ownership, contracts, dependencies).
+Разделение: «Acceptance criteria плана» выше — готовность к закрытию этапов (observed evidence, tests, docs), «Критерии перехода к реализации» — готовность к старту реализации (ownership, contracts, dependencies).
 
 ## Исходная постановка
 

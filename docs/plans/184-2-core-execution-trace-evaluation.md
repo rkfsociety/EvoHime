@@ -6,6 +6,17 @@
 
 Подключить existing journal/ledger events к Core normalizer, partition по run/attempt, freeze trace и запускать pure evaluator; report связать с trace+contract hashes.
 
+Изменяемые контракты: расширение `RunScope` variant-ом с benchmark
+run/attempt identity (см. Capture design) и production integration
+`append_ledger_event_with_node_transition` на receipt-tracked terminal path.
+
+Non-goal этого плана: ordinary ToolAgent loop без receipt tracking. Он не
+пишет typed `ExecutionEventV1` и остаётся вне capture: для таких runs trace
+не собирается и попытка оценки даёт unavailable/partial → not pass, а сам
+run продолжает идти текущим digest-only путём. Digest-only — не только
+rollback-режим (см. 184.0), но и default для uncaptured runs. Покрытие
+ordinary loop — отдельное расширение за границами плана 184.
+
 ## Зависимости
 
 ### Блокирующие
@@ -45,8 +56,11 @@ Capture подключается через расширение receipt-tracked
 именно он уже записывает typed `ToolCall`/`ToolReceipt` events. Изменения:
 
 1. `RunScope::Standalone` расширяется variant-ом с benchmark run/attempt
-   identity (или эквивалентным carrier), чтобы receipt-tracked path писал
-   `attempt_id` из benchmark attempt, а не `None`. Новый слой событий не
+   identity, чтобы receipt-tracked path писал
+   `attempt_id` из benchmark attempt, а не `None`. Допустимая альтернатива —
+   только отдельный typed carrier с теми же полями (run/attempt id и
+   source), добавляемый в том же изменении контракта `RunScope`; это
+   фиксируется в коде и тестах этапа. Новый слой событий не
    создаётся.
 2. Production integration `append_ledger_event_with_node_transition`:
    tool/effect boundary в receipt-tracked path вызывает его для каждого
@@ -57,11 +71,8 @@ Capture подключается через расширение receipt-tracked
 3. Approval/effect ids берутся из существующих approval и effect ledger
    owners; capture их не синтезирует и не кэширует отдельно.
 
-Критерии готовности capture (до 184.3): каждый typed `ToolCall`/
-`ToolReceipt` на receipt-tracked path несёт non-None run/attempt id,
-монотонный sequence и связанные approval/effect ids из авторитетных
-owners; integration-тест показывает partition двух параллельных attempts
-без перекрёстных событий.
+Критерии готовности capture вынесены в «Критерии выхода» ниже и
+проверяются при закрытии этапа через Verification.
 
 ## Recovery и rollback
 
@@ -73,10 +84,12 @@ Integration: observed/wrong sequence/args, approval denied then effect, retries,
 
 ## Release evidence
 
-Зафиксировать schema/contract versions, focused test/CI evidence, migration/compatibility result, bounded diagnostics и подтверждение recovery/security invariants. Не выдавать плановые проверки за выполненные.
+Общие правила и состав evidence — в 184.0; для этого этапа дополнительно фиксируются capture integration evidence и подтверждение partition двух attempts. Не выдавать плановые проверки за выполненные.
 
 ## Критерии выхода
 
+- [ ] Каждый typed `ToolCall`/`ToolReceipt` на receipt-tracked path несёт non-None run/attempt id, монотонный sequence и связанные approval/effect ids из авторитетных owners; integration-тест показывает partition двух параллельных attempts без перекрёстных событий.
+- [ ] Ordinary ToolAgent loop остаётся вне capture и продолжает digest-only путь; попытка оценки его runs даёт typed unavailable/partial, не pass.
 - [ ] Verdict вычисляется только из observed normalized trace и не изменяет policy.
 - [x] Внутренние ссылки разрешаются и git diff --check проходит.
 - [ ] Canonical docs обновляются только после подтверждённого поведения.

@@ -22,11 +22,11 @@
 
 ## Verification
 
-Unit/integration/recovery/Windows regression по #160, CI artifact inspection и ссылки.
+Unit/integration/recovery/Windows regression по исходной постановке (issue #160, удалён после публикации плана — разрешимой ссылки нет), CI artifact inspection и ссылки.
 
 ## Release evidence
 
-Зафиксировать schema/contract versions, focused test/CI evidence, migration/compatibility result, bounded diagnostics и подтверждение recovery/security invariants. Не выдавать плановые проверки за выполненные.
+Общие правила и состав evidence — в 184.0; на closure дополнительно фиксируются trace/report hashes, source run/attempt refs и итоговый CI result. Не выдавать плановые проверки за выполненные.
 
 ## Критерии выхода
 

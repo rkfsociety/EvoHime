@@ -1,6 +1,6 @@
 # План 184.1 — trace contract, normalization и assertions
 
-Статус: active implementation contract. Schema, assertions и legacy digest подтверждены; этап 184.2 capture ещё не подключён.
+Статус: completed (contract stage). Schema, assertions и legacy digest подтверждены; этап 184.2 capture ещё не подключён.
 
 ## Scope и изменяемые контракты
 
@@ -17,6 +17,11 @@ baseline-значения `tool_trace_digest` вычислялись по дру
 внутри одного baseline contract (см. «несовместимые baseline contracts не
 сравниваются» в 184.0 и compatibility path в 184.3); baseline promotion
 остаётся explicit Core action.
+
+Имя `legacy_tool_trace_digest` историческое: оно зафиксировано в уже
+реализованном контракте и тестах. Метод возвращает **новый** digest в
+старом формате поля (без префикса), а не значение, вычисленное по
+legacy-набору полей.
 
 ## Зависимости
 
@@ -41,10 +46,10 @@ versions.
 
 ## Release evidence
 
-Зафиксировать schema/contract versions, focused test/CI evidence, migration/compatibility result, bounded diagnostics и подтверждение recovery/security invariants. Не выдавать плановые проверки за выполненные.
+Общие правила и состав evidence — в 184.0; для этого этапа зафиксированы schema/contract versions, migration/compatibility result и focused test/CI evidence (см. Verification). Не выдавать плановые проверки за выполненные.
 
 ## Критерии выхода
 
 - [x] Schema, stable reason codes и digest, совместимый по формату со старым `tool_trace_digest` (значения не сравнимы — см. выше); no second trace store.
 - [x] Внутренние ссылки разрешаются и git diff --check проходит.
-- [x] Canonical docs на момент закрытия этапа не обновлялись: поведение ещё не подтверждено (capture не подключён, см. 184.2); их обновление отложено до 184.2/184.4.
+- [x] Canonical docs не обновлены преждевременно: поведение ещё не подтверждено (capture не подключён, см. 184.2), их обновление отложено до 184.2/184.4.

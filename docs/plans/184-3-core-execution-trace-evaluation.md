@@ -28,10 +28,10 @@ CLI/CI matrix проверяет mode isolation, per-assertion output, baseline 
 
 ## Release evidence
 
-Зафиксировать schema/contract versions, focused test/CI evidence, migration/compatibility result, bounded diagnostics и подтверждение recovery/security invariants. Не выдавать плановые проверки за выполненные.
+Общие правила и состав evidence — в 184.0; для этого этапа дополнительно фиксируются fixture/baseline compatibility result и bounded CI reason codes. Не выдавать плановые проверки за выполненные.
 
 ## Критерии выхода
 
 - [ ] Old fixtures получают явную compatibility path/error; digest сохраняет provenance.
-- [ ] Ссылки плана на [184.0](./184-0-core-execution-trace-evaluation.md), [184.2](./184-2-core-execution-trace-evaluation.md), [184.4](./184-4-core-execution-trace-evaluation.md) и [evaluations](../evaluations.md) разрешаются листингом целевых путей и проверкой `scripts/documentation.tests.ps1`; `git diff --check` проходит.
+- [ ] Ссылки плана на [184.0](./184-0-core-execution-trace-evaluation.md), [184.2](./184-2-core-execution-trace-evaluation.md), [184.4](./184-4-core-execution-trace-evaluation.md) и [docs/evaluations.md](../evaluations.md) разрешаются листингом целевых путей и проверкой `scripts/documentation.tests.ps1`; `git diff --check` проходит.
 - [ ] Canonical docs обновляются только после подтверждённого поведения.
