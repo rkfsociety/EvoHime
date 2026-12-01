@@ -117,9 +117,15 @@ describe('pulse layout (кластеры без пересечений)', () => 
     })
     const city = world.cities[0]!
     const groups = groupModulesIntoClusters(city)
-    // Пайплайн строит цепочку рёбер модуль→модуль: всё связывается в один кластер.
-    expect(groups).toHaveLength(1)
-    expect(groups[0]!.modules.length).toBe(city.modules.length)
+    // Пайплайн строит цепочку рёбер модуль→модуль; крупная компонента
+    // дробится на кластеры не больше шести модулей.
+    expect(groups.length).toBeGreaterThan(1)
+    for (const group of groups) {
+      expect(group.modules.length).toBeLessThanOrEqual(6)
+    }
+    expect(groups.reduce((acc, group) => acc + group.modules.length, 0)).toBe(
+      city.modules.length
+    )
   })
 
   it('groups accessing agents contiguously and places their cluster inside the group arc', () => {

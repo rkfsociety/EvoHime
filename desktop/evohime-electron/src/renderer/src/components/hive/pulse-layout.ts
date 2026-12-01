@@ -109,6 +109,16 @@ export interface ClusterGroup {
  * связная компонента графа модулей = один кластер. Одиночные модули
  * образуют собственные кластеры.
  */
+/** Максимальное число модулей в одном кластере: крупные компоненты дробятся. */
+const MAX_CLUSTER_MODULES = 6
+
+/**
+ * Группирует модули города в кластеры по рёбрам зависимостей. Связная
+ * компонента — это модули, зависимые друг от друга (в том числе через
+ * цепочки); крупная компонента дробится на кластеры не больше
+ * `MAX_CLUSTER_MODULES` модулей в порядке близости по графу, чтобы сцена
+ * показывала несколько читаемых кластеров, а не один гигантский.
+ */
 export function groupModulesIntoClusters(city: HoneycombCity): readonly ClusterGroup[] {
   const modulesById = new Map(city.modules.map((m) => [m.id, m] as const))
   const adjacency = new Map<string, Set<string>>()
@@ -141,12 +151,18 @@ export function groupModulesIntoClusters(city: HoneycombCity): readonly ClusterG
         }
       }
     }
-    component.sort((a, b) => a.relativePath.localeCompare(b.relativePath))
-    groups.push({
-      id: `${city.id}:cluster:${component[0]?.id ?? 'empty'}`,
-      cityId: city.id,
-      modules: component
-    })
+    // Порядок обхода BFS — это близость по графу зависимостей: зависимые
+    // модули остаются в одном куске. Дробим крупные компоненты.
+    for (let offset = 0; offset < component.length; offset += MAX_CLUSTER_MODULES) {
+      const chunk = component.slice(offset, offset + MAX_CLUSTER_MODULES)
+      const chunkIndex = offset / MAX_CLUSTER_MODULES
+      const suffix = component.length > MAX_CLUSTER_MODULES ? `:${chunkIndex + 1}` : ''
+      groups.push({
+        id: `${city.id}:cluster:${chunk[0]?.id ?? 'empty'}${suffix}`,
+        cityId: city.id,
+        modules: chunk
+      })
+    }
   }
   return groups
 }

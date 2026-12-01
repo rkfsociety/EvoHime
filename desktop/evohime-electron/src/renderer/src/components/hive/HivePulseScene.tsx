@@ -532,11 +532,12 @@ export function HivePulseScene({
             ctx.lineWidth = 2
             ctx.strokeStyle = anchored ? '#fb923c' : '#3b82f6'
             ctx.stroke()
-            if (cam.zoom > 1.15 && modules.length <= 6) {
-              ctx.font = '9px "Segoe UI", sans-serif'
+            if (cam.zoom > 1.15) {
+              const text = String(module.fileCount)
+              ctx.font = text.length > 2 ? '7px "Segoe UI", sans-serif' : '9px "Segoe UI", sans-serif'
               ctx.textAlign = 'center'
               ctx.fillStyle = '#94a3b8'
-              ctx.fillText(String(module.fileCount), mx, my + 3)
+              ctx.fillText(text, mx, my + 3)
             }
           })
 
