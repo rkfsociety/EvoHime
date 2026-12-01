@@ -1688,7 +1688,7 @@ impl ObservationProbe for JournalObservationProbe {
             } else {
                 Vec::new()
             };
-            let eva_workspace_path = settings.primary_workspace_path().map(str::to_owned);
+            let eva_workspace_path = settings.eva_workspace_path().map(str::to_owned);
             let project_fingerprint = eva_workspace_path
                 .as_deref()
                 .and_then(|path| compute_project_fingerprint(Path::new(path)));

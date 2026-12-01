@@ -1423,10 +1423,6 @@ describe('hive dashboard', () => {
 
     await waitFor(() => {
       expect(calls).toContainEqual({
-        command: 'core.validateEvaWorkspacePath',
-        payload: { path: 'D:/repo-two' }
-      })
-      expect(calls).toContainEqual({
         command: 'core.setHiveSetting',
         payload: {
           key: 'watched_repositories',
@@ -1434,6 +1430,7 @@ describe('hive dashboard', () => {
         }
       })
     })
+    expect(calls.some((call) => call.command === 'core.validateEvaWorkspacePath')).toBe(false)
 
     // Adding or removing a watched repository must not overwrite eva_workspace_path input
     const evaInput = within(dialog).getByRole('textbox', {

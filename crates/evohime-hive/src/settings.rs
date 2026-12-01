@@ -1,4 +1,4 @@
-﻿//! Queen-owned safety ceiling for dynamic sub-agent fan-out.
+//! Queen-owned safety ceiling for dynamic sub-agent fan-out.
 
 pub use evohime_hive_contract::settings::*;
 pub use evohime_model_gateway::ProviderLimits;
@@ -284,6 +284,23 @@ mod tests {
             .expect("run git init");
         assert!(status.success());
         assert!(validate_eva_workspace_path(&git_repo.path().to_string_lossy()).is_ok());
+    }
+
+    #[test]
+    fn ordinary_project_directory_does_not_require_git() {
+        let plain = tempfile::tempdir().expect("plain project directory");
+        let path = plain.path().to_string_lossy();
+        assert!(validate_project_directory(&path).is_ok());
+        assert!(validate_eva_workspace_path(&path).is_err());
+        let settings = HiveSettings {
+            watched_repositories: vec![path.into_owned()],
+            ..HiveSettings::default()
+        };
+        assert!(settings.validate().is_ok());
+        assert_eq!(
+            settings.primary_workspace_path(),
+            settings.watched_repositories.first().map(String::as_str)
+        );
     }
 
     #[test]

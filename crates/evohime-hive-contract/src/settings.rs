@@ -531,7 +531,7 @@ impl HiveSettings {
             validate_eva_workspace_path(eva_path)?;
         }
         for path in &self.watched_repositories {
-            validate_eva_workspace_path(path)?;
+            validate_project_directory(path)?;
         }
         if self.project_permissions.len() > 256
             || self.project_permissions.keys().any(|path| {
@@ -589,16 +589,15 @@ impl HiveSettings {
         all
     }
 
-    /// Returns the primary workspace path (`eva_workspace_path` if configured,
-    /// otherwise the first watched repository).
+    /// Returns the primary project path, falling back to Eva's optional
+    /// self-development checkout only when no ordinary project is configured.
     pub fn primary_workspace_path(&self) -> Option<&str> {
-        self.eva_workspace_path().or_else(|| {
-            self.watched_repositories
-                .first()
-                .map(String::as_str)
-                .map(str::trim)
-                .filter(|path| !path.is_empty())
-        })
+        self.watched_repositories
+            .first()
+            .map(String::as_str)
+            .map(str::trim)
+            .filter(|path| !path.is_empty())
+            .or_else(|| self.eva_workspace_path())
     }
 
     /// Returns the effective per-worker ceiling.
@@ -769,7 +768,7 @@ impl HiveSettings {
                 {"name": "llm_dispatch_interval_secs", "type": "u64", "default": DEFAULT_LLM_DISPATCH_INTERVAL_SECS, "min": MIN_LLM_DISPATCH_INTERVAL_SECS, "max": MAX_LLM_DISPATCH_INTERVAL_SECS},
                 {"name": "daily_budget_usd", "type": "f64", "zero": "no_background_task"},
                 {"name": "eva_workspace_path", "type": "optional_existing_git_directory", "default": null},
-                {"name": "watched_repositories", "type": "list_of_existing_git_directories", "default": []},
+                {"name": "watched_repositories", "type": "list_of_existing_project_directories", "default": []},
                 {"name": "hive_provider_profile", "type": "optional_string", "default": null},
                 {"name": "hive_model", "type": "optional_string", "default": null},
                 {"name": "hive_fallback_provider_profile", "type": "optional_string", "default": null},
@@ -804,6 +803,18 @@ pub fn paths_refer_to_same_repo(left: &str, right: &str) -> bool {
     let a = normalize(left);
     let b = normalize(right);
     !a.is_empty() && a == b
+}
+
+/// Validates that an ordinary Hive project path is absolute and points to an existing directory.
+pub fn validate_project_directory(path: &str) -> Result<(), HiveSettingsError> {
+    let trimmed = path.trim();
+    let candidate = std::path::Path::new(trimmed);
+    if trimmed.is_empty() || !candidate.is_absolute() || !candidate.is_dir() {
+        return Err(HiveSettingsError::InvalidEvaWorkspace(format!(
+            "project directory must be an existing absolute directory: {trimmed}"
+        )));
+    }
+    Ok(())
 }
 
 /// Validates that an Eva self-development workspace path is absolute, exists,

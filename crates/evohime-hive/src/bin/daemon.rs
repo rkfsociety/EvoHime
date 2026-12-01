@@ -1077,9 +1077,25 @@ impl HiveCoordinator for IpcCoordinator {
         Box::pin(async move {
             let lease = if let Some(ref root) = request.workspace_root {
                 request.project_root = Some(root.clone());
-                evohime_hive::worktree::synchronize_checkout(Path::new(root))
-                    .await
-                    .map_err(HiveContractError::Unavailable)?;
+                let is_repository_root = std::process::Command::new("git")
+                    .args(["-C", root, "rev-parse", "--is-inside-work-tree"])
+                    .output()
+                    .is_ok_and(|output| output.status.success())
+                    && std::process::Command::new("git")
+                        .args(["-C", root, "rev-parse", "--show-toplevel"])
+                        .output()
+                        .is_ok_and(|output| {
+                            output.status.success()
+                                && Path::new(root).canonicalize().ok()
+                                    == Path::new(String::from_utf8_lossy(&output.stdout).trim())
+                                        .canonicalize()
+                                        .ok()
+                        });
+                if is_repository_root {
+                    evohime_hive::worktree::synchronize_checkout(Path::new(root))
+                        .await
+                        .map_err(HiveContractError::Unavailable)?;
+                }
                 let prepared = evohime_hive::worktree::prepare_for_task(
                     Some(journal.as_ref()),
                     &request.task_id,
@@ -1094,6 +1110,19 @@ impl HiveCoordinator for IpcCoordinator {
             } else {
                 None
             };
+            if request.workspace_root.is_none() {
+                let project_root = if let Ok(snapshot) = client.fetch_hive_state().await {
+                    snapshot
+                        .watched_repositories
+                        .first()
+                        .map(|project| project.path.clone())
+                        .or(snapshot.eva_workspace_path)
+                } else {
+                    None
+                };
+                request.workspace_root = project_root.clone();
+                request.project_root = project_root;
+            }
             let task_id = request.task_id.clone();
             let result = client.dispatch_task(request).await;
             if let Some(worktree) = lease {

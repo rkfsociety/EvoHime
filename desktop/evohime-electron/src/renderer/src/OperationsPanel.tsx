@@ -2315,12 +2315,6 @@ export function HiveDashboard({
           setDailyBudgetError(result.error_code || 'Дневной лимит отклонён Core.')
         }
       }
-      if (!result.accepted && !result.error_code && !result.eva_workspace_path) {
-        setEvaWorkspacePath('')
-        setEvaWorkspaceDraft('')
-        setEvaWorkspaceError('Путь не задан; инструменты саморазвития выключены.')
-        return
-      }
       if (!result.accepted || result.error_code) {
         if (typeof result.daily_budget_usd !== 'number') {
           setEvaWorkspacePath('')
@@ -2335,7 +2329,7 @@ export function HiveDashboard({
       if (nextEvaPath.length > 0) {
         setWatchedRepositories((current) => current.filter((item) => !sameRepositoryPath(item, nextEvaPath)))
       }
-      setEvaWorkspaceError(null)
+      setEvaWorkspaceError(nextEvaPath ? null : 'Исходники Евы не заданы; саморазвитие отключено.')
     } catch {
       setEvaWorkspaceError('Core вернул некорректный ответ о пути репозитория.')
     }
@@ -2846,7 +2840,7 @@ export function HiveDashboard({
       if (submittedPath.length === 0) {
         setEvaWorkspacePath('')
         setEvaWorkspaceDraft('')
-        setEvaWorkspaceError('Путь не задан; инструменты саморазвития выключены.')
+        setEvaWorkspaceError('Исходники Евы не заданы; саморазвитие отключено.')
         return
       }
       setEvaWorkspaceError('Путь отправлен в Core для проверки…')
@@ -3031,7 +3025,7 @@ export function HiveDashboard({
     if (!api) return
     const trimmed = newRepoDraft.trim()
     if (trimmed.length === 0) {
-      setWatchedReposError('Укажи путь к Git-репозиторию.')
+      setWatchedReposError('Укажи путь к папке проекта.')
       return
     }
     if (sameRepositoryPath(trimmed, evaWorkspacePath) || sameRepositoryPath(trimmed, evaWorkspaceDraft)) {
@@ -3045,11 +3039,6 @@ export function HiveDashboard({
     setWatchedReposBusy(true)
     setWatchedReposError(null)
     try {
-      const validation = await api.invoke('core.validateEvaWorkspacePath', { path: trimmed })
-      if (!validation.ok) {
-        setWatchedReposError(validation.message)
-        return
-      }
       const nextRepos = [...watchedRepositories, trimmed]
       const outcome = await api.invoke('core.setHiveSetting', {
         key: 'watched_repositories',

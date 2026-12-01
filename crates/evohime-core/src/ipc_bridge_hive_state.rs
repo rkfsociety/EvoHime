@@ -48,25 +48,19 @@ impl IpcBridge {
             .map_err(|serialization_error| serialization_error.to_string());
         }
         let path_is_configured = settings.eva_workspace_path().is_some();
-        let error_code = if path_is_configured {
-            "".to_owned()
-        } else {
-            "Путь к отдельному Git-репозиторию не задан; инструменты саморазвития выключены."
-                .to_owned()
-        };
         self.journal.save_hive_settings(&settings).await?;
         serde_json::to_vec(&serde_json::json!({
-            "accepted": path_is_configured,
+            "accepted": true,
             "setting_key": "eva_workspace_path",
             "eva_workspace_path": settings.eva_workspace_path(),
             "watched_repositories": settings.external_watched_repositories(),
             "self_development_enabled": path_is_configured,
-            "error_code": error_code,
+            "error_code": "",
         }))
         .map_err(|error| error.to_string())
     }
 
-    /// Validates and persists the list of external Git repositories watched by Hive.
+    /// Validates and persists the list of external project directories watched by Hive.
     pub(crate) async fn save_watched_repositories(&self, value: &str) -> Result<Vec<u8>, String> {
         let mut settings = self.journal.hive_settings().await?;
         let previous = settings.external_watched_repositories();
@@ -99,6 +93,17 @@ impl IpcBridge {
                 })
             {
                 continue;
+            }
+            if let Err(error) = crate::hive_settings::validate_project_directory(candidate) {
+                return serde_json::to_vec(&serde_json::json!({
+                    "accepted": false,
+                    "setting_key": "watched_repositories",
+                    "watched_repositories": previous,
+                    "eva_workspace_path": settings.eva_workspace_path(),
+                    "self_development_enabled": settings.eva_workspace_path().is_some(),
+                    "error_code": error.to_string(),
+                }))
+                .map_err(|serialization_error| serialization_error.to_string());
             }
             if eva_path
                 .as_deref()

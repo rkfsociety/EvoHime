@@ -175,6 +175,57 @@ async fn saves_validated_eva_workspace_path_and_rejects_non_git_directory() {
     let reloaded = journal.hive_settings().await.expect("settings reload");
     assert!(reloaded.eva_workspace_path().is_none());
     assert!(reloaded.watched_repositories.is_empty());
+
+    let cleared = bridge
+        .save_eva_workspace_path("")
+        .await
+        .expect("optional self-development path can be cleared");
+    let cleared: serde_json::Value = serde_json::from_slice(&cleared).expect("clear payload");
+    assert_eq!(cleared["accepted"], true);
+    assert_eq!(cleared["self_development_enabled"], false);
+    assert!(journal
+        .hive_settings()
+        .await
+        .expect("settings reload")
+        .eva_workspace_path()
+        .is_none());
+}
+
+#[tokio::test]
+async fn adds_plain_directory_as_project_without_git_and_saves_permissions() {
+    let directory = tempfile::tempdir().expect("data directory");
+    let journal =
+        EventJournal::open(directory.path().join("plain-project.db")).expect("journal opens");
+    let bridge = IpcBridge::new(journal.clone());
+    let project = tempfile::tempdir().expect("plain project directory");
+    let path = project.path().to_string_lossy().into_owned();
+
+    let saved = bridge
+        .save_watched_repositories(&serde_json::json!([path.clone()]).to_string())
+        .await
+        .expect("plain project is accepted");
+    let saved: serde_json::Value = serde_json::from_slice(&saved).expect("saved payload");
+    assert_eq!(saved["accepted"], true);
+    assert_eq!(saved["watched_repositories"], serde_json::json!([path]));
+
+    let permissions = serde_json::json!({
+        (path.clone()): { "read": true, "edit": false, "run_commands": false, "commit": false, "push": false }
+    });
+    let saved = bridge
+        .save_project_permissions(&permissions.to_string())
+        .await
+        .expect("permissions for plain project save");
+    let saved: serde_json::Value = serde_json::from_slice(&saved).expect("permission payload");
+    assert_eq!(saved["accepted"], true);
+    assert_eq!(
+        journal
+            .hive_settings()
+            .await
+            .expect("settings reload")
+            .project_permissions[&path]
+            .edit,
+        false
+    );
 }
 
 #[tokio::test]
