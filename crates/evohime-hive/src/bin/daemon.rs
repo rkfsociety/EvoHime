@@ -35,6 +35,7 @@ use evohime_hive_contract::{
     HiveJournalProvider, HiveModelUsage, HiveTaskDispatchRequest, HiveTelemetrySink,
     HiveWorktreeLeaseRequest, WorkspaceProvider,
 };
+use evohime_hive_contract::honeycomb::HoneycombAgentRole;
 use evohime_model_gateway::ModelGatewayConfig;
 use prost::Message;
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -2029,6 +2030,29 @@ impl HoneycombRuntime {
                     }
                 }
             }
+
+            // Обратная синхронизация: аватар без активного реального агента
+            // устарел — удаляем его вместе с контекстом, чтобы сцена
+            // показывала только активных и ещё переиспользуемых агентов.
+            let keep_pairs: Vec<(HoneycombAgentRole, String)> = state
+                .active_agents
+                .iter()
+                .map(|agent| {
+                    let stage =
+                        evohime_hive::honeycomb_engine::relay_stage_for_role_slug(&agent.role);
+                    let topic = agent
+                        .display_name
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|name| !name.is_empty())
+                        .unwrap_or(agent.role.as_str())
+                        .to_string();
+                    (stage.role(), topic)
+                })
+                .collect();
+            for agent_id in guard.stale_agent_ids(&keep_pairs) {
+                let _ = guard.retire_agent(&agent_id, now_ms);
+            }
         }
     }
 }
@@ -2924,6 +2948,62 @@ mod tests {
         let idle_world = runtime.snapshot_world(false).expect("idle world");
         assert!(idle_world.paused);
         assert!(!idle_world.queen_working);
+        assert!(idle_world.active_dispatches.is_empty());
+    }
+
+    #[test]
+    fn honeycomb_retires_avatars_of_finished_agents() {
+        let settings = HiveSettings::default();
+        let mut state = HiveStateSnapshot::empty(&settings);
+        state.observation_status =
+            evohime_hive::state::HIVE_OBSERVATION_WAITING_FOR_TASKS.to_string();
+        state.proactive_evolution_enabled = true;
+        state.queen.status = evohime_hive::state::HIVE_QUEEN_ACTIVE.to_string();
+        state
+            .active_agents
+            .push(evohime_hive::state::HiveActiveAgent {
+                id: "agent-1".to_string(),
+                display_name: Some("Исполнитель #1".to_string()),
+                role: "executor".to_string(),
+                current_action: "проверка кода".to_string(),
+                depth: 1,
+                spawned_subagents: 0,
+                ceiling: 4,
+            });
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = evohime_hive::honeycomb_db::HiveDatabase::open(&dir.path().join("hive.db"))
+            .expect("open db");
+        let engine = evohime_hive::honeycomb_engine::HoneycombEngine::open(
+            db,
+            None,
+            &["C:/Projects/EvoHime".to_string()],
+        )
+        .expect("open engine");
+        let runtime = HoneycombRuntime {
+            engine: Arc::new(std::sync::Mutex::new(engine)),
+        };
+
+        // Активный агент получает аватар на сцене.
+        runtime.sync_maintenance(&state, &settings, 1_000);
+        let active_world = runtime.snapshot_world(false).expect("active world");
+        let agents = active_world
+            .cities
+            .iter()
+            .flat_map(|city| city.sectors.iter())
+            .flat_map(|sector| sector.agents.iter())
+            .count();
+        assert_eq!(agents, 1);
+
+        // Реальный агент завершён: аватар удаляется вместе с контекстом
+        // (опустевший сектор закрывается, поездки убираются).
+        state.active_agents.clear();
+        runtime.sync_maintenance(&state, &settings, 2_000);
+        let idle_world = runtime.snapshot_world(false).expect("idle world");
+        assert!(idle_world
+            .cities
+            .iter()
+            .all(|city| city.sectors.iter().all(|sector| sector.agents.is_empty())));
         assert!(idle_world.active_dispatches.is_empty());
     }
 

@@ -980,6 +980,34 @@ impl HoneycombEngine {
         Ok(events)
     }
 
+    /// Ids of honeycomb agents whose `(role, topic)` no longer matches any
+    /// entry of `keep`. The visualization must show only agents that are
+    /// active or still to be reused; every other avatar is obsolete and the
+    /// caller retires it (together with its conversation context) via
+    /// [`HoneycombEngine::retire_agent`].
+    pub fn stale_agent_ids(&self, keep: &[(HoneycombAgentRole, String)]) -> Vec<String> {
+        let mut stale = Vec::new();
+        let Some(city) = self
+            .world
+            .cities
+            .iter()
+            .find(|city| city.id == self.world.primary_city_id)
+        else {
+            return stale;
+        };
+        for sector in &city.sectors {
+            for agent in &sector.agents {
+                let kept = keep
+                    .iter()
+                    .any(|(role, topic)| *role == agent.role && topic == &agent.topic);
+                if !kept {
+                    stale.push(agent.id.clone());
+                }
+            }
+        }
+        stale
+    }
+
     /// Scans a project checkout and remodels ring `2+` modules if the structure
     /// changed and the remodel cooldown has elapsed.
     pub fn remodel_city_from_checkout(
@@ -1455,6 +1483,54 @@ mod tests {
         assert!(!world.cities[1].has_queen_citadel);
         assert!(world.cities[0].sectors.is_empty());
         assert!(world.active_dispatches.is_empty());
+    }
+
+    #[test]
+    fn stale_agents_are_retired_together_with_their_context() {
+        let db = HiveDatabase::open_in_memory().expect("in-memory db");
+        let mut engine = HoneycombEngine::open(db, Some("C:/github/EvoHime"), &[]).expect("open");
+        engine.set_active_mode(true, false, true).expect("active");
+
+        engine
+            .dispatch_relay_step(RelayStage::Execution, "индексация", None, 1_000)
+            .expect("exec spawn");
+        engine
+            .dispatch_relay_step(RelayStage::Execution, "другая тема", None, 2_000)
+            .expect("second spawn");
+
+        // Активен только агент с темой «индексация» — второй устарел.
+        let keep = vec![(RelayStage::Execution.role(), "индексация".to_string())];
+        let stale = engine.stale_agent_ids(&keep);
+        assert_eq!(stale.len(), 1);
+
+        let events = engine
+            .retire_agent(&stale[0], 3_000)
+            .expect("retire stale agent");
+        assert!(events
+            .iter()
+            .any(|event| matches!(event, HoneycombMutationEvent::AgentRetire { .. })));
+        let agents = engine
+            .world()
+            .cities
+            .iter()
+            .flat_map(|city| city.sectors.iter())
+            .flat_map(|sector| sector.agents.iter())
+            .cloned()
+            .collect::<Vec<_>>();
+        assert_eq!(agents.len(), 1);
+        assert_eq!(agents[0].topic, "индексация");
+        // Пустой сектор удалён вместе с агентом, не остаётся висеть.
+        assert!(engine
+            .world()
+            .cities
+            .iter()
+            .all(|city| city.sectors.iter().all(|sector| !sector.agents.is_empty())));
+        // Маршруты устаревшего агента тоже убраны.
+        assert!(engine
+            .world()
+            .active_dispatches
+            .iter()
+            .all(|dispatch| dispatch.agent_id != stale[0]));
     }
 
     #[test]

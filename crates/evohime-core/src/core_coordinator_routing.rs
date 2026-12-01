@@ -203,7 +203,13 @@ pub(super) async fn handle(state: Arc<Mutex<CoordinatorState>>, command: CoreCom
             let conversation_id = conversation
                 .as_ref()
                 .map(|value| value.conversation_id.clone());
-            let conversation_history = if let Some(conversation) = conversation {
+            // Королева — чистый диспетчер: она только решает, что кому
+            // поручить. Накопленный чат-контекст в её решения не входит:
+            // каждая задача Улья стартует с пустой историей, весь нужный
+            // контекст приходит в самом задании (промпте).
+            let conversation_history = if queen_task {
+                Vec::new()
+            } else if let Some(conversation) = conversation {
                 let history = match journal.as_ref() {
                     Some(journal) => {
                         journal
