@@ -1,10 +1,10 @@
 //! Durable wake-up/recovery runtime for plan 132.
 
 use crate::{durable_background_execution as contract, EventJournal};
+use contract::WaitCondition;
 use evohime_local_storage::{
     automation_store, durable_background_execution_store as store, StorageError,
 };
-use contract::WaitCondition;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -245,7 +245,12 @@ impl EventJournal {
             };
             let policy = missed_fire_policy(&schedule.missed_fire_policy);
             let Some((latest, slots)) =
-                crate::durable_background_execution::background_schedule_slots(&spec, schedule.last_slot.as_deref(), now_ms, policy)
+                crate::durable_background_execution::background_schedule_slots(
+                    &spec,
+                    schedule.last_slot.as_deref(),
+                    now_ms,
+                    policy,
+                )
             else {
                 continue;
             };

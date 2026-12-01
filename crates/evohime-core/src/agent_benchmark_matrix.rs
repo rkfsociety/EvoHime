@@ -12,6 +12,15 @@ use std::collections::BTreeMap;
 
 use crate::local_model_adaptation::local_inference_stream;
 
+/// Runs the single-model benchmark matrix against the Core-owned local model
+/// adaptation port.
+///
+/// Validates the suite and policy, then executes every challenge and agent
+/// combination for the one supervised model profile with the declared number
+/// of attempts, grades each completion against the challenge evaluator digest
+/// and compares aggregate metrics against the supplied baselines. Returns the
+/// assembled report, or a validation error when the suite or policy is
+/// unsupported by the local executor.
 pub async fn run_local_model_matrix(
     suite: &BenchmarkSuite,
     policy: &BenchmarkPolicy,

@@ -18,11 +18,11 @@ pub mod memory_retrieval;
 pub mod offline_experience_consolidation;
 /// Project-scoped knowledge notebook validation and pinning contracts.
 pub mod project_knowledge_notebook;
+/// Temporal memory fact metadata contracts.
+pub mod temporal_memory_facts;
 /// Local Agentic RAG: indexing, retrieval, evidence and citation contracts.
 #[allow(missing_docs)] // transitional: contracts moved from evohime-core
 pub mod workspace_rag;
-/// Temporal memory fact metadata contracts.
-pub mod temporal_memory_facts;
 
 use evohime_service_contract::{
     ServiceCapabilityDescriptor, ServiceContractError, ServiceDescriptor, ServiceHandler,

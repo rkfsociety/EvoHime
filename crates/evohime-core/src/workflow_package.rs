@@ -60,8 +60,8 @@ pub fn commit_import(
         phase: workflow_package_store::ImportPhase::Pending,
         provenance_json: serde_json::to_string(&package.provenance)
             .map_err(|error| WorkflowPackageError::Json(error.to_string()))?,
-        redaction_summary_json: serde_json::json!({"credential_slots": package.credential_slots.len()})
-            .to_string(),
+        redaction_summary_json:
+            serde_json::json!({"credential_slots": package.credential_slots.len()}).to_string(),
         updated_at_ms: now_ms,
     };
     workflow_package_store::insert_pending(database.connection(), &record)
