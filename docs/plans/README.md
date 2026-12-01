@@ -38,6 +38,7 @@
 | 195 | [Capability Extensions и Workflow Composition](195-0-core-capability-extension-and-workflow-composition.md) | active; declarative extension поверх существующих owners |
 | 203 | [Фактический перенос вызовов из `evohime-core` в внешние сервисы и очистка микроядра](203-0-core-service-migration-and-cleanup.md) | active; 4 волны переноса логики/тестов, переключения на `ModuleRegistry` и удаления старых модулей из `evohime-core` |
 | 205 | [Пользовательская поверхность запланированных задач](205-0-core-scheduled-tasks-user-surface.md) | active; создание расписания из пресета, история запусков, чат автозадачи в левой панели |
+| 206 | [Королева на каждый проект](206-0-hive-per-project-queen.md) | active; план перепроверяется, к реализации не приступали |
 
 Незавершённые numbered plans: `184–188`, `191`, `193–195`, `202`, `203` и `205`.
 
