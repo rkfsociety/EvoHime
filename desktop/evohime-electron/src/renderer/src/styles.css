@@ -177,6 +177,25 @@ body {
   overflow: hidden;
 }
 
+/* Liquid-glass aurora: цветные световые пятна за полупрозрачными поверхностями.
+   Слой чисто декоративный: не ловит события и не влияет на раскладку. */
+.shell::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background:
+    radial-gradient(ellipse 46% 42% at -4% -8%, rgb(96 116 255 / 16%), transparent 68%),
+    radial-gradient(ellipse 40% 38% at 104% 6%, rgb(214 109 150 / 11%), transparent 66%),
+    radial-gradient(ellipse 44% 46% at 78% 108%, rgb(64 178 152 / 10%), transparent 64%),
+    radial-gradient(ellipse 36% 34% at 30% 112%, rgb(141 130 232 / 9%), transparent 62%);
+}
+.shell > * {
+  position: relative;
+  z-index: 1;
+}
+
 .shell--sidebar-collapsed {
   grid-template-columns: 58px 1fr;
 }
@@ -4807,9 +4826,9 @@ button.button:hover,
 /* ───────────────────────── EvoHime workspace design system ───────────────────────── */
 
 :root {
-  --bg: rgb(7 8 18 / 62%);
-  --bg-raised: rgb(16 20 38 / 70%);
-  --bg-sunken: rgb(10 13 26 / 76%);
+  --bg: rgb(7 8 18 / 52%);
+  --bg-raised: rgb(16 20 38 / 66%);
+  --bg-sunken: rgb(10 13 26 / 74%);
   --bg-hover: rgb(141 130 232 / 9%);
   --bg-active: rgb(141 130 232 / 16%);
   --bg-input: rgb(14 18 36 / 74%);
