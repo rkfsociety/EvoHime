@@ -4163,7 +4163,7 @@ mod tests {
         bounded_tool_output, grant_session_plan_execution_permissions, hive_project_read_allowed,
         hive_project_tool_permission, inject_observed_expected_hash, model_tool_observation,
         request_allows_mutation, subagent_tool_allowed, tool_call_arguments,
-        tool_preflight_can_be_offered, update_observed_file_revision, ToolAgent,
+        tool_preflight_can_be_offered, update_observed_file_revision, SubagentRunScope, ToolAgent,
         MAX_TRACE_TOOL_OUTPUT_BYTES, TOOL_OUTPUT_TRUNCATION_SUFFIX,
     };
     use crate::logging::redact_boundary_text;
