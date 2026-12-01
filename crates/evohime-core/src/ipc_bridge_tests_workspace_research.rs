@@ -1254,6 +1254,7 @@ async fn hive_system_chat_accepts_tasks_across_different_workspaces() {
                 match events.recv().await {
                     Ok(CoreEvent::TaskStarted {
                         task_id: started_id,
+                        ..
                     }) if started_id == task_id => {
                         break true;
                     }
