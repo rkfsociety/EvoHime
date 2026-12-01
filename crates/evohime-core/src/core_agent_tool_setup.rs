@@ -141,6 +141,9 @@ impl ToolAgent {
             hive_child_file_gate: Arc::new(
                 super::core_agent::hive_delegation::HiveChildVehicleGate::new(),
             ),
+            selection_cache: Arc::new(std::sync::Mutex::new(
+                adaptive_tool_catalog::SelectionCache::new(),
+            )),
         }
     }
 

@@ -978,3 +978,34 @@ Core and does not call providers or write workspace files. A dispatched job
 whose outcome cannot be reconciled recovers as `unknown_outcome` without blind
 retry; completed artifact refs are revalidated when read. Export remains an
 explicit existing user-authorized action.
+
+
+## Tool surface hardening, adaptive catalog и versioned prompt profile (план 191)
+
+- **Единая поверхность builtin-инструментов (`crates/tool-runtime`):**
+  `ToolRegistry::bootstrap` и `BUILTIN_TOOL_COUNT` (97 инструментов, включая
+  `skill_load`) задают каноническую поверхность; `EXPECTED_TOOL_COUNT` в Core
+  выводится напрямую из `BUILTIN_TOOL_COUNT`. `dispatch_builtin` един для
+  обычного и post-approval путей. Все зарегистрированные схемы проходят
+  `ToolManifest::validate`, запрещают `additionalProperties`, не используют
+  заглушку `{"input":...}` и не требуют дискриминатор `action`. Устаревшие
+  `browser_session_*` отфильтровываются на границе `build_projection` через
+  `RETIRED_TOOL_IDS` и никогда не объявляются модели. `git_commit` индексирует
+  только явно переданные `paths` либо коммитит уже staged-изменения без
+  `git add -A`.
+- **Детерминированный отбор и кэширование (`adaptive_tool_catalog`):**
+  токенизация поддерживает Unicode/кириллицу (`ё → е`) и статический словарь
+  синонимов доменов. При пустом запросе или нулевом совпадении fallback
+  выбирает курируемый `CURATED_FALLBACK_CORE_SET` (`list_dir`, `glob`,
+  `read`, `grep`, `git_status`, `git_diff`, `bash`), строго пересечённый с уже
+  авторизованной проекцией `ToolCatalogProjection` (fallback не расширяет
+  authority). `ToolAgent` использует process-local bounded `SelectionCache`
+  (`select_deterministic_cached`, `MAX_CACHE_ENTRIES = 256`), ключ которого
+  зависит от `registry_hash`, `policy_hash`, `grant_hash`, запроса и лимита;
+  `cache_hit` фиксируется в `adaptive_tool_catalog.selection` trace.
+- **Версионируемый системный промпт (`core_prelude`):**
+  `build_agent_system_prompt_profile` собирает `SystemPromptProfile` с
+  идентификатором `agent-system-prompt/v1`, декларативной таблицей секций
+  `STATIC_PROMPT_SECTIONS`, согласованным правилом параллельного fan-out для
+  независимых read-only вызовов и `sha256`-хешем, фиксируемым в
+  `task.system_prompt_profile` trace.

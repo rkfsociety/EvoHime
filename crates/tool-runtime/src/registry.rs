@@ -263,7 +263,7 @@ pub enum ToolPreflightDecision {
 /// the expected declared surface. A test asserts equality with the actual
 /// bootstrap result, so updating `bootstrap` without this constant fails the
 /// test suite.
-pub const BUILTIN_TOOL_COUNT: usize = 96;
+pub const BUILTIN_TOOL_COUNT: usize = 97;
 
 const DRY_RUN_TOOLS: &[&str] = &[
     "write",
@@ -426,6 +426,10 @@ impl ToolRegistry {
             (
                 tools::meta::DESCRIBE_NAME,
                 tools::meta::DESCRIBE_DESCRIPTION,
+            ),
+            (
+                tools::meta::SKILL_LOAD_NAME,
+                tools::meta::SKILL_LOAD_DESCRIPTION,
             ),
         ] {
             registry.register(ToolDefinition {
@@ -1234,9 +1238,9 @@ impl ToolRegistry {
             tools::write::NAME => tools::write::execute(ctx, input).await,
             tools::patch::NAME => tools::patch::execute(ctx, input).await,
             tools::search::NAME => tools::search::execute(ctx, input).await,
-            tools::meta::SEARCH_NAME | tools::meta::DESCRIBE_NAME => {
-                tools::meta::execute(ctx, input).await
-            }
+            tools::meta::SEARCH_NAME
+            | tools::meta::DESCRIBE_NAME
+            | tools::meta::SKILL_LOAD_NAME => tools::meta::execute(ctx, input).await,
             tools::list::NAME => tools::list::execute(ctx, input).await,
             tools::list::LIST_NAME => tools::list::list_dir(ctx, input).await,
             tools::shell::NAME => tools::shell::execute(ctx, input, cancellation.clone()).await,

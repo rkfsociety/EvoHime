@@ -539,6 +539,7 @@ impl ToolAgent {
             workflow_registry: Arc::clone(&self.workflow_registry),
             workflow_state: Arc::clone(&self.workflow_state),
             hive_child_file_gate: Arc::clone(&self.hive_child_file_gate),
+            selection_cache: Arc::clone(&self.selection_cache),
         };
         let execution_context = ConversationExecutionContext {
             preferred_route_hint: hive_world.then(|| "hive".to_owned()),
@@ -1398,12 +1399,19 @@ impl ToolAgent {
         .map_err(|error| AgentRunError::Internal(error.to_string()))?;
         let selection_started = Instant::now();
         let catalog_query = adaptive_catalog_query(&prompt, mutation_intent);
-        let selection = adaptive_tool_catalog::select_deterministic(
-            &projection,
-            &catalog_query,
-            adaptive_tool_catalog::DEFAULT_MAX_TOOLS,
-        )
-        .map_err(|error| AgentRunError::Internal(error.to_string()))?;
+        let (selection, selection_cache_hit) = {
+            let mut cache = self
+                .selection_cache
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            adaptive_tool_catalog::select_deterministic_cached(
+                &mut cache,
+                &projection,
+                &catalog_query,
+                adaptive_tool_catalog::DEFAULT_MAX_TOOLS,
+            )
+            .map_err(|error| AgentRunError::Internal(error.to_string()))?
+        };
         let mut selected = selection
             .selected_ids
             .iter()
@@ -1424,7 +1432,34 @@ impl ToolAgent {
             required_ids.push("goal_create");
         }
         required_ids.push("goal_verify");
+        let mut skill_registry =
+            crate::skill_registry::SkillRegistry::for_workspace(&context.workspace_root);
+        let parent_skill_tools: std::collections::BTreeSet<String> = authorized_manifests
+            .iter()
+            .map(|manifest| manifest.tool_id.clone())
+            .collect();
+        let mut parent_skill_capabilities = std::collections::BTreeSet::new();
+        if parent_skill_tools.contains("read") || parent_skill_tools.contains("list_dir") {
+            parent_skill_capabilities.insert("workspace.read".to_string());
+        }
+        if mutation_authorized {
+            parent_skill_capabilities.insert("workspace.write".to_string());
+        }
+        if parent_skill_tools.contains("git_status") || parent_skill_tools.contains("git_diff") {
+            parent_skill_capabilities.insert("git.read".to_string());
+        }
+        if parent_skill_tools.contains("bash") {
+            parent_skill_capabilities.insert("shell.exec".to_string());
+        }
+        let discovered_skills = skill_registry.discover_model_skills(
+            &prompt,
+            &parent_skill_capabilities,
+            crate::skill_registry::MAX_MODEL_SKILLS,
+        );
         required_ids.extend_from_slice(&["tool_search", "tool_describe"]);
+        if !discovered_skills.is_empty() {
+            required_ids.push(evohime_tool_runtime::SKILL_LOAD_NAME);
+        }
         if is_hive_queen {
             required_ids.push(evohime_tool_runtime::agent::HIVE_DELEGATE_NAME);
             required_ids.push(evohime_tool_runtime::agent::HIVE_REGISTER_ROLE_NAME);
@@ -1479,6 +1514,7 @@ impl ToolAgent {
                 "selector": selection.selector,
                 "fallback": selection.fallback,
                 "cache_key": selection.cache_key,
+                "cache_hit": selection_cache_hit,
                 "registry_hash": projection.registry_hash,
                 "policy_hash": projection.policy_hash,
                 "grant_hash": projection.grant_hash
@@ -1541,9 +1577,20 @@ impl ToolAgent {
                 }),
             );
         }
+        let prompt_profile = build_agent_system_prompt_profile(&tool_names, hive_world);
+        write_model_trace(
+            "task.system_prompt_profile",
+            serde_json::json!({
+                "task_id": task_id,
+                "profile_id": prompt_profile.profile_id,
+                "profile_hash": prompt_profile.profile_hash,
+                "section_count": prompt_profile.section_ids.len(),
+                "section_ids": prompt_profile.section_ids
+            }),
+        );
         let mut system_prompt = format!(
             "{}\n\n{}\nProject instruction snapshot: {}",
-            build_agent_system_prompt(&tool_names, hive_world).replace(
+            prompt_profile.text.replace(
                 "{eva_workspace_path}",
                 context
                     .eva_workspace_root
@@ -1555,6 +1602,24 @@ impl ToolAgent {
             project_instruction_context,
             project_instruction_snapshot_hash
         );
+        if let Some(skill_section) =
+            crate::skill_registry::format_model_skill_section(&discovered_skills)
+        {
+            system_prompt.push_str("\n\n");
+            system_prompt.push_str(&skill_section);
+            let skill_ids: Vec<&str> = discovered_skills
+                .iter()
+                .map(|skill| skill.skill_id.as_str())
+                .collect();
+            write_model_trace(
+                "skill.catalog_discovered",
+                serde_json::json!({
+                    "task_id": task_id,
+                    "count": skill_ids.len(),
+                    "skill_ids": skill_ids
+                }),
+            );
+        }
         if self_development_intent {
             if let Some(path) = context.eva_workspace_root.as_deref() {
                 // Обещать eva_workspace_* можно только когда воркспейс задачи
@@ -3137,6 +3202,71 @@ impl ToolAgent {
                                 output: structured.to_string(),
                                 structured,
                             })
+                        }
+                        .await;
+                        result
+                    } else if call.name == evohime_tool_runtime::SKILL_LOAD_NAME {
+                        let result = async {
+                            let skill_id = evohime_tool_runtime::parse_skill_load(input.clone())?;
+                            match skill_registry.load_for_agent(
+                                &skill_id,
+                                &parent_skill_tools,
+                                &parent_skill_capabilities,
+                            ) {
+                                Ok(loaded) => {
+                                    let trace_payload = serde_json::json!({
+                                        "task_id": task_id,
+                                        "skill_id": loaded.skill_id,
+                                        "version": loaded.version,
+                                        "content_hash": loaded.content_hash,
+                                        "cache_hit": loaded.cache_hit,
+                                        "truncated": loaded.truncated
+                                    });
+                                    write_model_trace("skill.loaded", trace_payload.clone());
+                                    if let Some(journal) = &self.journal {
+                                        let database = journal.database();
+                                        let database = database.lock().await;
+                                        if let Err(error) = database.append_event(
+                                            &format!("skill:{}", loaded.skill_id),
+                                            "skill.loaded",
+                                            &serde_json::to_vec(&trace_payload).unwrap_or_default(),
+                                        ) {
+                                            tracing::warn!(
+                                                target = "skill.registry",
+                                                %error,
+                                                "agent skill trace could not be persisted"
+                                            );
+                                        }
+                                    }
+                                    let structured = serde_json::json!({
+                                        "skill_id": loaded.skill_id,
+                                        "version": loaded.version,
+                                        "content_hash": loaded.content_hash,
+                                        "cache_hit": loaded.cache_hit,
+                                        "allowed_tools": loaded.allowed_tools,
+                                        "truncated": loaded.truncated
+                                    });
+                                    Ok(evohime_tool_runtime::ToolResult {
+                                        output: loaded.content,
+                                        structured,
+                                    })
+                                }
+                                Err(error) => {
+                                    write_model_trace(
+                                        "skill.load_rejected",
+                                        serde_json::json!({
+                                            "task_id": task_id,
+                                            "skill_id": skill_id,
+                                            "error_code": error.code()
+                                        }),
+                                    );
+                                    Err(evohime_tool_runtime::ToolError::Execution(format!(
+                                        "skill_load rejected ({}): {}",
+                                        error.code(),
+                                        error
+                                    )))
+                                }
+                            }
                         }
                         .await;
                         result

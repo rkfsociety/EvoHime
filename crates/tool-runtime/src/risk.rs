@@ -48,6 +48,9 @@ pub fn classify_call_risk(tool_name: &str, input: &Value) -> ToolRiskLevel {
         // `run_analysis` лишь считает по уже переданным аргументам: у него нет
         // ни файловых, ни сетевых, ни shell-прав, а объекты остаются внутри
         // task-scoped kernel-сессии.
+        | "tool_search"
+        | "tool_describe"
+        | "skill_load"
         | "run_analysis" => ToolRiskLevel::None,
 
         // These tools are read-only, but their BrowserAccess or MemorySearch

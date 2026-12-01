@@ -28,6 +28,12 @@ pub const MAX_LIST_ITEMS: usize = 64;
 pub const MAX_LIST_ITEM_CHARS: usize = 128;
 /// Maximum diagnostics retained in one catalog.
 pub const MAX_DIAGNOSTICS: usize = 128;
+/// Maximum trusted skills surfaced to a model in one prompt metadata catalog.
+pub const MAX_MODEL_SKILLS: usize = 16;
+/// Maximum description length exposed in model-facing skill metadata.
+pub const MAX_MODEL_SKILL_DESCRIPTION_CHARS: usize = 256;
+/// Maximum byte length of a skill body returned to an agent in one `skill_load` step.
+pub const MAX_SKILL_BODY_PROMPT_BYTES: usize = 32 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -195,6 +201,41 @@ pub struct SkillPermissions {
     pub allowed_tools: Vec<String>,
     /// Capabilities that must already be granted by the parent.
     pub required_capabilities: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Bounded metadata-only skill summary exposed to the model during discovery.
+///
+/// Body content, auxiliary references, and filesystem source references are
+/// intentionally excluded.
+pub struct ModelSkillSummaryV1 {
+    /// Canonical skill identifier.
+    pub skill_id: String,
+    /// Human-readable skill name.
+    pub name: String,
+    /// Compact bounded summary used for model discovery.
+    pub description: String,
+    /// Declared skill version.
+    pub version: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+/// Bounded skill body and provenance returned to the agent on explicit `skill_load`.
+pub struct AgentLoadedSkill {
+    /// Canonical skill identifier.
+    pub skill_id: String,
+    /// Declared skill version.
+    pub version: String,
+    /// Hash of the validated skill package bytes.
+    pub content_hash: String,
+    /// Whether the body was served from the hash-validated in-memory cache.
+    pub cache_hit: bool,
+    /// Tools retained after intersection with parent session grants.
+    pub allowed_tools: Vec<String>,
+    /// Bounded skill body text (never exceeds [`MAX_SKILL_BODY_PROMPT_BYTES`]).
+    pub content: String,
+    /// Whether the body was truncated to fit [`MAX_SKILL_BODY_PROMPT_BYTES`].
+    pub truncated: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -535,6 +576,94 @@ impl SkillRegistry {
         Ok(SkillPermissions {
             allowed_tools,
             required_capabilities: package.metadata.required_capabilities,
+        })
+    }
+
+    /// Discovers trusted workspace skills eligible for model-facing metadata
+    /// delivery, ranked deterministically against `query` and bounded to
+    /// `max_skills.min(MAX_MODEL_SKILLS)`.
+    ///
+    /// Excludes invalid, untrusted, model-disabled, and capability-escalating
+    /// packages. Never returns bodies, references, or source paths.
+    pub fn discover_model_skills(
+        &mut self,
+        query: &str,
+        parent_capabilities: &BTreeSet<String>,
+        max_skills: usize,
+    ) -> Vec<ModelSkillSummaryV1> {
+        let limit = if max_skills == 0 {
+            MAX_MODEL_SKILLS
+        } else {
+            max_skills.min(MAX_MODEL_SKILLS).min(MAX_SKILLS)
+        };
+        let query_tokens = skill_query_tokens(query);
+        let catalog = self.catalog();
+        let mut eligible = catalog
+            .skills
+            .into_iter()
+            .filter(|skill| {
+                skill.validation_status == SkillValidationStatus::Valid
+                    && !skill.disable_model_invocation
+                    && skill.trust_decision == "trusted"
+                    && skill
+                        .required_capabilities
+                        .iter()
+                        .all(|cap| parent_capabilities.contains(cap))
+            })
+            .map(|skill| {
+                let haystack = skill_query_tokens(&format!(
+                    "{} {} {}",
+                    skill.skill_id, skill.name, skill.description
+                ));
+                let score = query_tokens
+                    .iter()
+                    .filter(|token| haystack.contains(*token))
+                    .count();
+                let description = skill
+                    .description
+                    .chars()
+                    .take(MAX_MODEL_SKILL_DESCRIPTION_CHARS)
+                    .collect::<String>();
+                (
+                    score,
+                    ModelSkillSummaryV1 {
+                        skill_id: skill.skill_id,
+                        name: skill.name,
+                        description,
+                        version: skill.version,
+                    },
+                )
+            })
+            .collect::<Vec<_>>();
+        eligible.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.skill_id.cmp(&b.1.skill_id)));
+        eligible
+            .into_iter()
+            .take(limit)
+            .map(|(_, summary)| summary)
+            .collect()
+    }
+
+    /// Explicitly loads one trusted skill body for an agent turn, enforcing
+    /// grant intersection, trust checks, secret/size bounds, and prompt-body
+    /// byte caps.
+    pub fn load_for_agent(
+        &mut self,
+        skill_id: &str,
+        parent_tools: &BTreeSet<String>,
+        parent_capabilities: &BTreeSet<String>,
+    ) -> Result<AgentLoadedSkill, SkillRegistryError> {
+        let permissions =
+            self.effective_permissions(skill_id, parent_tools, parent_capabilities)?;
+        let loaded = self.load(skill_id)?;
+        let (content, truncated) = truncate_utf8_bytes(&loaded.content, MAX_SKILL_BODY_PROMPT_BYTES);
+        Ok(AgentLoadedSkill {
+            skill_id: loaded.metadata.skill_id,
+            version: loaded.metadata.version,
+            content_hash: loaded.provenance.content_hash,
+            cache_hit: loaded.cache_hit,
+            allowed_tools: permissions.allowed_tools,
+            content,
+            truncated,
         })
     }
 
@@ -1051,6 +1180,70 @@ fn validate_relative_reference(name: &str) -> Result<(), SkillRegistryError> {
     }
     Ok(())
 }
+/// Formats discovered trusted skills as a bounded metadata-only prompt section.
+///
+/// Returns `None` when no eligible skills are available. Never includes skill
+/// bodies, auxiliary references, or filesystem paths.
+pub fn format_model_skill_section(skills: &[ModelSkillSummaryV1]) -> Option<String> {
+    if skills.is_empty() {
+        return None;
+    }
+    let lines = skills
+        .iter()
+        .map(|skill| {
+            format!(
+                "- {} (name: {}, version: {}): {}",
+                skill.skill_id, skill.name, skill.version, skill.description
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    Some(format!(
+        "Доступные навыки (skills, metadata-only; для загрузки тела вызови `skill_load` с `skill_id`):\n{lines}"
+    ))
+}
+
+/// Converts discovered trusted skills into deterministic `(skill_id, summary)`
+/// pairs for [`crate::workspace::ContextInput::skill_context`].
+pub fn to_task_skill_context(skills: &[ModelSkillSummaryV1]) -> Vec<(String, String)> {
+    skills
+        .iter()
+        .map(|skill| {
+            (
+                skill.skill_id.clone(),
+                format!("{} (v{}): {}", skill.name, skill.version, skill.description),
+            )
+        })
+        .collect()
+}
+
+fn skill_query_tokens(value: &str) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for token in value
+        .to_lowercase()
+        .split(|c: char| !c.is_alphanumeric() && c != '_' && c != '-')
+        .filter(|token| !token.is_empty())
+    {
+        let normalized = token.replace('ё', "е");
+        if normalized != token {
+            out.insert(normalized);
+        }
+        out.insert(token.to_owned());
+    }
+    out
+}
+
+fn truncate_utf8_bytes(value: &str, max_bytes: usize) -> (String, bool) {
+    if value.len() <= max_bytes {
+        return (value.to_owned(), false);
+    }
+    let mut end = max_bytes;
+    while end > 0 && !value.is_char_boundary(end) {
+        end -= 1;
+    }
+    (value[..end].to_owned(), true)
+}
+
 fn ensure_no_symlink(root: &Path, path: &Path) -> Result<(), SkillRegistryError> {
     let relative = path
         .strip_prefix(root)
@@ -1198,5 +1391,69 @@ mod tests {
             Err(SkillRegistryError::SensitiveContent)
         ));
         assert_ne!(first, hash_bytes(&fs::read(path.join("SKILL.md")).unwrap()));
+    }
+
+    #[test]
+    fn model_skill_discovery_is_metadata_only_and_enforces_grants_and_bounds() {
+        let temp = TempDir::new().unwrap();
+        let secret_body = "UNIQUE_BODY_MARKER_NEVER_IN_PROMPT";
+        package(temp.path(), "reader", "reader", secret_body);
+        let no_model_dir = temp.path().join("hidden");
+        fs::create_dir_all(&no_model_dir).unwrap();
+        fs::write(
+            no_model_dir.join("SKILL.md"),
+            "---\nname: hidden\ndescription: hidden skill\ndisable-model-invocation: true\n---\nhidden body",
+        )
+        .unwrap();
+
+        let mut registry = SkillRegistry::from_roots(vec![SkillRoot::new(
+            SkillSourceKind::ProjectNative,
+            "project",
+            temp.path(),
+        )]);
+
+        // Without required capability `workspace.read`, `reader` must not be offered.
+        let empty_caps = BTreeSet::new();
+        assert!(registry
+            .discover_model_skills("reader", &empty_caps, MAX_MODEL_SKILLS)
+            .is_empty());
+
+        let caps = ["workspace.read".to_string()].into_iter().collect();
+        let discovered = registry.discover_model_skills("reader", &caps, MAX_MODEL_SKILLS);
+        assert_eq!(discovered.len(), 1);
+        assert_eq!(discovered[0].skill_id, "reader");
+
+        let prompt_section = format_model_skill_section(&discovered).unwrap();
+        assert!(prompt_section.contains("reader"));
+        assert!(!prompt_section.contains(secret_body));
+        assert!(!prompt_section.contains("SKILL.md"));
+
+        let task_context = to_task_skill_context(&discovered);
+        assert_eq!(task_context.len(), 1);
+        assert_eq!(task_context[0].0, "reader");
+        assert!(!task_context[0].1.contains(secret_body));
+
+        let parent_tools = ["workspace_list".to_string(), "read".to_string()]
+            .into_iter()
+            .collect();
+        let first = registry
+            .load_for_agent("reader", &parent_tools, &caps)
+            .unwrap();
+        assert_eq!(first.skill_id, "reader");
+        assert_eq!(first.content, secret_body);
+        assert!(!first.cache_hit);
+        assert!(!first.truncated);
+        assert_eq!(first.allowed_tools, ["workspace_list"]);
+
+        let second = registry
+            .load_for_agent("reader", &parent_tools, &caps)
+            .unwrap();
+        assert!(second.cache_hit);
+        assert_eq!(second.content_hash, first.content_hash);
+
+        assert!(matches!(
+            registry.load_for_agent("reader", &parent_tools, &empty_caps),
+            Err(SkillRegistryError::CapabilityEscalation(_))
+        ));
     }
 }

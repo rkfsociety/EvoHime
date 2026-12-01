@@ -272,6 +272,22 @@ mod tests {
         );
         assert!(workflow.contains("сначала вызови workflow_get_catalog"));
         assert!(workflow.contains("available=true"));
+
+        let profile_a = super::build_agent_system_prompt_profile(&["read".into()], false);
+        let profile_b = super::build_agent_system_prompt_profile(&["read".into()], false);
+        assert_eq!(profile_a.profile_id, super::SYSTEM_PROMPT_PROFILE_ID);
+        assert_eq!(profile_a.profile_hash, profile_b.profile_hash);
+        assert!(profile_a.profile_hash.starts_with("sha256:"));
+        assert!(
+            !profile_a.text.contains("вызывай только один инструмент"),
+            "system prompt must not contradict fan-out execution"
+        );
+        let with_skill_load =
+            super::build_agent_system_prompt_profile(&["read".into(), "skill_load".into()], false);
+        assert!(with_skill_load
+            .section_ids
+            .contains(&"skill_progressive_disclosure"));
+        assert_ne!(profile_a.profile_hash, with_skill_load.profile_hash);
     }
 
     #[test]

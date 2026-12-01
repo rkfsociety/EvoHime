@@ -325,6 +325,15 @@ pub(super) async fn handle(state: Arc<Mutex<CoordinatorState>>, command: CoreCom
                     .iter()
                     .map(|entry| entry.relative_path.clone())
                     .collect::<Vec<_>>();
+                let mut skill_registry =
+                    crate::skill_registry::SkillRegistry::for_workspace(&project.workspace_path);
+                let discovered_skills = skill_registry.discover_model_skills(
+                    &format!("{} {}", task.title, task.description),
+                    &std::collections::BTreeSet::new(),
+                    crate::skill_registry::MAX_MODEL_SKILLS,
+                );
+                let skill_context =
+                    crate::skill_registry::to_task_skill_context(&discovered_skills);
                 let context = crate::workspace::assemble_context(
                     crate::workspace::ContextInput {
                         title: &task.title,
@@ -332,7 +341,7 @@ pub(super) async fn handle(state: Arc<Mutex<CoordinatorState>>, command: CoreCom
                         acceptance_criteria: &task.acceptance_criteria,
                         non_goals: &task.non_goals,
                         references: &references,
-                        skill_context: &[],
+                        skill_context: &skill_context,
                     },
                     max_chars.min(32 * 1024),
                 );

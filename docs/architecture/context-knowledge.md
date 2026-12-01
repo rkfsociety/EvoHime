@@ -659,3 +659,31 @@ Authenticated additive IPC command 274/event 119 проецирует status, co
 hash prefix и effect boundary. Raw experience, prompts, transcripts, secrets
 и external outputs не проходят через storage или renderer; invalid/unknown
 состояния fail closed.
+
+## Agent-facing Skill Discovery & Progressive Disclosure (план 191)
+
+- **Metadata-only discovery (`SkillRegistry::discover_model_skills`):**
+  Core сканирует workspace через существующий `SkillRegistry` (второй registry
+  не создаётся) и передаёт модели только `ModelSkillSummaryV1` (`skill_id`,
+  `name`, усечённый до `MAX_MODEL_SKILL_DESCRIPTION_CHARS = 256` `description`,
+  `version`) для записей со статусом `Valid`, `trust_decision == "trusted"`,
+  `!disable_model_invocation` и удовлетворёнными `required_capabilities`
+  (пересечение с родительским grant). Список ограничен `MAX_MODEL_SKILLS = 16`
+  и отбирается детерминированно. Тело, `references` и `source_ref` в системный
+  промпт не попадают.
+- **Progressive disclosure (`skill_load`):**
+  модель загружает тело нужного скилла отдельным Core-owned мета-инструментом
+  `skill_load` (`ToolRiskLevel::None`, `PERMISSIONS = &[]`), перехватываемым в
+  `ToolAgent` через `SkillRegistry::load_for_agent`. Загрузка проверяет
+  `effective_permissions` (grant-пересечение и `CapabilityEscalation`),
+  trust-гейт, `MAX_SKILL_BYTES`, `StaleContent` и `SensitiveContent`, ограничивая
+  выдаваемое в turn тело `MAX_SKILL_BODY_PROMPT_BYTES` (32 КБ). При отказе
+  возвращается typed ошибка с кодом `SkillRegistryError::code()` без частичной
+  выдачи тела.
+- **Task bridge и durable trace:**
+  `core_coordinator_tasks` передаёт в `workspace::ContextInput::skill_context`
+  metadata отобранных trusted-скиллов (`to_task_skill_context`) вместо `&[]` с
+  сохранением детерминированного порядка. Durable trace (`EventJournal` +
+  model trace `skill.loaded`) фиксирует только `task_id`, `skill_id`,
+  `version`, `content_hash`, `cache_hit` и `truncated` — без тела, `references`
+  и секретов.

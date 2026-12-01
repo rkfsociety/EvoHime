@@ -905,6 +905,9 @@ pub struct ToolAgent {
     /// Empty when the run is not a Hive delegated child: file tools execute
     /// immediately. Bound by `hive_delegate_agent` before the child run.
     hive_child_file_gate: Arc<super::core_agent::hive_delegation::HiveChildVehicleGate>,
+    /// Process-local adaptive tool catalog selection cache (keyed by registry,
+    /// policy, grant, query, and limit hashes).
+    selection_cache: Arc<std::sync::Mutex<adaptive_tool_catalog::SelectionCache>>,
 }
 
 /// Жёсткий предел циклов `model -> tool` для одной задачи.
@@ -1185,6 +1188,7 @@ impl ToolAgent {
             workflow_registry: Arc::clone(&self.workflow_registry),
             workflow_state: Arc::clone(&self.workflow_state),
             hive_child_file_gate: Arc::clone(&self.hive_child_file_gate),
+            selection_cache: Arc::clone(&self.selection_cache),
         }
     }
 }
