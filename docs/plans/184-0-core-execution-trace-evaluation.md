@@ -17,7 +17,7 @@ EventJournal/execution ledger → Core normalizer → immutable redacted trace �
 ## Изменяемые контракты
 
 - Versioned trace, evaluation contract, typed assertions/results и redacted report.
-- Совместимое расширение benchmark attempt evidence и существующей fixture schema; старый tool trace digest сохраняется.
+- Совместимое расширение benchmark attempt evidence и существующей fixture schema. Старый `tool_trace_digest` сохраняет только формат (64-символьный lowercase hex): значения нового digest по новой структуре trace не сравнимы с ранее записанными baseline-значениями; несовместимые baseline contracts не сравниваются, а baseline promotion остаётся explicit Core action (см. 184.3–184.4).
 
 ## Recovery и rollback
 
@@ -67,9 +67,11 @@ EventJournal/execution ledger → Core normalizer → immutable redacted trace �
 
 ## Критерии выхода overview
 
-- [ ] Ownership, backward compatibility, failure semantics и stage dependencies согласованы до этапа 1.
-- [ ] Каждый этап проверяет observed evidence; ни один не создаёт отдельный benchmark, trace или policy owner.
+- [x] Ownership, backward compatibility, failure semantics и stage dependencies согласованы до этапа 1 (этап 184.1 закрыт по этим критериям).
+- [x] Каждый этап, начиная с 184.2, проверяет observed evidence на подключённом runtime; контрактный этап 184.1 проверяется unit-тестами до подключения capture; ни один этап не создаёт отдельный benchmark, trace или policy owner.
+
+Замечание о разделении: «Критерии готовности» выше — готовность к закрытию этапов (observed evidence, tests, docs), «Критерии выхода overview» — готовность к старту реализации (ownership, contracts, dependencies).
 
 ## Исходная постановка
 
-- [Issue #160 — Core-owned execution-trace evaluation и regression gates](https://github.com/rkfsociety/EvoHime/issues/160); сохранённый номер исходной постановки, issue удаляется после публикации плана.
+- Issue #160 — Core-owned execution-trace evaluation и regression gates; issue удалён после публикации плана, ссылка не сохраняется.

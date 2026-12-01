@@ -1,6 +1,6 @@
 # План 184.4 — regressions, release evidence и closure
 
-Статус: active implementation contract. Этап следует после overview 184.0 и предыдущих этапов этого направления.
+Статус: planned, blocked by 184.1–184.3 — этап следует после overview 184.0 и выполнения критериев выхода предыдущих этапов.
 
 ## Scope и изменяемые контракты
 
@@ -18,9 +18,7 @@
 
 ## Recovery и rollback
 
-Проверить crash до/после freeze, report commit и aggregation; rollback оставляет digest-only path.
-
-Rollback/disable сохраняет действующие policy и ранее записанные данные; destructive data cleanup требует отдельного migration contract.
+Проверить crash до/после freeze, report commit и aggregation; rollback оставляет digest-only path. Общий rollback/disable и правила destructive data cleanup — в 184.0.
 
 ## Verification
 

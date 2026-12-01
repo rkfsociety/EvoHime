@@ -39,15 +39,37 @@ redaction до hash и существующую recovery/unknown-outcome сем�
 строить normalizer и evaluator lifecycle. Не добавлять отдельный trace store,
 не переиспользовать raw tool output и не синтезировать отсутствующие ids.
 
+## Capture design: источники authoritative ids
+
+Capture подключается через расширение receipt-tracked terminal path —
+именно он уже записывает typed `ToolCall`/`ToolReceipt` events. Изменения:
+
+1. `RunScope::Standalone` расширяется variant-ом с benchmark run/attempt
+   identity (или эквивалентным carrier), чтобы receipt-tracked path писал
+   `attempt_id` из benchmark attempt, а не `None`. Новый слой событий не
+   создаётся.
+2. Production integration `append_ledger_event_with_node_transition`:
+   tool/effect boundary в receipt-tracked path вызывает его для каждого
+   typed event, опираясь на монотонную per-run sequence из
+   `workflow_run_events`; для workflow-запусков — partition по
+   workflow node attempt (`workflow_node_attempts`), для standalone — по
+   run/attempt. Дублирующего ledger-пути не появляется.
+3. Approval/effect ids берутся из существующих approval и effect ledger
+   owners; capture их не синтезирует и не кэширует отдельно.
+
+Критерии готовности capture (до 184.3): каждый typed `ToolCall`/
+`ToolReceipt` на receipt-tracked path несёт non-None run/attempt id,
+монотонный sequence и связанные approval/effect ids из авторитетных
+owners; integration-тест показывает partition двух параллельных attempts
+без перекрёстных событий.
+
 ## Recovery и rollback
 
-Frozen trace переоценивается идемпотентно; partial trace remains Interrupted; evaluator error typed failure; no unknown-effect retry.
-
-Rollback/disable сохраняет действующие policy и ранее записанные данные; destructive data cleanup требует отдельного migration contract.
+Frozen trace переоценивается идемпотентно; partial trace remains Interrupted; evaluator error typed failure; no unknown-effect retry. Общий rollback/disable и правила destructive data cleanup — в 184.0.
 
 ## Verification
 
-Integration: observed/wrong sequence/args, approval denied then effect, retries, cancellation, report idempotency, child partition.
+Integration: observed/wrong sequence/args, approval denied then effect, retries, cancellation, report idempotency, partition по benchmark run/attempt (для workflow-запусков — по workflow node attempt, см. Capture design).
 
 ## Release evidence
 

@@ -11,6 +11,13 @@
 возвращает те же SHA-256 bytes, что `canonical_hash`, но без префикса
 `sha256:`; отдельное поле, журнал или trace store не создаётся.
 
+Важно: сохраняется только формат, а не значения. Ранее записанные
+baseline-значения `tool_trace_digest` вычислялись по другому набору данных и
+не сравнимы с новым digest по структуре trace. Сравнение допускается только
+внутри одного baseline contract (см. «несовместимые baseline contracts не
+сравниваются» в 184.0 и compatibility path в 184.3); baseline promotion
+остаётся explicit Core action.
+
 ## Зависимости
 
 ### Блокирующие
@@ -23,13 +30,11 @@
 
 ## Recovery и rollback
 
-Partial/unknown events → Invalid/Interrupted; unknown schema/event не success. Hash только redacted canonical trace.
-
-Rollback/disable сохраняет действующие policy и ранее записанные данные; destructive data cleanup требует отдельного migration contract.
+Partial/unknown events → Invalid/Interrupted; unknown schema/event не success. Hash только redacted canonical trace. Общий rollback/disable и правила destructive data cleanup — в 184.0.
 
 ## Verification
 
-Unit: normalization/hash, legacy digest format and byte compatibility, args,
+Unit: normalization/hash, legacy digest format (значения сознательно не сравниваются со старыми baseline-значениями — только формат), args,
 order, approval binding, retry target linkage, terminal outcome consistency,
 bounds, unknown fields/status, stable reason-code serialization and incompatible
 versions.
@@ -40,6 +45,6 @@ versions.
 
 ## Критерии выхода
 
-- [x] Schema, stable reason codes and compatibility with old tool_trace_digest; no second trace store.
+- [x] Schema, stable reason codes и digest, совместимый по формату со старым `tool_trace_digest` (значения не сравнимы — см. выше); no second trace store.
 - [x] Внутренние ссылки разрешаются и git diff --check проходит.
-- [x] Canonical docs обновляются только после подтверждённого поведения.
+- [x] Canonical docs на момент закрытия этапа не обновлялись: поведение ещё не подтверждено (capture не подключён, см. 184.2); их обновление отложено до 184.2/184.4.

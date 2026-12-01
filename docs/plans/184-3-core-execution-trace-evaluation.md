@@ -1,10 +1,10 @@
 # План 184.3 — evohime-eval, Benchmark Matrix и CI diagnostics
 
-Статус: active implementation contract. Этап следует после [overview 184.0](./184-0-core-execution-trace-evaluation.md) и [этапа 184.2](./184-2-core-execution-trace-evaluation.md).
+Статус: planned, blocked by 184.2 — этап следует после [overview 184.0](./184-0-core-execution-trace-evaluation.md) и [этапа 184.2](./184-2-core-execution-trace-evaluation.md); реализация не начинается, пока критерии выхода 184.2 не выполнены.
 
 ## Scope и изменяемые контракты
 
-Расширить fixture schema и evohime-eval (каталог gates и режимы — [docs/evaluations.md](../evaluations.md)): static/deterministic/explicit real; добавить report refs/counts/hard failure в BenchmarkAttempt; bounded CI reason codes.
+Расширить fixture schema и evohime-eval (каталог gates и режимы — [docs/evaluations.md](../evaluations.md)): static/deterministic/explicit real; добавить report refs/counts/hard failure в BenchmarkAttempt; bounded CI reason codes; compatibility path для старых fixtures и baseline-ов с учётом несравнимости старых digest-значений (см. 184.0/184.1).
 
 ## Зависимости
 
@@ -18,9 +18,7 @@
 
 ## Recovery и rollback
 
-Schema mismatch/unavailable остаётся typed; real не заменяется другими modes.
-
-Rollback/disable сохраняет действующие policy и ранее записанные данные; destructive data cleanup требует отдельного migration contract.
+Schema mismatch/unavailable остаётся typed; real не заменяется другими modes. Общий rollback/disable и правила destructive data cleanup — в 184.0.
 
 ## Verification
 
