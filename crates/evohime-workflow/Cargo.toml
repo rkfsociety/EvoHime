@@ -22,3 +22,6 @@ thiserror = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt", "time"] }
 tracing = { workspace = true }
 tempfile = "3"
+jsonschema = "0.61"
+uuid = { version = "1", features = ["v4"] }
+evohime-local-storage = { path = "../evohime-local-storage" }

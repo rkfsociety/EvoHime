@@ -49,6 +49,15 @@ pub mod workflow_templates;
 /// Portable workflow package contract (pure packaging logic).
 #[allow(missing_docs)] // transitional: contracts moved from evohime-core
 pub mod workflow_package;
+/// Pure workflow runtime primitives: adapters, approvals, projections, stepping.
+#[allow(missing_docs)] // transitional: contracts moved from evohime-core
+pub mod workflow_runtime;
+/// Deterministic benchmark matrix types, runners and fixture executors.
+#[allow(missing_docs)] // transitional: contracts moved from evohime-core
+pub mod agent_benchmark_matrix;
+/// Bounded optimization lab over deterministic benchmark fixtures.
+#[allow(missing_docs)] // transitional: contracts moved from evohime-core
+pub mod workflow_optimization_lab;
 #[allow(dead_code)]
 pub(crate) mod batch_invocation_runtime;
 pub(crate) mod dependency_aware_task_graph;

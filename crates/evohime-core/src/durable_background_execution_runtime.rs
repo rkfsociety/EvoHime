@@ -97,83 +97,18 @@ fn overlap_policy(value: &str) -> contract::OverlapPolicy {
     }
 }
 
-fn background_schedule_slots(
-    spec: &contract::ScheduleSpec,
-    last_slot: Option<&str>,
-    now_ms: i64,
-    policy: contract::MissedFirePolicy,
-) -> Option<(i64, Vec<i64>)> {
-    let last = last_slot.and_then(|value| value.parse::<i64>().ok());
-    let latest = match spec {
-        contract::ScheduleSpec::OneShotAt { wake_at_ms } if now_ms >= *wake_at_ms => *wake_at_ms,
-        contract::ScheduleSpec::Interval {
-            every_ms,
-            first_at_ms,
-        } if now_ms >= *first_at_ms => (*first_at_ms)
-            .saturating_add(((now_ms - *first_at_ms) / *every_ms).saturating_mul(*every_ms)),
-        contract::ScheduleSpec::Cron {
-            minute,
-            hour,
-            timezone_minutes,
-        } => {
-            let local_minute = now_ms.div_euclid(60_000) + i64::from(*timezone_minutes);
-            let day_start = local_minute.div_euclid(1_440) * 1_440;
-            let target_local = day_start + i64::from(*hour) * 60 + i64::from(*minute);
-            let target_local = if target_local > local_minute {
-                target_local - 1_440
-            } else {
-                target_local
-            };
-            (target_local - i64::from(*timezone_minutes)) * 60_000
-        }
-        _ => return None,
-    };
-    if last.is_some_and(|value| value >= latest) {
-        return None;
-    }
-    let mut slots = match spec {
-        contract::ScheduleSpec::Interval {
-            every_ms,
-            first_at_ms,
-        } => {
-            let first = last.map_or(*first_at_ms, |value| value.saturating_add(*every_ms));
-            let count = (latest.saturating_sub(first) / *every_ms)
-                .saturating_add(1)
-                .max(0) as usize;
-            match policy {
-                contract::MissedFirePolicy::CatchUpBounded => {
-                    let start = count.saturating_sub(contract::MAX_CATCH_UP as usize);
-                    (start..count)
-                        .map(|index| first + index as i64 * *every_ms)
-                        .collect()
-                }
-                contract::MissedFirePolicy::Skip if count > 1 => Vec::new(),
-                _ => vec![latest],
-            }
-        }
-        _ => match policy {
-            contract::MissedFirePolicy::Skip if now_ms.saturating_sub(latest) > 60_000 => {
-                Vec::new()
-            }
-            _ => vec![latest],
-        },
-    };
-    slots.sort_unstable();
-    Some((latest, slots))
-}
-
 fn wait_condition_satisfied(
     c: &rusqlite::Connection,
-    condition: &contract::WaitCondition,
+    condition: &WaitCondition,
     now_ms: i64,
 ) -> bool {
     match condition {
-        contract::WaitCondition::WaitUntil { wake_at_ms } => now_ms >= *wake_at_ms,
-        contract::WaitCondition::WaitForDuration {
+        WaitCondition::WaitUntil { wake_at_ms } => now_ms >= *wake_at_ms,
+        WaitCondition::WaitForDuration {
             resolved_wake_at_ms,
             ..
         } => now_ms >= *resolved_wake_at_ms,
-        contract::WaitCondition::WaitForRunState {
+        WaitCondition::WaitForRunState {
             run_id,
             state,
             timeout_at_ms,
@@ -184,7 +119,7 @@ fn wait_condition_satisfied(
                 .is_some_and(|run| run.state == *state)
                 || timeout_at_ms.is_some_and(|timeout| now_ms >= timeout)
         }
-        contract::WaitCondition::WaitForHumanWorkItem {
+        WaitCondition::WaitForHumanWorkItem {
             work_item_id,
             timeout_at_ms,
         } => {
@@ -309,7 +244,7 @@ impl EventJournal {
             };
             let policy = missed_fire_policy(&schedule.missed_fire_policy);
             let Some((latest, slots)) =
-                background_schedule_slots(&spec, schedule.last_slot.as_deref(), now_ms, policy)
+                crate::durable_background_execution::background_schedule_slots(&spec, schedule.last_slot.as_deref(), now_ms, policy)
             else {
                 continue;
             };

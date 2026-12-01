@@ -1294,8 +1294,10 @@ name = "evohime-workflow"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "evohime-local-storage",
  "evohime-service-contract",
  "hex",
+ "jsonschema",
  "serde",
  "serde_json",
  "sha2",
@@ -1303,6 +1305,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+ "uuid",
 ]
 
 [[package]]
