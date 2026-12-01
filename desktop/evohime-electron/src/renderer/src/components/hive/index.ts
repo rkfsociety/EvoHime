@@ -20,12 +20,14 @@ export {
   type PulseLayout
 } from './pulse-layout'
 export {
+  buildClusterAccessRoutes,
   buildJourney,
   createPulseJourneyState,
   journeyActiveLine,
   journeyPulsePose,
   stepPulseJourneys,
   PULSE_LEG_SECONDS,
+  type ClusterAccessRoutes,
   type PulseJourney,
   type PulseJourneyState
 } from './pulse-journeys'

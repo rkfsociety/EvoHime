@@ -46,6 +46,8 @@ export interface PulseJourneyState {
   readonly journeys: Map<string, PulseJourney>
   /** Одноразово завершившиеся dispatch'ы (полный цикл пройден). */
   readonly completed: Set<string>
+  /** Кеш маршрутов «агент → модуль»: перестраивается при смене мира/раскладки. */
+  routes?: { readonly world: HoneycombWorldState; readonly layout: PulseCityLayout; readonly bundle: ClusterAccessRoutes }
 }
 
 export function createPulseJourneyState(): PulseJourneyState {
@@ -57,13 +59,63 @@ function pointOf(x: number, y: number): { x: number; y: number } {
 }
 
 /**
- * Путь «агент → кластер». Конечная точка — кружок конкретного модуля внутри
- * кластера (линия заходит внутрь кластера до края кружка модуля, с зазором).
- * Прямая линия — если она ничего не пересекает (чужие лучи «королева ↔ агент»
- * и чужие кластеры); иначе — плавная дуга: сплайн от луча агента с доворотом
- * на орбиту кластера и проход по орбите к углу кластера (пересечений дуга
- * не создаёт: у каждой группы агентов — свой угловой промежуток, кластеры
- * ставятся в промежутки групп).
+ * Готовые маршруты «агент → модуль кластера» для всех активных файловых
+ * поездок. Строятся одним проходом: каждая следующая линия обходит уже
+ * проведённые, поэтому линии не пересекаются между собой.
+ */
+export interface ClusterAccessRoutes {
+  /** Путь «туда» по id поездки (dispatch). */
+  readonly byDispatch: ReadonlyMap<string, readonly { x: number; y: number }[]>
+  /** Путь по id агента (у агента не больше одной активной файловой поездки). */
+  readonly byAgent: ReadonlyMap<string, readonly { x: number; y: number }[]>
+}
+
+/** Дополнительные радиусы дуг-обходов вокруг орбиты кластеров. */
+const ARC_EXTRA_RADII = [0, 70, 140, 220]
+
+/**
+ * Строит все маршруты «агент → модуль» одного города одним проходом.
+ * Порядок — по естественному порядку агентов; каждый следующий путь
+ * учитывает уже проведённые линии как препятствия (пересечения запрещены).
+ */
+export function buildClusterAccessRoutes(
+  world: HoneycombWorldState,
+  layout: PulseCityLayout
+): ClusterAccessRoutes {
+  const byDispatch = new Map<string, { x: number; y: number }[]>()
+  const byAgent = new Map<string, { x: number; y: number }[]>()
+  const routed: { x: number; y: number }[][] = []
+
+  const agentOrder = new Map(layout.agents.map((agent, index) => [agent.id, index] as const))
+  const fileDispatches = world.activeDispatches
+    .filter((dispatch) => dispatch.cargo === 'file_access' && dispatch.cityId === layout.city.id)
+    .sort(
+      (a, b) => (agentOrder.get(a.agentId) ?? 9999) - (agentOrder.get(b.agentId) ?? 9999)
+    )
+
+  for (const dispatch of fileDispatches) {
+    const cluster = resolveDispatchCluster(layout, dispatch)
+    const agent = layout.agents.find((candidate) => candidate.id === dispatch.agentId)
+    if (!cluster || !agent) continue
+    const module = dispatchTargetModule(cluster, dispatch)
+    const offset = module
+      ? clusterModuleOffset(cluster, cluster.modules.indexOf(module))
+      : { x: 0, y: 0 }
+    const target = { x: cluster.x + offset.x, y: cluster.y + offset.y }
+    const path = clusterAccessPath(layout, agent, cluster, target, module?.id ?? null, routed)
+    routed.push(path)
+    byDispatch.set(dispatch.id, path)
+    if (!byAgent.has(dispatch.agentId)) byAgent.set(dispatch.agentId, path)
+  }
+
+  return { byDispatch, byAgent }
+}
+
+/**
+ * Путь «агент → кластер»: конечная точка — кружок целевого модуля (с зазором),
+ * форма — первая чистая из кандидатов: прямая; прямая с радиальным заходом
+ * к модулю снаружи кластера; дуги-обходы по орбите с увеличивающимся радиусом.
+ * Если чистых нет, берётся кандидат с наименьшим суммарным нарушением.
  */
 export function clusterAccessPath(
   layout: PulseCityLayout,
@@ -76,17 +128,81 @@ export function clusterAccessPath(
     orbitRadius: number
     radius: number
   },
-  target: { x: number; y: number } = { x: cluster.x, y: cluster.y }
+  target: { x: number; y: number } = { x: cluster.x, y: cluster.y },
+  targetModuleId: string | null = null,
+  routed: readonly (readonly { x: number; y: number }[])[] = []
 ): { x: number; y: number }[] {
-  const straight = [pointOf(agent.x, agent.y), pointOf(target.x, target.y)]
-  if (!accessPathBlocked(layout, agent, cluster, straight[0]!, straight[1]!)) {
-    return straight
+  const candidates: { x: number; y: number }[][] = []
+  candidates.push([pointOf(agent.x, agent.y), pointOf(target.x, target.y)])
+
+  const dx = target.x - cluster.x
+  const dy = target.y - cluster.y
+  const offsetLength = Math.hypot(dx, dy)
+  if (offsetLength > 1e-6) {
+    // Радиальный заход: к границе кластера на луче «центр кластера → модуль»,
+    // затем по этому лучу к кружку модуля.
+    const gate = pointOf(
+      cluster.x + (dx / offsetLength) * (cluster.radius + 12),
+      cluster.y + (dy / offsetLength) * (cluster.radius + 12)
+    )
+    candidates.push([pointOf(agent.x, agent.y), gate, pointOf(target.x, target.y)])
   }
+
+  // Мягкие дуги-обходы вбок: скользят между препятствиями, когда прямая
+  // задевает чужой кружок или чужой кластер, а полная орбитальная дуга
+  // слишком крутая.
+  const straightLength = Math.max(1, Math.hypot(target.x - agent.x, target.y - agent.y))
+  const normalX = -(target.y - agent.y) / straightLength
+  const normalY = (target.x - agent.x) / straightLength
+  for (const side of [1, -1] as const) {
+    const bow = 44 * side
+    candidates.push(
+      sampleQuadraticBezier(
+        pointOf(agent.x, agent.y),
+        pointOf(
+          (agent.x + target.x) / 2 + normalX * bow,
+          (agent.y + target.y) / 2 + normalY * bow
+        ),
+        pointOf(target.x, target.y),
+        16
+      )
+    )
+  }
+
+  for (const extra of ARC_EXTRA_RADII) {
+    candidates.push(orbitArcCandidate(agent, cluster, target, extra))
+  }
+
+  let best = candidates[0]!
+  let bestPenalty = accessPenalty(layout, agent, cluster, targetModuleId, best, routed)
+  for (let index = 1; index < candidates.length && bestPenalty > 0; index += 1) {
+    const candidate = candidates[index]!
+    const penalty = accessPenalty(layout, agent, cluster, targetModuleId, candidate, routed)
+    if (penalty < bestPenalty) {
+      bestPenalty = penalty
+      best = candidate
+    }
+  }
+  // Линия заканчивается на краю кружка модуля, а не в его центре.
+  return targetModuleId ? trimPathEnd(best, PULSE_MODULE_RADIUS + 3) : best
+}
+
+/**
+ * Дуга-обход: сплайн от агента по его лучу с доворотом касательно орбиты,
+ * проход по орбите (с увеличенным радиусом `extra`) до угла кластера,
+ * затем конечный отрезок к цели.
+ */
+function orbitArcCandidate(
+  agent: { x: number; y: number; angle: number },
+  cluster: { x: number; y: number; angle: number; orbitRadius: number },
+  target: { x: number; y: number },
+  extra: number
+): { x: number; y: number }[] {
   const tau = Math.PI * 2
+  const orbit = cluster.orbitRadius + extra
   let delta = (cluster.angle - agent.angle) % tau
   if (delta > Math.PI) delta -= tau
   if (delta < -Math.PI) delta += tau
-  const orbit = cluster.orbitRadius
   const entry = pointOf(Math.cos(agent.angle) * orbit, Math.sin(agent.angle) * orbit)
   // Сплайн выхода: из агента строго по лучу, с доворотом касательно орбите.
   const reach = 0.45 * Math.max(1, Math.hypot(entry.x - agent.x, entry.y - agent.y))
@@ -98,52 +214,68 @@ export function clusterAccessPath(
     pointOf(agent.x + Math.cos(agent.angle) * reach, agent.y + Math.sin(agent.angle) * reach),
     pointOf(entry.x - tangentX * reach, entry.y - tangentY * reach),
     entry,
-    14
+    12
   )
   if (Math.abs(delta) > 1e-3) {
-    const steps = Math.max(2, Math.ceil(Math.abs(delta) / 0.12))
+    const steps = Math.min(48, Math.max(2, Math.ceil(Math.abs(delta) / 0.18)))
     for (let i = 1; i <= steps; i += 1) {
       const angle = agent.angle + delta * (i / steps)
       points.push(pointOf(Math.cos(angle) * orbit, Math.sin(angle) * orbit))
     }
-    points.push(pointOf(target.x, target.y))
-  } else {
-    points.push(pointOf(target.x, target.y))
   }
+  points.push(pointOf(target.x, target.y))
   return points
 }
 
 /**
- * Пересекает ли прямая «агент → кластер» чужие пути: лучи «королева ↔ агент»
- * других агентов и круги чужих кластеров. Касания в общих концах и старт на
- * собственном луче пересечением не считаются.
+ * Штраф пути: пересечения с лучами «королева ↔ агент» (1000), с уже
+ * проведёнными линиями (10000), глубина захода в чужие кластеры и в чужие
+ * кружки-модули (10 за пиксель). 0 — путь чистый.
  */
-function accessPathBlocked(
+function accessPenalty(
   layout: PulseCityLayout,
   agent: { id: string },
-  cluster: { id: string; radius: number },
-  from: { x: number; y: number },
-  to: { x: number; y: number }
-): boolean {
+  cluster: { id: string },
+  targetModuleId: string | null,
+  points: readonly { x: number; y: number }[],
+  routed: readonly (readonly { x: number; y: number }[])[]
+): number {
+  let penalty = 0
   const queen = pointOf(layout.centerX, layout.centerY)
-  for (const other of layout.agents) {
-    if (other.id === agent.id) continue
-    if (
-      segmentsCross(from, to, queen, pointOf(other.x, other.y))
-    ) {
-      return true
+  for (let i = 1; i < points.length; i += 1) {
+    const from = points[i - 1]!
+    const to = points[i]!
+    for (const other of layout.agents) {
+      if (other.id === agent.id) continue
+      if (segmentsCross(from, to, queen, pointOf(other.x, other.y))) penalty += 1000
+    }
+    for (const otherCluster of layout.clusters) {
+      if (otherCluster.id === cluster.id) continue
+      const distance = pointSegmentDistance(pointOf(otherCluster.x, otherCluster.y), from, to)
+      penalty += Math.max(0, otherCluster.radius + 12 - distance) * 10
+    }
+    for (const otherCluster of layout.clusters) {
+      for (let index = 0; index < otherCluster.modules.length; index += 1) {
+        const module = otherCluster.modules[index]!
+        if (module.id === targetModuleId) continue
+        const offset = clusterModuleOffset(otherCluster, index)
+        const distance = pointSegmentDistance(
+          pointOf(otherCluster.x + offset.x, otherCluster.y + offset.y),
+          from,
+          to
+        )
+        penalty += Math.max(0, PULSE_MODULE_RADIUS + 6 - distance) * 10
+      }
+    }
+    for (const otherPath of routed) {
+      for (let j = 1; j < otherPath.length; j += 1) {
+        if (segmentsCross(from, to, otherPath[j - 1]!, otherPath[j]!)) {
+          penalty += 10000
+        }
+      }
     }
   }
-  for (const otherCluster of layout.clusters) {
-    if (otherCluster.id === cluster.id) continue
-    const distance = pointSegmentDistance(
-      pointOf(otherCluster.x, otherCluster.y),
-      from,
-      to
-    )
-    if (distance < otherCluster.radius + 12) return true
-  }
-  return false
+  return penalty
 }
 
 /** Строгое пересечение отрезков (касания в концах не считаются). */
@@ -180,9 +312,27 @@ function pointSegmentDistance(
   return Math.hypot(p.x - (a.x + abx * t), p.y - (a.y + aby * t))
 }
 
-/** Точки кубической кривой Безье (равномерно по параметру). */
-function sampleCubicBezier(
+/** Точки квадратичной кривой Безье (равномерно по параметру). */
+function sampleQuadraticBezier(
   p0: { x: number; y: number },
+  p1: { x: number; y: number },
+  p2: { x: number; y: number },
+  steps: number
+): { x: number; y: number }[] {
+  const points: { x: number; y: number }[] = []
+  for (let i = 0; i <= steps; i += 1) {
+    const t = i / steps
+    const u = 1 - t
+    points.push(pointOf(
+      u * u * p0.x + 2 * u * t * p1.x + t * t * p2.x,
+      u * u * p0.y + 2 * u * t * p1.y + t * t * p2.y
+    ))
+  }
+  return points
+}
+
+/** Точки кубической кривой Безье (равномерно по параметру). */
+function sampleCubicBezier(  p0: { x: number; y: number },
   p1: { x: number; y: number },
   p2: { x: number; y: number },
   p3: { x: number; y: number },
@@ -224,7 +374,8 @@ function trimPathEnd(
   return [...path.slice(0, -1), pointOf(prev.x + dx * t, prev.y + dy * t)]
 }
 
-/** Делит путь на плечи суммарной длительностью durationSec, пропорционально длине. */function legsFromPath(
+/** Делит путь на плечи суммарной длительностью durationSec, пропорционально длине. */
+function legsFromPath(
   points: readonly { x: number; y: number }[],
   durationSec: number
 ): { readonly kind: PulseLegKind; readonly from: { x: number; y: number }; readonly to: { x: number; y: number }; readonly durationSec: number }[] {
@@ -252,29 +403,35 @@ function trimPathEnd(
  */
 export function buildJourney(
   dispatch: HoneycombVehicleDispatch,
-  layout: PulseCityLayout
+  layout: PulseCityLayout,
+  routes?: ClusterAccessRoutes
 ): PulseJourney | null {
   const agent = layout.agents.find((a) => a.id === dispatch.agentId)
   if (!agent) return null
   const queen = pointOf(layout.centerX, layout.centerY)
 
   if (dispatch.cargo === 'file_access') {
-    const cluster = resolveDispatchCluster(layout, dispatch)
-    if (!cluster) return null
-    // Линия ведёт к конкретному модулю внутри кластера; если модуль
-    // определить не удалось — к центру кластера (как раньше).
-    const module = dispatchTargetModule(cluster, dispatch)
-    const target = module
-      ? clusterModuleOffset(cluster, cluster.modules.indexOf(module))
-      : { x: 0, y: 0 }
-    const trim = module ? PULSE_MODULE_RADIUS + 3 : 0
-    const forward = trimPathEnd(
-      clusterAccessPath(layout, agent, cluster, {
-        x: cluster.x + target.x,
-        y: cluster.y + target.y
-      }),
-      trim
-    )
+    // Маршрут берётся из общего набора (построен с учётом непересечения
+    // всех линий); без набора — строится одиночно.
+    const routed = routes?.byDispatch.get(dispatch.id)
+    let forward: { x: number; y: number }[]
+    if (routed) {
+      forward = [...routed]
+    } else {
+      const cluster = resolveDispatchCluster(layout, dispatch)
+      if (!cluster) return null
+      const module = dispatchTargetModule(cluster, dispatch)
+      const offset = module
+        ? clusterModuleOffset(cluster, cluster.modules.indexOf(module))
+        : { x: 0, y: 0 }
+      forward = clusterAccessPath(
+        layout,
+        agent,
+        cluster,
+        { x: cluster.x + offset.x, y: cluster.y + offset.y },
+        module?.id ?? null
+      )
+    }
     const backward = [...forward].reverse()
     return {
       dispatchId: dispatch.id,
@@ -340,7 +497,12 @@ export function stepPulseJourneys(
   layout: PulseCityLayout,
   dtSec: number,
   timeScale: number,
-  options: { readonly oneShot?: boolean; readonly onArrived?: (dispatchId: string) => void } = {}
+  options: {
+    readonly oneShot?: boolean;
+    readonly onArrived?: (dispatchId: string) => void;
+    /** Готовые маршруты (сцена строит их один раз на смену мира и передаёт сюда). */
+    readonly routes?: ClusterAccessRoutes
+  } = {}
 ): readonly string[] {
   const arrivals: string[] = []
   if (world.paused) {
@@ -357,12 +519,22 @@ export function stepPulseJourneys(
     if (!activeById.has(completedId)) state.completed.delete(completedId)
   }
 
+  // Маршруты «агент → модуль»: либо переданы сценой, либо кешируются до смены
+  // мира или раскладки; каждая линия обходит уже проведённые.
+  let routes = options.routes
+  if (!routes) {
+    if (!state.routes || state.routes.world !== world || state.routes.layout !== layout) {
+      state.routes = { world, layout, bundle: buildClusterAccessRoutes(world, layout) }
+    }
+    routes = state.routes.bundle
+  }
+
   const scale = Math.min(20, Math.max(1, timeScale))
   for (const dispatch of world.activeDispatches) {
     if (options.oneShot && state.completed.has(dispatch.id)) continue
     let journey = state.journeys.get(dispatch.id)
     if (!journey) {
-      const built = buildJourney(dispatch, layout)
+      const built = buildJourney(dispatch, layout, routes)
       if (!built) continue
       state.journeys.set(dispatch.id, built)
       journey = built
@@ -401,7 +573,7 @@ export function stepPulseJourneys(
   for (const journey of state.journeys.values()) {
     const dispatch = activeById.get(journey.dispatchId)
     if (!dispatch) continue
-    const rebuilt = buildJourney(dispatch, layout)
+    const rebuilt = buildJourney(dispatch, layout, routes)
     if (rebuilt && rebuilt.legs.length > 0) {
       journey.legs = rebuilt.legs
       journey.path = [...rebuilt.path]

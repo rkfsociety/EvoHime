@@ -82,6 +82,11 @@ export interface PulseClusterNode {
   orbitRadius: number
   /** Агенты, которые в данный момент читают этот кластер. */
   accessAgentIds: readonly string[]
+  /**
+   * Поворот кольца модулей внутри кластера: целевые модули разворачиваются
+   * навстречу своим агентам, чтобы прямые линии входили без задевания соседей.
+   */
+  moduleRotation: number
 }
 
 export interface PulseCityLayout {
@@ -115,19 +120,54 @@ const MAX_CLUSTER_MODULES = 6
 /** Радиус кружка модуля внутри кластера. */
 export const PULSE_MODULE_RADIUS = 12
 
+/** Базовый поворот кольца модулей кластера без активных агентов. */
+const DEFAULT_MODULE_ROTATION = Math.PI / 6
+
 /**
- * Локальное смещение модуля внутри кластера: кружки расположены по кругу
- * от центра кластера. Единственный источник формулы — сцена и маршруты
- * пульсов используют её, чтобы линии заканчивались точно на кружке модуля.
+ * Локальное смещение модуля внутри кластера: кружки расположены по кругу от
+ * центра кластера с поворотом `moduleRotation`. Единственный источник
+ * формулы — сцена и маршруты пульсов используют её, чтобы линии заканчивались
+ * точно на кружке модуля.
  */
 export function clusterModuleOffset(
-  cluster: { readonly modules: readonly unknown[]; readonly radius: number },
+  cluster: {
+    readonly modules: readonly unknown[]
+    readonly radius: number
+    readonly moduleRotation?: number
+  },
   moduleIndex: number
 ): { x: number; y: number } {
   const angle =
-    (moduleIndex / Math.max(1, cluster.modules.length)) * Math.PI * 2 + Math.PI / 6
+    (moduleIndex / Math.max(1, cluster.modules.length)) * Math.PI * 2 +
+    (cluster.moduleRotation ?? DEFAULT_MODULE_ROTATION)
   const distance = cluster.radius * 0.52
   return { x: Math.cos(angle) * distance, y: Math.sin(angle) * distance }
+}
+
+/**
+ * Поворот кольца модулей, разворачивающий целевые модули навстречу агентам.
+ * Для каждого доступа желаемый угол модуля — направление от центра кластера
+ * на его агента; выбирается один поворот, минимизирующий суммарное угловое
+ * отклонение (круговое среднее).
+ */
+export function chooseModuleRotation(
+  moduleCount: number,
+  accesses: readonly { readonly moduleIndex: number; readonly desiredAngle: number }[]
+): number {
+  if (moduleCount === 0 || accesses.length === 0) return DEFAULT_MODULE_ROTATION
+  let sumSin = 0
+  let sumCos = 0
+  for (const access of accesses) {
+    const baseAngle = (access.moduleIndex / moduleCount) * Math.PI * 2
+    const diff = access.desiredAngle - baseAngle
+    sumSin += Math.sin(diff)
+    sumCos += Math.cos(diff)
+  }
+  const mean = Math.atan2(sumSin, sumCos)
+  // Возвращаем среднее, но без потери базового сдвига: базовый угол модуля
+  // уже учтён в формуле выше, поэтому прибавлять DEFAULT не нужно — среднее
+  // само является искомым поворотом кольца.
+  return Number.isFinite(mean) ? mean : DEFAULT_MODULE_ROTATION
 }
 
 /**
@@ -202,7 +242,8 @@ function toClusterNode(
   group: ClusterGroup,
   angle: number,
   orbitRadius: number,
-  accessAgentIds: readonly string[]
+  accessAgentIds: readonly string[],
+  moduleRotation: number = DEFAULT_MODULE_ROTATION
 ): PulseClusterNode {
   return {
     id: group.id,
@@ -215,7 +256,8 @@ function toClusterNode(
     y: Math.sin(angle) * orbitRadius,
     radius: clusterRadius(group),
     orbitRadius,
-    accessAgentIds
+    accessAgentIds,
+    moduleRotation
   }
 }
 
@@ -258,9 +300,10 @@ export function buildPrimaryPulseLayout(city: HoneycombCity, world: HoneycombWor
   const groups = groupModulesIntoClusters(city)
   const groupById = new Map(groups.map((g) => [g.id, g] as const))
 
-  // Кому какой кластер сейчас нужен.
+  // Кому какой кластер сейчас нужен (и какой модуль в нём целевой).
   const accessByAgent = new Map<string, string>()
   const agentsByGroup = new Map<string, string[]>()
+  const moduleIndexByAgent = new Map<string, number>()
   for (const dispatch of fileDispatchesOf(world)) {
     if (dispatch.cityId !== city.id) continue
     if (accessByAgent.has(dispatch.agentId)) continue
@@ -269,6 +312,7 @@ export function buildPrimaryPulseLayout(city: HoneycombCity, world: HoneycombWor
     const group = groups.find((candidate) => candidate.modules.some((m) => m.id === module.id))
     if (!group) continue
     accessByAgent.set(dispatch.agentId, group.id)
+    moduleIndexByAgent.set(dispatch.agentId, group.modules.findIndex((m) => m.id === module.id))
     const list = agentsByGroup.get(group.id) ?? []
     list.push(dispatch.agentId)
     agentsByGroup.set(group.id, list)
@@ -354,8 +398,26 @@ export function buildPrimaryPulseLayout(city: HoneycombCity, world: HoneycombWor
       orbitRadius += PULSE_CLUSTER_RING_STEP
     }
     placedOrbits.push({ angle, radius: orbitRadius, blobRadius })
+    // Поворот кольца модулей: целевые модули разворачиваются навстречу
+    // своим агентам — прямые линии входят в кластер радиально, не задевая
+    // соседние кружки.
+    const clusterX = Math.cos(angle) * orbitRadius
+    const clusterY = Math.sin(angle) * orbitRadius
+    const accesses = (agentsByGroup.get(groupId) ?? [])
+      .filter((agentId) => (moduleIndexByAgent.get(agentId) ?? -1) >= 0)
+      .map((agentId) => {
+        const agent = agentById.get(agentId)
+        return {
+          moduleIndex: moduleIndexByAgent.get(agentId) ?? 0,
+          desiredAngle: Math.atan2(
+            (agent?.y ?? 0) - clusterY,
+            (agent?.x ?? 0) - clusterX
+          )
+        }
+      })
+    const moduleRotation = chooseModuleRotation(group.modules.length, accesses)
     clusters.push(
-      toClusterNode(group, angle, orbitRadius, agentsByGroup.get(groupId) ?? [])
+      toClusterNode(group, angle, orbitRadius, agentsByGroup.get(groupId) ?? [], moduleRotation)
     )
     const memberSlots = (agentsByGroup.get(groupId) ?? []).map(
       (id) => Math.round(((angleById.get(id) ?? 0) + Math.PI / 2) / slotStep)

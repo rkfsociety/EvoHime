@@ -10,15 +10,65 @@ import {
 } from './pulse-layout'
 import {
   clusterAccessPath,
+  buildClusterAccessRoutes,
   createPulseJourneyState,
   journeyActiveLine,
   journeyPulsePose,
   stepPulseJourneys,
+  type ClusterAccessRoutes,
   type PulseJourneyState
 } from './pulse-journeys'
 
 export const MIN_CAMERA_ZOOM = 0.28
 export const MAX_CAMERA_ZOOM = 2.6
+
+/** Длительность плавного перетекания линий при перестройке маршрутов, мс. */
+const ACCESS_LINE_TRANSITION_MS = 600
+
+/**
+ * Плавно переводит старую линию в новую: обе выборки по длине дуги,
+ * интерполяция по точкам. Нужно при перестройке маршрутов (смена числа
+ * агентов/поездок), чтобы линии не «моргали», а перетекали.
+ */
+function lerpPolylines(
+  from: readonly { x: number; y: number }[],
+  to: readonly { x: number; y: number }[],
+  t: number
+): { x: number; y: number }[] {
+  const sample = (
+    path: readonly { x: number; y: number }[],
+    fraction: number
+  ): { x: number; y: number } => {
+    if (path.length === 1) return path[0]!
+    let total = 0
+    const lengths: number[] = []
+    for (let i = 1; i < path.length; i += 1) {
+      const len = Math.hypot(path[i]!.x - path[i - 1]!.x, path[i]!.y - path[i - 1]!.y)
+      lengths.push(len)
+      total += len
+    }
+    let remaining = fraction * total
+    for (let i = 0; i < lengths.length; i += 1) {
+      if (remaining <= lengths[i]! || i === lengths.length - 1) {
+        const local = lengths[i]! < 1e-9 ? 0 : Math.min(1, remaining / lengths[i]!)
+        const a = path[i]!
+        const b = path[i + 1]!
+        return { x: a.x + (b.x - a.x) * local, y: a.y + (b.y - a.y) * local }
+      }
+      remaining -= lengths[i]!
+    }
+    return path[path.length - 1]!
+  }
+  const steps = 40
+  const points: { x: number; y: number }[] = []
+  for (let i = 0; i <= steps; i += 1) {
+    const fraction = i / steps
+    const a = sample(from, fraction)
+    const b = sample(to, fraction)
+    points.push({ x: a.x + (b.x - a.x) * t, y: a.y + (b.y - a.y) * t })
+  }
+  return points
+}
 
 export interface HiveCityAgentHint {
   readonly id: string
@@ -153,6 +203,13 @@ export function HivePulseScene({
   const clusterPosesRef = useRef<Map<string, AnimatedPose>>(new Map())
   const agentPosesRef = useRef<Map<string, AnimatedPose>>(new Map())
   const journeysRef = useRef<PulseJourneyState>(createPulseJourneyState())
+  const accessRoutesRef = useRef<{
+    world: HoneycombWorldState
+    layout: PulseCityLayout
+    bundle: ClusterAccessRoutes
+    prevBundle: ClusterAccessRoutes | null
+    transitionUntil: number
+  } | null>(null)
   const worldRef = useRef(world)
   const effectiveRef = useRef<PulseLayout | null>(null)
   const layoutRef = useRef(layout)
@@ -314,13 +371,52 @@ export function HivePulseScene({
       effectiveRef.current = { primary: effectivePrimary, secondary: effectiveSecondary }
 
       // Пульсы.
+      // Маршруты «агент → модуль»: строятся один раз на смену мира по
+      // статической раскладке (каждая линия обходит уже проведённые);
+      // при перестройке линии плавно перетекают из старых в новые.
+      let access = accessRoutesRef.current
+      if (!access || access.world !== currentWorld || access.layout !== currentLayout.primary) {
+        access = {
+          world: currentWorld,
+          layout: currentLayout.primary,
+          bundle: buildClusterAccessRoutes(currentWorld, currentLayout.primary),
+          prevBundle: access?.bundle ?? null,
+          transitionUntil: now + ACCESS_LINE_TRANSITION_MS
+        }
+        accessRoutesRef.current = access
+      }
+      const transitioning = access.prevBundle !== null && now < access.transitionUntil
+      const transitionT = transitioning
+        ? Math.min(1, Math.max(0, 1 - (access.transitionUntil - now) / ACCESS_LINE_TRANSITION_MS))
+        : 1
+      const accessLine = (path: readonly { x: number; y: number }[], agentId: string): readonly { x: number; y: number }[] => {
+        const prev = transitioning ? access.prevBundle?.byAgent.get(agentId) : undefined
+        return prev ? lerpPolylines(prev, path, transitionT) : path
+      }
+      const activeRoutes: ClusterAccessRoutes = transitioning
+        ? {
+            byDispatch: new Map(
+              [...access.bundle.byDispatch].map(([id, path]) => {
+                const agentId = currentWorld.activeDispatches.find((d) => d.id === id)?.agentId ?? ''
+                return [id, accessLine(path, agentId)] as const
+              })
+            ),
+            byAgent: new Map(
+              [...access.bundle.byAgent].map(([agentId, path]) => [agentId, accessLine(path, agentId)] as const)
+            )
+          }
+        : access.bundle
       const arrivals = stepPulseJourneys(
         journeysRef.current,
         currentWorld,
         effectivePrimary,
         dtSec,
         currentScale,
-        { oneShot: oneShotRef.current, onArrived: (id) => onDispatchArrivedRef.current?.(id) }
+        {
+          oneShot: oneShotRef.current,
+          onArrived: (id) => onDispatchArrivedRef.current?.(id),
+          routes: activeRoutes
+        }
       )
       void arrivals
 
@@ -400,14 +496,16 @@ export function HivePulseScene({
           )
         }
 
-        // Постоянные линии связи «агент ↔ кластер»: луч + дуга по орбите,
-        // в цвете агента; видно, какой агент к какому кластеру подключён.
+        // Постоянные линии связи «агент ↔ кластер»: ведут к кружку целевого
+        // модуля (тот же маршрут, что и у пульса), в цвете агента; видно,
+        // какой агент к какому кластеру и модулю подключён.
         for (const cluster of cityLayout.clusters) {
           if (cluster.accessAgentIds.length === 0) continue
           for (const agentId of cluster.accessAgentIds) {
             const agent = cityLayout.agents.find((a) => a.id === agentId)
             if (!agent) continue
-            const accessPath = clusterAccessPath(cityLayout, agent, cluster)
+            const routed = activeRoutes.byAgent.get(agentId)
+            const accessPath = routed ?? clusterAccessPath(cityLayout, agent, cluster)
             ctx.beginPath()
             ctx.moveTo(accessPath[0]!.x, accessPath[0]!.y)
             for (let i = 1; i < accessPath.length; i += 1) {
