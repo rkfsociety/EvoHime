@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { HoneycombModuleNode, HoneycombWorldState } from '@shared/hive-city-map'
 import {
   buildPulseLayout,
+  clusterModuleOffset,
   ROLE_COLORS,
   type PulseCityLayout,
   type PulseLayout
@@ -213,11 +214,10 @@ export function HivePulseScene({
         for (const cluster of cityLayout.clusters) {
           if (check(cluster.x, cluster.y, cluster.radius)) {
             for (const module of cluster.modules) {
-              const moduleAngle =
-                (cluster.modules.indexOf(module) / Math.max(1, cluster.modules.length)) * Math.PI * 2
-              const mx = cluster.x + Math.cos(moduleAngle) * (cluster.radius * 0.55)
-              const my = cluster.y + Math.sin(moduleAngle) * (cluster.radius * 0.55)
-              if (check(mx, my, 22)) return { kind: 'module', id: module.id }
+              const offset = clusterModuleOffset(cluster, cluster.modules.indexOf(module))
+              if (check(cluster.x + offset.x, cluster.y + offset.y, 22)) {
+                return { kind: 'module', id: module.id }
+              }
             }
             return { kind: 'cluster', id: cluster.id }
           }
@@ -518,13 +518,12 @@ export function HivePulseScene({
           ctx.strokeStyle = anchored ? 'rgba(251, 146, 60, 0.55)' : 'rgba(100, 116, 139, 0.4)'
           ctx.stroke()
 
-          // Модули кластера — соты-чипы внутри.
+          // Модули кластера — соты-чипы внутри (позиции — clusterModuleOffset).
           const modules = cluster.modules
           modules.forEach((module, index) => {
-            const moduleAngle =
-              (index / Math.max(1, modules.length)) * Math.PI * 2 + Math.PI / 6
-            const mx = Math.cos(moduleAngle) * (cluster.radius * 0.52)
-            const my = Math.sin(moduleAngle) * (cluster.radius * 0.52)
+            const offset = clusterModuleOffset(cluster, index)
+            const mx = offset.x
+            const my = offset.y
             ctx.beginPath()
             ctx.arc(mx, my, 12, 0, Math.PI * 2)
             ctx.fillStyle = '#132039'

@@ -3,10 +3,12 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import {
+  clusterModuleOffset,
   HivePulseScene,
   MAX_CAMERA_ZOOM,
   MIN_CAMERA_ZOOM,
   PULSE_LEG_SECONDS,
+  PULSE_MODULE_RADIUS,
   buildJourney,
   buildPulseLayout,
   createPulseJourneyState,
@@ -188,11 +190,24 @@ describe('pulse layout (кластеры без пересечений)', () => 
       const path = journey!.path
       expect(path.length).toBeGreaterThanOrEqual(2)
       if (path.length === 2) {
-        // Прямая проведена от агента к кластеру и ничего не пересекает.
+        // Прямая проведена от агента к кружку целевого модуля внутри
+        // кластера и ничего не пересекает.
         expect(path[0]!.x).toBeCloseTo(agent!.x, 6)
         expect(path[0]!.y).toBeCloseTo(agent!.y, 6)
-        expect(path[1]!.x).toBeCloseTo(cluster!.x, 6)
-        expect(path[1]!.y).toBeCloseTo(cluster!.y, 6)
+        const module = cluster!.modules.find((m) => m.id === dispatch.toNodeId)
+        expect(module).toBeDefined()
+        const offset = clusterModuleOffset(cluster!, cluster!.modules.indexOf(module!))
+        const moduleX = cluster!.x + offset.x
+        const moduleY = cluster!.y + offset.y
+        // Конец пути — на краю кружка модуля (зазор PULSE_MODULE_RADIUS + 3).
+        expect(Math.hypot(path[1]!.x - moduleX, path[1]!.y - moduleY)).toBeCloseTo(
+          PULSE_MODULE_RADIUS + 3,
+          0
+        )
+        // И заведомо внутри круга кластера, а не в его центре.
+        expect(Math.hypot(path[1]!.x - cluster!.x, path[1]!.y - cluster!.y)).toBeLessThan(
+          cluster!.radius
+        )
         straightChecked += 1
       } else {
         // Дуга-обход: есть промежуточные точки на орбите кластера.

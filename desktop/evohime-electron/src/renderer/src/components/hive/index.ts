@@ -8,9 +8,12 @@ export {
 } from './HivePulseScene'
 export {
   buildPulseLayout,
+  clusterModuleOffset,
+  dispatchTargetModule,
   groupModulesIntoClusters,
   resolveDispatchCluster,
   CARGO_COLORS,
+  PULSE_MODULE_RADIUS,
   ROLE_COLORS,
   type PulseCityLayout,
   type PulseClusterNode,

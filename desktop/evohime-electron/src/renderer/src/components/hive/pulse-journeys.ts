@@ -14,7 +14,7 @@
 
 import type { HoneycombVehicleDispatch, HoneycombWorldState } from '@shared/hive-city-map'
 import type { PulseCityLayout, PulseClusterNode } from './pulse-layout'
-import { resolveDispatchCluster } from './pulse-layout'
+import { PULSE_MODULE_RADIUS, clusterModuleOffset, dispatchTargetModule, resolveDispatchCluster } from './pulse-layout'
 
 /** Минимальная длительность одного плеча пульса, секунд. */
 export const PULSE_LEG_SECONDS = 1
@@ -57,11 +57,13 @@ function pointOf(x: number, y: number): { x: number; y: number } {
 }
 
 /**
- * Путь «агент → кластер». Прямая линия — если она ничего не пересекает
- * (чужие лучи «королева ↔ агент» и чужие кластеры); иначе — плавная дуга:
- * сплайн от луча агента с доворотом на орбиту кластера и проход по орбите
- * к углу кластера (пересечений дуга не создаёт: у каждой группы агентов —
- * свой угловой промежуток, кластеры ставятся в промежутки групп).
+ * Путь «агент → кластер». Конечная точка — кружок конкретного модуля внутри
+ * кластера (линия заходит внутрь кластера до края кружка модуля, с зазором).
+ * Прямая линия — если она ничего не пересекает (чужие лучи «королева ↔ агент»
+ * и чужие кластеры); иначе — плавная дуга: сплайн от луча агента с доворотом
+ * на орбиту кластера и проход по орбите к углу кластера (пересечений дуга
+ * не создаёт: у каждой группы агентов — свой угловой промежуток, кластеры
+ * ставятся в промежутки групп).
  */
 export function clusterAccessPath(
   layout: PulseCityLayout,
@@ -73,9 +75,10 @@ export function clusterAccessPath(
     angle: number
     orbitRadius: number
     radius: number
-  }
+  },
+  target: { x: number; y: number } = { x: cluster.x, y: cluster.y }
 ): { x: number; y: number }[] {
-  const straight = [pointOf(agent.x, agent.y), pointOf(cluster.x, cluster.y)]
+  const straight = [pointOf(agent.x, agent.y), pointOf(target.x, target.y)]
   if (!accessPathBlocked(layout, agent, cluster, straight[0]!, straight[1]!)) {
     return straight
   }
@@ -103,7 +106,9 @@ export function clusterAccessPath(
       const angle = agent.angle + delta * (i / steps)
       points.push(pointOf(Math.cos(angle) * orbit, Math.sin(angle) * orbit))
     }
-    points.push(pointOf(cluster.x, cluster.y))
+    points.push(pointOf(target.x, target.y))
+  } else {
+    points.push(pointOf(target.x, target.y))
   }
   return points
 }
@@ -199,8 +204,27 @@ function sampleCubicBezier(
   return points
 }
 
-/** Делит путь на плечи суммарной длительностью durationSec, пропорционально длине. */
-function legsFromPath(
+/**
+ * Укорачивает путь в конце: последняя точка отступает назад по последнему
+ * сегменту на `trim`. Линия заканчивается на краю кружка модуля, а не в его
+ * центре — центр не перекрывается линией.
+ */
+function trimPathEnd(
+  path: readonly { x: number; y: number }[],
+  trim: number
+): { x: number; y: number }[] {
+  if (trim <= 0 || path.length < 2) return [...path]
+  const last = path[path.length - 1]!
+  const prev = path[path.length - 2]!
+  const dx = last.x - prev.x
+  const dy = last.y - prev.y
+  const length = Math.hypot(dx, dy)
+  if (length <= trim + 1) return [...path]
+  const t = (length - trim) / length
+  return [...path.slice(0, -1), pointOf(prev.x + dx * t, prev.y + dy * t)]
+}
+
+/** Делит путь на плечи суммарной длительностью durationSec, пропорционально длине. */function legsFromPath(
   points: readonly { x: number; y: number }[],
   durationSec: number
 ): { readonly kind: PulseLegKind; readonly from: { x: number; y: number }; readonly to: { x: number; y: number }; readonly durationSec: number }[] {
@@ -224,7 +248,7 @@ function legsFromPath(
 
 /**
  * Строит маршрут пульса для dispatch. Делегирование идёт через Королеву
- * (центр), файловый доступ — напрямую к кластеру модуля.
+ * (центр), файловый доступ — к конкретному модулю внутри кластера.
  */
 export function buildJourney(
   dispatch: HoneycombVehicleDispatch,
@@ -237,7 +261,20 @@ export function buildJourney(
   if (dispatch.cargo === 'file_access') {
     const cluster = resolveDispatchCluster(layout, dispatch)
     if (!cluster) return null
-    const forward = clusterAccessPath(layout, agent, cluster)
+    // Линия ведёт к конкретному модулю внутри кластера; если модуль
+    // определить не удалось — к центру кластера (как раньше).
+    const module = dispatchTargetModule(cluster, dispatch)
+    const target = module
+      ? clusterModuleOffset(cluster, cluster.modules.indexOf(module))
+      : { x: 0, y: 0 }
+    const trim = module ? PULSE_MODULE_RADIUS + 3 : 0
+    const forward = trimPathEnd(
+      clusterAccessPath(layout, agent, cluster, {
+        x: cluster.x + target.x,
+        y: cluster.y + target.y
+      }),
+      trim
+    )
     const backward = [...forward].reverse()
     return {
       dispatchId: dispatch.id,

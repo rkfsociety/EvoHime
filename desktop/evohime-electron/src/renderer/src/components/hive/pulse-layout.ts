@@ -112,6 +112,24 @@ export interface ClusterGroup {
 /** Максимальное число модулей в одном кластере: крупные компоненты дробятся. */
 const MAX_CLUSTER_MODULES = 6
 
+/** Радиус кружка модуля внутри кластера. */
+export const PULSE_MODULE_RADIUS = 12
+
+/**
+ * Локальное смещение модуля внутри кластера: кружки расположены по кругу
+ * от центра кластера. Единственный источник формулы — сцена и маршруты
+ * пульсов используют её, чтобы линии заканчивались точно на кружке модуля.
+ */
+export function clusterModuleOffset(
+  cluster: { readonly modules: readonly unknown[]; readonly radius: number },
+  moduleIndex: number
+): { x: number; y: number } {
+  const angle =
+    (moduleIndex / Math.max(1, cluster.modules.length)) * Math.PI * 2 + Math.PI / 6
+  const distance = cluster.radius * 0.52
+  return { x: Math.cos(angle) * distance, y: Math.sin(angle) * distance }
+}
+
 /**
  * Группирует модули города в кластеры по рёбрам зависимостей. Связная
  * компонента — это модули, зависимые друг от друга (в том числе через
@@ -556,6 +574,28 @@ export function resolveDispatchCluster(
         const normalizedRoot = module.relativePath.replace(/\\/g, '/')
         if (normalizedFile.startsWith(`${normalizedRoot}/`)) return cluster
       }
+    }
+  }
+  return null
+}
+
+/**
+ * Конкретный модуль кластера, в который идёт файловая поездка:
+ * по id модуля или по пути файла. null — если модуль определить не удалось
+ * (линия тогда ведёт к центру кластера).
+ */
+export function dispatchTargetModule(
+  cluster: PulseClusterNode,
+  dispatch: HoneycombVehicleDispatch
+): HoneycombModuleNode | null {
+  const direct = cluster.modules.find((module) => module.id === dispatch.toNodeId)
+  if (direct) return direct
+  if (dispatch.filePath !== undefined) {
+    const normalizedFile = dispatch.filePath.replace(/\\/g, '/')
+    for (const module of cluster.modules) {
+      if (module.fileHouses?.includes(dispatch.filePath)) return module
+      const normalizedRoot = module.relativePath.replace(/\\/g, '/')
+      if (normalizedFile.startsWith(`${normalizedRoot}/`)) return module
     }
   }
   return null
