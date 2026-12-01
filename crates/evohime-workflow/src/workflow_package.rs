@@ -18,7 +18,7 @@ pub const PACKAGE_FORMAT: &str = "evohime-workflow";
 pub const PACKAGE_FORMAT_VERSION: u32 = 1;
 pub const MAX_PACKAGE_BYTES: usize = 1024 * 1024;
 pub const PACKAGE_EXTENSION: &str = ".evohime-workflow.json";
-const MAX_ID_CHARS: usize = 128;
+pub const MAX_ID_CHARS: usize = 128;
 const MAX_TEXT_CHARS: usize = 2048;
 const MAX_ITEMS: usize = 128;
 

@@ -4,6 +4,7 @@ use crate::{durable_background_execution as contract, EventJournal};
 use evohime_local_storage::{
     automation_store, durable_background_execution_store as store, StorageError,
 };
+use contract::WaitCondition;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 

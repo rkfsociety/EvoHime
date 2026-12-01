@@ -467,11 +467,11 @@ pub struct DriveOutcome {
 // Хранилищный слой поверх EventJournal.
 // ---------------------------------------------------------------------------
 
-fn is_success(state: NodeState) -> bool {
+pub fn is_success(state: NodeState) -> bool {
     matches!(state, NodeState::Succeeded | NodeState::Degraded)
 }
 
-fn is_failure(state: NodeState) -> bool {
+pub fn is_failure(state: NodeState) -> bool {
     matches!(
         state,
         NodeState::Failed | NodeState::TimedOut | NodeState::DeadLetter

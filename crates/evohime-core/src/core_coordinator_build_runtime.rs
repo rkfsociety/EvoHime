@@ -34,7 +34,7 @@ pub(super) async fn handle(state: Arc<Mutex<CoordinatorState>>, command: CoreCom
                             {"id":"storage", "status": if schema_version > 0 { "OK" } else { "BLOCKED" }, "summary":"Хранилище и схема доступны", "action":"Действий не требуется"},
                             {"id":"pipe", "status": if protocol_major == Some(expected_protocol_major) { "OK" } else { "BLOCKED" }, "summary":"Core pipe доступен", "action":"Проверь версии UI и Core"},
                             {"id":"provider", "status": if provider.configured && provider.metadata_valid { "OK" } else { "WARN" }, "summary":"Состояние провайдера проверено", "action":"Проверь настройки провайдера"},
-                            {"id":"recovery", "status": if recovery_state == "CLEAN" { "OK" } else { "WARN" }, "summary":"Состояние recovery: {recovery_state}", "action":"Проверь recovery state"},
+                            {"id":"recovery", "status": if recovery_state == "CLEAN" { "OK" } else { "WARN" }, "summary": &format!("Состояние recovery: {recovery_state}"), "action":"Проверь recovery state"},
                             {"id":"permissions", "status": if approval_required { "WARN" } else { "OK" }, "summary":"Политика разрешений проверена", "action":"Подтверди требуемое разрешение явно"},
                             {"id":"tools", "status": if registered_tools >= expected_tools && unavailable_tools.is_empty() { "OK" } else { "WARN" }, "summary":"Каталог tools проверен", "action":"Проверь регистрацию tools"}
                         ]

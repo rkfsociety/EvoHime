@@ -206,7 +206,8 @@ fn bounded(value: &str, max: usize) -> String {
 
 fn issue_draft(health: &[HealthResult]) -> String {
     let failures = health.iter().filter(|item| item.status == "FAIL").count();
-    format!("### Problem\nEvoHime diagnostics snapshot: {failures} failed health checks.\n\n### Environment\nSee manifest and redacted health section.\n\n### Reproduction context\nOnly bounded metadata references are included.\n\n### Error classes\nTyped health result codes are listed in health.json.\n\n### Diagnostics\nRaw prompts, files, credentials and tool payloads are excluded.")
+    let warnings = health.iter().filter(|item| item.status == "WARN").count();
+    format!("### Problem\nEvoHime diagnostics snapshot: {failures} failed health checks, {warnings} warnings.\n\n### Environment\nSee manifest and redacted health section.\n\n### Reproduction context\nOnly bounded metadata references are included.\n\n### Error classes\nTyped health result codes are listed in health.json.\n\n### Diagnostics\nRaw prompts, files, credentials and tool payloads are excluded.")
 }
 
 #[cfg(test)]
@@ -230,6 +231,23 @@ mod tests {
         assert!(text.contains("PASS"));
         assert!(!text.contains("secret"));
         assert!(text.contains("\"raw_payloads_included\":false"));
+    }
+
+    #[test]
+    fn issue_draft_reports_warnings() {
+        let bytes = build_snapshot(
+            br#"{"checks":[{"id":"recovery","status":"WARN","summary":"RESUMABLE","action":"check"},{"id":"storage","status":"OK","summary":"safe","action":"none"}]}"#,
+            String::new(),
+            String::new(),
+            String::new(),
+            0,
+            0,
+            0,
+        )
+        .unwrap();
+        let text = String::from_utf8(bytes).unwrap();
+        assert!(text.contains("0 failed health checks, 1 warnings"));
+        assert!(text.contains("RESUMABLE"));
     }
 
     #[test]
