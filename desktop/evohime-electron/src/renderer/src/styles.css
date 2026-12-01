@@ -12,9 +12,12 @@
   font-family: 'Segoe UI Variable', 'Segoe UI', system-ui, sans-serif;
   font-size: 14px;
 
-  --bg: #0d0d11;
-  --bg-raised: #15151b;
-  --bg-sunken: #0a0a0d;
+  /* Стеклянные поверхности: полупрозрачные подложки. На Windows 11 под ними
+     виден системный Mica, на Windows 10 полупрозрачность поверх сплошного фона
+     окна даёт близкую, чуть более слоистую картину. */
+  --bg: rgb(13 13 17 / 78%);
+  --bg-raised: rgb(21 21 27 / 82%);
+  --bg-sunken: rgb(10 10 13 / 86%);
   --bg-hover: rgb(255 255 255 / 6%);
   --bg-active: rgb(255 255 255 / 10%);
   --bg-input: rgb(255 255 255 / 4%);
@@ -52,9 +55,9 @@
 :root[data-theme='light'] {
     color-scheme: light;
 
-    --bg: #f4f4f7;
-    --bg-raised: #fff;
-    --bg-sunken: #ebebf0;
+    --bg: rgb(244 244 247 / 80%);
+    --bg-raised: rgb(255 255 255 / 84%);
+    --bg-sunken: rgb(235 235 240 / 88%);
     --bg-hover: rgb(0 0 0 / 5%);
     --bg-active: rgb(0 0 0 / 8%);
     --bg-input: rgb(0 0 0 / 3%);
@@ -73,9 +76,9 @@
 @media (prefers-color-scheme: light) {
   :root[data-theme='system'] {
     color-scheme: light;
-    --bg: #f4f4f7;
-    --bg-raised: #fff;
-    --bg-sunken: #ebebf0;
+    --bg: rgb(244 244 247 / 80%);
+    --bg-raised: rgb(255 255 255 / 84%);
+    --bg-sunken: rgb(235 235 240 / 88%);
     --bg-hover: rgb(0 0 0 / 5%);
     --bg-active: rgb(0 0 0 / 8%);
     --bg-input: rgb(0 0 0 / 3%);
@@ -3788,9 +3791,9 @@ select:focus {
 
 :root {
   color-scheme: dark;
-  --bg: #101218;
-  --bg-raised: #191c25;
-  --bg-sunken: #181b23;
+  --bg: rgb(16 18 24 / 80%);
+  --bg-raised: rgb(25 28 37 / 84%);
+  --bg-sunken: rgb(24 27 35 / 88%);
   --bg-hover: #252b39;
   --bg-active: #252b39;
   --bg-input: #191c25;
@@ -4804,9 +4807,9 @@ button.button:hover,
 /* ───────────────────────── EvoHime workspace design system ───────────────────────── */
 
 :root {
-  --bg: #070812;
-  --bg-raised: #101426;
-  --bg-sunken: #0a0d1a;
+  --bg: rgb(7 8 18 / 80%);
+  --bg-raised: rgb(16 20 38 / 84%);
+  --bg-sunken: rgb(10 13 26 / 88%);
   --bg-hover: rgb(141 130 232 / 9%);
   --bg-active: rgb(141 130 232 / 16%);
   --bg-input: rgb(14 18 36 / 74%);
@@ -4834,9 +4837,9 @@ button.button:hover,
 }
 
 :root[data-theme='light'] {
-  --bg: #f3f5f9;
-  --bg-raised: #ffffff;
-  --bg-sunken: #e9edf4;
+  --bg: rgb(243 245 249 / 80%);
+  --bg-raised: rgb(255 255 255 / 84%);
+  --bg-sunken: rgb(233 237 244 / 88%);
   --bg-hover: rgb(24 36 56 / 5%);
   --bg-active: rgb(101 88 214 / 10%);
   --bg-input: rgb(24 36 56 / 3%);
@@ -4855,9 +4858,9 @@ button.button:hover,
 
 @media (prefers-color-scheme: light) {
   :root[data-theme='system'] {
-    --bg: #f3f5f9;
-    --bg-raised: #ffffff;
-    --bg-sunken: #e9edf4;
+    --bg: rgb(243 245 249 / 80%);
+    --bg-raised: rgb(255 255 255 / 84%);
+    --bg-sunken: rgb(233 237 244 / 88%);
     --bg-hover: rgb(24 36 56 / 5%);
     --bg-active: rgb(101 88 214 / 10%);
     --bg-input: rgb(24 36 56 / 3%);

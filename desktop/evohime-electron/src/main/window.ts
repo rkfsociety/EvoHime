@@ -1,3 +1,4 @@
+import { release } from 'node:os'
 import { join } from 'node:path'
 
 import { BrowserWindow, nativeTheme, type TitleBarOverlay } from 'electron'
@@ -29,6 +30,16 @@ function windowBackgroundColor(dark: boolean): string {
   return dark ? DARK_BACKGROUND : LIGHT_BACKGROUND
 }
 
+/**
+ * Windows 11 exposes the Mica backdrop material (build 22000+). On older
+ * systems the window keeps its solid background color as a graceful fallback.
+ */
+function supportsMica(): boolean {
+  if (process.platform !== 'win32') return false
+  const [major = 0, , build = 0] = release().split('.').map((part) => Number(part))
+  return major > 10 || (major === 10 && build >= 22000)
+}
+
 function titleBarOverlayOptions(dark: boolean): TitleBarOverlay {
   return {
     color: '#00000000',
@@ -44,6 +55,7 @@ export function applyWindowTheme(theme: AppTheme): void {
 
 export function createMainWindow(options: WindowOptions): BrowserWindow {
   const dark = nativeTheme.shouldUseDarkColors
+  const mica = supportsMica()
   const window = new BrowserWindow({
     width: 1_360,
     height: 860,
@@ -54,7 +66,8 @@ export function createMainWindow(options: WindowOptions): BrowserWindow {
     show: false,
     titleBarStyle: 'hidden',
     titleBarOverlay: titleBarOverlayOptions(dark),
-    backgroundColor: windowBackgroundColor(dark),
+    backgroundColor: mica ? '#00000000' : windowBackgroundColor(dark),
+    ...(mica ? { backgroundMaterial: 'mica' as const } : {}),
     icon: resourcePath('evohime-agent.ico'),
     autoHideMenuBar: true,
     webPreferences: {
@@ -78,7 +91,9 @@ export function createMainWindow(options: WindowOptions): BrowserWindow {
   const syncTheme = (): void => {
     if (window.isDestroyed()) return
     const isDark = nativeTheme.shouldUseDarkColors
-    window.setBackgroundColor?.(windowBackgroundColor(isDark))
+    // With Mica the system material draws the background; repainting it would
+    // cover the backdrop, so only the fallback path recolors the window.
+    if (!mica) window.setBackgroundColor?.(windowBackgroundColor(isDark))
     window.setTitleBarOverlay?.(titleBarOverlayOptions(isDark))
   }
   nativeTheme.on('updated', syncTheme)

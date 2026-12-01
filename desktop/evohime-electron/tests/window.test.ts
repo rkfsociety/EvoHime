@@ -86,6 +86,19 @@ const fakeElectron = vi.hoisted(() => {
   return { FakeBrowserWindow, fakeNativeTheme }
 })
 
+const fakeOs = vi.hoisted(() => {
+  let windowsRelease = '10.0.22631'
+  return {
+    /** Windows release reported by `os.release()`; переопределяется в тестах. */
+    setRelease(value: string): void {
+      windowsRelease = value
+    },
+    release: (): string => windowsRelease
+  }
+})
+
+vi.mock('node:os', () => ({ release: fakeOs.release }))
+
 vi.mock('electron', () => ({
   BrowserWindow: fakeElectron.FakeBrowserWindow,
   nativeTheme: fakeElectron.fakeNativeTheme
@@ -103,13 +116,18 @@ vi.mock('../src/main/ui-bundle', () => ({ resolveUiEntry: (): string => 'index.h
 
 const { applyWindowTheme, createMainWindow } = await import('../src/main/window')
 
+function createWindow(): InstanceType<typeof fakeElectron.FakeBrowserWindow> {
+  return createMainWindow({
+    rendererOrigin: 'file://',
+    log: () => undefined,
+    onRendererFailure: () => undefined
+  }) as unknown as InstanceType<typeof fakeElectron.FakeBrowserWindow>
+}
+
 describe('основное окно', () => {
-  it('при готовности renderer восстанавливается, показывается и получает фокус', () => {
-    const window = createMainWindow({
-      rendererOrigin: 'file://',
-      log: () => undefined,
-      onRendererFailure: () => undefined
-    }) as unknown as InstanceType<typeof fakeElectron.FakeBrowserWindow>
+  it('на Windows 11 включает Mica и не перекрашивает фон при смене темы', () => {
+    fakeOs.setRelease('10.0.22631')
+    const window = createWindow()
 
     expect(window.options).toMatchObject({
       width: 1_360,
@@ -124,7 +142,8 @@ describe('основное окно', () => {
         symbolColor: '#a6b1c2',
         height: 56
       },
-      backgroundColor: '#0c1017'
+      backgroundColor: '#00000000',
+      backgroundMaterial: 'mica'
     })
     window.setMinimized(true)
     window.emit('ready-to-show')
@@ -136,11 +155,29 @@ describe('основное окно', () => {
     fakeElectron.fakeNativeTheme.shouldUseDarkColors = false
     fakeElectron.fakeNativeTheme.emitUpdated()
 
-    expect(window.backgroundUpdates).toEqual(['#f3f5f9'])
+    // Mica рисует фон система: перекраска закрыла бы материал.
+    expect(window.backgroundUpdates).toEqual([])
     expect(window.overlayUpdates).toEqual([{
       color: '#00000000',
       symbolColor: '#516075',
       height: 56
     }])
+  })
+
+  it('на Windows 10 откатывается на сплошной фон и продолжает перекраску', () => {
+    fakeOs.setRelease('10.0.19045')
+    fakeElectron.fakeNativeTheme.themeSource = 'system'
+    fakeElectron.fakeNativeTheme.shouldUseDarkColors = true
+    const window = createWindow()
+
+    expect(window.options).toMatchObject({
+      titleBarStyle: 'hidden',
+      backgroundColor: '#0c1017'
+    })
+    expect(window.options).not.toHaveProperty('backgroundMaterial')
+
+    fakeElectron.fakeNativeTheme.shouldUseDarkColors = false
+    fakeElectron.fakeNativeTheme.emitUpdated()
+    expect(window.backgroundUpdates).toEqual(['#f3f5f9'])
   })
 })
