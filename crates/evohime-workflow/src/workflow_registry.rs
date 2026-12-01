@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use crate::workflow::{
-    ChildActionProfile, ChildDelegationPolicy, NodeBudget, NodeType, Port, PortType, WorkflowEdge,
+    ChildActionProfile, NodeBudget, NodeType, Port, PortType, WorkflowEdge,
     WorkflowGraph, WorkflowNode, MAX_FRESHNESS_MS, MAX_GRAPH_NODES,
 };
 

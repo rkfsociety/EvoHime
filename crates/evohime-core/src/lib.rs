@@ -178,12 +178,20 @@ pub mod context_namespace;
 pub(crate) mod continuation;
 pub(crate) mod conversation_event_log;
 pub(crate) mod conversation_workbench;
-pub(crate) mod conversational_workflow_composer;
+/// Transitional re-export: the conversational workflow composer lives in the
+/// isolated `workflow-engine` service crate.
+pub mod conversational_workflow_composer {
+    pub use evohime_workflow::conversational_workflow_composer::*;
+}
 /// Core diagnostics report contract consumed by the doctor and eval surfaces.
 pub mod doctor;
 /// Defines the bounded typed boundary between EvaPulse and the Hive.
 pub use evohime_hive_contract::pulse_boundary as eva_pulse_boundary;
-pub(crate) mod event_trigger_runtime;
+/// Transitional re-export: the event trigger runtime lives in the isolated
+/// `workflow-engine` service crate.
+pub mod event_trigger_runtime {
+    pub use evohime_workflow::event_trigger_runtime::*;
+}
 pub(crate) mod execution_backend_registry;
 pub mod execution_environment_profiles;
 pub(crate) mod export;
@@ -271,19 +279,37 @@ pub use evohime_receipts::plan_review;
 pub mod prompt_strategy;
 pub(crate) mod task_checkpoint;
 pub(crate) mod telemetry;
-pub(crate) mod visual_workflow_builder;
-pub mod workflow;
+/// Transitional re-export: the visual workflow builder lives in the isolated
+/// `workflow-engine` service crate.
+pub mod visual_workflow_builder {
+    pub use evohime_workflow::visual_workflow_builder::*;
+}
+/// Transitional re-export: the typed `workflow/v1` contract lives in the
+/// isolated `workflow-engine` service crate.
+pub mod workflow {
+    pub use evohime_workflow::workflow::*;
+}
 pub(crate) mod workflow_adapters;
-pub(crate) mod workflow_execution;
+/// Transitional re-export: the workflow execution runner lives in the isolated
+/// `workflow-engine` service crate.
+pub mod workflow_execution {
+    pub use evohime_workflow::workflow_execution::*;
+}
 pub(crate) mod workflow_package;
 /// Bounded workflow block registry contract exercised by the eval suite.
-pub mod workflow_registry;
+pub mod workflow_registry {
+    pub use evohime_workflow::workflow_registry::*;
+}
 /// Deterministic workflow execution planner exercised by the eval suite.
-pub mod workflow_runner;
+pub mod workflow_runner {
+    pub use evohime_workflow::workflow_runner::*;
+}
 /// Workflow runtime stepping primitives exercised by the eval suite.
 pub mod workflow_runtime;
 /// Bounded built-in workflow templates exercised by the eval suite.
-pub mod workflow_templates;
+pub mod workflow_templates {
+    pub use evohime_workflow::workflow_templates::*;
+}
 /// Models workspace operations available to the Core.
 pub mod workspace;
 pub(crate) mod workspace_rag;
@@ -311,13 +337,29 @@ mod chat_worktree;
 mod core_domains;
 pub(crate) use core_domains::*;
 pub(crate) mod adapter_contract;
-pub mod automation;
-pub mod automation_acceptance;
-pub mod automation_runtime;
+/// Transitional re-export: automation trigger contracts live in the isolated
+/// `workflow-engine` service crate.
+pub mod automation {
+    pub use evohime_workflow::automation::*;
+}
+/// Transitional re-export: automation acceptance fixtures live in the isolated
+/// `workflow-engine` service crate.
+pub mod automation_acceptance {
+    pub use evohime_workflow::automation_acceptance::*;
+}
+/// Transitional re-export: automation runtime primitives live in the isolated
+/// `workflow-engine` service crate.
+pub mod automation_runtime {
+    pub use evohime_workflow::automation_runtime::*;
+}
 pub mod core_assets;
 #[cfg(test)]
 mod core_tests;
-pub mod durable_background_execution;
+/// Transitional re-export: the durable background execution contract lives in
+/// the isolated `workflow-engine` service crate.
+pub mod durable_background_execution {
+    pub use evohime_workflow::durable_background_execution::*;
+}
 pub(crate) mod durable_background_execution_runtime;
 pub mod module_registry;
 pub mod target_contract;

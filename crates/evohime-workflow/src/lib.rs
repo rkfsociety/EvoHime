@@ -10,6 +10,42 @@
 pub mod automation_scheduler;
 /// Bounded automation snapshots and side-effect-free simulation primitives.
 pub mod automation_simulation;
+#[allow(missing_docs)] // transitional: contracts moved from evohime-core
+/// Versioned contract for repeatable automation triggers.
+pub mod automation;
+#[allow(missing_docs)] // transitional: contracts moved from evohime-core
+/// Deterministic acceptance fixtures for automation plans.
+pub mod automation_acceptance;
+#[allow(missing_docs)] // transitional: contracts moved from evohime-core
+/// Automation queue/FSM/lease primitives.
+pub mod automation_runtime;
+#[allow(missing_docs)] // transitional: contracts moved from evohime-core
+/// Core-owned natural-language workflow proposal contract.
+pub mod conversational_workflow_composer;
+#[allow(missing_docs)] // transitional: contracts moved from evohime-core
+/// Durable background execution contract.
+pub mod durable_background_execution;
+#[allow(missing_docs)] // transitional: contracts moved from evohime-core
+/// Bounded Event Trigger Runtime contract and ingress validation.
+pub mod event_trigger_runtime;
+#[allow(missing_docs)] // transitional: contracts moved from evohime-core
+/// Contract for editing a typed `workflow/v1` graph.
+pub mod visual_workflow_builder;
+#[allow(missing_docs)] // transitional: contracts moved from evohime-core
+/// Canonical typed workflow contract `workflow/v1`.
+pub mod workflow;
+#[allow(missing_docs)] // transitional: contracts moved from evohime-core
+/// Side-effectful runner over the deterministic workflow contract.
+pub mod workflow_execution;
+#[allow(missing_docs)] // transitional: contracts moved from evohime-core
+/// Registry of workflow capabilities: blocks, MCP servers, context sources.
+pub mod workflow_registry;
+#[allow(missing_docs)] // transitional: contracts moved from evohime-core
+/// Deterministic planner of static workflows.
+pub mod workflow_runner;
+#[allow(missing_docs)] // transitional: contracts moved from evohime-core
+/// Built-in workflow template library.
+pub mod workflow_templates;
 #[allow(dead_code)]
 pub(crate) mod batch_invocation_runtime;
 pub(crate) mod dependency_aware_task_graph;
