@@ -390,6 +390,12 @@ impl HiveDatabase {
             "INSERT OR REPLACE INTO hive_schema_meta (key, value) VALUES ('world_revision', ?1)",
             params![world.revision.to_string()],
         )?;
+        // Purge any orphaned events from a higher revision left over from an
+        // earlier epoch so incremental deltas never replay stale avatars.
+        tx.execute(
+            "DELETE FROM hive_events WHERE revision > ?1",
+            params![world.revision as i64],
+        )?;
 
         tx.commit()?;
         Ok(())
@@ -406,6 +412,10 @@ impl HiveDatabase {
             return Ok(());
         }
         let tx = self.conn.transaction()?;
+        tx.execute(
+            "DELETE FROM hive_events WHERE revision >= ?1",
+            params![revision as i64],
+        )?;
         for event in events {
             let payload = serde_json::to_string(event)?;
             tx.execute(
@@ -432,11 +442,33 @@ impl HiveDatabase {
         max_events: usize,
     ) -> Result<HoneycombWorldDelta, HiveDbError> {
         let latest = self.latest_revision()?;
+        if from_revision > latest {
+            return Ok(HoneycombWorldDelta {
+                schema_version: HONEYCOMB_WORLD_SCHEMA_VERSION,
+                from_revision,
+                to_revision: latest,
+                events: Vec::new(),
+                requires_full_resync: true,
+                paused: None,
+                queen_working: None,
+            });
+        }
+        if from_revision == latest {
+            return Ok(HoneycombWorldDelta {
+                schema_version: HONEYCOMB_WORLD_SCHEMA_VERSION,
+                from_revision,
+                to_revision: latest,
+                events: Vec::new(),
+                requires_full_resync: false,
+                paused: None,
+                queen_working: None,
+            });
+        }
         let (min_stored_rev, max_stored_rev): (Option<i64>, Option<i64>) = self
             .conn
             .query_row(
-                "SELECT MIN(revision), MAX(revision) FROM hive_events",
-                [],
+                "SELECT MIN(revision), MAX(revision) FROM hive_events WHERE revision <= ?1",
+                params![latest as i64],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .unwrap_or((None, None));
@@ -454,32 +486,31 @@ impl HiveDatabase {
                 });
             }
         }
-        if from_revision < latest {
-            let has_trailing_direct_mutation = max_stored_rev
-                .map(|max_rev| (max_rev as u64) < latest)
-                .unwrap_or(true);
-            if has_trailing_direct_mutation {
-                return Ok(HoneycombWorldDelta {
-                    schema_version: HONEYCOMB_WORLD_SCHEMA_VERSION,
-                    from_revision,
-                    to_revision: latest,
-                    events: Vec::new(),
-                    requires_full_resync: true,
-                    paused: None,
-                    queen_working: None,
-                });
-            }
+        let has_trailing_direct_mutation = max_stored_rev
+            .map(|max_rev| (max_rev as u64) < latest)
+            .unwrap_or(true);
+        if has_trailing_direct_mutation {
+            return Ok(HoneycombWorldDelta {
+                schema_version: HONEYCOMB_WORLD_SCHEMA_VERSION,
+                from_revision,
+                to_revision: latest,
+                events: Vec::new(),
+                requires_full_resync: true,
+                paused: None,
+                queen_working: None,
+            });
         }
 
         let mut stmt = self.conn.prepare(
             "SELECT event_json FROM hive_events
-             WHERE revision > ?1
+             WHERE revision > ?1 AND revision <= ?2
              ORDER BY seq ASC
-             LIMIT ?2",
+             LIMIT ?3",
         )?;
-        let rows = stmt.query_map(params![from_revision as i64, max_events as i64], |row| {
-            row.get::<_, String>(0)
-        })?;
+        let rows = stmt.query_map(
+            params![from_revision as i64, latest as i64, max_events as i64],
+            |row| row.get::<_, String>(0),
+        )?;
 
         let mut events = Vec::new();
         for row in rows {
@@ -962,5 +993,62 @@ mod tests {
         assert_eq!(second.fingerprint, "commit-2:clean");
         assert_eq!(second.summary, "Обновлённый обзор проекта");
         assert_eq!(second.revision, 2);
+    }
+
+    #[test]
+    fn delta_does_not_replay_orphaned_future_revision_events_and_save_world_purges_them() {
+        let mut db = HiveDatabase::open_in_memory().expect("open");
+        let stale_event = HoneycombMutationEvent::AgentSpawn {
+            city_id: "city-eva".to_string(),
+            sector_id: "sector-old".to_string(),
+            agent: HoneycombAgent {
+                id: "agent-99".to_string(),
+                name: "Агент agent-99".to_string(),
+                role: HoneycombAgentRole::Executor,
+                sector_id: "sector-old".to_string(),
+                topic: "stale".to_string(),
+                busy: false,
+                active_trip_id: None,
+            },
+        };
+        // Simulate stale events left over from a previous higher-revision epoch.
+        db.append_mutation_events(120, &[stale_event], 1_000)
+            .expect("append stale");
+        db.conn
+            .execute(
+                "INSERT OR REPLACE INTO hive_schema_meta (key, value) VALUES ('world_revision', '108')",
+                [],
+            )
+            .expect("set lower world_revision");
+
+        let delta = db.read_delta_since(108, 256).expect("read delta");
+        assert!(!delta.requires_full_resync);
+        assert_eq!(delta.to_revision, 108);
+        assert!(delta.events.is_empty());
+
+        let ahead = db.read_delta_since(115, 256).expect("read ahead delta");
+        assert!(ahead.requires_full_resync);
+        assert!(ahead.events.is_empty());
+
+        let world = HoneycombWorldState {
+            schema_version: HONEYCOMB_WORLD_SCHEMA_VERSION,
+            revision: 108,
+            primary_city_id: "city-eva".to_string(),
+            paused: false,
+            queen_working: false,
+            cities: Vec::new(),
+            intercity_links: Vec::new(),
+            active_dispatches: Vec::new(),
+        };
+        db.save_world(&world).expect("save_world purges stale");
+        let remaining: i64 = db
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM hive_events WHERE revision > 108",
+                [],
+                |row| row.get(0),
+            )
+            .expect("count");
+        assert_eq!(remaining, 0);
     }
 }
