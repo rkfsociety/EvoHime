@@ -31,7 +31,6 @@ export function StudioApp(): React.JSX.Element {
   const [evaSourceConfigured, setEvaSourceConfigured] = useState(true)
   const [projectCount, setProjectCount] = useState(2)
   const [agentCount, setAgentCount] = useState(5)
-  const [exitsOverride, setExitsOverride] = useState<'auto' | 1 | 2 | 3 | 4 | 5 | 6>('auto')
   const [remodelSeed, setRemodelSeed] = useState(0)
   const [timeScale, setTimeScale] = useState<1 | 10 | 100>(1)
 
@@ -43,10 +42,9 @@ export function StudioApp(): React.JSX.Element {
         evaSourceConfigured,
         projectCount,
         agentCount,
-        exitsOverride,
         remodelSeed
       }),
-    [stage, paused, evaSourceConfigured, projectCount, agentCount, exitsOverride, remodelSeed]
+    [stage, paused, evaSourceConfigured, projectCount, agentCount, remodelSeed]
   )
 
   const primaryCity = world.cities[0]
@@ -144,23 +142,6 @@ export function StudioApp(): React.JSX.Element {
                 + агент
               </button>
             </div>
-            <label className="hive-studio__row">
-              <span>Выходы Цитадели</span>
-              <select
-                value={String(exitsOverride)}
-                onChange={(e) => {
-                  const val = e.target.value
-                  setExitsOverride(val === 'auto' ? 'auto' : (Number(val) as 1 | 2 | 3 | 4 | 5 | 6))
-                }}
-              >
-                <option value="auto">Авто ({primaryCity?.citadelExitsCount ?? 1})</option>
-                {[1, 2, 3, 4, 5, 6].map((n) => (
-                  <option key={n} value={n}>
-                    {n} {n === 1 ? 'выход' : n < 5 ? 'выхода' : 'выходов'}
-                  </option>
-                ))}
-              </select>
-            </label>
           </fieldset>
 
           <fieldset className="hive-studio__group">

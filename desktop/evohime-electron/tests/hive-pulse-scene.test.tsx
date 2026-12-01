@@ -57,7 +57,6 @@ describe('HivePulseScene (2D Canvas, пульсы)', () => {
       evaSourceConfigured: true,
       projectCount: 2,
       agentCount: 4,
-      exitsOverride: 'auto',
       remodelSeed: 0
     })
 
@@ -94,7 +93,6 @@ describe('HivePulseScene (2D Canvas, пульсы)', () => {
       evaSourceConfigured: true,
       projectCount: 1,
       agentCount: 3,
-      exitsOverride: 'auto',
       remodelSeed: 0
     })
 
@@ -115,7 +113,6 @@ describe('pulse layout (кластеры без пересечений)', () => 
       evaSourceConfigured: true,
       projectCount: 1,
       agentCount: 2,
-      exitsOverride: 'auto',
       remodelSeed: 0
     })
     const city = world.cities[0]!
@@ -132,7 +129,6 @@ describe('pulse layout (кластеры без пересечений)', () => 
       evaSourceConfigured: true,
       projectCount: 1,
       agentCount: 15,
-      exitsOverride: 'auto',
       remodelSeed: 0
     })
     const layout = buildPulseLayout(world)
@@ -166,7 +162,6 @@ describe('pulse layout (кластеры без пересечений)', () => 
       evaSourceConfigured: true,
       projectCount: 1,
       agentCount: 15,
-      exitsOverride: 'auto',
       remodelSeed: 0
     })
     const layout = buildPulseLayout(world)
@@ -216,7 +211,6 @@ describe('pulse layout (кластеры без пересечений)', () => 
       evaSourceConfigured: true,
       projectCount: 3,
       agentCount: 15,
-      exitsOverride: 'auto',
       remodelSeed: 0
     })
     const layout = buildPulseLayout(world)
@@ -278,6 +272,42 @@ describe('pulse layout (кластеры без пересечений)', () => 
 })
 
 describe('pulse journeys (тайминги 1с / 1с)', () => {
+  it('survives a migration that shrinks the route (leg index clamp)', () => {
+    const world = buildHoneycombStudioWorld({
+      stage: 'pipeline',
+      paused: false,
+      evaSourceConfigured: true,
+      projectCount: 1,
+      agentCount: 2,
+      remodelSeed: 0
+    })
+    const module = world.cities[0]!.modules[0]!
+    const dispatch = {
+      id: 'trip-migration',
+      cityId: world.primaryCityId,
+      agentId: 'agent-1',
+      role: 'executor',
+      cargo: 'file_access',
+      fromNodeId: 'anywhere',
+      toNodeId: module.id,
+      startedAtMs: 0
+    } as const
+    const worldWithDispatch = { ...world, paused: false, activeDispatches: [dispatch] }
+    const layout = buildPulseLayout(worldWithDispatch)
+    const state = createPulseJourneyState()
+    const built = buildJourney(dispatch, layout.primary)
+    expect(built).not.toBeNull()
+    // Пульс «уехал» далеко по маршруту, после миграции маршрут короче.
+    built!.legIndex = Math.max(1, built!.legs.length - 1)
+    built!.legElapsedSec = 999
+    state.journeys.set(dispatch.id, built!)
+    expect(() =>
+      stepPulseJourneys(state, worldWithDispatch, layout.primary, 0.1, 1)
+    ).not.toThrow()
+    const survived = state.journeys.get(dispatch.id)!
+    expect(survived.legIndex).toBeLessThan(survived.legs.length)
+  })
+
   it('completes a one-shot round trip in exactly 2 seconds and fires arrival once', () => {
     const world = buildHoneycombStudioWorld({
       stage: 'pipeline',
@@ -285,7 +315,6 @@ describe('pulse journeys (тайминги 1с / 1с)', () => {
       evaSourceConfigured: true,
       projectCount: 1,
       agentCount: 2,
-      exitsOverride: 'auto',
       remodelSeed: 0
     })
     expect(world.activeDispatches.length).toBeGreaterThan(0)
@@ -327,7 +356,6 @@ describe('pulse journeys (тайминги 1с / 1с)', () => {
       evaSourceConfigured: true,
       projectCount: 1,
       agentCount: 5,
-      exitsOverride: 'auto',
       remodelSeed: 0
     })
     const layout = buildPulseLayout(world)

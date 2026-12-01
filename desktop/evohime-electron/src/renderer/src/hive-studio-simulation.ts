@@ -31,7 +31,6 @@ export interface HoneycombStudioOptions {
   readonly evaSourceConfigured: boolean
   readonly projectCount: number
   readonly agentCount: number
-  readonly exitsOverride: 'auto' | 1 | 2 | 3 | 4 | 5 | 6
   readonly remodelSeed: number
 }
 
@@ -147,9 +146,6 @@ export function buildHoneycombStudioWorld(options: HoneycombStudioOptions): Hone
         ? Math.min(3, Math.max(1, options.agentCount))
         : Math.max(1, options.agentCount)
 
-  const autoExits = Math.max(1, Math.min(6, Math.ceil(effectiveAgentCount / 2)))
-  const citadelExitsCount = options.exitsOverride === 'auto' ? autoExits : options.exitsOverride
-
   const primaryProjectName = options.evaSourceConfigured
     ? 'EvoHime'
     : (EXTRA_PROJECT_NAMES[0] ?? 'Project-1')
@@ -221,7 +217,8 @@ export function buildHoneycombStudioWorld(options: HoneycombStudioOptions): Hone
     projectName: primaryProjectName,
     isPrimary: true,
     hasQueenCitadel: true,
-    citadelExitsCount,
+    // Поле осталось в контракте данных демона; сценой пульсов не используется.
+    citadelExitsCount: 2,
     worldCenterX: 0,
     worldCenterY: 0,
     maxRing: primaryMaxRing,

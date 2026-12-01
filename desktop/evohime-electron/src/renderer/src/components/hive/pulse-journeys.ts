@@ -332,6 +332,7 @@ export function stepPulseJourneys(
     }
 
     if (journey.done) continue
+    if (journey.legs.length === 0) continue
 
     journey.legElapsedSec += dtSec * scale
     while (journey.legElapsedSec >= journey.legs[journey.legIndex]!.durationSec) {
@@ -358,13 +359,19 @@ export function stepPulseJourneys(
 
   // Перестройка маршрута при миграции кластера: позиции плеч обновляются,
   // прогресс плеча сохраняется (пульс «доезжает» до новой точки).
+  // Индекс плеча зажимается под новую длину: после смены раскладки плеч
+  // может стать меньше (дуга-обход сменилась прямой), иначе цикл падает.
   for (const journey of state.journeys.values()) {
     const dispatch = activeById.get(journey.dispatchId)
     if (!dispatch) continue
     const rebuilt = buildJourney(dispatch, layout)
-    if (rebuilt) {
+    if (rebuilt && rebuilt.legs.length > 0) {
       journey.legs = rebuilt.legs
       journey.path = [...rebuilt.path]
+      if (journey.legIndex >= rebuilt.legs.length) {
+        journey.legIndex = rebuilt.legs.length - 1
+        journey.legElapsedSec = 0
+      }
     }
   }
 

@@ -19,7 +19,6 @@ describe('buildHoneycombStudioWorld (пульсы)', () => {
       evaSourceConfigured: true,
       projectCount: 1,
       agentCount: 5,
-      exitsOverride: 'auto',
       remodelSeed: 0
     })
 
@@ -37,7 +36,6 @@ describe('buildHoneycombStudioWorld (пульсы)', () => {
       evaSourceConfigured: true,
       projectCount: 3,
       agentCount: 7,
-      exitsOverride: 'auto',
       remodelSeed: 0
     })
 
@@ -76,7 +74,6 @@ describe('buildHoneycombStudioWorld (пульсы)', () => {
       evaSourceConfigured: true,
       projectCount: 1,
       agentCount: 15,
-      exitsOverride: 'auto',
       remodelSeed: 0
     })
     const crowdedLabels = crowded.cities[0]!.sectors.map((s) => s.label)
@@ -93,7 +90,6 @@ describe('buildHoneycombStudioWorld (пульсы)', () => {
       evaSourceConfigured: false,
       projectCount: 2,
       agentCount: 2,
-      exitsOverride: 3,
       remodelSeed: 0
     })
 
@@ -109,7 +105,6 @@ describe('buildHoneycombStudioWorld (пульсы)', () => {
       evaSourceConfigured: true,
       projectCount: 2,
       agentCount: 6,
-      exitsOverride: 'auto',
       remodelSeed: 0
     })
 
@@ -124,7 +119,6 @@ describe('buildHoneycombStudioWorld (пульсы)', () => {
       evaSourceConfigured: true,
       projectCount: 1,
       agentCount: 0,
-      exitsOverride: 'auto',
       remodelSeed: 0
     })
     const delta = parseHoneycombWorldDelta({
@@ -177,7 +171,6 @@ describe('buildHoneycombStudioWorld (пульсы)', () => {
       evaSourceConfigured: true,
       projectCount: 1,
       agentCount: 0,
-      exitsOverride: 'auto',
       remodelSeed: 0
     })
     expect(base.paused).toBe(true)
@@ -230,7 +223,6 @@ describe('buildHoneycombStudioWorld (пульсы)', () => {
       evaSourceConfigured: true,
       projectCount: 1,
       agentCount: 1,
-      exitsOverride: 'auto',
       remodelSeed: 0
     })
     const dispatch = {
