@@ -46,6 +46,9 @@ pub mod workflow_runner;
 #[allow(missing_docs)] // transitional: contracts moved from evohime-core
 /// Built-in workflow template library.
 pub mod workflow_templates;
+/// Portable workflow package contract (pure packaging logic).
+#[allow(missing_docs)] // transitional: contracts moved from evohime-core
+pub mod workflow_package;
 #[allow(dead_code)]
 pub(crate) mod batch_invocation_runtime;
 pub(crate) mod dependency_aware_task_graph;

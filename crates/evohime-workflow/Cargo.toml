@@ -21,3 +21,4 @@ sha2 = "0.11"
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt", "time"] }
 tracing = { workspace = true }
+tempfile = "3"
