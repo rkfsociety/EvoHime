@@ -501,6 +501,70 @@ pub fn due(now_ms: i64, wake_at_ms: Option<i64>) -> bool {
     wake_at_ms.is_some_and(|wake| now_ms >= wake)
 }
 
+/// Computes missed-slot catch-up windows for a durable background schedule.
+pub fn background_schedule_slots(
+    spec: &ScheduleSpec,
+    last_slot: Option<&str>,
+    now_ms: i64,
+    policy: MissedFirePolicy,
+) -> Option<(i64, Vec<i64>)> {
+    let last = last_slot.and_then(|value| value.parse::<i64>().ok());
+    let latest = match spec {
+        ScheduleSpec::OneShotAt { wake_at_ms } if now_ms >= *wake_at_ms => *wake_at_ms,
+        ScheduleSpec::Interval {
+            every_ms,
+            first_at_ms,
+        } if now_ms >= *first_at_ms => (*first_at_ms)
+            .saturating_add(((now_ms - *first_at_ms) / *every_ms).saturating_mul(*every_ms)),
+        ScheduleSpec::Cron {
+            minute,
+            hour,
+            timezone_minutes,
+        } => {
+            let local_minute = now_ms.div_euclid(60_000) + i64::from(*timezone_minutes);
+            let day_start = local_minute.div_euclid(1_440) * 1_440;
+            let target_local = day_start + i64::from(*hour) * 60 + i64::from(*minute);
+            let target_local = if target_local > local_minute {
+                target_local - 1_440
+            } else {
+                target_local
+            };
+            (target_local - i64::from(*timezone_minutes)) * 60_000
+        }
+        _ => return None,
+    };
+    if last.is_some_and(|value| value >= latest) {
+        return None;
+    }
+    let mut slots = match spec {
+        ScheduleSpec::Interval {
+            every_ms,
+            first_at_ms,
+        } => {
+            let first = last.map_or(*first_at_ms, |value| value.saturating_add(*every_ms));
+            let count = (latest.saturating_sub(first) / *every_ms)
+                .saturating_add(1)
+                .max(0) as usize;
+            match policy {
+                MissedFirePolicy::CatchUpBounded => {
+                    let start = count.saturating_sub(MAX_CATCH_UP as usize);
+                    (start..count)
+                        .map(|index| first + index as i64 * *every_ms)
+                        .collect()
+                }
+                MissedFirePolicy::Skip if count > 1 => Vec::new(),
+                _ => vec![latest],
+            }
+        }
+        _ => match policy {
+            MissedFirePolicy::Skip if now_ms.saturating_sub(latest) > 60_000 => Vec::new(),
+            _ => vec![latest],
+        },
+    };
+    slots.sort_unstable();
+    Some((latest, slots))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -581,68 +645,4 @@ mod tests {
         .validate()
         .is_ok());
     }
-}
-
-/// Computes missed-slot catch-up windows for a durable background schedule.
-pub fn background_schedule_slots(
-    spec: &ScheduleSpec,
-    last_slot: Option<&str>,
-    now_ms: i64,
-    policy: MissedFirePolicy,
-) -> Option<(i64, Vec<i64>)> {
-    let last = last_slot.and_then(|value| value.parse::<i64>().ok());
-    let latest = match spec {
-        ScheduleSpec::OneShotAt { wake_at_ms } if now_ms >= *wake_at_ms => *wake_at_ms,
-        ScheduleSpec::Interval {
-            every_ms,
-            first_at_ms,
-        } if now_ms >= *first_at_ms => (*first_at_ms)
-            .saturating_add(((now_ms - *first_at_ms) / *every_ms).saturating_mul(*every_ms)),
-        ScheduleSpec::Cron {
-            minute,
-            hour,
-            timezone_minutes,
-        } => {
-            let local_minute = now_ms.div_euclid(60_000) + i64::from(*timezone_minutes);
-            let day_start = local_minute.div_euclid(1_440) * 1_440;
-            let target_local = day_start + i64::from(*hour) * 60 + i64::from(*minute);
-            let target_local = if target_local > local_minute {
-                target_local - 1_440
-            } else {
-                target_local
-            };
-            (target_local - i64::from(*timezone_minutes)) * 60_000
-        }
-        _ => return None,
-    };
-    if last.is_some_and(|value| value >= latest) {
-        return None;
-    }
-    let mut slots = match spec {
-        ScheduleSpec::Interval {
-            every_ms,
-            first_at_ms,
-        } => {
-            let first = last.map_or(*first_at_ms, |value| value.saturating_add(*every_ms));
-            let count = (latest.saturating_sub(first) / *every_ms)
-                .saturating_add(1)
-                .max(0) as usize;
-            match policy {
-                MissedFirePolicy::CatchUpBounded => {
-                    let start = count.saturating_sub(MAX_CATCH_UP as usize);
-                    (start..count)
-                        .map(|index| first + index as i64 * *every_ms)
-                        .collect()
-                }
-                MissedFirePolicy::Skip if count > 1 => Vec::new(),
-                _ => vec![latest],
-            }
-        }
-        _ => match policy {
-            MissedFirePolicy::Skip if now_ms.saturating_sub(latest) > 60_000 => Vec::new(),
-            _ => vec![latest],
-        },
-    };
-    slots.sort_unstable();
-    Some((latest, slots))
 }
