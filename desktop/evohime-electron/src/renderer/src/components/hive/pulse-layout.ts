@@ -11,13 +11,16 @@
  * пересекаются. Агенты расставляются по кольцу группами своих кластеров
  * (и меняются местами при смене активных задач — плавная анимация в
  * сцене), а кластер ставится в промежуток в середине дуги своих
- * агентов. Линия «агент → кластер» идёт «по-метровски»: лучом от агента
- * наружу до орбиты кластера, затем дугой по этой орбите к кластеру.
- * Лучи разных агентов не пересекаются по построению, дуги лежат на
- * разных орбитах, а орбита кластера проходит только внутри углового
- * диапазона его собственной группы агентов — поэтому пересечений линий
- * нет ни при каком числе агентов. Кластеры без активных запросов
- * занимают свободные промежутки, излишки выносятся на внешний круг.
+ * агентов. Линия «агент → кластер» — прямая, если она не задевает чужие
+ * лучи и кластеры; иначе — плавная дуга: сплайн от луча агента с
+ * доворотом на орбиту кластера и проход по орбите к кластеру.
+ * Лучи разных агентов не пересекаются по построению, а дуга лежит
+ * только внутри углового диапазона своей группы агентов — поэтому
+ * пересечений линий нет ни при каком числе агентов. Кластеры без
+ * активных запросов занимают свободные промежутки, излишки выносятся
+ * на внешний круг. Кластеры не накладываются друг на друга (проверка
+ * расстояния между центрами), а города-сателлиты размещаются так,
+ * чтобы не пересекать кластеры первичного города и друг друга.
  */
 
 import type {
@@ -288,7 +291,7 @@ export function buildPrimaryPulseLayout(city: HoneycombCity, world: HoneycombWor
 
   // Кластеры с активными запросами: в промежутке посередине дуги группы.
   const clusters: PulseClusterNode[] = []
-  const placedOrbits: { angle: number; radius: number }[] = []
+  const placedOrbits: { angle: number; radius: number; blobRadius: number }[] = []
   // Диапазоны слотов, которые накрывают дуги активных кластеров:
   // свободные кластеры не должны попадать на чужую дугу.
   const anchoredSlotSpans: { from: number; to: number }[] = []
@@ -306,19 +309,15 @@ export function buildPrimaryPulseLayout(city: HoneycombCity, world: HoneycombWor
       const middle = Math.floor(memberAngles.length / 2)
       angle = (memberAngles[middle - 1]! + memberAngles[middle]!) / 2
     }
-    // Орбита: базовое кольцо; при тесноте — следующее.
-    let orbitRadius = PULSE_CLUSTER_RING_RADIUS
+    // Орбита: базовое кольцо; при наложении на уже размещённые кластеры
+    // (по расстоянию между центрами, на любой орбите) — следующая.
     const blobRadius = clusterRadius(group)
+    let orbitRadius = PULSE_CLUSTER_RING_RADIUS
     for (let attempt = 0; attempt < 6; attempt += 1) {
-      const crowded = placedOrbits.some(
-        (existing) =>
-          existing.radius === orbitRadius &&
-          orbitDistance(existing.angle, angle) * orbitRadius < blobRadius + 130
-      )
-      if (!crowded) break
+      if (!orbitSpotCrowded(placedOrbits, angle, orbitRadius, blobRadius)) break
       orbitRadius += PULSE_CLUSTER_RING_STEP
     }
-    placedOrbits.push({ angle, radius: orbitRadius })
+    placedOrbits.push({ angle, radius: orbitRadius, blobRadius })
     clusters.push(
       toClusterNode(group, angle, orbitRadius, agentsByGroup.get(groupId) ?? [])
     )
@@ -348,12 +347,8 @@ export function buildPrimaryPulseLayout(city: HoneycombCity, world: HoneycombWor
         (span) => slot >= span.from && slot <= span.to && span.to - span.from >= 2
       )
       if (onArc) continue
-      const crowded = placedOrbits.some(
-        (existing) =>
-          orbitDistance(existing.angle, angle) * existing.radius < blobRadius + 130
-      )
-      if (crowded) continue
-      placedOrbits.push({ angle, radius: PULSE_CLUSTER_RING_RADIUS })
+      if (orbitSpotCrowded(placedOrbits, angle, PULSE_CLUSTER_RING_RADIUS, blobRadius)) continue
+      placedOrbits.push({ angle, radius: PULSE_CLUSTER_RING_RADIUS, blobRadius })
       clusters.push(toClusterNode(group, angle, PULSE_CLUSTER_RING_RADIUS, []))
       cursor = slot + 1
       placed = true
@@ -362,8 +357,12 @@ export function buildPrimaryPulseLayout(city: HoneycombCity, world: HoneycombWor
     if (!placed) {
       const angle =
         -Math.PI / 2 + ((overflow + 0.5) * Math.PI * 2) / Math.max(1, floating.length)
-      const orbitRadius = PULSE_OVERFLOW_RING_RADIUS + (overflow % 2) * 80
-      placedOrbits.push({ angle, radius: orbitRadius })
+      let orbitRadius = PULSE_OVERFLOW_RING_RADIUS + (overflow % 2) * 80
+      for (let attempt = 0; attempt < 6; attempt += 1) {
+        if (!orbitSpotCrowded(placedOrbits, angle, orbitRadius, blobRadius)) break
+        orbitRadius += PULSE_CLUSTER_RING_STEP
+      }
+      placedOrbits.push({ angle, radius: orbitRadius, blobRadius })
       clusters.push(toClusterNode(group, angle, orbitRadius, []))
       overflow += 1
     }
@@ -379,19 +378,36 @@ export function buildPrimaryPulseLayout(city: HoneycombCity, world: HoneycombWor
   }
 }
 
-/** Кратчайшее угловое расстояние между двумя направлениями (0..π). */
-function orbitDistance(a: number, b: number): number {
-  const tau = Math.PI * 2
-  const diff = Math.abs(a - b) % tau
-  return diff > Math.PI ? tau - diff : diff
+/**
+ * Занято ли место на орбите: расстояние между центрами кластеров меньше
+ * суммы радиусов с запасом. Проверяется против всех уже размещённых
+ * кластеров, на любой орбите — наложения кругов невозможны.
+ */
+function orbitSpotCrowded(
+  placedOrbits: readonly { angle: number; radius: number; blobRadius: number }[],
+  angle: number,
+  radius: number,
+  blobRadius: number
+): boolean {
+  const nx = Math.cos(angle) * radius
+  const ny = Math.sin(angle) * radius
+  return placedOrbits.some((existing) => {
+    const ex = Math.cos(existing.angle) * existing.radius
+    const ey = Math.sin(existing.angle) * existing.radius
+    return Math.hypot(nx - ex, ny - ey) < existing.blobRadius + blobRadius + 30
+  })
 }
 
 /** Вторичные города-проекты: кольцо кластеров вокруг собственного хаба. */
 function buildSecondaryLayout(city: HoneycombCity, centerX: number, centerY: number): PulseCityLayout {
   const groups = groupModulesIntoClusters(city)
+  const { ringRadius } = secondaryRingRadius(city)
   const clusters = groups.map((group, index) => {
     const angle = -Math.PI / 2 + (index * Math.PI * 2) / Math.max(1, groups.length)
-    return toClusterNode(group, angle, PULSE_CLUSTER_RING_RADIUS * 0.8, [])
+    const node = toClusterNode(group, angle, ringRadius, [])
+    // Координаты кластеров — абсолютные, как у первичного города:
+    // без смещения сателлитные кластеры спавнились внутри первичного.
+    return { ...node, x: centerX + node.x, y: centerY + node.y }
   })
   return {
     city,
@@ -401,6 +417,25 @@ function buildSecondaryLayout(city: HoneycombCity, centerX: number, centerY: num
     agents: [],
     clusters
   }
+}
+
+/**
+ * Радиус кольца кластеров вторичного города: круги кластеров не слипаются
+ * между собой (хорда между соседями не меньше суммы радиусов с запасом)
+ * и не налезают на хаб города. `outer` — внешний радиус города-сателлита.
+ */
+function secondaryRingRadius(city: HoneycombCity): { ringRadius: number; outer: number } {
+  const groups = groupModulesIntoClusters(city)
+  const maxBlob = groups.reduce((acc, group) => Math.max(acc, clusterRadius(group)), 0)
+  const hubRadius = PULSE_QUEEN_RADIUS * 0.7
+  const count = Math.max(1, groups.length)
+  const chordNeed = count > 1 ? (maxBlob + 30) / Math.sin(Math.PI / count) : 0
+  const ringRadius = Math.max(
+    PULSE_CLUSTER_RING_RADIUS * 0.8,
+    hubRadius + maxBlob + 50,
+    chordNeed
+  )
+  return { ringRadius, outer: ringRadius + maxBlob }
 }
 
 /**
@@ -438,15 +473,54 @@ export function buildPulseLayout(world: HoneycombWorldState): PulseLayout {
 
   const primaryLayout = buildPrimaryPulseLayout(primary, world)
 
-  const secondary = world.cities
-    .filter((city) => city.id !== primary.id)
-    .map((city, index, all) => {
-      const angle = (-Math.PI / 2 + (index * Math.PI * 2) / Math.max(1, all.length)) % (Math.PI * 2)
-      const radius = PULSE_OVERFLOW_RING_RADIUS + 260 + (city.modules.length > 4 ? 140 : 0)
-      return buildSecondaryLayout(city, Math.cos(angle) * radius, Math.sin(angle) * radius)
-    })
+  // Города-сателлиты: радиус каждого подбирается так, чтобы город не
+  // пересекал кластеры первичного города; затем города разводятся между
+  // собой. Круги городов и кластеров нигде не накладываются.
+  const secondaryCities = world.cities.filter((city) => city.id !== primary.id)
+  const secondary = secondaryCities.map((city, index) => {
+    const angle =
+      (-Math.PI / 2 + (index * Math.PI * 2) / Math.max(1, secondaryCities.length)) %
+      (Math.PI * 2)
+    const { outer } = secondaryRingRadius(city)
+    let radius = PULSE_OVERFLOW_RING_RADIUS + 260 + (city.modules.length > 4 ? 140 : 0)
+    for (const cluster of primaryLayout.clusters) {
+      const projection = Math.cos(angle) * cluster.x + Math.sin(angle) * cluster.y
+      const centerSq = cluster.x * cluster.x + cluster.y * cluster.y
+      const clearance = outer + cluster.radius + 40
+      const need =
+        projection +
+        Math.sqrt(Math.max(0, clearance * clearance - centerSq + projection * projection))
+      radius = Math.max(radius, need)
+    }
+    return { city, angle, radius, outer }
+  })
+  for (let pass = 0; pass < 8; pass += 1) {
+    let moved = false
+    for (let i = 0; i < secondary.length; i += 1) {
+      for (let j = i + 1; j < secondary.length; j += 1) {
+        const a = secondary[i]!
+        const b = secondary[j]!
+        const dist = Math.hypot(
+          Math.cos(a.angle) * a.radius - Math.cos(b.angle) * b.radius,
+          Math.sin(a.angle) * a.radius - Math.sin(b.angle) * b.radius
+        )
+        const need = a.outer + b.outer + 60
+        if (dist >= need) continue
+        const push = (need - dist) / 2 + 10
+        a.radius += push
+        b.radius += push
+        moved = true
+      }
+    }
+    if (!moved) break
+  }
 
-  return { primary: primaryLayout, secondary }
+  return {
+    primary: primaryLayout,
+    secondary: secondary.map(({ city, angle, radius }) =>
+      buildSecondaryLayout(city, Math.cos(angle) * radius, Math.sin(angle) * radius)
+    )
+  }
 }
 
 /** Модуль кластера, к которому относится файловая поездка (для линии «агент → кластер»). */

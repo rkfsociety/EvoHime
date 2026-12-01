@@ -159,7 +159,7 @@ describe('pulse layout (кластеры без пересечений)', () => 
     expect(checked).toBeGreaterThan(0)
   })
 
-  it('routes file pulses along curved arc paths that merge into the cluster orbit', () => {
+  it('routes file pulses straight when possible, curved only when a straight line would cross', () => {
     const world = buildHoneycombStudioWorld({
       stage: 'pipeline',
       paused: false,
@@ -171,7 +171,7 @@ describe('pulse layout (кластеры без пересечений)', () => 
     })
     const layout = buildPulseLayout(world)
     const state = createPulseJourneyState()
-    let elbowChecked = 0
+    let straightChecked = 0
     for (const dispatch of world.activeDispatches) {
       if (dispatch.cargo !== 'file_access') continue
       const agent = layout.primary.agents.find((a) => a.id === dispatch.agentId)
@@ -184,21 +184,17 @@ describe('pulse layout (кластеры без пересечений)', () => 
 
       const journey = buildJourney(dispatch, layout.primary)
       expect(journey).not.toBeNull()
-      // Путь — дуга: отклоняется от прямой «агент → кластер».
       const path = journey!.path
-      const cx = agent!.x
-      const cy = agent!.y
-      const dx = cluster!.x - cx
-      const dy = cluster!.y - cy
-      const chord = Math.hypot(dx, dy)
-      let maxDeviation = 0
-      for (const point of path) {
-        const deviation = Math.abs((point.x - cx) * dy - (point.y - cy) * dx) / chord
-        maxDeviation = Math.max(maxDeviation, deviation)
-      }
-      expect(maxDeviation).toBeGreaterThan(8)
-      // Для разных углов путь заходит на орбиту кластера по дуге.
-      if (Math.abs(cluster!.angle - agent!.angle) > 1e-3) {
+      expect(path.length).toBeGreaterThanOrEqual(2)
+      if (path.length === 2) {
+        // Прямая проведена от агента к кластеру и ничего не пересекает.
+        expect(path[0]!.x).toBeCloseTo(agent!.x, 6)
+        expect(path[0]!.y).toBeCloseTo(agent!.y, 6)
+        expect(path[1]!.x).toBeCloseTo(cluster!.x, 6)
+        expect(path[1]!.y).toBeCloseTo(cluster!.y, 6)
+        straightChecked += 1
+      } else {
+        // Дуга-обход: есть промежуточные точки на орбите кластера.
         const onOrbit = path.filter(
           (point) =>
             Math.abs(Math.hypot(point.x, point.y) - cluster!.orbitRadius) < 2 &&
@@ -206,11 +202,78 @@ describe('pulse layout (кластеры без пересечений)', () => 
             Math.abs(Math.atan2(point.y, point.x) - cluster!.angle) > 1e-3
         )
         expect(onOrbit.length).toBeGreaterThan(0)
-        elbowChecked += 1
       }
       void state
     }
-    expect(elbowChecked).toBeGreaterThan(0)
+    // В этой симуляции прямых линий достаточно — дуги появляются лишь при блокировке.
+    expect(straightChecked).toBeGreaterThan(0)
+  })
+
+  it('keeps clusters and satellite cities from overlapping', () => {
+    const world = buildHoneycombStudioWorld({
+      stage: 'pipeline',
+      paused: false,
+      evaSourceConfigured: true,
+      projectCount: 3,
+      agentCount: 15,
+      exitsOverride: 'auto',
+      remodelSeed: 0
+    })
+    const layout = buildPulseLayout(world)
+    const all = [layout.primary, ...layout.secondary]
+    expect(all.length).toBe(3)
+
+    // Кластеры внутри одного города не пересекаются и не лежат в Королеве.
+    for (const cityLayout of all) {
+      for (let i = 0; i < cityLayout.clusters.length; i += 1) {
+        for (let j = i + 1; j < cityLayout.clusters.length; j += 1) {
+          const a = cityLayout.clusters[i]!
+          const b = cityLayout.clusters[j]!
+          const dist = Math.hypot(a.x - b.x, a.y - b.y)
+          expect(dist).toBeGreaterThanOrEqual(a.radius + b.radius - 0.5)
+        }
+        const cluster = cityLayout.clusters[i]!
+        const queenDist = Math.hypot(
+          cluster.x - cityLayout.centerX,
+          cluster.y - cityLayout.centerY
+        )
+        expect(queenDist).toBeGreaterThanOrEqual(
+          cityLayout.queenRadius + cluster.radius - 0.5
+        )
+      }
+    }
+
+    // Города-сателлиты не пересекаются друг с другом и с кластерами первичного.
+    const outerOf = (cityLayout: (typeof all)[number]): number =>
+      cityLayout.clusters.reduce(
+        (acc, cluster) =>
+          Math.max(
+            acc,
+            Math.hypot(cluster.x - cityLayout.centerX, cluster.y - cityLayout.centerY) +
+              cluster.radius
+          ),
+        0
+      )
+    const primaryOuterClusters = layout.primary.clusters
+    for (let i = 0; i < layout.secondary.length; i += 1) {
+      const satellite = layout.secondary[i]!
+      const satelliteOuter = outerOf(satellite)
+      for (const cluster of primaryOuterClusters) {
+        const dist = Math.hypot(
+          cluster.x - satellite.centerX,
+          cluster.y - satellite.centerY
+        )
+        expect(dist).toBeGreaterThanOrEqual(satelliteOuter + cluster.radius - 0.5)
+      }
+      for (let j = i + 1; j < layout.secondary.length; j += 1) {
+        const other = layout.secondary[j]!
+        const dist = Math.hypot(
+          satellite.centerX - other.centerX,
+          satellite.centerY - other.centerY
+        )
+        expect(dist).toBeGreaterThanOrEqual(satelliteOuter + outerOf(other) - 0.5)
+      }
+    }
   })
 })
 

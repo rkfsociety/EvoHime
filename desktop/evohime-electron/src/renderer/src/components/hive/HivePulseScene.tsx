@@ -407,7 +407,7 @@ export function HivePulseScene({
           for (const agentId of cluster.accessAgentIds) {
             const agent = cityLayout.agents.find((a) => a.id === agentId)
             if (!agent) continue
-            const accessPath = clusterAccessPath(agent, cluster)
+            const accessPath = clusterAccessPath(cityLayout, agent, cluster)
             ctx.beginPath()
             ctx.moveTo(accessPath[0]!.x, accessPath[0]!.y)
             for (let i = 1; i < accessPath.length; i += 1) {

@@ -57,15 +57,28 @@ function pointOf(x: number, y: number): { x: number; y: number } {
 }
 
 /**
- * Путь «агент → кластер» без пересечений: плавная дуга, которая выходит
- * из агента по его лучу, с доворотом заходит на орбиту кластера и идёт
- * по орбите к углу кластера (пересечения невозможны по построению:
- * у каждой группы агентов — своя дуга орбиты, кластеры — в промежутках).
+ * Путь «агент → кластер». Прямая линия — если она ничего не пересекает
+ * (чужие лучи «королева ↔ агент» и чужие кластеры); иначе — плавная дуга:
+ * сплайн от луча агента с доворотом на орбиту кластера и проход по орбите
+ * к углу кластера (пересечений дуга не создаёт: у каждой группы агентов —
+ * свой угловой промежуток, кластеры ставятся в промежутки групп).
  */
 export function clusterAccessPath(
-  agent: { x: number; y: number; angle: number },
-  cluster: { x: number; y: number; angle: number; orbitRadius: number }
+  layout: PulseCityLayout,
+  agent: { id: string; x: number; y: number; angle: number },
+  cluster: {
+    id: string
+    x: number
+    y: number
+    angle: number
+    orbitRadius: number
+    radius: number
+  }
 ): { x: number; y: number }[] {
+  const straight = [pointOf(agent.x, agent.y), pointOf(cluster.x, cluster.y)]
+  if (!accessPathBlocked(layout, agent, cluster, straight[0]!, straight[1]!)) {
+    return straight
+  }
   const tau = Math.PI * 2
   let delta = (cluster.angle - agent.angle) % tau
   if (delta > Math.PI) delta -= tau
@@ -93,6 +106,73 @@ export function clusterAccessPath(
     points.push(pointOf(cluster.x, cluster.y))
   }
   return points
+}
+
+/**
+ * Пересекает ли прямая «агент → кластер» чужие пути: лучи «королева ↔ агент»
+ * других агентов и круги чужих кластеров. Касания в общих концах и старт на
+ * собственном луче пересечением не считаются.
+ */
+function accessPathBlocked(
+  layout: PulseCityLayout,
+  agent: { id: string },
+  cluster: { id: string; radius: number },
+  from: { x: number; y: number },
+  to: { x: number; y: number }
+): boolean {
+  const queen = pointOf(layout.centerX, layout.centerY)
+  for (const other of layout.agents) {
+    if (other.id === agent.id) continue
+    if (
+      segmentsCross(from, to, queen, pointOf(other.x, other.y))
+    ) {
+      return true
+    }
+  }
+  for (const otherCluster of layout.clusters) {
+    if (otherCluster.id === cluster.id) continue
+    const distance = pointSegmentDistance(
+      pointOf(otherCluster.x, otherCluster.y),
+      from,
+      to
+    )
+    if (distance < otherCluster.radius + 12) return true
+  }
+  return false
+}
+
+/** Строгое пересечение отрезков (касания в концах не считаются). */
+function segmentsCross(
+  a1: { x: number; y: number },
+  a2: { x: number; y: number },
+  b1: { x: number; y: number },
+  b2: { x: number; y: number }
+): boolean {
+  const side = (p1: { x: number; y: number }, p2: { x: number; y: number }, p: { x: number; y: number }): number =>
+    (p2.x - p1.x) * (p.y - p1.y) - (p2.y - p1.y) * (p.x - p1.x)
+  const eps = 1e-9
+  const d1 = side(b1, b2, a1)
+  const d2 = side(b1, b2, a2)
+  const d3 = side(a1, a2, b1)
+  const d4 = side(a1, a2, b2)
+  return (
+    ((d1 > eps && d2 < -eps) || (d1 < -eps && d2 > eps)) &&
+    ((d3 > eps && d4 < -eps) || (d3 < -eps && d4 > eps))
+  )
+}
+
+/** Расстояние от точки до отрезка. */
+function pointSegmentDistance(
+  p: { x: number; y: number },
+  a: { x: number; y: number },
+  b: { x: number; y: number }
+): number {
+  const abx = b.x - a.x
+  const aby = b.y - a.y
+  const lengthSq = abx * abx + aby * aby
+  if (lengthSq < 1e-9) return Math.hypot(p.x - a.x, p.y - a.y)
+  const t = Math.min(1, Math.max(0, ((p.x - a.x) * abx + (p.y - a.y) * aby) / lengthSq))
+  return Math.hypot(p.x - (a.x + abx * t), p.y - (a.y + aby * t))
 }
 
 /** Точки кубической кривой Безье (равномерно по параметру). */
@@ -157,7 +237,7 @@ export function buildJourney(
   if (dispatch.cargo === 'file_access') {
     const cluster = resolveDispatchCluster(layout, dispatch)
     if (!cluster) return null
-    const forward = clusterAccessPath(agent, cluster)
+    const forward = clusterAccessPath(layout, agent, cluster)
     const backward = [...forward].reverse()
     return {
       dispatchId: dispatch.id,
