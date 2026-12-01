@@ -2,7 +2,7 @@ import { translate } from './i18n'
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 
 import { HIVE_SYSTEM_CHAT_ID } from '@shared/api'
-import type { AmbientProposal, AmbientProposalList, ChatProviderMode, ConnectionState, ConversationEventProjection, CoreEvent, LimitResetSchedule, ModelTier, ProviderLimits, ProviderSummary, RepairStatus } from '@shared/api'
+import type { AmbientProposal, AmbientProposalList, ChatProviderMode, ConnectionState, ConversationEventProjection, CoreEvent, LimitResetSchedule, ModelTier, ProviderLimits, RepairStatus } from '@shared/api'
 import { activeHoneycombDispatches as importActiveHoneycombDispatches } from '@shared/hive-city-map'
 import { LimitResetScheduleFields, formatResetTime, parseResetTime } from './ModelSettingsBlock'
 
