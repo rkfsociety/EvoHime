@@ -1034,13 +1034,6 @@ function saveHivePreference(preference: HivePreference): void {
   }
 }
 
-function currentProviderKey(summary: ProviderSummary | null): string {
-  if (!summary) return ''
-  return summary.provider === 'openai_compatible' && summary.profileId
-    ? `openai_compatible:${summary.profileId}`
-    : summary.provider
-}
-
 function formatMoney(nanoUsd: number): string {
   const usd = nanoUsd / 1_000_000_000
   if (!Number.isFinite(usd) || usd <= 0) return '$0.00'
@@ -2777,8 +2770,6 @@ export function HiveDashboard({
     }
   }, [api, onApprovalResolved, resolvingApprovalIds])
 
-  const selectedProviderKey = currentProviderKey(providerSummary)
-
   const updatePreference = useCallback((next: HivePreference): void => {
     setPreference(next)
     saveHivePreference(next)
@@ -3396,6 +3387,11 @@ export function HiveDashboard({
     `${budget.historyAvailable ? budget.requestsLastDay : '—'}${budget.limits.rpd > 0 ? ` / ${budget.limits.rpd}` : ''} ${translate('за сутки')}`
   ].join(' · ')
   const configuredCaps = budget.limits.rpm > 0 || budget.limits.rph > 0 || (budget.limits.rp4h ?? 0) > 0 || budget.limits.rpd > 0
+  const hasTokenQuota = budget.dailyTokenQuota !== null && budget.dailyTokenQuota > 0
+  const formatTokenQuota = (value: number): string => String(value).replace(/\B(?=(\d{3})+(?!\d))/g, ' ')
+  const dailyTokenQuotaText = hasTokenQuota && budget.dailyTokenQuota !== null
+    ? `${translate('Дневной лимит:')} ${formatTokenQuota(budget.dailyTokenQuota)} ${translate('токенов')}${budget.quotaResetUtcMidnight ? ` (${translate('сброс в 00:00 UTC')})` : ''}`
+    : null
   const snapshotBudgetLabel = budget.provider === 'literouter' || budget.provider === 'openrouter'
     ? `LiteRouter${budget.model.toLowerCase().includes(':free') ? ' (Free)' : ''}`
     : budget.provider === 'rout'
@@ -3403,9 +3399,6 @@ export function HiveDashboard({
       : budget.provider.toLowerCase().includes('deepseek')
         ? 'DeepSeek API'
         : budget.provider || translate('провайдер не выбран')
-  const normalizedBudgetProvider = budget.provider.trim().toLowerCase()
-  const isRoutProvider = normalizedBudgetProvider === 'rout'
-    || (normalizedBudgetProvider.length === 0 && selectedProviderKey === 'openai_compatible:rout')
   const routmyConfigured = budget.fallbackProvider === 'rout'
     || providerSummary?.compatibleProfiles?.rout?.configured === true
   const fallbackLabel = budget.fallbackProvider === 'rout'
@@ -3419,13 +3412,14 @@ export function HiveDashboard({
     : budget.fallbackTokensUsed > 0
       ? ` (${translate('потрачено')} ${budget.fallbackTokensUsed} ${translate('токенов')})`
       : ''
-  const routmyStatusText = budget.provider === 'rout'
-    ? `${translate('Осталось токенов:')} ${budget.dailyTokensRemaining ?? budget.dailyTokenQuota ?? 0}${budget.quotaResetUtcMidnight ? ` ${translate('до 00:00 UTC')}` : ''}`
-    : (budget.provider === 'literouter' || budget.provider === 'openrouter') && routmyConfigured
-      ? `${translate('Резерв: Rout')}${fallbackTokenSummary || ` (${budget.fallbackTokensUsed} ${translate('токенов')})`}${effectiveFallbackModel ? ` · ${translate('Модель резерва:')} ${effectiveFallbackModel}` : ''}`
-      : fallbackLabel
-        ? `${translate('Резерв:')} ${fallbackLabel}${fallbackTokenSummary}${effectiveFallbackModel ? ` · ${translate('Модель резерва:')} ${effectiveFallbackModel}` : ''}`
-        : null
+  const tokenQuotaStatusText = hasTokenQuota && budget.dailyTokenQuota !== null
+    ? `${translate('Осталось токенов:')} ${budget.dailyTokensRemaining ?? budget.dailyTokenQuota}${budget.quotaResetUtcMidnight ? ` ${translate('до 00:00 UTC')}` : ''}`
+    : null
+  const fallbackStatusText = (budget.provider === 'literouter' || budget.provider === 'openrouter') && routmyConfigured
+    ? `${translate('Резерв: Rout')}${fallbackTokenSummary || ` (${budget.fallbackTokensUsed} ${translate('токенов')})`}${effectiveFallbackModel ? ` · ${translate('Модель резерва:')} ${effectiveFallbackModel}` : ''}`
+    : fallbackLabel
+      ? `${translate('Резерв:')} ${fallbackLabel}${fallbackTokenSummary}${effectiveFallbackModel ? ` · ${translate('Модель резерва:')} ${effectiveFallbackModel}` : ''}`
+      : null
   const clearedLogIdSet = useMemo(
     () => new Set(preference.clearedLogIds ?? []),
     [preference.clearedLogIds]
@@ -3791,22 +3785,24 @@ export function HiveDashboard({
                   </p>
                 </>
               ) : null}
-              {isRoutProvider ? (
-                <p className="hive-budget-card__requests">
-                  {translate('Дневной лимит: 650 000 токенов (сброс в 00:00 UTC)')}
-                </p>
-              ) : (
+              {(!hasTokenQuota || configuredCaps) ? (
                 <p className="hive-budget-card__requests">
                   {translate('Лимит запросов провайдера')}: {requestSummary}
                 </p>
-              )}
+              ) : null}
+              {dailyTokenQuotaText ? (
+                <p className="hive-budget-card__requests">
+                  {dailyTokenQuotaText}
+                </p>
+              ) : null}
               <p className="hive-budget-card__model">
                 {budget.model ? `${translate('Текущая модель:')} ${budget.model}` : translate('Модель ещё не известна')}
-                {effectiveFallbackModel && !routmyStatusText ? ` · ${translate('Модель резерва:')} ${effectiveFallbackModel}` : ''}
-                {!isRoutProvider && !configuredCaps ? ` · ${translate('лимиты запросов не настроены')}` : ''}
+                {effectiveFallbackModel && !fallbackStatusText ? ` · ${translate('Модель резерва:')} ${effectiveFallbackModel}` : ''}
+                {!configuredCaps && !hasTokenQuota ? ` · ${translate('лимиты запросов не настроены')}` : ''}
                 {!budget.historyAvailable ? ` · ${translate('история отправок недоступна')}` : ''}
               </p>
-              {routmyStatusText ? <p className="hive-budget-card__routmy">{routmyStatusText}</p> : null}
+              {tokenQuotaStatusText ? <p className="hive-budget-card__routmy">{tokenQuotaStatusText}</p> : null}
+              {fallbackStatusText ? <p className="hive-budget-card__routmy">{fallbackStatusText}</p> : null}
               {budget.exhausted ? <p className="hive-budget-card__notice">{translate('Лимит запросов исчерпан — Core приостановит отправку до сброса окна.')}</p> : null}
             </div>
 
