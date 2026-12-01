@@ -481,6 +481,7 @@ impl ToolAgent {
             proactivity: self.proactivity.clone(),
             workflow_registry: Arc::clone(&self.workflow_registry),
             workflow_state: Arc::clone(&self.workflow_state),
+            module_registry: self.module_registry.clone(),
             hive_child_file_gate: Arc::clone(&self.hive_child_file_gate),
         };
         let execution_context = ConversationExecutionContext {

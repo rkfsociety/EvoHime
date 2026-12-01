@@ -358,6 +358,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 .with_routing_approvals(routing_approvals.clone())
                 .with_proactivity(proactivity.clone())
                 .with_workflow_runtime_state(workflow_state.clone())
+                .with_module_registry(module_registry.clone())
                 .with_selected_model(selected_model.clone()),
             ) as std::sync::Arc<dyn evohime_core::TaskExecutor>
         });

@@ -469,7 +469,7 @@ impl FreeAccessProbeCoordinator {
     }
 }
 
-pub(crate) fn profile_scope_key(profile: &ProviderProfile) -> String {
+pub fn profile_scope_key(profile: &ProviderProfile) -> String {
     hex::encode(sha2::Sha256::digest(
         format!(
             "{}|{}|{}|{}",
@@ -511,7 +511,7 @@ pub async fn credential_probe_cooldown_active(
 /// Bounded, safe failure classification for an attempted free-access probe.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum FreeProbeFailureCode {
+pub enum FreeProbeFailureCode {
     /// Provider rejected access because billing is required.
     BillingRequired,
     /// Provider requires an account activation or plan change before access.
@@ -546,7 +546,7 @@ pub(crate) enum FreeProbeFailureCode {
 
 impl FreeProbeFailureCode {
     /// Returns a bounded code suitable for local evidence metadata and UI.
-    pub(crate) fn as_str(self) -> &'static str {
+    pub fn as_str(self) -> &'static str {
         match self {
             Self::BillingRequired => "billing_required",
             Self::ActivationRequired => "activation_required",
@@ -584,7 +584,7 @@ impl Default for FreeAccessProbeGuard {
 
 impl FreeAccessProbeGuard {
     /// Reserves the single global probe slot and applies per-scope cooldown.
-    pub(crate) async fn reserve(
+    pub async fn reserve(
         &self,
         scope: &str,
         now_ms: u64,
@@ -608,7 +608,7 @@ impl FreeAccessProbeGuard {
 }
 
 /// Provider operations used by the deterministic probe state machine.
-pub(crate) trait FreeAccessProbeTransport: Send + Sync {
+pub trait FreeAccessProbeTransport: Send + Sync {
     /// Fetches typed pricing metadata without making a model completion request.
     async fn pricing(
         &self,
@@ -627,11 +627,11 @@ pub(crate) trait FreeAccessProbeTransport: Send + Sync {
 
 /// Production probe adapter using fixed OpenRouter pricing authority when
 /// available and the existing model gateway for one synthetic completion.
-pub(crate) struct GatewayProbeTransport<'a> {
+pub struct GatewayProbeTransport<'a> {
     /// Configured gateway that owns the existing provider transport.
-    pub(crate) gateway: &'a ModelGateway,
+    pub gateway: &'a ModelGateway,
     /// Route name paired with the same gateway configuration.
-    pub(crate) route_name: &'a str,
+    pub route_name: &'a str,
 }
 
 impl FreeAccessProbeTransport for GatewayProbeTransport<'_> {
@@ -774,7 +774,7 @@ pub async fn collect_probe_evidence<T: FreeAccessProbeTransport>(
 
 /// Produces an Unknown or typed restriction observation without retaining the
 /// provider response, raw status body, prompt, or credential.
-pub(crate) fn failure_evidence(
+pub fn failure_evidence(
     profile: &ProviderProfile,
     model_id: &str,
     revision: u64,
@@ -824,7 +824,7 @@ pub(crate) fn failure_evidence(
 }
 
 /// Maps provider-specific typed status evidence without treating generic 403 as billing.
-pub(crate) fn classify_provider_failure(
+pub fn classify_provider_failure(
     provider_id: &str,
     status: Option<u16>,
     provider_code: Option<&str>,

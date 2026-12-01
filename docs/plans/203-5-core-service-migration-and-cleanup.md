@@ -48,13 +48,28 @@ permission check), без business-логики исполнения.
    отдельный contracts-cрейт по образцу `evohime-hive-contract`.
 
 ## Критерии готовности
-- [ ] Исполнение узла workflow начинается с capability-вызова в
+- [x] Исполнение узла workflow начинается с capability-вызова в
       `evohime-workflow.exe`; при остановке сервиса ядро отвечает typed
       `Unavailable` и деградирует безопасно (базовый чат работает).
-- [ ] `workflow_adapters.rs` и `child_workflow.rs` не содержат logic принятия
+      Реализация: capability `workflow.node_execute_plan` и
+      `workflow.child_delegate_plan` в `evohime-workflow` (контрактные
+      serde-типы в `node_execution_plan.rs`); `CoreNodeAdapter` запрашивает
+      план перед исполнением tool/mcp/integration/context/research/child
+      узлов; недоступность сервиса даёт typed ошибку
+      `workflow_service_unavailable` — узел никогда не притворяется успешным
+      (контрактные тесты деградации в `workflow_adapters.rs`).
+- [x] `workflow_adapters.rs` и `child_workflow.rs` не содержат logic принятия
       решений о плане/повторах — только delegation, permission checks и
-      persistence.
-- [ ] Контрактные тесты ядра на деградацию при остановке `workflow-engine`
+      persistence. Осталось в ядре и почему: deterministic-узлы
+      (transform/condition/approval/loop/subgraph) — решение не несёт сервисной
+      логики; классификация `ToolError → retryable/permanent` — часть границы
+      Core tool runtime, сервис не видит типы ошибок инструментов;
+      lifecycle-координатор `Coordinator`/`ChildLease`/чекпойнты и persistence
+      (`EventJournal`, projection, offload) — по плану остаются в ядре
+      (`child_workflow.rs`); permission-check при сборке
+      `TypedChildTaskRequest` из плана (grant subset, canonical capability,
+      бюджет) сохранён в ядре по плану этапа.
+- [x] Контрактные тесты ядра на деградацию при остановке `workflow-engine`
       зелёные; CI `workflow-engine.yml` и `core.yml` зелёные.
-- [ ] `docs/architecture/core-services.md` и `docs/current-state.md`
+- [x] `docs/architecture/core-services.md` и `docs/current-state.md`
       актуализированы.

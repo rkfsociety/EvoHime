@@ -18,6 +18,10 @@ pub mod automation_acceptance;
 #[allow(missing_docs)] // transitional: contracts moved from evohime-core
 /// Automation queue/FSM/lease primitives.
 pub mod automation_runtime;
+/// Контракт процессного делегирования исполнения workflow-узлов и
+/// child-делегирования (план 203.5).
+pub mod node_execution_plan;
+#[allow(missing_docs)] // transitional: contracts moved from evohime-core
 /// Deterministic schedule slot decisions without persistence or side effects.
 pub mod automation_scheduler;
 /// Bounded automation snapshots and side-effect-free simulation primitives.
@@ -177,6 +181,30 @@ impl ServiceHandler for WorkflowEngineService {
                             "expected_version": { "type": "integer" },
                             "now_ms": { "type": "integer" }
                         }
+                    }),
+                    required_permissions: vec!["workflow.execute".to_owned()],
+                    supports_streaming: false,
+                },
+                ServiceCapabilityDescriptor {
+                    name: node_execution_plan::NODE_EXECUTION_PLAN_CAPABILITY.to_owned(),
+                    description:
+                        "Computes a bounded execution plan for one workflow node snapshot."
+                            .to_owned(),
+                    input_schema: serde_json::json!({
+                        "type": "object",
+                        "required": ["schema_version", "workflow_run_id", "node_id", "node", "inputs"]
+                    }),
+                    required_permissions: vec!["workflow.execute".to_owned()],
+                    supports_streaming: false,
+                },
+                ServiceCapabilityDescriptor {
+                    name: node_execution_plan::CHILD_DELEGATE_PLAN_CAPABILITY.to_owned(),
+                    description:
+                        "Validates a child delegation request against the parent allowlist and computes a bounded delegation plan."
+                            .to_owned(),
+                    input_schema: serde_json::json!({
+                        "type": "object",
+                        "required": ["schema_version", "workflow_run_id", "node_id", "child", "parent_grants", "parent_budget"]
                     }),
                     required_permissions: vec!["workflow.execute".to_owned()],
                     supports_streaming: false,
@@ -423,6 +451,30 @@ impl ServiceHandler for WorkflowEngineService {
                 let projection = batch_invocation_runtime::projection(&req.value);
                 Ok(serde_json::json!({ "value": req.value, "projection": projection }))
             }
+            node_execution_plan::NODE_EXECUTION_PLAN_CAPABILITY => {
+                let request: node_execution_plan::NodeExecutionRequestV1 =
+                    serde_json::from_value(payload).map_err(|err| {
+                        ServiceContractError::invalid_input(format!(
+                            "invalid_node_execution_request: {err}"
+                        ))
+                    })?;
+                let plan = node_execution_plan::plan_node_execution(&request)
+                    .map_err(ServiceContractError::invalid_input)?;
+                serde_json::to_value(plan)
+                    .map_err(|err| ServiceContractError::unavailable(err.to_string()))
+            }
+            node_execution_plan::CHILD_DELEGATE_PLAN_CAPABILITY => {
+                let request: node_execution_plan::ChildDelegateRequestV1 =
+                    serde_json::from_value(payload).map_err(|err| {
+                        ServiceContractError::invalid_input(format!(
+                            "invalid_child_delegate_request: {err}"
+                        ))
+                    })?;
+                let plan = node_execution_plan::plan_child_delegation(&request)
+                    .map_err(ServiceContractError::invalid_input)?;
+                serde_json::to_value(plan)
+                    .map_err(|err| ServiceContractError::unavailable(err.to_string()))
+            }
             "workflow.simulation_replay_hash" => {
                 let input: automation_simulation::ReplayInputV1 = serde_json::from_value(payload)
                     .map_err(|err| {
@@ -487,5 +539,100 @@ mod tests {
         };
         assert_eq!(payload["decision"], "trigger");
         assert_eq!(payload["slot"], "2026-08-24T12:00:00+00:00");
+    }
+
+    #[test]
+    fn node_execution_plan_capability_returns_a_bounded_plan() {
+        use node_execution_plan::{
+            ChildDelegateRequestV1, NodeExecutionRequestV1, NodePlanActionV1,
+            CHILD_DELEGATE_PLAN_CAPABILITY, CONTRACT_SCHEMA_VERSION, NODE_EXECUTION_PLAN_CAPABILITY,
+        };
+        use std::collections::BTreeMap;
+        let svc = WorkflowEngineService::new();
+        let node = crate::workflow::WorkflowNode::new(
+            "tool",
+            crate::workflow::NodeType::Tool {
+                tool: crate::workflow::ToolActionProfile {
+                    tool_name: "workspace.read".into(),
+                    arguments: BTreeMap::from([("path".to_string(), "$path".to_string())]),
+                },
+            },
+            crate::workflow::ExecutionPolicy {
+                retry: crate::workflow::RetryPolicy {
+                    max_attempts: 1,
+                    backoff_ms: 0,
+                    retryable_errors: vec![],
+                },
+                timeout_ms: 1_000,
+                cancellation: crate::workflow::CancellationPolicy::Cooperative,
+                approval: crate::workflow::ApprovalPolicy {
+                    required: false,
+                    reason: None,
+                },
+            },
+        );
+        let response = dispatch_request(
+            &svc,
+            ServiceRequest::Invoke {
+                request_id: "w-plan".to_owned(),
+                capability: NODE_EXECUTION_PLAN_CAPABILITY.to_owned(),
+                payload: serde_json::json!(NodeExecutionRequestV1 {
+                    schema_version: CONTRACT_SCHEMA_VERSION,
+                    workflow_run_id: "run-1".to_owned(),
+                    node_id: "tool".to_owned(),
+                    node,
+                    inputs: BTreeMap::from([(
+                        "path".to_string(),
+                        serde_json::Value::String("docs/readme.md".into())
+                    )]),
+                }),
+                caller_session_id: None,
+            },
+        );
+        let ServiceResponse::InvokeResult { payload, .. } = response else {
+            unreachable!("node plan must return an invoke result");
+        };
+        let plan: node_execution_plan::NodeExecutionPlanV1 = serde_json::from_value(payload)
+            .expect("plan payload");
+        let NodePlanActionV1::Tool { tool_name, arguments } = plan.action else {
+            unreachable!("tool action expected");
+        };
+        assert_eq!(tool_name, "workspace.read");
+        assert_eq!(arguments["path"], serde_json::json!("docs/readme.md"));
+
+        let child_response = dispatch_request(
+            &svc,
+            ServiceRequest::Invoke {
+                request_id: "w-child".to_owned(),
+                capability: CHILD_DELEGATE_PLAN_CAPABILITY.to_owned(),
+                payload: serde_json::json!(ChildDelegateRequestV1 {
+                    schema_version: CONTRACT_SCHEMA_VERSION,
+                    workflow_run_id: "run-1".to_owned(),
+                    node_id: "child".to_owned(),
+                    child: crate::workflow::ChildActionProfile {
+                        role: "reviewer".into(),
+                        goal: "проверь".into(),
+                        output_schema: None,
+                        context_allowlist: vec![],
+                        artifact_allowlist: vec![],
+                        grants: vec!["fs.read".into()],
+                        budget: crate::workflow::NodeBudget::default(),
+                        max_revisions: 1,
+                        delegation: crate::workflow::ChildDelegationPolicy::default(),
+                    },
+                    parent_grants: vec!["fs.read".into()],
+                    parent_budget: crate::workflow::NodeBudget::default(),
+                    hive_settings: None,
+                }),
+                caller_session_id: None,
+            },
+        );
+        let ServiceResponse::InvokeResult { payload, .. } = child_response else {
+            unreachable!("child plan must return an invoke result");
+        };
+        let child_plan: node_execution_plan::ChildDelegatePlanV1 =
+            serde_json::from_value(payload).expect("child plan payload");
+        assert_eq!(child_plan.child_task_id, "run-1:child");
+        assert_eq!(child_plan.grants.len(), 1);
     }
 }

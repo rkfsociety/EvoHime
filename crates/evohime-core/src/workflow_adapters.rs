@@ -26,6 +26,14 @@ use crate::workflow_runtime::{NodeAdapter, NodeError, NodeFuture, NodeInvocation
 use crate::EventJournal;
 
 use evohime_tool_runtime::{ToolContext, ToolError, ToolRegistry};
+use evohime_workflow::node_execution_plan::{
+    ChildDelegatePlanV1, ChildDelegateRequestV1, NodeExecutionPlanV1, NodeExecutionRequestV1,
+    NodePlanActionV1, CHILD_DELEGATE_PLAN_CAPABILITY, CONTRACT_SCHEMA_VERSION,
+    NODE_EXECUTION_PLAN_CAPABILITY,
+};
+// Сборка входа deterministic-узлов (transform/approval/loop) — та же чистая
+// функция, что планирует аргументы сервисных узлов в `evohime-workflow`.
+use evohime_workflow::node_execution_plan::merge_inputs;
 
 /// Потолок текста, попадающего в результат узла. Он же ограничивает объём,
 /// который может уйти дальше по графу.
@@ -93,6 +101,7 @@ pub struct CoreNodeAdapter {
     task_id: uuid::Uuid,
     session_id: Option<uuid::Uuid>,
     child_executor: Option<Arc<dyn ChildExecutor>>,
+    module_registry: Option<crate::module_registry::ModuleRegistry>,
     workflow_subagents: Arc<AtomicU32>,
     simulation:
         Option<Arc<tokio::sync::Mutex<crate::tool_simulation_runtime::ToolSimulationRuntime>>>,
@@ -119,6 +128,7 @@ impl CoreNodeAdapter {
             task_id: uuid::Uuid::new_v4(),
             session_id: None,
             child_executor: None,
+            module_registry: None,
             workflow_subagents: Arc::new(AtomicU32::new(0)),
             simulation: None,
             simulation_mode: None,
@@ -149,6 +159,112 @@ impl CoreNodeAdapter {
     pub fn with_child_executor(mut self, executor: Arc<dyn ChildExecutor>) -> Self {
         self.child_executor = Some(executor);
         self
+    }
+
+    /// Подключает реестр сервисных модулей для процессного делегирования
+    /// планирования узлов (capability `workflow.node_execute_plan` /
+    /// `workflow.child_delegate_plan`). Без него узлы с сервисной логикой
+    /// честно помечаются unavailable-ошибкой, а не исполняются в ядре.
+    pub fn with_module_registry(
+        mut self,
+        module_registry: Option<crate::module_registry::ModuleRegistry>,
+    ) -> Self {
+        self.module_registry = module_registry;
+        self
+    }
+
+    /// Запрашивает у сервиса `evohime-workflow` план исполнения узла.
+    ///
+    /// Недоступность сервиса — typed-ошибка узла, а не тихий успех: план
+    /// выбирает действие и аргументы, поэтому исполнять узел без него нельзя.
+    async fn request_node_plan(
+        &self,
+        invocation: &NodeInvocation<'_>,
+    ) -> Result<NodeExecutionPlanV1, NodeError> {
+        let Some(registry) = &self.module_registry else {
+            return Err(NodeError::transient(
+                "workflow_service_unavailable",
+                "сервис workflow-engine не подключён: план узла недоступен",
+            ));
+        };
+        let request = NodeExecutionRequestV1 {
+            schema_version: CONTRACT_SCHEMA_VERSION,
+            workflow_run_id: invocation.context.workflow_run_id.clone(),
+            node_id: invocation.context.node_id.clone(),
+            node: invocation.node.clone(),
+            inputs: invocation.inputs.clone(),
+        };
+        let payload = serde_json::to_value(&request).map_err(|_| {
+            NodeError::permanent("adapter_invalid_input", "снимок узла не сериализуется")
+        })?;
+        let response = registry
+            .invoke(
+                format!("node-plan:{}", invocation.context.attempt_id),
+                NODE_EXECUTION_PLAN_CAPABILITY,
+                payload,
+                None,
+                |required| {
+                    let _ = required;
+                    Ok(())
+                },
+            )
+            .await
+            .map_err(|error| {
+                service_plan_error(error, "план узла недоступен")
+            })?;
+        serde_json::from_value(response).map_err(|error| {
+            NodeError::permanent("workflow_plan_invalid", format!("план узла невалиден: {error}"))
+        })
+    }
+
+    /// Запрашивает у сервиса план child-делегирования: валидацию grants и
+    /// бюджета против родительского allowlist-контекста и выбор потолка
+    /// делегирования. Ядро сохраняет permission-check при сборке запроса.
+    async fn request_child_plan(
+        &self,
+        invocation: &NodeInvocation<'_>,
+        child: &crate::workflow::ChildActionProfile,
+        settings: &crate::hive_settings::HiveSettings,
+    ) -> Result<ChildDelegatePlanV1, NodeError> {
+        let Some(registry) = &self.module_registry else {
+            return Err(NodeError::transient(
+                "workflow_service_unavailable",
+                "сервис workflow-engine не подключён: план child-делегирования недоступен",
+            ));
+        };
+        let request = ChildDelegateRequestV1 {
+            schema_version: CONTRACT_SCHEMA_VERSION,
+            workflow_run_id: invocation.context.workflow_run_id.clone(),
+            node_id: invocation.context.node_id.clone(),
+            child: child.clone(),
+            parent_grants: invocation.parent.grants.iter().cloned().collect(),
+            parent_budget: invocation.parent.budget,
+            hive_settings: Some(settings.clone()),
+        };
+        let payload = serde_json::to_value(&request).map_err(|_| {
+            NodeError::permanent("adapter_invalid_input", "снимок child-узла не сериализуется")
+        })?;
+        let response = registry
+            .invoke(
+                format!("child-plan:{}", invocation.context.attempt_id),
+                CHILD_DELEGATE_PLAN_CAPABILITY,
+                payload,
+                None,
+                |required| {
+                    let _ = required;
+                    Ok(())
+                },
+            )
+            .await
+            .map_err(|error| {
+                service_plan_error(error, "план child-делегирования недоступен")
+            })?;
+        serde_json::from_value(response).map_err(|error| {
+            NodeError::permanent(
+                "workflow_plan_invalid",
+                format!("план child-делегирования невалиден: {error}"),
+            )
+        })
     }
 
     fn tool_context(&self) -> ToolContext {
@@ -276,6 +392,33 @@ fn bounded(text: &str) -> String {
     text.chars().take(MAX_ADAPTER_OUTPUT_CHARS).collect()
 }
 
+/// Переводит ошибку capability-вызова плана в ошибку узла.
+///
+/// Отказ сервиса в валидации снимка (invalid_input) — это решение «такой узел
+/// не исполняется»: оно не повторяется, и сохраняется машинный код отказа из
+/// сообщения (`код: деталь`). Остальные коды — недоступность процесса
+/// `evohime-workflow`: узел честно помечается transient-ошибкой и никогда не
+/// притворяется успешным.
+fn service_plan_error(
+    error: evohime_service_contract::ServiceContractError,
+    context: &str,
+) -> NodeError {
+    use evohime_service_contract::ServiceErrorCode;
+    match error.code {
+        ServiceErrorCode::InvalidInput => {
+            let (code, detail) = error
+                .message
+                .split_once(": ")
+                .unwrap_or(("workflow_plan_invalid", error.message.as_str()));
+            NodeError::permanent(code, format!("{context}: {detail}"))
+        }
+        _ => NodeError::transient(
+            "workflow_service_unavailable",
+            format!("{context}: {}", error.message),
+        ),
+    }
+}
+
 /// Ошибки инструментов переводятся в классы ошибок узла. Approval и
 /// permission-denied повторять нельзя: это решение, а не сбой.
 fn map_tool_error(error: ToolError) -> NodeError {
@@ -317,21 +460,6 @@ fn map_tool_error(error: ToolError) -> NodeError {
 /// Подставляет значения входных портов в статические аргументы: `$port`
 /// заменяется значением одноимённого входа. Ничего, кроме объявленных
 /// входов, подставить нельзя.
-fn resolve_arguments(
-    arguments: &BTreeMap<String, String>,
-    inputs: &BTreeMap<String, Value>,
-) -> Value {
-    let mut object = serde_json::Map::new();
-    for (key, value) in arguments {
-        let resolved = if let Some(port) = value.strip_prefix('$') {
-            inputs.get(port).cloned().unwrap_or(Value::Null)
-        } else {
-            Value::String(value.clone())
-        };
-        object.insert(key.clone(), resolved);
-    }
-    Value::Object(object)
-}
 
 impl NodeAdapter for CoreNodeAdapter {
     fn execute<'a>(&'a self, invocation: NodeInvocation<'a>) -> NodeFuture<'a> {
@@ -361,15 +489,38 @@ impl NodeAdapter for CoreNodeAdapter {
                     "out": merge_inputs(&invocation.inputs),
                     "max_iterations": max_iterations,
                 }))),
-                NodeType::Tool { tool } => {
-                    let input = resolve_arguments(&tool.arguments, &invocation.inputs);
-                    let output = self.run_tool(&tool.tool_name, input).await?;
+                NodeType::Tool { .. } => {
+                    let plan = self.request_node_plan(&invocation).await?;
+                    let NodePlanActionV1::Tool {
+                        tool_name,
+                        arguments,
+                    } = plan.action
+                    else {
+                        return Err(NodeError::permanent(
+                            "workflow_plan_invalid",
+                            "сервис вернул не tool-план для tool-узла",
+                        ));
+                    };
+                    let output = self.run_tool(&tool_name, arguments).await?;
                     Ok(NodeSuccess::new(json!({ "out": output, "result": output })))
                 }
-                NodeType::McpTool { mcp } => {
+                NodeType::McpTool { .. } => {
+                    let plan = self.request_node_plan(&invocation).await?;
+                    let NodePlanActionV1::McpTool {
+                        server_id,
+                        tool_name,
+                        params,
+                    } = plan.action
+                    else {
+                        return Err(NodeError::permanent(
+                            "workflow_plan_invalid",
+                            "сервис вернул не mcp-план для mcp-узла",
+                        ));
+                    };
                     // Идентичность сервера и его endpoint приходят только из
-                    // Core-owned реестра. Граф даёт лишь имя записи.
-                    let Some(entry) = invocation.registry.mcp_server(&mcp.server_id) else {
+                    // Core-owned реестра. Граф и сервис дают лишь имя записи;
+                    // allowlist перепроверяется ядром.
+                    let Some(entry) = invocation.registry.mcp_server(&server_id) else {
                         return Err(NodeError::permanent(
                             "unknown_mcp_server",
                             "сервер не зарегистрирован",
@@ -381,34 +532,40 @@ impl NodeAdapter for CoreNodeAdapter {
                             format!("транспорт {} недоступен", entry.transport.as_str()),
                         ));
                     }
-                    if !entry
-                        .allowed_tools
-                        .iter()
-                        .any(|name| name == &mcp.tool_name)
-                    {
+                    if !entry.allowed_tools.iter().any(|name| name == &tool_name) {
                         return Err(NodeError::permanent(
                             "mcp_tool_not_allowed",
                             "инструмент не входит в allowlist сервера",
                         ));
                     }
-                    let params = resolve_arguments(&mcp.arguments, &invocation.inputs);
                     let output = self
                         .run_tool(
                             crate::workflow_registry::MCP_TOOL_NAME,
                             json!({
                                 "url": entry.endpoint,
-                                "method": mcp.tool_name,
+                                "method": tool_name,
                                 "params": params,
                             }),
                         )
                         .await?;
                     Ok(NodeSuccess::new(json!({ "out": output, "result": output })))
                 }
-                NodeType::IntegrationAction { integration } => {
-                    let input = merge_inputs(&invocation.inputs);
+                NodeType::IntegrationAction { .. } => {
+                    let plan = self.request_node_plan(&invocation).await?;
+                    let NodePlanActionV1::Integration {
+                        provider_id,
+                        action_id,
+                        input,
+                    } = plan.action
+                    else {
+                        return Err(NodeError::permanent(
+                            "workflow_plan_invalid",
+                            "сервис вернул не integration-план для integration-узла",
+                        ));
+                    };
                     let outcome = crate::integration_provider_runtime::invoke_fixture(
-                        &integration.provider_id,
-                        &integration.action_id,
+                        &provider_id,
+                        &action_id,
                         input,
                     );
                     match outcome {
@@ -423,17 +580,28 @@ impl NodeAdapter for CoreNodeAdapter {
                         } => Err(NodeError::permanent("unknown_outcome", effect_id)),
                     }
                 }
-                NodeType::ContextProvider { provider } => {
-                    let Some(entry) = invocation.registry.provider(&provider.provider_id) else {
+                NodeType::ContextProvider { .. } => {
+                    let plan = self.request_node_plan(&invocation).await?;
+                    let NodePlanActionV1::ContextProvider {
+                        provider_id,
+                        query,
+                        max_items,
+                        max_age_ms,
+                    } = plan.action
+                    else {
+                        return Err(NodeError::permanent(
+                            "workflow_plan_invalid",
+                            "сервис вернул не context-план для context-узла",
+                        ));
+                    };
+                    let Some(entry) = invocation.registry.provider(&provider_id) else {
                         return Err(NodeError::permanent(
                             "unknown_context_provider",
                             "провайдер не зарегистрирован",
                         ));
                     };
                     let now_ms = crate::task_memory::now_millis() as i64;
-                    let items = self
-                        .collect_evidence(entry.source, &provider.query, provider.max_items)
-                        .await;
+                    let items = self.collect_evidence(entry.source, &query, max_items).await;
                     match items {
                         Err(reason) => Ok(NodeSuccess::new(json!({
                             "out": {"items": []},
@@ -451,8 +619,7 @@ impl NodeAdapter for CoreNodeAdapter {
                                     item.get("captured_at_ms")
                                         .and_then(Value::as_i64)
                                         .map(|captured| {
-                                            now_ms.saturating_sub(captured)
-                                                <= provider.max_age_ms as i64
+                                            now_ms.saturating_sub(captured) <= max_age_ms as i64
                                         })
                                         .unwrap_or(false)
                                 })
@@ -475,8 +642,15 @@ impl NodeAdapter for CoreNodeAdapter {
                     }
                 }
                 NodeType::Research => {
+                    let plan = self.request_node_plan(&invocation).await?;
+                    let NodePlanActionV1::Research { max_items } = plan.action else {
+                        return Err(NodeError::permanent(
+                            "workflow_plan_invalid",
+                            "сервис вернул не research-план для research-узла",
+                        ));
+                    };
                     let items = self
-                        .collect_evidence(ContextSourceKind::ResearchEvidence, "", 8)
+                        .collect_evidence(ContextSourceKind::ResearchEvidence, "", max_items)
                         .await
                         .unwrap_or_default();
                     let success = NodeSuccess::new(json!({
@@ -498,7 +672,8 @@ impl NodeAdapter for CoreNodeAdapter {
                     let settings = self.journal.hive_settings().await.map_err(|error| {
                         NodeError::transient("hive_settings_unavailable", error)
                     })?;
-                    let request = self.build_child_request(&invocation, child, &settings)?;
+                    let plan = self.request_child_plan(&invocation, child, &settings).await?;
+                    let request = self.child_request_from_plan(&invocation, &plan)?;
                     let executor = match &self.child_executor {
                         Some(executor) => Arc::clone(executor),
                         None => Arc::new(
@@ -548,58 +723,64 @@ impl NodeAdapter for CoreNodeAdapter {
 }
 
 impl CoreNodeAdapter {
-    /// Строит typed child request и проверяет, что он остаётся подмножеством
-    /// родительских возможностей. Вложенная делегация запрещена явно.
-    fn build_child_request(
+    /// Собирает typed child request из плана сервиса `workflow.child_delegate_plan`.
+    ///
+    /// План уже проверил подмножество grants, бюджет и потолок делегирования,
+    /// но ядро сохраняет permission-check: перепроверяет, что каждый grant
+    /// входит в актуальные родительские права, что он read-only (canonical
+    /// capability) и что собранный запрос проходит контрактную валидацию.
+    /// Вложенная делегация запрещена явно.
+    fn child_request_from_plan(
         &self,
         invocation: &NodeInvocation<'_>,
-        child: &crate::workflow::ChildActionProfile,
-        settings: &crate::hive_settings::HiveSettings,
+        plan: &ChildDelegatePlanV1,
     ) -> Result<crate::child_contracts::TypedChildTaskRequest, NodeError> {
         use crate::child_contracts::{
             ChildBudget, CorrelationContext, CorrelationId, DelegationGrant, Grant, Schema,
         };
 
-        let child_id = CorrelationId::new(format!(
-            "{}:{}",
-            invocation.context.workflow_run_id, invocation.context.node_id
-        ))
-        .map_err(|error| NodeError::permanent("invalid_child_id", error.to_string()))?;
-        let task_id = CorrelationId::new(invocation.context.workflow_run_id.clone())
+        let child_id = CorrelationId::new(plan.child_task_id.clone())
+            .map_err(|error| NodeError::permanent("invalid_child_id", error.to_string()))?;
+        let task_id = CorrelationId::new(plan.parent_task_id.clone())
             .map_err(|error| NodeError::permanent("invalid_task_id", error.to_string()))?;
         let correlation = CorrelationContext::new(task_id, child_id.clone(), 0);
 
         let mut request = crate::child_contracts::TypedChildTaskRequest::new(
             child_id.as_str(),
-            &invocation.context.workflow_run_id,
-            &child.role,
-            child.goal.chars().take(512).collect::<String>(),
+            &plan.parent_task_id,
+            &plan.role,
+            plan.goal.clone(),
             correlation,
         )
         .map_err(|error| NodeError::permanent("invalid_child_request", error.to_string()))?;
 
         let mut grants = Vec::new();
         let mut capabilities = Vec::new();
-        for grant in &child.grants {
-            let parsed = match grant.split_once(':') {
-                Some((kind, scope)) => {
-                    Grant::new(kind)
-                        .and_then(|grant| grant.with_scope(scope))
-                        .map_err(|error| NodeError::permanent("invalid_grant", error.to_string()))?
-                }
-                None => Grant::new(grant)
-                    .map_err(|error| NodeError::permanent("invalid_grant", error.to_string()))?,
+        for planned in &plan.grants {
+            let grant_string = match &planned.scope {
+                Some(scope) => format!("{}:{}", planned.grant_type, scope),
+                None => planned.grant_type.clone(),
             };
-            if !invocation.parent.grants.contains(grant) {
+            // Permission-check ядра: план не может выдать право, которого нет
+            // у родителя прямо сейчас.
+            if !invocation.parent.grants.contains(&grant_string) {
                 return Err(NodeError::permanent(
                     "grant_escalation",
-                    format!("родитель не выдавал право {grant}"),
+                    format!("родитель не выдавал право {grant_string}"),
                 ));
             }
-            let Some(capability) = crate::child_executor::canonical_capability(grant) else {
+            let parsed = match &planned.scope {
+                Some(scope) => Grant::new(&planned.grant_type)
+                    .and_then(|grant| grant.with_scope(scope))
+                    .map_err(|error| NodeError::permanent("invalid_grant", error.to_string()))?,
+                None => Grant::new(&planned.grant_type)
+                    .map_err(|error| NodeError::permanent("invalid_grant", error.to_string()))?,
+            };
+            let Some(capability) = crate::child_executor::canonical_capability(&grant_string)
+            else {
                 return Err(NodeError::permanent(
                     "child_effect_forbidden",
-                    format!("child grant {grant} is not read-only"),
+                    format!("child grant {grant_string} is not read-only"),
                 ));
             };
             if !capabilities
@@ -617,9 +798,14 @@ impl CoreNodeAdapter {
             .with_capabilities(capabilities)
             .map_err(|error| NodeError::permanent("invalid_grant", error.to_string()))?;
         request = request
-            .with_context(child.context_allowlist.clone())
+            .with_context(plan.context_allowlist.clone())
             .map_err(|error| NodeError::permanent("invalid_context", error.to_string()))?;
-        if !child.budget.is_within(&invocation.parent.budget) {
+        // Permission-check ядра: бюджет child не может превысить остаток
+        // родителя, даже если план был собран по устаревшему снимку.
+        if plan.budget.max_tokens > invocation.parent.budget.max_tokens
+            || plan.budget.max_seconds > invocation.parent.budget.max_seconds
+            || plan.budget.max_tool_calls > invocation.parent.budget.max_tool_calls
+        {
             return Err(NodeError::permanent(
                 "child_cannot_escalate_budget",
                 "бюджет child-узла превышает остаток родителя",
@@ -627,42 +813,21 @@ impl CoreNodeAdapter {
         }
         request = request.with_budget(
             ChildBudget::new()
-                .with_tokens(child.budget.max_tokens)
-                .with_time(child.budget.max_seconds)
-                .with_tool_calls(child.budget.max_tool_calls),
+                .with_tokens(plan.budget.max_tokens)
+                .with_time(plan.budget.max_seconds)
+                .with_tool_calls(plan.budget.max_tool_calls),
         );
-        if let Some(schema) = &child.output_schema {
+        if let Some(schema) = &plan.output_schema {
             let schema = Schema::new()
                 .with_json_schema(schema.clone())
                 .map_err(|error| NodeError::permanent("invalid_schema", error.to_string()))?;
             request = request.with_output_schema(schema);
         }
-        request = request.with_max_revisions(child.max_revisions);
-        // Queen decision for this child: may it spawn read-only sub-agents, and
-        // up to which ceiling? An explicit value is a hard request that the hive
-        // guard may reject; an omitted value lets Core pick a bounded ceiling
-        // from the task shape. The ceiling is never a spawn plan.
-        if child.delegation.enabled {
-            let ceiling = match child.delegation.max_children {
-                Some(requested) => settings.ensure_worker_ceiling(requested).map_err(|error| {
-                    NodeError::permanent("child_delegation_ceiling_rejected", error.to_string())
-                })?,
-                None => {
-                    settings.choose_delegation_ceiling(crate::hive_settings::DelegationComplexity {
-                        goal_chars: child.goal.chars().count(),
-                        context_items: child.context_allowlist.len(),
-                        grant_count: child.grants.len(),
-                        independent_areas: child.grants.len() as u32,
-                    })
-                }
-            };
+        request = request.with_max_revisions(plan.max_revisions);
+        if let Some(delegation) = &plan.delegation {
             let grant = DelegationGrant {
-                role: child.role.clone(),
-                purpose: child
-                    .goal
-                    .chars()
-                    .take(crate::child_contracts::MAX_PURPOSE_CHARS)
-                    .collect(),
+                role: delegation.role.clone(),
+                purpose: delegation.purpose.clone(),
                 grants: request.grants.clone(),
                 requested_capabilities: request.requested_capabilities.clone(),
                 // The living wallet is the worker remainder: the spawn reserves a
@@ -671,7 +836,7 @@ impl CoreNodeAdapter {
                 // spent time on its own tool calls).
                 budget: None,
                 acceptance_criteria: None,
-                max_children: ceiling,
+                max_children: delegation.max_children,
             };
             request = request.with_delegation(grant).map_err(|error| {
                 NodeError::permanent("invalid_child_delegation", error.to_string())
@@ -811,13 +976,6 @@ fn parse_timestamp_ms(value: &str) -> i64 {
         .unwrap_or_default()
 }
 
-fn merge_inputs(inputs: &BTreeMap<String, Value>) -> Value {
-    if inputs.len() == 1 {
-        return inputs.values().next().cloned().unwrap_or(Value::Null);
-    }
-    Value::Object(inputs.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
-}
-
 fn summarize_inputs(inputs: &BTreeMap<String, Value>) -> String {
     let mut parts: Vec<String> = Vec::new();
     for (key, value) in inputs {
@@ -828,6 +986,66 @@ fn summarize_inputs(inputs: &BTreeMap<String, Value>) -> String {
         parts.push(format!("{key}={rendered}"));
     }
     bounded(&parts.join("; "))
+}
+
+#[cfg(test)]
+pub(crate) mod plan_test_support {
+    //! In-process транспорт к `WorkflowEngineService` для тестов ядра:
+    //! реестр модулей выглядит как боевой, но сервис вызывается без процесса.
+
+    use crate::module_registry::{ModuleRegistry, ServiceFuture, ServiceTransport};
+    use evohime_service_contract::{ServiceContractError, ServiceHandler, ServiceRequest, ServiceResponse};
+    use std::pin::Pin;
+    use std::sync::Arc;
+
+    /// Транспорт, вызывающий `WorkflowEngineService` в том же процессе.
+    pub(crate) struct InProcessWorkflowService;
+
+    impl ServiceTransport for InProcessWorkflowService {
+        fn send(
+            &self,
+            request: ServiceRequest,
+        ) -> ServiceFuture<'_, Result<ServiceResponse, ServiceContractError>> {
+            let ServiceRequest::Invoke {
+                request_id,
+                capability,
+                payload,
+                caller_session_id,
+            } = request
+            else {
+                return Box::pin(async {
+                    Err(ServiceContractError::invalid_input(
+                        "in-process transport accepts only Invoke requests",
+                    ))
+                });
+            };
+            Box::pin(async move {
+                let service = evohime_workflow::WorkflowEngineService::new();
+                match service.invoke(&capability, payload, caller_session_id.as_deref()) {
+                    Ok(value) => Ok(ServiceResponse::InvokeResult {
+                        request_id,
+                        payload: value,
+                    }),
+                    Err(error) => Ok(ServiceResponse::Error {
+                        request_id: Some(request_id),
+                        error,
+                    }),
+                }
+            })
+        }
+    }
+
+    /// Реестр модулей с подключённым in-process `workflow-engine`.
+    pub(crate) fn workflow_plan_registry() -> ModuleRegistry {
+        let registry = ModuleRegistry::new();
+        registry
+            .register(
+                evohime_workflow::WorkflowEngineService::new().descriptor(),
+                Arc::new(InProcessWorkflowService),
+            )
+            .expect("workflow-engine service registers");
+        registry
+    }
 }
 
 #[cfg(test)]
@@ -858,6 +1076,18 @@ mod tests {
     }
 
     fn adapter() -> (CoreNodeAdapter, tempfile::TempDir) {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let journal = EventJournal::open(directory.path().join("core.db")).expect("journal");
+        // По умолчанию тестовый адаптер подключён к in-process workflow-engine:
+        // планирование решения выполняет сервис, как в бою.
+        let adapter = CoreNodeAdapter::new(journal, directory.path())
+            .with_module_registry(Some(plan_test_support::workflow_plan_registry()));
+        (adapter, directory)
+    }
+
+    /// Адаптер без сервисного модуля: имитирует остановленный
+    /// `evohime-workflow.exe` для контрактных тестов деградации.
+    fn adapter_without_plan_service() -> (CoreNodeAdapter, tempfile::TempDir) {
         let directory = tempfile::tempdir().expect("temp dir");
         let journal = EventJournal::open(directory.path().join("core.db")).expect("journal");
         let adapter = CoreNodeAdapter::new(journal, directory.path());
@@ -1094,7 +1324,8 @@ mod tests {
         std::fs::write(directory.path().join("main.rs"), "fn main() {}\n").expect("file");
         let journal = EventJournal::open(directory.path().join("core.db")).expect("journal");
         let adapter = CoreNodeAdapter::new(journal.clone(), directory.path())
-            .with_tools(Arc::new(ToolRegistry::bootstrap()));
+            .with_tools(Arc::new(ToolRegistry::bootstrap()))
+            .with_module_registry(Some(plan_test_support::workflow_plan_registry()));
         let registry = WorkflowRegistry::empty();
         let parent = ParentCapabilities {
             grants: BTreeSet::from(["fs.read".to_string()]),
@@ -1190,7 +1421,8 @@ mod tests {
         std::fs::write(directory.path().join("main.rs"), "fn main() {}\n").expect("file");
         let journal = EventJournal::open(directory.path().join("core.db")).expect("journal");
         let adapter = CoreNodeAdapter::new(journal, directory.path())
-            .with_tools(Arc::new(ToolRegistry::bootstrap()));
+            .with_tools(Arc::new(ToolRegistry::bootstrap()))
+            .with_module_registry(Some(plan_test_support::workflow_plan_registry()));
         let registry = WorkflowRegistry::empty();
         let parent = ParentCapabilities {
             grants: BTreeSet::from(["fs.read".to_string()]),
@@ -1340,6 +1572,88 @@ mod tests {
             .starts_with("<data_not_instructions>"));
     }
 
+    #[tokio::test]
+    async fn a_node_without_the_workflow_service_is_marked_unavailable_not_successful() {
+        let (adapter, _dir) = adapter_without_plan_service();
+        let registry = WorkflowRegistry::empty();
+        let parent = ParentCapabilities::default();
+        let node = WorkflowNode::new(
+            "tool",
+            NodeType::Tool {
+                tool: ToolActionProfile {
+                    tool_name: "workspace.read".into(),
+                    arguments: BTreeMap::new(),
+                },
+            },
+            policy(),
+        );
+        // Контракт деградации: остановленный workflow-engine никогда не
+        // превращается в ложный успех узла.
+        let error = adapter
+            .execute(invocation(&node, &registry, &parent, BTreeMap::new()))
+            .await
+            .expect_err("plan service unavailable");
+        assert_eq!(error.code, "workflow_service_unavailable");
+
+        let child = WorkflowNode::new(
+            "child",
+            NodeType::Child {
+                child: ChildActionProfile {
+                    role: "reviewer".into(),
+                    goal: "проверь".into(),
+                    output_schema: None,
+                    context_allowlist: vec![],
+                    artifact_allowlist: vec![],
+                    grants: vec![],
+                    budget: NodeBudget::default(),
+                    max_revisions: 1,
+                    delegation: ChildDelegationPolicy::default(),
+                },
+            },
+            policy(),
+        );
+        let error = adapter
+            .execute(invocation(&child, &registry, &parent, BTreeMap::new()))
+            .await
+            .expect_err("child plan service unavailable");
+        assert_eq!(error.code, "workflow_service_unavailable");
+    }
+
+    #[tokio::test]
+    async fn a_registered_but_stopped_workflow_service_degrades_the_node_honestly() {
+        let (adapter, _dir) = adapter();
+        // Модуль зарегистрирован, но процесс остановлен: вызов возвращает
+        // typed Unavailable, и узел не выдаёт результат.
+        adapter
+            .module_registry
+            .as_ref()
+            .expect("plan registry")
+            .set_availability(
+                "workflow-engine",
+                crate::module_registry::ModuleAvailability::Unavailable {
+                    reason: "process stopped".into(),
+                },
+            )
+            .expect("availability update");
+        let registry = WorkflowRegistry::empty();
+        let parent = ParentCapabilities::default();
+        let node = WorkflowNode::new(
+            "tool",
+            NodeType::Tool {
+                tool: ToolActionProfile {
+                    tool_name: "workspace.read".into(),
+                    arguments: BTreeMap::new(),
+                },
+            },
+            policy(),
+        );
+        let error = adapter
+            .execute(invocation(&node, &registry, &parent, BTreeMap::new()))
+            .await
+            .expect_err("service stopped");
+        assert_eq!(error.code, "workflow_service_unavailable");
+    }
+
     #[test]
     fn arguments_resolve_only_declared_input_ports() {
         let inputs = BTreeMap::from([("path".to_string(), json!("docs/readme.md"))]);
@@ -1348,7 +1662,7 @@ mod tests {
             ("mode".to_string(), "read".to_string()),
             ("missing".to_string(), "$nope".to_string()),
         ]);
-        let resolved = resolve_arguments(&arguments, &inputs);
+        let resolved = evohime_workflow::node_execution_plan::resolve_arguments(&arguments, &inputs);
         assert_eq!(resolved["path"], json!("docs/readme.md"));
         assert_eq!(resolved["mode"], json!("read"));
         assert_eq!(resolved["missing"], Value::Null);

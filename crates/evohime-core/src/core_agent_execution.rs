@@ -538,6 +538,7 @@ impl ToolAgent {
             proactivity: self.proactivity.clone(),
             workflow_registry: Arc::clone(&self.workflow_registry),
             workflow_state: Arc::clone(&self.workflow_state),
+            module_registry: self.module_registry.clone(),
             hive_child_file_gate: Arc::clone(&self.hive_child_file_gate),
         };
         let execution_context = ConversationExecutionContext {
@@ -768,7 +769,8 @@ impl ToolAgent {
                             journal.clone(),
                             workspace_path.clone(),
                         )
-                        .with_tools(Arc::clone(&self.tools)),
+                        .with_tools(Arc::clone(&self.tools))
+                        .with_module_registry(self.module_registry.clone()),
                     ),
                     Arc::clone(&self.workflow_state.approvals)
                         as Arc<dyn crate::workflow_runtime::WorkflowApprovalGate>,
@@ -832,7 +834,8 @@ impl ToolAgent {
                             journal.clone(),
                             workspace.to_path_buf(),
                         )
-                        .with_tools(Arc::clone(&self.tools)),
+                        .with_tools(Arc::clone(&self.tools))
+                        .with_module_registry(self.module_registry.clone()),
                     ),
                     Arc::clone(&self.workflow_state.approvals)
                         as Arc<dyn crate::workflow_runtime::WorkflowApprovalGate>,

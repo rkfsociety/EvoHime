@@ -16,6 +16,11 @@ evohime-service-contract = { path = "../evohime-service-contract" }
 evohime-model-gateway = { path = "../model-gateway" }
 evohime-hive-contract = { path = "../evohime-hive-contract" }
 evohime-local-storage = { path = "../evohime-local-storage" }
+hex = "0.4"
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = "0.11"
+thiserror = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 # tokio Mutex used by the EvidenceJournal port
 tokio-util = { version = "0.7", features = ["rt"] }

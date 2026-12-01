@@ -66,7 +66,12 @@ IPC (`desktop-ipc`, `pipe_server`, `ipc_bridge*`), хранилище SQLite и 
 регистрирует их в реестре и проксирует вызовы. Перед `Invoke` ядро проверяет
 `permissions`; capability-имена уникальны и принадлежат ровно одному модулю.
 Вызовы прикладных подсистем идут через `ModuleRegistry::invoke_if_ready`
-с typed `Unavailable` при недоступности сервиса.
+с typed `Unavailable` при недоступности сервиса. Исполнение workflow-узлов
+(этап 203.5, план `docs/plans/203-5-*.md`) начинается с план-вызова
+`workflow.node_execute_plan` / `workflow.child_delegate_plan` в
+`evohime-workflow`: сервис вычисляет действие и аргументы по снимку узла,
+ядро сохраняет permission-check и исполняет план; при недоступности сервиса
+узел деградирует typed-ошибкой без ложного успеха.
 
 ## Состав модулей
 12 изолированных Rust-сервисов без зависимости от `evohime-core`:

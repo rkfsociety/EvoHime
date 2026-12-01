@@ -901,6 +901,10 @@ pub struct ToolAgent {
     proactivity: Option<crate::ambient_registry::AmbientProactivityRegistry>,
     workflow_registry: Arc<crate::workflow_registry::WorkflowRegistry>,
     workflow_state: Arc<WorkflowRuntimeState>,
+    /// Реестр сервисных модулей для процессного делегирования планирования
+    /// workflow-узлов (план 203.5). `None` означает деградацию: узлы с
+    /// сервисной логикой честно помечаются unavailable-ошибкой.
+    module_registry: Option<crate::module_registry::ModuleRegistry>,
     /// Personal-vehicle file gate of the currently delegated Hive child agent.
     /// Empty when the run is not a Hive delegated child: file tools execute
     /// immediately. Bound by `hive_delegate_agent` before the child run.
@@ -1184,6 +1188,7 @@ impl ToolAgent {
             proactivity: self.proactivity.clone(),
             workflow_registry: Arc::clone(&self.workflow_registry),
             workflow_state: Arc::clone(&self.workflow_state),
+            module_registry: self.module_registry.clone(),
             hive_child_file_gate: Arc::clone(&self.hive_child_file_gate),
         }
     }

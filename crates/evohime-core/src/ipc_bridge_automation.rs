@@ -6,7 +6,8 @@ impl IpcBridge {
         workspace_path: &str,
     ) -> crate::workflow_runtime::WorkflowRuntime {
         let mut adapter =
-            crate::workflow_adapters::CoreNodeAdapter::new(self.journal.clone(), workspace_path);
+            crate::workflow_adapters::CoreNodeAdapter::new(self.journal.clone(), workspace_path)
+                .with_module_registry(Some(self.module_registry.clone()));
         if let Some(tools) = &self.tools {
             adapter = adapter.with_tools(Arc::clone(tools));
         }

@@ -1,7 +1,10 @@
 //! Bounded provider access/reliability metadata; gateway remains transport owner.
 use evohime_model_gateway::config::OPENAI_DEFAULT_BASE_URL;
-use evohime_model_gateway::providers::ProviderError;
-use evohime_model_gateway::{
+// Переходный фасад ядра (`evohime-core::free_provider_reliability_routing`)
+// реэкспортирует этот модуль целиком: типы, нужные ядру и его integration
+// тестам, публикуются здесь, чтобы не дублировать контракт.
+pub use evohime_model_gateway::providers::ProviderError;
+pub use evohime_model_gateway::{
     ModelCatalogEntry, ModelRouteConfig, ProviderProfileId, RoutePreflight,
 };
 use serde::{Deserialize, Serialize};
@@ -1611,7 +1614,7 @@ impl ProviderCatalogSnapshot {
     }
 }
 
-pub(crate) fn provider_catalog_scope_key(profile: &ProviderProfile) -> String {
+pub fn provider_catalog_scope_key(profile: &ProviderProfile) -> String {
     format!(
         "{}|{}|{}|{}|{}",
         profile.provider_id,
@@ -1622,7 +1625,7 @@ pub(crate) fn provider_catalog_scope_key(profile: &ProviderProfile) -> String {
     )
 }
 
-pub(crate) fn free_access_evidence_scope_key(
+pub fn free_access_evidence_scope_key(
     provider_id: &str,
     model_id: &str,
     credential_binding: &str,

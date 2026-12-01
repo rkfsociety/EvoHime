@@ -138,6 +138,7 @@ impl ToolAgent {
             proactivity: None,
             workflow_registry: Arc::new(crate::workflow_registry::WorkflowRegistry::bootstrap()),
             workflow_state: Arc::new(crate::core_agent::WorkflowRuntimeState::new()),
+            module_registry: None,
             hive_child_file_gate: Arc::new(
                 super::core_agent::hive_delegation::HiveChildVehicleGate::new(),
             ),
@@ -198,6 +199,17 @@ impl ToolAgent {
         state: Arc<crate::core_agent::WorkflowRuntimeState>,
     ) -> Self {
         self.workflow_state = state;
+        self
+    }
+
+    /// Подключает реестр сервисных модулей для процессного делегирования
+    /// планирования workflow-узлов (`workflow.node_execute_plan` /
+    /// `workflow.child_delegate_plan`).
+    pub fn with_module_registry(
+        mut self,
+        module_registry: crate::module_registry::ModuleRegistry,
+    ) -> Self {
+        self.module_registry = Some(module_registry);
         self
     }
 

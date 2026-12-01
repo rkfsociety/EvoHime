@@ -8,7 +8,7 @@ pub use evohime_model_router::free_provider_reliability_routing::*;
 impl evohime_model_router::EvidenceJournal for crate::EventJournal {
     fn database(
         &self,
-    ) -> &std::sync::Arc<tokio::Mutex<evohime_local_storage::LocalDatabase>> {
+    ) -> &std::sync::Arc<tokio::sync::Mutex<evohime_local_storage::LocalDatabase>> {
         self.database()
     }
 

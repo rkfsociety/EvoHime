@@ -13,6 +13,7 @@ path = "src/main.rs"
 
 [dependencies]
 evohime-service-contract = { path = "../evohime-service-contract" }
+evohime-hive-contract = { path = "../evohime-hive-contract" }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 hex = "0.4"
 serde = { workspace = true }

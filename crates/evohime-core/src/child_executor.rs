@@ -1890,7 +1890,10 @@ mod tests {
         };
         let adapter =
             crate::workflow_adapters::CoreNodeAdapter::new(journal.clone(), workspace.path())
-                .with_tools(Arc::new(ToolRegistry::bootstrap()));
+                .with_tools(Arc::new(ToolRegistry::bootstrap()))
+                .with_module_registry(Some(
+                    crate::workflow_adapters::plan_test_support::workflow_plan_registry(),
+                ));
         let runtime = crate::workflow_runtime::WorkflowRuntime::new(
             journal.clone(),
             Arc::new(crate::workflow_registry::WorkflowRegistry::bootstrap()),

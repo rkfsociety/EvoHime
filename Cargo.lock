@@ -1302,6 +1302,7 @@ name = "evohime-workflow"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "evohime-hive-contract",
  "evohime-local-storage",
  "evohime-service-contract",
  "hex",
