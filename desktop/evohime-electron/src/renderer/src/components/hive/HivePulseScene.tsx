@@ -4,6 +4,7 @@ import type { HoneycombModuleNode, HoneycombWorldState } from '@shared/hive-city
 import {
   buildPulseLayout,
   clusterModuleOffset,
+  PULSE_MODULE_RADIUS,
   ROLE_COLORS,
   type PulseCityLayout,
   type PulseLayout
@@ -218,6 +219,7 @@ export function HivePulseScene({
   const oneShotRef = useRef(oneShotDispatches)
   const activeAgentsRef = useRef(activeAgents)
   const hoveredRef = useRef<SelectedTarget | null>(null)
+  const selectedRef = useRef<SelectedTarget | null>(null)
 
   worldRef.current = world
   layoutRef.current = layout
@@ -229,6 +231,7 @@ export function HivePulseScene({
   const [zoomUi, setZoomUi] = useState(0.5)
   const [selected, setSelected] = useState<SelectedTarget | null>(null)
   const [mmbPanning, setMmbPanning] = useState(false)
+  selectedRef.current = selected
 
   const clampZoom = useCallback((value: number): number => {
     return Math.max(MIN_CAMERA_ZOOM, Math.min(MAX_CAMERA_ZOOM, value))
@@ -674,6 +677,60 @@ export function HivePulseScene({
         drawPulseDot(ctx, pose.x, pose.y, agentColor(journey.role), 7)
       }
 
+      // Подсветка выбранного узла: кольцо вокруг Королевы, агента, кластера
+      // или кружка модуля — клик всегда даёт видимый отклик на холсте.
+      const selectedTarget = selectedRef.current
+      if (selectedTarget) {
+        const drawRing = (x: number, y: number, radius: number, color: string): void => {
+          ctx.beginPath()
+          ctx.arc(x, y, radius, 0, Math.PI * 2)
+          ctx.strokeStyle = color
+          ctx.lineWidth = 2.5
+          ctx.setLineDash([6, 4])
+          ctx.stroke()
+          ctx.setLineDash([])
+        }
+        const allEffective = [effectivePrimary, ...effectiveSecondary]
+        if (selectedTarget.kind === 'queen') {
+          drawRing(
+            effectivePrimary.centerX,
+            effectivePrimary.centerY,
+            effectivePrimary.queenRadius + 9,
+            '#e2e8f0'
+          )
+        }
+        for (const cityLayout of allEffective) {
+          if (selectedTarget.kind === 'agent') {
+            const agent = cityLayout.agents.find((a) => a.id === selectedTarget.id)
+            if (agent) {
+              drawRing(agent.x, agent.y, 15, agentColor(agent.role))
+              continue
+            }
+          }
+          for (const cluster of cityLayout.clusters) {
+            const pose = poses.get(cluster.id)
+            const cx = pose?.x ?? cluster.x
+            const cy = pose?.y ?? cluster.y
+            const scale = pose?.scale ?? 1
+            if (selectedTarget.kind === 'cluster' && cluster.id === selectedTarget.id) {
+              drawRing(cx, cy, cluster.radius * scale + 7, '#fdba74')
+            }
+            if (selectedTarget.kind === 'module') {
+              const moduleIndex = cluster.modules.findIndex((m) => m.id === selectedTarget.id)
+              if (moduleIndex >= 0) {
+                const offset = clusterModuleOffset(cluster, moduleIndex)
+                drawRing(
+                  cx + offset.x * scale,
+                  cy + offset.y * scale,
+                  PULSE_MODULE_RADIUS + 6,
+                  '#fdba74'
+                )
+              }
+            }
+          }
+        }
+      }
+
       ctx.globalAlpha = 1
       ctx.restore()
 
@@ -785,7 +842,9 @@ export function HivePulseScene({
             return
           }
           const worldPoint = toWorldCoords(event.clientX, event.clientY)
-          hoveredRef.current = hitTest(worldPoint.x, worldPoint.y)
+          const hovered = hitTest(worldPoint.x, worldPoint.y)
+          hoveredRef.current = hovered
+          event.currentTarget.style.cursor = hovered ? 'pointer' : 'grab'
         }}
         onPointerUp={() => {
           panDragRef.current.active = false
@@ -795,6 +854,7 @@ export function HivePulseScene({
           panDragRef.current.active = false
           setMmbPanning(false)
           hoveredRef.current = null
+          event.currentTarget.style.cursor = 'grab'
         }}
         onContextMenu={(event) => event.preventDefault()}
       />
