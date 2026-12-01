@@ -4,15 +4,20 @@
  * Три радиальных уровня вокруг Цитадели Королевы:
  * - Королева в центре;
  * - агенты на первом кольце, каждый соединён лучом с Королевой;
- * - кластеры модулей (связанные зависимостями) на втором кольце.
+ * - кластеры модулей на втором кольце, в промежутках между агентами.
  *
- * Инвариант непересечения: каждый кластер размещается строго внутри
- * углового сектора своего якорного агента (между серединами дуг до
- * соседних агентов), поэтому линия «агент → кластер» не может пересечь
- * чужой луч «королева → агент» или линию другого агента. При смене
- * активного агента кластер мигрирует в его сектор (плавная анимация
- * в сцене), а незаякоренные кластеры заполняют свободные секторы
- * или выносятся на внешний резервный круг.
+ * Инвариант непересечения. У агента одновременно не бывает больше одной
+ * активной файловой поездки, поэтому наборы агентов у кластеров не
+ * пересекаются. Агенты расставляются по кольцу группами своих кластеров
+ * (и меняются местами при смене активных задач — плавная анимация в
+ * сцене), а кластер ставится в промежуток в середине дуги своих
+ * агентов. Линия «агент → кластер» идёт «по-метровски»: лучом от агента
+ * наружу до орбиты кластера, затем дугой по этой орбите к кластеру.
+ * Лучи разных агентов не пересекаются по построению, дуги лежат на
+ * разных орбитах, а орбита кластера проходит только внутри углового
+ * диапазона его собственной группы агентов — поэтому пересечений линий
+ * нет ни при каком числе агентов. Кластеры без активных запросов
+ * занимают свободные промежутки, излишки выносятся на внешний круг.
  */
 
 import type {
@@ -24,8 +29,9 @@ import type {
 
 export const PULSE_QUEEN_RADIUS = 30
 export const PULSE_AGENT_RING_RADIUS = 190
-export const PULSE_CLUSTER_RING_RADIUS = 400
-export const PULSE_OVERFLOW_RING_RADIUS = 610
+export const PULSE_CLUSTER_RING_RADIUS = 310
+export const PULSE_CLUSTER_RING_STEP = 110
+export const PULSE_OVERFLOW_RING_RADIUS = 640
 
 export const ROLE_COLORS: Record<string, string> = {
   executor: '#38bdf8',
@@ -64,13 +70,15 @@ export interface PulseClusterNode {
   readonly label: string
   readonly modules: readonly HoneycombModuleNode[]
   readonly fileCount: number
-  /** Плавающий угол: кластер мигрирует при смене якорного агента. */
+  /** Плавающий угол: кластер мигрирует при смене активных агентов. */
   angle: number
   x: number
   y: number
   radius: number
-  /** Якорный агент (активная файловая поездка) либо null. */
-  anchorAgentId: string | null
+  /** Радиус орбиты кластера (по ней идут дуги линий «агент → кластер»). */
+  orbitRadius: number
+  /** Агенты, которые в данный момент читают этот кластер. */
+  accessAgentIds: readonly string[]
 }
 
 export interface PulseCityLayout {
@@ -80,19 +88,12 @@ export interface PulseCityLayout {
   readonly queenRadius: number
   readonly agents: readonly PulseAgentNode[]
   readonly clusters: readonly PulseClusterNode[]
-  /** Сектор каждого агента: [angleStart, angleEnd]. */
-  readonly agentSectors: ReadonlyMap<string, { start: number; end: number }>
 }
 
 export interface PulseLayout {
   readonly primary: PulseCityLayout
   readonly secondary: readonly PulseCityLayout[]
 }
-
-/** Максимальное число кластеров в секторе одного агента на основном кольце. */
-const MAX_CLUSTERS_PER_SECTOR = 3
-/** Секторы распределяются по кругу, даже если агентов мало. */
-const MIN_RING_SLOTS = 8
 
 export interface ClusterGroup {
   readonly id: string
@@ -102,8 +103,8 @@ export interface ClusterGroup {
 
 /**
  * Группирует модули города в кластеры по рёбрам зависимостей:
- * связная компонента графа модулей (dependency/ipc/runtime) = один кластер.
- * Одиночные модули образуют собственные кластеры.
+ * связная компонента графа модулей = один кластер. Одиночные модули
+ * образуют собственные кластеры.
  */
 export function groupModulesIntoClusters(city: HoneycombCity): readonly ClusterGroup[] {
   const modulesById = new Map(city.modules.map((m) => [m.id, m] as const))
@@ -123,7 +124,6 @@ export function groupModulesIntoClusters(city: HoneycombCity): readonly ClusterG
   const groups: ClusterGroup[] = []
   for (const module of city.modules) {
     if (visited.has(module.id)) continue
-    // Обход связной компоненты.
     const component: HoneycombModuleNode[] = []
     const queue = [module.id]
     visited.add(module.id)
@@ -161,195 +161,12 @@ function clusterRadius(group: ClusterGroup): number {
   return base + extra + fileBoost
 }
 
-interface AgentPlacement {
-  readonly node: PulseAgentNode
-  readonly halfSector: number
-}
-
-function buildAgentsRing(
-  city: HoneycombCity,
-  centerX: number,
-  centerY: number
-): { agents: PulseAgentNode[]; sectors: Map<string, { start: number; end: number }> } {
-  const agents: PulseAgentNode[] = []
-  const sectors = new Map<string, { start: number; end: number }>()
-  const flatAgents = city.sectors.flatMap((sector) =>
-    sector.agents.map((agent) => ({ agent, sector }))
-  )
-  const count = flatAgents.length
-  if (count === 0) return { agents, sectors }
-
-  const ringSlots = Math.max(MIN_RING_SLOTS, count)
-  const slotStep = (Math.PI * 2) / ringSlots
-  // Стабильный порядок: по сектору и порядку внутри сектора.
-  const ordered = [...flatAgents].sort(
-    (a, b) => a.sector.label.localeCompare(b.sector.label) || a.agent.id.localeCompare(b.agent.id)
-  )
-  const halfSector = slotStep * 0.5
-  ordered.forEach(({ agent, sector }, index) => {
-    const angle = -Math.PI / 2 + index * slotStep
-    agents.push({
-      id: agent.id,
-      name: agent.name,
-      role: agent.role,
-      topic: agent.topic,
-      busy: agent.busy,
-      sectorId: sector.id,
-      sectorLabel: sector.label,
-      angle,
-      x: centerX + Math.cos(angle) * PULSE_AGENT_RING_RADIUS,
-      y: centerY + Math.sin(angle) * PULSE_AGENT_RING_RADIUS
-    })
-    sectors.set(agent.id, { start: angle - halfSector, end: angle + halfSector })
-  })
-  return { agents, sectors }
-}
-
-/**
- * Назначает кластеры секторам агентов без пересечений:
- * кластер с активной файловой поездкой якорится к сектору этого агента,
- * остальные занимают свободные секторы по кругу; излишки выносятся
- * на внешний резервный круг.
- */
-export function placeClusters(
-  city: HoneycombCity,
-  centerX: number,
-  centerY: number,
-  agentPlacements: readonly AgentPlacement[],
-  activeFileDispatches: readonly HoneycombVehicleDispatch[]
-): PulseClusterNode[] {
-  const groups = groupModulesIntoClusters(city)
-  if (groups.length === 0) return []
-
-  const modulesById = new Map(city.modules.map((m) => [m.id, m] as const))
-  const moduleByFile = new Map<string, HoneycombModuleNode>()
-  for (const module of city.modules) {
-    for (const file of module.fileHouses ?? []) {
-      moduleByFile.set(file, module)
-    }
-  }
-
-  // Якорь кластера: активная файловая поездка, чей файл/модуль принадлежит кластеру.
-  const anchorByGroup = new Map<string, string>()
-  const resolveDispatchModule = (dispatch: HoneycombVehicleDispatch): HoneycombModuleNode | null => {
-    if (dispatch.filePath !== undefined) {
-      const byFile = moduleByFile.get(dispatch.filePath)
-      if (byFile) return byFile
-    }
-    const direct = modulesById.get(dispatch.toNodeId)
-    if (direct) return direct
-    if (dispatch.filePath !== undefined) {
-      const normalized = dispatch.filePath.replace(/\\/g, '/')
-      for (const module of city.modules) {
-        if (normalized.startsWith(`${module.relativePath.replace(/\\/g, '/')}/`)) return module
-      }
-    }
-    return null
-  }
-  for (const dispatch of activeFileDispatches) {
-    if (dispatch.cityId !== city.id) continue
-    const module = resolveDispatchModule(dispatch)
-    if (!module) continue
-    const group = groups.find((candidate) => candidate.modules.some((m) => m.id === module.id))
-    if (group && !anchorByGroup.has(group.id)) {
-      anchorByGroup.set(group.id, dispatch.agentId)
-    }
-  }
-
-  const anchored: { group: ClusterGroup; anchor: string }[] = []
-  const floating: ClusterGroup[] = []
-  for (const group of groups) {
-    const anchor = anchorByGroup.get(group.id)
-    if (anchor !== undefined) {
-      anchored.push({ group, anchor })
-    } else {
-      floating.push(group)
-    }
-  }
-
-  // Внутри одного сектора кластеры расходятся веером и по радиусу.
-  const sectorLoad = new Map<string, number>()
-  const nodes: PulseClusterNode[] = []
-  const agentByPlacementId = new Map(agentPlacements.map((p) => [p.node.id, p] as const))
-
-  for (const { group, anchor } of anchored) {
-    const placement = agentByPlacementId.get(anchor)
-    if (!placement) {
-      floating.push(group)
-      continue
-    }
-    const load = sectorLoad.get(anchor) ?? 0
-    sectorLoad.set(anchor, load + 1)
-    const withinSector = (load - 1) * placement.halfSector * 0.6
-    const angle = placement.node.angle + withinSector * (load % 2 === 0 ? 1 : -1)
-    const radius =
-      PULSE_CLUSTER_RING_RADIUS + Math.floor(load / 2) * (placement.halfSector * 220)
-    nodes.push(toClusterNode(group, centerX, centerY, angle, radius, anchor))
-  }
-
-  // Свободные кластеры заполняют свободные секторы по кругу.
-  const slotCount = Math.max(MIN_RING_SLOTS, agentPlacements.length)
-  const slotStep = (Math.PI * 2) / slotCount
-  let cursor = 0
-  let overflow = 0
-  const totalForOverflow = floating.length
-  for (const group of floating) {
-    let placed = false
-    for (let attempt = 0; attempt < slotCount; attempt += 1) {
-      const slot = (cursor + attempt) % slotCount
-      const anchorAgent = agentPlacements.find(
-        (p) => Math.round((p.node.angle + Math.PI / 2) / slotStep) === slot
-      )
-      const load = anchorAgent ? (sectorLoad.get(anchorAgent.node.id) ?? 0) : 0
-      if (load < MAX_CLUSTERS_PER_SECTOR) {
-        if (anchorAgent) sectorLoad.set(anchorAgent.node.id, load + 1)
-        const angle = -Math.PI / 2 + slot * slotStep
-        const jitter = load * 0.22 * (attempt % 2 === 0 ? 1 : -1)
-        nodes.push(
-          toClusterNode(
-            group,
-            centerX,
-            centerY,
-            angle + jitter,
-            PULSE_CLUSTER_RING_RADIUS + (load % 2) * 60,
-            null
-          )
-        )
-        cursor = slot + 1
-        placed = true
-        break
-      }
-    }
-    if (!placed) {
-      // Внешний резервный круг: кластеры без линий, пересечений нет.
-      const angle = -Math.PI / 2 + ((overflow + 0.5) * Math.PI * 2) / Math.max(1, totalForOverflow)
-      nodes.push(
-        toClusterNode(
-          group,
-          centerX,
-          centerY,
-          angle,
-          PULSE_OVERFLOW_RING_RADIUS + (overflow % 2) * 70,
-          null
-        )
-      )
-      overflow += 1
-    }
-  }
-  return nodes
-}
-
 function toClusterNode(
   group: ClusterGroup,
-  centerX: number,
-  centerY: number,
   angle: number,
-  radius: number,
-  anchorAgentId: string | null
+  orbitRadius: number,
+  accessAgentIds: readonly string[]
 ): PulseClusterNode {
-  const nodeRadius = clusterRadius(group)
-  const x = centerX + Math.cos(angle) * radius
-  const y = centerY + Math.sin(angle) * radius
   return {
     id: group.id,
     cityId: group.cityId,
@@ -357,23 +174,224 @@ function toClusterNode(
     modules: group.modules,
     fileCount: group.modules.reduce((acc, m) => acc + m.fileCount, 0),
     angle,
-    x,
-    y,
-    radius: nodeRadius,
-    anchorAgentId
+    x: Math.cos(angle) * orbitRadius,
+    y: Math.sin(angle) * orbitRadius,
+    radius: clusterRadius(group),
+    orbitRadius,
+    accessAgentIds
   }
 }
 
-/** Вторичные города-проекты: кольцо кластеров вокруг собственного хаба. */
-function buildSecondaryLayout(
+/** Активные файловые поездки: агент → кластер (по модулю-владельцу файла). */
+function resolveDispatchModule(
   city: HoneycombCity,
-  centerX: number,
-  centerY: number
-): PulseCityLayout {
+  dispatch: HoneycombVehicleDispatch
+): HoneycombModuleNode | null {
+  const modulesById = new Map(city.modules.map((m) => [m.id, m] as const))
+  if (dispatch.filePath !== undefined) {
+    for (const module of city.modules) {
+      if (module.fileHouses?.includes(dispatch.filePath)) return module
+    }
+  }
+  const direct = modulesById.get(dispatch.toNodeId)
+  if (direct) return direct
+  if (dispatch.filePath !== undefined) {
+    const normalized = dispatch.filePath.replace(/\\/g, '/')
+    for (const module of city.modules) {
+      if (normalized.startsWith(`${module.relativePath.replace(/\\/g, '/')}/`)) return module
+    }
+  }
+  return null
+}
+
+function fileDispatchesOf(world: HoneycombWorldState): readonly HoneycombVehicleDispatch[] {
+  return world.activeDispatches.filter((d) => d.cargo === 'file_access')
+}
+
+/**
+ * Раскладка первичного города: агенты группируются по кластерам, к которым
+ * у них активные файловые поездки; кластеры — в промежутках посередине
+ * дуги своей группы. Гарантирует непересечение линий (см. шапку файла).
+ */
+export function buildPrimaryPulseLayout(city: HoneycombCity, world: HoneycombWorldState): PulseCityLayout {
+  const flatAgents = city.sectors.flatMap((sector) =>
+    sector.agents.map((agent) => ({ agent, sectorLabel: sector.label }))
+  )
+
+  const groups = groupModulesIntoClusters(city)
+  const groupById = new Map(groups.map((g) => [g.id, g] as const))
+
+  // Кому какой кластер сейчас нужен.
+  const accessByAgent = new Map<string, string>()
+  const agentsByGroup = new Map<string, string[]>()
+  for (const dispatch of fileDispatchesOf(world)) {
+    if (dispatch.cityId !== city.id) continue
+    if (accessByAgent.has(dispatch.agentId)) continue
+    const module = resolveDispatchModule(city, dispatch)
+    if (!module) continue
+    const group = groups.find((candidate) => candidate.modules.some((m) => m.id === module.id))
+    if (!group) continue
+    accessByAgent.set(dispatch.agentId, group.id)
+    const list = agentsByGroup.get(group.id) ?? []
+    list.push(dispatch.agentId)
+    agentsByGroup.set(group.id, list)
+  }
+
+  // Естественный порядок агентов (по секторам) — база для сортировки.
+  const naturalOrder = new Map(flatAgents.map(({ agent }, index) => [agent.id, index] as const))
+  // Кластеры упорядочиваем по первому естественному агенту группы,
+  // чтобы перестановки агентов были минимальными.
+  const orderedGroupIds = [...agentsByGroup.keys()].sort((a, b) => {
+    const firstA = Math.min(...(agentsByGroup.get(a) ?? []).map((id) => naturalOrder.get(id) ?? 0))
+    const firstB = Math.min(...(agentsByGroup.get(b) ?? []).map((id) => naturalOrder.get(id) ?? 0))
+    return firstA - firstB
+  })
+
+  const orderedAgentIds: string[] = []
+  for (const groupId of orderedGroupIds) {
+    const members = [...(agentsByGroup.get(groupId) ?? [])].sort(
+      (a, b) => (naturalOrder.get(a) ?? 0) - (naturalOrder.get(b) ?? 0)
+    )
+    orderedAgentIds.push(...members)
+  }
+  for (const { agent } of flatAgents) {
+    if (!accessByAgent.has(agent.id)) orderedAgentIds.push(agent.id)
+  }
+
+  // Углы: равномерные слоты по числу агентов (минимум 8 слотов).
+  const agentById = new Map(flatAgents.map(({ agent }) => [agent.id, agent] as const))
+  const sectorLabelById = new Map(flatAgents.map(({ agent, sectorLabel }) => [agent.id, sectorLabel] as const))
+  const slotCount = Math.max(8, orderedAgentIds.length)
+  const slotStep = (Math.PI * 2) / slotCount
+  const angleById = new Map<string, number>()
+  orderedAgentIds.forEach((agentId, index) => {
+    angleById.set(agentId, -Math.PI / 2 + index * slotStep)
+  })
+
+  const agents: PulseAgentNode[] = orderedAgentIds.map((agentId) => {
+    const agent = agentById.get(agentId)
+    const angle = angleById.get(agentId) ?? 0
+    const radius = PULSE_AGENT_RING_RADIUS
+    return {
+      id: agentId,
+      name: agent?.name ?? agentId,
+      role: agent?.role ?? 'executor',
+      topic: agent?.topic ?? '',
+      busy: agent?.busy ?? false,
+      sectorId: agent?.sectorId ?? '',
+      sectorLabel: sectorLabelById.get(agentId) ?? '',
+      angle,
+      x: Math.cos(angle) * radius,
+      y: Math.sin(angle) * radius
+    }
+  })
+
+  // Кластеры с активными запросами: в промежутке посередине дуги группы.
+  const clusters: PulseClusterNode[] = []
+  const placedOrbits: { angle: number; radius: number }[] = []
+  // Диапазоны слотов, которые накрывают дуги активных кластеров:
+  // свободные кластеры не должны попадать на чужую дугу.
+  const anchoredSlotSpans: { from: number; to: number }[] = []
+  for (const groupId of orderedGroupIds) {
+    const group = groupById.get(groupId)
+    if (!group) continue
+    const memberAngles = (agentsByGroup.get(groupId) ?? [])
+      .map((id) => angleById.get(id) ?? 0)
+      .sort((a, b) => a - b)
+    let angle: number
+    if (memberAngles.length === 1) {
+      angle = memberAngles[0]!
+    } else {
+      // Промежуток между двумя агентами в середине группы.
+      const middle = Math.floor(memberAngles.length / 2)
+      angle = (memberAngles[middle - 1]! + memberAngles[middle]!) / 2
+    }
+    // Орбита: базовое кольцо; при тесноте — следующее.
+    let orbitRadius = PULSE_CLUSTER_RING_RADIUS
+    const blobRadius = clusterRadius(group)
+    for (let attempt = 0; attempt < 6; attempt += 1) {
+      const crowded = placedOrbits.some(
+        (existing) =>
+          existing.radius === orbitRadius &&
+          orbitDistance(existing.angle, angle) * orbitRadius < blobRadius + 130
+      )
+      if (!crowded) break
+      orbitRadius += PULSE_CLUSTER_RING_STEP
+    }
+    placedOrbits.push({ angle, radius: orbitRadius })
+    clusters.push(
+      toClusterNode(group, angle, orbitRadius, agentsByGroup.get(groupId) ?? [])
+    )
+    const memberSlots = (agentsByGroup.get(groupId) ?? []).map(
+      (id) => Math.round(((angleById.get(id) ?? 0) + Math.PI / 2) / slotStep)
+    )
+    if (memberSlots.length > 1) {
+      anchoredSlotSpans.push({
+        from: Math.min(...memberSlots),
+        to: Math.max(...memberSlots)
+      })
+    }
+  }
+
+  // Свободные кластеры (нет активных запросов): свободные промежутки,
+  // при тесноте — внешний резервный круг. Линий у них нет, пересекать нечего.
+  const floating = groups.filter((group) => !agentsByGroup.has(group.id))
+  let cursor = 0
+  let overflow = 0
+  for (const group of floating) {
+    const blobRadius = clusterRadius(group)
+    let placed = false
+    for (let attempt = 0; attempt < slotCount; attempt += 1) {
+      const slot = (cursor + attempt) % slotCount
+      const angle = -Math.PI / 2 + slot * slotStep
+      const onArc = anchoredSlotSpans.some(
+        (span) => slot >= span.from && slot <= span.to && span.to - span.from >= 2
+      )
+      if (onArc) continue
+      const crowded = placedOrbits.some(
+        (existing) =>
+          orbitDistance(existing.angle, angle) * existing.radius < blobRadius + 130
+      )
+      if (crowded) continue
+      placedOrbits.push({ angle, radius: PULSE_CLUSTER_RING_RADIUS })
+      clusters.push(toClusterNode(group, angle, PULSE_CLUSTER_RING_RADIUS, []))
+      cursor = slot + 1
+      placed = true
+      break
+    }
+    if (!placed) {
+      const angle =
+        -Math.PI / 2 + ((overflow + 0.5) * Math.PI * 2) / Math.max(1, floating.length)
+      const orbitRadius = PULSE_OVERFLOW_RING_RADIUS + (overflow % 2) * 80
+      placedOrbits.push({ angle, radius: orbitRadius })
+      clusters.push(toClusterNode(group, angle, orbitRadius, []))
+      overflow += 1
+    }
+  }
+
+  return {
+    city,
+    centerX: 0,
+    centerY: 0,
+    queenRadius: PULSE_QUEEN_RADIUS,
+    agents,
+    clusters
+  }
+}
+
+/** Кратчайшее угловое расстояние между двумя направлениями (0..π). */
+function orbitDistance(a: number, b: number): number {
+  const tau = Math.PI * 2
+  const diff = Math.abs(a - b) % tau
+  return diff > Math.PI ? tau - diff : diff
+}
+
+/** Вторичные города-проекты: кольцо кластеров вокруг собственного хаба. */
+function buildSecondaryLayout(city: HoneycombCity, centerX: number, centerY: number): PulseCityLayout {
   const groups = groupModulesIntoClusters(city)
   const clusters = groups.map((group, index) => {
     const angle = -Math.PI / 2 + (index * Math.PI * 2) / Math.max(1, groups.length)
-    return toClusterNode(group, centerX, centerY, angle, PULSE_CLUSTER_RING_RADIUS * 0.8, null)
+    return toClusterNode(group, angle, PULSE_CLUSTER_RING_RADIUS * 0.8, [])
   })
   return {
     city,
@@ -381,13 +399,8 @@ function buildSecondaryLayout(
     centerY,
     queenRadius: PULSE_QUEEN_RADIUS * 0.7,
     agents: [],
-    clusters,
-    agentSectors: new Map()
+    clusters
   }
-}
-
-function fileDispatchesOf(world: HoneycombWorldState): readonly HoneycombVehicleDispatch[] {
-  return world.activeDispatches.filter((d) => d.cargo === 'file_access')
 }
 
 /**
@@ -417,41 +430,19 @@ export function buildPulseLayout(world: HoneycombWorldState): PulseLayout {
         centerY: 0,
         queenRadius: PULSE_QUEEN_RADIUS,
         agents: [],
-        clusters: [],
-        agentSectors: new Map()
+        clusters: []
       },
       secondary: []
     }
   }
 
-  const { agents, sectors } = buildAgentsRing(primary, 0, 0)
-  const placements: AgentPlacement[] = agents.map((node) => {
-    const sector = sectors.get(node.id)
-    return {
-      node,
-      halfSector: sector ? (sector.end - sector.start) / 2 : Math.PI / 8
-    }
-  })
-  const fileDispatches = fileDispatchesOf(world)
-  const clusters = placeClusters(primary, 0, 0, placements, fileDispatches)
+  const primaryLayout = buildPrimaryPulseLayout(primary, world)
 
-  const primaryLayout: PulseCityLayout = {
-    city: primary,
-    centerX: 0,
-    centerY: 0,
-    queenRadius: PULSE_QUEEN_RADIUS,
-    agents,
-    clusters,
-    agentSectors: sectors
-  }
-
-  // Сателлиты по кругу вокруг первичного города.
   const secondary = world.cities
     .filter((city) => city.id !== primary.id)
     .map((city, index, all) => {
       const angle = (-Math.PI / 2 + (index * Math.PI * 2) / Math.max(1, all.length)) % (Math.PI * 2)
-      const radius =
-        PULSE_OVERFLOW_RING_RADIUS + 260 + (city.modules.length > 4 ? 140 : 0)
+      const radius = PULSE_OVERFLOW_RING_RADIUS + 260 + (city.modules.length > 4 ? 140 : 0)
       return buildSecondaryLayout(city, Math.cos(angle) * radius, Math.sin(angle) * radius)
     })
 

@@ -26,6 +26,8 @@ export interface PulseJourney {
   readonly agentId: string
   readonly role: string
   readonly cargo: string
+  /** Полный путь направления «туда» (для отрисовки статичной линии). */
+  path: { x: number; y: number }[]
   /** Индекс текущего плеча: 0 — «туда», 1 — «обратно». */
   legIndex: number
   /** Прошедшее время текущего плеча, секунды. */
@@ -55,6 +57,92 @@ function pointOf(x: number, y: number): { x: number; y: number } {
 }
 
 /**
+ * Путь «агент → кластер» без пересечений: плавная дуга, которая выходит
+ * из агента по его лучу, с доворотом заходит на орбиту кластера и идёт
+ * по орбите к углу кластера (пересечения невозможны по построению:
+ * у каждой группы агентов — своя дуга орбиты, кластеры — в промежутках).
+ */
+export function clusterAccessPath(
+  agent: { x: number; y: number; angle: number },
+  cluster: { x: number; y: number; angle: number; orbitRadius: number }
+): { x: number; y: number }[] {
+  const tau = Math.PI * 2
+  let delta = (cluster.angle - agent.angle) % tau
+  if (delta > Math.PI) delta -= tau
+  if (delta < -Math.PI) delta += tau
+  const orbit = cluster.orbitRadius
+  const entry = pointOf(Math.cos(agent.angle) * orbit, Math.sin(agent.angle) * orbit)
+  // Сплайн выхода: из агента строго по лучу, с доворотом касательно орбите.
+  const reach = 0.45 * Math.max(1, Math.hypot(entry.x - agent.x, entry.y - agent.y))
+  const side = delta >= 0 ? 1 : -1
+  const tangentX = -Math.sin(agent.angle) * side
+  const tangentY = Math.cos(agent.angle) * side
+  const points = sampleCubicBezier(
+    pointOf(agent.x, agent.y),
+    pointOf(agent.x + Math.cos(agent.angle) * reach, agent.y + Math.sin(agent.angle) * reach),
+    pointOf(entry.x - tangentX * reach, entry.y - tangentY * reach),
+    entry,
+    14
+  )
+  if (Math.abs(delta) > 1e-3) {
+    const steps = Math.max(2, Math.ceil(Math.abs(delta) / 0.12))
+    for (let i = 1; i <= steps; i += 1) {
+      const angle = agent.angle + delta * (i / steps)
+      points.push(pointOf(Math.cos(angle) * orbit, Math.sin(angle) * orbit))
+    }
+    points.push(pointOf(cluster.x, cluster.y))
+  }
+  return points
+}
+
+/** Точки кубической кривой Безье (равномерно по параметру). */
+function sampleCubicBezier(
+  p0: { x: number; y: number },
+  p1: { x: number; y: number },
+  p2: { x: number; y: number },
+  p3: { x: number; y: number },
+  steps: number
+): { x: number; y: number }[] {
+  const points: { x: number; y: number }[] = []
+  for (let i = 0; i <= steps; i += 1) {
+    const t = i / steps
+    const u = 1 - t
+    const w0 = u * u * u
+    const w1 = 3 * u * u * t
+    const w2 = 3 * u * t * t
+    const w3 = t * t * t
+    points.push(pointOf(
+      p0.x * w0 + p1.x * w1 + p2.x * w2 + p3.x * w3,
+      p0.y * w0 + p1.y * w1 + p2.y * w2 + p3.y * w3
+    ))
+  }
+  return points
+}
+
+/** Делит путь на плечи суммарной длительностью durationSec, пропорционально длине. */
+function legsFromPath(
+  points: readonly { x: number; y: number }[],
+  durationSec: number
+): { readonly kind: PulseLegKind; readonly from: { x: number; y: number }; readonly to: { x: number; y: number }; readonly durationSec: number }[] {
+  const lengths: number[] = []
+  let total = 0
+  for (let i = 1; i < points.length; i += 1) {
+    const len = Math.max(
+      1,
+      Math.hypot(points[i]!.x - points[i - 1]!.x, points[i]!.y - points[i - 1]!.y)
+    )
+    lengths.push(len)
+    total += len
+  }
+  return points.slice(1).map((to, index) => ({
+    kind: 'agent_to_cluster',
+    from: points[index]!,
+    to,
+    durationSec: Math.max(0.05, (lengths[index]! / total) * durationSec)
+  }))
+}
+
+/**
  * Строит маршрут пульса для dispatch. Делегирование идёт через Королеву
  * (центр), файловый доступ — напрямую к кластеру модуля.
  */
@@ -69,27 +157,26 @@ export function buildJourney(
   if (dispatch.cargo === 'file_access') {
     const cluster = resolveDispatchCluster(layout, dispatch)
     if (!cluster) return null
+    const forward = clusterAccessPath(agent, cluster)
+    const backward = [...forward].reverse()
     return {
       dispatchId: dispatch.id,
       agentId: agent.id,
       role: agent.role,
       cargo: dispatch.cargo,
+      path: forward,
       legIndex: 0,
       legElapsedSec: 0,
       done: false,
       legs: [
-        {
-          kind: 'agent_to_cluster',
-          from: pointOf(agent.x, agent.y),
-          to: pointOf(cluster.x, cluster.y),
-          durationSec: PULSE_LEG_SECONDS
-        },
-        {
-          kind: 'cluster_to_agent',
-          from: pointOf(cluster.x, cluster.y),
-          to: pointOf(agent.x, agent.y),
-          durationSec: PULSE_LEG_SECONDS
-        }
+        ...legsFromPath(forward, PULSE_LEG_SECONDS).map((leg) => ({
+          ...leg,
+          kind: 'agent_to_cluster' as const
+        })),
+        ...legsFromPath(backward, PULSE_LEG_SECONDS).map((leg) => ({
+          ...leg,
+          kind: 'cluster_to_agent' as const
+        }))
       ]
     }
   }
@@ -99,6 +186,7 @@ export function buildJourney(
     agentId: agent.id,
     role: agent.role,
     cargo: dispatch.cargo,
+    path: [queen, pointOf(agent.x, agent.y)],
     legIndex: 0,
     legElapsedSec: 0,
     done: false,
@@ -196,6 +284,7 @@ export function stepPulseJourneys(
     const rebuilt = buildJourney(dispatch, layout)
     if (rebuilt) {
       journey.legs = rebuilt.legs
+      journey.path = [...rebuilt.path]
     }
   }
 

@@ -9,7 +9,6 @@ export {
 export {
   buildPulseLayout,
   groupModulesIntoClusters,
-  placeClusters,
   resolveDispatchCluster,
   CARGO_COLORS,
   ROLE_COLORS,

@@ -7,6 +7,7 @@ import {
   MAX_CAMERA_ZOOM,
   MIN_CAMERA_ZOOM,
   PULSE_LEG_SECONDS,
+  buildJourney,
   buildPulseLayout,
   createPulseJourneyState,
   groupModulesIntoClusters,
@@ -124,41 +125,92 @@ describe('pulse layout (кластеры без пересечений)', () => 
     expect(groups[0]!.modules.length).toBe(city.modules.length)
   })
 
-  it('keeps every anchored cluster strictly inside its anchor agent sector (no line crossings)', () => {
+  it('groups accessing agents contiguously and places their cluster inside the group arc', () => {
     const world = buildHoneycombStudioWorld({
       stage: 'pipeline',
       paused: false,
       evaSourceConfigured: true,
       projectCount: 1,
-      agentCount: 6,
+      agentCount: 15,
       exitsOverride: 'auto',
       remodelSeed: 0
     })
     const layout = buildPulseLayout(world)
     const primary = layout.primary
-    expect(primary.agents.length).toBeGreaterThan(0)
+    expect(primary.agents.length).toBe(15)
     expect(primary.clusters.length).toBeGreaterThan(0)
 
-    const normalize = (angle: number): number => {
-      const tau = Math.PI * 2
-      const wrapped = angle % tau
-      return wrapped < 0 ? wrapped + tau : wrapped
-    }
-    const inSector = (angle: number, start: number, end: number): boolean => {
-      const a = normalize(angle)
-      const s = normalize(start)
-      const e = normalize(end)
-      return s <= e ? a >= s && a <= e : a >= s || a <= e
-    }
-
+    const byAngle = [...primary.agents].sort((a, b) => a.angle - b.angle)
+    let checked = 0
     for (const cluster of primary.clusters) {
-      if (cluster.anchorAgentId === null) continue
-      const sector = primary.agentSectors.get(cluster.anchorAgentId)
-      expect(sector).toBeDefined()
-      // Кластер якорного агента не покидает его сектор: линия агент→кластер
-      // не может пересечь лучи соседних агентов.
-      expect(inSector(cluster.angle, sector!.start, sector!.end)).toBe(true)
+      if (cluster.accessAgentIds.length === 0) continue
+      checked += 1
+      // Агенты кластера стоят на кольце подряд (без чужих агентов между ними).
+      const indices = cluster.accessAgentIds
+        .map((id) => byAngle.findIndex((agent) => agent.id === id))
+        .sort((a, b) => a - b)
+      expect(indices.length).toBeGreaterThan(0)
+      expect(indices[indices.length - 1]! - indices[0]! + 1).toBe(indices.length)
+      // Кластер лежит внутри угловой дуги своей группы.
+      const angles = indices.map((i) => byAngle[i]!.angle)
+      expect(cluster.angle).toBeGreaterThanOrEqual(Math.min(...angles) - 1e-9)
+      expect(cluster.angle).toBeLessThanOrEqual(Math.max(...angles) + 1e-9)
     }
+    expect(checked).toBeGreaterThan(0)
+  })
+
+  it('routes file pulses along curved arc paths that merge into the cluster orbit', () => {
+    const world = buildHoneycombStudioWorld({
+      stage: 'pipeline',
+      paused: false,
+      evaSourceConfigured: true,
+      projectCount: 1,
+      agentCount: 15,
+      exitsOverride: 'auto',
+      remodelSeed: 0
+    })
+    const layout = buildPulseLayout(world)
+    const state = createPulseJourneyState()
+    let elbowChecked = 0
+    for (const dispatch of world.activeDispatches) {
+      if (dispatch.cargo !== 'file_access') continue
+      const agent = layout.primary.agents.find((a) => a.id === dispatch.agentId)
+      expect(agent).toBeDefined()
+      const cluster = layout.primary.clusters.find((c) =>
+        c.modules.some((module) => module.id === dispatch.toNodeId)
+      )
+      expect(cluster).toBeDefined()
+      expect(cluster!.accessAgentIds).toContain(dispatch.agentId)
+
+      const journey = buildJourney(dispatch, layout.primary)
+      expect(journey).not.toBeNull()
+      // Путь — дуга: отклоняется от прямой «агент → кластер».
+      const path = journey!.path
+      const cx = agent!.x
+      const cy = agent!.y
+      const dx = cluster!.x - cx
+      const dy = cluster!.y - cy
+      const chord = Math.hypot(dx, dy)
+      let maxDeviation = 0
+      for (const point of path) {
+        const deviation = Math.abs((point.x - cx) * dy - (point.y - cy) * dx) / chord
+        maxDeviation = Math.max(maxDeviation, deviation)
+      }
+      expect(maxDeviation).toBeGreaterThan(8)
+      // Для разных углов путь заходит на орбиту кластера по дуге.
+      if (Math.abs(cluster!.angle - agent!.angle) > 1e-3) {
+        const onOrbit = path.filter(
+          (point) =>
+            Math.abs(Math.hypot(point.x, point.y) - cluster!.orbitRadius) < 2 &&
+            Math.abs(Math.atan2(point.y, point.x) - agent!.angle) > 1e-3 &&
+            Math.abs(Math.atan2(point.y, point.x) - cluster!.angle) > 1e-3
+        )
+        expect(onOrbit.length).toBeGreaterThan(0)
+        elbowChecked += 1
+      }
+      void state
+    }
+    expect(elbowChecked).toBeGreaterThan(0)
   })
 })
 
@@ -225,7 +277,7 @@ describe('pulse journeys (тайминги 1с / 1с)', () => {
           cluster.modules.some((module) => module.id === dispatch.toNodeId)
         )
         expect(cluster).toBeDefined()
-        expect(cluster!.anchorAgentId).toBe(dispatch.agentId)
+        expect(cluster!.accessAgentIds).toContain(dispatch.agentId)
       }
       // Линия королева→агент существует для каждого активного агента.
       expect(agent!.busy).toBe(true)

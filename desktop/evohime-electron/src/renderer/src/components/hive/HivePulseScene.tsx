@@ -4,9 +4,11 @@ import type { HoneycombModuleNode, HoneycombWorldState } from '@shared/hive-city
 import {
   buildPulseLayout,
   ROLE_COLORS,
+  type PulseCityLayout,
   type PulseLayout
 } from './pulse-layout'
 import {
+  clusterAccessPath,
   createPulseJourneyState,
   journeyActiveLine,
   journeyPulsePose,
@@ -148,8 +150,10 @@ export function HivePulseScene({
   const cameraRef = useRef({ x: 0, y: 0, zoom: 0.5 })
   const panDragRef = useRef({ active: false, lastX: 0, lastY: 0 })
   const clusterPosesRef = useRef<Map<string, AnimatedPose>>(new Map())
+  const agentPosesRef = useRef<Map<string, AnimatedPose>>(new Map())
   const journeysRef = useRef<PulseJourneyState>(createPulseJourneyState())
   const worldRef = useRef(world)
+  const effectiveRef = useRef<PulseLayout | null>(null)
   const layoutRef = useRef(layout)
   const timeScaleRef = useRef(timeScale)
   const onDispatchArrivedRef = useRef(onDispatchArrived)
@@ -257,9 +261,11 @@ export function HivePulseScene({
       const currentLayout = layoutRef.current
       const currentScale = timeScaleRef.current
 
-      // Плавная анимация миграции кластеров.
+      // Плавная анимация: миграция кластеров и перестановка агентов.
       const poses = clusterPosesRef.current
-      for (const cityLayout of [currentLayout.primary, ...currentLayout.secondary]) {
+      const agentPoses = agentPosesRef.current
+      const allBase = [currentLayout.primary, ...currentLayout.secondary]
+      for (const cityLayout of allBase) {
         for (const cluster of cityLayout.clusters) {
           const existing = poses.get(cluster.id)
           if (!existing) {
@@ -271,19 +277,47 @@ export function HivePulseScene({
             existing.scale += (1 - existing.scale) * lerp
           }
         }
+        for (const agent of cityLayout.agents) {
+          const existing = agentPoses.get(agent.id)
+          if (!existing) {
+            agentPoses.set(agent.id, { x: agent.x, y: agent.y, scale: 1 })
+          } else {
+            const lerp = 1 - Math.exp(-dtSec * 3.2)
+            existing.x += (agent.x - existing.x) * lerp
+            existing.y += (agent.y - existing.y) * lerp
+          }
+        }
       }
       for (const id of poses.keys()) {
-        const stillExists = [currentLayout.primary, ...currentLayout.secondary].some((c) =>
-          c.clusters.some((cluster) => cluster.id === id)
-        )
+        const stillExists = allBase.some((c) => c.clusters.some((cluster) => cluster.id === id))
         if (!stillExists) poses.delete(id)
       }
+      for (const id of agentPoses.keys()) {
+        const stillExists = allBase.some((c) => c.agents.some((agent) => agent.id === id))
+        if (!stillExists) agentPoses.delete(id)
+      }
+
+      // Эффективная раскладка кадра: узлы в анимированных позициях.
+      const withPoses = (cityLayout: PulseCityLayout): PulseCityLayout => ({
+        ...cityLayout,
+        agents: cityLayout.agents.map((agent) => {
+          const pose = agentPoses.get(agent.id)
+          return pose ? { ...agent, x: pose.x, y: pose.y } : agent
+        }),
+        clusters: cityLayout.clusters.map((cluster) => {
+          const pose = poses.get(cluster.id)
+          return pose ? { ...cluster, x: pose.x, y: pose.y } : cluster
+        })
+      })
+      const effectivePrimary = withPoses(currentLayout.primary)
+      const effectiveSecondary = currentLayout.secondary.map(withPoses)
+      effectiveRef.current = { primary: effectivePrimary, secondary: effectiveSecondary }
 
       // Пульсы.
       const arrivals = stepPulseJourneys(
         journeysRef.current,
         currentWorld,
-        currentLayout.primary,
+        effectivePrimary,
         dtSec,
         currentScale,
         { oneShot: oneShotRef.current, onArrived: (id) => onDispatchArrivedRef.current?.(id) }
@@ -325,7 +359,7 @@ export function HivePulseScene({
       ctx.globalAlpha = dim
 
       // Кольца-направляющие.
-      for (const radius of [190, 400]) {
+      for (const radius of [190, 310]) {
         ctx.beginPath()
         ctx.arc(0, 0, radius, 0, Math.PI * 2)
         ctx.strokeStyle = 'rgba(148, 163, 184, 0.07)'
@@ -333,7 +367,7 @@ export function HivePulseScene({
         ctx.stroke()
       }
 
-      const allCities = [currentLayout.primary, ...currentLayout.secondary]
+      const allCities = [effectivePrimary, ...effectiveSecondary]
 
       // Межгород: пунктир между центрами городов.
       for (let i = 1; i < allCities.length; i += 1) {
@@ -364,6 +398,25 @@ export function HivePulseScene({
             busy ? `${base}55` : `${base}22`,
             busy ? 2.2 : 1.2
           )
+        }
+
+        // Постоянные линии связи «агент ↔ кластер»: луч + дуга по орбите,
+        // в цвете агента; видно, какой агент к какому кластеру подключён.
+        for (const cluster of cityLayout.clusters) {
+          if (cluster.accessAgentIds.length === 0) continue
+          for (const agentId of cluster.accessAgentIds) {
+            const agent = cityLayout.agents.find((a) => a.id === agentId)
+            if (!agent) continue
+            const accessPath = clusterAccessPath(agent, cluster)
+            ctx.beginPath()
+            ctx.moveTo(accessPath[0]!.x, accessPath[0]!.y)
+            for (let i = 1; i < accessPath.length; i += 1) {
+              ctx.lineTo(accessPath[i]!.x, accessPath[i]!.y)
+            }
+            ctx.strokeStyle = `${agentColor(agent.role)}38`
+            ctx.lineWidth = 1.6
+            ctx.stroke()
+          }
         }
 
         // Узлы агентов.
@@ -452,7 +505,7 @@ export function HivePulseScene({
           const cx = pose.x
           const cy = pose.y
           const scale = pose.scale
-          const anchored = cluster.anchorAgentId !== null
+          const anchored = cluster.accessAgentIds.length > 0
 
           ctx.save()
           ctx.translate(cx, cy)
@@ -501,9 +554,20 @@ export function HivePulseScene({
       // Активные линии пульсов и сами пульсы (цвет — роль агента-отправителя).
       const journeys = journeysRef.current.journeys
       for (const journey of journeys.values()) {
+        // Статичная линия соединения: весь путь направления «туда».
+        if (journey.path.length >= 2) {
+          ctx.beginPath()
+          ctx.moveTo(journey.path[0]!.x, journey.path[0]!.y)
+          for (let i = 1; i < journey.path.length; i += 1) {
+            ctx.lineTo(journey.path[i]!.x, journey.path[i]!.y)
+          }
+          ctx.strokeStyle = `${agentColor(journey.role)}44`
+          ctx.lineWidth = 2
+          ctx.stroke()
+        }
         const line = journeyActiveLine(journey)
         if (line) {
-          drawLine(ctx, line.x1, line.y1, line.x2, line.y2, `${agentColor(journey.role)}66`, 2.4)
+          drawLine(ctx, line.x1, line.y1, line.x2, line.y2, `${agentColor(journey.role)}88`, 2.4)
         }
       }
       for (const journey of journeys.values()) {
@@ -572,7 +636,7 @@ export function HivePulseScene({
               subtitle: `Кластер модулей · ${cluster.modules.length}`,
               lines: [
                 `Файлов: ${cluster.fileCount}`,
-                cluster.anchorAgentId
+                cluster.accessAgentIds.length > 0
                   ? 'Соединён с агентом пульсом'
                   : 'Нет активных запросов'
               ]
