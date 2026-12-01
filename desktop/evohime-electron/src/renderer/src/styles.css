@@ -4034,7 +4034,7 @@ button.button,
 .settings__tab,
 .modal__close {
   border-color: var(--border);
-  background: #202532;
+  background: rgb(32 37 50 / 82%);
   color: var(--fg-muted);
 }
 
@@ -7376,7 +7376,7 @@ body {
   padding: 8px 10px 10px;
   overflow: hidden;
   scrollbar-width: none;
-  background: #070812;
+  background: rgb(7 8 18 / 84%);
 }
 
 .main__scroll:has(> .hive-console)::-webkit-scrollbar {
@@ -7421,7 +7421,7 @@ body {
   min-height: 0;
   border-radius: 16px;
   overflow: hidden;
-  background: #070812;
+  background: rgb(7 8 18 / 86%);
   color: var(--hive-hud-fg);
   border: 1px solid var(--hive-hud-border);
   box-shadow: 0 24px 64px rgb(0 0 0 / 50%);
@@ -7446,7 +7446,7 @@ body {
   height: 100%;
   container-type: size;
   overflow: hidden;
-  background: #070812;
+  background: rgb(7 8 18 / 88%);
 }
 
 .hive-city-scene__world {
@@ -10618,7 +10618,7 @@ body {
   width: 100%;
   height: 100%;
   overflow: hidden;
-  background: #060a14;
+  background: rgb(6 10 20 / 86%);
 }
 
 .hive-city-scene__canvas {
