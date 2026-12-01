@@ -120,7 +120,8 @@ const REAL_MODULES: readonly {
   { name: 'model-adapters', path: 'crates/evohime-model-adapters', ring: 3, kind: 'gateway', files: 3 },
   { name: 'model-router', path: 'crates/evohime-model-router', ring: 3, kind: 'gateway', files: 8 },
   { name: 'model-provenance', path: 'crates/evohime-model-provenance', ring: 3, kind: 'service', files: 1 },
-  { name: 'electron-ui', path: 'desktop/evohime-electron', ring: 3, kind: 'ui', files: 395 }
+  { name: 'electron-ui', path: 'desktop/evohime-electron', ring: 3, kind: 'ui', files: 395 },
+  { name: 'docs', path: 'docs', ring: 3, kind: 'docs', files: 96 }
 ]
 
 /** Рёбра зависимостей между реальными модулями (по name из REAL_MODULES). */

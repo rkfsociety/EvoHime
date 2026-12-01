@@ -351,6 +351,8 @@ pub enum CityBuildingKind {
     Gateway,
     /// Long-running worker (supervisor, updater, listener).
     Worker,
+    /// Documentation tree of the repository (`docs/`).
+    Docs,
     /// Secondary module without a named role.
     Module,
 }
@@ -1805,6 +1807,7 @@ pub fn scan_island(
     candidates.extend(python_module_candidates(&canonical, budget)?);
     candidates.extend(go_module_candidates(&canonical, budget)?);
     candidates.extend(dotnet_module_candidates(&canonical, &root_entries, budget)?);
+    candidates.extend(docs_module_candidates(&canonical, &candidates, budget)?);
     if candidates.is_empty() {
         candidates.extend(fallback_module_candidates(&canonical, budget)?);
     }
@@ -2458,6 +2461,42 @@ fn dotnet_module_candidates(
     Ok(candidates)
 }
 
+/// Documentation tree (`docs/`) as its own Docs-district module.
+///
+/// The repository's documentation has no manifest of its own, so manifest
+/// based detection never sees it; without this candidate the hive map
+/// renders no documentation cluster at all. Skipped when another candidate
+/// already owns the `docs` prefix.
+fn docs_module_candidates(
+    root: &Path,
+    existing: &[ModuleCandidate],
+    budget: ScanBudget,
+) -> Result<Vec<ModuleCandidate>, CityIslandUnavailableReason> {
+    if budget.expired() {
+        return Err(CityIslandUnavailableReason::ScanTimeout);
+    }
+    let docs_dir = root.join("docs");
+    let Ok(meta) = fs::symlink_metadata(&docs_dir) else {
+        return Ok(Vec::new());
+    };
+    if !meta.is_dir() {
+        return Ok(Vec::new());
+    }
+    let owned_elsewhere = existing
+        .iter()
+        .any(|candidate| candidate.relative_path == "docs" || candidate.relative_path.starts_with("docs/"));
+    if owned_elsewhere {
+        return Ok(Vec::new());
+    }
+    Ok(vec![ModuleCandidate {
+        relative_path: "docs".to_owned(),
+        name: "Документация".to_owned(),
+        kind: CityBuildingKind::Docs,
+        district: CityDistrictKind::Docs,
+        language: "markdown".to_owned(),
+    }])
+}
+
 fn fallback_module_candidates(
     root: &Path,
     budget: ScanBudget,
@@ -2957,6 +2996,76 @@ desktop-bridge = { path = "crates/desktop-bridge" }
         let ids: Vec<&str> = island.buildings.iter().map(|b| b.id.as_str()).collect();
         assert!(ids.contains(&"src"));
         assert!(ids.contains(&"app"));
+    }
+
+    #[test]
+    fn docs_tree_becomes_docs_district_module() {
+        let tmp = tempfile::TempDir::new().expect("tempdir");
+        let root = tmp.path();
+        write_file(
+            &root.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"crates/alpha\"]\n",
+        );
+        write_file(
+            &root.join("crates/alpha/Cargo.toml"),
+            "[package]\nname = \"alpha\"\n",
+        );
+        write_file(&root.join("crates/alpha/src/lib.rs"), "pub struct A;\n");
+        write_file(&root.join("docs/README.md"), "# Guide\n");
+        write_file(&root.join("docs/architecture.md"), "# Architecture\n");
+
+        let island = scan_island(
+            root,
+            "sat-docs".to_owned(),
+            "with-docs",
+            CityIslandRole::Satellite,
+            Some(Instant::now() + MAX_REPO_SCAN_DURATION),
+        )
+        .expect("scan succeeds");
+        let docs = island
+            .buildings
+            .iter()
+            .find(|building| building.id == "docs")
+            .expect("docs building present");
+        assert_eq!(docs.kind, CityBuildingKind::Docs);
+        assert_eq!(docs.district_id, "docs");
+        assert_eq!(docs.language, "markdown");
+        // Both markdown files are counted for the docs module.
+        assert_eq!(docs.file_count, 2);
+        // Documentation owns no dependency edges.
+        assert!(island
+            .edges
+            .iter()
+            .all(|edge| edge.from_id != "docs" && edge.to_id != "docs"));
+        let district = island
+            .districts
+            .iter()
+            .find(|district| district.id == "docs")
+            .expect("docs district present");
+        assert_eq!(district.kind, CityDistrictKind::Docs);
+        validate_island(&island).expect("island valid");
+    }
+
+    #[test]
+    fn docs_candidate_is_skipped_when_prefix_owned_elsewhere() {
+        let tmp = tempfile::TempDir::new().expect("tempdir");
+        let root = tmp.path();
+        fs::create_dir_all(root.join("docs")).expect("mkdir docs");
+        let owned = vec![ModuleCandidate {
+            relative_path: "docs/generator".to_owned(),
+            name: "docs-generator".to_owned(),
+            kind: CityBuildingKind::Service,
+            district: CityDistrictKind::App,
+            language: "rust".to_owned(),
+        }];
+        assert!(docs_module_candidates(root, &owned, ScanBudget { deadline: None })
+            .expect("no error")
+            .is_empty());
+        // Without an owner of the `docs` prefix the candidate is proposed.
+        let free =
+            docs_module_candidates(root, &[], ScanBudget { deadline: None }).expect("no error");
+        assert_eq!(free.len(), 1);
+        assert_eq!(free[0].relative_path, "docs");
     }
 
     #[test]

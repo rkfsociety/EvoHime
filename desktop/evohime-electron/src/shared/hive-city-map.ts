@@ -56,6 +56,7 @@ export type CityBuildingKind =
   | 'storage'
   | 'gateway'
   | 'worker'
+  | 'docs'
   | 'module'
 
 export type CityEdgeKind = 'dependency' | 'ipc' | 'runtime'
@@ -166,6 +167,7 @@ const CITY_BUILDING_KINDS: readonly CityBuildingKind[] = [
   'storage',
   'gateway',
   'worker',
+  'docs',
   'module'
 ]
 const CITY_EDGE_KINDS: readonly CityEdgeKind[] = ['dependency', 'ipc', 'runtime']
