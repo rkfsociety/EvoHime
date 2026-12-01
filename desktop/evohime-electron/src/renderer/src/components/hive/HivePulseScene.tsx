@@ -3,7 +3,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { HoneycombModuleNode, HoneycombWorldState } from '@shared/hive-city-map'
 import {
   buildPulseLayout,
-  CARGO_COLORS,
   ROLE_COLORS,
   type PulseLayout
 } from './pulse-layout'
@@ -82,10 +81,6 @@ function buildFallbackWorld(status: string, queenWorking: boolean): HoneycombWor
 
 function agentColor(role: string): string {
   return ROLE_COLORS[role] ?? '#94a3b8'
-}
-
-function cargoColor(cargo: string): string {
-  return CARGO_COLORS[cargo] ?? '#e2e8f0'
 }
 
 function drawLine(
@@ -503,18 +498,18 @@ export function HivePulseScene({
         }
       }
 
-      // Активные линии пульсов и сами пульсы.
+      // Активные линии пульсов и сами пульсы (цвет — роль агента-отправителя).
       const journeys = journeysRef.current.journeys
       for (const journey of journeys.values()) {
         const line = journeyActiveLine(journey)
         if (line) {
-          drawLine(ctx, line.x1, line.y1, line.x2, line.y2, `${cargoColor(journey.cargo)}66`, 2.4)
+          drawLine(ctx, line.x1, line.y1, line.x2, line.y2, `${agentColor(journey.role)}66`, 2.4)
         }
       }
       for (const journey of journeys.values()) {
         const pose = journeyPulsePose(journey)
         if (!pose) continue
-        drawPulseDot(ctx, pose.x, pose.y, cargoColor(journey.cargo), 7)
+        drawPulseDot(ctx, pose.x, pose.y, agentColor(journey.role), 7)
       }
 
       ctx.globalAlpha = 1

@@ -24,6 +24,7 @@ export type PulseLegKind = 'queen_to_agent' | 'agent_to_queen' | 'agent_to_clust
 export interface PulseJourney {
   readonly dispatchId: string
   readonly agentId: string
+  readonly role: string
   readonly cargo: string
   /** Индекс текущего плеча: 0 — «туда», 1 — «обратно». */
   legIndex: number
@@ -71,6 +72,7 @@ export function buildJourney(
     return {
       dispatchId: dispatch.id,
       agentId: agent.id,
+      role: agent.role,
       cargo: dispatch.cargo,
       legIndex: 0,
       legElapsedSec: 0,
@@ -95,6 +97,7 @@ export function buildJourney(
   return {
     dispatchId: dispatch.id,
     agentId: agent.id,
+    role: agent.role,
     cargo: dispatch.cargo,
     legIndex: 0,
     legElapsedSec: 0,
