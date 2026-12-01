@@ -73,6 +73,133 @@ const EXTRA_UNIQUE_SECTOR_SPECS: readonly { readonly label: string; readonly rol
   { label: 'Интеграторы', role: 'decision_coordinator' }
 ]
 
+/**
+ * Реальная структура репозитория EvoHime: крейты workspace + Electron UI.
+ * Числа файлов посчитаны по исходникам; рёбра — фактические зависимости
+ * между крейтами из их Cargo.toml (UI связан с desktop-ipc по IPC).
+ */
+const REAL_MODULES: readonly {
+  name: string
+  path: string
+  ring: number
+  kind: HoneycombModuleNode['kind']
+  files: number
+}[] = [
+  { name: 'evohime-core', path: 'crates/evohime-core', ring: 2, kind: 'citadel', files: 308 },
+  { name: 'evohime-local-storage', path: 'crates/evohime-local-storage', ring: 2, kind: 'storage', files: 369 },
+  { name: 'desktop-ipc', path: 'crates/desktop-ipc', ring: 2, kind: 'gateway', files: 7 },
+  { name: 'model-gateway', path: 'crates/model-gateway', ring: 2, kind: 'gateway', files: 24 },
+  { name: 'tool-runtime', path: 'crates/tool-runtime', ring: 2, kind: 'service', files: 47 },
+  { name: 'permissions', path: 'crates/permissions', ring: 2, kind: 'service', files: 4 },
+  { name: 'context-budget', path: 'crates/context-budget', ring: 2, kind: 'service', files: 14 },
+  { name: 'receipts', path: 'crates/receipts', ring: 2, kind: 'storage', files: 25 },
+  { name: 'service-contract', path: 'crates/evohime-service-contract', ring: 2, kind: 'gateway', files: 3 },
+  { name: 'hive-contract', path: 'crates/evohime-hive-contract', ring: 2, kind: 'gateway', files: 11 },
+  { name: 'evohime-hive', path: 'crates/evohime-hive', ring: 3, kind: 'worker', files: 12 },
+  { name: 'evohime-supervisor', path: 'crates/evohime-supervisor', ring: 3, kind: 'service', files: 11 },
+  { name: 'evohime-updater', path: 'crates/evohime-updater', ring: 3, kind: 'service', files: 5 },
+  { name: 'evohime-update-agent', path: 'crates/evohime-update-agent', ring: 3, kind: 'service', files: 5 },
+  { name: 'evohime-cli', path: 'crates/evohime-cli', ring: 3, kind: 'service', files: 24 },
+  { name: 'cli-contract', path: 'crates/evohime-cli-contract', ring: 3, kind: 'gateway', files: 3 },
+  { name: 'cli-protocol', path: 'crates/evohime-cli-protocol', ring: 3, kind: 'gateway', files: 10 },
+  { name: 'evohime-listener', path: 'crates/evohime-listener', ring: 3, kind: 'worker', files: 11 },
+  { name: 'listener-audio', path: 'crates/evohime-listener-audio', ring: 3, kind: 'worker', files: 1 },
+  { name: 'listener-contract', path: 'crates/evohime-listener-contract', ring: 3, kind: 'gateway', files: 10 },
+  { name: 'listener-ipc', path: 'crates/evohime-listener-ipc', ring: 3, kind: 'gateway', files: 2 },
+  { name: 'evohime-eval', path: 'crates/evohime-eval', ring: 3, kind: 'service', files: 4 },
+  { name: 'evals-service', path: 'crates/evohime-evals-service', ring: 3, kind: 'service', files: 6 },
+  { name: 'media-voice', path: 'crates/evohime-media-voice', ring: 3, kind: 'service', files: 9 },
+  { name: 'research', path: 'crates/evohime-research', ring: 3, kind: 'service', files: 8 },
+  { name: 'ambient', path: 'crates/evohime-ambient', ring: 3, kind: 'service', files: 5 },
+  { name: 'computer-use', path: 'crates/evohime-computer-use', ring: 3, kind: 'service', files: 6 },
+  { name: 'workflow', path: 'crates/evohime-workflow', ring: 3, kind: 'service', files: 7 },
+  { name: 'rag-memory', path: 'crates/evohime-rag-memory', ring: 3, kind: 'storage', files: 12 },
+  { name: 'remote', path: 'crates/evohime-remote', ring: 3, kind: 'service', files: 9 },
+  { name: 'tools-exec', path: 'crates/evohime-tools-exec', ring: 3, kind: 'service', files: 3 },
+  { name: 'tools-workspace', path: 'crates/evohime-tools-workspace', ring: 3, kind: 'service', files: 7 },
+  { name: 'model-adapters', path: 'crates/evohime-model-adapters', ring: 3, kind: 'gateway', files: 3 },
+  { name: 'model-router', path: 'crates/evohime-model-router', ring: 3, kind: 'gateway', files: 8 },
+  { name: 'model-provenance', path: 'crates/evohime-model-provenance', ring: 3, kind: 'service', files: 1 },
+  { name: 'electron-ui', path: 'desktop/evohime-electron', ring: 3, kind: 'ui', files: 395 }
+]
+
+/** Рёбра зависимостей между реальными модулями (по name из REAL_MODULES). */
+const REAL_DEPENDENCIES: readonly (readonly [string, string])[] = [
+  ['evohime-core', 'cli-contract'],
+  ['evohime-core', 'hive-contract'],
+  ['evohime-core', 'model-adapters'],
+  ['evohime-core', 'context-budget'],
+  ['evohime-core', 'model-gateway'],
+  ['evohime-core', 'tool-runtime'],
+  ['evohime-core', 'permissions'],
+  ['evohime-core', 'evohime-local-storage'],
+  ['evohime-core', 'desktop-ipc'],
+  ['evohime-core', 'listener-contract'],
+  ['evohime-core', 'listener-ipc'],
+  ['evohime-core', 'rag-memory'],
+  ['evohime-core', 'receipts'],
+  ['evohime-core', 'model-provenance'],
+  ['evohime-core', 'remote'],
+  ['evohime-core', 'service-contract'],
+  ['evohime-eval', 'evohime-core'],
+  ['evohime-eval', 'desktop-ipc'],
+  ['evohime-eval', 'evohime-local-storage'],
+  ['evohime-eval', 'model-gateway'],
+  ['evohime-eval', 'permissions'],
+  ['evohime-eval', 'tool-runtime'],
+  ['evohime-hive', 'desktop-ipc'],
+  ['evohime-hive', 'hive-contract'],
+  ['evohime-hive', 'model-gateway'],
+  ['evohime-hive', 'permissions'],
+  ['evohime-hive', 'tool-runtime'],
+  ['evohime-listener', 'listener-audio'],
+  ['evohime-listener', 'listener-contract'],
+  ['evohime-listener', 'listener-ipc'],
+  ['evohime-listener', 'desktop-ipc'],
+  ['evohime-supervisor', 'evohime-updater'],
+  ['evohime-supervisor', 'desktop-ipc'],
+  ['evohime-supervisor', 'receipts'],
+  ['evohime-local-storage', 'context-budget'],
+  ['evohime-local-storage', 'listener-contract'],
+  ['evohime-local-storage', 'receipts'],
+  ['evohime-local-storage', 'model-provenance'],
+  ['receipts', 'permissions'],
+  ['receipts', 'model-gateway'],
+  ['receipts', 'service-contract'],
+  ['model-adapters', 'model-gateway'],
+  ['model-adapters', 'service-contract'],
+  ['model-adapters', 'tool-runtime'],
+  ['tool-runtime', 'permissions'],
+  ['evohime-cli', 'cli-contract'],
+  ['evohime-cli', 'cli-protocol'],
+  ['evohime-cli', 'desktop-ipc'],
+  ['cli-protocol', 'desktop-ipc'],
+  ['hive-contract', 'model-gateway'],
+  ['ambient', 'service-contract'],
+  ['ambient', 'listener-contract'],
+  ['computer-use', 'service-contract'],
+  ['evals-service', 'service-contract'],
+  ['media-voice', 'model-gateway'],
+  ['media-voice', 'service-contract'],
+  ['model-router', 'service-contract'],
+  ['rag-memory', 'service-contract'],
+  ['research', 'service-contract'],
+  ['research', 'tool-runtime'],
+  ['remote', 'model-gateway'],
+  ['remote', 'service-contract'],
+  ['tools-exec', 'service-contract'],
+  ['tools-exec', 'tool-runtime'],
+  ['tools-workspace', 'service-contract'],
+  ['workflow', 'service-contract'],
+  ['electron-ui', 'desktop-ipc']
+]
+
+const SECONDARY_MODULES: readonly { name: string; path: string; ring: number; kind: HoneycombModuleNode['kind']; files: number }[] = [
+  { name: 'app-core', path: 'src/core', ring: 2, kind: 'service', files: 22 },
+  { name: 'api-bridge', path: 'src/bridge', ring: 2, kind: 'gateway', files: 14 },
+  { name: 'ui-views', path: 'src/ui', ring: 3, kind: 'ui', files: 19 }
+]
+
 function buildModulesForProject(
   cityId: string,
   stage: StudioGrowthStage,
@@ -83,22 +210,7 @@ function buildModulesForProject(
     return { modules: [], edges: [], maxRing: 0 }
   }
 
-  const baseModules: readonly { name: string; path: string; ring: number; kind: HoneycombModuleNode['kind']; files: number }[] =
-    isPrimary
-      ? [
-          { name: 'evohime-core', path: 'crates/evohime-core', ring: 2, kind: 'citadel', files: 96 },
-          { name: 'evohime-hive', path: 'crates/evohime-hive', ring: 2, kind: 'worker', files: 38 },
-          { name: 'local-storage', path: 'crates/evohime-local-storage', ring: 2, kind: 'storage', files: 27 },
-          { name: 'desktop-ipc', path: 'crates/desktop-ipc', ring: 2, kind: 'gateway', files: 16 },
-          { name: 'electron-ui', path: 'desktop/evohime-electron', ring: 3, kind: 'ui', files: 58 },
-          { name: 'model-gateway', path: 'crates/model-gateway', ring: 3, kind: 'gateway', files: 44 },
-          { name: 'supervisor', path: 'crates/evohime-supervisor', ring: 3, kind: 'service', files: 21 }
-        ]
-      : [
-          { name: 'app-core', path: 'src/core', ring: 2, kind: 'service', files: 22 },
-          { name: 'api-bridge', path: 'src/bridge', ring: 2, kind: 'gateway', files: 14 },
-          { name: 'ui-views', path: 'src/ui', ring: 3, kind: 'ui', files: 19 }
-        ]
+  const baseModules = isPrimary ? REAL_MODULES : SECONDARY_MODULES
 
   const limit = stage === 'scouting' ? Math.min(3, baseModules.length) : baseModules.length
   const shift = stage === 'remodeled' ? (remodelSeed % 5) + 1 : 0
@@ -121,16 +233,37 @@ function buildModulesForProject(
     })
   }
 
+  // Рёбра — реальные зависимости: пара попадает в сцену, только если оба
+  // модуля присутствуют (при урезанном наборе модулей часть рёбер уходит).
+  const idByName = new Map(modules.map((m) => [m.name, m.id] as const))
   const edges: HoneycombEdge[] = []
-  for (let i = 1; i < modules.length; i += 1) {
+  let edgeCounter = 0
+  for (const [fromName, toName] of REAL_DEPENDENCIES) {
+    if (!isPrimary) continue
+    const fromId = idByName.get(fromName)
+    const toId = idByName.get(toName)
+    if (!fromId || !toId) continue
+    edgeCounter += 1
     edges.push({
-      id: `${cityId}:edge:${i}`,
+      id: `${cityId}:edge:${edgeCounter}`,
       cityId,
-      fromId: modules[i - 1]!.id,
-      toId: modules[i]!.id,
-      kind: i % 2 === 0 ? 'ipc' : 'dependency',
+      fromId,
+      toId,
+      kind: fromName === 'desktop-ipc' || toName === 'desktop-ipc' ? 'ipc' : 'dependency',
       active: stage === 'pipeline' || stage === 'remodeled'
     })
+  }
+  if (!isPrimary) {
+    for (let i = 1; i < modules.length; i += 1) {
+      edges.push({
+        id: `${cityId}:edge:${i}`,
+        cityId,
+        fromId: modules[i - 1]!.id,
+        toId: modules[i]!.id,
+        kind: 'dependency',
+        active: stage === 'pipeline' || stage === 'remodeled'
+      })
+    }
   }
 
   const maxRing = modules.reduce((acc, item) => Math.max(acc, item.ring), 1)
