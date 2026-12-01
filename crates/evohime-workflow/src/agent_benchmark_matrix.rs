@@ -966,4 +966,3 @@ pub fn redact_report(report: &BenchmarkReport) -> Result<Value, BenchmarkValidat
     serde_json::to_value(report)
         .map_err(|_| BenchmarkValidationError::InvalidField("report".into()))
 }
-

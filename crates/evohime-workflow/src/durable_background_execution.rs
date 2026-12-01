@@ -639,9 +639,7 @@ pub fn background_schedule_slots(
             }
         }
         _ => match policy {
-            MissedFirePolicy::Skip if now_ms.saturating_sub(latest) > 60_000 => {
-                Vec::new()
-            }
+            MissedFirePolicy::Skip if now_ms.saturating_sub(latest) > 60_000 => Vec::new(),
             _ => vec![latest],
         },
     };

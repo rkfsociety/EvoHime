@@ -6,10 +6,9 @@
 
 //! Isolated `workflow-engine` service module implementing `evohime-service-contract`.
 
-/// Deterministic schedule slot decisions without persistence or side effects.
-pub mod automation_scheduler;
-/// Bounded automation snapshots and side-effect-free simulation primitives.
-pub mod automation_simulation;
+/// Deterministic benchmark matrix types, runners and fixture executors.
+#[allow(missing_docs)] // transitional: contracts moved from evohime-core
+pub mod agent_benchmark_matrix;
 #[allow(missing_docs)] // transitional: contracts moved from evohime-core
 /// Versioned contract for repeatable automation triggers.
 pub mod automation;
@@ -19,9 +18,17 @@ pub mod automation_acceptance;
 #[allow(missing_docs)] // transitional: contracts moved from evohime-core
 /// Automation queue/FSM/lease primitives.
 pub mod automation_runtime;
+/// Deterministic schedule slot decisions without persistence or side effects.
+pub mod automation_scheduler;
+/// Bounded automation snapshots and side-effect-free simulation primitives.
+pub mod automation_simulation;
+#[allow(dead_code)]
+pub(crate) mod batch_invocation_runtime;
 #[allow(missing_docs)] // transitional: contracts moved from evohime-core
 /// Core-owned natural-language workflow proposal contract.
 pub mod conversational_workflow_composer;
+pub(crate) mod dependency_aware_task_graph;
+pub mod domain_workflow_recipes;
 #[allow(missing_docs)] // transitional: contracts moved from evohime-core
 /// Durable background execution contract.
 pub mod durable_background_execution;
@@ -37,31 +44,24 @@ pub mod workflow;
 #[allow(missing_docs)] // transitional: contracts moved from evohime-core
 /// Side-effectful runner over the deterministic workflow contract.
 pub mod workflow_execution;
+/// Bounded optimization lab over deterministic benchmark fixtures.
+#[allow(missing_docs)] // transitional: contracts moved from evohime-core
+pub mod workflow_optimization_lab;
+/// Portable workflow package contract (pure packaging logic).
+#[allow(missing_docs)] // transitional: contracts moved from evohime-core
+pub mod workflow_package;
 #[allow(missing_docs)] // transitional: contracts moved from evohime-core
 /// Registry of workflow capabilities: blocks, MCP servers, context sources.
 pub mod workflow_registry;
 #[allow(missing_docs)] // transitional: contracts moved from evohime-core
 /// Deterministic planner of static workflows.
 pub mod workflow_runner;
-#[allow(missing_docs)] // transitional: contracts moved from evohime-core
-/// Built-in workflow template library.
-pub mod workflow_templates;
-/// Portable workflow package contract (pure packaging logic).
-#[allow(missing_docs)] // transitional: contracts moved from evohime-core
-pub mod workflow_package;
 /// Pure workflow runtime primitives: adapters, approvals, projections, stepping.
 #[allow(missing_docs)] // transitional: contracts moved from evohime-core
 pub mod workflow_runtime;
-/// Deterministic benchmark matrix types, runners and fixture executors.
 #[allow(missing_docs)] // transitional: contracts moved from evohime-core
-pub mod agent_benchmark_matrix;
-/// Bounded optimization lab over deterministic benchmark fixtures.
-#[allow(missing_docs)] // transitional: contracts moved from evohime-core
-pub mod workflow_optimization_lab;
-#[allow(dead_code)]
-pub(crate) mod batch_invocation_runtime;
-pub(crate) mod dependency_aware_task_graph;
-pub mod domain_workflow_recipes;
+/// Built-in workflow template library.
+pub mod workflow_templates;
 
 use evohime_service_contract::{
     ServiceCapabilityDescriptor, ServiceContractError, ServiceDescriptor, ServiceHandler,

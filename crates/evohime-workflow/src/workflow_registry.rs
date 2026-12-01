@@ -17,8 +17,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use crate::workflow::{
-    ChildActionProfile, NodeBudget, NodeType, Port, PortType, WorkflowEdge,
-    WorkflowGraph, WorkflowNode, MAX_FRESHNESS_MS, MAX_GRAPH_NODES,
+    ChildActionProfile, NodeBudget, NodeType, Port, PortType, WorkflowEdge, WorkflowGraph,
+    WorkflowNode, MAX_FRESHNESS_MS, MAX_GRAPH_NODES,
 };
 
 /// Переменная окружения host allowlist, которую уже использует Core-owned
