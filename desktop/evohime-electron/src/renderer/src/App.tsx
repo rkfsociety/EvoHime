@@ -313,7 +313,7 @@ function AppContent(): React.JSX.Element {
         </div>
       </div>
     ) : null}
-    <div className={`shell${traceOpen ? ' shell--trace-open' : ''}${sidebarCollapsed ? ' shell--sidebar-collapsed' : ''}${showBootSplash ? ' shell--booting' : ''}`}>
+    <div className={`shell${traceOpen ? ' shell--trace-open' : ''}${sidebarCollapsed ? ' shell--sidebar-collapsed' : ''}${view === 'hive' ? ' shell--hive' : ''}${showBootSplash ? ' shell--booting' : ''}`}>
       <nav className="sidebar" aria-label={t('Чаты и навигация')}>
         <div className="sidebar__brand">
           <button

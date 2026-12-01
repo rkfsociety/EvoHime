@@ -6603,6 +6603,51 @@ body {
   padding: 6px;
 }
 
+/* Вкладка «Улей»: список чатов скрыт; слева остаётся рельс с кнопками
+   навигации и кнопкой аккаунта — как при свёрнутой панели. */
+.shell--hive {
+  grid-template-columns: 68px minmax(0, 1fr);
+}
+
+.shell--hive .sidebar {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.shell--hive .sidebar__brand {
+  grid-column: 1;
+  justify-content: center;
+  padding-inline: 0;
+}
+
+.shell--hive .sidebar__title,
+.shell--hive .sidebar__projects,
+.shell--hive .account__copy,
+.shell--hive .account__chevron,
+.shell--hive .account .update-indicator {
+  display: none;
+}
+
+.shell--hive .sidebar__nav {
+  grid-column: 1;
+  grid-row: 2;
+  border-right: 0;
+  padding-inline: 8px;
+}
+
+.shell--hive .account {
+  display: flex;
+  grid-column: 1;
+  justify-content: center;
+  padding: 8px 0;
+}
+
+.shell--hive .account__user {
+  flex: 0 0 auto;
+  justify-content: center;
+  width: 44px;
+  padding: 6px;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
@@ -10440,7 +10485,77 @@ body {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .hive-city-scene__inspector {
+
+/* Пульс-сцена Улья: оверлей Королевы, пауза, карточка деталей. */
+.hive-city-scene__queen-overlay {
+  position: absolute;
+  left: 14px;
+  top: max(124px, calc(var(--hive-hud-brand-height, 108px) + 22px));
+  z-index: 5;
+  pointer-events: auto;
+}
+
+.hive-city-scene__pause-badge {
+  position: absolute;
+  top: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 6;
+  padding: 6px 14px;
+  border-radius: 999px;
+  border: 1px solid rgb(148 163 184 / 40%);
+  background: rgb(10 15 30 / 82%);
+  color: #cbd5f5;
+  font-size: 12px;
+  letter-spacing: 0.02em;
+}
+
+.hive-city-scene__details {
+  position: absolute;
+  left: 16px;
+  bottom: 16px;
+  z-index: 7;
+  min-width: 240px;
+  max-width: 340px;
+  padding: 10px 12px;
+  border: 1px solid rgb(251 146 60 / 42%);
+  border-radius: 12px;
+  background: rgb(10 15 30 / 88%);
+  backdrop-filter: blur(12px);
+  color: #e2e8f0;
+  font-size: 12px;
+}
+
+.hive-city-scene__details header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
+.hive-city-scene__details h3 {
+  margin: 0;
+  font-size: 13px;
+  color: #fdba74;
+}
+
+.hive-city-scene__details-subtitle {
+  margin: 0 0 6px;
+  color: #94a3b8;
+  font-size: 11px;
+}
+
+.hive-city-scene__details ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 3px;
+  color: #cbd5f5;
+}
+
+.hive-city-scene__inspector {
     transition: none;
   }
 }

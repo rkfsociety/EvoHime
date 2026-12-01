@@ -1,31 +1,29 @@
 export {
-  HiveCityScene,
+  HivePulseScene,
   MAX_CAMERA_ZOOM,
   MIN_CAMERA_ZOOM,
   type HiveCityAgentHint,
-  type HiveCityDepartmentPin,
   type HiveCityMapPayload,
   type HiveCitySceneProps
-} from './HiveCityScene'
+} from './HivePulseScene'
 export {
-  buildWorldRoadGraphAndPlacements,
-  findRoadPath,
-  getCityOuterHexRadius,
-  getCityRingExpansion,
-  getFlatHexVertices,
-  getHexVerticesByNormal,
-  getPointyHexVertices,
-  getRingCellRadius,
-  getRingRoadRadius,
-  HEX_FACE_NORMAL_ANGLES,
-  selectCitadelExitFaceIndices
-} from './honeycomb-geometry'
-export {
+  buildPulseLayout,
+  groupModulesIntoClusters,
+  placeClusters,
+  resolveDispatchCluster,
   CARGO_COLORS,
-  createTrafficSimulationState,
-  getIntersectionPhaseOffsetSec,
-  getTrafficLightPhase,
-  isTrafficGreenForEdgeKind,
   ROLE_COLORS,
-  stepTrafficSimulation
-} from './honeycomb-traffic'
+  type PulseCityLayout,
+  type PulseClusterNode,
+  type PulseLayout
+} from './pulse-layout'
+export {
+  buildJourney,
+  createPulseJourneyState,
+  journeyActiveLine,
+  journeyPulsePose,
+  stepPulseJourneys,
+  PULSE_LEG_SECONDS,
+  type PulseJourney,
+  type PulseJourneyState
+} from './pulse-journeys'

@@ -2,11 +2,11 @@
  * Генератор сценария города Улья для dev-стенда Hive Studio (План 200).
  *
  * Позволяет в реальном времени (с HMR) проигрывать:
- * - нулевой старт (только Цитадель Королевы);
- * - рост секторов с лимитом 3 агента на сектор;
- * - эстафету ролей и меж-агентное общение через Королеву;
- * - мультипроектность на одной карте (соединение по внешним кольцам);
- * - перестройку города и режим паузы (парковка машин в домах).
+ * - нулевой старт (только Королева);
+ * - рост кольца агентов с лимитом 3 агента на сектор;
+ * - эстафету ролей и меж-агентное общение через Королеву (пульсы);
+ * - мультипроектность (города-сателлиты);
+ * - перестройку кластеров и режим паузы (пульсы остановлены).
  */
 
 import {
@@ -22,7 +22,6 @@ import {
   type HoneycombVehicleDispatch,
   type HoneycombWorldState
 } from '@shared/hive-city-map'
-import { getCityOuterHexRadius, getCityRingExpansion } from './components/hive/honeycomb-geometry'
 
 export type StudioGrowthStage = 'zero' | 'scouting' | 'pipeline' | 'remodeled'
 
@@ -238,12 +237,14 @@ export function buildHoneycombStudioWorld(options: HoneycombStudioOptions): Hone
     ? EXTRA_PROJECT_NAMES
     : EXTRA_PROJECT_NAMES.slice(1)
 
-  const primaryOuterR = getCityOuterHexRadius(primaryMaxRing, getCityRingExpansion(primaryCityDraft))
+  // Приблизительный внешний радиус города: кластеры раскладываются по кругу.
+  const approximateOuterRadius = (moduleCount: number): number => 300 + moduleCount * 42
+  const primaryOuterR = approximateOuterRadius(primaryLayout.modules.length)
   const extLayouts = Array.from({ length: Math.max(0, projectCount - 1) }, (_, i) => {
     const cityId = `city-ext-${i + 1}`
     const extLayout = buildModulesForProject(cityId, options.stage, options.remodelSeed + i + 1, false)
     const extMaxRing = Math.max(1, extLayout.maxRing)
-    return { cityId, extLayout, extMaxRing, outerR: getCityOuterHexRadius(extMaxRing) }
+    return { cityId, extLayout, extMaxRing, outerR: approximateOuterRadius(extLayout.modules.length) }
   })
   const maxExtOuterR = extLayouts.reduce((acc, item) => Math.max(acc, item.outerR), 0)
   const gapPx = 180
@@ -305,6 +306,20 @@ export function buildHoneycombStudioWorld(options: HoneycombStudioOptions): Hone
           fromNodeId: agent.sectorId,
           toNodeId: queenHubId,
           finalTargetNodeId: peerAgent.sectorId,
+          startedAtMs: 1_000 + idx
+        })
+      } else if (options.stage !== 'scouting' && moduleTarget && idx % 3 === 2) {
+        // Файловая поездка: пульс «агент → кластер → агент».
+        activeDispatches.push({
+          id: `trip-${idx + 1}`,
+          cityId: primaryCityId,
+          agentId: agent.id,
+          role: agent.role,
+          cargo: 'file_access',
+          fromNodeId: agent.sectorId,
+          toNodeId: moduleTarget.id,
+          filePath: `${moduleTarget.relativePath}/sample-file-${idx}.rs`,
+          accessKind: idx % 2 === 0 ? 'read' : 'write',
           startedAtMs: 1_000 + idx
         })
       } else {

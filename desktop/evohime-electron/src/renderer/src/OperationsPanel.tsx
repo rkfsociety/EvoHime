@@ -13,7 +13,7 @@ import { ImageGenerationPanel } from './ImageGenerationPanel'
 import { AnalysisKernelPanel } from './AnalysisKernelPanel'
 import { UiIcon } from './UiIcon'
 import type { UiIconName } from './UiIcon'
-import { HiveCityScene, type HiveCityMapPayload } from './components/hive'
+import { HivePulseScene } from './components/hive'
 import { catalogErrorMessage, safeCatalogErrorCode } from './catalog-error'
 import { canonicalTool } from './tool-names'
 import {
@@ -2439,13 +2439,11 @@ export function HiveDashboard({
     return () => window.clearInterval(timer)
   }, [api, connected, preference.intervalMs, requestSnapshot])
 
-  // Карта-архипелаг читается напрямую у evohime-hive-daemon (план 199.3):
-  // демонирующий клиент сам деградирует любой сбой до available:false.
-  const [cityMap, setCityMap] = useState<HiveCityMapPayload | null>(() => lastKnownCityMap)
+  // Мир Улья (города/кластеры/dispatch-пульсы) синхронизируется дельтами
+  // напрямую у evohime-hive-daemon: демонирующий клиент сам деградирует
+  // любой сбой до available:false.
   const [honeycombWorld, setHoneycombWorld] = useState<import('@shared/hive-city-map').HoneycombWorldState | null>(null)
   const honeycombWorldRef = useRef<import('@shared/hive-city-map').HoneycombWorldState | null>(null)
-  const cityMapRef = useRef<HiveCityMapPayload | null>(lastKnownCityMap)
-  const cityMapRevisionRef = useRef<string | null>(null)
   const requestCityMap = useCallback((): void => {
     if (!api) return
     const currentWorld = honeycombWorldRef.current
@@ -2482,24 +2480,6 @@ export function HiveDashboard({
         })
         .catch(() => undefined)
     }
-    void api.invoke('hive.getCityMap', {}).then((outcome) => {
-      if (!outcome.ok) return
-      const value = outcome.value
-      cityMapRevisionRef.current = value.available ? value.snapshot.revision_hash : null
-      // Без лишнего перерендера: снапшот с тем же revision_hash не меняет вывод.
-      const previous = cityMapRef.current
-      if (
-        previous !== null &&
-        previous.available === value.available &&
-        (previous.available ? previous.snapshot.revision_hash : null) ===
-          (value.available ? value.snapshot.revision_hash : null)
-      ) {
-        return
-      }
-      cityMapRef.current = value
-      lastKnownCityMap = value
-      setCityMap(value)
-    }).catch(() => undefined)
   }, [api])
 
   // Burst после изменений рабочей папки/списка проектов: пока revision_hash
@@ -2510,12 +2490,11 @@ export function HiveDashboard({
     if (cityMapBurstTimerRef.current !== null) {
       window.clearInterval(cityMapBurstTimerRef.current)
     }
-    const baseline = cityMapRevisionRef.current
     let ticks = 0
     cityMapBurstTimerRef.current = window.setInterval(() => {
       requestCityMap()
       ticks += 1
-      if (ticks >= 12 || cityMapRevisionRef.current !== baseline) {
+      if (ticks >= 12) {
         if (cityMapBurstTimerRef.current !== null) {
           window.clearInterval(cityMapBurstTimerRef.current)
           cityMapBurstTimerRef.current = null
@@ -3616,21 +3595,6 @@ export function HiveDashboard({
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [hiveChatOpen, hiveSettingsOpen])
-  const departmentPins = useMemo(
-    () =>
-      departments.map((department) => ({
-        key: department.key,
-        label: translate(department.label),
-        subtitle: translate(department.subtitle),
-        icon: department.icon,
-        activeCount: department.activeCount,
-        // Core присылает общий потолок max_capacity (напр. 16) только активным ролям;
-        // если отдать его как количество лотов сцене, один активный департамент
-        // захватит 2/3 города и сожмёт остальные сектора.
-        maxCapacity: Math.max(1, department.activeCount)
-      })),
-    [departments]
-  )
   const visibleAgents = useMemo(() => {
     const all = hive?.activeAgents ?? []
     if (!selectedDepartment) return all
@@ -3643,9 +3607,6 @@ export function HiveDashboard({
     if (!selectedDepartment) return null
     return departments.find((department) => department.key === selectedDepartment)?.label ?? null
   }, [departments, selectedDepartment])
-  const toggleDepartmentFilter = useCallback((departmentKey: string): void => {
-    setSelectedDepartment((current) => (current === departmentKey ? null : departmentKey))
-  }, [])
 
   const queenCenterCard = (
     <div className="hive-queen-card">
@@ -3704,18 +3665,11 @@ export function HiveDashboard({
     <section className="hive-console" aria-label={translate('Улей (Hive)')}>
       <div className="hive-stage" ref={hiveStageRef}>
         <section className="hive-stage__departments" aria-label={translate('Департаменты улья')}>
-          <HiveCityScene
+          <HivePulseScene
             status={observationStatus}
             world={sceneWorld}
-            departments={departmentPins}
-            selectedDepartment={selectedDepartment}
-            onSelectDepartment={toggleDepartmentFilter}
             queenWorking={queenWorking}
             queenOverlay={queenCenterCard}
-            idleDepartmentsLabel={translate('Ожидание')}
-            activeDepartmentsLabel={translate('Работает')}
-            cityMap={cityMap}
-            suppressLegacyPanorama
             activeAgents={hive?.activeAgents ?? EMPTY_ACTIVE_AGENTS}
             oneShotDispatches
           />
@@ -4830,7 +4784,6 @@ export function HiveDashboard({
 
 /** Read-only projection of Core-owned memory/child/schedule state. */
 const EMPTY_ACTIVE_AGENTS: readonly never[] = []
-let lastKnownCityMap: HiveCityMapPayload | null = null
 
 export function OperationsPanel({ connection, events, repair }: Props): React.JSX.Element {
   const api = useShellApi()

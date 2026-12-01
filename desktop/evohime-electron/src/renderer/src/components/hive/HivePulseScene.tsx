@@ -1,0 +1,699 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+
+import type { HoneycombModuleNode, HoneycombWorldState } from '@shared/hive-city-map'
+import {
+  buildPulseLayout,
+  CARGO_COLORS,
+  ROLE_COLORS,
+  type PulseLayout
+} from './pulse-layout'
+import {
+  createPulseJourneyState,
+  journeyActiveLine,
+  journeyPulsePose,
+  stepPulseJourneys,
+  type PulseJourneyState
+} from './pulse-journeys'
+
+export const MIN_CAMERA_ZOOM = 0.28
+export const MAX_CAMERA_ZOOM = 2.6
+
+export interface HiveCityAgentHint {
+  readonly id: string
+  readonly displayName?: string
+  readonly role: string
+  readonly currentAction: string
+}
+
+export type HiveCityMapPayload =
+  | { readonly available: true; readonly snapshot: import('@shared/hive-city-map').HiveCityMapSnapshot }
+  | { readonly available: false; readonly snapshot: null }
+
+export interface HiveCitySceneProps {
+  readonly status: string
+  readonly world?: HoneycombWorldState | undefined
+  readonly queenWorking?: boolean | undefined
+  readonly queenOverlay?: React.ReactNode | undefined
+  readonly timeScale?: number | undefined
+  readonly activeAgents?: readonly HiveCityAgentHint[] | undefined
+  readonly onDispatchArrived?: ((dispatchId: string) => void) | undefined
+  readonly oneShotDispatches?: boolean | undefined
+}
+
+type SelectedTarget =
+  | { readonly kind: 'queen' }
+  | { readonly kind: 'agent'; readonly id: string }
+  | { readonly kind: 'cluster'; readonly id: string }
+  | { readonly kind: 'module'; readonly id: string }
+
+interface AnimatedPose {
+  x: number
+  y: number
+  scale: number
+}
+
+function buildFallbackWorld(status: string, queenWorking: boolean): HoneycombWorldState {
+  const paused = status === 'disabled' || status === 'sleeping' || status === 'waiting_for_limits'
+  return {
+    schemaVersion: 2,
+    paused,
+    queenWorking: !paused && queenWorking,
+    primaryCityId: 'city-eva',
+    cities: [
+      {
+        id: 'city-eva',
+        projectName: 'EvoHime',
+        isPrimary: true,
+        hasQueenCitadel: true,
+        citadelExitsCount: 1,
+        worldCenterX: 0,
+        worldCenterY: 0,
+        maxRing: 0,
+        sectors: [],
+        modules: [],
+        edges: []
+      }
+    ],
+    intercityLinks: [],
+    activeDispatches: [],
+    revision: 1
+  }
+}
+
+function agentColor(role: string): string {
+  return ROLE_COLORS[role] ?? '#94a3b8'
+}
+
+function cargoColor(cargo: string): string {
+  return CARGO_COLORS[cargo] ?? '#e2e8f0'
+}
+
+function drawLine(
+  ctx: CanvasRenderingContext2D,
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  color: string,
+  width: number,
+  dash: readonly number[] = []
+): void {
+  ctx.beginPath()
+  ctx.moveTo(x1, y1)
+  ctx.lineTo(x2, y2)
+  ctx.strokeStyle = color
+  ctx.lineWidth = width
+  ctx.setLineDash(dash as number[])
+  ctx.stroke()
+  ctx.setLineDash([])
+}
+
+function drawPulseDot(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  color: string,
+  radius: number
+): void {
+  const glow = ctx.createRadialGradient(x, y, 0, x, y, radius * 4)
+  glow.addColorStop(0, color)
+  glow.addColorStop(0.35, `${color}66`)
+  glow.addColorStop(1, 'transparent')
+  ctx.fillStyle = glow
+  ctx.beginPath()
+  ctx.arc(x, y, radius * 4, 0, Math.PI * 2)
+  ctx.fill()
+
+  ctx.fillStyle = '#ffffff'
+  ctx.beginPath()
+  ctx.arc(x, y, radius * 0.55, 0, Math.PI * 2)
+  ctx.fill()
+}
+
+export function HivePulseScene({
+  status,
+  world: worldProp,
+  queenWorking = false,
+  queenOverlay,
+  timeScale = 1,
+  activeAgents,
+  onDispatchArrived,
+  oneShotDispatches = false
+}: HiveCitySceneProps): React.JSX.Element {
+  const normalizedStatus = status.trim() || 'idle'
+  const world = useMemo(
+    () => worldProp ?? buildFallbackWorld(normalizedStatus, queenWorking),
+    [worldProp, normalizedStatus, queenWorking]
+  )
+
+  const layout = useMemo<PulseLayout>(() => buildPulseLayout(world), [world])
+
+  const canvasRef = useRef<HTMLCanvasElement | null>(null)
+  const containerRef = useRef<HTMLDivElement | null>(null)
+  const cameraRef = useRef({ x: 0, y: 0, zoom: 0.5 })
+  const panDragRef = useRef({ active: false, lastX: 0, lastY: 0 })
+  const clusterPosesRef = useRef<Map<string, AnimatedPose>>(new Map())
+  const journeysRef = useRef<PulseJourneyState>(createPulseJourneyState())
+  const worldRef = useRef(world)
+  const layoutRef = useRef(layout)
+  const timeScaleRef = useRef(timeScale)
+  const onDispatchArrivedRef = useRef(onDispatchArrived)
+  const oneShotRef = useRef(oneShotDispatches)
+  const activeAgentsRef = useRef(activeAgents)
+  const hoveredRef = useRef<SelectedTarget | null>(null)
+
+  worldRef.current = world
+  layoutRef.current = layout
+  timeScaleRef.current = timeScale
+  onDispatchArrivedRef.current = onDispatchArrived
+  oneShotRef.current = oneShotDispatches
+  activeAgentsRef.current = activeAgents
+
+  const [zoomUi, setZoomUi] = useState(0.5)
+  const [selected, setSelected] = useState<SelectedTarget | null>(null)
+  const [mmbPanning, setMmbPanning] = useState(false)
+
+  const clampZoom = useCallback((value: number): number => {
+    return Math.max(MIN_CAMERA_ZOOM, Math.min(MAX_CAMERA_ZOOM, value))
+  }, [])
+
+  const applyZoom = useCallback(
+    (nextZoom: number, anchorScreenX?: number, anchorScreenY?: number): void => {
+      const clamped = clampZoom(nextZoom)
+      const cam = cameraRef.current
+      const canvas = canvasRef.current
+      if (canvas && anchorScreenX !== undefined && anchorScreenY !== undefined) {
+        const rect = canvas.getBoundingClientRect()
+        const cx = anchorScreenX - rect.left - rect.width / 2
+        const cy = anchorScreenY - rect.top - rect.height / 2
+        const worldX = cam.x + cx / cam.zoom
+        const worldY = cam.y + cy / cam.zoom
+        cam.zoom = clamped
+        cam.x = worldX - cx / clamped
+        cam.y = worldY - cy / clamped
+      } else {
+        cam.zoom = clamped
+      }
+      setZoomUi(Number(clamped.toFixed(2)))
+    },
+    [clampZoom]
+  )
+
+  const resetCamera = useCallback((): void => {
+    cameraRef.current = { x: 0, y: 0, zoom: 0.5 }
+    setZoomUi(0.5)
+  }, [])
+
+  // Наведение и выбор узлов.
+  const hitTest = useCallback(
+    (worldX: number, worldY: number): SelectedTarget | null => {
+      const currentLayout = layoutRef.current
+      const check = (x: number, y: number, radius: number): boolean =>
+        Math.hypot(worldX - x, worldY - y) <= radius
+      for (const cityLayout of [currentLayout.primary, ...currentLayout.secondary]) {
+        for (const cluster of cityLayout.clusters) {
+          if (check(cluster.x, cluster.y, cluster.radius)) {
+            for (const module of cluster.modules) {
+              const moduleAngle =
+                (cluster.modules.indexOf(module) / Math.max(1, cluster.modules.length)) * Math.PI * 2
+              const mx = cluster.x + Math.cos(moduleAngle) * (cluster.radius * 0.55)
+              const my = cluster.y + Math.sin(moduleAngle) * (cluster.radius * 0.55)
+              if (check(mx, my, 22)) return { kind: 'module', id: module.id }
+            }
+            return { kind: 'cluster', id: cluster.id }
+          }
+        }
+        for (const agent of cityLayout.agents) {
+          if (check(agent.x, agent.y, 24)) return { kind: 'agent', id: agent.id }
+        }
+        if (check(cityLayout.centerX, cityLayout.centerY, cityLayout.queenRadius + 10)) {
+          return { kind: 'queen' }
+        }
+      }
+      return null
+    },
+    []
+  )
+
+  const toWorldCoords = useCallback((screenX: number, screenY: number): { x: number; y: number } => {
+    const canvas = canvasRef.current
+    if (!canvas) return { x: 0, y: 0 }
+    const rect = canvas.getBoundingClientRect()
+    const cam = cameraRef.current
+    return {
+      x: cam.x + (screenX - rect.left - rect.width / 2) / cam.zoom,
+      y: cam.y + (screenY - rect.top - rect.height / 2) / cam.zoom
+    }
+  }, [])
+
+  useEffect(() => {
+    const canvas = canvasRef.current
+    if (!canvas) return
+    const ctx = canvas.getContext('2d')
+    if (!ctx) return
+
+    let rafId = 0
+    let lastTs = performance.now()
+
+    const renderFrame = (now: number): void => {
+      const dtSec = Math.min(0.05, Math.max(0.001, (now - lastTs) / 1000))
+      lastTs = now
+      const currentWorld = worldRef.current
+      const currentLayout = layoutRef.current
+      const currentScale = timeScaleRef.current
+
+      // Плавная анимация миграции кластеров.
+      const poses = clusterPosesRef.current
+      for (const cityLayout of [currentLayout.primary, ...currentLayout.secondary]) {
+        for (const cluster of cityLayout.clusters) {
+          const existing = poses.get(cluster.id)
+          if (!existing) {
+            poses.set(cluster.id, { x: cluster.x, y: cluster.y, scale: 0.05 })
+          } else {
+            const lerp = 1 - Math.exp(-dtSec * 3.2)
+            existing.x += (cluster.x - existing.x) * lerp
+            existing.y += (cluster.y - existing.y) * lerp
+            existing.scale += (1 - existing.scale) * lerp
+          }
+        }
+      }
+      for (const id of poses.keys()) {
+        const stillExists = [currentLayout.primary, ...currentLayout.secondary].some((c) =>
+          c.clusters.some((cluster) => cluster.id === id)
+        )
+        if (!stillExists) poses.delete(id)
+      }
+
+      // Пульсы.
+      const arrivals = stepPulseJourneys(
+        journeysRef.current,
+        currentWorld,
+        currentLayout.primary,
+        dtSec,
+        currentScale,
+        { oneShot: oneShotRef.current, onArrived: (id) => onDispatchArrivedRef.current?.(id) }
+      )
+      void arrivals
+
+      const dpr = window.devicePixelRatio || 1
+      const width = canvas.clientWidth || 800
+      const height = canvas.clientHeight || 600
+      if (canvas.width !== Math.round(width * dpr) || canvas.height !== Math.round(height * dpr)) {
+        canvas.width = Math.round(width * dpr)
+        canvas.height = Math.round(height * dpr)
+      }
+
+      ctx.save()
+      ctx.scale(dpr, dpr)
+
+      // Фон.
+      const bgGrad = ctx.createRadialGradient(
+        width / 2,
+        height / 2,
+        40,
+        width / 2,
+        height / 2,
+        Math.max(width, height) * 0.75
+      )
+      bgGrad.addColorStop(0, '#0f172a')
+      bgGrad.addColorStop(1, '#060a14')
+      ctx.fillStyle = bgGrad
+      ctx.fillRect(0, 0, width, height)
+
+      const cam = cameraRef.current
+      ctx.translate(width / 2, height / 2)
+      ctx.scale(cam.zoom, cam.zoom)
+      ctx.translate(-cam.x, -cam.y)
+
+      const paused = currentWorld.paused
+      const dim = paused ? 0.45 : 1
+      ctx.globalAlpha = dim
+
+      // Кольца-направляющие.
+      for (const radius of [190, 400]) {
+        ctx.beginPath()
+        ctx.arc(0, 0, radius, 0, Math.PI * 2)
+        ctx.strokeStyle = 'rgba(148, 163, 184, 0.07)'
+        ctx.lineWidth = 1
+        ctx.stroke()
+      }
+
+      const allCities = [currentLayout.primary, ...currentLayout.secondary]
+
+      // Межгород: пунктир между центрами городов.
+      for (let i = 1; i < allCities.length; i += 1) {
+        const target = allCities[i]!
+        drawLine(
+          ctx,
+          currentLayout.primary.centerX,
+          currentLayout.primary.centerY,
+          target.centerX,
+          target.centerY,
+          'rgba(148, 163, 184, 0.25)',
+          2,
+          [10, 12]
+        )
+      }
+
+      // Линии «королева ↔ агент».
+      for (const cityLayout of allCities) {
+        for (const agent of cityLayout.agents) {
+          const busy = agent.busy
+          const base = agentColor(agent.role)
+          drawLine(
+            ctx,
+            cityLayout.centerX,
+            cityLayout.centerY,
+            agent.x,
+            agent.y,
+            busy ? `${base}55` : `${base}22`,
+            busy ? 2.2 : 1.2
+          )
+        }
+
+        // Узлы агентов.
+        for (const agent of cityLayout.agents) {
+          const color = agentColor(agent.role)
+          ctx.globalAlpha = dim * (agent.busy ? 1 : 0.55)
+          if (agent.busy) {
+            const glow = ctx.createRadialGradient(agent.x, agent.y, 0, agent.x, agent.y, 34)
+            glow.addColorStop(0, `${color}44`)
+            glow.addColorStop(1, 'transparent')
+            ctx.fillStyle = glow
+            ctx.beginPath()
+            ctx.arc(agent.x, agent.y, 34, 0, Math.PI * 2)
+            ctx.fill()
+          }
+          ctx.beginPath()
+          ctx.arc(agent.x, agent.y, 13, 0, Math.PI * 2)
+          ctx.fillStyle = '#0b1220'
+          ctx.fill()
+          ctx.lineWidth = 3
+          ctx.strokeStyle = color
+          ctx.stroke()
+          ctx.fillStyle = color
+          ctx.beginPath()
+          ctx.arc(agent.x, agent.y, 5, 0, Math.PI * 2)
+          ctx.fill()
+
+          ctx.font = '600 12px "Segoe UI", sans-serif'
+          ctx.textAlign = 'center'
+          ctx.fillStyle = '#cbd5f5'
+          ctx.fillText(agent.name, agent.x, agent.y - 22)
+          ctx.font = '10px "Segoe UI", sans-serif'
+          ctx.fillStyle = '#64748b'
+          ctx.fillText(agent.sectorLabel, agent.x, agent.y + 30)
+          ctx.globalAlpha = dim
+        }
+
+        // Королева в центре.
+        if (cityLayout.city.hasQueenCitadel) {
+          const q = { x: cityLayout.centerX, y: cityLayout.centerY }
+          const queenGlow = ctx.createRadialGradient(q.x, q.y, 0, q.x, q.y, 60)
+          const queenColor = currentWorld.queenWorking ? '#fbbf24' : '#818cf8'
+          queenGlow.addColorStop(0, `${queenColor}55`)
+          queenGlow.addColorStop(1, 'transparent')
+          ctx.fillStyle = queenGlow
+          ctx.beginPath()
+          ctx.arc(q.x, q.y, 60, 0, Math.PI * 2)
+          ctx.fill()
+          ctx.beginPath()
+          ctx.arc(q.x, q.y, cityLayout.queenRadius, 0, Math.PI * 2)
+          ctx.fillStyle = '#111a2e'
+          ctx.fill()
+          ctx.lineWidth = 3.5
+          ctx.strokeStyle = queenColor
+          ctx.stroke()
+          // Шесть ячеек-сот внутри Королевы.
+          for (let i = 0; i < 6; i += 1) {
+            const angle = (i * Math.PI) / 3 + Math.PI / 6
+            ctx.beginPath()
+            ctx.arc(q.x + Math.cos(angle) * 11, q.y + Math.sin(angle) * 11, 5.5, 0, Math.PI * 2)
+            ctx.fillStyle = currentWorld.queenWorking ? `${queenColor}aa` : `${queenColor}55`
+            ctx.fill()
+          }
+          ctx.font = '600 13px "Segoe UI", sans-serif'
+          ctx.textAlign = 'center'
+          ctx.fillStyle = '#e2e8f0'
+          ctx.fillText('Королева', q.x, q.y - cityLayout.queenRadius - 12)
+        } else {
+          ctx.beginPath()
+          ctx.arc(cityLayout.centerX, cityLayout.centerY, cityLayout.queenRadius, 0, Math.PI * 2)
+          ctx.fillStyle = '#0b1220'
+          ctx.fill()
+          ctx.lineWidth = 2.5
+          ctx.strokeStyle = '#475569'
+          ctx.stroke()
+          ctx.font = '600 12px "Segoe UI", sans-serif'
+          ctx.textAlign = 'center'
+          ctx.fillStyle = '#94a3b8'
+          ctx.fillText(cityLayout.city.projectName, cityLayout.centerX, cityLayout.centerY - cityLayout.queenRadius - 10)
+        }
+
+        // Кластеры.
+        for (const cluster of cityLayout.clusters) {
+          const pose = poses.get(cluster.id)
+          if (!pose) continue
+          const cx = pose.x
+          const cy = pose.y
+          const scale = pose.scale
+          const anchored = cluster.anchorAgentId !== null
+
+          ctx.save()
+          ctx.translate(cx, cy)
+          ctx.scale(scale, scale)
+          ctx.beginPath()
+          ctx.arc(0, 0, cluster.radius, 0, Math.PI * 2)
+          ctx.fillStyle = anchored ? 'rgba(251, 146, 60, 0.08)' : 'rgba(30, 41, 59, 0.42)'
+          ctx.fill()
+          ctx.lineWidth = anchored ? 2 : 1.2
+          ctx.strokeStyle = anchored ? 'rgba(251, 146, 60, 0.55)' : 'rgba(100, 116, 139, 0.4)'
+          ctx.stroke()
+
+          // Модули кластера — соты-чипы внутри.
+          const modules = cluster.modules
+          modules.forEach((module, index) => {
+            const moduleAngle =
+              (index / Math.max(1, modules.length)) * Math.PI * 2 + Math.PI / 6
+            const mx = Math.cos(moduleAngle) * (cluster.radius * 0.52)
+            const my = Math.sin(moduleAngle) * (cluster.radius * 0.52)
+            ctx.beginPath()
+            ctx.arc(mx, my, 12, 0, Math.PI * 2)
+            ctx.fillStyle = '#132039'
+            ctx.fill()
+            ctx.lineWidth = 2
+            ctx.strokeStyle = anchored ? '#fb923c' : '#3b82f6'
+            ctx.stroke()
+            if (cam.zoom > 1.15 && modules.length <= 6) {
+              ctx.font = '9px "Segoe UI", sans-serif'
+              ctx.textAlign = 'center'
+              ctx.fillStyle = '#94a3b8'
+              ctx.fillText(String(module.fileCount), mx, my + 3)
+            }
+          })
+
+          ctx.font = '600 11px "Segoe UI", sans-serif'
+          ctx.textAlign = 'center'
+          ctx.fillStyle = anchored ? '#fdba74' : '#8fa3bf'
+          ctx.fillText(cluster.label, 0, -cluster.radius - 8)
+          ctx.font = '9px "Segoe UI", sans-serif'
+          ctx.fillStyle = '#475569'
+          ctx.fillText(`${cluster.fileCount} файлов`, 0, -cluster.radius - (cam.zoom > 0.9 ? 22 : -4))
+          ctx.restore()
+        }
+      }
+
+      // Активные линии пульсов и сами пульсы.
+      const journeys = journeysRef.current.journeys
+      for (const journey of journeys.values()) {
+        const line = journeyActiveLine(journey)
+        if (line) {
+          drawLine(ctx, line.x1, line.y1, line.x2, line.y2, `${cargoColor(journey.cargo)}66`, 2.4)
+        }
+      }
+      for (const journey of journeys.values()) {
+        const pose = journeyPulsePose(journey)
+        if (!pose) continue
+        drawPulseDot(ctx, pose.x, pose.y, cargoColor(journey.cargo), 7)
+      }
+
+      ctx.globalAlpha = 1
+      ctx.restore()
+
+      rafId = requestAnimationFrame(renderFrame)
+    }
+
+    rafId = requestAnimationFrame(renderFrame)
+    return () => cancelAnimationFrame(rafId)
+  }, [])
+
+  // Пауза: прятать пульсы — journeys очищаются в stepPulseJourneys при paused.
+
+  const handleWheel = useCallback(
+    (event: React.WheelEvent<HTMLCanvasElement>): void => {
+      event.preventDefault()
+      const factor = event.deltaY < 0 ? 1.12 : 1 / 1.12
+      applyZoom(cameraRef.current.zoom * factor, event.clientX, event.clientY)
+    },
+    [applyZoom]
+  )
+
+  const selectedDetails = useMemo(() => {
+    if (!selected) return null
+    if (selected.kind === 'queen') {
+      return {
+        title: 'Королева',
+        subtitle: world.primaryCityId ? 'Маршрутизатор Улья' : '',
+        lines: [
+          world.queenWorking ? 'Работает: делегирует задачи агентам' : 'Ожидание',
+          `Агентов: ${layout.primary.agents.length}`,
+          `Кластеров: ${layout.primary.clusters.length}`
+        ]
+      }
+    }
+    if (selected.kind === 'agent') {
+      for (const cityLayout of [layout.primary, ...layout.secondary]) {
+        const agent = cityLayout.agents.find((a) => a.id === selected.id)
+        if (agent) {
+          const busy = agent.busy
+          return {
+            title: agent.name,
+            subtitle: agent.sectorLabel,
+            lines: [
+              busy ? 'Работает' : 'Ожидание',
+              `Тема: ${agent.topic}`,
+              busy ? 'Пульс: королева ⇄ агент' : 'Линия простаивает'
+            ]
+          }
+        }
+      }
+    }
+    if (selected.kind === 'cluster' || selected.kind === 'module') {
+      for (const cityLayout of [layout.primary, ...layout.secondary]) {
+        for (const cluster of cityLayout.clusters) {
+          if (selected.kind === 'cluster' && cluster.id === selected.id) {
+            return {
+              title: cluster.label,
+              subtitle: `Кластер модулей · ${cluster.modules.length}`,
+              lines: [
+                `Файлов: ${cluster.fileCount}`,
+                cluster.anchorAgentId
+                  ? 'Соединён с агентом пульсом'
+                  : 'Нет активных запросов'
+              ]
+            }
+          }
+          if (selected.kind === 'module') {
+            const module = cluster.modules.find((m) => m.id === selected.id)
+            if (module) return moduleDetails(module)
+          }
+        }
+      }
+    }
+    return null
+  }, [selected, world, layout])
+
+  return (
+    <div
+      className={`hive-city-scene${mmbPanning ? ' hive-city-scene--panning' : ''}`}
+      data-testid="hive-city-scene"
+      data-mode="2d-canvas"
+      data-status={normalizedStatus}
+      ref={containerRef}
+    >
+      <canvas
+        ref={canvasRef}
+        data-testid="hive-city-canvas"
+        className="hive-city-scene__canvas"
+        onWheel={handleWheel}
+        onPointerDown={(event) => {
+          if (event.button === 1) {
+            panDragRef.current = { active: true, lastX: event.clientX, lastY: event.clientY }
+            setMmbPanning(true)
+            event.preventDefault()
+            return
+          }
+          if (event.button === 0) {
+            const worldPoint = toWorldCoords(event.clientX, event.clientY)
+            setSelected(hitTest(worldPoint.x, worldPoint.y))
+          }
+        }}
+        onPointerMove={(event) => {
+          if (panDragRef.current.active) {
+            const cam = cameraRef.current
+            cam.x -= (event.clientX - panDragRef.current.lastX) / cam.zoom
+            cam.y -= (event.clientY - panDragRef.current.lastY) / cam.zoom
+            panDragRef.current.lastX = event.clientX
+            panDragRef.current.lastY = event.clientY
+            return
+          }
+          const worldPoint = toWorldCoords(event.clientX, event.clientY)
+          hoveredRef.current = hitTest(worldPoint.x, worldPoint.y)
+        }}
+        onPointerUp={() => {
+          panDragRef.current.active = false
+          setMmbPanning(false)
+        }}
+        onPointerLeave={() => {
+          panDragRef.current.active = false
+          setMmbPanning(false)
+          hoveredRef.current = null
+        }}
+        onContextMenu={(event) => event.preventDefault()}
+      />
+
+      {queenOverlay ? (
+        <div className="hive-city-scene__queen-overlay" aria-label="Королева">
+          {queenOverlay}
+        </div>
+      ) : null}
+
+      <div className="hive-city-scene__camera-hud">
+        <button type="button" onClick={resetCamera} aria-label="Сбросить масштаб">
+          Сброс
+        </button>
+        <span data-testid="hive-camera-zoom">{Math.round(zoomUi * 100)}%</span>
+      </div>
+
+      {world.paused ? (
+        <div className="hive-city-scene__pause-badge" data-testid="hive-pulse-paused">
+          Пауза Улья — пульсы остановлены
+        </div>
+      ) : null}
+
+      {selectedDetails ? (
+        <aside className="hive-city-scene__details" data-testid="hive-scene-details">
+          <header>
+            <h3>{selectedDetails.title}</h3>
+            <button type="button" aria-label="Закрыть" onClick={() => setSelected(null)}>
+              ×
+            </button>
+          </header>
+          <p className="hive-city-scene__details-subtitle">{selectedDetails.subtitle}</p>
+          <ul>
+            {selectedDetails.lines.map((line) => (
+              <li key={line}>{line}</li>
+            ))}
+          </ul>
+        </aside>
+      ) : null}
+    </div>
+  )
+}
+
+function moduleDetails(module: HoneycombModuleNode): {
+  title: string
+  subtitle: string
+  lines: string[]
+} {
+  return {
+    title: module.name,
+    subtitle: module.relativePath,
+    lines: [
+      `Файлов: ${module.fileCount}`,
+      `Строк: ${module.lineCount}`,
+      `Язык: ${module.language}`,
+      `Кольцо: ${module.ring}`
+    ]
+  }
+}

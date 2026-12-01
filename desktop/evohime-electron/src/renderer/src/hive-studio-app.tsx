@@ -8,7 +8,7 @@
 import { useMemo, useState } from 'react'
 
 import { BrandLotus } from './BrandLotus'
-import { HiveCityScene } from './components/hive'
+import { HivePulseScene } from './components/hive'
 import {
   buildHoneycombStudioWorld,
   type StudioGrowthStage
@@ -82,8 +82,8 @@ export function StudioApp(): React.JSX.Element {
           <div className="hive-studio__brand">
             <BrandLotus size={18} />
             <div>
-              <h1>Hive Studio · 2D Соты</h1>
-              <p>Стенд Плана 200 · ПДД + конвейер Королевы</p>
+              <h1>Hive Studio · Пульсы</h1>
+              <p>Стенд Плана 200 · пульсы королева ⇄ агенты ⇄ кластеры</p>
             </div>
           </div>
 
@@ -108,7 +108,7 @@ export function StudioApp(): React.JSX.Element {
                 checked={paused}
                 onChange={(e) => setPaused(e.target.checked)}
               />
-              <span>Пауза Улья (машины в домах)</span>
+              <span>Пауза Улья (пульсы остановлены)</span>
             </label>
             <div className="hive-studio__row">
               <button
@@ -199,7 +199,7 @@ export function StudioApp(): React.JSX.Element {
       ) : null}
 
       <main className="hive-stage hive-stage--studio">
-        <HiveCityScene
+        <HivePulseScene
           status={paused ? 'disabled' : 'active'}
           world={world}
           queenWorking={world.queenWorking}
