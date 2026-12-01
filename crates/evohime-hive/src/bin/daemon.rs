@@ -30,12 +30,12 @@ use evohime_hive::pulse::{
 };
 use evohime_hive::settings::HiveSettings;
 use evohime_hive::state::{HiveStateSnapshot, HiveStateSnapshotExt as _};
+use evohime_hive_contract::honeycomb::HoneycombAgentRole;
 use evohime_hive_contract::{
     BoxFuture, HiveContractError, HiveCoordinator, HiveDispatchWindows, HiveEventRecord,
     HiveJournalProvider, HiveModelUsage, HiveTaskDispatchRequest, HiveTelemetrySink,
     HiveWorktreeLeaseRequest, WorkspaceProvider,
 };
-use evohime_hive_contract::honeycomb::HoneycombAgentRole;
 use evohime_model_gateway::ModelGatewayConfig;
 use prost::Message;
 use tokio::io::{AsyncRead, AsyncWrite};

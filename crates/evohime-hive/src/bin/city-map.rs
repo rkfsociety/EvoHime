@@ -19,7 +19,9 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Instant;
 
-use evohime_hive::city_map::{satellite_id_for, scan_island, CityIslandRole, MAX_REPO_SCAN_DURATION};
+use evohime_hive::city_map::{
+    satellite_id_for, scan_island, CityIslandRole, MAX_REPO_SCAN_DURATION,
+};
 
 const USAGE: &str = "usage: evohime-hive-city-map <repo-root>\n";
 
@@ -75,7 +77,11 @@ fn main() -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    if out.write_all(&payload).and_then(|()| out.write_all(b"\n")).is_err() {
+    if out
+        .write_all(&payload)
+        .and_then(|()| out.write_all(b"\n"))
+        .is_err()
+    {
         eprintln!("error: cannot write island JSON to stdout");
         return ExitCode::from(1);
     }

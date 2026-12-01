@@ -2482,9 +2482,9 @@ fn docs_module_candidates(
     if !meta.is_dir() {
         return Ok(Vec::new());
     }
-    let owned_elsewhere = existing
-        .iter()
-        .any(|candidate| candidate.relative_path == "docs" || candidate.relative_path.starts_with("docs/"));
+    let owned_elsewhere = existing.iter().any(|candidate| {
+        candidate.relative_path == "docs" || candidate.relative_path.starts_with("docs/")
+    });
     if owned_elsewhere {
         return Ok(Vec::new());
     }
@@ -3058,9 +3058,11 @@ desktop-bridge = { path = "crates/desktop-bridge" }
             district: CityDistrictKind::App,
             language: "rust".to_owned(),
         }];
-        assert!(docs_module_candidates(root, &owned, ScanBudget { deadline: None })
-            .expect("no error")
-            .is_empty());
+        assert!(
+            docs_module_candidates(root, &owned, ScanBudget { deadline: None })
+                .expect("no error")
+                .is_empty()
+        );
         // Without an owner of the `docs` prefix the candidate is proposed.
         let free =
             docs_module_candidates(root, &[], ScanBudget { deadline: None }).expect("no error");

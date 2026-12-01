@@ -850,7 +850,7 @@ export function HivePulseScene({
           panDragRef.current.active = false
           setMmbPanning(false)
         }}
-        onPointerLeave={() => {
+        onPointerLeave={(event) => {
           panDragRef.current.active = false
           setMmbPanning(false)
           hoveredRef.current = null

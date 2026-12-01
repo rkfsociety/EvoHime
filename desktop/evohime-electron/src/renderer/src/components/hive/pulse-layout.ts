@@ -367,6 +367,8 @@ export function buildPrimaryPulseLayout(city: HoneycombCity, world: HoneycombWor
     }
   })
 
+  const pulseNodeById = new Map(agents.map((node) => [node.id, node] as const))
+
   // Кластеры с активными запросами: в промежутке посередине дуги группы.
   const clusters: PulseClusterNode[] = []
   const placedOrbits: { angle: number; radius: number; blobRadius: number }[] = []
@@ -406,12 +408,12 @@ export function buildPrimaryPulseLayout(city: HoneycombCity, world: HoneycombWor
     const accesses = (agentsByGroup.get(groupId) ?? [])
       .filter((agentId) => (moduleIndexByAgent.get(agentId) ?? -1) >= 0)
       .map((agentId) => {
-        const agent = agentById.get(agentId)
+        const node = pulseNodeById.get(agentId)
         return {
           moduleIndex: moduleIndexByAgent.get(agentId) ?? 0,
           desiredAngle: Math.atan2(
-            (agent?.y ?? 0) - clusterY,
-            (agent?.x ?? 0) - clusterX
+            (node?.y ?? 0) - clusterY,
+            (node?.x ?? 0) - clusterX
           )
         }
       })
