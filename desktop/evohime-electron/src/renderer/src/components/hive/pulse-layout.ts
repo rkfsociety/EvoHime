@@ -32,7 +32,7 @@ import type {
 
 export const PULSE_QUEEN_RADIUS = 30
 export const PULSE_AGENT_RING_RADIUS = 190
-export const PULSE_CLUSTER_RING_RADIUS = 310
+export const PULSE_CLUSTER_RING_RADIUS = 380
 export const PULSE_CLUSTER_RING_STEP = 110
 export const PULSE_OVERFLOW_RING_RADIUS = 640
 
@@ -309,10 +309,12 @@ export function buildPrimaryPulseLayout(city: HoneycombCity, world: HoneycombWor
       const middle = Math.floor(memberAngles.length / 2)
       angle = (memberAngles[middle - 1]! + memberAngles[middle]!) / 2
     }
-    // Орбита: базовое кольцо; при наложении на уже размещённые кластеры
-    // (по расстоянию между центрами, на любой орбите) — следующая.
+    // Орбита: базовое кольцо с гарантированным зазором от кольца агентов
+    // (кластер не нависает над агентом); при наложении на уже размещённые
+    // кластеры (по расстоянию между центрами, на любой орбите) — следующая.
     const blobRadius = clusterRadius(group)
-    let orbitRadius = PULSE_CLUSTER_RING_RADIUS
+    const minOrbit = PULSE_AGENT_RING_RADIUS + blobRadius + 50
+    let orbitRadius = Math.max(PULSE_CLUSTER_RING_RADIUS, minOrbit)
     for (let attempt = 0; attempt < 6; attempt += 1) {
       if (!orbitSpotCrowded(placedOrbits, angle, orbitRadius, blobRadius)) break
       orbitRadius += PULSE_CLUSTER_RING_STEP

@@ -359,7 +359,7 @@ export function HivePulseScene({
       ctx.globalAlpha = dim
 
       // Кольца-направляющие.
-      for (const radius of [190, 310]) {
+      for (const radius of [190, 380]) {
         ctx.beginPath()
         ctx.arc(0, 0, radius, 0, Math.PI * 2)
         ctx.strokeStyle = 'rgba(148, 163, 184, 0.07)'
