@@ -1040,7 +1040,7 @@ mod tests {
             intercity_links: Vec::new(),
             active_dispatches: Vec::new(),
         };
-        db.save_world(&world).expect("save_world purges stale");
+        db.save_world_state(&world).expect("save_world_state purges stale");
         let remaining: i64 = db
             .conn
             .query_row(
