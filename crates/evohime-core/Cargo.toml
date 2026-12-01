@@ -19,6 +19,7 @@ path = "tests/bin/kill9_worker.rs"
 tokio = { workspace = true, features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 evohime-cli-contract = { path = "../evohime-cli-contract" }
 evohime-hive-contract = { path = "../evohime-hive-contract" }
+evohime-rag-memory = { path = "../evohime-rag-memory" }
 evohime-workflow = { path = "../evohime-workflow" }
 evohime-model-adapters = { path = "../evohime-model-adapters" }
 evohime-context-budget = { path = "../context-budget" }
@@ -29,7 +30,6 @@ evohime-local-storage = { path = "../evohime-local-storage" }
 evohime-desktop-ipc = { path = "../desktop-ipc" }
 evohime-listener-contract = { path = "../evohime-listener-contract" }
 evohime-listener-ipc = { path = "../evohime-listener-ipc" }
-evohime-rag-memory = { path = "../evohime-rag-memory" }
 evohime-receipts = { path = "../evohime-receipts" }
 evohime-model-provenance = { path = "../evohime-model-provenance" }
 evohime-remote = { path = "../evohime-remote" }

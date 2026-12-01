@@ -19,3 +19,9 @@ serde_json = { workspace = true }
 sha2 = "0.11"
 thiserror = { workspace = true }
 unicode-normalization = "0.1"
+ring = "0.17"
+rusqlite = { version = "0.43", features = ["bundled", "hooks"] }
+tracing = "0.1"
+
+[dev-dependencies]
+evohime-local-storage = { path = "../evohime-local-storage" }

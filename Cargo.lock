@@ -1111,12 +1111,16 @@ dependencies = [
 name = "evohime-rag-memory"
 version = "0.1.0"
 dependencies = [
+ "evohime-local-storage",
  "evohime-service-contract",
  "hex",
+ "ring",
+ "rusqlite",
  "serde",
  "serde_json",
  "sha2",
  "thiserror 2.0.21",
+ "tracing",
  "unicode-normalization",
 ]
 
