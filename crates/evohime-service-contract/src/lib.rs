@@ -15,6 +15,10 @@
 mod auth;
 /// Out-of-band blob transfer for payloads larger than one contract frame.
 pub mod spool;
+/// Authenticated, bounded remote conversation channel contract.
+pub mod remote_conversation_channels;
+/// Durable lifecycle state machine for remote tool operations.
+pub mod durable_remote_task_bridge;
 
 use std::collections::BTreeSet;
 use std::io::{self, Read, Write};
@@ -30,6 +34,18 @@ pub use auth::{
 
 /// Current wire-level contract version for service modules.
 pub const SERVICE_CONTRACT_VERSION: u32 = 1;
+
+/// Protocol identifier of the external coding-agent adapter contract.
+pub const EXTERNAL_AGENT_CONTRACT_ID: &str = "evohime.external-agent/v1";
+
+/// Schema version of the external coding-agent adapter command envelope.
+pub const EXTERNAL_AGENT_CONTRACT_VERSION: u32 = 1;
+
+/// A2A protocol version negotiated by remote agent profiles.
+pub const A2A_PROTOCOL_VERSION: u32 = 1;
+
+/// ACP protocol version negotiated by agent client protocol sessions.
+pub const ACP_PROTOCOL_VERSION: u32 = 1;
 
 /// Maximum serialized payload size (in bytes) for a single service frame.
 pub const MAX_SERVICE_FRAME_BYTES: usize = 1024 * 1024;

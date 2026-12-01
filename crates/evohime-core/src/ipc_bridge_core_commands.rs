@@ -1124,8 +1124,6 @@ impl IpcBridge {
             tool_simulation: Arc::new(tokio::sync::Mutex::new(
                 crate::tool_simulation_runtime::ToolSimulationRuntime::default(),
             )),
-            external_agents: Arc::new(tokio::sync::Mutex::new(Default::default())),
-            a2a_runtime: Arc::new(tokio::sync::Mutex::new(Default::default())),
             role_profiles: Arc::new(tokio::sync::Mutex::new(Default::default())),
             team_sop: Arc::new(tokio::sync::Mutex::new(Default::default())),
             human_work_items: Arc::new(tokio::sync::Mutex::new(Default::default())),
@@ -1182,8 +1180,6 @@ impl IpcBridge {
             tool_simulation: Arc::new(tokio::sync::Mutex::new(
                 crate::tool_simulation_runtime::ToolSimulationRuntime::default(),
             )),
-            external_agents: Arc::new(tokio::sync::Mutex::new(Default::default())),
-            a2a_runtime: Arc::new(tokio::sync::Mutex::new(Default::default())),
             role_profiles: Arc::new(tokio::sync::Mutex::new(Default::default())),
             team_sop: Arc::new(tokio::sync::Mutex::new(Default::default())),
             human_work_items: Arc::new(tokio::sync::Mutex::new(Default::default())),
@@ -1247,8 +1243,6 @@ impl IpcBridge {
             tool_simulation: Arc::new(tokio::sync::Mutex::new(
                 crate::tool_simulation_runtime::ToolSimulationRuntime::default(),
             )),
-            external_agents: Arc::new(tokio::sync::Mutex::new(Default::default())),
-            a2a_runtime: Arc::new(tokio::sync::Mutex::new(Default::default())),
             role_profiles: Arc::new(tokio::sync::Mutex::new(Default::default())),
             team_sop: Arc::new(tokio::sync::Mutex::new(Default::default())),
             human_work_items: Arc::new(tokio::sync::Mutex::new(Default::default())),

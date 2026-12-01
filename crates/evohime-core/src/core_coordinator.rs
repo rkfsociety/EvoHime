@@ -41,6 +41,8 @@ pub(crate) struct CoordinatorState {
     host_telemetry: crate::host_resource_telemetry::HostTelemetryService,
     kernel_host: Option<Arc<crate::analysis_kernel_host::CoreKernelHost>>,
     persistence_error: Option<String>,
+    /// Runtime registry of isolated service modules used by coordinator handlers.
+    module_registry: crate::module_registry::ModuleRegistry,
 }
 
 struct ActiveTask {
@@ -160,6 +162,13 @@ impl TaskCoordinator {
         self.state.lock().await.kernel_host = Some(host);
     }
 
+    /// Attaches the runtime [`crate::module_registry::ModuleRegistry`] so
+    /// coordinator handlers can delegate capabilities to isolated service
+    /// modules instead of executing their business logic in Core.
+    pub async fn attach_module_registry(&self, registry: crate::module_registry::ModuleRegistry) {
+        self.state.lock().await.module_registry = registry;
+    }
+
     /// Records a validated host snapshot in the Core-owned bounded ring.
     /// Collectors remain adapters and cannot publish a fabricated pressure
     /// value directly to the renderer or scheduler.
@@ -240,6 +249,7 @@ impl TaskCoordinator {
             ),
             kernel_host: None,
             persistence_error: None,
+            module_registry: crate::module_registry::ModuleRegistry::new(),
         }));
         // The shell is fed from the journal, so it must be told after a record
         // lands — not when the event was broadcast. Watching the broadcast

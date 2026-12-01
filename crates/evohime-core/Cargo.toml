@@ -33,7 +33,6 @@ evohime-listener-contract = { path = "../evohime-listener-contract" }
 evohime-listener-ipc = { path = "../evohime-listener-ipc" }
 evohime-receipts = { path = "../evohime-receipts" }
 evohime-model-provenance = { path = "../evohime-model-provenance" }
-evohime-remote = { path = "../evohime-remote" }
 evohime-service-contract = { path = "../evohime-service-contract" }
 prost = "0.14"
 futures-util = "0.3"
@@ -48,7 +47,6 @@ tracing = { workspace = true }
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 rusqlite = { version = "0.43", features = ["bundled", "hooks"] }
 ring = "0.17"
-unicode-normalization = "0.1"
 sha2 = "0.11"
 hex = "0.4"
 rand = "0.10"
@@ -59,6 +57,7 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_SystemInformation", "Win32_System_Threading"] }
 
 [dev-dependencies]
+evohime-remote = { path = "../evohime-remote" }
 wiremock = "0.6"
 tempfile = "3"
 criterion = "0.8"

@@ -388,6 +388,9 @@ async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         let (coordinator, mut events) =
             evohime_core::TaskCoordinator::new_with_journal(256, Some(executor), journal);
         coordinator
+            .attach_module_registry(module_registry.clone())
+            .await;
+        coordinator
             .attach_routing_approvals(routing_approvals.clone())
             .await;
         let task_id = uuid::Uuid::new_v4().to_string();
@@ -442,6 +445,9 @@ async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     }
     let (coordinator, _events) =
         evohime_core::TaskCoordinator::new_with_journal(256, executor, journal.clone());
+    coordinator
+        .attach_module_registry(module_registry.clone())
+        .await;
     coordinator
         .attach_routing_approvals(routing_approvals)
         .await;

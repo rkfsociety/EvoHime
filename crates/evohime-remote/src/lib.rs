@@ -27,7 +27,7 @@
 //! ```
 
 /// Durable lifecycle state machine for remote tool operations.
-pub mod durable_remote_task_bridge;
+pub use evohime_service_contract::durable_remote_task_bridge;
 /// Bounded contract for outbound A2A remote-agent backends.
 pub mod external_agent_a2a;
 /// Runtime lifecycle boundary for outbound A2A remote-agent backends.
@@ -37,7 +37,7 @@ pub mod external_coding_agent_adapter;
 /// Bounded remote client control-plane contract.
 pub mod remote_client_control_plane;
 /// Authenticated, bounded remote conversation channel contracts.
-pub mod remote_conversation_channels;
+pub use evohime_service_contract::remote_conversation_channels;
 /// Service handler for the isolated `remote-a2a` module.
 pub mod service;
 

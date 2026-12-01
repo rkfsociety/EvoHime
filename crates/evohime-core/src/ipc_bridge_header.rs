@@ -4,7 +4,6 @@ use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
 use sha2::Digest;
 use std::{
-    borrow::Cow,
     collections::HashMap,
     future::Future,
     pin::Pin,
@@ -203,16 +202,6 @@ struct ArtifactHandoffPayload {
     handoff_id: String,
     producer_identity: String,
     consumer_identity: String,
-}
-
-#[derive(Debug, Deserialize)]
-struct ExternalAgentCommandPayload<'a> {
-    #[serde(default)]
-    run_id: Cow<'a, str>,
-    #[serde(default)]
-    conversation_id: Cow<'a, str>,
-    #[serde(default)]
-    executable_ref: Cow<'a, str>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -713,12 +702,6 @@ pub struct IpcBridge {
     /// бы карточку, которую некому принять.
     voice_commands: Arc<crate::ipc_bridge_ambient_proposals::VoiceCommandRegistry>,
     tool_simulation: Arc<tokio::sync::Mutex<crate::tool_simulation_runtime::ToolSimulationRuntime>>,
-    external_agents:
-        Arc<tokio::sync::Mutex<evohime_remote::external_coding_agent_adapter::ExternalAgentRegistry>>,
-    /// A2A lifecycle state is a protocol extension of the external-agent owner;
-    /// it never creates a second scheduler or credential authority.
-    a2a_runtime:
-        Arc<tokio::sync::Mutex<evohime_remote::external_agent_a2a_runtime::A2aRuntimeRegistry>>,
     role_profiles: Arc<tokio::sync::Mutex<crate::agent_role_profiles::AgentRoleProfilesRegistry>>,
     team_sop: Arc<tokio::sync::Mutex<crate::team_sop_protocols::TeamSopRegistry>>,
     human_work_items: Arc<tokio::sync::Mutex<crate::human_work_items::HumanWorkItemsRegistry>>,

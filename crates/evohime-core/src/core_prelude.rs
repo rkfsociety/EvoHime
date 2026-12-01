@@ -393,13 +393,13 @@ pub(crate) struct ModelEditRequest {
 #[serde(deny_unknown_fields)]
 pub(crate) struct RemoteChannelRequest {
     #[serde(default)]
-    pub(crate) connection: Option<evohime_remote::remote_conversation_channels::ChannelConnection>,
+    pub(crate) connection: Option<evohime_service_contract::remote_conversation_channels::ChannelConnection>,
     #[serde(default)]
     pub(crate) code: Option<String>,
     #[serde(default)]
     pub(crate) external_identity: Option<String>,
     #[serde(default)]
-    pub(crate) message: Option<evohime_remote::remote_conversation_channels::InboundMessage>,
+    pub(crate) message: Option<evohime_service_contract::remote_conversation_channels::InboundMessage>,
 }
 
 /// Типизированный запрос сохранения memory view.
@@ -505,46 +505,6 @@ pub(crate) struct AssignmentTerminationRequest {
     pub(crate) policy: crate::composable_termination_conditions::TerminationPolicy,
     pub(crate) state: crate::composable_termination_conditions::TerminationState,
     pub(crate) event: crate::composable_termination_conditions::TerminationEvent,
-}
-
-/// Типизированный запрос submit для durable remote task bridge.
-#[derive(Debug, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct RemoteTaskSubmitRequest {
-    pub(crate) toolset: evohime_remote::durable_remote_task_bridge::RemoteTaskToolset,
-    #[serde(default)]
-    pub(crate) request: serde_json::Value,
-    #[serde(default = "default_remote_provenance")]
-    pub(crate) provenance_ref: String,
-    #[serde(default)]
-    pub(crate) operation: String,
-}
-
-pub(crate) fn default_remote_provenance() -> String {
-    "core".into()
-}
-
-/// Типизированный запрос poll для durable remote task bridge.
-#[derive(Debug, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct RemoteTaskPollRequest {
-    #[serde(default = "default_remote_provenance")]
-    pub(crate) lease_owner: String,
-}
-
-/// Типизированный запрос result для durable remote task bridge.
-#[derive(Debug, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct RemoteTaskResultRequest {
-    pub(crate) status: evohime_remote::durable_remote_task_bridge::RemoteTaskStatus,
-    #[serde(default = "default_remote_transport_status")]
-    pub(crate) transport_status: String,
-    #[serde(default)]
-    pub(crate) result_artifact_ref: Option<String>,
-}
-
-pub(crate) fn default_remote_transport_status() -> String {
-    "reported".into()
 }
 
 /// Типизированные параметры назначения team work item.

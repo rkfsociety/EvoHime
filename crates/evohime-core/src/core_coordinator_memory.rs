@@ -392,19 +392,90 @@ pub(super) async fn handle(state: Arc<Mutex<CoordinatorState>>, command: CoreCom
             let event_operation = operation.clone();
             let event_connection_id = connection_id.clone();
             let result = async {
-                    use evohime_remote::remote_conversation_channels as v; use evohime_local_storage::remote_conversation_channels_store as store;
-                    if connection_id.is_empty() || idempotency_key.is_empty() || idempotency_key.len() > 128 { return Err("invalid_remote_channel_request".into()); }
-                    let journal = state.lock().await.journal.clone().ok_or_else(|| "storage journal is not configured".to_string())?; let db = journal.database().lock().await;
-                    let request: RemoteChannelRequest = serde_json::from_slice(&payload).map_err(|_| "invalid_remote_channel_payload".to_string())?;
-                    match operation.as_str() {
-                        "save" => { let connection = request.connection.ok_or_else(|| "connection_required".to_string())?; if connection.connection_id != connection_id{return Err("connection_id_mismatch".into())}; v::validate_connection(&connection).map_err(|e|e.to_string())?; let json=serde_json::to_vec(&connection).map_err(|_|"serialization_failed".to_string())?; let h=v::canonical_hash(&connection).map_err(|e|e.to_string())?; if !store::save(db.connection(),store::ConnectionInput{id:&connection_id,owner_scope:&connection.owner_scope,connection_json:&json,content_hash:&h,expected_version,idempotency_key:&idempotency_key,now_ms:crate::task_memory::now_millis() as i64}).map_err(|_|"storage_failed".to_string())?{return Err("stale_version_or_idempotency_conflict".into())}; serde_json::to_vec(&serde_json::json!({"status":"saved","connection_id":connection_id,"provider":connection.provider,"state":connection.state,"content_hash":h,"redacted":true})).map_err(|_|"serialization_failed".into()) }
-                        "inspect" => { let row=store::load(db.connection(),&connection_id).map_err(|_|"storage_failed".to_string())?.ok_or_else(||"connection_not_found".to_string())?; serde_json::to_vec(&serde_json::json!({"status":"stored","connection_id":connection_id,"owner_scope":row.owner_scope,"content_hash":row.content_hash,"version":row.version,"redacted":true})).map_err(|_|"serialization_failed".into()) }
-                        "pair" => { let row=store::load(db.connection(),&connection_id).map_err(|_|"storage_failed".to_string())?.ok_or_else(||"connection_not_found".to_string())?; let connection:v::ChannelConnection=serde_json::from_slice(&row.connection_json).map_err(|_|"corrupt_channel".to_string())?; let code=request.code.as_deref().ok_or_else(||"pairing_code_required".to_string())?; let identity=request.external_identity.as_deref().ok_or_else(||"external_identity_required".to_string())?; let now=crate::task_memory::now_millis() as i64; let ok=store::consume_pairing(db.connection(),&connection_id,&v::hash_pairing_code(code).map_err(|e|e.to_string())?,identity,now).map_err(|_|"storage_failed".to_string())?; if !ok{return Err("pairing_invalid_or_expired".into())}; if identity!=connection.external_identity{return Err("identity_mismatch".into())}; serde_json::to_vec(&serde_json::json!({"status":"paired","connection_id":connection_id,"redacted":true})).map_err(|_|"serialization_failed".into()) }
-                        "admit" => { let row=store::load(db.connection(),&connection_id).map_err(|_|"storage_failed".to_string())?.ok_or_else(||"connection_not_found".to_string())?; let connection:v::ChannelConnection=serde_json::from_slice(&row.connection_json).map_err(|_|"corrupt_channel".to_string())?; let message=request.message.ok_or_else(||"message_required".to_string())?; let ok=store::claim_message(db.connection(),&connection_id,&message.message_id,crate::task_memory::now_millis() as i64).map_err(|_|"storage_failed".to_string())?; v::admit_message(&connection,&message,0,!ok,crate::task_memory::now_millis() as i64).map_err(|e|e.to_string())?; serde_json::to_vec(&serde_json::json!({"status":"admitted","message_id":message.message_id,"redacted":true})).map_err(|_|"serialization_failed".into()) }
-                        "revoke" => { let row=store::load(db.connection(),&connection_id).map_err(|_|"storage_failed".to_string())?.ok_or_else(||"connection_not_found".to_string())?; let mut connection:v::ChannelConnection=serde_json::from_slice(&row.connection_json).map_err(|_|"corrupt_channel".to_string())?; connection.state=v::ConnectionState::Revoked; connection.revision=connection.revision.saturating_add(1); let json=serde_json::to_vec(&connection).map_err(|_|"serialization_failed".to_string())?; let h=v::canonical_hash(&connection).map_err(|e|e.to_string())?; if !store::save(db.connection(),store::ConnectionInput{id:&connection_id,owner_scope:&connection.owner_scope,connection_json:&json,content_hash:&h,expected_version,idempotency_key:&idempotency_key,now_ms:crate::task_memory::now_millis() as i64}).map_err(|_|"storage_failed".to_string())?{return Err("stale_version_or_idempotency_conflict".into())}; serde_json::to_vec(&serde_json::json!({"status":"revoked","connection_id":connection_id,"redacted":true})).map_err(|_|"serialization_failed".into()) }
-                        _ => Err("unsupported_remote_channel_operation".into()),
+                if connection_id.is_empty() || idempotency_key.is_empty() || idempotency_key.len() > 128 { return Err("invalid_remote_channel_request".into()); }
+                use evohime_service_contract::remote_conversation_channels as v;
+                use evohime_local_storage::remote_conversation_channels_store as store;
+                let request: RemoteChannelRequest = serde_json::from_slice(&payload).map_err(|_| "invalid_remote_channel_payload".to_string())?;
+                // Business logic (validation, hashing, admit/revoke transitions)
+                // lives in the isolated remote-a2a service; Core only persists
+                // the resulting records in SQLite and reports typed unavailability.
+                let service_op = match operation.as_str() {
+                    "save" => "save",
+                    "pair" => "hash_pairing",
+                    "admit" => "admit",
+                    "revoke" => "revoke",
+                    _ => return Err("unsupported_remote_channel_operation".into()),
+                };
+                let now_ms = crate::task_memory::now_millis() as i64;
+                let mut service_payload = serde_json::json!({
+                    "operation": service_op,
+                    "connection_id": &connection_id,
+                    "payload_bytes": &payload,
+                    "now_ms": now_ms,
+                });
+                let registry = state.lock().await.module_registry.clone();
+                let journal = state.lock().await.journal.clone().ok_or_else(|| "storage journal is not configured".to_string())?;
+                let db = journal.database().lock().await;
+                if service_op == "admit" || service_op == "revoke" {
+                    let row = store::load(db.connection(), &connection_id).map_err(|_| "storage_failed".to_string())?.ok_or_else(|| "connection_not_found".to_string())?;
+                    let existing: serde_json::Value = serde_json::from_slice(&row.connection_json).map_err(|_| "corrupt_channel".to_string())?;
+                    service_payload["existing_connection"] = existing;
+                }
+                if service_op == "admit" {
+                    let message = request.message.as_ref().ok_or_else(|| "message_required".to_string())?;
+                    let ok = store::claim_message(db.connection(), &connection_id, &message.message_id, now_ms).map_err(|_| "storage_failed".to_string())?;
+                    service_payload["duplicate"] = serde_json::json!(!ok);
+                }
+                let invocation = registry
+                    .invoke_if_ready(
+                        format!("remote-channel-{connection_id}"),
+                        "remote.channel_op",
+                        service_payload,
+                        None,
+                        |_| Ok(()),
+                    )
+                    .await;
+                let response = match invocation {
+                    None => return Err("service_module_unavailable:remote.channel_op".into()),
+                    Some(Err(error)) => return Err(error.to_string()),
+                    Some(Ok(value)) => value,
+                };
+                match service_op {
+                    "save" => {
+                        let connection = response.get("connection").cloned().ok_or_else(|| "connection_required".to_string())?;
+                        if connection.get("connection_id").and_then(|value| value.as_str()) != Some(connection_id.as_str()) { return Err("connection_id_mismatch".into()); }
+                        let owner_scope = connection.get("owner_scope").and_then(|value| value.as_str()).unwrap_or_default().to_string();
+                        let json = serde_json::to_vec(&connection).map_err(|_| "serialization_failed".to_string())?;
+                        let h = response.get("content_hash").and_then(|value| value.as_str()).unwrap_or_default().to_string();
+                        if !store::save(db.connection(), store::ConnectionInput { id: &connection_id, owner_scope: &owner_scope, connection_json: &json, content_hash: &h, expected_version, idempotency_key: &idempotency_key, now_ms }).map_err(|_| "storage_failed".to_string())? { return Err("stale_version_or_idempotency_conflict".into()); }
+                        serde_json::to_vec(&response.get("projection").cloned().unwrap_or_else(|| serde_json::json!({}))).map_err(|_| "serialization_failed".into())
                     }
-                }.await;
+                    "hash_pairing" => {
+                        let row = store::load(db.connection(), &connection_id).map_err(|_| "storage_failed".to_string())?.ok_or_else(|| "connection_not_found".to_string())?;
+                        let connection: v::ChannelConnection = serde_json::from_slice(&row.connection_json).map_err(|_| "corrupt_channel".to_string())?;
+                        let code = request.code.as_deref().ok_or_else(|| "pairing_code_required".to_string())?;
+                        let identity = request.external_identity.as_deref().ok_or_else(|| "external_identity_required".to_string())?;
+                        let code_hash = response.get("code_hash").and_then(|value| value.as_str()).unwrap_or_default().to_string();
+                        let ok = store::consume_pairing(db.connection(), &connection_id, &code_hash, identity, now_ms).map_err(|_| "storage_failed".to_string())?;
+                        if !ok { return Err("pairing_invalid_or_expired".into()); }
+                        if identity != connection.external_identity { return Err("identity_mismatch".into()); }
+                        serde_json::to_vec(&serde_json::json!({"status":"paired","connection_id":connection_id,"redacted":true})).map_err(|_| "serialization_failed".into())
+                    }
+                    "admit" => {
+                        serde_json::to_vec(&response.get("projection").cloned().unwrap_or_else(|| serde_json::json!({}))).map_err(|_| "serialization_failed".into())
+                    }
+                    "revoke" => {
+                        let row = store::load(db.connection(), &connection_id).map_err(|_| "storage_failed".to_string())?.ok_or_else(|| "connection_not_found".to_string())?;
+                        let connection: v::ChannelConnection = serde_json::from_slice(&row.connection_json).map_err(|_| "corrupt_channel".to_string())?;
+                        let revoked: v::ChannelConnection = response.get("connection").cloned().ok_or_else(|| "corrupt_channel".to_string()).and_then(|value| serde_json::from_value(value).map_err(|_| "corrupt_channel".to_string()))?;
+                        let json = serde_json::to_vec(&revoked).map_err(|_| "serialization_failed".to_string())?;
+                        let h = response.get("content_hash").and_then(|value| value.as_str()).unwrap_or_default().to_string();
+                        if !store::save(db.connection(), store::ConnectionInput { id: &connection_id, owner_scope: &connection.owner_scope, connection_json: &json, content_hash: &h, expected_version, idempotency_key: &idempotency_key, now_ms }).map_err(|_| "storage_failed".to_string())? { return Err("stale_version_or_idempotency_conflict".into()); }
+                        serde_json::to_vec(&response.get("projection").cloned().unwrap_or_else(|| serde_json::json!({}))).map_err(|_| "serialization_failed".into())
+                    }
+                    _ => Err("unsupported_remote_channel_operation".into()),
+                }
+            }.await;
             let projection_json = result
                 .as_ref()
                 .ok()

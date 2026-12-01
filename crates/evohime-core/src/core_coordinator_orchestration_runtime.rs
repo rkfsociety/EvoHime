@@ -374,142 +374,83 @@ pub(super) async fn handle(state: Arc<Mutex<CoordinatorState>>, command: CoreCom
                 if idempotency_key.is_empty() {
                     return Err("invalid_remote_task_idempotency_key".to_string());
                 }
+                use evohime_local_storage::durable_remote_task_bridge_store as store;
+                // Durable bridge state-machine transitions live in the isolated
+                // remote-a2a service; Core only persists records in SQLite and
+                // reports typed unavailability when the module is not ready.
+                let service_op = match operation.as_str() {
+                    "submit" | "status" | "cancel" | "poll" | "result" => operation.as_str().to_string(),
+                    _ => return Err("unsupported_remote_task_operation".into()),
+                };
                 let journal = state
                     .lock()
                     .await
                     .journal
                     .clone()
                     .ok_or_else(|| "storage journal is not configured".to_string())?;
-                let database = journal.database().lock().await;
-                use evohime_local_storage::durable_remote_task_bridge_store as store;
-                use evohime_remote::durable_remote_task_bridge as bridge;
-                let policy = bridge::default_policy();
-                match operation.as_str() {
-                    "submit" => {
-                        let request: RemoteTaskSubmitRequest = serde_json::from_slice(&payload)
-                            .map_err(|_| "invalid_remote_task_submit".to_string())?;
-                        let request_bytes = serde_json::to_vec(&request.request)
-                            .map_err(|_| "invalid_remote_task_request".to_string())?;
-                        let record = bridge::build_record(
-                            remote_task_id.clone(),
-                            &request.toolset,
-                            request.operation,
-                            &request_bytes,
-                            request.provenance_ref,
-                            crate::task_memory::now_millis() as i64,
-                            &policy,
-                        )
-                        .map_err(|e| e.to_string())?;
-                        let json = serde_json::to_vec(&record)
-                            .map_err(|_| "serialization_failed".to_string())?;
-                        if !store::put_record(
-                            database.connection(),
-                            &record.id,
-                            record.version,
-                            &format!("{:?}", record.status),
-                            &record.content_hash,
-                            &json,
-                            record.updated_at_ms,
-                        )
-                        .map_err(|_| "storage_failed".to_string())?
-                        {
+                let now = crate::task_memory::now_millis() as i64;
+                let mut service_payload = serde_json::json!({
+                    "operation": service_op,
+                    "remote_task_id": &remote_task_id,
+                    "payload_bytes": &payload,
+                    "now_ms": now,
+                });
+                if service_op != "submit" {
+                    let existing_json = {
+                        let database = journal.database().lock().await;
+                        store::get_record(database.connection(), &remote_task_id)
+                            .map_err(|_| "storage_failed".to_string())?
+                            .ok_or_else(|| "remote_task_not_found".to_string())?
+                    };
+                    let existing: serde_json::Value =
+                        serde_json::from_slice(&existing_json).map_err(|_| "corrupt_remote_task".to_string())?;
+                    if service_op != "status" {
+                        let version = existing.get("version").and_then(|value| value.as_u64()).unwrap_or_default();
+                        if expected_version != 0 && expected_version != version {
                             return Err("remote_task_stale_version".into());
                         }
-                        serde_json::to_vec(&bridge::status_projection(&record))
-                            .map_err(|_| "serialization_failed".to_string())
                     }
-                    "status" => {
-                        let json = store::get_record(database.connection(), &remote_task_id)
-                            .map_err(|_| "storage_failed".to_string())?
-                            .ok_or_else(|| "remote_task_not_found".to_string())?;
-                        let record: bridge::RemoteTaskRecord = serde_json::from_slice(&json)
-                            .map_err(|_| "corrupt_remote_task".to_string())?;
-                        serde_json::to_vec(&bridge::status_projection(&record))
-                            .map_err(|_| "serialization_failed".to_string())
-                    }
-                    "cancel" | "poll" | "result" => {
-                        let json = store::get_record(database.connection(), &remote_task_id)
-                            .map_err(|_| "storage_failed".to_string())?
-                            .ok_or_else(|| "remote_task_not_found".to_string())?;
-                        let mut record: bridge::RemoteTaskRecord = serde_json::from_slice(&json)
-                            .map_err(|_| "corrupt_remote_task".to_string())?;
-                        if expected_version != 0 && expected_version != record.version {
-                            return Err("remote_task_stale_version".into());
-                        }
-                        let now = crate::task_memory::now_millis() as i64;
-                        match operation.as_str() {
-                            "cancel" => {
-                                let version = record.version;
-                                bridge::cancel(&mut record, version, now)
-                                    .map_err(|e| e.to_string())?;
-                            }
-                            "poll" => {
-                                let request: RemoteTaskPollRequest =
-                                    serde_json::from_slice(&payload)
-                                        .map_err(|_| "invalid_remote_task_poll".to_string())?;
-                                bridge::lease_for_poll(
-                                    &mut record,
-                                    &request.lease_owner,
-                                    now,
-                                    &policy,
-                                )
-                                .map_err(|e| e.to_string())?;
-                            }
-                            "result" => {
-                                let request: RemoteTaskResultRequest =
-                                    serde_json::from_slice(&payload)
-                                        .map_err(|_| "invalid_remote_task_result".to_string())?;
-                                let status = request.status;
-                                if !matches!(
-                                    status,
-                                    bridge::RemoteTaskStatus::InputRequired
-                                        | bridge::RemoteTaskStatus::Completed
-                                        | bridge::RemoteTaskStatus::Failed
-                                        | bridge::RemoteTaskStatus::Cancelled
-                                        | bridge::RemoteTaskStatus::Unknown
-                                ) {
-                                    return Err("invalid_remote_task_transition".into());
-                                }
-                                record.status = status;
-                                record.transport_status = request.transport_status;
-                                record.result_artifact_ref = request.result_artifact_ref;
-                                record.version += 1;
-                                record.updated_at_ms = now;
-                                bridge::validate_record(
-                                    &record,
-                                    &bridge::RemoteTaskToolset {
-                                        schema_version: 1,
-                                        id: record.toolset_id.clone(),
-                                        version: 1,
-                                        provider_kind: bridge::RemoteProviderKind::Mcp,
-                                        provider_ref: "trusted-adapter".into(),
-                                        operation_names: vec![record.operation.clone()],
-                                        content_hash: "trusted".into(),
-                                    },
-                                    &policy,
-                                )
-                                .map_err(|e| e.to_string())?;
-                            }
-                            _ => unreachable!(),
-                        }
-                        bridge::refresh_content_hash(&mut record).map_err(|e| e.to_string())?;
-                        let json = serde_json::to_vec(&record)
-                            .map_err(|_| "serialization_failed".to_string())?;
-                        store::put_record(
-                            database.connection(),
-                            &record.id,
-                            record.version,
-                            &format!("{:?}", record.status),
-                            &record.content_hash,
-                            &json,
-                            record.updated_at_ms,
-                        )
-                        .map_err(|_| "storage_failed".to_string())?;
-                        serde_json::to_vec(&bridge::status_projection(&record))
-                            .map_err(|_| "serialization_failed".to_string())
-                    }
-                    _ => Err("unsupported_remote_task_operation".into()),
+                    service_payload["existing_record"] = existing;
                 }
+                let registry = state.lock().await.module_registry.clone();
+                let invocation = registry
+                    .invoke_if_ready(
+                        format!("remote-task-{remote_task_id}"),
+                        "remote.task_bridge_op",
+                        service_payload,
+                        None,
+                        |_| Ok(()),
+                    )
+                    .await;
+                let response = match invocation {
+                    None => return Err("service_module_unavailable:remote.task_bridge_op".into()),
+                    Some(Err(error)) => return Err(error.to_string()),
+                    Some(Ok(value)) => value,
+                };
+                let projection = response.get("projection").cloned().unwrap_or_else(|| serde_json::json!({}));
+                if service_op == "status" {
+                    return serde_json::to_vec(&projection).map_err(|_| "serialization_failed".into());
+                }
+                let record = response.get("record").cloned().ok_or_else(|| "corrupt_remote_task".to_string())?;
+                let status_str = response.get("status_str").and_then(|value| value.as_str()).unwrap_or_default().to_string();
+                let json = serde_json::to_vec(&record).map_err(|_| "serialization_failed".to_string())?;
+                let persisted = {
+                    let database = journal.database().lock().await;
+                    store::put_record(
+                        database.connection(),
+                        record.get("id").and_then(|value| value.as_str()).unwrap_or_default(),
+                        record.get("version").and_then(|value| value.as_u64()).unwrap_or_default(),
+                        &status_str,
+                        record.get("content_hash").and_then(|value| value.as_str()).unwrap_or_default(),
+                        &json,
+                        record.get("updated_at_ms").and_then(|value| value.as_i64()).unwrap_or_default(),
+                    )
+                    .map_err(|_| "storage_failed".to_string())?
+                };
+                if !persisted {
+                    return Err("remote_task_stale_version".into());
+                }
+                serde_json::to_vec(&projection).map_err(|_| "serialization_failed".into())
             }
             .await;
             let projection_json = result

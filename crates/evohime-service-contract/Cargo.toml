@@ -9,6 +9,7 @@ path = "src/lib.rs"
 
 [dependencies]
 getrandom = "0.4"
+hex = "0.4"
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = "0.11"

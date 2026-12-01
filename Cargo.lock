@@ -871,7 +871,6 @@ dependencies = [
  "tokio-util",
  "tracing",
  "tracing-subscriber",
- "unicode-normalization",
  "uuid",
  "windows-sys 0.61.2",
  "wiremock",
@@ -1194,6 +1193,7 @@ name = "evohime-service-contract"
 version = "0.1.0"
 dependencies = [
  "getrandom 0.4.3",
+ "hex",
  "serde",
  "serde_json",
  "sha2",

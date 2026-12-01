@@ -135,6 +135,23 @@ bounded-context фасады в `src/domains.rs`. Все исторически�
 
 ## Core-owned A2A remote-agent bridge (plan 180 — закрыт 2026-11-27)
 
+Состояние на 2026-12-01: `evohime-core` больше не имеет lib-зависимости от
+`evohime-remote`. Контрактные модули `remote_conversation_channels` и
+`durable_remote_task_bridge` живут в `evohime-service-contract` (в
+`evohime-remote` — реэкспорты), константы `EXTERNAL_AGENT_CONTRACT_ID`/
+`EXTERNAL_AGENT_CONTRACT_VERSION`/`A2A_PROTOCOL_VERSION`/`ACP_PROTOCOL_VERSION`
+подняты в контрактный крейт. Обработчики `RemoteConversationChannels` и
+`DurableRemoteTaskBridge` в координаторе ядра и оба моста внешних агентов
+(`dispatch_external_coding_agent_adapter`, `dispatch_agent_client_protocol_bridge`)
+делегируют бизнес-логику сервису `remote-a2a` через `ModuleRegistry`
+(`remote.channel_op`, `remote.task_bridge_op`, `remote.external_agent_op`,
+`remote.acp_bridge_op`) с честным typed Unavailable-фолбэком; ядро сохраняет
+за собой envelope-валидацию, supervisor-исполнение (двухфазный
+`start_check`/`start_commit`, `cancel_check`/`cancel_commit`) и SQLite-
+персистентность returned store-operations. Реестры `external_agents`/
+`a2a_runtime` из `IpcBridge` удалены; `evohime-remote` остался в ядре только
+как dev-dependency для in-process теста жизненного цикла A2A.
+
 `crates/evohime-remote/src/external_agent_a2a.rs` добавляет bounded Core-owned
 contract для outbound A2A remote-agent backend как protocol/backend extension
 существующего external-agent owner. Профили, untrusted card snapshots,

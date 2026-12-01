@@ -7,9 +7,9 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 
 /// Stable contract identifier for external coding-agent adapters.
-pub const CONTRACT_ID: &str = "evohime.external-agent/v1";
+pub use evohime_service_contract::EXTERNAL_AGENT_CONTRACT_ID as CONTRACT_ID;
 /// Current contract schema version.
-pub const CONTRACT_VERSION: u32 = 1;
+pub use evohime_service_contract::EXTERNAL_AGENT_CONTRACT_VERSION as CONTRACT_VERSION;
 /// Maximum byte length for adapter, preset, and run identifiers.
 pub const MAX_ID_BYTES: usize = 96;
 /// Maximum serialized frame size in bytes.
@@ -19,9 +19,9 @@ pub const MAX_CAPABILITIES: usize = 32;
 /// Maximum number of declared credential slots per adapter preset.
 pub const MAX_CREDENTIAL_SLOTS: usize = 16;
 /// Supported ACP protocol version.
-pub const ACP_PROTOCOL_VERSION: u32 = 1;
+pub use evohime_service_contract::ACP_PROTOCOL_VERSION;
 /// Supported A2A protocol version.
-pub const A2A_PROTOCOL_VERSION: u32 = 1;
+pub use evohime_service_contract::A2A_PROTOCOL_VERSION;
 /// Protocol label identifying A2A-capable adapter presets.
 pub const A2A_PROTOCOL_LABEL: &str = "a2a";
 
