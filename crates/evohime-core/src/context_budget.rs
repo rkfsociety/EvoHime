@@ -643,9 +643,45 @@ fn plan_inputs(
                     .created_at(now + index as i64)
                     .tool_pair_complete(pair_complete)
                     .build();
-            PlanInput::new(item, OwnedContent::text(message.content.clone()))
+            PlanInput::new(item, OwnedContent::text(plan_input_text(message)))
         })
         .collect()
+}
+
+/// Builds the canonical text used for context-budget hashing and token
+/// estimation of a chat message.
+///
+/// Assistant tool-call messages frequently have empty `content` (`""`), so
+/// hashing `message.content` alone causes every prior tool call to collide on
+/// `sha256("")` and get pruned as `DropReason::Duplicate`, which in turn makes
+/// `repair_tool_pairs` strip their paired `tool` observations and induces an
+/// infinite re-read loop.
+fn plan_input_text(message: &ChatMessage) -> String {
+    let mut text = message.content.clone();
+    if !message.tool_calls.is_empty() {
+        for call in &message.tool_calls {
+            if !text.is_empty() {
+                text.push('\n');
+            }
+            text.push_str("[tool_call:");
+            text.push_str(&call.id);
+            text.push(':');
+            text.push_str(&call.name);
+            text.push(']');
+            text.push_str(&call.arguments);
+        }
+    }
+    if let Some(call_id) = message.tool_call_id.as_deref() {
+        if !call_id.is_empty() {
+            let mut prefixed = String::with_capacity(call_id.len() + text.len() + 16);
+            prefixed.push_str("[tool_result:");
+            prefixed.push_str(call_id);
+            prefixed.push_str("]\n");
+            prefixed.push_str(&text);
+            return prefixed;
+        }
+    }
+    text
 }
 
 /// Восстановление сообщений из плана. Порядок берётся из ledger, содержимое —
@@ -1400,6 +1436,62 @@ mod tests {
             .map(|part| part.part.as_str())
             .collect();
         assert!(!parts.contains(&"pending_tool_call"));
+    }
+
+    #[test]
+    fn multiple_empty_content_tool_calls_are_not_dropped_as_duplicates() {
+        let mut runtime = runtime();
+        let messages = vec![
+            ChatMessage::text(ChatRole::System, "системная политика"),
+            ChatMessage::text(ChatRole::User, "прочитай три файла"),
+            ChatMessage::assistant_tool_calls(
+                "",
+                vec![NativeToolCall {
+                    id: "call-1".to_string(),
+                    name: "read".to_string(),
+                    arguments: "{\"path\":\"README.md\"}".to_string(),
+                }],
+            ),
+            ChatMessage::tool_observation("call-1", "содержимое README"),
+            ChatMessage::assistant_tool_calls(
+                "",
+                vec![NativeToolCall {
+                    id: "call-2".to_string(),
+                    name: "read".to_string(),
+                    arguments: "{\"path\":\"CONTRIBUTING.md\"}".to_string(),
+                }],
+            ),
+            ChatMessage::tool_observation("call-2", "содержимое CONTRIBUTING"),
+            ChatMessage::assistant_tool_calls(
+                "",
+                vec![NativeToolCall {
+                    id: "call-3".to_string(),
+                    name: "read".to_string(),
+                    arguments: "{\"path\":\"docs/README.md\"}".to_string(),
+                }],
+            ),
+            ChatMessage::tool_observation("call-3", "содержимое docs/README"),
+        ];
+        let assembled = assemble(&mut runtime, &messages, &[spec("read")]);
+        assert!(
+            assembled.ledger().dropped_items.is_empty(),
+            "distinct tool calls must not be pruned as duplicates: {:?}",
+            assembled.ledger().dropped_items
+        );
+        let tool_outputs: Vec<&str> = assembled
+            .messages
+            .iter()
+            .filter(|m| m.role == ChatRole::Tool)
+            .map(|m| m.content.as_str())
+            .collect();
+        assert_eq!(
+            tool_outputs,
+            vec![
+                "содержимое README",
+                "содержимое CONTRIBUTING",
+                "содержимое docs/README",
+            ]
+        );
     }
 
     struct SummaryOffload;
