@@ -15,9 +15,9 @@
   /* Стеклянные поверхности: полупрозрачные подложки. На Windows 11 под ними
      виден системный Mica, на Windows 10 полупрозрачность поверх сплошного фона
      окна даёт близкую, чуть более слоистую картину. */
-  --bg: rgb(13 13 17 / 78%);
-  --bg-raised: rgb(21 21 27 / 82%);
-  --bg-sunken: rgb(10 10 13 / 86%);
+  --bg: rgb(13 13 17 / 64%);
+  --bg-raised: rgb(21 21 27 / 70%);
+  --bg-sunken: rgb(10 10 13 / 74%);
   --bg-hover: rgb(255 255 255 / 6%);
   --bg-active: rgb(255 255 255 / 10%);
   --bg-input: rgb(255 255 255 / 4%);
@@ -55,9 +55,9 @@
 :root[data-theme='light'] {
     color-scheme: light;
 
-    --bg: rgb(244 244 247 / 80%);
-    --bg-raised: rgb(255 255 255 / 84%);
-    --bg-sunken: rgb(235 235 240 / 88%);
+    --bg: rgb(244 244 247 / 70%);
+    --bg-raised: rgb(255 255 255 / 74%);
+    --bg-sunken: rgb(235 235 240 / 80%);
     --bg-hover: rgb(0 0 0 / 5%);
     --bg-active: rgb(0 0 0 / 8%);
     --bg-input: rgb(0 0 0 / 3%);
@@ -76,9 +76,9 @@
 @media (prefers-color-scheme: light) {
   :root[data-theme='system'] {
     color-scheme: light;
-    --bg: rgb(244 244 247 / 80%);
-    --bg-raised: rgb(255 255 255 / 84%);
-    --bg-sunken: rgb(235 235 240 / 88%);
+    --bg: rgb(244 244 247 / 70%);
+    --bg-raised: rgb(255 255 255 / 74%);
+    --bg-sunken: rgb(235 235 240 / 80%);
     --bg-hover: rgb(0 0 0 / 5%);
     --bg-active: rgb(0 0 0 / 8%);
     --bg-input: rgb(0 0 0 / 3%);
@@ -3791,9 +3791,9 @@ select:focus {
 
 :root {
   color-scheme: dark;
-  --bg: rgb(16 18 24 / 80%);
-  --bg-raised: rgb(25 28 37 / 84%);
-  --bg-sunken: rgb(24 27 35 / 88%);
+  --bg: rgb(16 18 24 / 62%);
+  --bg-raised: rgb(25 28 37 / 68%);
+  --bg-sunken: rgb(24 27 35 / 74%);
   --bg-hover: #252b39;
   --bg-active: #252b39;
   --bg-input: #191c25;
@@ -4807,9 +4807,9 @@ button.button:hover,
 /* ───────────────────────── EvoHime workspace design system ───────────────────────── */
 
 :root {
-  --bg: rgb(7 8 18 / 80%);
-  --bg-raised: rgb(16 20 38 / 84%);
-  --bg-sunken: rgb(10 13 26 / 88%);
+  --bg: rgb(7 8 18 / 62%);
+  --bg-raised: rgb(16 20 38 / 70%);
+  --bg-sunken: rgb(10 13 26 / 76%);
   --bg-hover: rgb(141 130 232 / 9%);
   --bg-active: rgb(141 130 232 / 16%);
   --bg-input: rgb(14 18 36 / 74%);
@@ -4837,9 +4837,9 @@ button.button:hover,
 }
 
 :root[data-theme='light'] {
-  --bg: rgb(243 245 249 / 80%);
-  --bg-raised: rgb(255 255 255 / 84%);
-  --bg-sunken: rgb(233 237 244 / 88%);
+  --bg: rgb(243 245 249 / 68%);
+  --bg-raised: rgb(255 255 255 / 74%);
+  --bg-sunken: rgb(233 237 244 / 80%);
   --bg-hover: rgb(24 36 56 / 5%);
   --bg-active: rgb(101 88 214 / 10%);
   --bg-input: rgb(24 36 56 / 3%);
@@ -4858,9 +4858,9 @@ button.button:hover,
 
 @media (prefers-color-scheme: light) {
   :root[data-theme='system'] {
-    --bg: rgb(243 245 249 / 80%);
-    --bg-raised: rgb(255 255 255 / 84%);
-    --bg-sunken: rgb(233 237 244 / 88%);
+    --bg: rgb(243 245 249 / 68%);
+    --bg-raised: rgb(255 255 255 / 74%);
+    --bg-sunken: rgb(233 237 244 / 80%);
     --bg-hover: rgb(24 36 56 / 5%);
     --bg-active: rgb(101 88 214 / 10%);
     --bg-input: rgb(24 36 56 / 3%);
@@ -5637,8 +5637,8 @@ body {
   gap: 8px;
   padding: 0 20px;
   padding-right: calc(16px + max(0px, 100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw)));
-  background: color-mix(in srgb, var(--bg-raised) 78%, transparent);
-  backdrop-filter: blur(14px);
+  background: color-mix(in srgb, var(--bg-raised) 66%, transparent);
+  backdrop-filter: blur(18px);
   -webkit-backdrop-filter: blur(14px);
   border-bottom: 1px solid var(--border);
   -webkit-app-region: drag;
@@ -5927,8 +5927,8 @@ body {
   padding: 12px 14px;
   border: 1px solid var(--border);
   border-radius: 13px;
-  background: color-mix(in srgb, var(--bg-raised) 80%, transparent);
-  backdrop-filter: blur(10px);
+  background: color-mix(in srgb, var(--bg-raised) 70%, transparent);
+  backdrop-filter: blur(14px);
   -webkit-backdrop-filter: blur(10px);
   line-height: 1.45;
   transition: background 140ms ease, border-color 140ms ease, box-shadow 140ms ease, transform 140ms ease;
@@ -5986,8 +5986,8 @@ body {
   padding: 9px 10px;
   border: 1px solid var(--border-strong);
   border-radius: 16px;
-  background: color-mix(in srgb, var(--bg-raised) 88%, transparent);
-  backdrop-filter: blur(16px);
+  background: color-mix(in srgb, var(--bg-raised) 78%, transparent);
+  backdrop-filter: blur(20px);
   -webkit-backdrop-filter: blur(16px);
   box-shadow: 0 16px 42px rgb(0 0 0 / 34%);
   transition: border-color 160ms ease, box-shadow 160ms ease;
@@ -6351,7 +6351,9 @@ body {
   flex: 0 0 auto;
   align-items: center;
   padding: 18px 22px;
-  background: color-mix(in srgb, var(--bg-raised) 76%, transparent);
+  background: color-mix(in srgb, var(--bg-raised) 68%, transparent);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
 }
 
 .settings-modal__header h2 {
@@ -7120,8 +7122,8 @@ body {
   width: 100%;
   border: 1px solid var(--border-strong);
   border-radius: 14px;
-  background: color-mix(in srgb, var(--bg-raised) 84%, transparent);
-  backdrop-filter: blur(14px);
+  background: color-mix(in srgb, var(--bg-raised) 74%, transparent);
+  backdrop-filter: blur(16px);
   -webkit-backdrop-filter: blur(14px);
   box-shadow: var(--surface-shadow);
   overflow: hidden;

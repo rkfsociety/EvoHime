@@ -22,6 +22,7 @@ evohime-hive-contract = { path = "../evohime-hive-contract" }
 evohime-rag-memory = { path = "../evohime-rag-memory" }
 evohime-workflow = { path = "../evohime-workflow" }
 evohime-model-adapters = { path = "../evohime-model-adapters" }
+evohime-model-router = { path = "../evohime-model-router" }
 evohime-context-budget = { path = "../context-budget" }
 evohime-model-gateway = { path = "../model-gateway" }
 evohime-tool-runtime = { path = "../tool-runtime" }

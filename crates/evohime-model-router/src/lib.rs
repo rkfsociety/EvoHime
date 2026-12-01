@@ -13,10 +13,52 @@ pub mod confidence_gated_model_cascade;
 pub mod interactive_model_compare_workbench;
 pub mod local_inference_scheduler;
 pub mod local_model_compatibility_gateway;
+/// Core-owned model-call resilience contract (retry/compatible-profile decisions).
+#[allow(missing_docs)] // transitional: contracts moved from evohime-core
+pub mod model_resilience_policy;
+/// Bounded, consent-gated verification of provider free-access claims.
+#[allow(missing_docs)] // transitional: contracts moved from evohime-core
+pub mod free_access_probe;
+/// Bounded provider access/reliability metadata; gateway remains transport owner.
+#[allow(missing_docs)] // transitional: contracts moved from evohime-core
+pub mod free_provider_reliability_routing;
 #[allow(dead_code)]
 pub(crate) mod output_guardrail_pipeline;
 #[allow(dead_code)]
 pub(crate) mod reasoning_operator_library;
+
+/// Persistence port implemented by the Core journal for free-access quotas
+/// and evidence: read/write access to the shared SQLite handle and the
+/// per-route token ledger.
+pub trait EvidenceJournal: Send + Sync {
+    /// Returns the shared database handle for synchronous store access.
+    fn database(
+        &self,
+    ) -> &std::sync::Arc<tokio::sync::Mutex<evohime_local_storage::LocalDatabase>>;
+    /// Sums prompt and completion tokens recorded for one route scope since
+    /// `start_ms`.
+    fn route_tokens_since<'a>(
+        &'a self,
+        start_ms: i64,
+        route_scope: &'a str,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<
+                    Output = Result<u64, evohime_local_storage::StorageError>,
+                > + Send
+                + 'a,
+        >,
+    >;
+}
+
+/// Returns the current Unix time in milliseconds, saturating to `u64::MAX`.
+pub(crate) fn now_millis() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis()
+        .min(u64::MAX as u128) as u64
+}
 
 use evohime_service_contract::{
     ServiceCapabilityDescriptor, ServiceContractError, ServiceDescriptor, ServiceHandler,

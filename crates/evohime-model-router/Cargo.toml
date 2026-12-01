@@ -13,6 +13,16 @@ path = "src/main.rs"
 
 [dependencies]
 evohime-service-contract = { path = "../evohime-service-contract" }
+evohime-model-gateway = { path = "../model-gateway" }
+evohime-hive-contract = { path = "../evohime-hive-contract" }
+evohime-local-storage = { path = "../evohime-local-storage" }
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
+# tokio Mutex used by the EvidenceJournal port
+tokio-util = { version = "0.7", features = ["rt"] }
+tracing = "0.1"
+
+[dev-dependencies]
+rusqlite = { version = "0.43", features = ["bundled"] }
 hex = "0.4"
 serde = { workspace = true }
 serde_json = { workspace = true }

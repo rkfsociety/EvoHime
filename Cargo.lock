@@ -846,6 +846,7 @@ dependencies = [
  "evohime-model-adapters",
  "evohime-model-gateway",
  "evohime-model-provenance",
+ "evohime-model-router",
  "evohime-permissions",
  "evohime-rag-memory",
  "evohime-receipts",
@@ -1085,12 +1086,19 @@ dependencies = [
 name = "evohime-model-router"
 version = "0.1.0"
 dependencies = [
+ "evohime-hive-contract",
+ "evohime-local-storage",
+ "evohime-model-gateway",
  "evohime-service-contract",
  "hex",
+ "rusqlite",
  "serde",
  "serde_json",
  "sha2",
  "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "tracing",
  "windows",
 ]
 

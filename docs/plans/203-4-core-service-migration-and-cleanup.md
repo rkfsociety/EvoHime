@@ -7,6 +7,11 @@
 1. **`model-router` → `crates/evohime-model-router` (`evohime-model-router.exe`):**
    - Перенос `local_model_adaptation.rs` (81.7 KB), `local_model_runtime_manager.rs`, `local_model_compatibility_gateway.rs`, `local_model_performance_calibration.rs`, `local_inference_scheduler.rs`, `free_access_probe.rs`, `free_provider_reliability_routing.rs` (93.9 KB), `free_provider_reliability_routing_tests.rs`.
    - Переключение `core_coordinator_routing.rs` и `ipc_bridge_local_model_adaptation_scheduler.rs` на `ModuleRegistry` (с учётом бюджета IPC-латентности на шаг диалога; быстрая таблица маршрутизации остаётся в `model-gateway`).
+### Статус реализации (2026-12-01, частичный)
+- `model_resilience_policy` перенесён в `evohime-model-router` (переходный реэкспорт в ядре).
+- `free_provider_reliability_routing` и `free_access_probe` перенесены в `evohime-model-router`; связка с журналом ядра оформлена портом `EvidenceJournal` (`database()` + `route_tokens_since()`), реализуемым `EventJournal` в ядре; journal-bound интеграционные тесты остались в ядре через фасад. `task_memory::now_millis` заменён локальным хелпером, `hive_state::quota_window_start_ms` — прямым вызовом `evohime-hive-contract`.
+- `local_model_adaptation`, `local_model_runtime_manager`, `local_model_performance_calibration` — следующий срез (нужны порт supervisor-команды и параметр каталога данных).
+
 2. **`model-adapters`, `tools-workspace`, `tools-exec`:**
    - Финальная передача `legacy_parser.rs` (и смежных адаптеров парсинга вызовов) в `evohime-model-adapters`, файловых/git операций в `evohime-tools-workspace`, shell/process операций в `evohime-tools-exec` с проксированием из `tool-runtime` / `evohime-core` через `ModuleRegistry` с проверкой `permissions` в ядре.
 3. **Зачистка `crates/evohime-core/Cargo.toml` и `.github/workflows/core.yml`:**
