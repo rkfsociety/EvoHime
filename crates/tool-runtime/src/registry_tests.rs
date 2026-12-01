@@ -427,11 +427,7 @@ fn bootstrap_registers_read() {
             "missing tool {name}"
         );
     }
-    for name in [
-        "tool_search",
-        "tool_describe",
-        "skill_load",
-    ] {
+    for name in ["tool_search", "tool_describe", "skill_load"] {
         assert!(
             tools.iter().any(|tool| tool.name == name),
             "missing meta tool {name}"

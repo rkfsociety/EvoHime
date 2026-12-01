@@ -101,8 +101,7 @@ impl SelectionCache {
     }
 
     pub fn insert(&mut self, result: SelectionResult) {
-        if self.entries.len() >= MAX_CACHE_ENTRIES
-            && !self.entries.contains_key(&result.cache_key)
+        if self.entries.len() >= MAX_CACHE_ENTRIES && !self.entries.contains_key(&result.cache_key)
         {
             self.entries.clear();
         }
@@ -956,7 +955,10 @@ mod tests {
                 result.selected_ids
             );
             assert!(
-                !result.selected_ids.iter().any(|id| id == "app_list" || id == "app_open"),
+                !result
+                    .selected_ids
+                    .iter()
+                    .any(|id| id == "app_list" || id == "app_open"),
                 "query {query:?} must not fall back to alphabetical prefix, got {:?}",
                 result.selected_ids
             );

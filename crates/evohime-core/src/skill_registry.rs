@@ -655,7 +655,8 @@ impl SkillRegistry {
         let permissions =
             self.effective_permissions(skill_id, parent_tools, parent_capabilities)?;
         let loaded = self.load(skill_id)?;
-        let (content, truncated) = truncate_utf8_bytes(&loaded.content, MAX_SKILL_BODY_PROMPT_BYTES);
+        let (content, truncated) =
+            truncate_utf8_bytes(&loaded.content, MAX_SKILL_BODY_PROMPT_BYTES);
         Ok(AgentLoadedSkill {
             skill_id: loaded.metadata.skill_id,
             version: loaded.metadata.version,
