@@ -270,9 +270,49 @@ impl EventJournal {
         )
         .map_err(|error| error.to_string())?;
         match stored {
-            Some((_schema, snapshot, _revision)) => {
-                crate::hive_settings::HiveSettings::from_json(&snapshot)
-                    .map_err(|error| error.to_string())
+            Some((_schema, snapshot, revision)) => {
+                let source_version = serde_json::from_slice::<serde_json::Value>(&snapshot)
+                    .ok()
+                    .and_then(|val| val.get("schema_version").and_then(|v| v.as_u64()))
+                    .map(|v| v as u32)
+                    .unwrap_or(1);
+                let settings = crate::hive_settings::HiveSettings::from_json(&snapshot)
+                    .map_err(|error| error.to_string())?;
+                if source_version < crate::hive_settings::HIVE_SETTINGS_SCHEMA_VERSION {
+                    let backup_scope = format!("hive_v{source_version}_backup");
+                    let existing_backup =
+                        evohime_local_storage::schema_driven_agent_configuration_store::load(
+                            database.connection(),
+                            &backup_scope,
+                        )
+                        .map_err(|error| error.to_string())?;
+                    let now = crate::task_memory::now_millis() as i64;
+                    if existing_backup.is_none() {
+                        let _ =
+                            evohime_local_storage::schema_driven_agent_configuration_store::save(
+                                database.connection(),
+                                &backup_scope,
+                                &crate::hive_settings::HiveSettings::schema_json(),
+                                &snapshot,
+                                1,
+                                now,
+                                0,
+                            );
+                    }
+                    if let Ok(migrated_bytes) = settings.to_json() {
+                        let _ =
+                            evohime_local_storage::schema_driven_agent_configuration_store::save(
+                                database.connection(),
+                                crate::hive_settings::HIVE_SETTINGS_SCOPE,
+                                &crate::hive_settings::HiveSettings::schema_json(),
+                                &migrated_bytes,
+                                revision.saturating_add(1),
+                                now,
+                                revision,
+                            );
+                    }
+                }
+                Ok(settings)
             }
             None => Ok(crate::hive_settings::HiveSettings::default()),
         }
@@ -685,6 +725,7 @@ impl evohime_hive_contract::HiveCoordinator for crate::TaskCoordinator {
                 prompt: request.prompt,
                 workspace_root: request.workspace_root.map(std::path::PathBuf::from),
                 hive_project_root: request.project_root.map(std::path::PathBuf::from),
+                hive_project_id: request.project_id,
                 preferred_route_hint: request.preferred_route_hint,
                 conversation: None,
                 goal_id: None,

@@ -68,6 +68,7 @@ impl IpcBridge {
                                         prompt,
                                         workspace_root: Some(workspace_path.into()),
                                         hive_project_root: None,
+                                        hive_project_id: None,
                                         preferred_route_hint: None,
                                         conversation: None,
                                         goal_id: None,

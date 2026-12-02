@@ -350,9 +350,43 @@ pub struct WatchedRepoProject {
     pub current_task: Option<String>,
 }
 
+/// Per-project world summary included in [`HiveStateSnapshot`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HiveProjectSummary {
+    /// Stable project world identifier.
+    pub project_id: String,
+    /// Canonical absolute path to the project checkout.
+    pub path: String,
+    /// Display name of the project.
+    pub name: String,
+    /// Effective permissions, Self-Tools access, and Pulse opt-in for this project.
+    pub permissions: HiveProjectPermissions,
+    /// Queen state scoped to this project world.
+    pub queen: HiveQueenState,
+    /// Aggregate metrics scoped to this project world.
+    pub metrics: HiveMetrics,
+    /// Number of active agents currently running in this project world.
+    #[serde(default)]
+    pub active_agents_count: u16,
+    /// Number of tasks in this project requiring user attention (delivery gate, failure, prompt).
+    #[serde(default)]
+    pub attention_count: u16,
+    /// Estimated daily cost in nano-USD attributed to this project (observability only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub daily_cost_nano_usd: Option<u64>,
+    /// Dispatches recorded today for this project (observability only).
+    #[serde(default)]
+    pub requests_today: u32,
+    /// Whether the project's latest Survey is stale or missing.
+    #[serde(default)]
+    pub survey_stale: bool,
+    /// Last successful Survey scan timestamp in Unix milliseconds, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_scanned_at_ms: Option<i64>,
+}
+
 /// Aggregated, serializable hive state for the operations panel.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct HiveStateSnapshot {
     /// Version of this projection contract.
     pub schema_version: u32,
@@ -380,6 +414,9 @@ pub struct HiveStateSnapshot {
     /// Per-project permissions explicitly configured by the user.
     #[serde(default)]
     pub project_permissions: std::collections::BTreeMap<String, HiveProjectPermissions>,
+    /// Per-project world summaries for registered projects.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub projects: Vec<HiveProjectSummary>,
     /// Isolated provider profile configured for the hive, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hive_provider_profile: Option<String>,
@@ -483,6 +520,7 @@ impl Default for HiveStateSnapshot {
             eva_workspace_path: None,
             watched_repositories: Vec::new(),
             project_permissions: settings.project_permissions.clone(),
+            projects: Vec::new(),
             hive_provider_profile: None,
             hive_model: None,
             hive_fallback_provider_profile: None,

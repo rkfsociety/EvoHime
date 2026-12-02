@@ -291,15 +291,12 @@ mod tests {
         let path = plain.path().to_string_lossy();
         assert!(validate_project_directory(&path).is_ok());
         assert!(validate_eva_workspace_path(&path).is_err());
-        let settings = HiveSettings {
-            watched_repositories: vec![path.into_owned()],
-            ..HiveSettings::default()
-        };
+        let mut settings = HiveSettings::default();
+        settings
+            .register_project(&path, Some("plain"), HiveProjectPermissions::default())
+            .expect("register plain project");
         assert!(settings.validate().is_ok());
-        assert_eq!(
-            settings.primary_workspace_path(),
-            settings.watched_repositories.first().map(String::as_str)
-        );
+        assert_eq!(settings.projects().len(), 1);
     }
 
     #[test]

@@ -338,6 +338,7 @@ interface HiveStateView {
     readonly currentTask: string | null
   }[]
   readonly projectPermissions: Readonly<Record<string, HiveProjectPermissionsView>>
+  readonly projects: readonly HiveProjectSummaryView[]
   readonly hiveProviderProfile: string | null
   readonly hiveModel: string | null
   readonly hiveFallbackProviderProfile: string | null
@@ -368,6 +369,21 @@ interface HiveProjectPermissionsView {
   readonly run_commands: boolean
   readonly commit: boolean
   readonly push: boolean
+  readonly allow_self_tools: boolean
+  readonly allow_autonomous_pulse: boolean
+}
+
+interface HiveProjectSummaryView {
+  readonly projectId: string
+  readonly path: string
+  readonly name: string
+  readonly permissions: HiveProjectPermissionsView
+  readonly queenStatus: string
+  readonly activeAgentsCount: number
+  readonly attentionCount: number
+  readonly dailyCostNanoUsd: number | null
+  readonly requestsToday: number
+  readonly surveyStale: boolean
 }
 
 const DEFAULT_HIVE_PROJECT_PERMISSIONS: HiveProjectPermissionsView = {
@@ -375,7 +391,9 @@ const DEFAULT_HIVE_PROJECT_PERMISSIONS: HiveProjectPermissionsView = {
   edit: false,
   run_commands: false,
   commit: false,
-  push: false
+  push: false,
+  allow_self_tools: false,
+  allow_autonomous_pulse: false
 }
 
 interface HiveProviderRouteSettingsView {
@@ -673,9 +691,43 @@ function parseHiveState(event: { readonly payload: string } | undefined): HiveSt
           edit: permissions['edit'] === true,
           run_commands: permissions['run_commands'] === true,
           commit: permissions['commit'] === true,
-          push: permissions['push'] === true
+          push: permissions['push'] === true,
+          allow_self_tools: permissions['allow_self_tools'] === true,
+          allow_autonomous_pulse: permissions['allow_autonomous_pulse'] === true
         } satisfies HiveProjectPermissionsView]
       })),
+    projects: Array.isArray(root['projects'])
+      ? root['projects'].flatMap((raw): HiveProjectSummaryView[] => {
+          if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return []
+          const item = raw as Record<string, unknown>
+          const projectId = typeof item['project_id'] === 'string' ? item['project_id'].trim() : ''
+          const path = typeof item['path'] === 'string' ? item['path'].trim().slice(0, 4_096) : ''
+          if (!projectId || !path) return []
+          const name = typeof item['name'] === 'string' && item['name'].trim().length > 0 ? item['name'].trim() : path
+          const perms = record(item['permissions'])
+          const queen = record(item['queen'])
+          return [{
+            projectId,
+            path,
+            name,
+            permissions: {
+              read: perms['read'] !== false,
+              edit: perms['edit'] === true,
+              run_commands: perms['run_commands'] === true,
+              commit: perms['commit'] === true,
+              push: perms['push'] === true,
+              allow_self_tools: perms['allow_self_tools'] === true,
+              allow_autonomous_pulse: perms['allow_autonomous_pulse'] === true
+            },
+            queenStatus: typeof queen['status'] === 'string' ? queen['status'] : 'idle',
+            activeAgentsCount: typeof item['active_agents_count'] === 'number' ? item['active_agents_count'] : 0,
+            attentionCount: typeof item['attention_count'] === 'number' ? item['attention_count'] : 0,
+            dailyCostNanoUsd: typeof item['daily_cost_nano_usd'] === 'number' ? item['daily_cost_nano_usd'] : null,
+            requestsToday: typeof item['requests_today'] === 'number' ? item['requests_today'] : 0,
+            surveyStale: item['survey_stale'] === true
+          }]
+        })
+      : [],
     hiveProviderProfile: typeof root['hive_provider_profile'] === 'string' && root['hive_provider_profile'].trim().length > 0
       ? root['hive_provider_profile'].slice(0, 128)
       : null,
@@ -1846,6 +1898,7 @@ export function HiveDashboard({
   const [evaWorkspaceError, setEvaWorkspaceError] = useState<string | null>(null)
   const [evaWorkspaceBusy, setEvaWorkspaceBusy] = useState(false)
   const [watchedRepositories, setWatchedRepositories] = useState<readonly string[]>([])
+  const [selectedHiveProjectId, setSelectedHiveProjectId] = useState<string | null>(null)
   const [projectPermissions, setProjectPermissions] = useState<Readonly<Record<string, HiveProjectPermissionsView>>>({})
   const [newRepoDraft, setNewRepoDraft] = useState('')
   const [watchedReposBusy, setWatchedReposBusy] = useState(false)
@@ -3093,6 +3146,14 @@ export function HiveDashboard({
         setWatchedReposError(outcome.message)
         return
       }
+      const matchedProject = hive?.projects.find((item) => sameRepositoryPath(item.path, path))
+      if (matchedProject) {
+        await api.invoke('core.hiveProjectLifecycle', {
+          operation: 'update',
+          projectId: matchedProject.projectId,
+          permissionsJson: JSON.stringify(next[existingKey])
+        }).catch(() => undefined)
+      }
       requestSnapshot()
     } catch {
       setProjectPermissions(previous)
@@ -3614,13 +3675,31 @@ export function HiveDashboard({
     return departments.find((department) => department.key === selectedDepartment)?.label ?? null
   }, [departments, selectedDepartment])
 
+  const hiveProjects = hive?.projects ?? []
+  const selectedHiveProject = useMemo(() => {
+    if (hiveProjects.length === 0) return null
+    return hiveProjects.find((item) => item.projectId === selectedHiveProjectId) ?? hiveProjects[0] ?? null
+  }, [hiveProjects, selectedHiveProjectId])
+
+  useEffect(() => {
+    if (!api || !connected || !selectedHiveProject) return
+    void api.invoke('core.hiveProjectDetail', {
+      projectId: selectedHiveProject.projectId,
+      includeAgents: true,
+      includeChat: true,
+      chatLimit: 50
+    }).catch(() => undefined)
+  }, [api, connected, selectedHiveProject])
+
   const queenCenterCard = (
     <div className="hive-queen-card">
       <div className="hive-queen-card__head">
         <div className="hive-queen-card__identity">
           <span className="hive-queen-card__emblem" aria-hidden="true"><HiveLotusMark size={20} /></span>
           <div>
-            <p className="hive-queen__eyebrow">Eva core · {hive?.queen.name || 'EvoHime'}</p>
+            <p className="hive-queen__eyebrow">
+              {selectedHiveProject ? `Eva core · ${selectedHiveProject.name}` : `Eva core · ${hive?.queen.name || 'EvoHime'}`}
+            </p>
             <h2>{translate('Королева Ева')}</h2>
             <p className="hive-queen__role">{translate('Центр управления')}</p>
           </div>
@@ -3630,6 +3709,32 @@ export function HiveDashboard({
           {translate(queenWorking ? 'Работает' : queenStatusLabel)}
         </p>
       </div>
+      {hiveProjects.length > 0 ? (
+        <div className="hive-project-switcher" data-testid="hive-project-switcher">
+          <label className="hive-project-switcher__label">
+            <span>{translate('Мир проекта:')}</span>
+            <select
+              aria-label={translate('Выбор проекта Улья')}
+              value={selectedHiveProject?.projectId ?? ''}
+              onChange={(event) => setSelectedHiveProjectId(event.target.value)}
+            >
+              {hiveProjects.map((project) => (
+                <option key={project.projectId} value={project.projectId}>
+                  {project.name}
+                  {project.attentionCount > 0 ? ` (!${project.attentionCount})` : ''}
+                </option>
+              ))}
+            </select>
+          </label>
+          {selectedHiveProject ? (
+            <span className="hive-project-switcher__meta">
+              {`${translate('Запросов сегодня:')} ${selectedHiveProject.requestsToday}`}
+              {selectedHiveProject.dailyCostNanoUsd !== null ? ` · ${formatMoney(selectedHiveProject.dailyCostNanoUsd)}` : ''}
+              {selectedHiveProject.attentionCount > 0 ? ` · ${translate('Требует внимания:')} ${selectedHiveProject.attentionCount}` : ''}
+            </span>
+          ) : null}
+        </div>
+      ) : null}
       <div className="hive-queen-card__foot">
         <p className="hive-queen__note">
           {paused
@@ -4303,7 +4408,9 @@ export function HiveDashboard({
                               ['edit', 'Редактирование'],
                               ['run_commands', 'Команды и тесты'],
                               ['commit', 'Коммиты'],
-                              ['push', 'Push']
+                              ['push', 'Push'],
+                              ['allow_self_tools', 'Self-Tools (eva_workspace_*)'],
+                              ['allow_autonomous_pulse', 'Автономный Pulse']
                             ] as const).map(([permission, label]) => {
                               const current = Object.entries(projectPermissions)
                                 .find(([path]) => sameRepositoryPath(path, repo))?.[1]

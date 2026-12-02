@@ -132,6 +132,8 @@ pub struct ObservationCycleReport {
     pub route_is_primary: bool,
     /// Validated isolated checkout configured for Queen self-development.
     pub eva_workspace_path: Option<String>,
+    /// Stable project world identifier selected for this observation cycle.
+    pub active_project_id: Option<String>,
     /// Whether proactive evolution is enabled in `HiveSettings`.
     pub proactive_evolution_enabled: bool,
     /// Fingerprint of the current primary workspace state.
@@ -203,6 +205,11 @@ pub(crate) enum ObservationDecision {
 pub trait ProjectSurveyStore: Send + Sync {
     /// Loads the survey record for one canonical workspace path.
     fn load(&self, workspace_path: &str) -> Result<Option<ProjectSurveyRecord>, String>;
+
+    /// Loads the survey record for a registered `project_id`.
+    fn load_by_project(&self, project_id: &str) -> Result<Option<ProjectSurveyRecord>, String> {
+        self.load(project_id)
+    }
 
     /// Persists a completed survey record.
     fn save(&self, record: &ProjectSurveyRecord) -> Result<(), String>;
@@ -1231,12 +1238,14 @@ enum PendingEvolutionKind {
 struct PendingEvolution {
     task_id: String,
     kind: PendingEvolutionKind,
+    project_id: Option<String>,
     workspace: Option<String>,
     fingerprint: Option<String>,
     items: Vec<PendingEvolutionItem>,
 }
 
 struct CompletedSurvey {
+    project_id: Option<String>,
     workspace: String,
     fingerprint: String,
     summary: String,
@@ -1279,6 +1288,8 @@ pub(crate) struct JournalObservationProbe {
     pending_evolutions: std::sync::Mutex<Vec<PendingEvolution>>,
     handled_evolutions: std::sync::Mutex<HashSet<String>>,
     first_scan: AtomicBool,
+    observation_cursor: std::sync::atomic::AtomicUsize,
+    project_backoffs: std::sync::Mutex<HashMap<String, (u32, i64)>>,
 }
 
 impl JournalObservationProbe {
@@ -1298,6 +1309,8 @@ impl JournalObservationProbe {
             pending_evolutions: std::sync::Mutex::new(Vec::new()),
             handled_evolutions: std::sync::Mutex::new(HashSet::new()),
             first_scan: AtomicBool::new(true),
+            observation_cursor: std::sync::atomic::AtomicUsize::new(0),
+            project_backoffs: std::sync::Mutex::new(HashMap::new()),
         }
     }
 
@@ -1336,6 +1349,7 @@ impl JournalObservationProbe {
                             (entry.workspace.clone(), entry.fingerprint.clone())
                         {
                             completed_survey = Some(CompletedSurvey {
+                                project_id: entry.project_id.clone(),
                                 workspace,
                                 fingerprint,
                                 summary: survey_summary_for_task(records, &entry.task_id),
@@ -1394,12 +1408,70 @@ impl JournalObservationProbe {
         completed_survey
     }
 
-    fn collect_roadmap_items(&self, settings: &HiveSettings) -> Vec<RoadmapItem> {
+    fn select_next_autonomous_project(
+        &self,
+        settings: &HiveSettings,
+        now_ms: i64,
+    ) -> Option<evohime_hive_contract::settings::HiveProject> {
+        let candidates: Vec<&evohime_hive_contract::settings::HiveProject> = settings
+            .projects()
+            .iter()
+            .filter(|project| project.permissions.allow_autonomous_pulse)
+            .collect();
+        if candidates.is_empty() {
+            return None;
+        }
+        let len = candidates.len();
+        let start = self
+            .observation_cursor
+            .load(std::sync::atomic::Ordering::Relaxed)
+            % len;
+        let mut backoffs = self
+            .project_backoffs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for offset in 0..len {
+            let idx = (start + offset) % len;
+            let project = candidates[idx];
+            if let Some((_, retry_after_ms)) = backoffs.get(&project.project_id) {
+                if now_ms < *retry_after_ms {
+                    continue;
+                }
+            }
+            if !Path::new(&project.path).is_dir() {
+                let failures = backoffs
+                    .get(&project.project_id)
+                    .map(|(count, _)| count.saturating_add(1))
+                    .unwrap_or(1);
+                let delay_secs = (60_i64)
+                    .saturating_mul(1_i64 << failures.saturating_sub(1).min(6))
+                    .min(3_600);
+                backoffs.insert(
+                    project.project_id.clone(),
+                    (failures, now_ms.saturating_add(delay_secs * 1_000)),
+                );
+                continue;
+            }
+            backoffs.remove(&project.project_id);
+            self.observation_cursor
+                .store((idx + 1) % len, std::sync::atomic::Ordering::Relaxed);
+            return Some(project.clone());
+        }
+        None
+    }
+
+    fn collect_roadmap_items_for_project(
+        &self,
+        settings: &HiveSettings,
+        project: Option<&evohime_hive_contract::settings::HiveProject>,
+    ) -> Vec<RoadmapItem> {
         if !settings.proactive_evolution_enabled {
             return Vec::new();
         }
-        let repositories = settings.all_workspace_paths();
-        if repositories.is_empty() {
+        let Some(project) = project else {
+            return Vec::new();
+        };
+        if !project.permissions.allow_autonomous_pulse {
             return Vec::new();
         }
         let pending = self
@@ -1415,32 +1487,31 @@ impl JournalObservationProbe {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut items = Vec::new();
-        for workspace_path in repositories {
-            let Ok(workspace) =
-                evohime_tool_runtime::self_development::EvaWorkspace::open(workspace_path)
-            else {
+        let workspace_path = project.path.as_str();
+        let Ok(workspace) =
+            evohime_tool_runtime::self_development::EvaWorkspace::open(workspace_path)
+        else {
+            return items;
+        };
+        for file in find_roadmap_files(workspace.root()) {
+            let Ok(content) = std::fs::read_to_string(&file) else {
                 continue;
             };
-            for file in find_roadmap_files(workspace.root()) {
-                let Ok(content) = std::fs::read_to_string(&file) else {
-                    continue;
-                };
-                let relative = file
-                    .strip_prefix(workspace.root())
-                    .unwrap_or(&file)
-                    .to_string_lossy()
-                    .replace('\\', "/");
-                for (line, text) in extract_uncompleted_roadmap_items(&content) {
-                    let key = evolution_item_key(Some(workspace_path), Some(&relative), &text);
-                    if !handled.contains(&key) {
-                        items.push(RoadmapItem {
-                            file_path: relative.clone(),
-                            line,
-                            text,
-                        });
-                        if items.len() >= MAX_ROADMAP_ITEMS {
-                            return items;
-                        }
+            let relative = file
+                .strip_prefix(workspace.root())
+                .unwrap_or(&file)
+                .to_string_lossy()
+                .replace('\\', "/");
+            for (line, text) in extract_uncompleted_roadmap_items(&content) {
+                let key = evolution_item_key(Some(workspace_path), Some(&relative), &text);
+                if !handled.contains(&key) {
+                    items.push(RoadmapItem {
+                        file_path: relative.clone(),
+                        line,
+                        text,
+                    });
+                    if items.len() >= MAX_ROADMAP_ITEMS {
+                        return items;
                     }
                 }
             }
@@ -1562,7 +1633,8 @@ impl ObservationProbe for JournalObservationProbe {
         pending.push(PendingEvolution {
             task_id: task_id.to_owned(),
             kind: PendingEvolutionKind::Work,
-            workspace: None,
+            project_id: None,
+            workspace: eva_workspace_path.map(str::to_owned),
             fingerprint: None,
             items: pending_items,
         });
@@ -1584,6 +1656,7 @@ impl ObservationProbe for JournalObservationProbe {
         pending.push(PendingEvolution {
             task_id: task_id.to_owned(),
             kind: PendingEvolutionKind::Survey,
+            project_id: None,
             workspace: eva_workspace_path.map(str::to_owned),
             fingerprint: fingerprint.map(str::to_owned),
             items: Vec::new(),
@@ -1683,31 +1756,57 @@ impl ObservationProbe for JournalObservationProbe {
             let failed_workers = self.new_failures(&projections, &in_flight);
             let failed_worker_contexts =
                 build_failed_worker_contexts(&failed_workers, &projections, &records);
+            let selected_project = self.select_next_autonomous_project(&settings, now_ms);
             let roadmap_items = if failed_workers.is_empty() {
-                self.collect_roadmap_items(&settings)
+                self.collect_roadmap_items_for_project(&settings, selected_project.as_ref())
             } else {
                 Vec::new()
             };
-            let eva_workspace_path = settings.primary_workspace_path().map(str::to_owned);
+            let active_project_id = selected_project
+                .as_ref()
+                .map(|project| project.project_id.clone());
+            let eva_workspace_path = selected_project
+                .as_ref()
+                .map(|project| project.path.clone());
             let project_fingerprint = eva_workspace_path
                 .as_deref()
                 .and_then(|path| compute_project_fingerprint(Path::new(path)));
-            let mut survey_record =
-                match (self.survey_store.as_ref(), eva_workspace_path.as_deref()) {
-                    (Some(store), Some(path)) => store.load(path).ok().flatten(),
-                    _ => None,
-                };
+            let mut survey_record = match (
+                self.survey_store.as_ref(),
+                active_project_id.as_deref(),
+                eva_workspace_path.as_deref(),
+            ) {
+                (Some(store), Some(project_id), _) => {
+                    store.load_by_project(project_id).ok().flatten()
+                }
+                (Some(store), None, Some(path)) => store.load(path).ok().flatten(),
+                _ => None,
+            };
             if let Some(completed) = completed_survey {
                 if let Some(store) = self.survey_store.as_ref() {
+                    let resolved_id = completed
+                        .project_id
+                        .or_else(|| {
+                            settings
+                                .project_by_path(&completed.workspace)
+                                .map(|project| project.project_id.clone())
+                        })
+                        .unwrap_or_else(|| completed.workspace.clone());
                     let record = ProjectSurveyRecord {
+                        project_id: resolved_id.clone(),
                         workspace_path: completed.workspace,
                         fingerprint: completed.fingerprint,
                         summary: completed.summary,
                         updated_at_ms: now_ms,
                         revision: 1,
+                        archived: false,
                     };
                     match store.save(&record) {
-                        Ok(()) => survey_record = Some(record),
+                        Ok(()) => {
+                            if active_project_id.as_deref() == Some(resolved_id.as_str()) {
+                                survey_record = Some(record);
+                            }
+                        }
                         Err(error) => tracing::warn!(
                             error = %error,
                             "failed to persist durable project survey"
@@ -1785,6 +1884,7 @@ impl ObservationProbe for JournalObservationProbe {
                 failed_worker_contexts,
                 route_is_primary,
                 eva_workspace_path,
+                active_project_id,
                 proactive_evolution_enabled: settings.proactive_evolution_enabled,
                 project_fingerprint,
                 initial_survey_required,
@@ -2162,7 +2262,7 @@ impl ObservationTaskSink for CoordinatorObservationTaskSink {
         eva_workspace_path: Option<&str>,
     ) -> ObservationFuture<'_, Result<String, String>> {
         let prompt = build_recovery_prompt(failed_workers, eva_workspace_path);
-        self.dispatch_primary_task(prompt, EvaPulseSignalKind::RecoveryReview)
+        self.dispatch_primary_task(prompt, EvaPulseSignalKind::RecoveryReview, eva_workspace_path)
     }
 
     fn dispatch_recovery_fallback(
@@ -2172,26 +2272,26 @@ impl ObservationTaskSink for CoordinatorObservationTaskSink {
         _fallback_provider: evohime_model_gateway::providers::ProviderKind,
     ) -> ObservationFuture<'_, Result<String, String>> {
         let prompt = build_recovery_prompt(failed_workers, eva_workspace_path);
-        self.dispatch_fallback_task(prompt, EvaPulseSignalKind::RecoveryReview)
+        self.dispatch_fallback_task(prompt, EvaPulseSignalKind::RecoveryReview, eva_workspace_path)
     }
 
     fn dispatch_evolution(
         &self,
         _items: &[RoadmapItem],
-        _eva_workspace_path: Option<&str>,
+        eva_workspace_path: Option<&str>,
         survey_summary: Option<&str>,
     ) -> ObservationFuture<'_, Result<String, String>> {
         let prompt = proactive_evolution_prompt(survey_summary);
-        self.dispatch_primary_task(prompt, EvaPulseSignalKind::EvolutionReview)
+        self.dispatch_primary_task(prompt, EvaPulseSignalKind::EvolutionReview, eva_workspace_path)
     }
 
     fn dispatch_initial_survey(
         &self,
         previous_summary: Option<&str>,
-        _eva_workspace_path: Option<&str>,
+        eva_workspace_path: Option<&str>,
     ) -> ObservationFuture<'_, Result<String, String>> {
         let prompt = initial_survey_prompt(previous_summary);
-        self.dispatch_primary_task(prompt, EvaPulseSignalKind::EvolutionReview)
+        self.dispatch_primary_task(prompt, EvaPulseSignalKind::EvolutionReview, eva_workspace_path)
     }
 
     fn cancel_task(&self, task_id: &str) -> ObservationFuture<'_, Result<(), String>> {
@@ -2206,16 +2306,24 @@ impl CoordinatorObservationTaskSink {
         &self,
         prompt: String,
         signal_kind: EvaPulseSignalKind,
+        workspace_root: Option<&str>,
     ) -> ObservationFuture<'_, Result<String, String>> {
         let primary_route = self.primary_route.clone();
         let explicit_hint = self.preferred_route_hint.clone();
         let journal = self.journal.clone();
         let gateway_config = self.gateway_config.clone();
         let receiver = self.receiver.clone();
+        let workspace_root = workspace_root.map(str::to_owned);
         Box::pin(async move {
             let signal = build_hive_signal(signal_kind)?;
+            let mut project_id = None;
             if let Some(journal) = journal.as_ref() {
                 let settings = load_hive_settings(journal.as_ref()).await;
+                if let Some(path) = workspace_root.as_deref() {
+                    project_id = settings
+                        .project_by_path(path)
+                        .map(|project| project.project_id.clone());
+                }
                 if hive_route_quota_exhausted(
                     journal.as_ref(),
                     "hive",
@@ -2258,7 +2366,15 @@ impl CoordinatorObservationTaskSink {
             }
             let preferred_route_hint =
                 preferred_route_hint.ok_or_else(|| "primary_route_unavailable".to_owned())?;
-            receiver.accept(signal, prompt, preferred_route_hint).await
+            receiver
+                .accept_in_project(
+                    signal,
+                    prompt,
+                    preferred_route_hint,
+                    workspace_root,
+                    project_id,
+                )
+                .await
         })
     }
 
@@ -2266,14 +2382,22 @@ impl CoordinatorObservationTaskSink {
         &self,
         prompt: String,
         signal_kind: EvaPulseSignalKind,
+        workspace_root: Option<&str>,
     ) -> ObservationFuture<'_, Result<String, String>> {
         let journal = self.journal.clone();
         let gateway_config = self.gateway_config.clone();
         let receiver = self.receiver.clone();
+        let workspace_root = workspace_root.map(str::to_owned);
         Box::pin(async move {
             let signal = build_hive_signal(signal_kind)?;
+            let mut project_id = None;
             if let Some(journal) = journal.as_ref() {
                 let settings = load_hive_settings(journal.as_ref()).await;
+                if let Some(path) = workspace_root.as_deref() {
+                    project_id = settings
+                        .project_by_path(path)
+                        .map(|project| project.project_id.clone());
+                }
                 if hive_route_quota_exhausted(
                     journal.as_ref(),
                     "hive_fallback",
@@ -2311,7 +2435,9 @@ impl CoordinatorObservationTaskSink {
             }
             let route_name = observation::hive_fallback_route_name(Some(&config), fallback_profile)
                 .ok_or_else(|| "fallback_route_unavailable".to_owned())?;
-            receiver.accept(signal, prompt, route_name).await
+            receiver
+                .accept_in_project(signal, prompt, route_name, workspace_root, project_id)
+                .await
         })
     }
 }
@@ -2568,7 +2694,21 @@ mod tests {
                 .records
                 .lock()
                 .map_err(|_| "fake survey store poisoned".to_owned())?;
-            Ok(records.get(workspace_path).cloned())
+            Ok(records
+                .values()
+                .find(|record| record.workspace_path == workspace_path && !record.archived)
+                .cloned())
+        }
+
+        fn load_by_project(&self, project_id: &str) -> Result<Option<ProjectSurveyRecord>, String> {
+            let records = self
+                .records
+                .lock()
+                .map_err(|_| "fake survey store poisoned".to_owned())?;
+            Ok(records
+                .get(project_id)
+                .filter(|record| !record.archived)
+                .cloned())
         }
 
         fn save(&self, record: &ProjectSurveyRecord) -> Result<(), String> {
@@ -2576,7 +2716,12 @@ mod tests {
                 .records
                 .lock()
                 .map_err(|_| "fake survey store poisoned".to_owned())?;
-            records.insert(record.workspace_path.clone(), record.clone());
+            let key = if record.project_id.trim().is_empty() {
+                record.workspace_path.clone()
+            } else {
+                record.project_id.clone()
+            };
+            records.insert(key, record.clone());
             Ok(())
         }
     }
@@ -2654,6 +2799,7 @@ mod tests {
             failed_worker_contexts: Vec::new(),
             route_is_primary: true,
             eva_workspace_path: None,
+            active_project_id: None,
             proactive_evolution_enabled: false,
             project_fingerprint: None,
             initial_survey_required: false,
@@ -3426,11 +3572,21 @@ mod tests {
         .expect("write roadmap");
 
         let journal = Arc::new(MockJournal::default());
-        let settings = HiveSettings {
-            watched_repositories: vec![repo_dir.to_string_lossy().into_owned()],
+        let mut settings = HiveSettings {
             proactive_evolution_enabled: true,
             ..HiveSettings::default()
         };
+        settings
+            .register_project(
+                &repo_dir.to_string_lossy(),
+                Some("eva-repo"),
+                HiveProjectPermissions {
+                    allow_self_tools: true,
+                    allow_autonomous_pulse: true,
+                    ..HiveProjectPermissions::default()
+                },
+            )
+            .expect("register project");
         journal.save_settings(&settings);
 
         let gateway_config = Some(ModelGatewayConfig {
@@ -3520,11 +3676,21 @@ mod tests {
         let repo_path = repo_dir.to_string_lossy().into_owned();
 
         let journal = Arc::new(MockJournal::default());
-        let settings = HiveSettings {
-            eva_workspace_path: Some(repo_path.clone()),
+        let mut settings = HiveSettings {
             proactive_evolution_enabled: true,
             ..HiveSettings::default()
         };
+        settings
+            .register_project(
+                &repo_path,
+                Some("eva-repo"),
+                HiveProjectPermissions {
+                    allow_self_tools: true,
+                    allow_autonomous_pulse: true,
+                    ..HiveProjectPermissions::default()
+                },
+            )
+            .expect("register project");
         journal.save_settings(&settings);
 
         let store = Arc::new(FakeSurveyStore::default());
@@ -3623,11 +3789,21 @@ mod tests {
         assert!(discovered[0].ends_with("TODO.md"));
 
         let journal = Arc::new(MockJournal::default());
-        let settings = HiveSettings {
-            watched_repositories: vec![repo_dir.to_string_lossy().into_owned()],
+        let mut settings = HiveSettings {
             proactive_evolution_enabled: true,
             ..HiveSettings::default()
         };
+        settings
+            .register_project(
+                &repo_dir.to_string_lossy(),
+                Some("eva-repo"),
+                HiveProjectPermissions {
+                    allow_self_tools: true,
+                    allow_autonomous_pulse: true,
+                    ..HiveProjectPermissions::default()
+                },
+            )
+            .expect("register project");
         journal.save_settings(&settings);
 
         let gateway_config = Some(ModelGatewayConfig {
@@ -3693,11 +3869,21 @@ mod tests {
         .expect("write plan");
 
         let journal = Arc::new(MockJournal::default());
-        let settings = HiveSettings {
-            watched_repositories: vec![repo_dir.to_string_lossy().into_owned()],
+        let mut settings = HiveSettings {
             proactive_evolution_enabled: true,
             ..HiveSettings::default()
         };
+        settings
+            .register_project(
+                &repo_dir.to_string_lossy(),
+                Some("eva-repo"),
+                HiveProjectPermissions {
+                    allow_self_tools: true,
+                    allow_autonomous_pulse: true,
+                    ..HiveProjectPermissions::default()
+                },
+            )
+            .expect("register project");
         journal.save_settings(&settings);
 
         let probe =
@@ -3755,11 +3941,21 @@ mod tests {
         std::fs::write(repo_dir.join("TODO.md"), todo_lines).expect("write TODO");
 
         let journal = Arc::new(MockJournal::default());
-        let settings = HiveSettings {
-            watched_repositories: vec![repo_dir.to_string_lossy().into_owned()],
+        let mut settings = HiveSettings {
             proactive_evolution_enabled: true,
             ..HiveSettings::default()
         };
+        settings
+            .register_project(
+                &repo_dir.to_string_lossy(),
+                Some("eva-repo"),
+                HiveProjectPermissions {
+                    allow_self_tools: true,
+                    allow_autonomous_pulse: true,
+                    ..HiveProjectPermissions::default()
+                },
+            )
+            .expect("register project");
         journal.save_settings(&settings);
 
         let probe =
@@ -3844,11 +4040,21 @@ mod tests {
         .expect("write TODO");
 
         let journal = Arc::new(MockJournal::default());
-        let settings = HiveSettings {
-            watched_repositories: vec![repo_dir.to_string_lossy().into_owned()],
+        let mut settings = HiveSettings {
             proactive_evolution_enabled: true,
             ..HiveSettings::default()
         };
+        settings
+            .register_project(
+                &repo_dir.to_string_lossy(),
+                Some("eva-repo"),
+                HiveProjectPermissions {
+                    allow_self_tools: true,
+                    allow_autonomous_pulse: true,
+                    ..HiveProjectPermissions::default()
+                },
+            )
+            .expect("register project");
         journal.save_settings(&settings);
 
         let probe = JournalObservationProbe::new(
@@ -3859,9 +4065,14 @@ mod tests {
         let report_1 = probe.observe().await.expect("observe 1");
         assert_eq!(report_1.roadmap_items.len(), 2);
 
+        let registered_path = settings
+            .projects()
+            .first()
+            .map(|project| project.path.clone())
+            .expect("registered project");
         probe.mark_evolution_dispatched(
             "evo-1",
-            settings.primary_workspace_path(),
+            Some(registered_path.as_str()),
             &report_1.roadmap_items,
         );
         // While in-flight, no new evolution items are offered.
@@ -3885,7 +4096,7 @@ mod tests {
         // Queen returns SKIP for remaining item: it is also added to handled_evolutions.
         probe.mark_evolution_dispatched(
             "evo-2",
-            settings.primary_workspace_path(),
+            Some(registered_path.as_str()),
             &report_2.roadmap_items,
         );
         journal.record_event(
@@ -4413,5 +4624,98 @@ mod tests {
             &["eva-pulse-evo-1".to_owned()]
         );
         assert!(probe.pending.lock().expect("lock").is_empty());
+    }
+
+    #[tokio::test]
+    async fn multi_project_pulse_rotates_projects_skips_disabled_and_isolates_surveys() {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let repo_a = directory.path().join("repo-a");
+        let repo_b = directory.path().join("repo-b");
+        let repo_off = directory.path().join("repo-off");
+        std::fs::create_dir_all(&repo_a).expect("dir a");
+        std::fs::create_dir_all(&repo_b).expect("dir b");
+        std::fs::create_dir_all(&repo_off).expect("dir off");
+        std::fs::write(repo_a.join("TODO.md"), "- [ ] Task A\n").expect("todo a");
+        std::fs::write(repo_b.join("TODO.md"), "- [ ] Task B\n").expect("todo b");
+        std::fs::write(repo_off.join("TODO.md"), "- [ ] Task Off\n").expect("todo off");
+        init_git_repo_with_commit(&repo_a);
+        init_git_repo_with_commit(&repo_b);
+        init_git_repo_with_commit(&repo_off);
+
+        let journal = Arc::new(MockJournal::default());
+        let mut settings = HiveSettings {
+            proactive_evolution_enabled: true,
+            ..HiveSettings::default()
+        };
+        let id_a = settings
+            .register_project(
+                &repo_a.to_string_lossy(),
+                Some("A"),
+                HiveProjectPermissions {
+                    allow_autonomous_pulse: true,
+                    ..Default::default()
+                },
+            )
+            .expect("reg a")
+            .project_id
+            .clone();
+        let id_b = settings
+            .register_project(
+                &repo_b.to_string_lossy(),
+                Some("B"),
+                HiveProjectPermissions {
+                    allow_autonomous_pulse: true,
+                    ..Default::default()
+                },
+            )
+            .expect("reg b")
+            .project_id
+            .clone();
+        let id_off = settings
+            .register_project(
+                &repo_off.to_string_lossy(),
+                Some("Off"),
+                HiveProjectPermissions {
+                    allow_autonomous_pulse: false,
+                    ..Default::default()
+                },
+            )
+            .expect("reg off")
+            .project_id
+            .clone();
+        journal.save_settings(&settings);
+
+        let store = Arc::new(FakeSurveyStore::default());
+        store
+            .save(&ProjectSurveyRecord {
+                project_id: id_a.clone(),
+                workspace_path: repo_a.to_string_lossy().into_owned(),
+                fingerprint: "fp-a".into(),
+                summary: "Survey A".into(),
+                updated_at_ms: 1,
+                revision: 1,
+                archived: false,
+            })
+            .expect("save survey a");
+
+        let probe = JournalObservationProbe::new(
+            journal.clone(),
+            None,
+            Arc::new(MockWorkspaceProvider::default()),
+        )
+        .with_survey_store(store);
+
+        let r1 = probe.observe().await.expect("observe 1");
+        assert_eq!(r1.active_project_id.as_deref(), Some(id_a.as_str()));
+        assert_eq!(r1.survey_summary.as_deref(), Some("Survey A"));
+
+        let r2 = probe.observe().await.expect("observe 2");
+        assert_eq!(r2.active_project_id.as_deref(), Some(id_b.as_str()));
+        assert!(r2.survey_summary.is_none());
+        assert!(r2.initial_survey_required);
+
+        let r3 = probe.observe().await.expect("observe 3");
+        assert_eq!(r3.active_project_id.as_deref(), Some(id_a.as_str()));
+        assert_ne!(r3.active_project_id.as_deref(), Some(id_off.as_str()));
     }
 }

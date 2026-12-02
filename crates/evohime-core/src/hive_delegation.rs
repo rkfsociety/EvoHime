@@ -353,6 +353,7 @@ pub(super) struct HiveDelegateRequest<'a> {
     pub context: &'a ToolContext,
     pub parent_task_id: &'a str,
     pub project_root: Option<&'a std::path::Path>,
+    pub project_id: Option<&'a str>,
     pub parent_binding: Option<&'a crate::SessionBinding>,
     pub hive_world: bool,
     pub events: &'a EventSink,
@@ -361,16 +362,33 @@ pub(super) struct HiveDelegateRequest<'a> {
 }
 
 impl ToolAgent {
-    async fn resolve_custom_role_tools(&self, role: &str) -> Option<Vec<String>> {
+    async fn resolve_custom_role_tools(
+        &self,
+        role: &str,
+        project_id: Option<&str>,
+    ) -> Option<Vec<String>> {
         let journal = self.journal.as_ref()?;
         let database = journal.database().lock().await;
         let agents =
             evohime_local_storage::domains::agents::load_agents(database.connection(), 256).ok()?;
+        let scoped_prefix = project_id
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(|id| format!("hive-role-{id}-"));
         for bytes in agents {
             let Ok(agent) = serde_json::from_slice::<PersistentAgent>(&bytes) else {
                 continue;
             };
             if agent.status != LifecycleStatus::Active {
+                continue;
+            }
+            if let Some(ref prefix) = scoped_prefix {
+                if !agent.id.starts_with(prefix) {
+                    continue;
+                }
+            } else if agent.id.starts_with("hive-role-")
+                && agent.id != format!("hive-role-{}", agent.role_profile_ref.id)
+            {
                 continue;
             }
             if agent.role_profile_ref.id.eq_ignore_ascii_case(role) {
@@ -384,6 +402,7 @@ impl ToolAgent {
         &self,
         parent_task_id: &str,
         child_task_id: &str,
+        project_id: Option<&str>,
         role: &str,
         display_name: &str,
         state: &str,
@@ -394,6 +413,7 @@ impl ToolAgent {
         let payload = serde_json::json!({
             "child_task_id": child_task_id,
             "parent_task_id": parent_task_id,
+            "project_id": project_id,
             "role": role,
             "display_name": display_name,
             "state": state,
@@ -418,6 +438,7 @@ impl ToolAgent {
             context,
             parent_task_id,
             project_root,
+            project_id,
             parent_binding,
             hive_world,
             events,
@@ -433,7 +454,7 @@ impl ToolAgent {
         let role = validate_role_slug(&parsed.role)?;
         let allowed_tools = if let Some(builtin) = builtin_role_allowed_tools(&role) {
             builtin
-        } else if let Some(custom) = self.resolve_custom_role_tools(&role).await {
+        } else if let Some(custom) = self.resolve_custom_role_tools(&role, project_id).await {
             custom
         } else {
             return Err(ToolError::Execution(format!(
@@ -460,6 +481,7 @@ impl ToolAgent {
         self.record_child_workflow_projection(
             parent_task_id,
             &child_task_id,
+            project_id,
             &role,
             &display_name,
             "running",
@@ -489,6 +511,7 @@ impl ToolAgent {
         let execution_context = ConversationExecutionContext {
             preferred_route_hint: Some("hive".to_owned()),
             hive_project_root: project_root.map(std::path::Path::to_path_buf),
+            hive_project_id: project_id.map(str::to_owned),
             history: Vec::new(),
             continuation_attempt: None,
             defer_completion_event: true,
@@ -519,6 +542,7 @@ impl ToolAgent {
             self.record_child_workflow_projection(
                 parent_task_id,
                 &child_task_id,
+                project_id,
                 &role,
                 &display_name,
                 "cancelled",
@@ -562,6 +586,7 @@ impl ToolAgent {
                 self.record_child_workflow_projection(
                     parent_task_id,
                     &child_task_id,
+                    project_id,
                     &role,
                     &display_name,
                     "accepted",
@@ -611,6 +636,7 @@ impl ToolAgent {
                 self.record_child_workflow_projection(
                     parent_task_id,
                     &child_task_id,
+                    project_id,
                     &role,
                     &display_name,
                     child_state,
@@ -638,6 +664,7 @@ impl ToolAgent {
         &self,
         context: &ToolContext,
         hive_world: bool,
+        project_id: Option<&str>,
         input: serde_json::Value,
     ) -> Result<ToolResult, ToolError> {
         if !hive_world || context.agent_depth != 0 {
@@ -658,7 +685,10 @@ impl ToolAgent {
         })?;
 
         let now_ms = chrono::Utc::now().timestamp_millis();
-        let agent_id = format!("hive-role-{role_id}");
+        let agent_id = match project_id.map(str::trim).filter(|id| !id.is_empty()) {
+            Some(id) => format!("hive-role-{id}-{role_id}"),
+            None => format!("hive-role-{role_id}"),
+        };
         let database = journal.database().lock().await;
         let existing =
             evohime_local_storage::domains::agents::load_agent(database.connection(), &agent_id)

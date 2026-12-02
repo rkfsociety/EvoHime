@@ -327,6 +327,8 @@ impl IpcBridge {
                                 hive_project_root: (!start.hive_project_root.is_empty()).then(
                                     || std::path::PathBuf::from(start.hive_project_root.clone()),
                                 ),
+                                hive_project_id: (!start.hive_project_id.is_empty())
+                                    .then_some(start.hive_project_id),
                                 preferred_route_hint,
                                 conversation: conversation_context,
                                 goal_id: (!start.goal_id.is_empty()).then_some(start.goal_id),
@@ -597,6 +599,22 @@ impl IpcBridge {
                     .await
                     .unwrap_or_else(error_response_payload);
                 self.write_response(writer, "hive_root_tasks.filtered", payload)
+                    .await?;
+            }
+            Some(generated::command_envelope::Command::HiveProjectLifecycle(request)) => {
+                let payload = self
+                    .hive_project_lifecycle(&request)
+                    .await
+                    .unwrap_or_else(error_response_payload);
+                self.write_response(writer, "hive_project.lifecycle", payload)
+                    .await?;
+            }
+            Some(generated::command_envelope::Command::HiveProjectDetail(request)) => {
+                let payload = self
+                    .hive_project_detail(&request)
+                    .await
+                    .unwrap_or_else(error_response_payload);
+                self.write_response(writer, "hive_project.detail", payload)
                     .await?;
             }
             Some(generated::command_envelope::Command::GetRetainedChild(request)) => {

@@ -327,6 +327,7 @@ async fn project_permissions_require_a_registered_project_and_round_trip() {
             run_commands: false,
             commit: false,
             push: false,
+            ..Default::default()
         }
     );
 }

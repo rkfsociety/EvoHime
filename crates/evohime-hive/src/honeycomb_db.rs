@@ -19,19 +19,21 @@ use rusqlite::{params, Connection, OpenFlags};
 use thiserror::Error;
 
 /// Current SQLite schema version of the Hive database.
-pub const HIVE_DB_SCHEMA_VERSION: u32 = 3;
+pub const HIVE_DB_SCHEMA_VERSION: u32 = 4;
 
 /// Maximum number of delta events stored in the replay window.
 const MAX_STORED_EVENTS: i64 = 2_000;
 
 /// Durable result of one Queen project survey.
 ///
-/// The record is keyed by the canonical workspace path and carries the
+/// The record is keyed by the stable `project_id` and carries the
 /// repository fingerprint the summary was built from. Later observation cycles
 /// can reuse the summary while the fingerprint is unchanged instead of paying
 /// for a full re-study after every daemon restart.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectSurveyRecord {
+    /// Stable project world identifier owning this survey.
+    pub project_id: String,
     /// Canonical workspace path the survey belongs to.
     pub workspace_path: String,
     /// Repository fingerprint that the summary describes.
@@ -42,6 +44,8 @@ pub struct ProjectSurveyRecord {
     pub updated_at_ms: i64,
     /// Monotonic revision of the survey record.
     pub revision: u64,
+    /// Whether the survey belongs to a removed/archived project world.
+    pub archived: bool,
 }
 
 /// Typed error returned by [`HiveDatabase`] operations.
@@ -104,23 +108,25 @@ impl HiveDatabase {
         Ok(Self { conn })
     }
 
-    /// Loads the durable survey record for one workspace, if present.
-    pub fn load_project_survey(
+    /// Loads the durable survey record for a project by its stable `project_id`.
+    pub fn load_project_survey_by_id(
         &self,
-        workspace_path: &str,
+        project_id: &str,
     ) -> Result<Option<ProjectSurveyRecord>, HiveDbError> {
         let mut stmt = self.conn.prepare(
-            "SELECT workspace_path, fingerprint, summary, updated_at_ms, revision
+            "SELECT project_id, workspace_path, fingerprint, summary, updated_at_ms, revision, archived
              FROM hive_project_surveys
-             WHERE workspace_path = ?1",
+             WHERE project_id = ?1 AND archived = 0",
         )?;
-        let mut rows = stmt.query_map([workspace_path], |row| {
+        let mut rows = stmt.query_map([project_id], |row| {
             Ok(ProjectSurveyRecord {
-                workspace_path: row.get(0)?,
-                fingerprint: row.get(1)?,
-                summary: row.get(2)?,
-                updated_at_ms: row.get(3)?,
-                revision: row.get::<_, i64>(4)?.max(0) as u64,
+                project_id: row.get(0)?,
+                workspace_path: row.get(1)?,
+                fingerprint: row.get(2)?,
+                summary: row.get(3)?,
+                updated_at_ms: row.get(4)?,
+                revision: row.get::<_, i64>(5)?.max(0) as u64,
+                archived: row.get::<_, i64>(6)? != 0,
             })
         })?;
         match rows.next() {
@@ -130,28 +136,146 @@ impl HiveDatabase {
         }
     }
 
-    /// Inserts or replaces the durable survey record for its workspace.
+    /// Loads the durable non-archived survey record for one workspace path, if present.
+    pub fn load_project_survey(
+        &self,
+        workspace_path: &str,
+    ) -> Result<Option<ProjectSurveyRecord>, HiveDbError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT project_id, workspace_path, fingerprint, summary, updated_at_ms, revision, archived
+             FROM hive_project_surveys
+             WHERE workspace_path = ?1 AND archived = 0
+             LIMIT 1",
+        )?;
+        let mut rows = stmt.query_map([workspace_path], |row| {
+            Ok(ProjectSurveyRecord {
+                project_id: row.get(0)?,
+                workspace_path: row.get(1)?,
+                fingerprint: row.get(2)?,
+                summary: row.get(3)?,
+                updated_at_ms: row.get(4)?,
+                revision: row.get::<_, i64>(5)?.max(0) as u64,
+                archived: row.get::<_, i64>(6)? != 0,
+            })
+        })?;
+        match rows.next() {
+            Some(Ok(record)) => Ok(Some(record)),
+            Some(Err(error)) => Err(HiveDbError::Sqlite(error)),
+            None => Ok(None),
+        }
+    }
+
+    /// Inserts or replaces the durable survey record keyed by `project_id`.
     ///
     /// The stored revision is incremented on every update so callers can detect
     /// a newer survey without comparing the full summary.
     pub fn save_project_survey(&self, record: &ProjectSurveyRecord) -> Result<(), HiveDbError> {
+        let key = if record.project_id.trim().is_empty() {
+            record.workspace_path.as_str()
+        } else {
+            record.project_id.as_str()
+        };
         self.conn.execute(
             "INSERT INTO hive_project_surveys (
-                workspace_path, fingerprint, summary, updated_at_ms, revision
-             ) VALUES (?1, ?2, ?3, ?4, ?5)
-             ON CONFLICT(workspace_path) DO UPDATE SET
+                project_id, workspace_path, fingerprint, summary, updated_at_ms, revision, archived
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(project_id) DO UPDATE SET
+                workspace_path = excluded.workspace_path,
                 fingerprint = excluded.fingerprint,
                 summary = excluded.summary,
                 updated_at_ms = excluded.updated_at_ms,
-                revision = hive_project_surveys.revision + 1",
+                revision = hive_project_surveys.revision + 1,
+                archived = excluded.archived",
             params![
+                key,
                 record.workspace_path.as_str(),
                 record.fingerprint.as_str(),
                 record.summary.as_str(),
                 record.updated_at_ms,
                 record.revision.min(i64::MAX as u64) as i64,
+                i64::from(record.archived),
             ],
         )?;
+        Ok(())
+    }
+
+    /// Marks the survey record for `project_id` as archived so future worlds
+    /// for the same path start fresh without reusing old survey state.
+    pub fn archive_project_survey(&self, project_id: &str) -> Result<(), HiveDbError> {
+        self.conn.execute(
+            "UPDATE hive_project_surveys SET archived = 1 WHERE project_id = ?1",
+            [project_id],
+        )?;
+        Ok(())
+    }
+
+    /// Rebinds legacy workspace-keyed survey records to stable `project_id`s
+    /// and archives any orphaned surveys without a matching registered project.
+    pub fn migrate_surveys_to_projects(
+        &mut self,
+        projects: &[evohime_hive_contract::settings::HiveProject],
+    ) -> Result<(), HiveDbError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT project_id, workspace_path, fingerprint, summary, updated_at_ms, revision, archived
+             FROM hive_project_surveys
+             WHERE archived = 0",
+        )?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok(ProjectSurveyRecord {
+                    project_id: row.get(0)?,
+                    workspace_path: row.get(1)?,
+                    fingerprint: row.get(2)?,
+                    summary: row.get(3)?,
+                    updated_at_ms: row.get(4)?,
+                    revision: row.get::<_, i64>(5)?.max(0) as u64,
+                    archived: row.get::<_, i64>(6)? != 0,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        drop(stmt);
+
+        let tx = self.conn.transaction()?;
+        for record in rows {
+            if let Some(matched) = projects.iter().find(|project| {
+                project.project_id == record.project_id
+                    || evohime_hive_contract::settings::paths_refer_to_same_repo(
+                        &project.path,
+                        &record.workspace_path,
+                    )
+            }) {
+                if record.project_id != matched.project_id
+                    || !evohime_hive_contract::settings::paths_refer_to_same_repo(
+                        &record.workspace_path,
+                        &matched.path,
+                    )
+                {
+                    tx.execute(
+                        "DELETE FROM hive_project_surveys WHERE project_id = ?1",
+                        [record.project_id.as_str()],
+                    )?;
+                    tx.execute(
+                        "INSERT OR REPLACE INTO hive_project_surveys (
+                            project_id, workspace_path, fingerprint, summary, updated_at_ms, revision, archived
+                         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0)",
+                        params![
+                            matched.project_id.as_str(),
+                            matched.path.as_str(),
+                            record.fingerprint.as_str(),
+                            record.summary.as_str(),
+                            record.updated_at_ms,
+                            record.revision.min(i64::MAX as u64) as i64,
+                        ],
+                    )?;
+                }
+            } else {
+                tx.execute(
+                    "UPDATE hive_project_surveys SET archived = 1 WHERE project_id = ?1",
+                    [record.project_id.as_str()],
+                )?;
+            }
+        }
+        tx.commit()?;
         Ok(())
     }
 
@@ -812,13 +936,42 @@ fn migrate_if_needed(conn: &mut Connection, db_path: Option<&Path>) -> Result<()
             created_at_ms INTEGER NOT NULL
         );
         CREATE TABLE IF NOT EXISTS hive_project_surveys (
-            workspace_path TEXT PRIMARY KEY,
+            project_id TEXT PRIMARY KEY,
+            workspace_path TEXT NOT NULL,
             fingerprint TEXT NOT NULL,
             summary TEXT NOT NULL,
             updated_at_ms INTEGER NOT NULL,
-            revision INTEGER NOT NULL
+            revision INTEGER NOT NULL,
+            archived INTEGER NOT NULL DEFAULT 0
         );",
     )?;
+    if current_ver > 0 && current_ver < 4 {
+        let has_project_id: bool = tx
+            .prepare("PRAGMA table_info(hive_project_surveys)")?
+            .query_map([], |row| row.get::<_, String>(1))?
+            .filter_map(Result::ok)
+            .any(|name| name == "project_id");
+        if !has_project_id {
+            tx.execute_batch(
+                "ALTER TABLE hive_project_surveys RENAME TO hive_project_surveys_v3_legacy;
+                 CREATE TABLE hive_project_surveys (
+                     project_id TEXT PRIMARY KEY,
+                     workspace_path TEXT NOT NULL,
+                     fingerprint TEXT NOT NULL,
+                     summary TEXT NOT NULL,
+                     updated_at_ms INTEGER NOT NULL,
+                     revision INTEGER NOT NULL,
+                     archived INTEGER NOT NULL DEFAULT 0
+                 );
+                 INSERT INTO hive_project_surveys (
+                     project_id, workspace_path, fingerprint, summary, updated_at_ms, revision, archived
+                 )
+                 SELECT workspace_path, workspace_path, fingerprint, summary, updated_at_ms, revision, 0
+                 FROM hive_project_surveys_v3_legacy;
+                 DROP TABLE hive_project_surveys_v3_legacy;",
+            )?;
+        }
+    }
     tx.execute(
         "INSERT OR REPLACE INTO hive_schema_meta (key, value) VALUES ('schema_version', ?1)",
         params![HIVE_DB_SCHEMA_VERSION.to_string()],
@@ -963,15 +1116,17 @@ mod tests {
             .is_none());
 
         db.save_project_survey(&ProjectSurveyRecord {
+            project_id: "proj-eva".to_string(),
             workspace_path: workspace.to_string(),
             fingerprint: "commit:clean".to_string(),
             summary: "Первый обзор проекта".to_string(),
             updated_at_ms: 10,
             revision: 1,
+            archived: false,
         })
         .expect("save first");
         let first = db
-            .load_project_survey(workspace)
+            .load_project_survey_by_id("proj-eva")
             .expect("load first")
             .expect("record");
         assert_eq!(first.fingerprint, "commit:clean");
@@ -979,11 +1134,13 @@ mod tests {
         assert_eq!(first.revision, 1);
 
         db.save_project_survey(&ProjectSurveyRecord {
+            project_id: "proj-eva".to_string(),
             workspace_path: workspace.to_string(),
             fingerprint: "commit-2:clean".to_string(),
             summary: "Обновлённый обзор проекта".to_string(),
             updated_at_ms: 20,
             revision: 1,
+            archived: false,
         })
         .expect("save second");
         let second = db
@@ -993,6 +1150,53 @@ mod tests {
         assert_eq!(second.fingerprint, "commit-2:clean");
         assert_eq!(second.summary, "Обновлённый обзор проекта");
         assert_eq!(second.revision, 2);
+    }
+
+    #[test]
+    fn directory_move_preserves_survey_and_reregister_starts_fresh() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut db = HiveDatabase::open(&dir.path().join("hive.db")).expect("open rw");
+        let path_old = dir.path().join("alpha_old").to_string_lossy().into_owned();
+        let path_new = dir.path().join("alpha_new").to_string_lossy().into_owned();
+
+        db.save_project_survey(&ProjectSurveyRecord {
+            project_id: "proj-alpha".to_string(),
+            workspace_path: path_old.clone(),
+            fingerprint: "fp-1".to_string(),
+            summary: "Обзор Alpha".to_string(),
+            updated_at_ms: 100,
+            revision: 1,
+            archived: false,
+        })
+        .expect("save alpha");
+
+        // Перенос каталога: project_id прежний, путь обновлён -> Survey сохраняется.
+        let moved = vec![evohime_hive_contract::settings::HiveProject {
+            project_id: "proj-alpha".to_string(),
+            path: path_new.clone(),
+            name: "Alpha".to_string(),
+            permissions: Default::default(),
+        }];
+        db.migrate_surveys_to_projects(&moved)
+            .expect("migrate moved");
+        let loaded = db
+            .load_project_survey_by_id("proj-alpha")
+            .expect("load moved")
+            .expect("survey preserved");
+        assert_eq!(loaded.workspace_path, path_new);
+        assert_eq!(loaded.summary, "Обзор Alpha");
+
+        // Удаление и повторная регистрация того же checkout с новым project_id.
+        db.archive_project_survey("proj-alpha")
+            .expect("archive old");
+        assert!(db
+            .load_project_survey_by_id("proj-alpha")
+            .expect("archived hidden")
+            .is_none());
+        assert!(db
+            .load_project_survey_by_id("proj-alpha-v2")
+            .expect("new world empty")
+            .is_none());
     }
 
     #[test]

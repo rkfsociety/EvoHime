@@ -98,6 +98,8 @@ pub struct ConversationExecutionContext {
     /// Optional human-readable plan summary shown in `ApprovalRequired` previews
     /// when a delegated child requests a protected action.
     pub child_plan_summary: Option<String>,
+    /// Stable Hive project world identifier owning this task, when known.
+    pub hive_project_id: Option<String>,
 }
 
 /// Coordinates one-shot user approvals for protected agent actions.

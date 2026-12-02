@@ -219,6 +219,19 @@ impl HiveSignalReceiver {
         prompt: String,
         preferred_route_hint: String,
     ) -> Result<String, String> {
+        self.accept_in_project(signal, prompt, preferred_route_hint, None, None)
+            .await
+    }
+
+    /// Accepts a signal and creates one Hive-owned task scoped to a specific project world.
+    pub async fn accept_in_project(
+        &self,
+        signal: EvaPulseSignal,
+        prompt: String,
+        preferred_route_hint: String,
+        workspace_root: Option<String>,
+        project_id: Option<String>,
+    ) -> Result<String, String> {
         let now_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .ok()
@@ -294,8 +307,9 @@ impl HiveSignalReceiver {
             .dispatch_task(HiveTaskDispatchRequest {
                 task_id: task_id.clone(),
                 prompt,
-                workspace_root: None,
-                project_root: None,
+                workspace_root: workspace_root.clone(),
+                project_root: workspace_root,
+                project_id,
                 preferred_route_hint: Some(preferred_route_hint),
             })
             .await

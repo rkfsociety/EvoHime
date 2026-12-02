@@ -450,6 +450,8 @@ message StartTask {
   string reasoning_effort = 14;
   // Original registered Hive project path retained across task worktrees.
   string hive_project_root = 15;
+  // Stable Hive project world identifier owning this task, when known.
+  string hive_project_id = 16;
 }
 
 // Bounded read-only workspace browsing for the native Files surface.
@@ -2006,6 +2008,8 @@ message CommandEnvelope {
     ManageWorktreeLeaseCommand manage_worktree_lease = 296;
     FilterHiveRootTasksCommand filter_hive_root_tasks = 297;
     UpdateProviderConfigCommand update_provider_config = 298;
+    HiveProjectLifecycleCommand hive_project_lifecycle = 299;
+    HiveProjectDetailCommand hive_project_detail = 300;
   }
 }
 
@@ -2099,6 +2103,29 @@ message FilterHiveRootTasksCommand {
   uint32 schema_version = 1;
   string request_id = 2;
   repeated string roots = 3;
+}
+
+// Manages Hive project world registration, updates, and removal with task drain.
+message HiveProjectLifecycleCommand {
+  uint32 schema_version = 1;
+  string request_id = 2;
+  // "register", "update", or "remove".
+  string operation = 3;
+  string project_id = 4;
+  string path = 5;
+  string name = 6;
+  // Optional JSON-encoded HiveProjectPermissions payload.
+  string permissions_json = 7;
+}
+
+// Lazy-detail fetch for agents and system chat scoped to a selected project world.
+message HiveProjectDetailCommand {
+  uint32 schema_version = 1;
+  string request_id = 2;
+  string project_id = 3;
+  bool include_agents = 4;
+  bool include_chat = 5;
+  uint32 chat_limit = 6;
 }
 
 // Applies updated provider settings (endpoints, keys, limits, reset schedules,

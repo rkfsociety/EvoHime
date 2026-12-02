@@ -842,10 +842,34 @@ impl IpcBridge {
             }
         }
         let settings = self.journal.hive_settings().await.unwrap_or_default();
+        let projects = settings
+            .projects()
+            .iter()
+            .map(|project| crate::hive_state::HiveProjectSummary {
+                project_id: project.project_id.clone(),
+                path: project.path.clone(),
+                name: project.name.clone(),
+                permissions: project.permissions,
+                queen: crate::hive_state::HiveQueenState {
+                    status: crate::hive_state::HIVE_QUEEN_IDLE.into(),
+                    name: project.name.clone(),
+                    reason: String::new(),
+                    wake_at_ms: None,
+                },
+                metrics: crate::hive_state::HiveMetrics::default(),
+                active_agents_count: 0,
+                attention_count: 0,
+                daily_cost_nano_usd: None,
+                requests_today: 0,
+                survey_stale: false,
+                last_scanned_at_ms: None,
+            })
+            .collect();
         crate::hive_state::HiveStateSnapshot {
             daily_budget_usd: settings.daily_budget_usd,
             eva_workspace_path: settings.eva_workspace_path().map(str::to_owned),
             project_permissions: settings.project_permissions.clone(),
+            projects,
             hive_provider_profile: settings.hive_provider_profile.clone(),
             hive_model: settings.hive_model.clone(),
             hive_fallback_provider_profile: settings.hive_fallback_provider_profile.clone(),
@@ -1074,6 +1098,178 @@ impl IpcBridge {
         let filtered = self.journal.filter_hive_root_tasks(roots).await;
         serde_json::to_vec(&serde_json::json!({
             "roots": filtered,
+        }))
+        .map_err(|error| error.to_string())
+    }
+
+    pub(super) async fn hive_project_lifecycle(
+        &self,
+        request: &generated::HiveProjectLifecycleCommand,
+    ) -> Result<Vec<u8>, String> {
+        let mut settings = self.journal.hive_settings().await?;
+        let op = request.operation.trim();
+        let permissions: Option<crate::hive_settings::HiveProjectPermissions> =
+            if request.permissions_json.trim().is_empty() {
+                None
+            } else {
+                Some(
+                    serde_json::from_str(&request.permissions_json)
+                        .map_err(|error| format!("invalid permissions_json: {error}"))?,
+                )
+            };
+        let result = match op {
+            "register" => {
+                let perms = permissions.unwrap_or_default();
+                let name = (!request.name.trim().is_empty()).then_some(request.name.as_str());
+                let project = settings
+                    .register_project(&request.path, name, perms)
+                    .map_err(|error| error.to_string())?
+                    .clone();
+                self.journal.save_hive_settings(&settings).await?;
+                self.notify_observation_settings_changed();
+                serde_json::json!({
+                    "accepted": true,
+                    "operation": "register",
+                    "project": project,
+                    "error_code": "",
+                })
+            }
+            "update" => {
+                let path = (!request.path.trim().is_empty()).then_some(request.path.as_str());
+                let name = (!request.name.trim().is_empty()).then_some(request.name.as_str());
+                let project = settings
+                    .update_project(&request.project_id, path, name, permissions)
+                    .map_err(|error| error.to_string())?
+                    .clone();
+                self.journal.save_hive_settings(&settings).await?;
+                self.notify_observation_settings_changed();
+                serde_json::json!({
+                    "accepted": true,
+                    "operation": "update",
+                    "project": project,
+                    "error_code": "",
+                })
+            }
+            "remove" => {
+                let removed = settings.remove_project(&request.project_id);
+                if removed.is_none() {
+                    return serde_json::to_vec(&serde_json::json!({
+                        "accepted": false,
+                        "operation": "remove",
+                        "error_code": format!("unknown project_id: {}", request.project_id),
+                    }))
+                    .map_err(|error| error.to_string());
+                }
+                self.journal.save_hive_settings(&settings).await?;
+                self.notify_observation_settings_changed();
+                serde_json::json!({
+                    "accepted": true,
+                    "operation": "remove",
+                    "project": removed,
+                    "error_code": "",
+                })
+            }
+            other => serde_json::json!({
+                "accepted": false,
+                "operation": other,
+                "error_code": format!("unsupported lifecycle operation: {other}"),
+            }),
+        };
+        serde_json::to_vec(&result).map_err(|error| error.to_string())
+    }
+
+    pub(super) async fn hive_project_detail(
+        &self,
+        request: &generated::HiveProjectDetailCommand,
+    ) -> Result<Vec<u8>, String> {
+        use evohime_hive_contract::HiveJournalProvider as _;
+
+        let settings = self.journal.hive_settings().await.unwrap_or_default();
+        let project = settings.project_by_id(&request.project_id).cloned();
+        let mut active_agents = Vec::new();
+        let mut chat_events = Vec::new();
+        if project.is_some() && (request.include_agents || request.include_chat) {
+            if let Ok(events) = self.journal.replay_events(0, 512).await {
+                let mut seen_children = std::collections::HashMap::<String, crate::hive_state::HiveActiveAgent>::new();
+                for event in events {
+                    if event.event_type == "child.workflow" {
+                        if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&event.payload) {
+                            let event_project = val
+                                .get("project_id")
+                                .and_then(serde_json::Value::as_str);
+                            if event_project != Some(request.project_id.as_str()) {
+                                continue;
+                            }
+                            let Some(child_id) = val
+                                .get("child_task_id")
+                                .and_then(serde_json::Value::as_str)
+                                .map(str::to_owned)
+                            else {
+                                continue;
+                            };
+                            let state = val
+                                .get("state")
+                                .and_then(serde_json::Value::as_str)
+                                .unwrap_or_default();
+                            if state == "running" {
+                                let role = val
+                                    .get("role")
+                                    .and_then(serde_json::Value::as_str)
+                                    .unwrap_or("worker")
+                                    .to_owned();
+                                let display_name = val
+                                    .get("display_name")
+                                    .and_then(serde_json::Value::as_str)
+                                    .map(str::to_owned);
+                                seen_children.insert(
+                                    child_id.clone(),
+                                    crate::hive_state::HiveActiveAgent {
+                                        id: child_id,
+                                        display_name,
+                                        role,
+                                        current_action: "running".into(),
+                                        depth: val
+                                            .get("depth")
+                                            .and_then(serde_json::Value::as_u64)
+                                            .unwrap_or(1) as u8,
+                                        spawned_subagents: 0,
+                                        ceiling: 1,
+                                    },
+                                );
+                            } else {
+                                seen_children.remove(&child_id);
+                            }
+                        }
+                    } else if request.include_chat
+                        && event.event_type.starts_with("hive.")
+                        && chat_events.len() < (request.chat_limit.clamp(1, 200) as usize)
+                    {
+                        if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&event.payload) {
+                            if val.get("project_id").and_then(serde_json::Value::as_str)
+                                == Some(request.project_id.as_str())
+                            {
+                                chat_events.push(serde_json::json!({
+                                    "sequence_id": event.sequence_id,
+                                    "task_id": event.task_id,
+                                    "event_type": event.event_type,
+                                    "payload": val,
+                                    "created_at_ms": event.created_at_ms,
+                                }));
+                            }
+                        }
+                    }
+                }
+                if request.include_agents {
+                    active_agents = seen_children.into_values().take(64).collect();
+                }
+            }
+        }
+        serde_json::to_vec(&serde_json::json!({
+            "project_id": request.project_id,
+            "found": project.is_some(),
+            "project": project,
+            "active_agents": active_agents,
+            "chat_events": chat_events,
         }))
         .map_err(|error| error.to_string())
     }

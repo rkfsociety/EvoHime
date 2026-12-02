@@ -47,6 +47,7 @@ pub(super) async fn handle(state: Arc<Mutex<CoordinatorState>>, command: CoreCom
             prompt,
             workspace_root,
             hive_project_root,
+            hive_project_id,
             preferred_route_hint,
             conversation,
             goal_id,
@@ -94,18 +95,40 @@ pub(super) async fn handle(state: Arc<Mutex<CoordinatorState>>, command: CoreCom
             // исходников из настроек Улья (или в первом добавленном проекте).
             // Откат на `current_dir()` запрещён: у установленного приложения
             // это каталог самой установки.
-            let hive_route = preferred_route_hint.as_deref() == Some("hive");
+            let hive_route = preferred_route_hint.as_deref() == Some("hive")
+                || preferred_route_hint.as_deref() == Some("hive_fallback");
+            let loaded_hive_settings = if hive_route {
+                match &journal {
+                    Some(journal) => journal.hive_settings().await.ok(),
+                    None => None,
+                }
+            } else {
+                None
+            };
+            let resolved_hive_project = loaded_hive_settings.as_ref().and_then(|settings| {
+                hive_project_id
+                    .as_deref()
+                    .and_then(|id| settings.project_by_id(id))
+                    .or_else(|| {
+                        hive_project_root
+                            .as_deref()
+                            .and_then(|p| settings.project_by_path(&p.to_string_lossy()))
+                    })
+                    .or_else(|| {
+                        workspace_root
+                            .as_deref()
+                            .and_then(|p| settings.project_by_path(&p.to_string_lossy()))
+                    })
+                    .or_else(|| settings.projects().first())
+            });
+            let resolved_project_id = hive_project_id
+                .clone()
+                .or_else(|| resolved_hive_project.map(|project| project.project_id.clone()));
             let mut workspace_root = match workspace_root {
                 Some(root) => root,
                 None if hive_route => {
-                    let configured = match &journal {
-                        Some(journal) => journal.hive_settings().await.ok().and_then(|settings| {
-                            settings
-                                .primary_workspace_path()
-                                .map(std::path::PathBuf::from)
-                        }),
-                        None => None,
-                    };
+                    let configured = resolved_hive_project
+                        .map(|project| std::path::PathBuf::from(&project.path));
                     match configured.filter(|path| path.is_dir()) {
                         Some(path) => path,
                         None => {
@@ -528,6 +551,7 @@ pub(super) async fn handle(state: Arc<Mutex<CoordinatorState>>, command: CoreCom
                                     hive_project_root: hive_project_root
                                         .clone()
                                         .or_else(|| Some(workspace_root.clone())),
+                                    hive_project_id: resolved_project_id.clone(),
                                     history: conversation_history.clone(),
                                     continuation_attempt: current_attempt,
                                     defer_completion_event: is_continuation_run,
@@ -1513,6 +1537,7 @@ mod timeout_tests {
                 prompt: "Finish the active goal".into(),
                 workspace_root: Some(workspace),
                 hive_project_root: None,
+                hive_project_id: None,
                 preferred_route_hint: None,
                 conversation: None,
                 goal_id: Some(goal_id.into()),
@@ -1733,6 +1758,7 @@ mod timeout_tests {
                 prompt: "Run failing continuation".into(),
                 workspace_root: Some(workspace),
                 hive_project_root: None,
+                hive_project_id: None,
                 preferred_route_hint: None,
                 conversation: None,
                 goal_id: Some(goal_id.into()),
@@ -1979,6 +2005,7 @@ mod timeout_tests {
                 prompt: "Create a goal and finish it".into(),
                 workspace_root: Some(workspace),
                 hive_project_root: None,
+                hive_project_id: None,
                 preferred_route_hint: None,
                 conversation: None,
                 goal_id: None,

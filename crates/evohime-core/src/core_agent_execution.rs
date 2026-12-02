@@ -95,6 +95,13 @@ fn hive_project_tool_permission(
         "cargo_fmt" => !permissions.edit,
         "git_commit" => !permissions.commit,
         "git_push" => !permissions.push,
+        "eva_workspace_read_file"
+        | "eva_workspace_git_status"
+        | "eva_workspace_git_diff" => !permissions.allow_self_tools || !permissions.read,
+        "eva_workspace_write_file" => !permissions.allow_self_tools || !permissions.edit,
+        "eva_workspace_run_command" => !permissions.allow_self_tools || !permissions.run_commands,
+        "eva_workspace_git_commit" => !permissions.allow_self_tools || !permissions.commit,
+        "eva_workspace_git_push" => !permissions.allow_self_tools || !permissions.push,
         name if name.starts_with("git_") => !matches!(
             name,
             "git_commit"
@@ -116,14 +123,58 @@ fn hive_project_tool_permission(
         return None;
     }
     Some(match tool_name {
-        "write" | "edit" | "file_delete" | "file_move" | "file_copy" | "mkdir" => {
-            Permission::FilesystemWrite
-        }
-        "bash" | "run_script" => Permission::ShellExecute,
+        "write"
+        | "edit"
+        | "file_delete"
+        | "file_move"
+        | "file_copy"
+        | "mkdir"
+        | "eva_workspace_write_file" => Permission::FilesystemWrite,
+        "eva_workspace_read_file" => Permission::FilesystemRead,
+        "eva_workspace_git_status" | "eva_workspace_git_diff" => Permission::GitRead,
+        "bash" | "run_script" | "eva_workspace_run_command" => Permission::ShellExecute,
         "cargo_fmt" => Permission::FilesystemWrite,
         name if name.starts_with("cargo_") => Permission::ShellExecute,
         _ => Permission::GitWrite,
     })
+}
+
+fn check_cross_project_path_isolation(
+    workspace_root: &std::path::Path,
+    input: &serde_json::Value,
+    other_project_roots: &[std::path::PathBuf],
+) -> Result<(), evohime_tool_runtime::ToolError> {
+    if other_project_roots.is_empty() {
+        return Ok(());
+    }
+    let Some(obj) = input.as_object() else {
+        return Ok(());
+    };
+    for key in ["path", "source", "destination", "root", "directory", "cwd"] {
+        let Some(raw) = obj.get(key).and_then(serde_json::Value::as_str) else {
+            continue;
+        };
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let candidate = std::path::Path::new(trimmed);
+        let joined = if candidate.is_absolute() {
+            candidate.to_path_buf()
+        } else {
+            workspace_root.join(candidate)
+        };
+        if let Ok(resolved) = joined.canonicalize() {
+            for blocked in other_project_roots {
+                if resolved.starts_with(blocked) {
+                    return Err(evohime_tool_runtime::ToolError::WorkspaceBoundaryDenied(
+                        evohime_permissions::Permission::FilesystemRead,
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 fn hive_project_read_allowed(
@@ -466,6 +517,7 @@ struct SubagentRunScope<'a> {
     parent_binding: Option<&'a crate::SessionBinding>,
     hive_world: bool,
     hive_project_root: Option<&'a std::path::Path>,
+    hive_project_id: Option<&'a str>,
 }
 
 impl ToolAgent {
@@ -488,6 +540,7 @@ impl ToolAgent {
             parent_binding,
             hive_world,
             hive_project_root,
+            hive_project_id,
         } = scope;
 
         let parsed = evohime_tool_runtime::agent::parse_input(&input)?;
@@ -545,6 +598,7 @@ impl ToolAgent {
         let execution_context = ConversationExecutionContext {
             preferred_route_hint: hive_world.then(|| "hive".to_owned()),
             hive_project_root: hive_project_root.map(std::path::Path::to_path_buf),
+            hive_project_id: hive_project_id.map(str::to_owned),
             history: Vec::new(),
             continuation_attempt: None,
             defer_completion_event: true,
@@ -939,36 +993,45 @@ impl ToolAgent {
             .as_ref()
             .unwrap_or(&workspace_root);
         let project_permission_session =
-            hive_world && execution_context.hive_project_root.is_some();
-        let hive_project_permissions = if project_permission_session {
+            hive_world && (execution_context.hive_project_id.is_some() || execution_context.hive_project_root.is_some());
+        let loaded_hive_settings = if project_permission_session {
             match self.journal.as_ref() {
-                Some(journal) => journal
-                    .hive_settings()
-                    .await
-                    .ok()
-                    .and_then(|settings| {
-                        settings
-                            .project_permissions
-                            .iter()
-                            .find(|(path, _)| {
-                                crate::hive_settings::paths_refer_to_same_repo(
-                                    path,
-                                    &permission_root.to_string_lossy(),
-                                )
-                            })
-                            .map(|(_, permissions)| *permissions)
-                    })
-                    .or_else(|| Some(crate::hive_settings::HiveProjectPermissions::default())),
-                None => Some(crate::hive_settings::HiveProjectPermissions::default()),
+                Some(journal) => journal.hive_settings().await.ok(),
+                None => None,
             }
         } else {
             None
         };
+        let resolved_project_id = execution_context.hive_project_id.clone().or_else(|| {
+            loaded_hive_settings.as_ref().and_then(|settings| {
+                settings
+                    .project_by_path(&permission_root.to_string_lossy())
+                    .map(|project| project.project_id.clone())
+            })
+        });
+        let hive_project_permissions = if project_permission_session {
+            loaded_hive_settings
+                .as_ref()
+                .map(|settings| {
+                    if let Some(ref project_id) = resolved_project_id {
+                        settings.effective_permissions_for_project(project_id)
+                    } else {
+                        settings.effective_permissions_for_path(&permission_root.to_string_lossy())
+                    }
+                })
+                .or_else(|| Some(crate::hive_settings::HiveProjectPermissions::default()))
+        } else {
+            None
+        };
         let effective_hive_permissions = hive_project_permissions.unwrap_or_default();
-        let hive_permissions_configured =
-            hive_world && execution_context.hive_project_root.is_some();
+        let hive_permissions_configured = project_permission_session;
         let enforce_project_permission_session = hive_world && hive_permissions_configured;
-        let owns_permission_session = execution_context.inherited_permission_session_id.is_none();
+        let persistent_project_session = hive_world
+            && execution_context.inherited_permission_session_id.is_none()
+            && resolved_project_id.is_some()
+            && !(execution_context.read_only_subagent && !hive_permissions_configured);
+        let owns_permission_session =
+            execution_context.inherited_permission_session_id.is_none() && !persistent_project_session;
         let run_permission_session_id =
             if let Some(inherited) = execution_context.inherited_permission_session_id {
                 Some(inherited)
@@ -982,7 +1045,10 @@ impl ToolAgent {
                 apply_read_only_subagent_modes(self.tools.permissions(), session_id).await;
                 Some(session_id)
             } else if hive_world {
-                let session_id = uuid::Uuid::new_v4();
+                let session_id = resolved_project_id
+                    .as_deref()
+                    .map(crate::hive_settings::permission_session_uuid_for_project)
+                    .unwrap_or_else(uuid::Uuid::new_v4);
                 let modes = if project_permission_session {
                     Some(effective_hive_permissions)
                         .map(|permissions| {
@@ -1112,6 +1178,7 @@ impl ToolAgent {
             child_allowed_tools,
             inherited_permission_session_id: _,
             child_plan_summary,
+            hive_project_id,
         } = execution_context;
         let session_route_pin = if let Some(binding) = session_binding.as_ref() {
             self.gateway
@@ -1122,8 +1189,10 @@ impl ToolAgent {
         };
         // World boundary: Hive and chat tasks never share memory scopes.
         let hive_world = matches!(preferred_route.as_deref(), Some("hive" | "hive_fallback"));
-        let enforce_project_permission_session = hive_world && hive_project_root.is_some();
-        let project_permission_session = hive_project_root.is_some();
+        let enforce_project_permission_session =
+            hive_world && (hive_project_id.is_some() || hive_project_root.is_some());
+        let project_permission_session =
+            hive_project_id.is_some() || hive_project_root.is_some();
         let pinned_selected_model = session_binding
             .as_ref()
             .and_then(|binding| binding.model.as_deref())
@@ -1170,25 +1239,59 @@ impl ToolAgent {
         } else {
             None
         };
-        let effective_hive_permissions = if project_permission_session {
+        let resolved_project_id = hive_project_id.clone().or_else(|| {
             let project_root = hive_project_root
                 .as_deref()
-                .map(|path| path.to_string_lossy().into_owned());
-            project_root
-                .as_deref()
-                .zip(hive_settings_loaded.as_ref())
-                .and_then(|(project_root, settings)| {
-                    settings
-                        .project_permissions
-                        .iter()
-                        .find(|(path, _)| {
-                            crate::hive_settings::paths_refer_to_same_repo(path, project_root)
-                        })
-                        .map(|(_, permissions)| *permissions)
+                .unwrap_or(&workspace_root)
+                .to_string_lossy();
+            hive_settings_loaded
+                .as_ref()
+                .and_then(|settings| settings.project_by_path(&project_root))
+                .map(|project| project.project_id.clone())
+        });
+        let effective_hive_permissions = if project_permission_session {
+            hive_settings_loaded
+                .as_ref()
+                .map(|settings| {
+                    if let Some(ref project_id) = resolved_project_id {
+                        settings.effective_permissions_for_project(project_id)
+                    } else if let Some(ref project_root) = hive_project_root {
+                        settings.effective_permissions_for_path(&project_root.to_string_lossy())
+                    } else {
+                        crate::hive_settings::HiveProjectPermissions::default()
+                    }
                 })
                 .unwrap_or_default()
         } else {
             crate::hive_settings::HiveProjectPermissions::default()
+        };
+        let other_project_roots: Vec<std::path::PathBuf> = if hive_world {
+            let current_root_str = hive_project_root
+                .as_deref()
+                .unwrap_or(&workspace_root)
+                .to_string_lossy()
+                .into_owned();
+            hive_settings_loaded
+                .as_ref()
+                .map(|settings| {
+                    settings
+                        .projects()
+                        .iter()
+                        .filter(|project| {
+                            resolved_project_id
+                                .as_deref()
+                                .is_none_or(|id| project.project_id != id)
+                                && !crate::hive_settings::paths_refer_to_same_repo(
+                                    &project.path,
+                                    &current_root_str,
+                                )
+                        })
+                        .filter_map(|project| std::path::Path::new(&project.path).canonicalize().ok())
+                        .collect()
+                })
+                .unwrap_or_default()
+        } else {
+            Vec::new()
         };
         let project_read_allowed =
             hive_project_read_allowed(effective_hive_permissions, project_permission_session);
@@ -1196,13 +1299,19 @@ impl ToolAgent {
             .as_ref()
             .and_then(|settings| settings.hive_reasoning_effort.as_deref())
             .and_then(evohime_model_gateway::ReasoningEffort::from_str_opt);
-        let eva_workspace_path = if hive_world && !read_only_subagent {
-            hive_settings_loaded
-                .as_ref()
-                .and_then(|settings| settings.eva_workspace_path().map(str::to_owned))
-        } else {
-            None
-        };
+        let eva_workspace_path =
+            if hive_world && !read_only_subagent && effective_hive_permissions.allow_self_tools {
+                hive_settings_loaded
+                    .as_ref()
+                    .and_then(|settings| settings.eva_workspace_path().map(str::to_owned))
+                    .or_else(|| {
+                        hive_project_root
+                            .as_ref()
+                            .map(|path| path.to_string_lossy().into_owned())
+                    })
+            } else {
+                None
+            };
         let eva_workspace_configured = eva_workspace_path.as_deref().and_then(|path| {
             evohime_tool_runtime::self_development::EvaWorkspace::open(path)
                 .ok()
@@ -2979,6 +3088,7 @@ impl ToolAgent {
                     let context_ref = &context;
                     let task_id_ref = &task_id;
                     let project_root_ref = hive_project_root.as_deref();
+                    let project_id_ref = resolved_project_id.as_deref();
                     let parent_binding_ref = session_binding.as_ref();
                     let cancellation_ref = &cancellation;
                     let parallel_futures = parallel_batch.into_iter().map(
@@ -2989,6 +3099,7 @@ impl ToolAgent {
                                         context: context_ref,
                                         parent_task_id: task_id_ref,
                                         project_root: project_root_ref,
+                                        project_id: project_id_ref,
                                         parent_binding: parent_binding_ref,
                                         hive_world,
                                         events,
@@ -3227,6 +3338,12 @@ impl ToolAgent {
                     recovery::ToolOutcome::from_error(evohime_tool_runtime::ToolError::Execution(
                         reason.to_string(),
                     ))
+                } else if let Err(boundary_err) = check_cross_project_path_isolation(
+                    &context.workspace_root,
+                    &input,
+                    &other_project_roots,
+                ) {
+                    recovery::ToolOutcome::from_error(boundary_err)
                 } else {
                     if call.name == "git_commit" {
                         write_observability_hook(
@@ -3376,6 +3493,7 @@ impl ToolAgent {
                                     parent_binding: session_binding.as_ref(),
                                     hive_world,
                                     hive_project_root: hive_project_root.as_deref(),
+                                    hive_project_id: resolved_project_id.as_deref(),
                                 },
                                 input,
                                 &cancellation,
@@ -3395,6 +3513,7 @@ impl ToolAgent {
                                         context: &context,
                                         parent_task_id: &task_id,
                                         project_root: hive_project_root.as_deref(),
+                                        project_id: resolved_project_id.as_deref(),
                                         parent_binding: session_binding.as_ref(),
                                         hive_world,
                                         events,
@@ -3409,8 +3528,13 @@ impl ToolAgent {
                             result
                         }
                     } else if call.name == evohime_tool_runtime::agent::HIVE_REGISTER_ROLE_NAME {
-                        self.execute_hive_register_role(&context, hive_world, input)
-                            .await
+                        self.execute_hive_register_role(
+                            &context,
+                            hive_world,
+                            resolved_project_id.as_deref(),
+                            input,
+                        )
+                        .await
                     } else if call.name == "memory_search" {
                         let result = async {
                             let journal = self.journal.as_ref().ok_or_else(|| {
@@ -4537,6 +4661,68 @@ mod tests {
             hive_project_tool_permission("git_branch_create", enabled, true),
             Some(Permission::GitWrite)
         );
+        // Self-Tools require allow_self_tools=true in addition to category permissions.
+        assert_eq!(
+            hive_project_tool_permission("eva_workspace_read_file", enabled, true),
+            Some(Permission::FilesystemRead)
+        );
+        assert_eq!(
+            hive_project_tool_permission("eva_workspace_write_file", enabled, true),
+            Some(Permission::FilesystemWrite)
+        );
+        let self_tools_enabled = crate::hive_settings::HiveProjectPermissions {
+            allow_self_tools: true,
+            ..enabled
+        };
+        assert_eq!(
+            hive_project_tool_permission("eva_workspace_read_file", self_tools_enabled, true),
+            None
+        );
+        assert_eq!(
+            hive_project_tool_permission("eva_workspace_write_file", self_tools_enabled, true),
+            None
+        );
+        assert_eq!(
+            hive_project_tool_permission("eva_workspace_run_command", self_tools_enabled, true),
+            None
+        );
+        assert_eq!(
+            hive_project_tool_permission("eva_workspace_git_commit", self_tools_enabled, true),
+            None
+        );
+        assert_eq!(
+            hive_project_tool_permission("eva_workspace_git_push", self_tools_enabled, true),
+            None
+        );
+    }
+
+    #[test]
+    fn cross_project_path_isolation_blocks_other_project_checkouts() {
+        let base = std::env::temp_dir().join(format!("evohime_iso_{}", uuid::Uuid::new_v4()));
+        let proj_a = base.join("proj_a");
+        let proj_b = base.join("proj_b");
+        std::fs::create_dir_all(&proj_a).expect("create proj_a");
+        std::fs::create_dir_all(&proj_b).expect("create proj_b");
+        let secret = proj_b.join("secret.txt");
+        std::fs::write(&secret, "top secret").expect("write secret");
+        let own_file = proj_a.join("own.txt");
+        std::fs::write(&own_file, "ok").expect("write own");
+
+        let blocked = vec![proj_b.canonicalize().expect("canon b")];
+        assert!(check_cross_project_path_isolation(
+            &proj_a,
+            &serde_json::json!({ "path": secret.to_string_lossy() }),
+            &blocked
+        )
+        .is_err());
+        assert!(check_cross_project_path_isolation(
+            &proj_a,
+            &serde_json::json!({ "path": "own.txt" }),
+            &blocked
+        )
+        .is_ok());
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[tokio::test]

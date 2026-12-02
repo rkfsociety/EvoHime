@@ -85,6 +85,9 @@ pub struct HiveTaskDispatchRequest {
     /// Original registered project root, retained when `workspace_root` becomes a task worktree.
     #[serde(default)]
     pub project_root: Option<String>,
+    /// Stable project world identifier owning this Hive task, when known.
+    #[serde(default)]
+    pub project_id: Option<String>,
     /// Isolated route hint (for example, `"hive"` or `"hive_fallback"`).
     pub preferred_route_hint: Option<String>,
 }

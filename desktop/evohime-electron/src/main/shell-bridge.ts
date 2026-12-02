@@ -1222,6 +1222,51 @@ function dispatch(
       return accepted(client.send({ setHiveSetting: { schemaVersion: 1, requestId: '', key, value } }))
     }
 
+    case 'core.hiveProjectLifecycle': {
+      const record = asRecord(payload)
+      const operation = asBoundedString(record['operation'], 32)
+      const projectId = record['projectId'] === undefined ? '' : (asBoundedString(record['projectId'], 128) ?? '')
+      const path = record['path'] === undefined ? '' : (asBoundedString(record['path'], 4_096) ?? '')
+      const name = record['name'] === undefined ? '' : (asBoundedString(record['name'], 256) ?? '')
+      const permissionsJson = record['permissionsJson'] === undefined ? '' : (asBoundedString(record['permissionsJson'], 4_096) ?? '')
+      if (operation === null || !['register', 'update', 'remove'].includes(operation)) {
+        return failure('invalid-payload', 'Некорректная операция управления проектом Улья.')
+      }
+      log('info', 'shell.command_forwarded', { command })
+      return accepted(client.send({
+        hiveProjectLifecycle: {
+          schemaVersion: 1,
+          requestId: '',
+          operation,
+          projectId,
+          path,
+          name,
+          permissionsJson
+        }
+      }))
+    }
+
+    case 'core.hiveProjectDetail': {
+      const record = asRecord(payload)
+      const projectId = asBoundedString(record['projectId'], 128)
+      if (projectId === null || projectId.trim().length === 0) {
+        return failure('invalid-payload', 'Некорректный идентификатор проекта Улья.')
+      }
+      const includeAgents = record['includeAgents'] !== false
+      const includeChat = record['includeChat'] !== false
+      const chatLimit = record['chatLimit'] === undefined ? 50 : (asBoundedNumber(record['chatLimit'], 200) ?? 50)
+      return accepted(client.send({
+        hiveProjectDetail: {
+          schemaVersion: 1,
+          requestId: '',
+          projectId,
+          includeAgents,
+          includeChat,
+          chatLimit
+        }
+      }))
+    }
+
     case 'core.listSkills': {
       const value = asRecord(payload)
       const workspacePath = asBoundedString(value['workspacePath'])

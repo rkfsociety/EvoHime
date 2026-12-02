@@ -1593,6 +1593,8 @@ export const RENDERER_COMMANDS = [
   'core.setEvaWorkspacePath',
   'core.validateEvaWorkspacePath',
   'core.setHiveSetting',
+  'core.hiveProjectLifecycle',
+  'core.hiveProjectDetail',
   'core.stopTask',
   'core.resolveApproval',
   'core.resolveRoutingDecision',
@@ -2034,6 +2036,19 @@ export interface CommandPayloads {
   'core.setEvaWorkspacePath': { path: string }
   'core.validateEvaWorkspacePath': { path: string }
   'core.setHiveSetting': { key: string; value: string; provider?: string }
+  'core.hiveProjectLifecycle': {
+    operation: 'register' | 'update' | 'remove'
+    projectId?: string
+    path?: string
+    name?: string
+    permissionsJson?: string
+  }
+  'core.hiveProjectDetail': {
+    projectId: string
+    includeAgents?: boolean
+    includeChat?: boolean
+    chatLimit?: number
+  }
   'core.stopTask': { taskId: string }
   'core.resolveApproval': { approvalId: string; granted: boolean; idempotencyKey?: string; rejectionReason?: string; cancel?: boolean }
   'core.resolveRoutingDecision': { traceId: string; approve: boolean }
@@ -2629,6 +2644,8 @@ export interface CommandResults {
   'core.setEvaWorkspacePath': { accepted: boolean }
   'core.validateEvaWorkspacePath': { accepted: boolean }
   'core.setHiveSetting': { accepted: boolean }
+  'core.hiveProjectLifecycle': { accepted: boolean }
+  'core.hiveProjectDetail': { accepted: boolean }
   'core.stopTask': { accepted: boolean }
   'core.resolveApproval': { accepted: boolean }
   'core.resolveRoutingDecision': { accepted: boolean }

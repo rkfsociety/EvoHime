@@ -28,7 +28,6 @@ use serde::{Deserialize, Serialize};
 
 /// Per-project permissions configured by the user in the Hive dashboard.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct HiveProjectPermissions {
     /// Allow agents to read project files and Git history.
     #[serde(default = "default_project_read")]
@@ -45,6 +44,12 @@ pub struct HiveProjectPermissions {
     /// Allow agents to publish commits to a configured Git remote.
     #[serde(default)]
     pub push: bool,
+    /// Allow agents in this project to use Self-Tools (`eva_workspace_*`).
+    #[serde(default)]
+    pub allow_self_tools: bool,
+    /// Allow Pulse autonomous cycles to observe and schedule tasks for this project.
+    #[serde(default)]
+    pub allow_autonomous_pulse: bool,
 }
 
 fn default_project_read() -> bool {
@@ -59,12 +64,32 @@ impl Default for HiveProjectPermissions {
             run_commands: false,
             commit: false,
             push: false,
+            allow_self_tools: false,
+            allow_autonomous_pulse: false,
         }
     }
 }
 
+/// Registered project world owned by its own Queen in the Hive.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HiveProject {
+    /// Stable project world identifier assigned on registration.
+    pub project_id: String,
+    /// Canonical absolute path to the project checkout or directory.
+    pub path: String,
+    /// Human-readable display name shown in the Hive UI.
+    #[serde(default)]
+    pub name: String,
+    /// Per-project permissions, Self-Tools access, and autonomous Pulse opt-in.
+    #[serde(default)]
+    pub permissions: HiveProjectPermissions,
+}
+
+/// Maximum number of registered projects allowed in [`HiveSettings`].
+pub const MAX_HIVE_PROJECTS_HARD_LIMIT: usize = 256;
+
 /// Version of the persisted [`HiveSettings`] contract.
-pub const HIVE_SETTINGS_SCHEMA_VERSION: u32 = 2;
+pub const HIVE_SETTINGS_SCHEMA_VERSION: u32 = 3;
 /// Default per-worker sub-agent ceiling.
 pub const DEFAULT_MAX_SUBAGENTS_PER_WORKER: u32 = 16;
 /// Default number of sub-agents a worker may keep in flight.
@@ -144,7 +169,6 @@ pub struct HiveProviderRouteSettings {
 
 /// Safety ceiling for queen-driven sub-agent fan-out.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct HiveSettings {
     /// Version of the persisted settings contract.
     #[serde(default = "default_schema_version")]
@@ -180,6 +204,9 @@ pub struct HiveSettings {
     /// Explicit per-project permission overrides, keyed by validated checkout path.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub project_permissions: std::collections::BTreeMap<String, HiveProjectPermissions>,
+    /// Registered Hive project worlds, each with a stable `project_id` and its own Queen.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub projects: Vec<HiveProject>,
     /// Optional isolated provider profile for Hive (e.g. `"literouter"`, `"rout"`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hive_provider_profile: Option<String>,
@@ -241,6 +268,9 @@ pub struct HiveSettings {
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub hive_fallback_provider_configs:
         std::collections::BTreeMap<String, HiveProviderRouteSettings>,
+    /// Preserved unknown fields for forward-compatibility across schema versions.
+    #[serde(flatten, default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub unknown_fields: std::collections::BTreeMap<String, serde_json::Value>,
 }
 
 fn default_schema_version() -> u32 {
@@ -277,6 +307,7 @@ impl Default for HiveSettings {
             eva_workspace_path: None,
             watched_repositories: Vec::new(),
             project_permissions: std::collections::BTreeMap::new(),
+            projects: Vec::new(),
             hive_provider_profile: None,
             hive_model: None,
             hive_fallback_provider_profile: None,
@@ -298,6 +329,7 @@ impl Default for HiveSettings {
             hive_context_compression_tokens: None,
             hive_provider_configs: std::collections::BTreeMap::new(),
             hive_fallback_provider_configs: std::collections::BTreeMap::new(),
+            unknown_fields: std::collections::BTreeMap::new(),
         }
     }
 }
@@ -533,7 +565,7 @@ impl HiveSettings {
         for path in &self.watched_repositories {
             validate_project_directory(path)?;
         }
-        if self.project_permissions.len() > 256
+        if self.project_permissions.len() > MAX_HIVE_PROJECTS_HARD_LIMIT
             || self.project_permissions.keys().any(|path| {
                 path.trim() != path
                     || path.len() > 4_096
@@ -543,6 +575,37 @@ impl HiveSettings {
             return Err(HiveSettingsError::InvalidEvaWorkspace(
                 "project permission paths must be bounded absolute paths".into(),
             ));
+        }
+        if self.projects.len() > MAX_HIVE_PROJECTS_HARD_LIMIT {
+            return Err(HiveSettingsError::InvalidEvaWorkspace(format!(
+                "registered project count {} exceeds limit {MAX_HIVE_PROJECTS_HARD_LIMIT}",
+                self.projects.len()
+            )));
+        }
+        let mut seen_ids = std::collections::BTreeSet::new();
+        for (idx, project) in self.projects.iter().enumerate() {
+            let trimmed_id = project.project_id.trim();
+            if trimmed_id.is_empty() || trimmed_id != project.project_id || trimmed_id.len() > 128
+            {
+                return Err(HiveSettingsError::InvalidEvaWorkspace(
+                    "project_id must be a bounded non-empty identifier".into(),
+                ));
+            }
+            if !seen_ids.insert(trimmed_id) {
+                return Err(HiveSettingsError::InvalidEvaWorkspace(format!(
+                    "duplicate project_id: {trimmed_id}"
+                )));
+            }
+            validate_project_directory(&project.path)?;
+            if self.projects[..idx]
+                .iter()
+                .any(|other| paths_refer_to_same_repo(&other.path, &project.path))
+            {
+                return Err(HiveSettingsError::InvalidEvaWorkspace(format!(
+                    "duplicate project path: {}",
+                    project.path
+                )));
+            }
         }
         Ok(())
     }
@@ -589,15 +652,228 @@ impl HiveSettings {
         all
     }
 
-    /// Returns the primary project path, falling back to Eva's optional
-    /// self-development checkout only when no ordinary project is configured.
-    pub fn primary_workspace_path(&self) -> Option<&str> {
-        self.watched_repositories
-            .first()
-            .map(String::as_str)
+    /// Returns all registered project worlds configured in the Hive.
+    pub fn projects(&self) -> &[HiveProject] {
+        &self.projects
+    }
+
+    /// Finds a registered project by its stable `project_id`.
+    pub fn project_by_id(&self, project_id: &str) -> Option<&HiveProject> {
+        let target = project_id.trim();
+        if target.is_empty() {
+            return None;
+        }
+        self.projects
+            .iter()
+            .find(|project| project.project_id == target)
+    }
+
+    /// Finds a registered project whose canonical checkout matches `path`.
+    pub fn project_by_path(&self, path: &str) -> Option<&HiveProject> {
+        let canonical = canonicalize_project_path(path);
+        self.projects.iter().find(|project| {
+            paths_refer_to_same_repo(&project.path, path)
+                || (!canonical.is_empty() && paths_refer_to_same_repo(&project.path, &canonical))
+        })
+    }
+
+    /// Returns the effective permissions for a registered `project_id`, falling
+    /// back to safe read-only defaults when unknown.
+    pub fn effective_permissions_for_project(&self, project_id: &str) -> HiveProjectPermissions {
+        self.project_by_id(project_id)
+            .map(|project| project.permissions)
+            .unwrap_or_default()
+    }
+
+    /// Returns the effective permissions for a checkout path, checking registered
+    /// `projects` first and falling back to legacy `project_permissions`.
+    pub fn effective_permissions_for_path(&self, path: &str) -> HiveProjectPermissions {
+        if let Some(project) = self.project_by_path(path) {
+            return project.permissions;
+        }
+        self.project_permissions
+            .iter()
+            .find(|(key, _)| paths_refer_to_same_repo(key, path))
+            .map(|(_, permissions)| *permissions)
+            .unwrap_or_default()
+    }
+
+    /// Registers a new project world after validating and canonicalizing its path.
+    pub fn register_project(
+        &mut self,
+        path: &str,
+        name: Option<&str>,
+        permissions: HiveProjectPermissions,
+    ) -> Result<&HiveProject, HiveSettingsError> {
+        validate_project_directory(path)?;
+        let canonical = canonicalize_project_path(path);
+        if self
+            .projects
+            .iter()
+            .any(|existing| paths_refer_to_same_repo(&existing.path, &canonical))
+        {
+            return Err(HiveSettingsError::InvalidEvaWorkspace(format!(
+                "project already registered: {canonical}"
+            )));
+        }
+        if self.projects.len() >= MAX_HIVE_PROJECTS_HARD_LIMIT {
+            return Err(HiveSettingsError::InvalidEvaWorkspace(format!(
+                "registered project count exceeds limit {MAX_HIVE_PROJECTS_HARD_LIMIT}"
+            )));
+        }
+        let resolved_name = name
             .map(str::trim)
-            .filter(|path| !path.is_empty())
-            .or_else(|| self.eva_workspace_path())
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| default_project_name(&canonical));
+        let project = HiveProject {
+            project_id: uuid::Uuid::new_v4().to_string(),
+            path: canonical,
+            name: resolved_name,
+            permissions,
+        };
+        self.projects.push(project);
+        self.sync_legacy_fields_from_projects();
+        self.projects
+            .last()
+            .ok_or_else(|| HiveSettingsError::Serialization("registered project missing".into()))
+    }
+
+    /// Updates an existing registered project's path, display name, or permissions.
+    pub fn update_project(
+        &mut self,
+        project_id: &str,
+        path: Option<&str>,
+        name: Option<&str>,
+        permissions: Option<HiveProjectPermissions>,
+    ) -> Result<&HiveProject, HiveSettingsError> {
+        let target_idx = self
+            .projects
+            .iter()
+            .position(|project| project.project_id == project_id.trim())
+            .ok_or_else(|| {
+                HiveSettingsError::InvalidEvaWorkspace(format!(
+                    "unknown project_id: {project_id}"
+                ))
+            })?;
+        if let Some(new_path) = path {
+            validate_project_directory(new_path)?;
+            let canonical = canonicalize_project_path(new_path);
+            if self
+                .projects
+                .iter()
+                .enumerate()
+                .any(|(idx, existing)| {
+                    idx != target_idx && paths_refer_to_same_repo(&existing.path, &canonical)
+                })
+            {
+                return Err(HiveSettingsError::InvalidEvaWorkspace(format!(
+                    "duplicate project path: {canonical}"
+                )));
+            }
+            self.projects[target_idx].path = canonical;
+        }
+        if let Some(new_name) = name {
+            let trimmed = new_name.trim();
+            self.projects[target_idx].name = if trimmed.is_empty() {
+                default_project_name(&self.projects[target_idx].path)
+            } else {
+                trimmed.to_owned()
+            };
+        }
+        if let Some(new_permissions) = permissions {
+            self.projects[target_idx].permissions = new_permissions;
+        }
+        self.sync_legacy_fields_from_projects();
+        Ok(&self.projects[target_idx])
+    }
+
+    /// Removes a registered project world by `project_id`, returning it if found.
+    pub fn remove_project(&mut self, project_id: &str) -> Option<HiveProject> {
+        let idx = self
+            .projects
+            .iter()
+            .position(|project| project.project_id == project_id.trim())?;
+        let removed = self.projects.remove(idx);
+        self.sync_legacy_fields_from_projects();
+        Some(removed)
+    }
+
+    /// Keeps legacy `watched_repositories` and `project_permissions` fields in sync
+    /// with `projects` so older readers observe consistent metadata.
+    pub fn sync_legacy_fields_from_projects(&mut self) {
+        let eva = self.eva_workspace_path().map(str::to_owned);
+        self.watched_repositories = self
+            .projects
+            .iter()
+            .filter(|project| {
+                !eva.as_deref()
+                    .is_some_and(|eva_path| paths_refer_to_same_repo(&project.path, eva_path))
+            })
+            .map(|project| project.path.clone())
+            .collect();
+        self.project_permissions = self
+            .projects
+            .iter()
+            .map(|project| (project.path.clone(), project.permissions))
+            .collect();
+    }
+
+    /// Idempotently migrates legacy `eva_workspace_path`, `watched_repositories`,
+    /// and `project_permissions` entries into [`Self::projects`].
+    pub fn migrate_legacy_projects(&mut self, source_schema_version: u32) {
+        let mut add_if_missing = |raw_path: &str, is_eva_checkout: bool| {
+            let trimmed = raw_path.trim();
+            if trimmed.is_empty() {
+                return;
+            }
+            let canonical = canonicalize_project_path(trimmed);
+            if self.projects.iter().any(|existing| {
+                paths_refer_to_same_repo(&existing.path, trimmed)
+                    || paths_refer_to_same_repo(&existing.path, &canonical)
+            }) {
+                return;
+            }
+            if self.projects.len() >= MAX_HIVE_PROJECTS_HARD_LIMIT {
+                return;
+            }
+            let mut perms = self
+                .project_permissions
+                .iter()
+                .find(|(key, _)| {
+                    paths_refer_to_same_repo(key, trimmed)
+                        || paths_refer_to_same_repo(key, &canonical)
+                })
+                .map(|(_, value)| *value)
+                .unwrap_or_default();
+            if is_eva_checkout && source_schema_version < HIVE_SETTINGS_SCHEMA_VERSION {
+                perms.allow_self_tools = true;
+                perms.allow_autonomous_pulse = self.proactive_evolution_enabled;
+            } else if !is_eva_checkout && source_schema_version < HIVE_SETTINGS_SCHEMA_VERSION {
+                perms.allow_self_tools = false;
+                perms.allow_autonomous_pulse = false;
+            }
+            let target_path = if canonical.is_empty() {
+                trimmed.to_owned()
+            } else {
+                canonical
+            };
+            self.projects.push(HiveProject {
+                project_id: uuid::Uuid::new_v4().to_string(),
+                name: default_project_name(&target_path),
+                path: target_path,
+                permissions: perms,
+            });
+        };
+
+        if let Some(eva_path) = self.eva_workspace_path().map(str::to_owned) {
+            add_if_missing(&eva_path, true);
+        }
+        let repos = self.watched_repositories.clone();
+        for repo in repos {
+            add_if_missing(&repo, false);
+        }
+        self.schema_version = HIVE_SETTINGS_SCHEMA_VERSION;
     }
 
     /// Returns the effective per-worker ceiling.
@@ -691,12 +967,13 @@ impl HiveSettings {
     }
 
     /// Parses and validates settings loaded from durable storage, keeping
-    /// `eva_workspace_path` separate from `watched_repositories` and migrating
-    /// legacy single-list records where `eva_workspace_path` was stored inside
-    /// `watched_repositories`.
+    /// `eva_workspace_path` separate from `watched_repositories`, migrating
+    /// legacy single-list records and v1/v2 `watched_repositories` +
+    /// `eva_workspace_path` entries into `projects`.
     pub fn from_json(bytes: &[u8]) -> Result<Self, HiveSettingsError> {
         let mut value: serde_json::Value = serde_json::from_slice(bytes)
             .map_err(|error| HiveSettingsError::Serialization(error.to_string()))?;
+        let mut source_schema_version = HIVE_SETTINGS_SCHEMA_VERSION;
         if let Some(map) = value.as_object_mut() {
             let has_eva_key = map.contains_key("eva_workspace_path");
             if !has_eva_key {
@@ -716,8 +993,6 @@ impl HiveSettings {
                     }
                 }
             }
-        }
-        if let Some(map) = value.as_object_mut() {
             if let Some(legacy_interval) = map.remove("pulse_interval_secs") {
                 if !map.contains_key("llm_dispatch_interval_secs") {
                     if let Some(secs) = legacy_interval.as_u64() {
@@ -732,11 +1007,12 @@ impl HiveSettings {
                     }
                 }
             }
-            if map
+            source_schema_version = map
                 .get("schema_version")
                 .and_then(serde_json::Value::as_u64)
-                == Some(1)
-            {
+                .map(|v| v as u32)
+                .unwrap_or(1);
+            if source_schema_version > 0 && source_schema_version < HIVE_SETTINGS_SCHEMA_VERSION {
                 map.insert(
                     "schema_version".to_owned(),
                     serde_json::json!(HIVE_SETTINGS_SCHEMA_VERSION),
@@ -750,6 +1026,9 @@ impl HiveSettings {
                 .watched_repositories
                 .retain(|repo| !paths_refer_to_same_repo(repo, &eva_path));
         }
+        if source_schema_version < HIVE_SETTINGS_SCHEMA_VERSION {
+            settings.migrate_legacy_projects(source_schema_version);
+        }
         settings.validate()?;
         Ok(settings)
     }
@@ -759,6 +1038,7 @@ impl HiveSettings {
         serde_json::json!({
             "schema_version": HIVE_SETTINGS_SCHEMA_VERSION,
             "fields": [
+                {"name": "projects", "type": "list_of_registered_project_worlds", "default": []},
                 {"name": "project_permissions", "type": "map_of_project_path_to_explicit_permissions", "default": {}},
                 {"name": "max_subagents_per_worker", "type": "u32", "zero": "unbounded_up_to_total"},
                 {"name": "max_parallel_subagents", "type": "u32", "zero": "unbounded_up_to_worker_ceiling"},
@@ -789,6 +1069,54 @@ impl HiveSettings {
         .to_string()
         .into_bytes()
     }
+}
+
+/// Fixed namespace UUID used to derive deterministic per-project permission session IDs.
+const HIVE_PROJECT_SESSION_NAMESPACE: uuid::Uuid =
+    uuid::Uuid::from_u128(0x4556_4f48_494d_4500_4849_5645_5052_4f4a);
+
+/// Derives a stable permission session ID from a project's `project_id`.
+///
+/// Moving a project directory preserves `project_id`, so its permission session
+/// and grants remain intact across directory moves.
+pub fn permission_session_uuid_for_project(project_id: &str) -> uuid::Uuid {
+    uuid::Uuid::new_v5(
+        &HIVE_PROJECT_SESSION_NAMESPACE,
+        project_id.trim().as_bytes(),
+    )
+}
+
+/// Normalizes a project directory path into a canonical absolute form without
+/// Windows UNC verbatim (`\\?\`) prefixes when possible.
+pub fn canonicalize_project_path(path: &str) -> String {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    match std::fs::canonicalize(trimmed) {
+        Ok(canonical) => {
+            let rendered = canonical.to_string_lossy();
+            if let Some(stripped) = rendered.strip_prefix(r"\\?\UNC\") {
+                format!(r"\\{stripped}")
+            } else if let Some(stripped) = rendered.strip_prefix(r"\\?\") {
+                stripped.to_owned()
+            } else {
+                rendered.into_owned()
+            }
+        }
+        Err(_) => trimmed.to_owned(),
+    }
+}
+
+/// Derives a default human-readable project name from the final path segment.
+pub fn default_project_name(path: &str) -> String {
+    std::path::Path::new(path.trim())
+        .file_name()
+        .and_then(|name| name.to_str())
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| path.trim().to_owned())
 }
 
 /// Compares two repository paths for equality after normalizing slashes,
@@ -1006,3 +1334,161 @@ impl std::fmt::Display for HiveSettingsError {
 }
 
 impl std::error::Error for HiveSettingsError {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "evohime_hive_contract_{name}_{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        dir
+    }
+
+    fn init_git_dir(dir: &std::path::Path) {
+        let output = std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(dir)
+            .output()
+            .expect("run git init");
+        assert!(output.status.success(), "git init failed");
+    }
+
+    #[test]
+    fn v2_settings_migration_preserves_old_capabilities_and_is_idempotent() {
+        let eva_dir = temp_dir("eva");
+        init_git_dir(&eva_dir);
+        let watched_dir = temp_dir("watched");
+        let eva_str = eva_dir.to_string_lossy().to_string();
+        let watched_str = watched_dir.to_string_lossy().to_string();
+
+        let v2_json = serde_json::json!({
+            "schema_version": 2,
+            "max_subagents_per_worker": 8,
+            "max_parallel_subagents": 2,
+            "max_total_subagents_per_workflow": 32,
+            "eva_workspace_path": eva_str,
+            "watched_repositories": [watched_str],
+            "proactive_evolution_enabled": true,
+            "project_permissions": {
+                watched_str.clone(): {
+                    "read": true,
+                    "edit": true,
+                    "run_commands": false,
+                    "commit": false,
+                    "push": false
+                }
+            }
+        });
+        let raw = serde_json::to_vec(&v2_json).expect("serialize v2");
+        let mut settings = HiveSettings::from_json(&raw).expect("migrate v2");
+
+        assert_eq!(settings.schema_version, HIVE_SETTINGS_SCHEMA_VERSION);
+        assert_eq!(settings.projects.len(), 2);
+
+        let eva_project = settings
+            .project_by_path(&eva_str)
+            .expect("eva project migrated");
+        assert!(eva_project.permissions.allow_self_tools);
+        assert!(eva_project.permissions.allow_autonomous_pulse);
+
+        let watched_project = settings
+            .project_by_path(&watched_str)
+            .expect("watched project migrated");
+        assert!(watched_project.permissions.read);
+        assert!(watched_project.permissions.edit);
+        assert!(!watched_project.permissions.allow_self_tools);
+        assert!(!watched_project.permissions.allow_autonomous_pulse);
+
+        // Idempotency: migrating again does not duplicate projects or change IDs.
+        let ids_before: Vec<String> = settings
+            .projects
+            .iter()
+            .map(|p| p.project_id.clone())
+            .collect();
+        settings.migrate_legacy_projects(2);
+        let ids_after: Vec<String> = settings
+            .projects
+            .iter()
+            .map(|p| p.project_id.clone())
+            .collect();
+        assert_eq!(ids_before, ids_after);
+
+        let _ = std::fs::remove_dir_all(&eva_dir);
+        let _ = std::fs::remove_dir_all(&watched_dir);
+    }
+
+    #[test]
+    fn v2_settings_with_proactive_disabled_keeps_autonomous_pulse_off() {
+        let eva_dir = temp_dir("eva_no_pulse");
+        init_git_dir(&eva_dir);
+        let eva_str = eva_dir.to_string_lossy().to_string();
+
+        let v2_json = serde_json::json!({
+            "schema_version": 2,
+            "max_subagents_per_worker": 8,
+            "max_parallel_subagents": 2,
+            "max_total_subagents_per_workflow": 32,
+            "eva_workspace_path": eva_str,
+            "proactive_evolution_enabled": false
+        });
+        let raw = serde_json::to_vec(&v2_json).expect("serialize v2");
+        let settings = HiveSettings::from_json(&raw).expect("migrate v2");
+        let eva_project = settings
+            .project_by_path(&eva_str)
+            .expect("eva project migrated");
+        assert!(eva_project.permissions.allow_self_tools);
+        assert!(!eva_project.permissions.allow_autonomous_pulse);
+
+        let _ = std::fs::remove_dir_all(&eva_dir);
+    }
+
+    #[test]
+    fn forward_compat_preserves_unknown_fields() {
+        let payload = serde_json::json!({
+            "schema_version": HIVE_SETTINGS_SCHEMA_VERSION,
+            "max_subagents_per_worker": 4,
+            "max_parallel_subagents": 2,
+            "max_total_subagents_per_workflow": 16,
+            "future_flag": "keep_me"
+        });
+        let raw = serde_json::to_vec(&payload).expect("serialize");
+        let settings = HiveSettings::from_json(&raw).expect("parse with unknown field");
+        let roundtrip = settings.to_json().expect("re-serialize");
+        let reparsed: serde_json::Value = serde_json::from_slice(&roundtrip).expect("value");
+        assert_eq!(reparsed["future_flag"], serde_json::json!("keep_me"));
+    }
+
+    #[test]
+    fn register_and_update_project_preserves_id_and_rejects_duplicates() {
+        let dir_a = temp_dir("proj_a");
+        let dir_b = temp_dir("proj_b");
+        let path_a = dir_a.to_string_lossy().to_string();
+        let path_b = dir_b.to_string_lossy().to_string();
+
+        let mut settings = HiveSettings::default();
+        let id = settings
+            .register_project(&path_a, Some("Alpha"), HiveProjectPermissions::default())
+            .expect("register")
+            .project_id
+            .clone();
+
+        // Duplicate checkout path is rejected.
+        assert!(settings
+            .register_project(&path_a, Some("Dup"), HiveProjectPermissions::default())
+            .is_err());
+
+        // Moving directory updates path while preserving project_id.
+        let updated = settings
+            .update_project(&id, Some(&path_b), None, None)
+            .expect("update path");
+        assert_eq!(updated.project_id, id);
+        assert!(paths_refer_to_same_repo(&updated.path, &path_b));
+
+        let _ = std::fs::remove_dir_all(&dir_a);
+        let _ = std::fs::remove_dir_all(&dir_b);
+    }
+}

@@ -400,6 +400,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 prompt,
                 workspace_root: Some(workspace_root),
                 hive_project_root: None,
+                hive_project_id: None,
                 preferred_route_hint: None,
                 conversation: None,
                 goal_id: None,

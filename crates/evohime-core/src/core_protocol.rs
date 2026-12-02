@@ -53,6 +53,8 @@ pub enum CoreCommand {
         workspace_root: Option<PathBuf>,
         /// Original Hive project path preserved across detached task worktrees.
         hive_project_root: Option<PathBuf>,
+        /// Stable Hive project world identifier owning this task, when known.
+        hive_project_id: Option<String>,
         /// Подсказка для выбора модели/маршрута; runtime проверяет её сам.
         preferred_route_hint: Option<String>,
         /// Conversation history scope for chat-submitted tasks.
