@@ -35,7 +35,16 @@ $releasePages = Invoke-WithRetry -FailureMessage 'Не удалось получ
     }
     return ,@($jsonText | ConvertFrom-Json)
 }
-$releases = @($releasePages | ForEach-Object { $_ })
+function Flatten-ReleasePages($value) {
+    foreach ($item in @($value)) {
+        if ($item -is [System.Array]) {
+            Flatten-ReleasePages $item
+        } elseif ($null -ne $item) {
+            $item
+        }
+    }
+}
+$releases = @(Flatten-ReleasePages $releasePages)
 
 function Parse-Version([string]$value) {
     if ($value -notmatch '^\d+\.\d+\.\d+$') { return $null }
