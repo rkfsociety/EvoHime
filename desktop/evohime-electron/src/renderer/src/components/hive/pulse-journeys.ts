@@ -494,7 +494,7 @@ export function buildJourney(
 export function stepPulseJourneys(
   state: PulseJourneyState,
   world: HoneycombWorldState,
-  layout: PulseCityLayout,
+  layout: PulseCityLayout | readonly PulseCityLayout[],
   dtSec: number,
   timeScale: number,
   options: {
@@ -504,6 +504,7 @@ export function stepPulseJourneys(
     readonly routes?: ClusterAccessRoutes
   } = {}
 ): readonly string[] {
+  const layouts = Array.isArray(layout) ? layout : [layout]
   const arrivals: string[] = []
   if (world.paused) {
     state.journeys.clear()
@@ -523,8 +524,17 @@ export function stepPulseJourneys(
   // мира или раскладки; каждая линия обходит уже проведённые.
   let routes = options.routes
   if (!routes) {
-    if (!state.routes || state.routes.world !== world || state.routes.layout !== layout) {
-      state.routes = { world, layout, bundle: buildClusterAccessRoutes(world, layout) }
+    const primaryLayout = layouts[0]
+    if (!primaryLayout) return arrivals
+    if (!state.routes || state.routes.world !== world || state.routes.layout !== primaryLayout) {
+      const byDispatch = new Map<string, readonly { x: number; y: number }[]>()
+      const byAgent = new Map<string, readonly { x: number; y: number }[]>()
+      for (const cityLayout of layouts) {
+        const cityBundle = buildClusterAccessRoutes(world, cityLayout)
+        for (const [k, v] of cityBundle.byDispatch) byDispatch.set(k, v)
+        for (const [k, v] of cityBundle.byAgent) byAgent.set(k, v)
+      }
+      state.routes = { world, layout: primaryLayout, bundle: { byDispatch, byAgent } }
     }
     routes = state.routes.bundle
   }
@@ -534,7 +544,11 @@ export function stepPulseJourneys(
     if (options.oneShot && state.completed.has(dispatch.id)) continue
     let journey = state.journeys.get(dispatch.id)
     if (!journey) {
-      const built = buildJourney(dispatch, layout, routes)
+      const targetLayout =
+        layouts.find((l) => l.city.id === dispatch.cityId) ??
+        layouts.find((l) => l.agents.some((a) => a.id === dispatch.agentId))
+      if (!targetLayout) continue
+      const built = buildJourney(dispatch, targetLayout, routes)
       if (!built) continue
       state.journeys.set(dispatch.id, built)
       journey = built

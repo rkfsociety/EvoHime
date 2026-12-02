@@ -1428,6 +1428,10 @@ impl JournalObservationProbe {
             .observation_cursor
             .load(std::sync::atomic::Ordering::Relaxed)
             % len;
+        let pending = self
+            .pending_evolutions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut backoffs = self
             .project_backoffs
             .lock()
@@ -1435,6 +1439,13 @@ impl JournalObservationProbe {
         for offset in 0..len {
             let idx = (start + offset) % len;
             let project = candidates[idx];
+            let busy = pending.iter().any(|entry| {
+                entry.project_id.as_deref() == Some(project.project_id.as_str())
+                    || entry.workspace.as_deref() == Some(project.path.as_str())
+            });
+            if busy {
+                continue;
+            }
             if let Some((_, retry_after_ms)) = backoffs.get(&project.project_id) {
                 if now_ms < *retry_after_ms {
                     continue;
@@ -1480,7 +1491,11 @@ impl JournalObservationProbe {
             .pending_evolutions
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if !pending.is_empty() {
+        let project_busy = pending.iter().any(|entry| {
+            entry.project_id.as_deref() == Some(project.project_id.as_str())
+                || entry.workspace.as_deref() == Some(project.path.as_str())
+        });
+        if project_busy {
             return Vec::new();
         }
         drop(pending);
@@ -1751,15 +1766,26 @@ impl ObservationProbe for JournalObservationProbe {
             );
             let in_flight = self.reconcile_pending_recoveries(&records);
             let completed_survey = self.reconcile_pending_evolutions(&records);
-            let evolution_in_flight = !self
-                .pending_evolutions
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .is_empty();
             let failed_workers = self.new_failures(&projections, &in_flight);
             let failed_worker_contexts =
                 build_failed_worker_contexts(&failed_workers, &projections, &records);
             let selected_project = self.select_next_autonomous_project(&settings, now_ms);
+            let evolution_in_flight = match selected_project.as_ref() {
+                Some(project) => self
+                    .pending_evolutions
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .iter()
+                    .any(|entry| {
+                        entry.project_id.as_deref() == Some(project.project_id.as_str())
+                            || entry.workspace.as_deref() == Some(project.path.as_str())
+                    }),
+                None => !self
+                    .pending_evolutions
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .is_empty(),
+            };
             let roadmap_items = if failed_workers.is_empty() {
                 self.collect_roadmap_items_for_project(&settings, selected_project.as_ref())
             } else {

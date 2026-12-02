@@ -392,8 +392,8 @@ export function buildHoneycombStudioWorld(options: HoneycombStudioOptions): Hone
       id: item.cityId,
       projectName: secondaryNames[idx - 1] ?? `Project-${idx}`,
       isPrimary: false,
-      hasQueenCitadel: false,
-      citadelExitsCount: 2,
+      hasQueenCitadel: true,
+      citadelExitsCount: 1,
       worldCenterX: Math.cos(angle) * distance,
       worldCenterY: Math.sin(angle) * distance,
       maxRing: item.extMaxRing,
@@ -401,15 +401,6 @@ export function buildHoneycombStudioWorld(options: HoneycombStudioOptions): Hone
       modules: item.extLayout.modules,
       edges: item.extLayout.edges
     })
-    if (primaryMaxRing >= 1) {
-      intercityLinks.push({
-        id: `link-primary-${item.cityId}`,
-        fromCityId: primaryCityId,
-        toCityId: item.cityId,
-        fromRing: primaryMaxRing,
-        toRing: item.extMaxRing
-      })
-    }
   }
 
   // Генерируем реальные рейсы конвейера (при паузе список пуст — машины в домах).

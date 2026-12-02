@@ -94,7 +94,7 @@ export interface HiveCitySceneProps {
 }
 
 type SelectedTarget =
-  | { readonly kind: 'queen' }
+  | { readonly kind: 'queen'; readonly cityId: string }
   | { readonly kind: 'agent'; readonly id: string }
   | { readonly kind: 'cluster'; readonly id: string }
   | { readonly kind: 'module'; readonly id: string }
@@ -286,7 +286,7 @@ export function HivePulseScene({
           if (check(agent.x, agent.y, 24)) return { kind: 'agent', id: agent.id }
         }
         if (check(cityLayout.centerX, cityLayout.centerY, cityLayout.queenRadius + 10)) {
-          return { kind: 'queen' }
+          return { kind: 'queen', cityId: cityLayout.city.id }
         }
       }
       return null
@@ -375,14 +375,23 @@ export function HivePulseScene({
 
       // Пульсы.
       // Маршруты «агент → модуль»: строятся один раз на смену мира по
-      // статической раскладке (каждая линия обходит уже проведённые);
+      // статической раскладке всех городов-песочниц;
       // при перестройке линии плавно перетекают из старых в новые.
+      const allStaticCities = [currentLayout.primary, ...currentLayout.secondary]
+      const allEffectiveCities = [effectivePrimary, ...effectiveSecondary]
       let access = accessRoutesRef.current
       if (!access || access.world !== currentWorld || access.layout !== currentLayout.primary) {
+        const byDispatch = new Map<string, readonly { x: number; y: number }[]>()
+        const byAgent = new Map<string, readonly { x: number; y: number }[]>()
+        for (const cityLayout of allStaticCities) {
+          const bundle = buildClusterAccessRoutes(currentWorld, cityLayout)
+          for (const [k, v] of bundle.byDispatch) byDispatch.set(k, v)
+          for (const [k, v] of bundle.byAgent) byAgent.set(k, v)
+        }
         access = {
           world: currentWorld,
           layout: currentLayout.primary,
-          bundle: buildClusterAccessRoutes(currentWorld, currentLayout.primary),
+          bundle: { byDispatch, byAgent },
           prevBundle: access?.bundle ?? null,
           transitionUntil: now + ACCESS_LINE_TRANSITION_MS
         }
@@ -412,7 +421,7 @@ export function HivePulseScene({
       const arrivals = stepPulseJourneys(
         journeysRef.current,
         currentWorld,
-        effectivePrimary,
+        allEffectiveCities,
         dtSec,
         currentScale,
         {
@@ -458,30 +467,17 @@ export function HivePulseScene({
       const dim = paused ? 0.45 : 1
       ctx.globalAlpha = dim
 
-      // Кольца-направляющие.
-      for (const radius of [190, 380]) {
-        ctx.beginPath()
-        ctx.arc(0, 0, radius, 0, Math.PI * 2)
-        ctx.strokeStyle = 'rgba(148, 163, 184, 0.07)'
-        ctx.lineWidth = 1
-        ctx.stroke()
-      }
-
       const allCities = [effectivePrimary, ...effectiveSecondary]
 
-      // Межгород: пунктир между центрами городов.
-      for (let i = 1; i < allCities.length; i += 1) {
-        const target = allCities[i]!
-        drawLine(
-          ctx,
-          currentLayout.primary.centerX,
-          currentLayout.primary.centerY,
-          target.centerX,
-          target.centerY,
-          'rgba(148, 163, 184, 0.25)',
-          2,
-          [10, 12]
-        )
+      // Кольца-направляющие вокруг каждой независимой песочницы; без связей между городами.
+      for (const cityLayout of allCities) {
+        for (const radius of [190, 380]) {
+          ctx.beginPath()
+          ctx.arc(cityLayout.centerX, cityLayout.centerY, radius, 0, Math.PI * 2)
+          ctx.strokeStyle = 'rgba(148, 163, 184, 0.07)'
+          ctx.lineWidth = 1
+          ctx.stroke()
+        }
       }
 
       // Линии «королева ↔ агент».
@@ -556,11 +552,12 @@ export function HivePulseScene({
           ctx.globalAlpha = dim
         }
 
-        // Королева в центре.
+        // Королева в центре своей песочницы.
         if (cityLayout.city.hasQueenCitadel) {
           const q = { x: cityLayout.centerX, y: cityLayout.centerY }
+          const cityQueenWorking = cityLayout.city.queenWorking ?? currentWorld.queenWorking
           const queenGlow = ctx.createRadialGradient(q.x, q.y, 0, q.x, q.y, 60)
-          const queenColor = currentWorld.queenWorking ? '#fbbf24' : '#818cf8'
+          const queenColor = cityQueenWorking ? '#fbbf24' : '#818cf8'
           queenGlow.addColorStop(0, `${queenColor}55`)
           queenGlow.addColorStop(1, 'transparent')
           ctx.fillStyle = queenGlow
@@ -579,13 +576,15 @@ export function HivePulseScene({
             const angle = (i * Math.PI) / 3 + Math.PI / 6
             ctx.beginPath()
             ctx.arc(q.x + Math.cos(angle) * 11, q.y + Math.sin(angle) * 11, 5.5, 0, Math.PI * 2)
-            ctx.fillStyle = currentWorld.queenWorking ? `${queenColor}aa` : `${queenColor}55`
+            ctx.fillStyle = cityQueenWorking ? `${queenColor}aa` : `${queenColor}55`
             ctx.fill()
           }
           ctx.font = '600 13px "Segoe UI", sans-serif'
           ctx.textAlign = 'center'
           ctx.fillStyle = '#e2e8f0'
-          ctx.fillText('Королева', q.x, q.y - cityLayout.queenRadius - 12)
+          const label =
+            allCities.length > 1 ? `Королева · ${cityLayout.city.projectName}` : 'Королева'
+          ctx.fillText(label, q.x, q.y - cityLayout.queenRadius - 12)
         } else {
           ctx.beginPath()
           ctx.arc(cityLayout.centerX, cityLayout.centerY, cityLayout.queenRadius, 0, Math.PI * 2)
@@ -693,12 +692,9 @@ export function HivePulseScene({
         }
         const allEffective = [effectivePrimary, ...effectiveSecondary]
         if (selectedTarget.kind === 'queen') {
-          drawRing(
-            effectivePrimary.centerX,
-            effectivePrimary.centerY,
-            effectivePrimary.queenRadius + 9,
-            '#e2e8f0'
-          )
+          const queenCity =
+            allEffective.find((c) => c.city.id === selectedTarget.cityId) ?? effectivePrimary
+          drawRing(queenCity.centerX, queenCity.centerY, queenCity.queenRadius + 9, '#e2e8f0')
         }
         for (const cityLayout of allEffective) {
           if (selectedTarget.kind === 'agent') {
@@ -756,13 +752,17 @@ export function HivePulseScene({
   const selectedDetails = useMemo(() => {
     if (!selected) return null
     if (selected.kind === 'queen') {
+      const targetLayout =
+        [layout.primary, ...layout.secondary].find((c) => c.city.id === selected.cityId) ??
+        layout.primary
+      const cityQueenWorking = targetLayout.city.queenWorking ?? world.queenWorking
       return {
-        title: 'Королева',
-        subtitle: world.primaryCityId ? 'Маршрутизатор Улья' : '',
+        title: `Королева · ${targetLayout.city.projectName}`,
+        subtitle: 'Песочница проекта',
         lines: [
-          world.queenWorking ? 'Работает: делегирует задачи агентам' : 'Ожидание',
-          `Агентов: ${layout.primary.agents.length}`,
-          `Кластеров: ${layout.primary.clusters.length}`
+          cityQueenWorking ? 'Работает: делегирует задачи агентам' : 'Ожидание',
+          `Агентов: ${targetLayout.agents.length}`,
+          `Кластеров: ${targetLayout.clusters.length}`
         ]
       }
     }

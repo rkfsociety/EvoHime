@@ -327,8 +327,11 @@ pub struct HoneycombCity {
     pub project_name: String,
     /// Whether this city is the Queen's primary city.
     pub is_primary: bool,
-    /// Whether this city hosts the single Queen's Citadel (true only for primary).
+    /// Whether this city hosts its own Queen's Citadel.
     pub has_queen_citadel: bool,
+    /// Whether this city's Queen is actively processing work.
+    #[serde(default)]
+    pub queen_working: bool,
     /// Number of perpendicular Citadel exits (`1..=6`).
     pub citadel_exits_count: u8,
     /// World X center on the shared 2D map.
@@ -419,6 +422,7 @@ mod tests {
                 project_name: "EvoHime".to_string(),
                 is_primary: true,
                 has_queen_citadel: true,
+                queen_working: true,
                 citadel_exits_count: 3,
                 world_center_x: 0.0,
                 world_center_y: 0.0,

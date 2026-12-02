@@ -6,8 +6,8 @@ use std::path::Path;
 
 use evohime_hive_contract::honeycomb::{
     HoneycombAgent, HoneycombAgentRole, HoneycombCargoType, HoneycombCity, HoneycombEdge,
-    HoneycombHexCoord, HoneycombIntercityLink, HoneycombModuleNode, HoneycombMutationEvent,
-    HoneycombSector, HoneycombTripStatus, HoneycombVehicleDispatch, HoneycombWorldState,
+    HoneycombHexCoord, HoneycombModuleNode, HoneycombMutationEvent, HoneycombSector,
+    HoneycombTripStatus, HoneycombVehicleDispatch, HoneycombWorldState,
     HONEYCOMB_MAX_CITADEL_EXITS, HONEYCOMB_MIN_CITADEL_EXITS, HONEYCOMB_SECTOR_CAPACITY,
     HONEYCOMB_WORLD_SCHEMA_VERSION,
 };
@@ -216,7 +216,36 @@ impl HoneycombEngine {
         self.world.paused = paused;
         self.world.queen_working = next_queen_working;
         if should_park {
+            for city in &mut self.world.cities {
+                city.queen_working = false;
+            }
             self.clear_active_dispatches();
+        }
+        if changed {
+            self.world.revision = self.world.revision.saturating_add(1);
+            self.db.save_world_state(&self.world)?;
+        }
+        Ok(())
+    }
+
+    /// Updates per-city Queen working indicators so each project sandbox shows
+    /// its own Queen status independently.
+    pub fn set_cities_queen_working(
+        &mut self,
+        active_city_ids: &BTreeSet<String>,
+    ) -> Result<(), HiveDbError> {
+        let mut changed = false;
+        for city in &mut self.world.cities {
+            let next = !self.world.paused && active_city_ids.contains(&city.id);
+            if city.queen_working != next {
+                city.queen_working = next;
+                changed = true;
+            }
+        }
+        let any_working = self.world.cities.iter().any(|c| c.queen_working);
+        if self.world.queen_working != any_working {
+            self.world.queen_working = any_working;
+            changed = true;
         }
         if changed {
             self.world.revision = self.world.revision.saturating_add(1);
@@ -333,38 +362,53 @@ impl HoneycombEngine {
         self.sync_pause_clock(now_ms);
         let stage = relay_stage_for_role_slug(role);
         let target_role = stage.role();
-        let primary_id = self.world.primary_city_id.clone();
-
         let matched = self
             .world
             .cities
             .iter()
-            .find(|c| c.id == primary_id)
-            .and_then(|city| {
-                let exact =
-                    city.sectors
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, s)| s.role == target_role)
-                        .find_map(|(sector_idx, s)| {
-                            s.agents.iter().find(|a| a.topic == topic).map(|a| {
-                                (a.id.clone(), s.id.clone(), sector_idx, city.sectors.len())
-                            })
-                        });
-                exact.or_else(|| {
-                    city.sectors
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, s)| s.role == target_role)
-                        .find_map(|(sector_idx, s)| {
-                            s.agents.first().map(|a| {
-                                (a.id.clone(), s.id.clone(), sector_idx, city.sectors.len())
-                            })
+            .find_map(|city| {
+                city.sectors
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, s)| s.role == target_role)
+                    .find_map(|(sector_idx, s)| {
+                        s.agents.iter().find(|a| a.topic == topic).map(|a| {
+                            (
+                                city.id.clone(),
+                                a.id.clone(),
+                                s.id.clone(),
+                                sector_idx,
+                                city.sectors.len(),
+                            )
                         })
-                })
+                    })
+            })
+            .or_else(|| {
+                let primary_id = self.world.primary_city_id.clone();
+                self.world
+                    .cities
+                    .iter()
+                    .find(|c| c.id == primary_id)
+                    .and_then(|city| {
+                        city.sectors
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, s)| s.role == target_role)
+                            .find_map(|(sector_idx, s)| {
+                                s.agents.first().map(|a| {
+                                    (
+                                        city.id.clone(),
+                                        a.id.clone(),
+                                        s.id.clone(),
+                                        sector_idx,
+                                        city.sectors.len(),
+                                    )
+                                })
+                            })
+                    })
             });
 
-        let Some((agent_id, sector_id, sector_idx, sector_count)) = matched else {
+        let Some((target_city_id, agent_id, sector_id, sector_idx, sector_count)) = matched else {
             return Ok(HoneycombTripStatus {
                 trip_id: String::new(),
                 agent_id: String::new(),
@@ -379,12 +423,12 @@ impl HoneycombEngine {
         let trip_id = self.alloc_id("return");
         let dispatch = HoneycombVehicleDispatch {
             id: trip_id.clone(),
-            city_id: primary_id.clone(),
+            city_id: target_city_id.clone(),
             agent_id: agent_id.clone(),
             role: target_role,
             cargo: stage.return_cargo(),
             from_node_id: sector_id,
-            to_node_id: format!("{primary_id}:citadel"),
+            to_node_id: format!("{target_city_id}:citadel"),
             final_target_node_id: None,
             file_path: None,
             access_kind: None,
@@ -431,28 +475,54 @@ impl HoneycombEngine {
         self.sync_pause_clock(now_ms);
         let stage = relay_stage_for_role_slug(role);
         let target_role = stage.role();
-        let primary_id = self.world.primary_city_id.clone();
 
-        // Find the agent's cell; fall back to any agent of the role.
+        // Find the agent's cell across any project city; fall back to primary city.
         let matched = self
             .world
             .cities
             .iter()
-            .find(|c| c.id == primary_id)
-            .and_then(|city| {
+            .find_map(|city| {
                 city.sectors
                     .iter()
                     .enumerate()
                     .filter(|(_, s)| s.role == target_role)
                     .find_map(|(sector_idx, s)| {
-                        s.agents
+                        s.agents.iter().find(|a| a.topic == topic).map(|a| {
+                            (
+                                city.id.clone(),
+                                a.id.clone(),
+                                s.id.clone(),
+                                sector_idx,
+                                city.sectors.len(),
+                            )
+                        })
+                    })
+            })
+            .or_else(|| {
+                let primary_id = self.world.primary_city_id.clone();
+                self.world
+                    .cities
+                    .iter()
+                    .find(|c| c.id == primary_id)
+                    .and_then(|city| {
+                        city.sectors
                             .iter()
-                            .find(|a| a.topic == topic)
-                            .or_else(|| s.agents.first())
-                            .map(|a| (a.id.clone(), s.id.clone(), sector_idx, city.sectors.len()))
+                            .enumerate()
+                            .filter(|(_, s)| s.role == target_role)
+                            .find_map(|(sector_idx, s)| {
+                                s.agents.first().map(|a| {
+                                    (
+                                        city.id.clone(),
+                                        a.id.clone(),
+                                        s.id.clone(),
+                                        sector_idx,
+                                        city.sectors.len(),
+                                    )
+                                })
+                            })
                     })
             });
-        let Some((agent_id, sector_id, _sector_idx, _sector_count)) = matched else {
+        let Some((target_city_id, agent_id, sector_id, _sector_idx, _sector_count)) = matched else {
             return Ok(HoneycombTripStatus {
                 trip_id: String::new(),
                 agent_id: String::new(),
@@ -467,11 +537,11 @@ impl HoneycombEngine {
             .world
             .cities
             .iter()
-            .find(|c| c.id == primary_id)
+            .find(|c| c.id == target_city_id)
             .map(|city| {
                 let normalized = file_path.replace('\\', "/");
                 if normalized == "workspace" {
-                    return Some(format!("{primary_id}:citadel"));
+                    return Some(format!("{target_city_id}:citadel"));
                 }
                 city.modules
                     .iter()
@@ -501,7 +571,7 @@ impl HoneycombEngine {
         let trip_id = self.alloc_id("file");
         let dispatch = HoneycombVehicleDispatch {
             id: trip_id.clone(),
-            city_id: primary_id.clone(),
+            city_id: target_city_id.clone(),
             agent_id: agent_id.clone(),
             role: target_role,
             cargo: HoneycombCargoType::FileAccess,
@@ -514,7 +584,7 @@ impl HoneycombEngine {
         };
         let _ = access_kind;
 
-        if let Some(city) = self.world.cities.iter_mut().find(|c| c.id == primary_id) {
+        if let Some(city) = self.world.cities.iter_mut().find(|c| c.id == target_city_id) {
             for sector in &mut city.sectors {
                 if let Some(agent) = sector.agents.iter_mut().find(|a| a.id == agent_id) {
                     agent.busy = true;
@@ -530,7 +600,7 @@ impl HoneycombEngine {
             .world
             .cities
             .iter()
-            .find(|c| c.id == primary_id)
+            .find(|c| c.id == target_city_id)
             .and_then(|city| city.modules.iter().find(|m| m.id == module_id))
             .map(|m| u64::from(m.ring))
             .unwrap_or(2);
@@ -611,10 +681,15 @@ impl HoneycombEngine {
 
     /// Returns `true` when the primary city already contains an agent with `(role, topic)`.
     pub fn has_agent(&self, role: HoneycombAgentRole, topic: &str) -> bool {
+        self.has_agent_in_city(&self.world.primary_city_id, role, topic)
+    }
+
+    /// Returns `true` when `city_id` already contains an agent with `(role, topic)`.
+    pub fn has_agent_in_city(&self, city_id: &str, role: HoneycombAgentRole, topic: &str) -> bool {
         self.world
             .cities
             .iter()
-            .find(|c| c.id == self.world.primary_city_id)
+            .find(|c| c.id == city_id)
             .map(|city| {
                 city.sectors
                     .iter()
@@ -753,9 +828,9 @@ impl HoneycombEngine {
                     city.id == *desired_id
                         && city.project_name == *desired_name
                         && city.is_primary == is_primary
-                        && city.has_queen_citadel == is_primary
+                        && city.has_queen_citadel
                 });
-        if unchanged && self.world.primary_city_id == desired[0].0 {
+        if unchanged && self.world.primary_city_id == desired[0].0 && self.world.intercity_links.is_empty() {
             return Ok(());
         }
 
@@ -767,14 +842,15 @@ impl HoneycombEngine {
             if let Some(existing) = self.world.cities.iter_mut().find(|c| c.id == *city_id) {
                 existing.project_name = project_name.clone();
                 existing.is_primary = is_primary;
-                existing.has_queen_citadel = is_primary;
+                existing.has_queen_citadel = true;
             } else {
                 self.world.cities.push(HoneycombCity {
                     id: city_id.clone(),
                     project_name: project_name.clone(),
                     is_primary,
-                    has_queen_citadel: is_primary,
-                    citadel_exits_count: if is_primary { 1 } else { 2 },
+                    has_queen_citadel: true,
+                    queen_working: false,
+                    citadel_exits_count: 1,
                     world_center_x: 0.0,
                     world_center_y: 0.0,
                     max_ring: 0,
@@ -794,10 +870,24 @@ impl HoneycombEngine {
         Ok(())
     }
 
-    /// Runs one Queen relay step: reuses an agent with matching `(role, topic)` or
-    /// spawns one into an existing/new homogeneous sector, then dispatches a vehicle.
+    /// Runs one Queen relay step in the primary city.
     pub fn dispatch_relay_step(
         &mut self,
+        stage: RelayStage,
+        topic: &str,
+        target_module_id: Option<&str>,
+        now_ms: i64,
+    ) -> Result<Vec<HoneycombMutationEvent>, HiveDbError> {
+        let primary_id = self.world.primary_city_id.clone();
+        self.dispatch_relay_step_in_city(&primary_id, stage, topic, target_module_id, now_ms)
+    }
+
+    /// Runs one Queen relay step inside the specified project city (`city_id`):
+    /// reuses an agent with matching `(role, topic)` or spawns one into an
+    /// existing/new homogeneous sector, then dispatches a vehicle.
+    pub fn dispatch_relay_step_in_city(
+        &mut self,
+        city_id: &str,
         stage: RelayStage,
         topic: &str,
         target_module_id: Option<&str>,
@@ -807,7 +897,11 @@ impl HoneycombEngine {
             return Ok(Vec::new());
         }
 
-        let primary_id = self.world.primary_city_id.clone();
+        let target_city_id = if self.world.cities.iter().any(|c| c.id == city_id) {
+            city_id.to_owned()
+        } else {
+            self.world.primary_city_id.clone()
+        };
         let role = stage.role();
         let mut events = Vec::new();
 
@@ -815,7 +909,7 @@ impl HoneycombEngine {
         let mut chosen_agent_id: Option<String> = None;
         let mut chosen_sector_id: Option<String> = None;
 
-        if let Some(city) = self.world.cities.iter().find(|c| c.id == primary_id) {
+        if let Some(city) = self.world.cities.iter().find(|c| c.id == target_city_id) {
             for sector in &city.sectors {
                 if sector.role != role {
                     continue;
@@ -831,7 +925,7 @@ impl HoneycombEngine {
         // 2. Otherwise find a homogeneous sector with free capacity (< 3) or create one with a unique name.
         if chosen_agent_id.is_none() {
             let new_agent_id = self.alloc_id("agent");
-            let sector_id = self.ensure_sector_for_role(&primary_id, role, &mut events)?;
+            let sector_id = self.ensure_sector_for_role(&target_city_id, role, &mut events)?;
             let agent = HoneycombAgent {
                 id: new_agent_id.clone(),
                 name: human_agent_name(role, topic),
@@ -843,13 +937,13 @@ impl HoneycombEngine {
             };
             self.agent_last_active_ms
                 .insert(new_agent_id.clone(), now_ms);
-            if let Some(city) = self.world.cities.iter_mut().find(|c| c.id == primary_id) {
+            if let Some(city) = self.world.cities.iter_mut().find(|c| c.id == target_city_id) {
                 if let Some(sector) = city.sectors.iter_mut().find(|s| s.id == sector_id) {
                     sector.agents.push(agent.clone());
                 }
             }
             events.push(HoneycombMutationEvent::AgentSpawn {
-                city_id: primary_id.clone(),
+                city_id: target_city_id.clone(),
                 sector_id: sector_id.clone(),
                 agent,
             });
@@ -878,14 +972,14 @@ impl HoneycombEngine {
         self.clear_agent_dispatches(&agent_id, now_ms)?;
 
         let trip_id = self.alloc_id("trip");
-        let citadel_node = format!("{primary_id}:citadel");
+        let citadel_node = format!("{target_city_id}:citadel");
         let destination = target_module_id
             .map(ToString::to_string)
             .unwrap_or_else(|| sector_id.clone());
 
         let dispatch = HoneycombVehicleDispatch {
             id: trip_id.clone(),
-            city_id: primary_id.clone(),
+            city_id: target_city_id.clone(),
             agent_id: agent_id.clone(),
             role,
             cargo: stage.inbound_cargo(),
@@ -899,7 +993,7 @@ impl HoneycombEngine {
 
         let mut sector_idx = 0usize;
         let mut sector_count = 1usize;
-        if let Some(city) = self.world.cities.iter_mut().find(|c| c.id == primary_id) {
+        if let Some(city) = self.world.cities.iter_mut().find(|c| c.id == target_city_id) {
             sector_count = city.sectors.len().max(1);
             for (idx, sector) in city.sectors.iter_mut().enumerate() {
                 if sector.id == sector_id {
@@ -1258,13 +1352,13 @@ impl HoneycombEngine {
     }
 
     fn recompute_intercity_layout(&mut self) {
+        // Each project city is an isolated sandbox: never create intercity links.
         self.world.intercity_links.clear();
         if self.world.cities.len() <= 1 {
             return;
         }
         let primary_id = self.world.primary_city_id.clone();
         let primary_city = self.world.cities.iter().find(|c| c.id == primary_id);
-        let primary_max_ring = primary_city.map(|c| c.max_ring.max(1)).unwrap_or(1);
         let primary_outer_r = primary_city.map(city_outer_hex_radius).unwrap_or(0.0);
 
         let max_ext_outer_r = self
@@ -1296,14 +1390,6 @@ impl HoneycombEngine {
             city.world_center_x = angle.cos() * distance;
             city.world_center_y = angle.sin() * distance;
             ext_idx += 1;
-
-            self.world.intercity_links.push(HoneycombIntercityLink {
-                id: format!("link-{primary_id}-{}", city.id),
-                from_city_id: primary_id.clone(),
-                to_city_id: city.id.clone(),
-                from_ring: primary_max_ring,
-                to_ring: city.max_ring.max(1),
-            });
         }
     }
 
@@ -1516,8 +1602,9 @@ fn init_zero_world(watched_repositories: &[String]) -> HoneycombWorldState {
             id,
             project_name: name,
             is_primary,
-            has_queen_citadel: is_primary,
-            citadel_exits_count: if is_primary { 1 } else { 2 },
+            has_queen_citadel: true,
+            queen_working: false,
+            citadel_exits_count: 1,
             world_center_x: 0.0,
             world_center_y: 0.0,
             max_ring: 0,
@@ -1559,7 +1646,8 @@ mod tests {
         assert_eq!(world.cities.len(), 2);
         assert!(world.cities[0].has_queen_citadel);
         assert_eq!(world.cities[0].project_name, "CodexGUI");
-        assert!(!world.cities[1].has_queen_citadel);
+        assert!(world.cities[1].has_queen_citadel);
+        assert!(world.intercity_links.is_empty());
         assert!(world.cities[0].sectors.is_empty());
         assert!(world.active_dispatches.is_empty());
     }

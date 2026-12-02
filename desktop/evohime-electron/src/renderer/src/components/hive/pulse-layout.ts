@@ -503,54 +503,51 @@ function orbitSpotCrowded(
   })
 }
 
-/** Вторичные города-проекты: кольцо кластеров вокруг собственного хаба. */
-function buildSecondaryLayout(city: HoneycombCity, centerX: number, centerY: number): PulseCityLayout {
-  const groups = groupModulesIntoClusters(city)
-  const { ringRadius } = secondaryRingRadius(city)
-  const clusters = groups.map((group, index) => {
-    const angle = -Math.PI / 2 + (index * Math.PI * 2) / Math.max(1, groups.length)
-    const node = toClusterNode(group, angle, ringRadius, [])
-    // Координаты кластеров — абсолютные, как у первичного города:
-    // без смещения сателлитные кластеры спавнились внутри первичного.
-    return { ...node, x: centerX + node.x, y: centerY + node.y }
-  })
+/** Внешний радиус города-песочницы (с учётом агентов и кластеров). */
+function cityOuterRadius(layout: PulseCityLayout): number {
+  let maxR = PULSE_AGENT_RING_RADIUS + 40
+  for (const agent of layout.agents) {
+    maxR = Math.max(maxR, Math.hypot(agent.x - layout.centerX, agent.y - layout.centerY) + 40)
+  }
+  for (const cluster of layout.clusters) {
+    maxR = Math.max(
+      maxR,
+      Math.hypot(cluster.x - layout.centerX, cluster.y - layout.centerY) + cluster.radius
+    )
+  }
+  return maxR
+}
+
+/** Сдвигает все координаты города-песочницы на `(offsetX, offsetY)`. */
+function shiftCityLayout(
+  layout: PulseCityLayout,
+  offsetX: number,
+  offsetY: number
+): PulseCityLayout {
+  if (offsetX === 0 && offsetY === 0) return layout
   return {
-    city,
-    centerX,
-    centerY,
-    queenRadius: PULSE_QUEEN_RADIUS * 0.7,
-    agents: [],
-    clusters
+    ...layout,
+    centerX: layout.centerX + offsetX,
+    centerY: layout.centerY + offsetY,
+    agents: layout.agents.map((agent) => ({
+      ...agent,
+      x: agent.x + offsetX,
+      y: agent.y + offsetY
+    })),
+    clusters: layout.clusters.map((cluster) => ({
+      ...cluster,
+      x: cluster.x + offsetX,
+      y: cluster.y + offsetY
+    }))
   }
 }
 
 /**
- * Радиус кольца кластеров вторичного города: круги кластеров не слипаются
- * между собой (хорда между соседями не меньше суммы радиусов с запасом)
- * и не налезают на хаб города. `outer` — внешний радиус города-сателлита.
- */
-function secondaryRingRadius(city: HoneycombCity): { ringRadius: number; outer: number } {
-  const groups = groupModulesIntoClusters(city)
-  const maxBlob = groups.reduce((acc, group) => Math.max(acc, clusterRadius(group)), 0)
-  const hubRadius = PULSE_QUEEN_RADIUS * 0.7
-  const count = Math.max(1, groups.length)
-  const chordNeed = count > 1 ? (maxBlob + 30) / Math.sin(Math.PI / count) : 0
-  const ringRadius = Math.max(
-    PULSE_CLUSTER_RING_RADIUS * 0.8,
-    hubRadius + maxBlob + 50,
-    chordNeed
-  )
-  return { ringRadius, outer: ringRadius + maxBlob }
-}
-
-/**
- * Полная раскладка сцены: первичный город с Королевой и агентами,
- * вторичные города-сателлиты по кругу вокруг.
+ * Полная раскладка сцены: каждый проект — независимая песочница
+ * со своей Королевой, агентами и кластерами, без связей между проектами.
  */
 export function buildPulseLayout(world: HoneycombWorldState): PulseLayout {
-  const primary =
-    world.cities.find((city) => city.id === world.primaryCityId) ?? world.cities[0]
-  if (!primary) {
+  if (world.cities.length === 0) {
     return {
       primary: {
         city: {
@@ -576,55 +573,35 @@ export function buildPulseLayout(world: HoneycombWorldState): PulseLayout {
     }
   }
 
-  const primaryLayout = buildPrimaryPulseLayout(primary, world)
-
-  // Города-сателлиты: радиус каждого подбирается так, чтобы город не
-  // пересекал кластеры первичного города; затем города разводятся между
-  // собой. Круги городов и кластеров нигде не накладываются.
-  const secondaryCities = world.cities.filter((city) => city.id !== primary.id)
-  const secondary = secondaryCities.map((city, index) => {
-    const angle =
-      (-Math.PI / 2 + (index * Math.PI * 2) / Math.max(1, secondaryCities.length)) %
-      (Math.PI * 2)
-    const { outer } = secondaryRingRadius(city)
-    let radius = PULSE_OVERFLOW_RING_RADIUS + 260 + (city.modules.length > 4 ? 140 : 0)
-    for (const cluster of primaryLayout.clusters) {
-      const projection = Math.cos(angle) * cluster.x + Math.sin(angle) * cluster.y
-      const centerSq = cluster.x * cluster.x + cluster.y * cluster.y
-      const clearance = outer + cluster.radius + 40
-      const need =
-        projection +
-        Math.sqrt(Math.max(0, clearance * clearance - centerSq + projection * projection))
-      radius = Math.max(radius, need)
-    }
-    return { city, angle, radius, outer }
+  const orderedCities = [...world.cities].sort((a, b) => {
+    if (a.id === world.primaryCityId) return -1
+    if (b.id === world.primaryCityId) return 1
+    return 0
   })
-  for (let pass = 0; pass < 8; pass += 1) {
-    let moved = false
-    for (let i = 0; i < secondary.length; i += 1) {
-      for (let j = i + 1; j < secondary.length; j += 1) {
-        const a = secondary[i]!
-        const b = secondary[j]!
-        const dist = Math.hypot(
-          Math.cos(a.angle) * a.radius - Math.cos(b.angle) * b.radius,
-          Math.sin(a.angle) * a.radius - Math.sin(b.angle) * b.radius
-        )
-        const need = a.outer + b.outer + 60
-        if (dist >= need) continue
-        const push = (need - dist) / 2 + 10
-        a.radius += push
-        b.radius += push
-        moved = true
-      }
+
+  const localLayouts = orderedCities.map((city) => buildPrimaryPulseLayout(city, world))
+  if (localLayouts.length === 1) {
+    return {
+      primary: localLayouts[0]!,
+      secondary: []
     }
-    if (!moved) break
   }
 
+  const maxOuter = localLayouts.reduce((acc, item) => Math.max(acc, cityOuterRadius(item)), 420)
+  const cellSpan = maxOuter * 2 + 160
+  const cols = Math.ceil(Math.sqrt(localLayouts.length))
+  const rows = Math.ceil(localLayouts.length / cols)
+  const placed = localLayouts.map((layout, index) => {
+    const col = index % cols
+    const row = Math.floor(index / cols)
+    const offsetX = (col - (cols - 1) / 2) * cellSpan
+    const offsetY = (row - (rows - 1) / 2) * cellSpan
+    return shiftCityLayout(layout, offsetX, offsetY)
+  })
+
   return {
-    primary: primaryLayout,
-    secondary: secondary.map(({ city, angle, radius }) =>
-      buildSecondaryLayout(city, Math.cos(angle) * radius, Math.sin(angle) * radius)
-    )
+    primary: placed[0]!,
+    secondary: placed.slice(1)
   }
 }
 

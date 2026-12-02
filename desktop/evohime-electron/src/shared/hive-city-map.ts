@@ -949,8 +949,10 @@ export interface HoneycombCity {
   readonly projectName: string
   /** Основной город Королевы (первый зарегистрированный проект). */
   readonly isPrimary: boolean
-  /** Единственная Цитадель Королевы на всей карте — true только у основного города. */
+  /** Собственная Цитадель Королевы проекта. */
   readonly hasQueenCitadel: boolean
+  /** Работает ли Королева именно этого проекта в текущий момент. */
+  readonly queenWorking?: boolean | undefined
   /** От 1 до 6 выходов строго перпендикулярно граням внешней соты Цитадели. */
   readonly citadelExitsCount: number
   /** Координаты центра города на общей 2D-карте (мировые единицы). */

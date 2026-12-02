@@ -51,12 +51,8 @@ describe('buildHoneycombStudioWorld (пульсы)', () => {
     }
 
     expect(world.cities).toHaveLength(3)
-    expect(world.cities.filter((c) => c.hasQueenCitadel)).toHaveLength(1)
-    expect(world.intercityLinks).toHaveLength(2)
-    for (const link of world.intercityLinks) {
-      expect(link.fromRing).toBeGreaterThanOrEqual(1)
-      expect(link.toRing).toBeGreaterThanOrEqual(1)
-    }
+    expect(world.cities.filter((c) => c.hasQueenCitadel)).toHaveLength(3)
+    expect(world.intercityLinks).toHaveLength(0)
 
     // Города-сателлиты разнесены достаточно далеко друг от друга и от Королевы.
     for (let i = 0; i < world.cities.length; i += 1) {
@@ -96,7 +92,7 @@ describe('buildHoneycombStudioWorld (пульсы)', () => {
 
     expect(world.cities[0]?.projectName).toBe('CodexGUI')
     expect(world.cities[0]?.hasQueenCitadel).toBe(true)
-    expect(world.cities[1]?.hasQueenCitadel).toBe(false)
+    expect(world.cities[1]?.hasQueenCitadel).toBe(true)
   })
 
   it('parks all vehicles when paused (zero dispatches on roads)', () => {

@@ -2008,6 +2008,29 @@ impl HoneycombRuntime {
                     PathBuf::from(trimmed),
                 ));
             }
+            let mut project_id_to_city: std::collections::HashMap<String, String> =
+                std::collections::HashMap::new();
+            for project in settings.projects() {
+                if let Some((city_id, _)) = project_paths.iter().find(|(_, path)| {
+                    evohime_hive::settings::paths_refer_to_same_repo(
+                        &path.to_string_lossy(),
+                        &project.path,
+                    )
+                }) {
+                    project_id_to_city.insert(project.project_id.clone(), city_id.clone());
+                }
+            }
+            let active_city_ids: std::collections::BTreeSet<String> = state
+                .projects
+                .iter()
+                .filter(|project| {
+                    project.queen.status == evohime_hive_contract::state::HIVE_QUEEN_ACTIVE
+                        || project.active_agents_count > 0
+                })
+                .filter_map(|project| project_id_to_city.get(&project.project_id).cloned())
+                .collect();
+            let _ = guard.set_cities_queen_working(&active_city_ids);
+
             for (city_id, path) in project_paths {
                 let _ = guard.remodel_city_from_checkout(&city_id, &path, now_ms);
             }
@@ -2022,8 +2045,21 @@ impl HoneycombRuntime {
                         .map(str::trim)
                         .filter(|name| !name.is_empty())
                         .unwrap_or(agent.role.as_str());
-                    if !guard.has_agent(stage.role(), topic) {
-                        let _ = guard.dispatch_relay_step(stage, topic, None, now_ms);
+                    let target_city = agent
+                        .project_id
+                        .as_deref()
+                        .and_then(|pid| project_id_to_city.get(pid))
+                        .map(String::as_str)
+                        .unwrap_or(guard.world().primary_city_id.as_str())
+                        .to_owned();
+                    if !guard.has_agent_in_city(&target_city, stage.role(), topic) {
+                        let _ = guard.dispatch_relay_step_in_city(
+                            &target_city,
+                            stage,
+                            topic,
+                            None,
+                            now_ms,
+                        );
                     }
                 }
             }
