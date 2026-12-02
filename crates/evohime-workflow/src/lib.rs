@@ -18,9 +18,6 @@ pub mod automation_acceptance;
 #[allow(missing_docs)] // transitional: contracts moved from evohime-core
 /// Automation queue/FSM/lease primitives.
 pub mod automation_runtime;
-/// Контракт процессного делегирования исполнения workflow-узлов и
-/// child-делегирования (план 203.5).
-pub mod node_execution_plan;
 #[allow(missing_docs)] // transitional: contracts moved from evohime-core
 /// Deterministic schedule slot decisions without persistence or side effects.
 pub mod automation_scheduler;
@@ -39,6 +36,9 @@ pub mod durable_background_execution;
 #[allow(missing_docs)] // transitional: contracts moved from evohime-core
 /// Bounded Event Trigger Runtime contract and ingress validation.
 pub mod event_trigger_runtime;
+/// Контракт процессного делегирования исполнения workflow-узлов и
+/// child-делегирования (план 203.5).
+pub mod node_execution_plan;
 #[allow(missing_docs)] // transitional: contracts moved from evohime-core
 /// Contract for editing a typed `workflow/v1` graph.
 pub mod visual_workflow_builder;
@@ -545,7 +545,8 @@ mod tests {
     fn node_execution_plan_capability_returns_a_bounded_plan() {
         use node_execution_plan::{
             ChildDelegateRequestV1, NodeExecutionRequestV1, NodePlanActionV1,
-            CHILD_DELEGATE_PLAN_CAPABILITY, CONTRACT_SCHEMA_VERSION, NODE_EXECUTION_PLAN_CAPABILITY,
+            CHILD_DELEGATE_PLAN_CAPABILITY, CONTRACT_SCHEMA_VERSION,
+            NODE_EXECUTION_PLAN_CAPABILITY,
         };
         use std::collections::BTreeMap;
         let svc = WorkflowEngineService::new();
@@ -592,9 +593,13 @@ mod tests {
         let ServiceResponse::InvokeResult { payload, .. } = response else {
             unreachable!("node plan must return an invoke result");
         };
-        let plan: node_execution_plan::NodeExecutionPlanV1 = serde_json::from_value(payload)
-            .expect("plan payload");
-        let NodePlanActionV1::Tool { tool_name, arguments } = plan.action else {
+        let plan: node_execution_plan::NodeExecutionPlanV1 =
+            serde_json::from_value(payload).expect("plan payload");
+        let NodePlanActionV1::Tool {
+            tool_name,
+            arguments,
+        } = plan.action
+        else {
             unreachable!("tool action expected");
         };
         assert_eq!(tool_name, "workspace.read");

@@ -209,11 +209,12 @@ impl CoreNodeAdapter {
                 },
             )
             .await
-            .map_err(|error| {
-                service_plan_error(error, "план узла недоступен")
-            })?;
+            .map_err(|error| service_plan_error(error, "план узла недоступен"))?;
         serde_json::from_value(response).map_err(|error| {
-            NodeError::permanent("workflow_plan_invalid", format!("план узла невалиден: {error}"))
+            NodeError::permanent(
+                "workflow_plan_invalid",
+                format!("план узла невалиден: {error}"),
+            )
         })
     }
 
@@ -242,7 +243,10 @@ impl CoreNodeAdapter {
             hive_settings: Some(settings.clone()),
         };
         let payload = serde_json::to_value(&request).map_err(|_| {
-            NodeError::permanent("adapter_invalid_input", "снимок child-узла не сериализуется")
+            NodeError::permanent(
+                "adapter_invalid_input",
+                "снимок child-узла не сериализуется",
+            )
         })?;
         let response = registry
             .invoke(
@@ -256,9 +260,7 @@ impl CoreNodeAdapter {
                 },
             )
             .await
-            .map_err(|error| {
-                service_plan_error(error, "план child-делегирования недоступен")
-            })?;
+            .map_err(|error| service_plan_error(error, "план child-делегирования недоступен"))?;
         serde_json::from_value(response).map_err(|error| {
             NodeError::permanent(
                 "workflow_plan_invalid",
@@ -672,7 +674,9 @@ impl NodeAdapter for CoreNodeAdapter {
                     let settings = self.journal.hive_settings().await.map_err(|error| {
                         NodeError::transient("hive_settings_unavailable", error)
                     })?;
-                    let plan = self.request_child_plan(&invocation, child, &settings).await?;
+                    let plan = self
+                        .request_child_plan(&invocation, child, &settings)
+                        .await?;
                     let request = self.child_request_from_plan(&invocation, &plan)?;
                     let executor = match &self.child_executor {
                         Some(executor) => Arc::clone(executor),
@@ -994,7 +998,9 @@ pub(crate) mod plan_test_support {
     //! реестр модулей выглядит как боевой, но сервис вызывается без процесса.
 
     use crate::module_registry::{ModuleRegistry, ServiceFuture, ServiceTransport};
-    use evohime_service_contract::{ServiceContractError, ServiceHandler, ServiceRequest, ServiceResponse};
+    use evohime_service_contract::{
+        ServiceContractError, ServiceHandler, ServiceRequest, ServiceResponse,
+    };
     use std::pin::Pin;
     use std::sync::Arc;
 
@@ -1662,7 +1668,8 @@ mod tests {
             ("mode".to_string(), "read".to_string()),
             ("missing".to_string(), "$nope".to_string()),
         ]);
-        let resolved = evohime_workflow::node_execution_plan::resolve_arguments(&arguments, &inputs);
+        let resolved =
+            evohime_workflow::node_execution_plan::resolve_arguments(&arguments, &inputs);
         assert_eq!(resolved["path"], json!("docs/readme.md"));
         assert_eq!(resolved["mode"], json!("read"));
         assert_eq!(resolved["missing"], Value::Null);

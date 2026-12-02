@@ -1672,10 +1672,7 @@ impl ProviderCatalogRoutePreflight {
     }
 
     /// Enables durable token-quota checks using Core's usage journal.
-    pub fn with_quota_journal(
-        mut self,
-        journal: impl crate::EvidenceJournal + 'static,
-    ) -> Self {
+    pub fn with_quota_journal(mut self, journal: impl crate::EvidenceJournal + 'static) -> Self {
         self.quota_journal = Some(std::sync::Arc::new(journal));
         self
     }
@@ -1935,7 +1932,8 @@ impl ProviderCatalogRoutePreflight {
             .as_ref()
             .ok_or_else(|| ProviderError::Config("provider_quota_usage_unavailable".into()))?;
         let now_ms = i64::try_from(now_ms).unwrap_or(i64::MAX);
-        let start_ms = evohime_hive_contract::state::quota_window_start_ms(now_ms, reset_utc_midnight);
+        let start_ms =
+            evohime_hive_contract::state::quota_window_start_ms(now_ms, reset_utc_midnight);
         let used = journal
             .route_tokens_since(start_ms, route)
             .await
@@ -2401,4 +2399,3 @@ pub fn classify(snapshot: &ReliabilitySnapshot) -> ReliabilityClass {
         ReliabilityClass::Unstable
     }
 }
-

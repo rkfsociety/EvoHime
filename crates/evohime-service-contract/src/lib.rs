@@ -13,12 +13,12 @@
 //! them uniformly without compile-time coupling to module internals.
 
 mod auth;
-/// Out-of-band blob transfer for payloads larger than one contract frame.
-pub mod spool;
-/// Authenticated, bounded remote conversation channel contract.
-pub mod remote_conversation_channels;
 /// Durable lifecycle state machine for remote tool operations.
 pub mod durable_remote_task_bridge;
+/// Authenticated, bounded remote conversation channel contract.
+pub mod remote_conversation_channels;
+/// Out-of-band blob transfer for payloads larger than one contract frame.
+pub mod spool;
 
 use std::collections::BTreeSet;
 use std::io::{self, Read, Write};

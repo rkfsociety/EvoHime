@@ -269,7 +269,9 @@ pub fn plan_child_delegation(
     let mut grants = Vec::new();
     for grant in &child.grants {
         if !request.parent_grants.iter().any(|held| held == grant) {
-            return Err(format!("grant_escalation: родитель не выдавал право {grant}"));
+            return Err(format!(
+                "grant_escalation: родитель не выдавал право {grant}"
+            ));
         }
         let (grant_type, scope) = match grant.split_once(':') {
             Some((kind, scope)) => (kind.to_owned(), Some(scope.to_owned())),
@@ -278,22 +280,21 @@ pub fn plan_child_delegation(
         if grant_type.trim().is_empty() {
             return Err(format!("invalid_grant: {grant}"));
         }
-        grants.push(ChildGrantPlanV1 {
-            grant_type,
-            scope,
-        });
+        grants.push(ChildGrantPlanV1 { grant_type, scope });
     }
     if !child.budget.is_within(&request.parent_budget) {
-        return Err("child_cannot_escalate_budget: бюджет child-узла превышает остаток родителя".into());
+        return Err(
+            "child_cannot_escalate_budget: бюджет child-узла превышает остаток родителя".into(),
+        );
     }
     let delegation = if child.delegation.enabled {
         let settings = request.hive_settings.as_ref().ok_or_else(|| {
             "hive_settings_unavailable: делегирование требует действующих hive-настроек".to_owned()
         })?;
         let ceiling = match child.delegation.max_children {
-            Some(requested) => settings.ensure_worker_ceiling(requested).map_err(|error| {
-                format!("child_delegation_ceiling_rejected: {error}")
-            })?,
+            Some(requested) => settings
+                .ensure_worker_ceiling(requested)
+                .map_err(|error| format!("child_delegation_ceiling_rejected: {error}"))?,
             None => settings.choose_delegation_ceiling(
                 evohime_hive_contract::settings::DelegationComplexity {
                     goal_chars: child.goal.chars().count(),
@@ -407,7 +408,11 @@ mod tests {
             policy(),
         );
         let plan = plan_node_execution(&request(node)).expect("plan");
-        let NodePlanActionV1::Tool { tool_name, arguments } = plan.action else {
+        let NodePlanActionV1::Tool {
+            tool_name,
+            arguments,
+        } = plan.action
+        else {
             panic!("tool plan expected");
         };
         assert_eq!(tool_name, "workspace.read");
@@ -420,7 +425,13 @@ mod tests {
 
     #[test]
     fn deterministic_node_types_are_not_planned_by_the_service() {
-        let node = WorkflowNode::new("cond", crate::workflow::NodeType::Condition { mode: crate::workflow::ConditionMode::All }, policy());
+        let node = WorkflowNode::new(
+            "cond",
+            crate::workflow::NodeType::Condition {
+                mode: crate::workflow::ConditionMode::All,
+            },
+            policy(),
+        );
         assert!(plan_node_execution(&request(node))
             .expect_err("deterministic")
             .starts_with("node_type_not_planned_by_service"));

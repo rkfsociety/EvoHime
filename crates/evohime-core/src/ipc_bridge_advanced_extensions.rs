@@ -181,12 +181,8 @@ impl IpcBridge {
         {
             return serde_json::json!({"schema_version":1,"request_id":request.request_id,"operation":request.operation,"status":"rejected","state":"unavailable","error_code":"invalid_request","projection_json":{"raw_payload":false}});
         }
-        let unavailable = || {
-            serde_json::json!({"schema_version":1,"request_id":request.request_id,"operation":request.operation,"status":"unavailable","state":"unavailable","protocol":EXTERNAL_AGENT_CONTRACT_ID,"control_level":"supervised_opaque","error_code":"service_module_unavailable:remote.external_agent_op","projection_json":{"raw_payload":false}})
-        };
-        let service_error = |error: String| {
-            serde_json::json!({"schema_version":1,"request_id":request.request_id,"operation":request.operation,"status":"rejected","state":"unavailable","protocol":EXTERNAL_AGENT_CONTRACT_ID,"control_level":"supervised_opaque","error_code":error,"projection_json":{"raw_payload":false}})
-        };
+        let unavailable = || serde_json::json!({"schema_version":1,"request_id":request.request_id,"operation":request.operation,"status":"unavailable","state":"unavailable","protocol":EXTERNAL_AGENT_CONTRACT_ID,"control_level":"supervised_opaque","error_code":"service_module_unavailable:remote.external_agent_op","projection_json":{"raw_payload":false}});
+        let service_error = |error: String| serde_json::json!({"schema_version":1,"request_id":request.request_id,"operation":request.operation,"status":"rejected","state":"unavailable","protocol":EXTERNAL_AGENT_CONTRACT_ID,"control_level":"supervised_opaque","error_code":error,"projection_json":{"raw_payload":false}});
         // External-agent lifecycle state and A2A transitions live in the
         // isolated remote-a2a service; Core validates the envelope, executes
         // the supervised launch, persists returned store operations in SQLite,
@@ -276,12 +272,26 @@ impl IpcBridge {
         }
         if request.operation == "start" || request.operation == "cancel" {
             let projection = response.get("projection_json").cloned().unwrap_or_default();
-            let run_id = projection.get("run_id").and_then(|value| value.as_str()).unwrap_or_default();
-            let conversation_id = projection.get("conversation_id").and_then(|value| value.as_str()).unwrap_or_default();
+            let run_id = projection
+                .get("run_id")
+                .and_then(|value| value.as_str())
+                .unwrap_or_default();
+            let conversation_id = projection
+                .get("conversation_id")
+                .and_then(|value| value.as_str())
+                .unwrap_or_default();
             if !run_id.is_empty() && !conversation_id.is_empty() {
                 if let Ok(database) = self.journal.database().try_lock() {
-                    let state = response.get("state").and_then(|value| value.as_str()).unwrap_or_default().to_string();
-                    let status = response.get("status").and_then(|value| value.as_str()).unwrap_or_default().to_string();
+                    let state = response
+                        .get("state")
+                        .and_then(|value| value.as_str())
+                        .unwrap_or_default()
+                        .to_string();
+                    let status = response
+                        .get("status")
+                        .and_then(|value| value.as_str())
+                        .unwrap_or_default()
+                        .to_string();
                     let _ = evohime_local_storage::external_coding_agent_adapter_store::record_event(
                         database.connection(),
                         evohime_local_storage::external_coding_agent_adapter_store::RecordEventInput {
@@ -308,25 +318,43 @@ impl IpcBridge {
             return;
         };
         let now_ms = chrono::Utc::now().timestamp_millis();
-        let field_str = |name: &str| op.get(name).and_then(|value| value.as_str()).unwrap_or_default();
+        let field_str = |name: &str| {
+            op.get(name)
+                .and_then(|value| value.as_str())
+                .unwrap_or_default()
+        };
         match op.get("kind").and_then(|value| value.as_str()) {
             Some("upsert_profile") => {
                 let _ = store::upsert_profile(
                     database.connection(),
                     store::A2aProfileInput {
                         profile_id: field_str("profile_id"),
-                        revision: op.get("revision").and_then(|value| value.as_u64()).unwrap_or_default(),
+                        revision: op
+                            .get("revision")
+                            .and_then(|value| value.as_u64())
+                            .unwrap_or_default(),
                         display_name: field_str("display_name"),
                         protocol_kind: field_str("protocol_kind"),
                         endpoint_origin: field_str("endpoint_origin"),
-                        allow_loopback: op.get("allow_loopback").and_then(|value| value.as_bool()).unwrap_or_default(),
+                        allow_loopback: op
+                            .get("allow_loopback")
+                            .and_then(|value| value.as_bool())
+                            .unwrap_or_default(),
                         allowed_ports_json: field_str("allowed_ports_json"),
-                        auth_profile_ref: op.get("auth_profile_ref").and_then(|value| value.as_str()),
+                        auth_profile_ref: op
+                            .get("auth_profile_ref")
+                            .and_then(|value| value.as_str()),
                         skill_allowlist_json: field_str("skill_allowlist_json"),
                         capability_allowlist_json: field_str("capability_allowlist_json"),
                         privacy_ceiling: field_str("privacy_ceiling"),
-                        concurrency_limit: op.get("concurrency_limit").and_then(|value| value.as_u64()).unwrap_or_default() as u32,
-                        enabled: op.get("enabled").and_then(|value| value.as_bool()).unwrap_or_default(),
+                        concurrency_limit: op
+                            .get("concurrency_limit")
+                            .and_then(|value| value.as_u64())
+                            .unwrap_or_default() as u32,
+                        enabled: op
+                            .get("enabled")
+                            .and_then(|value| value.as_bool())
+                            .unwrap_or_default(),
                         content_hash: field_str("content_hash"),
                         now_ms,
                     },
@@ -337,14 +365,29 @@ impl IpcBridge {
                     database.connection(),
                     store::A2aCardSnapshotInput {
                         profile_id: field_str("profile_id"),
-                        profile_revision: op.get("profile_revision").and_then(|value| value.as_u64()).unwrap_or_default(),
+                        profile_revision: op
+                            .get("profile_revision")
+                            .and_then(|value| value.as_u64())
+                            .unwrap_or_default(),
                         normalized_hash: field_str("normalized_hash"),
                         raw_hash: field_str("raw_hash"),
                         origin: field_str("origin"),
-                        protocol_version: op.get("protocol_version").and_then(|value| value.as_u64()).unwrap_or_default() as u32,
-                        fetched_at_ms: op.get("fetched_at_ms").and_then(|value| value.as_i64()).unwrap_or_default(),
-                        expires_at_ms: op.get("expires_at_ms").and_then(|value| value.as_i64()).unwrap_or_default(),
-                        supports_streaming: op.get("supports_streaming").and_then(|value| value.as_bool()).unwrap_or_default(),
+                        protocol_version: op
+                            .get("protocol_version")
+                            .and_then(|value| value.as_u64())
+                            .unwrap_or_default() as u32,
+                        fetched_at_ms: op
+                            .get("fetched_at_ms")
+                            .and_then(|value| value.as_i64())
+                            .unwrap_or_default(),
+                        expires_at_ms: op
+                            .get("expires_at_ms")
+                            .and_then(|value| value.as_i64())
+                            .unwrap_or_default(),
+                        supports_streaming: op
+                            .get("supports_streaming")
+                            .and_then(|value| value.as_bool())
+                            .unwrap_or_default(),
                         skills_json: field_str("skills_json"),
                         schema_hashes_json: field_str("schema_hashes_json"),
                         auth_schemes_json: field_str("auth_schemes_json"),
@@ -361,14 +404,26 @@ impl IpcBridge {
                         remote_task_id: op.get("remote_task_id").and_then(|value| value.as_str()),
                         state: field_str("state"),
                         reconciliation: field_str("reconciliation"),
-                        attempt: op.get("attempt").and_then(|value| value.as_u64()).unwrap_or_default() as u32,
+                        attempt: op
+                            .get("attempt")
+                            .and_then(|value| value.as_u64())
+                            .unwrap_or_default() as u32,
                         idempotency_key: field_str("idempotency_key"),
                         request_hash: field_str("request_hash"),
                         capsule_hash: field_str("capsule_hash"),
                         policy_hash: field_str("policy_hash"),
-                        revision: op.get("revision").and_then(|value| value.as_u64()).unwrap_or_default(),
-                        created_at_ms: op.get("created_at_ms").and_then(|value| value.as_i64()).unwrap_or_default(),
-                        updated_at_ms: op.get("updated_at_ms").and_then(|value| value.as_i64()).unwrap_or_default(),
+                        revision: op
+                            .get("revision")
+                            .and_then(|value| value.as_u64())
+                            .unwrap_or_default(),
+                        created_at_ms: op
+                            .get("created_at_ms")
+                            .and_then(|value| value.as_i64())
+                            .unwrap_or_default(),
+                        updated_at_ms: op
+                            .get("updated_at_ms")
+                            .and_then(|value| value.as_i64())
+                            .unwrap_or_default(),
                         content_hash: field_str("content_hash"),
                     },
                 );
@@ -435,9 +490,7 @@ impl IpcBridge {
         {
             return invalid();
         }
-        let unavailable = || {
-            serde_json::json!({"schema_version":1,"request_id":request.request_id,"operation":request.operation,"status":"unavailable","state":"interrupted","protocol":"acp","error_code":"service_module_unavailable:remote.acp_bridge_op","projection_json":{"raw_payload":false,"credentials":false,"backend_class":"external_agent_backend","control_level":"supervised_opaque"}})
-        };
+        let unavailable = || serde_json::json!({"schema_version":1,"request_id":request.request_id,"operation":request.operation,"status":"unavailable","state":"interrupted","protocol":"acp","error_code":"service_module_unavailable:remote.acp_bridge_op","projection_json":{"raw_payload":false,"credentials":false,"backend_class":"external_agent_backend","control_level":"supervised_opaque"}});
         // ACP session state and frame validation live in the isolated
         // remote-a2a service; Core runs the two-phase supervisor handoff and
         // persists the resulting session projection in SQLite.
@@ -1166,13 +1219,13 @@ impl IpcBridge {
 mod a2a_ipc_tests {
     use super::*;
     use evohime_model_gateway::PrivacyClass;
-    use evohime_service_contract::ServiceHandler as _;
     use evohime_remote::external_agent_a2a::{
         build_profile, RemoteAgentEndpoint, RemoteAgentProfile, SCHEMA_VERSION,
     };
     use evohime_remote::external_coding_agent_adapter::{
         ExternalAgentProtocolKind, A2A_PROTOCOL_VERSION,
     };
+    use evohime_service_contract::ServiceHandler as _;
 
     fn cmd(op: &str, payload: Vec<u8>, key: &str) -> generated::ExternalCodingAgentAdapterCommand {
         generated::ExternalCodingAgentAdapterCommand {
@@ -1203,7 +1256,10 @@ mod a2a_ipc_tests {
             >,
         > {
             Box::pin(async move {
-                Ok(evohime_service_contract::dispatch_request(&*self.service, request))
+                Ok(evohime_service_contract::dispatch_request(
+                    &*self.service,
+                    request,
+                ))
             })
         }
     }
@@ -1212,7 +1268,10 @@ mod a2a_ipc_tests {
         let service = std::sync::Arc::new(evohime_remote::service::RemoteA2aService::new());
         bridge
             .module_registry()
-            .register(service.descriptor(), std::sync::Arc::new(RemoteA2aInProcessTransport { service }))
+            .register(
+                service.descriptor(),
+                std::sync::Arc::new(RemoteA2aInProcessTransport { service }),
+            )
             .expect("register remote-a2a service");
     }
 

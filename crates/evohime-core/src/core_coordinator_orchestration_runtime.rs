@@ -379,7 +379,9 @@ pub(super) async fn handle(state: Arc<Mutex<CoordinatorState>>, command: CoreCom
                 // remote-a2a service; Core only persists records in SQLite and
                 // reports typed unavailability when the module is not ready.
                 let service_op = match operation.as_str() {
-                    "submit" | "status" | "cancel" | "poll" | "result" => operation.as_str().to_string(),
+                    "submit" | "status" | "cancel" | "poll" | "result" => {
+                        operation.as_str().to_string()
+                    }
                     _ => return Err("unsupported_remote_task_operation".into()),
                 };
                 let journal = state
@@ -402,10 +404,13 @@ pub(super) async fn handle(state: Arc<Mutex<CoordinatorState>>, command: CoreCom
                             .map_err(|_| "storage_failed".to_string())?
                             .ok_or_else(|| "remote_task_not_found".to_string())?
                     };
-                    let existing: serde_json::Value =
-                        serde_json::from_slice(&existing_json).map_err(|_| "corrupt_remote_task".to_string())?;
+                    let existing: serde_json::Value = serde_json::from_slice(&existing_json)
+                        .map_err(|_| "corrupt_remote_task".to_string())?;
                     if service_op != "status" {
-                        let version = existing.get("version").and_then(|value| value.as_u64()).unwrap_or_default();
+                        let version = existing
+                            .get("version")
+                            .and_then(|value| value.as_u64())
+                            .unwrap_or_default();
                         if expected_version != 0 && expected_version != version {
                             return Err("remote_task_stale_version".into());
                         }
@@ -427,23 +432,47 @@ pub(super) async fn handle(state: Arc<Mutex<CoordinatorState>>, command: CoreCom
                     Some(Err(error)) => return Err(error.to_string()),
                     Some(Ok(value)) => value,
                 };
-                let projection = response.get("projection").cloned().unwrap_or_else(|| serde_json::json!({}));
+                let projection = response
+                    .get("projection")
+                    .cloned()
+                    .unwrap_or_else(|| serde_json::json!({}));
                 if service_op == "status" {
-                    return serde_json::to_vec(&projection).map_err(|_| "serialization_failed".into());
+                    return serde_json::to_vec(&projection)
+                        .map_err(|_| "serialization_failed".into());
                 }
-                let record = response.get("record").cloned().ok_or_else(|| "corrupt_remote_task".to_string())?;
-                let status_str = response.get("status_str").and_then(|value| value.as_str()).unwrap_or_default().to_string();
-                let json = serde_json::to_vec(&record).map_err(|_| "serialization_failed".to_string())?;
+                let record = response
+                    .get("record")
+                    .cloned()
+                    .ok_or_else(|| "corrupt_remote_task".to_string())?;
+                let status_str = response
+                    .get("status_str")
+                    .and_then(|value| value.as_str())
+                    .unwrap_or_default()
+                    .to_string();
+                let json =
+                    serde_json::to_vec(&record).map_err(|_| "serialization_failed".to_string())?;
                 let persisted = {
                     let database = journal.database().lock().await;
                     store::put_record(
                         database.connection(),
-                        record.get("id").and_then(|value| value.as_str()).unwrap_or_default(),
-                        record.get("version").and_then(|value| value.as_u64()).unwrap_or_default(),
+                        record
+                            .get("id")
+                            .and_then(|value| value.as_str())
+                            .unwrap_or_default(),
+                        record
+                            .get("version")
+                            .and_then(|value| value.as_u64())
+                            .unwrap_or_default(),
                         &status_str,
-                        record.get("content_hash").and_then(|value| value.as_str()).unwrap_or_default(),
+                        record
+                            .get("content_hash")
+                            .and_then(|value| value.as_str())
+                            .unwrap_or_default(),
                         &json,
-                        record.get("updated_at_ms").and_then(|value| value.as_i64()).unwrap_or_default(),
+                        record
+                            .get("updated_at_ms")
+                            .and_then(|value| value.as_i64())
+                            .unwrap_or_default(),
                     )
                     .map_err(|_| "storage_failed".to_string())?
                 };

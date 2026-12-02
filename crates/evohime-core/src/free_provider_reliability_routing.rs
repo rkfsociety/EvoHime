@@ -17,9 +17,17 @@ impl evohime_model_router::EvidenceJournal for crate::EventJournal {
         start_ms: i64,
         route_scope: &'a str,
     ) -> std::pin::Pin<
-        Box<dyn std::future::Future<Output = Result<u64, evohime_local_storage::StorageError>> + Send + 'a>,
+        Box<
+            dyn std::future::Future<Output = Result<u64, evohime_local_storage::StorageError>>
+                + Send
+                + 'a,
+        >,
     > {
-        Box::pin(crate::EventJournal::route_tokens_since(self, start_ms, route_scope))
+        Box::pin(crate::EventJournal::route_tokens_since(
+            self,
+            start_ms,
+            route_scope,
+        ))
     }
 }
 

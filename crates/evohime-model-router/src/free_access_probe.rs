@@ -6,6 +6,7 @@ use crate::free_provider_reliability_routing::{
     FreeAccessState, ObservedFreeAccessState, ProviderProfile, FREE_ACCESS_EVIDENCE_SCHEMA_VERSION,
     MAX_FREE_ACCESS_SAMPLES,
 };
+use crate::now_millis;
 use evohime_model_gateway::{
     providers::{ChatMessage, ChatRole, ProviderError},
     ChatRequestOptions, ChatResult, ModelGateway, ModelRouteConfig, OpenRouterPricingError,
@@ -17,7 +18,6 @@ use std::{
     collections::{HashMap, HashSet},
     sync::Arc,
 };
-use crate::now_millis;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio_util::sync::CancellationToken;
 
@@ -145,9 +145,7 @@ impl FreeAccessProbeCoordinator {
         }
         if self
             .cached_evidence(&profile, &model)
-            .is_some_and(|evidence| {
-                evidence.freshness_at(now_millis()) == EvidenceFreshness::Fresh
-            })
+            .is_some_and(|evidence| evidence.freshness_at(now_millis()) == EvidenceFreshness::Fresh)
         {
             return;
         }
@@ -186,8 +184,7 @@ impl FreeAccessProbeCoordinator {
             if self
                 .cached_evidence_for_route(&route_name, &model)
                 .is_some_and(|evidence| {
-                    evidence.freshness_at(now_millis())
-                        == EvidenceFreshness::Fresh
+                    evidence.freshness_at(now_millis()) == EvidenceFreshness::Fresh
                 })
             {
                 tokio::select! {
@@ -363,16 +360,18 @@ impl FreeAccessProbeCoordinator {
         }
         if self
             .cached_evidence(&profile, &model)
-            .is_some_and(|evidence| {
-                evidence.freshness_at(now_millis()) == EvidenceFreshness::Fresh
-            })
+            .is_some_and(|evidence| evidence.freshness_at(now_millis()) == EvidenceFreshness::Fresh)
         {
             return;
         }
         let now_ms = now_millis();
         let scope = profile_scope_key(&profile);
-        match credential_probe_cooldown_active(self.journal.as_ref(), &profile.credential_binding, now_ms)
-            .await
+        match credential_probe_cooldown_active(
+            self.journal.as_ref(),
+            &profile.credential_binding,
+            now_ms,
+        )
+        .await
         {
             Ok(false) => {}
             Ok(true) | Err(()) => return,

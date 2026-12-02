@@ -18,10 +18,10 @@ pub const MAX_FRAME_BYTES: usize = 64 * 1024;
 pub const MAX_CAPABILITIES: usize = 32;
 /// Maximum number of declared credential slots per adapter preset.
 pub const MAX_CREDENTIAL_SLOTS: usize = 16;
-/// Supported ACP protocol version.
-pub use evohime_service_contract::ACP_PROTOCOL_VERSION;
 /// Supported A2A protocol version.
 pub use evohime_service_contract::A2A_PROTOCOL_VERSION;
+/// Supported ACP protocol version.
+pub use evohime_service_contract::ACP_PROTOCOL_VERSION;
 /// Protocol label identifying A2A-capable adapter presets.
 pub const A2A_PROTOCOL_LABEL: &str = "a2a";
 

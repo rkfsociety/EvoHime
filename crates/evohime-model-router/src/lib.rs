@@ -9,6 +9,12 @@
 
 /// Confidence-gated model cascade decision contracts.
 pub mod confidence_gated_model_cascade;
+/// Bounded, consent-gated verification of provider free-access claims.
+#[allow(missing_docs)] // transitional: contracts moved from evohime-core
+pub mod free_access_probe;
+/// Bounded provider access/reliability metadata; gateway remains transport owner.
+#[allow(missing_docs)] // transitional: contracts moved from evohime-core
+pub mod free_provider_reliability_routing;
 /// Interactive model comparison workbench metadata contracts.
 pub mod interactive_model_compare_workbench;
 pub mod local_inference_scheduler;
@@ -16,12 +22,6 @@ pub mod local_model_compatibility_gateway;
 /// Core-owned model-call resilience contract (retry/compatible-profile decisions).
 #[allow(missing_docs)] // transitional: contracts moved from evohime-core
 pub mod model_resilience_policy;
-/// Bounded, consent-gated verification of provider free-access claims.
-#[allow(missing_docs)] // transitional: contracts moved from evohime-core
-pub mod free_access_probe;
-/// Bounded provider access/reliability metadata; gateway remains transport owner.
-#[allow(missing_docs)] // transitional: contracts moved from evohime-core
-pub mod free_provider_reliability_routing;
 #[allow(dead_code)]
 pub(crate) mod output_guardrail_pipeline;
 #[allow(dead_code)]
@@ -32,9 +32,8 @@ pub(crate) mod reasoning_operator_library;
 /// per-route token ledger.
 pub trait EvidenceJournal: Send + Sync {
     /// Returns the shared database handle for synchronous store access.
-    fn database(
-        &self,
-    ) -> &std::sync::Arc<tokio::sync::Mutex<evohime_local_storage::LocalDatabase>>;
+    fn database(&self)
+        -> &std::sync::Arc<tokio::sync::Mutex<evohime_local_storage::LocalDatabase>>;
     /// Sums prompt and completion tokens recorded for one route scope since
     /// `start_ms`.
     fn route_tokens_since<'a>(
@@ -43,9 +42,8 @@ pub trait EvidenceJournal: Send + Sync {
         route_scope: &'a str,
     ) -> std::pin::Pin<
         Box<
-            dyn std::future::Future<
-                    Output = Result<u64, evohime_local_storage::StorageError>,
-                > + Send
+            dyn std::future::Future<Output = Result<u64, evohime_local_storage::StorageError>>
+                + Send
                 + 'a,
         >,
     >;
