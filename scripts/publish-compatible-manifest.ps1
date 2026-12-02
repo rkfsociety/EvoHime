@@ -60,6 +60,27 @@ function Get-ModuleRelease([string]$module) {
         $_.tag_name.StartsWith($prefix) -and
         $null -ne (Parse-Version $_.tag_name.Substring($prefix.Length))
     } | Sort-Object @{ Expression = { Parse-Version $_.tag_name.Substring($prefix.Length) }; Descending = $true })
+    $versionFile = Join-Path $PSScriptRoot "..\release-versions\$module.txt"
+    if (Test-Path -LiteralPath $versionFile -PathType Leaf) {
+        $expectedVersion = (Get-Content -LiteralPath $versionFile -Raw -Encoding utf8).Trim()
+        $parsedExpected = Parse-Version $expectedVersion
+        if ($null -ne $parsedExpected) {
+            $topVersion = if ($candidates.Count -gt 0) { Parse-Version $candidates[0].tag_name.Substring($prefix.Length) } else { $null }
+            if ($null -eq $topVersion -or $parsedExpected -gt $topVersion) {
+                $tag = "$prefix$expectedVersion"
+                try {
+                    $directJson = Invoke-GhRaw -Command {
+                        gh api "repos/$env:GITHUB_REPOSITORY/releases/tags/$tag"
+                    }
+                    $directRelease = ($directJson | Out-String) | ConvertFrom-Json
+                    if ($null -ne $directRelease -and -not $directRelease.draft -and -not $directRelease.prerelease) {
+                        return $directRelease
+                    }
+                } catch {
+                }
+            }
+        }
+    }
     if ($candidates.Count -eq 0) { throw "Не найден опубликованный релиз модуля: $module" }
     return $candidates[0]
 }
