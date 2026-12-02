@@ -4024,9 +4024,10 @@ body {
 .timeline__item,
 .routing {
   border-color: var(--border);
-  background: color-mix(in srgb, var(--bg-raised) 86%, transparent);
-  backdrop-filter: blur(16px) saturate(1.15);
-  -webkit-backdrop-filter: blur(16px) saturate(1.15);
+  background: color-mix(in srgb, var(--bg-raised) 76%, transparent);
+  backdrop-filter: blur(22px) saturate(1.4);
+  -webkit-backdrop-filter: blur(22px) saturate(1.4);
+  box-shadow: var(--glass-highlight, inset 0 1px 0 rgb(255 255 255 / 14%)), 0 10px 28px rgb(0 0 0 / 22%);
 }
 
 .button,
@@ -4834,20 +4835,21 @@ button.button:hover,
 /* ───────────────────────── EvoHime workspace design system ───────────────────────── */
 
 :root {
-  --bg: rgb(7 8 18 / 52%);
-  --bg-raised: rgb(16 20 38 / 66%);
-  --bg-sunken: rgb(10 13 26 / 74%);
-  --bg-hover: rgb(141 130 232 / 9%);
-  --bg-active: rgb(141 130 232 / 16%);
-  --bg-input: rgb(14 18 36 / 74%);
+  --bg: rgb(10 12 22 / 26%);
+  --bg-raised: rgb(26 31 56 / 42%);
+  --bg-sunken: rgb(12 15 30 / 40%);
+  --bg-hover: rgb(255 255 255 / 8%);
+  --bg-active: rgb(141 130 232 / 18%);
+  --bg-input: rgb(255 255 255 / 6%);
   --fg: #f1f5ff;
   --fg-muted: #a6b4d4;
   --fg-faint: #7382a6;
-  --border: rgb(141 130 232 / 15%);
-  --border-strong: rgb(141 130 232 / 28%);
+  --border: rgb(255 255 255 / 13%);
+  --border-strong: rgb(255 255 255 / 24%);
+  --glass-highlight: inset 0 1px 0 rgb(255 255 255 / 15%);
   --accent: #8d82e8;
   --accent-fg: #fff;
-  --accent-soft: rgb(141 130 232 / 16%);
+  --accent-soft: rgb(141 130 232 / 18%);
   --success: #4ec9a4;
   --warning: #e0b341;
   --danger: #ed6a7a;
@@ -4861,29 +4863,30 @@ button.button:hover,
   --surface-shadow: 0 18px 46px rgb(0 0 0 / 36%);
   --focus-ring: 0 0 0 3px rgb(141 130 232 / 24%);
   /* Liquid-glass aurora: цвет световых пятен за поверхностями. */
-  --aurora-1: rgb(96 116 255 / 16%);
-  --aurora-2: rgb(214 109 150 / 11%);
-  --aurora-3: rgb(64 178 152 / 10%);
-  --aurora-4: rgb(141 130 232 / 9%);
+  --aurora-1: rgb(104 124 255 / 28%);
+  --aurora-2: rgb(224 112 162 / 20%);
+  --aurora-3: rgb(56 196 168 / 18%);
+  --aurora-4: rgb(148 134 242 / 18%);
   font-size: calc(14px * var(--ui-zoom, 1));
 }
 
 :root[data-theme='light'] {
-  --bg: rgb(243 245 249 / 68%);
-  --bg-raised: rgb(255 255 255 / 74%);
-  --bg-sunken: rgb(233 237 244 / 80%);
-  --aurora-1: rgb(120 140 255 / 10%);
-  --aurora-2: rgb(235 130 170 / 7%);
-  --aurora-3: rgb(80 190 165 / 7%);
-  --aurora-4: rgb(141 130 232 / 6%);
-  --bg-hover: rgb(24 36 56 / 5%);
-  --bg-active: rgb(101 88 214 / 10%);
-  --bg-input: rgb(24 36 56 / 3%);
+  --bg: rgb(243 245 249 / 38%);
+  --bg-raised: rgb(255 255 255 / 54%);
+  --bg-sunken: rgb(233 237 244 / 48%);
+  --aurora-1: rgb(120 140 255 / 16%);
+  --aurora-2: rgb(235 130 170 / 12%);
+  --aurora-3: rgb(80 190 165 / 11%);
+  --aurora-4: rgb(141 130 232 / 10%);
+  --bg-hover: rgb(24 36 56 / 6%);
+  --bg-active: rgb(101 88 214 / 12%);
+  --bg-input: rgb(255 255 255 / 50%);
   --fg: #1a2332;
   --fg-muted: #516075;
   --fg-faint: #738298;
-  --border: rgb(35 50 75 / 11%);
-  --border-strong: rgb(35 50 75 / 19%);
+  --border: rgb(35 50 75 / 13%);
+  --border-strong: rgb(35 50 75 / 22%);
+  --glass-highlight: inset 0 1px 0 rgb(255 255 255 / 72%);
   --accent: #6858d6;
   --accent-fg: #fff;
   --accent-soft: rgb(104 88 214 / 12%);
@@ -4894,21 +4897,22 @@ button.button:hover,
 
 @media (prefers-color-scheme: light) {
   :root[data-theme='system'] {
-    --bg: rgb(243 245 249 / 68%);
-    --bg-raised: rgb(255 255 255 / 74%);
-    --bg-sunken: rgb(233 237 244 / 80%);
-    --aurora-1: rgb(120 140 255 / 10%);
-    --aurora-2: rgb(235 130 170 / 7%);
-    --aurora-3: rgb(80 190 165 / 7%);
-    --aurora-4: rgb(141 130 232 / 6%);
-    --bg-hover: rgb(24 36 56 / 5%);
-    --bg-active: rgb(101 88 214 / 10%);
-    --bg-input: rgb(24 36 56 / 3%);
+    --bg: rgb(243 245 249 / 38%);
+    --bg-raised: rgb(255 255 255 / 54%);
+    --bg-sunken: rgb(233 237 244 / 48%);
+    --aurora-1: rgb(120 140 255 / 16%);
+    --aurora-2: rgb(235 130 170 / 12%);
+    --aurora-3: rgb(80 190 165 / 11%);
+    --aurora-4: rgb(141 130 232 / 10%);
+    --bg-hover: rgb(24 36 56 / 6%);
+    --bg-active: rgb(101 88 214 / 12%);
+    --bg-input: rgb(255 255 255 / 50%);
     --fg: #1a2332;
     --fg-muted: #516075;
     --fg-faint: #738298;
-    --border: rgb(35 50 75 / 11%);
-    --border-strong: rgb(35 50 75 / 19%);
+    --border: rgb(35 50 75 / 13%);
+    --border-strong: rgb(35 50 75 / 22%);
+    --glass-highlight: inset 0 1px 0 rgb(255 255 255 / 72%);
     --accent: #6858d6;
     --accent-soft: rgb(104 88 214 / 12%);
     --success: #169c73;
@@ -4966,9 +4970,12 @@ body {
   min-width: 0;
   min-height: 0;
   background:
-    linear-gradient(180deg, rgb(141 130 232 / 7%), transparent 220px),
+    linear-gradient(180deg, rgb(255 255 255 / 6%), transparent 220px),
     var(--bg-sunken);
+  backdrop-filter: blur(22px) saturate(1.35);
+  -webkit-backdrop-filter: blur(22px) saturate(1.35);
   border-right: 1px solid var(--border);
+  box-shadow: inset -1px 0 0 rgb(255 255 255 / 4%);
 }
 
 .sidebar__brand {
@@ -5666,9 +5673,7 @@ body {
 
 .main {
   min-width: 0;
-  background:
-    radial-gradient(ellipse at 82% 0%, rgb(164 147 255 / 4%), transparent 32%),
-    var(--bg);
+  background: transparent;
 }
 
 .topbar {
@@ -5679,10 +5684,11 @@ body {
   gap: 8px;
   padding: 0 20px;
   padding-right: calc(16px + max(0px, 100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw)));
-  background: color-mix(in srgb, var(--bg-raised) 66%, transparent);
-  backdrop-filter: blur(18px);
-  -webkit-backdrop-filter: blur(14px);
+  background: color-mix(in srgb, var(--bg-raised) 58%, transparent);
+  backdrop-filter: blur(20px) saturate(1.35);
+  -webkit-backdrop-filter: blur(20px) saturate(1.35);
   border-bottom: 1px solid var(--border);
+  box-shadow: var(--glass-highlight);
   -webkit-app-region: drag;
 }
 
@@ -6030,10 +6036,10 @@ body {
   padding: 9px 10px;
   border: 1px solid var(--border-strong);
   border-radius: 16px;
-  background: color-mix(in srgb, var(--bg-raised) 78%, transparent);
-  backdrop-filter: blur(20px);
-  -webkit-backdrop-filter: blur(16px);
-  box-shadow: 0 16px 42px rgb(0 0 0 / 34%);
+  background: color-mix(in srgb, var(--bg-raised) 74%, transparent);
+  backdrop-filter: blur(22px) saturate(1.4);
+  -webkit-backdrop-filter: blur(22px) saturate(1.4);
+  box-shadow: var(--glass-highlight), 0 16px 42px rgb(0 0 0 / 30%);
   transition: border-color 160ms ease, box-shadow 160ms ease;
 }
 

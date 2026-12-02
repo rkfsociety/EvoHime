@@ -31,10 +31,11 @@ function windowBackgroundColor(dark: boolean): string {
 }
 
 /**
- * Windows 11 exposes the Mica backdrop material (build 22000+). On older
- * systems the window keeps its solid background color as a graceful fallback.
+ * Windows 11 exposes the Acrylic backdrop material (build 22000+), which blurs
+ * and tints content behind the window. On older systems the window keeps its
+ * solid background color as a graceful fallback.
  */
-function supportsMica(): boolean {
+function supportsAcrylic(): boolean {
   if (process.platform !== 'win32') return false
   const [major = 0, , build = 0] = release().split('.').map((part) => Number(part))
   return major > 10 || (major === 10 && build >= 22000)
@@ -55,7 +56,7 @@ export function applyWindowTheme(theme: AppTheme): void {
 
 export function createMainWindow(options: WindowOptions): BrowserWindow {
   const dark = nativeTheme.shouldUseDarkColors
-  const mica = supportsMica()
+  const acrylic = supportsAcrylic()
   const window = new BrowserWindow({
     width: 1_360,
     height: 860,
@@ -66,8 +67,8 @@ export function createMainWindow(options: WindowOptions): BrowserWindow {
     show: false,
     titleBarStyle: 'hidden',
     titleBarOverlay: titleBarOverlayOptions(dark),
-    backgroundColor: mica ? '#00000000' : windowBackgroundColor(dark),
-    ...(mica ? { backgroundMaterial: 'mica' as const } : {}),
+    backgroundColor: acrylic ? '#00000000' : windowBackgroundColor(dark),
+    ...(acrylic ? { backgroundMaterial: 'acrylic' as const } : {}),
     icon: resourcePath('evohime-agent.ico'),
     autoHideMenuBar: true,
     webPreferences: {
@@ -91,9 +92,9 @@ export function createMainWindow(options: WindowOptions): BrowserWindow {
   const syncTheme = (): void => {
     if (window.isDestroyed()) return
     const isDark = nativeTheme.shouldUseDarkColors
-    // With Mica the system material draws the background; repainting it would
-    // cover the backdrop, so only the fallback path recolors the window.
-    if (!mica) window.setBackgroundColor?.(windowBackgroundColor(isDark))
+    // With Acrylic the system material draws the backdrop; repainting it would
+    // cover the material, so only the fallback path recolors the window.
+    if (!acrylic) window.setBackgroundColor?.(windowBackgroundColor(isDark))
     window.setTitleBarOverlay?.(titleBarOverlayOptions(isDark))
   }
   nativeTheme.on('updated', syncTheme)
