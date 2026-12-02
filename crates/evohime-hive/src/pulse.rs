@@ -4381,22 +4381,40 @@ mod tests {
             .expect("write repo two TODO");
 
         let journal = Arc::new(MockJournal::default());
-        let settings = HiveSettings {
-            watched_repositories: vec![
-                repo_one.to_string_lossy().into_owned(),
-                repo_two.to_string_lossy().into_owned(),
-            ],
+        let mut settings = HiveSettings {
             proactive_evolution_enabled: true,
             ..HiveSettings::default()
         };
+        settings
+            .register_project(
+                &repo_one.to_string_lossy(),
+                Some("repo-one"),
+                HiveProjectPermissions {
+                    allow_autonomous_pulse: true,
+                    ..HiveProjectPermissions::default()
+                },
+            )
+            .expect("register repo one");
+        settings
+            .register_project(
+                &repo_two.to_string_lossy(),
+                Some("repo-two"),
+                HiveProjectPermissions {
+                    allow_autonomous_pulse: true,
+                    ..HiveProjectPermissions::default()
+                },
+            )
+            .expect("register repo two");
         journal.save_settings(&settings);
 
         let probe =
             JournalObservationProbe::new(journal, None, Arc::new(MockWorkspaceProvider::default()));
-        let report = probe.observe().await.expect("observe");
-        let texts: Vec<&str> = report
+        let report_one = probe.observe().await.expect("observe one");
+        let report_two = probe.observe().await.expect("observe two");
+        let texts: Vec<&str> = report_one
             .roadmap_items
             .iter()
+            .chain(report_two.roadmap_items.iter())
             .map(|item| item.text.as_str())
             .collect();
         assert_eq!(texts, vec!["Task from repo one", "Task from repo two"]);
