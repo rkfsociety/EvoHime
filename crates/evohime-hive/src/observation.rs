@@ -77,6 +77,9 @@ pub struct MinimalChildWorkflowPayload {
     /// Planned sub-agent ceiling for this worker.
     #[serde(default)]
     pub planned_ceiling: u32,
+    /// Stable project world identifier owning this child task, when known.
+    #[serde(default)]
+    pub project_id: Option<String>,
 }
 
 /// Returns `"hive"` when an isolated Hive route is present and configured.

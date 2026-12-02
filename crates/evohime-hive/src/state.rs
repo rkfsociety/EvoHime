@@ -126,6 +126,49 @@ impl HiveStateSnapshotExt for HiveStateSnapshot {
         departments.sort_by(|left, right| left.role.cmp(&right.role));
         let total = active_agents.len();
         let budget = budget_from(observation);
+        let projects = settings
+            .projects()
+            .iter()
+            .map(|project| {
+                let mut proj_active = 0_usize;
+                let mut proj_attention = 0_usize;
+                for projection in projections {
+                    if projection.project_id.as_deref() != Some(project.project_id.as_str()) {
+                        continue;
+                    }
+                    if is_active(projection) {
+                        proj_active = proj_active.saturating_add(1);
+                    } else if matches!(
+                        projection.state,
+                        HiveChildState::Failed | HiveChildState::Rejected | HiveChildState::TimedOut
+                    ) {
+                        proj_attention = proj_attention.saturating_add(1);
+                    }
+                }
+                let mut queen = queen_state(proj_active, &budget, observation);
+                queen.name = bounded_id(&project.name);
+                HiveProjectSummary {
+                    project_id: project.project_id.clone(),
+                    path: project.path.clone(),
+                    name: project.name.clone(),
+                    permissions: project.permissions,
+                    queen,
+                    metrics: HiveMetrics {
+                        total_agents_online: bounded_u16(proj_active),
+                        active_tasks: bounded_u16(proj_active),
+                        tasks_today: 0,
+                        average_task_time_sec: 0,
+                        efficiency_percent: 0,
+                    },
+                    active_agents_count: bounded_u16(proj_active),
+                    attention_count: bounded_u16(proj_attention),
+                    daily_cost_nano_usd: None,
+                    requests_today: 0,
+                    survey_stale: false,
+                    last_scanned_at_ms: None,
+                }
+            })
+            .collect();
         Self {
             schema_version: HIVE_STATE_SCHEMA_VERSION,
             queen: queen_state(total, &budget, observation),
@@ -161,6 +204,7 @@ impl HiveStateSnapshotExt for HiveStateSnapshot {
                 })
                 .collect(),
             project_permissions: settings.project_permissions.clone(),
+            projects,
             hive_provider_profile: settings.hive_provider_profile.clone(),
             hive_model: settings.hive_model.clone(),
             hive_fallback_provider_profile: settings.hive_fallback_provider_profile.clone(),
@@ -610,6 +654,7 @@ mod tests {
             depth: 1,
             spawned_subagents: 2,
             planned_ceiling: 4,
+            project_id: None,
         }
     }
 

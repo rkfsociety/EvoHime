@@ -133,7 +133,9 @@ cooldown в `rate_limit_signal`, Pulse не повторяет запрос не
 EvaPulse назначают маршрут внутри Core. Секреты не попадают в renderer, journal,
 Hive snapshot или логи; при недоступном `safeStorage` ключ не записывается.
 
-## `watched_repositories` и proactive evolution
+## Проекты Улья (`projects`) и proactive evolution
+
+Каждый зарегистрированный проект (`HiveSettings::projects`) является самостоятельным миром со стабильным `project_id`, собственной Королевой, permission-сессией, Survey и флагами `allow_self_tools` и `allow_autonomous_pulse`. Legacy-настройка `watched_repositories` при загрузке автоматически мигрирует в `projects`.
 
 Автономная задача не получает готовый список файлов или пунктов. Промпт общий:
 Королева должна изучить проект; если есть нереализованные планы — реализовать один
@@ -144,9 +146,9 @@ Hive snapshot или логи; при недоступном `safeStorage` кл�
 модели как готовый список задач.
 
 Пока предыдущая evolution-задача не завершена, новая не создаётся. Саморазвитие
-возможно только при включённом `proactive_evolution_enabled` и валидном
-`eva_workspace_path`. Эта настройка необязательна и нужна только для
-саморазвития; задачи по добавленным проектам не требуют исходников EvoHime.
+возможно в любом проекте с включённым `allow_self_tools` и `allow_autonomous_pulse`
+(при общем включённом `proactive_evolution_enabled`). `eva_workspace_path` используется
+только как удобный preset добавления self-development checkout.
 Обычный проект может быть любой существующей папкой, в том числе без Git.
 
 Перед созданием рабочей копии daemon проверяет Git checkout: дерево должно быть

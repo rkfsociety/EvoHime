@@ -1275,6 +1275,8 @@ struct ObservationChildProjection {
     spawned_subagents: u32,
     #[serde(default)]
     planned_ceiling: u32,
+    #[serde(default)]
+    project_id: Option<String>,
 }
 
 /// Production probe backed by the journal and the active route configuration.
@@ -1737,6 +1739,7 @@ impl ObservationProbe for JournalObservationProbe {
                     depth: p.depth,
                     spawned_subagents: p.spawned_subagents,
                     planned_ceiling: p.planned_ceiling,
+                    project_id: p.project_id.clone(),
                 })
                 .collect();
             let roles = observation::persistent_agent_roles(&*self.journal).await;

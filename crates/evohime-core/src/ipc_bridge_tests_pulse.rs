@@ -331,3 +331,164 @@ async fn project_permissions_require_a_registered_project_and_round_trip() {
         }
     );
 }
+
+#[tokio::test]
+async fn two_projects_snapshot_counters_isolation_and_removal_drain() {
+    use evohime_hive_contract::HiveJournalProvider as _;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let proj_a_dir = dir.path().join("proj-a");
+    let proj_b_dir = dir.path().join("proj-b");
+    std::fs::create_dir_all(&proj_a_dir).expect("mkdir a");
+    std::fs::create_dir_all(&proj_b_dir).expect("mkdir b");
+
+    let db = crate::local_storage::LocalDatabase::open_in_memory().expect("open db");
+    let journal = Arc::new(crate::EventJournal::new(db));
+    let bridge = test_bridge(Arc::clone(&journal));
+
+    let reg_a = bridge
+        .hive_project_lifecycle(&generated::HiveProjectLifecycleCommand {
+            schema_version: 1,
+            request_id: "r1".into(),
+            operation: "register".into(),
+            project_id: String::new(),
+            path: proj_a_dir.to_string_lossy().into_owned(),
+            name: "Alpha".into(),
+            permissions_json: serde_json::json!({
+                "read": true,
+                "edit": true,
+                "allow_self_tools": true,
+                "allow_autonomous_pulse": true
+            })
+            .to_string(),
+        })
+        .await
+        .expect("register A");
+    let reg_a_json: serde_json::Value = serde_json::from_slice(&reg_a).expect("json A");
+    assert_eq!(reg_a_json["accepted"], true);
+    let id_a = reg_a_json["project"]["project_id"]
+        .as_str()
+        .expect("id A")
+        .to_owned();
+
+    let reg_b = bridge
+        .hive_project_lifecycle(&generated::HiveProjectLifecycleCommand {
+            schema_version: 1,
+            request_id: "r2".into(),
+            operation: "register".into(),
+            project_id: String::new(),
+            path: proj_b_dir.to_string_lossy().into_owned(),
+            name: "Beta".into(),
+            permissions_json: serde_json::json!({
+                "read": true,
+                "edit": false,
+                "allow_self_tools": false,
+                "allow_autonomous_pulse": false
+            })
+            .to_string(),
+        })
+        .await
+        .expect("register B");
+    let reg_b_json: serde_json::Value = serde_json::from_slice(&reg_b).expect("json B");
+    assert_eq!(reg_b_json["accepted"], true);
+    let id_b = reg_b_json["project"]["project_id"]
+        .as_str()
+        .expect("id B")
+        .to_owned();
+
+    // Project A has 1 running child; Project B has 1 failed child (attention_count=1).
+    let child_a = serde_json::to_vec(&serde_json::json!({
+        "child_task_id": "child-a-1",
+        "parent_task_id": "task-a-1",
+        "project_id": id_a,
+        "role": "implementer",
+        "display_name": "Агент А",
+        "state": "running",
+        "depth": 1
+    }))
+    .expect("payload A");
+    journal
+        .record_audit("task-a-1", "child.workflow", &child_a)
+        .await
+        .expect("audit A");
+
+    let child_b = serde_json::to_vec(&serde_json::json!({
+        "child_task_id": "child-b-1",
+        "parent_task_id": "task-b-1",
+        "project_id": id_b,
+        "role": "researcher",
+        "display_name": "Агент Б",
+        "state": "failed",
+        "depth": 1
+    }))
+    .expect("payload B");
+    journal
+        .record_audit("task-b-1", "child.workflow", &child_b)
+        .await
+        .expect("audit B");
+
+    let snapshot = bridge.hive_state_snapshot_with_options(true).await;
+    assert_eq!(snapshot.projects.len(), 2);
+    let snap_a = snapshot
+        .projects
+        .iter()
+        .find(|p| p.project_id == id_a)
+        .expect("snap A");
+    let snap_b = snapshot
+        .projects
+        .iter()
+        .find(|p| p.project_id == id_b)
+        .expect("snap B");
+    assert_eq!(snap_a.active_agents_count, 1);
+    assert_eq!(snap_a.attention_count, 0);
+    assert_eq!(snap_a.queen.status, crate::hive_state::HIVE_QUEEN_ACTIVE);
+    assert!(snap_a.permissions.allow_self_tools);
+    assert!(snap_a.permissions.allow_autonomous_pulse);
+
+    assert_eq!(snap_b.active_agents_count, 0);
+    assert_eq!(snap_b.attention_count, 1);
+    assert_eq!(snap_b.queen.status, crate::hive_state::HIVE_QUEEN_IDLE);
+    assert!(!snap_b.permissions.allow_self_tools);
+    assert!(!snap_b.permissions.allow_autonomous_pulse);
+
+    // Lazy detail only returns agents for the requested project.
+    let detail_a = bridge
+        .hive_project_detail(&generated::HiveProjectDetailCommand {
+            schema_version: 1,
+            request_id: "d1".into(),
+            project_id: id_a.clone(),
+            include_agents: true,
+            include_chat: false,
+            chat_limit: 10,
+        })
+        .await
+        .expect("detail A");
+    let detail_a_json: serde_json::Value = serde_json::from_slice(&detail_a).expect("json detail A");
+    assert_eq!(detail_a_json["active_agents"].as_array().map(|v| v.len()), Some(1));
+    assert_eq!(detail_a_json["active_agents"][0]["id"], "child-a-1");
+
+    // Removing project A drains its active tasks without touching project B.
+    let removed = bridge
+        .hive_project_lifecycle(&generated::HiveProjectLifecycleCommand {
+            schema_version: 1,
+            request_id: "rm1".into(),
+            operation: "remove".into(),
+            project_id: id_a.clone(),
+            path: String::new(),
+            name: String::new(),
+            permissions_json: String::new(),
+        })
+        .await
+        .expect("remove A");
+    let removed_json: serde_json::Value = serde_json::from_slice(&removed).expect("json removed");
+    assert_eq!(removed_json["accepted"], true);
+    let drained = removed_json["drained_tasks"]
+        .as_array()
+        .expect("drained array");
+    assert!(drained.iter().any(|v| v.as_str() == Some("task-a-1")));
+
+    let after_snapshot = bridge.hive_state_snapshot_with_options(true).await;
+    assert_eq!(after_snapshot.projects.len(), 1);
+    assert_eq!(after_snapshot.projects[0].project_id, id_b);
+    assert_eq!(after_snapshot.projects[0].attention_count, 1);
+}

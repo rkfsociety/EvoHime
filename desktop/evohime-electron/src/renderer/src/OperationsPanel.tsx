@@ -3898,8 +3898,21 @@ export function HiveDashboard({
                     <span style={{ width: `${spendPercent}%` }} />
                   </div>
                   <p className="hive-budget-card__limit">
-                    {translate('Лимит:')} ${dailyBudgetUsd.toFixed(2)}{translate('/день')} • {translate('Остаток:')} ${remainingUsd.toFixed(2)}
+                    {translate('Общий дневной потолок для всех проектов:')} ${dailyBudgetUsd.toFixed(2)}{translate('/день')} • {translate('Остаток:')} ${remainingUsd.toFixed(2)}
                   </p>
+                  {hiveProjects.length > 0 ? (
+                    <ul className="hive-budget-card__projects" data-testid="hive-budget-projects">
+                      {hiveProjects.map((project) => (
+                        <li key={project.projectId}>
+                          <span>{project.name}</span>
+                          <span>
+                            {project.requestsToday} {translate('запр.')}
+                            {project.dailyCostNanoUsd !== null ? ` · ${formatMoney(project.dailyCostNanoUsd)}` : ''}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : null}
                 </>
               ) : null}
               {(!hasTokenQuota || configuredCaps) ? (
@@ -4384,8 +4397,36 @@ export function HiveDashboard({
                   </div>
                 </label>
                 <small className="hive-settings-hint">
-                  {translate(evaWorkspacePath ? 'Инструменты eva_workspace_* доступны Королеве Еве.' : 'Путь не задан — инструменты саморазвития недоступны.')}
+                  {translate(evaWorkspacePath ? 'Используется как preset для добавления self-development checkout как проекта с Self-Tools.' : 'Путь не задан — можно добавить self-development checkout как обычный проект с флагом Self-Tools.')}
                 </small>
+                {evaWorkspacePath ? (() => {
+                  const existingEvaProject = hiveProjects.find((item) => sameRepositoryPath(item.path, evaWorkspacePath))
+                  return (
+                    <div className="hive-settings-modal__row">
+                      <button
+                        type="button"
+                        disabled={!connected || watchedReposBusy}
+                        onClick={() => {
+                          if (existingEvaProject) {
+                            setSelectedHiveProjectId(existingEvaProject.projectId)
+                            setHiveSettingsOpen(false)
+                          } else if (api) {
+                            void api.invoke('core.hiveProjectLifecycle', {
+                              operation: 'register',
+                              path: evaWorkspacePath,
+                              permissionsJson: JSON.stringify({
+                                ...DEFAULT_HIVE_PROJECT_PERMISSIONS,
+                                allow_self_tools: true
+                              })
+                            }).then(() => requestSnapshot())
+                          }
+                        }}
+                      >
+                        {translate(existingEvaProject ? 'Перейти к проекту в Улье' : 'Добавить как проект с Self-Tools')}
+                      </button>
+                    </div>
+                  )
+                })() : null}
                 {evaWorkspaceValidationMessage ? (
                   <p role="alert" className="hive-console__error">{translate(evaWorkspaceValidationMessage)}</p>
                 ) : null}

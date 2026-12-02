@@ -841,31 +841,147 @@ impl IpcBridge {
                 }
             }
         }
+        use evohime_hive_contract::HiveJournalProvider as _;
+
         let settings = self.journal.hive_settings().await.unwrap_or_default();
-        let projects = settings
+        let mut active_by_project: std::collections::HashMap<
+            String,
+            std::collections::HashSet<String>,
+        > = std::collections::HashMap::new();
+        let mut attention_by_project: std::collections::HashMap<
+            String,
+            std::collections::HashSet<String>,
+        > = std::collections::HashMap::new();
+        let mut tasks_by_project: std::collections::HashMap<
+            String,
+            std::collections::HashSet<String>,
+        > = std::collections::HashMap::new();
+        if let Ok(events) = self.journal.replay_events(0, 512).await {
+            for event in events {
+                if event.event_type != "child.workflow" {
+                    continue;
+                }
+                let Ok(val) = serde_json::from_slice::<serde_json::Value>(&event.payload) else {
+                    continue;
+                };
+                let Some(project_id) = val
+                    .get("project_id")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned)
+                else {
+                    continue;
+                };
+                let Some(child_id) = val
+                    .get("child_task_id")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned)
+                else {
+                    continue;
+                };
+                let parent_id = val
+                    .get("parent_task_id")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or(event.task_id.as_str())
+                    .to_owned();
+                tasks_by_project
+                    .entry(project_id.clone())
+                    .or_default()
+                    .insert(parent_id);
+                let state = val
+                    .get("state")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default();
+                if state == "running" {
+                    active_by_project
+                        .entry(project_id.clone())
+                        .or_default()
+                        .insert(child_id.clone());
+                    attention_by_project
+                        .entry(project_id)
+                        .or_default()
+                        .remove(&child_id);
+                } else {
+                    if let Some(active) = active_by_project.get_mut(&project_id) {
+                        active.remove(&child_id);
+                    }
+                    if matches!(state, "failed" | "rejected" | "timed_out") {
+                        attention_by_project
+                            .entry(project_id)
+                            .or_default()
+                            .insert(child_id);
+                    } else if let Some(attn) = attention_by_project.get_mut(&project_id) {
+                        attn.remove(&child_id);
+                    }
+                }
+            }
+        }
+        let mut total_active_agents = 0_u16;
+        let projects: Vec<crate::hive_state::HiveProjectSummary> = settings
             .projects()
             .iter()
-            .map(|project| crate::hive_state::HiveProjectSummary {
-                project_id: project.project_id.clone(),
-                path: project.path.clone(),
-                name: project.name.clone(),
-                permissions: project.permissions,
-                queen: crate::hive_state::HiveQueenState {
-                    status: crate::hive_state::HIVE_QUEEN_IDLE.into(),
+            .map(|project| {
+                let active_count = active_by_project
+                    .get(&project.project_id)
+                    .map(|set| set.len().min(u16::MAX as usize) as u16)
+                    .unwrap_or(0);
+                let attention_count = attention_by_project
+                    .get(&project.project_id)
+                    .map(|set| set.len().min(u16::MAX as usize) as u16)
+                    .unwrap_or(0);
+                let tasks_today = tasks_by_project
+                    .get(&project.project_id)
+                    .map(|set| set.len().min(u32::MAX as usize) as u32)
+                    .unwrap_or(0);
+                total_active_agents = total_active_agents.saturating_add(active_count);
+                let status = if active_count > 0 {
+                    crate::hive_state::HIVE_QUEEN_ACTIVE
+                } else {
+                    crate::hive_state::HIVE_QUEEN_IDLE
+                };
+                crate::hive_state::HiveProjectSummary {
+                    project_id: project.project_id.clone(),
+                    path: project.path.clone(),
                     name: project.name.clone(),
-                    reason: String::new(),
-                    wake_at_ms: None,
-                },
-                metrics: crate::hive_state::HiveMetrics::default(),
-                active_agents_count: 0,
-                attention_count: 0,
-                daily_cost_nano_usd: None,
-                requests_today: 0,
-                survey_stale: false,
-                last_scanned_at_ms: None,
+                    permissions: project.permissions,
+                    queen: crate::hive_state::HiveQueenState {
+                        status: status.into(),
+                        name: project.name.clone(),
+                        reason: String::new(),
+                        wake_at_ms: None,
+                    },
+                    metrics: crate::hive_state::HiveMetrics {
+                        total_agents_online: active_count,
+                        active_tasks: active_count,
+                        tasks_today,
+                        average_task_time_sec: 0,
+                        efficiency_percent: 0,
+                    },
+                    active_agents_count: active_count,
+                    attention_count,
+                    daily_cost_nano_usd: None,
+                    requests_today: 0,
+                    survey_stale: false,
+                    last_scanned_at_ms: None,
+                }
             })
             .collect();
+        let global_queen_status = if total_active_agents > 0 {
+            crate::hive_state::HIVE_QUEEN_ACTIVE
+        } else {
+            crate::hive_state::HIVE_QUEEN_IDLE
+        };
         crate::hive_state::HiveStateSnapshot {
+            queen: crate::hive_state::HiveQueenState {
+                status: global_queen_status.into(),
+                name: crate::hive_state::DEFAULT_QUEEN_NAME.into(),
+                reason: String::new(),
+                wake_at_ms: None,
+            },
+            metrics: crate::hive_state::HiveMetrics {
+                total_agents_online: total_active_agents,
+                active_tasks: total_active_agents,
+                ..Default::default()
+            },
             daily_budget_usd: settings.daily_budget_usd,
             eva_workspace_path: settings.eva_workspace_path().map(str::to_owned),
             project_permissions: settings.project_permissions.clone(),
@@ -1151,6 +1267,8 @@ impl IpcBridge {
                 })
             }
             "remove" => {
+                use evohime_hive_contract::HiveJournalProvider as _;
+
                 let removed = settings.remove_project(&request.project_id);
                 if removed.is_none() {
                     return serde_json::to_vec(&serde_json::json!({
@@ -1160,12 +1278,65 @@ impl IpcBridge {
                     }))
                     .map_err(|error| error.to_string());
                 }
+                let mut tasks_to_drain = std::collections::BTreeSet::<String>::new();
+                if let Ok(events) = self.journal.replay_events(0, 512).await {
+                    let mut running_children = std::collections::HashMap::<String, String>::new();
+                    for event in events {
+                        if event.event_type != "child.workflow" {
+                            continue;
+                        }
+                        if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&event.payload)
+                        {
+                            if val.get("project_id").and_then(serde_json::Value::as_str)
+                                != Some(request.project_id.as_str())
+                            {
+                                continue;
+                            }
+                            let Some(child_id) = val
+                                .get("child_task_id")
+                                .and_then(serde_json::Value::as_str)
+                                .map(str::to_owned)
+                            else {
+                                continue;
+                            };
+                            let state = val
+                                .get("state")
+                                .and_then(serde_json::Value::as_str)
+                                .unwrap_or_default();
+                            if state == "running" {
+                                let parent_id = val
+                                    .get("parent_task_id")
+                                    .and_then(serde_json::Value::as_str)
+                                    .unwrap_or(event.task_id.as_str())
+                                    .to_owned();
+                                running_children.insert(child_id, parent_id);
+                            } else {
+                                running_children.remove(&child_id);
+                            }
+                        }
+                    }
+                    for (child_id, parent_id) in running_children {
+                        tasks_to_drain.insert(parent_id);
+                        tasks_to_drain.insert(child_id);
+                    }
+                }
+                let drained_tasks: Vec<String> = tasks_to_drain.into_iter().collect();
+                if let Some(coordinator) = &self.coordinator {
+                    for task_id in &drained_tasks {
+                        let _ = coordinator
+                            .dispatch(crate::CoreCommand::StopTask {
+                                task_id: task_id.clone(),
+                            })
+                            .await;
+                    }
+                }
                 self.journal.save_hive_settings(&settings).await?;
                 self.notify_observation_settings_changed();
                 serde_json::json!({
                     "accepted": true,
                     "operation": "remove",
                     "project": removed,
+                    "drained_tasks": drained_tasks,
                     "error_code": "",
                 })
             }
