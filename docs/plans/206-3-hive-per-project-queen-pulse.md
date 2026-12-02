@@ -79,8 +79,10 @@
 
 ## Изменяемые контракты
 
-- `crates/evohime-hive/src/pulse.rs` — итерация проектов, per-tick бюджет,
-  async-чанкованная Survey, skip/backoff, per-project fingerprint/recovery;
+- `crates/evohime-hive/src/pulse.rs` и `crates/evohime-hive/src/settings.rs` —
+  итерация проектов, per-tick бюджет, async-чанкованная Survey, skip/backoff,
+  per-project fingerprint/recovery и удаление устаревшего shim'а
+  `primary_workspace_path()`;
 - `crates/evohime-hive/src/honeycomb_db.rs` — перенос ключа
   `hive_project_surveys` на `project_id` (миграция с backup, см. выше) и
   запись городов/карт по проекту (`hive_cities` уже multi-city; при любом
@@ -98,8 +100,13 @@
   каталога» и «удаление + повторная регистрация» — поведение Survey в обоих
   случаях.
 
+- `release-versions/hive.txt`, `release-notes/hive.md` (и `core`, если затронут
+  `ipc_bridge_hive_state.rs`) по правилу 14 AGENTS.md.
+
 ## Готовность
 
-- узкие `cargo test -p evohime-hive <фильтр>` зелёные локально;
+- `cargo test -p evohime-hive` (включая `pulse` и миграцию `honeycomb_db`)
+  зелёный в CI (локально по правилу 4 AGENTS.md — только `git diff --check` и
+  проверка кода);
 - тест: Survey второго проекта не переиспользует отчёт первого; recovery
   направляется в мир своего проекта.

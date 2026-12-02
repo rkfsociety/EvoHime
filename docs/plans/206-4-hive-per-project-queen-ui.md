@@ -67,10 +67,11 @@
 
 ## Готовность
 
-- `npm run check:protocol`, `npm run typecheck`, точечные `npx vitest run`
-  затронутых файлов — зелёные;
+- `npm run check:protocol`, `npm run typecheck`, `vitest` и сборка
+  Electron-оболочки — зелёные в CI (локально по правилу 4 AGENTS.md — только
+  `git diff --check` и текстовые проверки);
 - документация не описывает удалённый special-casing; ссылки целостны;
-- release-метаданные проходят `pre-push-check.ps1` перед пушем.
+- release-метаданные проходят `pre-push-check.ps1` в CI перед/после пуша.
 
 ## Интеграционный E2E-тест
 

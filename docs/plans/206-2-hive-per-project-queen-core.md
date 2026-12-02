@@ -27,10 +27,10 @@
   `eva_workspace_*` выдаются задаче любого проекта с включённым
   `allow_self_tools`. Инварианты (зафиксированы, не переопределяются per
   project): `allow_self_tools` лишь открывает каталог `eva_workspace_*`,
-  внутри него продолжают действовать `allow_read/edit/commands/commit/push`
-  проекта; доверенные role/depth, allow-list команд (5 минут) и тестовый gate
-  перед commit/push обязательны всегда. Путь `eva_workspace_path` перестаёт
-  быть единственным носителем Self-Tools.
+  внутри него продолжают действовать `read`, `edit`, `run_commands`, `commit`,
+  `push` проекта; доверенные role/depth, allow-list команд (5 минут) и
+  тестовый gate перед commit/push обязательны всегда. Путь
+  `eva_workspace_path` перестаёт быть единственным носителем Self-Tools.
 - **Граница tool-runtime.** `tool-runtime` не знает о `HiveProjectPermissions`
   и не читает hive-настройки. Выдача остаётся caller-driven: Core сам решает
   по допускам проекта, какие `eva_workspace_*` инструменты и с каким
@@ -60,8 +60,11 @@
   (счётчики + бюджетный индикатор), детальный список агентов/чата — по
   запросу для выбранного проекта (lazy-detail); общий размер снимка ограничен
   жёстким cap'ом (переполнение — усечение по детализации, не по проектам).
-- **Изоляция миров.** Задачи разных проектов не видят отчёты, grant'ы, бюджеты
-  и файлы друг друга; `DelegationGrant` остаётся в пределах мира проекта.
+- **Изоляция миров.** Задачи разных проектов не видят отчёты, grant'ы, бюджеты,
+  динамические роли (`hive_register_role`) и файлы друг друга;
+  `DelegationGrant` и зарегистрированные роли остаются в пределах мира проекта,
+  а параллельный батч `hive_delegate_agent` наследует `project_id` и
+  permission-сессию родителя для каждого дочернего агента.
 
 ## Зависимости
 
@@ -72,23 +75,29 @@
 
 ## Изменяемые контракты
 
-- `crates/evohime-core/src/core_agent_execution.rs`, `hive_delegation.rs`,
-  `ipc_bridge_hive_state.rs` — project scope, permission-сессии, снимок;
+- `crates/evohime-core/src/core_agent_execution.rs`,
+  `core_coordinator_routing.rs`, `hive_delegation.rs`,
+  `ipc_bridge_hive_state.rs` — project scope, маршрутизация без
+  `primary_workspace_path()`, per-project изоляция `hive_register_role` и
+  параллельного `hive_delegate_agent`, permission-сессии, снимок;
 - `crates/evohime-hive/src/permission_session.rs` — session id из project id;
 - deprecated-`primary_workspace_path` (shim из 206.1): 206.2 только помечает
-  `#[deprecated]` и переводит вызывателей Core на `projects()`; фактическое
-  удаление shim'а — в конце 206.3, после перевода `pulse.rs`
-  (последний вызыватель);
+  `#[deprecated]` и переводит вызывателей Core (`core_coordinator_routing.rs`)
+  на `projects()`; фактическое удаление shim'а — в конце 206.3, после перевода
+  вызывателей в `evohime-hive` (`pulse.rs`, тест в `settings.rs`);
 - выдача `eva_workspace_*` в Core (caller-driven подготовка для
   `crates/tool-runtime`) — сам `tool-runtime` изменений контракта не требует;
+- `release-versions/core.txt`, `release-notes/core.md` (и `hive` при изменении
+  `evohime-hive`) по правилу 14 AGENTS.md;
 - тесты `core_tests.rs`, `ipc_bridge_tests_pulse.rs` — scoping, изоляция
-  миров (включая symlink-доступ к чужому checkout и работу из worktree),
-  миграционные случаи, сборка/тесты внутри sandbox не падают на системных
-  путях.
+  миров (включая symlink-доступ к чужому checkout, изоляцию ролей и работу из
+  worktree), миграционные случаи, сборка/тесты внутри sandbox не падают на
+  системных путях.
 
 ## Готовность
 
-- `cargo test -p evohime-core hive` (узкие фильтры) зелёный локально;
-- полный набор и `cargo doc` gates — в CI;
+- `cargo test -p evohime-core` (включая `hive`-сценарии) и `cargo doc` gates
+  зелёные в CI (локально по правилу 4 AGENTS.md — только `git diff --check` и
+  проверка кода);
 - тест: два проекта с разными допусками не пересекаются по permission-сессиям,
-  файловой изоляции и снапшоту.
+  ролям, файловой изоляции и снапшоту.
