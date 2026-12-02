@@ -1728,3 +1728,9 @@ bundle, shell-host, CLI, compatible manifest и остальные module releas
 - В `desktop/evohime-electron/src/main/window.ts` на Windows 11 (`build >= 22000`) включён `backgroundMaterial: 'acrylic'` с прозрачным `backgroundColor: '#00000000'`; на Windows 10 и других платформах сохранён сплошной фон с синхронизацией системной темы.
 - В `desktop/evohime-electron/src/renderer/src/styles.css` базовые токены тем (`--bg`, `--bg-raised`, `--bg-sunken`) переведены на полупрозрачность `rgb(... / a)`, добавлен декоративный слой `.shell::before` с четырьмя токенизированными пятнами aurora (`--aurora-1..4`, смягчёнными в светлой теме), а основные панели, всплывающие меню, модалки, карточки, «небо» сцены Улья и окно апдейтера переведены на полупрозрачные поверхности с `backdrop-filter`.
 - Контракт стиля перенесён в [`architecture/shell-ui.md`](architecture/shell-ui.md), CI-свидетельства зафиксированы в [`release-evidence.md`](release-evidence.md), временные файлы `docs/plans/207-*.md` удалены.
+
+## Plan 206 — Королева на каждый проект (закрыт 2026-12-02)
+
+- Каждый зарегистрированный проект в `HiveSettings::projects` получил собственный мир Улья со стабильным `project_id`, собственной Королевой (`hive_world && agent_depth == 0 && task.project_id == queen.project_id`), отдельными допусками (`allow_self_tools`, `allow_autonomous_pulse`), независимым циклом Pulse/Survey, пер-проектными счётчиками в `HiveStateSnapshot`, drain при удалении и отображением по проектам в `HiveDashboard`.
+- Специальная настройка `eva_workspace_path` и разделение на «основной»/«остальные» проекты удалены насквозь с автоматической миграцией legacy-настроек; все проекты равнозначны.
+- Контракт отражён в [`architecture/hive.md`](architecture/hive.md) и [`hive-architecture.md`](hive-architecture.md), зелёные CI-прогоны зафиксированы в [`release-evidence.md`](release-evidence.md), временные файлы `docs/plans/206-*.md` удалены.

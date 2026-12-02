@@ -3750,3 +3750,16 @@ or Electron checks is made here.
   - `shell-host module`: [46905173283](https://github.com/rkfsociety/EvoHime/actions/runs/46905173283) (`success`, включает изменения `window.ts` и окна апдейтера);
   - `ui-bundle module`: [46955688855](https://github.com/rkfsociety/EvoHime/actions/runs/46955688855) (`success`, `HEAD` `cc643f41`).
 - Локально тесты и сборка не запускались (правило 4 `AGENTS.md`); проверены код, ссылки и `git diff --check`. Временные файлы `docs/plans/207-*.md` удалены.
+
+## Plan 206 — Королева на каждый проект (закрыт 2026-12-02)
+
+Реализация плана `206` (`206.1–206.4`: per-project миры Королевы, изоляция задач/допусков, цикл Pulse/Survey по всем проектам, удаление `eva_workspace_path`, миграция настроек, drain при удалении проекта и UI-дашборд по проектам) подтверждена зелёными CI-прогонами на ветке `main`:
+- `hive module`: [46959888274](https://github.com/rkfsociety/EvoHime/actions/runs/46959888274) (`success`);
+- `core module`: [46962872956](https://github.com/rkfsociety/EvoHime/actions/runs/46962872956) (`success`);
+- `ui-bundle module`: [46955688855](https://github.com/rkfsociety/EvoHime/actions/runs/46955688855) (`success`);
+- `shell-host module`: [46905173283](https://github.com/rkfsociety/EvoHime/actions/runs/46905173283) (`success`);
+- `Rust documentation`: [46962743723](https://github.com/rkfsociety/EvoHime/actions/runs/46962743723) (`success`);
+- `module router`: [46962743829](https://github.com/rkfsociety/EvoHime/actions/runs/46962743829) (`success`);
+- `compatible release manifest`: [46964883445](https://github.com/rkfsociety/EvoHime/actions/runs/46964883445) (`success`).
+
+Локально тесты и сборка не запускались (правило 4 `AGENTS.md`). Временные файлы `docs/plans/206-*.md` удалены.
