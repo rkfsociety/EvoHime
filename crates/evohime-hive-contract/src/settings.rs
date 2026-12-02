@@ -818,6 +818,10 @@ impl HiveSettings {
     /// Idempotently migrates legacy `eva_workspace_path`, `watched_repositories`,
     /// and `project_permissions` entries into [`Self::projects`].
     pub fn migrate_legacy_projects(&mut self, source_schema_version: u32) {
+        let eva_path = self.eva_workspace_path().map(str::to_owned);
+        let repos = self.watched_repositories.clone();
+        let proactive_enabled = self.proactive_evolution_enabled;
+        let project_permissions = self.project_permissions.clone();
         let mut add_if_missing = |raw_path: &str, is_eva_checkout: bool| {
             let trimmed = raw_path.trim();
             if trimmed.is_empty() {
@@ -833,8 +837,7 @@ impl HiveSettings {
             if self.projects.len() >= MAX_HIVE_PROJECTS_HARD_LIMIT {
                 return;
             }
-            let mut perms = self
-                .project_permissions
+            let mut perms = project_permissions
                 .iter()
                 .find(|(key, _)| {
                     paths_refer_to_same_repo(key, trimmed)
@@ -844,7 +847,7 @@ impl HiveSettings {
                 .unwrap_or_default();
             if is_eva_checkout && source_schema_version < HIVE_SETTINGS_SCHEMA_VERSION {
                 perms.allow_self_tools = true;
-                perms.allow_autonomous_pulse = self.proactive_evolution_enabled;
+                perms.allow_autonomous_pulse = proactive_enabled;
             } else if !is_eva_checkout && source_schema_version < HIVE_SETTINGS_SCHEMA_VERSION {
                 perms.allow_self_tools = false;
                 perms.allow_autonomous_pulse = false;
@@ -862,10 +865,9 @@ impl HiveSettings {
             });
         };
 
-        if let Some(eva_path) = self.eva_workspace_path().map(str::to_owned) {
-            add_if_missing(&eva_path, true);
+        if let Some(eva_path) = eva_path.as_deref() {
+            add_if_missing(eva_path, true);
         }
-        let repos = self.watched_repositories.clone();
         for repo in repos {
             add_if_missing(&repo, false);
         }

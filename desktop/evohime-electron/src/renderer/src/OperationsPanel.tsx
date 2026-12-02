@@ -3898,20 +3898,25 @@ export function HiveDashboard({
                     <span style={{ width: `${spendPercent}%` }} />
                   </div>
                   <p className="hive-budget-card__limit">
-                    {translate('Общий дневной потолок для всех проектов:')} ${dailyBudgetUsd.toFixed(2)}{translate('/день')} • {translate('Остаток:')} ${remainingUsd.toFixed(2)}
+                    {translate('Лимит:')} ${dailyBudgetUsd.toFixed(2)}{translate('/день')} • {translate('Остаток:')} ${remainingUsd.toFixed(2)}
                   </p>
                   {hiveProjects.length > 0 ? (
-                    <ul className="hive-budget-card__projects" data-testid="hive-budget-projects">
-                      {hiveProjects.map((project) => (
-                        <li key={project.projectId}>
-                          <span>{project.name}</span>
-                          <span>
-                            {project.requestsToday} {translate('запр.')}
-                            {project.dailyCostNanoUsd !== null ? ` · ${formatMoney(project.dailyCostNanoUsd)}` : ''}
-                          </span>
-                        </li>
-                      ))}
-                    </ul>
+                    <>
+                      <small className="hive-settings-hint">
+                        {translate('Общий дневной потолок для всех проектов.')}
+                      </small>
+                      <ul className="hive-budget-card__projects" data-testid="hive-budget-projects">
+                        {hiveProjects.map((project) => (
+                          <li key={project.projectId}>
+                            <span>{project.name}</span>
+                            <span>
+                              {project.requestsToday} {translate('запр.')}
+                              {project.dailyCostNanoUsd !== null ? ` · ${formatMoney(project.dailyCostNanoUsd)}` : ''}
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    </>
                   ) : null}
                 </>
               ) : null}
