@@ -77,6 +77,7 @@ function Get-ModuleRelease([string]$module) {
                         return $directRelease
                     }
                 } catch {
+                    $global:LASTEXITCODE = 0
                 }
             }
         }
@@ -235,3 +236,4 @@ Invoke-GhWithRetry -FailureMessage 'Не удалось опубликовать
 ./scripts/mark-installer-release-latest.ps1 -Repository $env:GITHUB_REPOSITORY
 Write-Host "Опубликован совместимый комплект: $tag"
 }
+$global:LASTEXITCODE = 0

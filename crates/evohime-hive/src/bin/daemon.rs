@@ -665,9 +665,9 @@ fn snapshot_to_settings(snapshot: &HiveStateSnapshot) -> HiveSettings {
         for project in &projects {
             let trimmed = project.path.trim();
             if !trimmed.is_empty()
-                && !watched_repositories
-                    .iter()
-                    .any(|existing| evohime_hive::settings::paths_refer_to_same_repo(existing, trimmed))
+                && !watched_repositories.iter().any(|existing| {
+                    evohime_hive::settings::paths_refer_to_same_repo(existing, trimmed)
+                })
             {
                 watched_repositories.push(trimmed.to_owned());
             }
@@ -3065,7 +3065,10 @@ mod tests {
 
         let restored = snapshot_to_settings(&snapshot);
         assert_eq!(restored.projects.len(), 1);
-        assert_eq!(restored.projects[0].project_id, settings.projects[0].project_id);
+        assert_eq!(
+            restored.projects[0].project_id,
+            settings.projects[0].project_id
+        );
         assert_eq!(restored.projects[0].name, "TempProject");
         assert!(restored.projects[0].permissions.allow_autonomous_pulse);
         assert_eq!(restored.watched_repositories.len(), 1);
