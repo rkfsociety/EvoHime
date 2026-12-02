@@ -342,9 +342,8 @@ async fn two_projects_snapshot_counters_isolation_and_removal_drain() {
     std::fs::create_dir_all(&proj_a_dir).expect("mkdir a");
     std::fs::create_dir_all(&proj_b_dir).expect("mkdir b");
 
-    let db = crate::local_storage::LocalDatabase::open_in_memory().expect("open db");
-    let journal = Arc::new(crate::EventJournal::new(db));
-    let bridge = test_bridge(Arc::clone(&journal));
+    let journal = EventJournal::open(dir.path().join("two-projects.db")).expect("journal opens");
+    let bridge = IpcBridge::new(journal.clone());
 
     let reg_a = bridge
         .hive_project_lifecycle(&generated::HiveProjectLifecycleCommand {

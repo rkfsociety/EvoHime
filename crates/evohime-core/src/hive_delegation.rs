@@ -827,7 +827,7 @@ mod tests {
             department: "module-integrity".to_owned(),
             objective: "Проверять изоляцию крейтов".to_owned(),
             capabilities: vec!["workspace.read".to_owned()],
-            strategy: Some("Read-only аудит".to_owned()),
+            strategy: "Read-only аудит".to_owned(),
         };
         let allowed = sanitize_custom_role_tools(&parsed.capabilities);
         let mut agent = build_registered_role_agent(

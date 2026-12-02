@@ -31,6 +31,7 @@ where
                     isolation_mode: String::new(),
                     reasoning_effort: String::new(),
                     hive_project_root: String::new(),
+                    hive_project_id: String::new(),
                 },
             )),
         )

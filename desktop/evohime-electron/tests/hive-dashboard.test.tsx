@@ -1542,7 +1542,15 @@ describe('hive dashboard', () => {
         payload: {
           key: 'project_permissions',
           value: JSON.stringify({
-            'D:/repo-one': { read: true, edit: true, run_commands: false, commit: false, push: false }
+            'D:/repo-one': {
+              read: true,
+              edit: true,
+              run_commands: false,
+              commit: false,
+              push: false,
+              allow_self_tools: false,
+              allow_autonomous_pulse: false
+            }
           })
         }
       })

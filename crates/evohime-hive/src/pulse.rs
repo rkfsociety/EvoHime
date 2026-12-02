@@ -11,7 +11,7 @@
 //! skipped while Level 1 continues observing (`waiting_for_limits`); `sleeping` is
 //! reserved exclusively for `observation_failed` errors.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::path::Path;
 use std::pin::Pin;
