@@ -1224,12 +1224,20 @@ function dispatch(
 
     case 'core.hiveProjectLifecycle': {
       const record = asRecord(payload)
-      const operation = asBoundedString(record['operation'], 32)
-      const projectId = record['projectId'] === undefined ? '' : (asBoundedString(record['projectId'], 128) ?? '')
-      const path = record['path'] === undefined ? '' : (asBoundedString(record['path'], 4_096) ?? '')
-      const name = record['name'] === undefined ? '' : (asBoundedString(record['name'], 256) ?? '')
-      const permissionsJson = record['permissionsJson'] === undefined ? '' : (asBoundedString(record['permissionsJson'], 4_096) ?? '')
-      if (operation === null || !['register', 'update', 'remove'].includes(operation)) {
+      const operation = asBoundedString(record['operation'])
+      const projectId = record['projectId'] === undefined ? '' : (asBoundedString(record['projectId']) ?? '')
+      const path = record['path'] === undefined ? '' : (asBoundedString(record['path']) ?? '')
+      const name = record['name'] === undefined ? '' : (asBoundedString(record['name']) ?? '')
+      const permissionsJson = record['permissionsJson'] === undefined ? '' : (asBoundedString(record['permissionsJson']) ?? '')
+      if (
+        operation === null
+        || operation.length > 32
+        || !['register', 'update', 'remove'].includes(operation)
+        || projectId.length > 128
+        || path.length > 4_096
+        || name.length > 256
+        || permissionsJson.length > 4_096
+      ) {
         return failure('invalid-payload', 'Некорректная операция управления проектом Улья.')
       }
       log('info', 'shell.command_forwarded', { command })
@@ -1248,8 +1256,8 @@ function dispatch(
 
     case 'core.hiveProjectDetail': {
       const record = asRecord(payload)
-      const projectId = asBoundedString(record['projectId'], 128)
-      if (projectId === null || projectId.trim().length === 0) {
+      const projectId = asBoundedString(record['projectId'])
+      if (projectId === null || projectId.trim().length === 0 || projectId.length > 128) {
         return failure('invalid-payload', 'Некорректный идентификатор проекта Улья.')
       }
       const includeAgents = record['includeAgents'] !== false

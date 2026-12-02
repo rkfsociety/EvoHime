@@ -1,4 +1,4 @@
-﻿//! Read-only aggregated snapshot of the hive for the operations panel.
+//! Read-only aggregated snapshot of the hive for the operations panel.
 
 pub use evohime_hive_contract::state::*;
 pub use evohime_model_gateway::ProviderLimits;
@@ -140,7 +140,9 @@ impl HiveStateSnapshotExt for HiveStateSnapshot {
                         proj_active = proj_active.saturating_add(1);
                     } else if matches!(
                         projection.state,
-                        HiveChildState::Failed | HiveChildState::Rejected | HiveChildState::TimedOut
+                        HiveChildState::Failed
+                            | HiveChildState::Rejected
+                            | HiveChildState::TimedOut
                     ) {
                         proj_attention = proj_attention.saturating_add(1);
                     }

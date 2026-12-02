@@ -95,9 +95,9 @@ fn hive_project_tool_permission(
         "cargo_fmt" => !permissions.edit,
         "git_commit" => !permissions.commit,
         "git_push" => !permissions.push,
-        "eva_workspace_read_file"
-        | "eva_workspace_git_status"
-        | "eva_workspace_git_diff" => !permissions.allow_self_tools || !permissions.read,
+        "eva_workspace_read_file" | "eva_workspace_git_status" | "eva_workspace_git_diff" => {
+            !permissions.allow_self_tools || !permissions.read
+        }
         "eva_workspace_write_file" => !permissions.allow_self_tools || !permissions.edit,
         "eva_workspace_run_command" => !permissions.allow_self_tools || !permissions.run_commands,
         "eva_workspace_git_commit" => !permissions.allow_self_tools || !permissions.commit,
@@ -992,8 +992,9 @@ impl ToolAgent {
             .hive_project_root
             .as_ref()
             .unwrap_or(&workspace_root);
-        let project_permission_session =
-            hive_world && (execution_context.hive_project_id.is_some() || execution_context.hive_project_root.is_some());
+        let project_permission_session = hive_world
+            && (execution_context.hive_project_id.is_some()
+                || execution_context.hive_project_root.is_some());
         let loaded_hive_settings = if project_permission_session {
             match self.journal.as_ref() {
                 Some(journal) => journal.hive_settings().await.ok(),
@@ -1030,8 +1031,8 @@ impl ToolAgent {
             && execution_context.inherited_permission_session_id.is_none()
             && resolved_project_id.is_some()
             && !(execution_context.read_only_subagent && !hive_permissions_configured);
-        let owns_permission_session =
-            execution_context.inherited_permission_session_id.is_none() && !persistent_project_session;
+        let owns_permission_session = execution_context.inherited_permission_session_id.is_none()
+            && !persistent_project_session;
         let run_permission_session_id =
             if let Some(inherited) = execution_context.inherited_permission_session_id {
                 Some(inherited)
@@ -1191,8 +1192,7 @@ impl ToolAgent {
         let hive_world = matches!(preferred_route.as_deref(), Some("hive" | "hive_fallback"));
         let enforce_project_permission_session =
             hive_world && (hive_project_id.is_some() || hive_project_root.is_some());
-        let project_permission_session =
-            hive_project_id.is_some() || hive_project_root.is_some();
+        let project_permission_session = hive_project_id.is_some() || hive_project_root.is_some();
         let pinned_selected_model = session_binding
             .as_ref()
             .and_then(|binding| binding.model.as_deref())
@@ -1286,7 +1286,9 @@ impl ToolAgent {
                                     &current_root_str,
                                 )
                         })
-                        .filter_map(|project| std::path::Path::new(&project.path).canonicalize().ok())
+                        .filter_map(|project| {
+                            std::path::Path::new(&project.path).canonicalize().ok()
+                        })
                         .collect()
                 })
                 .unwrap_or_default()

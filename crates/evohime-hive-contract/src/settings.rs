@@ -269,7 +269,11 @@ pub struct HiveSettings {
     pub hive_fallback_provider_configs:
         std::collections::BTreeMap<String, HiveProviderRouteSettings>,
     /// Preserved unknown fields for forward-compatibility across schema versions.
-    #[serde(flatten, default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    #[serde(
+        flatten,
+        default,
+        skip_serializing_if = "std::collections::BTreeMap::is_empty"
+    )]
     pub unknown_fields: std::collections::BTreeMap<String, serde_json::Value>,
 }
 
@@ -585,8 +589,7 @@ impl HiveSettings {
         let mut seen_ids = std::collections::BTreeSet::new();
         for (idx, project) in self.projects.iter().enumerate() {
             let trimmed_id = project.project_id.trim();
-            if trimmed_id.is_empty() || trimmed_id != project.project_id || trimmed_id.len() > 128
-            {
+            if trimmed_id.is_empty() || trimmed_id != project.project_id || trimmed_id.len() > 128 {
                 return Err(HiveSettingsError::InvalidEvaWorkspace(
                     "project_id must be a bounded non-empty identifier".into(),
                 ));
@@ -752,21 +755,14 @@ impl HiveSettings {
             .iter()
             .position(|project| project.project_id == project_id.trim())
             .ok_or_else(|| {
-                HiveSettingsError::InvalidEvaWorkspace(format!(
-                    "unknown project_id: {project_id}"
-                ))
+                HiveSettingsError::InvalidEvaWorkspace(format!("unknown project_id: {project_id}"))
             })?;
         if let Some(new_path) = path {
             validate_project_directory(new_path)?;
             let canonical = canonicalize_project_path(new_path);
-            if self
-                .projects
-                .iter()
-                .enumerate()
-                .any(|(idx, existing)| {
-                    idx != target_idx && paths_refer_to_same_repo(&existing.path, &canonical)
-                })
-            {
+            if self.projects.iter().enumerate().any(|(idx, existing)| {
+                idx != target_idx && paths_refer_to_same_repo(&existing.path, &canonical)
+            }) {
                 return Err(HiveSettingsError::InvalidEvaWorkspace(format!(
                     "duplicate project path: {canonical}"
                 )));

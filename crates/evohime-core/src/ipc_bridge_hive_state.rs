@@ -1361,13 +1361,14 @@ impl IpcBridge {
         let mut chat_events = Vec::new();
         if project.is_some() && (request.include_agents || request.include_chat) {
             if let Ok(events) = self.journal.replay_events(0, 512).await {
-                let mut seen_children = std::collections::HashMap::<String, crate::hive_state::HiveActiveAgent>::new();
+                let mut seen_children =
+                    std::collections::HashMap::<String, crate::hive_state::HiveActiveAgent>::new();
                 for event in events {
                     if event.event_type == "child.workflow" {
-                        if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&event.payload) {
-                            let event_project = val
-                                .get("project_id")
-                                .and_then(serde_json::Value::as_str);
+                        if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&event.payload)
+                        {
+                            let event_project =
+                                val.get("project_id").and_then(serde_json::Value::as_str);
                             if event_project != Some(request.project_id.as_str()) {
                                 continue;
                             }
@@ -1402,7 +1403,8 @@ impl IpcBridge {
                                         depth: val
                                             .get("depth")
                                             .and_then(serde_json::Value::as_u64)
-                                            .unwrap_or(1) as u8,
+                                            .unwrap_or(1)
+                                            as u8,
                                         spawned_subagents: 0,
                                         ceiling: 1,
                                     },
@@ -1415,7 +1417,8 @@ impl IpcBridge {
                         && event.event_type.starts_with("hive.")
                         && chat_events.len() < (request.chat_limit.clamp(1, 200) as usize)
                     {
-                        if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&event.payload) {
+                        if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&event.payload)
+                        {
                             if val.get("project_id").and_then(serde_json::Value::as_str)
                                 == Some(request.project_id.as_str())
                             {

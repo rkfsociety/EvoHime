@@ -463,8 +463,12 @@ async fn two_projects_snapshot_counters_isolation_and_removal_drain() {
         })
         .await
         .expect("detail A");
-    let detail_a_json: serde_json::Value = serde_json::from_slice(&detail_a).expect("json detail A");
-    assert_eq!(detail_a_json["active_agents"].as_array().map(|v| v.len()), Some(1));
+    let detail_a_json: serde_json::Value =
+        serde_json::from_slice(&detail_a).expect("json detail A");
+    assert_eq!(
+        detail_a_json["active_agents"].as_array().map(|v| v.len()),
+        Some(1)
+    );
     assert_eq!(detail_a_json["active_agents"][0]["id"], "child-a-1");
 
     // Removing project A drains its active tasks without touching project B.

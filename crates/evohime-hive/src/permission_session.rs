@@ -23,7 +23,9 @@ pub fn session_id_for_project(project_id: &str) -> u128 {
 }
 
 /// Returns permission modes derived from a project's [`HiveProjectPermissions`].
-pub fn modes_for_permissions(permissions: HiveProjectPermissions) -> [(Permission, PermissionMode); 8] {
+pub fn modes_for_permissions(
+    permissions: HiveProjectPermissions,
+) -> [(Permission, PermissionMode); 8] {
     [
         (
             Permission::FilesystemRead,

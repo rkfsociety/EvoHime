@@ -2265,7 +2265,11 @@ impl ObservationTaskSink for CoordinatorObservationTaskSink {
         eva_workspace_path: Option<&str>,
     ) -> ObservationFuture<'_, Result<String, String>> {
         let prompt = build_recovery_prompt(failed_workers, eva_workspace_path);
-        self.dispatch_primary_task(prompt, EvaPulseSignalKind::RecoveryReview, eva_workspace_path)
+        self.dispatch_primary_task(
+            prompt,
+            EvaPulseSignalKind::RecoveryReview,
+            eva_workspace_path,
+        )
     }
 
     fn dispatch_recovery_fallback(
@@ -2275,7 +2279,11 @@ impl ObservationTaskSink for CoordinatorObservationTaskSink {
         _fallback_provider: evohime_model_gateway::providers::ProviderKind,
     ) -> ObservationFuture<'_, Result<String, String>> {
         let prompt = build_recovery_prompt(failed_workers, eva_workspace_path);
-        self.dispatch_fallback_task(prompt, EvaPulseSignalKind::RecoveryReview, eva_workspace_path)
+        self.dispatch_fallback_task(
+            prompt,
+            EvaPulseSignalKind::RecoveryReview,
+            eva_workspace_path,
+        )
     }
 
     fn dispatch_evolution(
@@ -2285,7 +2293,11 @@ impl ObservationTaskSink for CoordinatorObservationTaskSink {
         survey_summary: Option<&str>,
     ) -> ObservationFuture<'_, Result<String, String>> {
         let prompt = proactive_evolution_prompt(survey_summary);
-        self.dispatch_primary_task(prompt, EvaPulseSignalKind::EvolutionReview, eva_workspace_path)
+        self.dispatch_primary_task(
+            prompt,
+            EvaPulseSignalKind::EvolutionReview,
+            eva_workspace_path,
+        )
     }
 
     fn dispatch_initial_survey(
@@ -2294,7 +2306,11 @@ impl ObservationTaskSink for CoordinatorObservationTaskSink {
         eva_workspace_path: Option<&str>,
     ) -> ObservationFuture<'_, Result<String, String>> {
         let prompt = initial_survey_prompt(previous_summary);
-        self.dispatch_primary_task(prompt, EvaPulseSignalKind::EvolutionReview, eva_workspace_path)
+        self.dispatch_primary_task(
+            prompt,
+            EvaPulseSignalKind::EvolutionReview,
+            eva_workspace_path,
+        )
     }
 
     fn cancel_task(&self, task_id: &str) -> ObservationFuture<'_, Result<(), String>> {
