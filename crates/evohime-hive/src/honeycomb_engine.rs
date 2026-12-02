@@ -131,10 +131,7 @@ pub struct HoneycombEngine {
 impl HoneycombEngine {
     /// Loads existing world state from `db` or initializes a zero-start world
     /// (single Queen Citadel in the primary city).
-    pub fn open(
-        db: HiveDatabase,
-        watched_repositories: &[String],
-    ) -> Result<Self, HiveDbError> {
+    pub fn open(db: HiveDatabase, watched_repositories: &[String]) -> Result<Self, HiveDbError> {
         let mut world = db.load_world_state(true, false, Vec::new())?;
         if world.cities.is_empty() {
             world = init_zero_world(watched_repositories);
@@ -738,10 +735,7 @@ impl HoneycombEngine {
 
     /// Synchronizes configured project cities while keeping the single Queen
     /// Citadel in the first registered project.
-    pub fn sync_projects(
-        &mut self,
-        watched_repositories: &[String],
-    ) -> Result<(), HiveDbError> {
+    pub fn sync_projects(&mut self, watched_repositories: &[String]) -> Result<(), HiveDbError> {
         let desired = collect_desired_projects(watched_repositories);
         if desired.is_empty() {
             return Ok(());
@@ -1652,8 +1646,7 @@ mod tests {
         let db_path = directory.path().join("hive.db");
         {
             let db = HiveDatabase::open(&db_path).expect("database");
-            let mut engine =
-                HoneycombEngine::open(db, &[]).expect("engine");
+            let mut engine = HoneycombEngine::open(db, &[]).expect("engine");
             engine
                 .set_active_mode(true, false, true)
                 .expect("activate hive");
@@ -1705,11 +1698,8 @@ mod tests {
     #[test]
     fn sync_projects_keeps_first_project_primary_without_duplicates() {
         let db = HiveDatabase::open_in_memory().expect("in-memory db");
-        let mut engine = HoneycombEngine::open(
-            db,
-            &[r"C:\github\EvoHime".to_string()],
-        )
-        .expect("open engine");
+        let mut engine =
+            HoneycombEngine::open(db, &[r"C:\github\EvoHime".to_string()]).expect("open engine");
         assert_eq!(engine.world().cities.len(), 1);
         assert_eq!(engine.world().cities[0].id, "city-repo-0");
         assert_eq!(engine.world().cities[0].project_name, "EvoHime");

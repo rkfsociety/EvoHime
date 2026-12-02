@@ -72,7 +72,9 @@ pub const GIT_TOOL_IDS: &[&str] = &[
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum SelfDevelopmentError {
     /// The self-development workspace is not configured for the project.
-    #[error("self-development workspace is not configured; self-development tools are unavailable")]
+    #[error(
+        "self-development workspace is not configured; self-development tools are unavailable"
+    )]
     WorkspaceNotConfigured,
     /// The configured path does not exist or is not a directory.
     #[error("self-development workspace is not an existing directory: {0}")]

@@ -1767,8 +1767,7 @@ async fn main() -> ExitCode {
     let maintenance_gateway_config = gateway_config.clone();
     let control_journal = Arc::clone(&journal);
     let control_gateway_config = gateway_config.clone();
-    let honeycomb_runtime =
-        HoneycombRuntime::open_default(&settings.watched_repositories);
+    let honeycomb_runtime = HoneycombRuntime::open_default(&settings.watched_repositories);
     let survey_store: Option<Arc<dyn ProjectSurveyStore>> =
         Some(Arc::new(honeycomb_runtime.clone()));
     let daemon = HiveObservationDaemon::start(
@@ -1857,10 +1856,9 @@ impl HoneycombRuntime {
         if let Some(dir) = base_dir {
             let db_path = dir.join("hive.db");
             if let Ok(db) = evohime_hive::honeycomb_db::HiveDatabase::open(&db_path) {
-                if let Ok(engine) = evohime_hive::honeycomb_engine::HoneycombEngine::open(
-                    db,
-                    watched_repositories,
-                ) {
+                if let Ok(engine) =
+                    evohime_hive::honeycomb_engine::HoneycombEngine::open(db, watched_repositories)
+                {
                     return Self {
                         engine: Arc::new(std::sync::Mutex::new(engine)),
                     };
@@ -1880,11 +1878,9 @@ impl HoneycombRuntime {
             }
         };
         #[allow(clippy::expect_used)]
-        let engine = evohime_hive::honeycomb_engine::HoneycombEngine::open(
-            db,
-            watched_repositories,
-        )
-        .expect("in-memory honeycomb engine");
+        let engine =
+            evohime_hive::honeycomb_engine::HoneycombEngine::open(db, watched_repositories)
+                .expect("in-memory honeycomb engine");
         Self {
             engine: Arc::new(std::sync::Mutex::new(engine)),
         }
@@ -1975,11 +1971,9 @@ impl HoneycombRuntime {
             for repo in &settings.watched_repositories {
                 let trimmed = repo.trim();
                 if trimmed.is_empty()
-                    || seen_paths
-                        .iter()
-                        .any(|existing| {
-                            evohime_hive::settings::paths_refer_to_same_repo(existing, trimmed)
-                        })
+                    || seen_paths.iter().any(|existing| {
+                        evohime_hive::settings::paths_refer_to_same_repo(existing, trimmed)
+                    })
                 {
                     continue;
                 }
@@ -2744,7 +2738,6 @@ mod tests {
     fn city_map_cache_hit_keeps_snapshot_instance() {
         let runtime = CityMapRuntime::default();
         let job = CityMapJob {
-
             watched_repositories: Vec::new(),
             now_ms: unix_now_ms(),
         };
@@ -2766,7 +2759,6 @@ mod tests {
     fn city_map_new_satellite_changes_revision() {
         let runtime = CityMapRuntime::default();
         let empty_job = CityMapJob {
-
             watched_repositories: Vec::new(),
             now_ms: unix_now_ms(),
         };
@@ -2780,7 +2772,6 @@ mod tests {
         std::fs::write(src.join("main.rs"), "fn main() {}\n").expect("source file");
 
         let job = CityMapJob {
-
             watched_repositories: vec![temp.path().to_string_lossy().into_owned()],
             now_ms: unix_now_ms(),
         };

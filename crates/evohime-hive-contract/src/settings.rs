@@ -618,7 +618,7 @@ impl HiveSettings {
 
     /// Returns all unique workspace paths scanned by the observation cycle.
     pub fn all_workspace_paths(&self) -> Vec<&str> {
-        let mut all = Vec::new();
+        let mut all: Vec<&str> = Vec::new();
         for repo in &self.watched_repositories {
             let trimmed = repo.trim();
             if !trimmed.is_empty()
@@ -1325,6 +1325,11 @@ mod tests {
         });
         let raw = serde_json::to_vec(&v2_json).expect("serialize v2");
         let mut settings = HiveSettings::from_json(&raw).expect("migrate v2");
+
+        assert!(!settings.unknown_fields.contains_key("eva_workspace_path"));
+        let roundtrip = settings.to_json().expect("serialize migrated");
+        let reparsed: serde_json::Value = serde_json::from_slice(&roundtrip).expect("value");
+        assert!(reparsed.get("eva_workspace_path").is_none());
 
         assert_eq!(settings.schema_version, HIVE_SETTINGS_SCHEMA_VERSION);
         assert_eq!(settings.projects.len(), 2);

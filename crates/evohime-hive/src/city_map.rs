@@ -3144,10 +3144,7 @@ desktop-bridge = { path = "crates/desktop-bridge" }
         let live = tmp.path().join("live-repo");
         write_file(&live.join("src/lib.rs"), "pub fn x() {}\n");
         let live_path = live.to_string_lossy().into_owned();
-        let watched = [
-            live_path,
-            "C:\\definitely\\missing\\satellite".to_owned(),
-        ];
+        let watched = [live_path, "C:\\definitely\\missing\\satellite".to_owned()];
         let inputs = CityMapInputs {
             watched_repositories: &watched,
             cached_satellites: &BTreeMap::new(),

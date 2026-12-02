@@ -227,6 +227,10 @@ mod tests {
         .into_bytes();
 
         let loaded = HiveSettings::from_json(&legacy_json).expect("legacy settings migrate");
+        assert!(!loaded.unknown_fields.contains_key("eva_workspace_path"));
+        let roundtrip = loaded.to_json().expect("serialize migrated");
+        let reparsed: serde_json::Value = serde_json::from_slice(&roundtrip).expect("value");
+        assert!(reparsed.get("eva_workspace_path").is_none());
         let project = loaded
             .project_by_path(&repo_path)
             .expect("legacy checkout registered as a project");

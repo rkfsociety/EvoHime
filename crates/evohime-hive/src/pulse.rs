@@ -2223,9 +2223,7 @@ fn build_recovery_prompt(
         .take(MAX_REPORTED_FAILURES)
         .map(FailedWorkerContext::format_summary)
         .collect::<Vec<_>>();
-    let workspace_path = project_root
-        .map(str::trim)
-        .filter(|path| !path.is_empty());
+    let workspace_path = project_root.map(str::trim).filter(|path| !path.is_empty());
     let incident = format!("завершившиеся с ошибкой воркеры: {}", failed.join("; "));
     recovery_task_prompt(&incident, workspace_path)
 }
@@ -2265,11 +2263,7 @@ impl ObservationTaskSink for CoordinatorObservationTaskSink {
         project_root: Option<&str>,
     ) -> ObservationFuture<'_, Result<String, String>> {
         let prompt = build_recovery_prompt(failed_workers, project_root);
-        self.dispatch_primary_task(
-            prompt,
-            EvaPulseSignalKind::RecoveryReview,
-            project_root,
-        )
+        self.dispatch_primary_task(prompt, EvaPulseSignalKind::RecoveryReview, project_root)
     }
 
     fn dispatch_recovery_fallback(
@@ -2279,11 +2273,7 @@ impl ObservationTaskSink for CoordinatorObservationTaskSink {
         _fallback_provider: evohime_model_gateway::providers::ProviderKind,
     ) -> ObservationFuture<'_, Result<String, String>> {
         let prompt = build_recovery_prompt(failed_workers, project_root);
-        self.dispatch_fallback_task(
-            prompt,
-            EvaPulseSignalKind::RecoveryReview,
-            project_root,
-        )
+        self.dispatch_fallback_task(prompt, EvaPulseSignalKind::RecoveryReview, project_root)
     }
 
     fn dispatch_evolution(
@@ -2293,11 +2283,7 @@ impl ObservationTaskSink for CoordinatorObservationTaskSink {
         survey_summary: Option<&str>,
     ) -> ObservationFuture<'_, Result<String, String>> {
         let prompt = proactive_evolution_prompt(survey_summary);
-        self.dispatch_primary_task(
-            prompt,
-            EvaPulseSignalKind::EvolutionReview,
-            project_root,
-        )
+        self.dispatch_primary_task(prompt, EvaPulseSignalKind::EvolutionReview, project_root)
     }
 
     fn dispatch_initial_survey(
@@ -2306,11 +2292,7 @@ impl ObservationTaskSink for CoordinatorObservationTaskSink {
         project_root: Option<&str>,
     ) -> ObservationFuture<'_, Result<String, String>> {
         let prompt = initial_survey_prompt(previous_summary);
-        self.dispatch_primary_task(
-            prompt,
-            EvaPulseSignalKind::EvolutionReview,
-            project_root,
-        )
+        self.dispatch_primary_task(prompt, EvaPulseSignalKind::EvolutionReview, project_root)
     }
 
     fn cancel_task(&self, task_id: &str) -> ObservationFuture<'_, Result<(), String>> {
