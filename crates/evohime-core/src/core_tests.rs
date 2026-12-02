@@ -1032,7 +1032,7 @@ mod tests {
     fn read_only_survey_prompt_does_not_require_mutation_or_commit() {
         let requirements = super::DeliveryRequirements::from_prompt(
             "ПЕРЕД ТЕМ КАК ПЛАНИРОВАТЬ ИЗМЕНЕНИЯ: проверь checkout, перед коммитом перечитай правила. \
-             Проведи первичное изучение проекта без внесения изменений.",
+             Изучи и исследуй проект без внесения изменений.",
         );
         assert!(requirements.research);
         assert!(!requirements.mutation);
