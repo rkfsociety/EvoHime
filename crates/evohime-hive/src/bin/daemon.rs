@@ -1152,14 +1152,12 @@ impl HiveCoordinator for IpcCoordinator {
 }
 
 struct IpcWorkspaceProvider {
-    client: Arc<CoreIpcClient>,
     selected_model: RwLock<Option<String>>,
 }
 
 impl IpcWorkspaceProvider {
-    fn new(client: Arc<CoreIpcClient>) -> Self {
+    fn new() -> Self {
         Self {
-            client,
             selected_model: RwLock::new(None),
         }
     }
@@ -1712,8 +1710,7 @@ async fn main() -> ExitCode {
         client: Arc::clone(&client),
         journal: Arc::clone(&journal),
     });
-    let workspace_provider: Arc<dyn WorkspaceProvider> =
-        Arc::new(IpcWorkspaceProvider::new(Arc::clone(&client)));
+    let workspace_provider: Arc<dyn WorkspaceProvider> = Arc::new(IpcWorkspaceProvider::new());
 
     let mut settings = match journal.load_hive_settings_json().await {
         Ok(Some(value)) => match serde_json::from_value::<HiveSettings>(value) {
