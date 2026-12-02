@@ -1203,7 +1203,17 @@ function dispatch(
           configured: normalized.length > 0,
           provider: typeof providerRaw === 'string' && providerRaw.trim().length > 0 ? providerRaw.trim().toLowerCase() : 'rout'
         })
-        return restartCore().then((restarted) => ({ ok: true, value: { accepted: restarted } }))
+        const envPayload = typeof providers.environment === 'function' ? providers.environment() : {}
+        const liveUpdate = client.send({
+          updateProviderConfig: {
+            schemaVersion: 1,
+            requestId: randomUUID(),
+            envJson: Buffer.from(JSON.stringify(envPayload), 'utf8')
+          }
+        })
+        const appliedLive = liveUpdate === 'queued'
+        log('info', 'shell.hive_provider_live_update', { key, appliedLive, status: liveUpdate })
+        return { ok: true, value: { accepted: appliedLive } }
       }
       log('info', 'shell.command_forwarded', { command })
       // Запоминаем выбор автономности этой сессии: после перезапуска Core шелл

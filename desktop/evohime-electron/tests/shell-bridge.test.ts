@@ -676,6 +676,28 @@ describe('renderer command surface', () => {
     })
   })
 
+  it('stores hive_api_key and hive_fallback_api_key locally and updates Core live without restarting', async () => {
+    const mainOutcome = (await invoke('core.setHiveSetting', {
+      key: 'hive_api_key',
+      value: 'sk-hive-main-secret',
+      provider: 'rout'
+    })) as { ok: true; value: { accepted: boolean } }
+
+    expect(mainOutcome.ok).toBe(true)
+    expect(mainOutcome.value.accepted).toBe(true)
+
+    const fallbackOutcome = (await invoke('core.setHiveSetting', {
+      key: 'hive_fallback_api_key',
+      value: 'sk-hive-fallback-secret',
+      provider: 'openrouter'
+    })) as { ok: true; value: { accepted: boolean } }
+
+    expect(fallbackOutcome.ok).toBe(true)
+    expect(fallbackOutcome.value.accepted).toBe(true)
+    expect(restarts).toHaveLength(0)
+    expect(sent.filter((item) => 'updateProviderConfig' in (item as Record<string, unknown>))).toHaveLength(2)
+  })
+
   it('uses the selected compatible vendor settings when saving its key', async () => {
     providerSummary = {
       ...providerSummary,
