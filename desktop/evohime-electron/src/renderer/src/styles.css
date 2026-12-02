@@ -8126,7 +8126,7 @@ body {
   z-index: 7;
   align-self: start;
   width: min(560px, calc(100% - 28px));
-  margin: 132px 0 0 14px;
+  margin: calc(var(--hive-hud-top-height, 120px) + 22px) 0 0 14px;
   display: grid;
   gap: 8px;
   pointer-events: none;
@@ -9796,7 +9796,7 @@ body {
   }
 
   .hive-hud-alerts {
-    margin: 116px 0 0 12px;
+    margin: calc(var(--hive-hud-top-height, 108px) + 18px) 0 0 12px;
   }
 
   .hive-dock {
@@ -9966,7 +9966,7 @@ body {
   }
 
   .hive-hud-alerts {
-    margin: 108px 0 0 10px;
+    margin: calc(var(--hive-hud-top-height, 100px) + 16px) 0 0 10px;
   }
 }
 
@@ -10547,13 +10547,11 @@ body {
   font-size: 12px;
 }
 
-@media (prefers-reduced-motion: reduce) {
-
 /* Пульс-сцена Улья: оверлей Королевы, пауза, карточка деталей. */
 .hive-city-scene__queen-overlay {
   position: absolute;
   left: 14px;
-  top: max(124px, calc(var(--hive-hud-brand-height, 108px) + 22px));
+  top: var(--hive-scene-safe-top, max(124px, calc(var(--hive-hud-brand-height, 108px) + 22px)));
   z-index: 5;
   pointer-events: auto;
 }
@@ -10561,7 +10559,7 @@ body {
 .hive-city-scene__pause-badge {
   position: absolute;
   top: 14px;
-  left: 50%;
+  left: calc((100% - max(0px, var(--hive-scene-safe-right, 16px) - 16px)) / 2);
   transform: translateX(-50%);
   z-index: 6;
   padding: 6px 14px;
@@ -10571,12 +10569,13 @@ body {
   color: #cbd5f5;
   font-size: 12px;
   letter-spacing: 0.02em;
+  white-space: nowrap;
 }
 
 .hive-city-scene__details {
   position: absolute;
   left: 16px;
-  bottom: 16px;
+  bottom: var(--hive-scene-safe-bottom, 16px);
   z-index: 7;
   min-width: 240px;
   max-width: 340px;
@@ -10619,7 +10618,8 @@ body {
   color: #cbd5f5;
 }
 
-.hive-city-scene__inspector {
+@media (prefers-reduced-motion: reduce) {
+  .hive-city-scene__inspector {
     transition: none;
   }
 }
@@ -10646,8 +10646,8 @@ body {
 
 .hive-city-scene__camera-hud {
   position: absolute;
-  right: 16px;
-  bottom: 16px;
+  right: var(--hive-scene-safe-right, 16px);
+  bottom: var(--hive-scene-camera-bottom, 16px);
   z-index: 6;
   display: inline-flex;
   align-items: center;

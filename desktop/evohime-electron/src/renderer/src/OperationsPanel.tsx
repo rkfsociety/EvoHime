@@ -1967,32 +1967,89 @@ export function HiveDashboard({
   const hiveSubscriptionRef = useRef<{ key: string; requestId: string } | null>(null)
   const hiveSeenPagesRef = useRef(new Set<string>())
 
-  // Верхний HUD-бар ложится поверх сцены, а инспектор острова рендерится
-  // внутри сцены в том же углу. Чтобы метрики не перекрывали навигацию по
-  // острову, высота бара публикуется в CSS-переменной сцены (см. стиль
-  // .hive-archipelago__inspector). В узких раскладках бар становится
-  // статичным, то есть сцены больше не перекрывает: переменная сбрасывается в 0.
+  // Верхний HUD-бар, правая колонка и нижний dock ложатся поверх сцены, а
+  // оверлеи сцены (камера, детали модуля, карточка Королевы) рендерятся внутри
+  // неё. Чтобы элементы сцены не перекрывались панелями HUD, публикуем реальные
+  // безопасные отступы в CSS-переменных контейнера .hive-stage. В узких
+  // раскладках (flex-колонка) панели уходят за пределы сцены — отступы
+  // сбрасываются в базовые 16px.
   const hiveStageRef = useRef<HTMLDivElement | null>(null)
   const hudTopRef = useRef<HTMLElement | null>(null)
+  const alertsRef = useRef<HTMLDivElement | null>(null)
+  const dockRef = useRef<HTMLDivElement | null>(null)
+  const rightRailRef = useRef<HTMLDivElement | null>(null)
   useEffect(() => {
     const stage = hiveStageRef.current
     const hudTop = hudTopRef.current
     if (!stage || !hudTop || typeof ResizeObserver === 'undefined') return undefined
     const publish = (): void => {
-      const overlaysScene = getComputedStyle(hudTop).position !== 'static'
-      const height = overlaysScene ? Math.ceil(hudTop.getBoundingClientRect().height) : 0
+      const stageStyle = getComputedStyle(stage)
+      const overlaysScene = stageStyle.display === 'grid' && getComputedStyle(hudTop).position !== 'static'
+      const stageRect = stage.getBoundingClientRect()
+      const hudTopRect = hudTop.getBoundingClientRect()
+      const height = overlaysScene ? Math.ceil(hudTopRect.height) : 0
       const brandEl = hudTop.querySelector<HTMLElement>('.hive-hud-top__brand')
       const brandHeight = overlaysScene && brandEl ? Math.ceil(brandEl.getBoundingClientRect().height) : 0
       stage.style.setProperty('--hive-hud-top-height', `${height}px`)
       stage.style.setProperty('--hive-hud-brand-height', `${brandHeight}px`)
+
+      if (!overlaysScene) {
+        stage.style.setProperty('--hive-scene-safe-top', '16px')
+        stage.style.setProperty('--hive-scene-safe-right', '16px')
+        stage.style.setProperty('--hive-scene-safe-bottom', '16px')
+        stage.style.setProperty('--hive-scene-camera-bottom', '16px')
+        return
+      }
+
+      const alertsEl = alertsRef.current
+      const alertsBottom = alertsEl ? alertsEl.getBoundingClientRect().bottom : 0
+      const topOccupiedBottom = Math.max(hudTopRect.bottom, alertsBottom)
+      const safeTop = Math.max(16, Math.ceil(topOccupiedBottom - stageRect.top + 12))
+      stage.style.setProperty('--hive-scene-safe-top', `${safeTop}px`)
+
+      const rightRailEl = rightRailRef.current
+      const rightRailRect = rightRailEl ? rightRailEl.getBoundingClientRect() : null
+      const safeRight = rightRailRect && rightRailRect.width > 0
+        ? Math.max(16, Math.ceil(stageRect.right - rightRailRect.left + 16))
+        : 16
+      stage.style.setProperty('--hive-scene-safe-right', `${safeRight}px`)
+
+      const dockEl = dockRef.current
+      const dockRect = dockEl ? dockEl.getBoundingClientRect() : null
+      const safeBottom = dockRect && dockRect.height > 0
+        ? Math.max(16, Math.ceil(stageRect.bottom - dockRect.top + 12))
+        : 16
+      stage.style.setProperty('--hive-scene-safe-bottom', `${safeBottom}px`)
+
+      const gapBetweenDockAndRail = dockRect && rightRailRect
+        ? rightRailRect.left - dockRect.right
+        : Number.POSITIVE_INFINITY
+      const cameraBottom = gapBetweenDockAndRail < 156 ? safeBottom : 16
+      stage.style.setProperty('--hive-scene-camera-bottom', `${cameraBottom}px`)
     }
     publish()
     const observer = new ResizeObserver(publish)
+    observer.observe(stage)
     observer.observe(hudTop)
+    if (alertsRef.current) observer.observe(alertsRef.current)
+    if (dockRef.current) observer.observe(dockRef.current)
+    if (rightRailRef.current) observer.observe(rightRailRef.current)
+    const mutationObserver = typeof MutationObserver !== 'undefined'
+      ? new MutationObserver(() => {
+          if (alertsRef.current) observer.observe(alertsRef.current)
+          publish()
+        })
+      : null
+    mutationObserver?.observe(stage, { childList: true })
     return () => {
       observer.disconnect()
+      mutationObserver?.disconnect()
       stage.style.removeProperty('--hive-hud-top-height')
       stage.style.removeProperty('--hive-hud-brand-height')
+      stage.style.removeProperty('--hive-scene-safe-top')
+      stage.style.removeProperty('--hive-scene-safe-right')
+      stage.style.removeProperty('--hive-scene-safe-bottom')
+      stage.style.removeProperty('--hive-scene-camera-bottom')
     }
   }, [])
   const connected = CONNECTED_STATES.includes(connection)
@@ -3761,7 +3818,7 @@ export function HiveDashboard({
         </header>
 
         {effectiveActiveApprovals.length > 0 || commandError ? (
-          <div className="hive-hud-alerts">
+          <div className="hive-hud-alerts" ref={alertsRef}>
             {effectiveActiveApprovals.map((approval) => (
               <ApprovalRequest
                 key={approval.approvalId}
@@ -3774,7 +3831,7 @@ export function HiveDashboard({
           </div>
         ) : null}
 
-        <div className="hive-dock">
+        <div className="hive-dock" ref={dockRef}>
           <section className="hive-dock__card hive-dock__card--budget" aria-label={translate('Провайдер и лимиты')}>
             <div className="hive-budget-card">
               <div className="hive-budget-card__head">
@@ -3863,7 +3920,7 @@ export function HiveDashboard({
           </section>
         </div>
 
-        <div className="hive-right-rail">
+        <div className="hive-right-rail" ref={rightRailRef}>
           <div className="hive-console__controls">
             {!connected ? (
               <span className={`status-pill status-pill--${connection}`}>
