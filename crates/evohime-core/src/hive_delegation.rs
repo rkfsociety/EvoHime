@@ -799,7 +799,7 @@ fn build_registered_role_agent(
         },
         organization_scope: OrganizationScope {
             kind: OrganizationScopeKind::Workspace,
-            id: workspace_root.to_string_lossy().into_owned(),
+            id: workspace_root.to_string_lossy().replace('\\', "/"),
         },
         reporting_to_agent_id: Some("queen".to_owned()),
         responsibility_scope: vec![ResponsibilityScope {
