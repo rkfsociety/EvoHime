@@ -1676,13 +1676,13 @@ impl ToolAgent {
         let dropped_requirements = if is_hive_queen {
             let preflight_allowed_tools: Vec<String> = preflight
                 .iter()
-                .filter_map(|(name, decision)| {
+                .filter(|(_, decision)| {
                     matches!(
                         decision,
                         Ok(evohime_tool_runtime::ToolPreflightDecision::Allowed { .. })
                     )
-                    .then(|| (*name).to_owned())
                 })
+                .map(|(name, _)| (*name).to_owned())
                 .collect();
             delivery_requirements.degrade_unavailable(&preflight_allowed_tools)
         } else {
