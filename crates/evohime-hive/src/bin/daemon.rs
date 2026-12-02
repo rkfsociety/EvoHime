@@ -298,20 +298,24 @@ impl CoreIpcClient {
         })
     }
 
-    async fn set_hive_settings(&self, payload: &str) -> Result<(), HiveContractError> {
+    async fn set_hive_setting(&self, key: &str, value: &str) -> Result<(), HiveContractError> {
         let mut session = self.session.lock().await;
         let command =
             session.command_envelope(generated::command_envelope::Command::SetHiveSetting(
                 generated::SetHiveSettingCommand {
                     schema_version: 1,
                     request_id: uuid::Uuid::new_v4().to_string(),
-                    key: "hive_settings".to_owned(),
-                    value: payload.to_owned(),
+                    key: key.to_owned(),
+                    value: value.to_owned(),
                 },
             ));
         session.write_command(command).await?;
         let _ = session.wait_for_event_type("hive_settings.saved").await?;
         Ok(())
+    }
+
+    async fn set_hive_settings(&self, payload: &str) -> Result<(), HiveContractError> {
+        self.set_hive_setting("hive_settings", payload).await
     }
 
     async fn dispatch_task(
@@ -647,10 +651,33 @@ fn snapshot_to_settings(snapshot: &HiveStateSnapshot) -> HiveSettings {
         }
         watched_repositories.push(trimmed.to_owned());
     }
+    let projects: Vec<evohime_hive_contract::settings::HiveProject> = snapshot
+        .projects
+        .iter()
+        .map(|project| evohime_hive_contract::settings::HiveProject {
+            project_id: project.project_id.clone(),
+            path: project.path.clone(),
+            name: project.name.clone(),
+            permissions: project.permissions,
+        })
+        .collect();
+    if watched_repositories.is_empty() && !projects.is_empty() {
+        for project in &projects {
+            let trimmed = project.path.trim();
+            if !trimmed.is_empty()
+                && !watched_repositories
+                    .iter()
+                    .any(|existing| evohime_hive::settings::paths_refer_to_same_repo(existing, trimmed))
+            {
+                watched_repositories.push(trimmed.to_owned());
+            }
+        }
+    }
     HiveSettings {
         local_observation_interval_secs: snapshot.local_observation_interval_secs,
         llm_dispatch_interval_secs: snapshot.llm_dispatch_interval_secs,
         daily_budget_usd: snapshot.daily_budget_usd,
+        projects,
         watched_repositories,
         project_permissions: snapshot.project_permissions.clone(),
         hive_provider_profile: snapshot.hive_provider_profile.clone(),
@@ -1728,10 +1755,11 @@ async fn main() -> ExitCode {
     };
     if settings.proactive_evolution_enabled {
         settings.proactive_evolution_enabled = false;
-        if let Ok(value) = serde_json::to_value(&settings) {
-            if let Err(error) = journal.save_hive_settings_json(&value).await {
-                tracing::warn!(error = %error, "failed to reset proactive_evolution_enabled on startup");
-            }
+        if let Err(error) = client
+            .set_hive_setting("proactive_evolution_enabled", "false")
+            .await
+        {
+            tracing::warn!(error = %error, "failed to reset proactive_evolution_enabled on startup");
         }
     }
 
@@ -3016,5 +3044,30 @@ mod tests {
             restored.watched_repositories,
             vec![r"C:\Projects\MyRepo".to_string()]
         );
+    }
+
+    #[test]
+    fn snapshot_to_settings_round_trips_projects() {
+        let dir = std::env::temp_dir();
+        let path = dir.to_string_lossy().into_owned();
+        let mut settings = HiveSettings::default();
+        let perms = evohime_hive_contract::HiveProjectPermissions {
+            read: true,
+            allow_self_tools: true,
+            allow_autonomous_pulse: true,
+            ..Default::default()
+        };
+        settings
+            .register_project(&path, Some("TempProject"), perms)
+            .expect("register temp project");
+        let snapshot = HiveStateSnapshot::empty(&settings);
+        assert_eq!(snapshot.projects.len(), 1);
+
+        let restored = snapshot_to_settings(&snapshot);
+        assert_eq!(restored.projects.len(), 1);
+        assert_eq!(restored.projects[0].project_id, settings.projects[0].project_id);
+        assert_eq!(restored.projects[0].name, "TempProject");
+        assert!(restored.projects[0].permissions.allow_autonomous_pulse);
+        assert_eq!(restored.watched_repositories.len(), 1);
     }
 }

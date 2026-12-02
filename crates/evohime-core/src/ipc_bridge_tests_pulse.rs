@@ -188,6 +188,13 @@ async fn adds_plain_directory_as_project_without_git_and_saves_permissions() {
             .project_permissions[&path]
             .edit
     );
+    let reloaded = journal.hive_settings().await.expect("settings reload");
+    assert_eq!(reloaded.projects.len(), 1);
+    assert_eq!(reloaded.projects[0].permissions.read, true);
+    let snapshot = bridge.hive_state_snapshot_with_options(false).await;
+    assert_eq!(snapshot.watched_repositories.len(), 1);
+    assert_eq!(snapshot.watched_repositories[0].path, path);
+    assert_eq!(snapshot.projects.len(), 1);
 }
 
 #[tokio::test]

@@ -63,6 +63,36 @@ impl IpcBridge {
             normalized.push(candidate.to_owned());
         }
         settings.watched_repositories = normalized;
+        let existing_projects = std::mem::take(&mut settings.projects);
+        let mut next_projects = Vec::with_capacity(settings.watched_repositories.len());
+        for repo in &settings.watched_repositories {
+            if let Some(existing) = existing_projects
+                .iter()
+                .find(|project| crate::hive_settings::paths_refer_to_same_repo(&project.path, repo))
+            {
+                next_projects.push(existing.clone());
+            } else {
+                let permissions = settings
+                    .project_permissions
+                    .iter()
+                    .find(|(path, _)| crate::hive_settings::paths_refer_to_same_repo(path, repo))
+                    .map(|(_, perms)| *perms)
+                    .unwrap_or_default();
+                let canonical = crate::hive_settings::canonicalize_project_path(repo);
+                let target_path = if canonical.is_empty() {
+                    repo.clone()
+                } else {
+                    canonical
+                };
+                next_projects.push(crate::hive_settings::HiveProject {
+                    project_id: uuid::Uuid::new_v4().to_string(),
+                    name: crate::hive_settings::default_project_name(&target_path),
+                    path: target_path,
+                    permissions,
+                });
+            }
+        }
+        settings.projects = next_projects;
         if let Err(error) = settings.validate() {
             return serde_json::to_vec(&serde_json::json!({
                 "accepted": false,
@@ -922,6 +952,16 @@ impl IpcBridge {
                 ..Default::default()
             },
             daily_budget_usd: settings.daily_budget_usd,
+            watched_repositories: settings
+                .all_workspace_paths()
+                .into_iter()
+                .map(|path| crate::hive_state::WatchedRepoProject {
+                    path: path.to_owned(),
+                    status: "idle".to_owned(),
+                    last_scanned_at_ms: None,
+                    current_task: None,
+                })
+                .collect(),
             project_permissions: settings.project_permissions.clone(),
             projects,
             hive_provider_profile: settings.hive_provider_profile.clone(),
