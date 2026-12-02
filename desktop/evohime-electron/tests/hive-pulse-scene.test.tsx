@@ -56,7 +56,7 @@ describe('HivePulseScene (2D Canvas, пульсы)', () => {
     const world = buildHoneycombStudioWorld({
       stage: 'pipeline',
       paused: false,
-      evaSourceConfigured: true,
+      primaryProjectConfigured: true,
       projectCount: 2,
       agentCount: 4,
       remodelSeed: 0
@@ -92,7 +92,7 @@ describe('HivePulseScene (2D Canvas, пульсы)', () => {
     const world = buildHoneycombStudioWorld({
       stage: 'pipeline',
       paused: true,
-      evaSourceConfigured: true,
+      primaryProjectConfigured: true,
       projectCount: 1,
       agentCount: 3,
       remodelSeed: 0
@@ -112,7 +112,7 @@ describe('pulse layout (кластеры без пересечений)', () => 
     const world = buildHoneycombStudioWorld({
       stage: 'pipeline',
       paused: false,
-      evaSourceConfigured: true,
+      primaryProjectConfigured: true,
       projectCount: 1,
       agentCount: 2,
       remodelSeed: 0
@@ -134,7 +134,7 @@ describe('pulse layout (кластеры без пересечений)', () => 
     const world = buildHoneycombStudioWorld({
       stage: 'pipeline',
       paused: false,
-      evaSourceConfigured: true,
+      primaryProjectConfigured: true,
       projectCount: 1,
       agentCount: 15,
       remodelSeed: 0
@@ -167,7 +167,7 @@ describe('pulse layout (кластеры без пересечений)', () => 
     const world = buildHoneycombStudioWorld({
       stage: 'pipeline',
       paused: false,
-      evaSourceConfigured: true,
+      primaryProjectConfigured: true,
       projectCount: 1,
       agentCount: 15,
       remodelSeed: 0
@@ -229,7 +229,7 @@ describe('pulse layout (кластеры без пересечений)', () => 
     const world = buildHoneycombStudioWorld({
       stage: 'pipeline',
       paused: false,
-      evaSourceConfigured: true,
+      primaryProjectConfigured: true,
       projectCount: 3,
       agentCount: 15,
       remodelSeed: 0
@@ -297,7 +297,7 @@ describe('pulse journeys (тайминги 1с / 1с)', () => {
     const world = buildHoneycombStudioWorld({
       stage: 'pipeline',
       paused: false,
-      evaSourceConfigured: true,
+      primaryProjectConfigured: true,
       projectCount: 1,
       agentCount: 2,
       remodelSeed: 0
@@ -333,7 +333,7 @@ describe('pulse journeys (тайминги 1с / 1с)', () => {
     const world = buildHoneycombStudioWorld({
       stage: 'pipeline',
       paused: false,
-      evaSourceConfigured: true,
+      primaryProjectConfigured: true,
       projectCount: 1,
       agentCount: 2,
       remodelSeed: 0
@@ -374,7 +374,7 @@ describe('pulse journeys (тайминги 1с / 1с)', () => {
     const world = buildHoneycombStudioWorld({
       stage: 'pipeline',
       paused: false,
-      evaSourceConfigured: true,
+      primaryProjectConfigured: true,
       projectCount: 1,
       agentCount: 5,
       remodelSeed: 0

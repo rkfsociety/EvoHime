@@ -20,51 +20,10 @@ struct HiveRequestLimitsUpdate {
 }
 
 impl IpcBridge {
-    /// Validates and persists the isolated checkout used by self-development.
-    pub(crate) async fn save_eva_workspace_path(&self, path: &str) -> Result<Vec<u8>, String> {
-        let normalized = path.trim();
-        let mut settings = self.journal.hive_settings().await?;
-        settings.eva_workspace_path = if normalized.is_empty() {
-            None
-        } else {
-            Some(normalized.to_owned())
-        };
-        if !normalized.is_empty() {
-            settings
-                .watched_repositories
-                .retain(|repo| !crate::hive_settings::paths_refer_to_same_repo(repo, normalized));
-        }
-        if let Err(error) = settings.validate() {
-            settings.eva_workspace_path = None;
-            self.journal.save_hive_settings(&settings).await?;
-            return serde_json::to_vec(&serde_json::json!({
-                "accepted": false,
-                "setting_key": "eva_workspace_path",
-                "eva_workspace_path": serde_json::Value::Null,
-                "watched_repositories": settings.external_watched_repositories(),
-                "self_development_enabled": false,
-                "error_code": error.to_string(),
-            }))
-            .map_err(|serialization_error| serialization_error.to_string());
-        }
-        let path_is_configured = settings.eva_workspace_path().is_some();
-        self.journal.save_hive_settings(&settings).await?;
-        serde_json::to_vec(&serde_json::json!({
-            "accepted": true,
-            "setting_key": "eva_workspace_path",
-            "eva_workspace_path": settings.eva_workspace_path(),
-            "watched_repositories": settings.external_watched_repositories(),
-            "self_development_enabled": path_is_configured,
-            "error_code": "",
-        }))
-        .map_err(|error| error.to_string())
-    }
-
     /// Validates and persists the list of external project directories watched by Hive.
     pub(crate) async fn save_watched_repositories(&self, value: &str) -> Result<Vec<u8>, String> {
         let mut settings = self.journal.hive_settings().await?;
         let previous = settings.external_watched_repositories();
-        let eva_path = settings.eva_workspace_path().map(str::to_owned);
         let trimmed = value.trim();
         let parsed: Vec<String> = if trimmed.is_empty() {
             Vec::new()
@@ -76,8 +35,6 @@ impl IpcBridge {
                         "accepted": false,
                         "setting_key": "watched_repositories",
                         "watched_repositories": previous,
-                        "eva_workspace_path": settings.eva_workspace_path(),
-                        "self_development_enabled": settings.eva_workspace_path().is_some(),
                         "error_code": format!("invalid watched_repositories payload: {error}"),
                     }))
                     .map_err(|serialization_error| serialization_error.to_string());
@@ -99,23 +56,7 @@ impl IpcBridge {
                     "accepted": false,
                     "setting_key": "watched_repositories",
                     "watched_repositories": previous,
-                    "eva_workspace_path": settings.eva_workspace_path(),
-                    "self_development_enabled": settings.eva_workspace_path().is_some(),
                     "error_code": error.to_string(),
-                }))
-                .map_err(|serialization_error| serialization_error.to_string());
-            }
-            if eva_path
-                .as_deref()
-                .is_some_and(|eva| crate::hive_settings::paths_refer_to_same_repo(eva, candidate))
-            {
-                return serde_json::to_vec(&serde_json::json!({
-                    "accepted": false,
-                    "setting_key": "watched_repositories",
-                    "watched_repositories": previous,
-                    "eva_workspace_path": settings.eva_workspace_path(),
-                    "self_development_enabled": settings.eva_workspace_path().is_some(),
-                    "error_code": "Папка исходников Евы (eva_workspace_path) настраивается отдельно и не должна добавляться в сторонние проекты Улья.",
                 }))
                 .map_err(|serialization_error| serialization_error.to_string());
             }
@@ -127,8 +68,6 @@ impl IpcBridge {
                 "accepted": false,
                 "setting_key": "watched_repositories",
                 "watched_repositories": previous,
-                "eva_workspace_path": settings.eva_workspace_path(),
-                "self_development_enabled": settings.eva_workspace_path().is_some(),
                 "error_code": error.to_string(),
             }))
             .map_err(|serialization_error| serialization_error.to_string());
@@ -138,8 +77,6 @@ impl IpcBridge {
             "accepted": true,
             "setting_key": "watched_repositories",
             "watched_repositories": settings.external_watched_repositories(),
-            "eva_workspace_path": settings.eva_workspace_path(),
-            "self_development_enabled": settings.eva_workspace_path().is_some(),
             "error_code": "",
         }))
         .map_err(|error| error.to_string())
@@ -298,27 +235,6 @@ impl IpcBridge {
         .map_err(|error| error.to_string())
     }
 
-    /// Validates a candidate Eva self-development path without persisting it.
-    pub(crate) fn validate_eva_workspace_path_payload(
-        &self,
-        path: &str,
-    ) -> Result<Vec<u8>, String> {
-        let normalized = path.trim();
-        let payload = match crate::hive_settings::validate_eva_workspace_path(normalized) {
-            Ok(()) => serde_json::json!({
-                "valid": true,
-                "eva_workspace_path": normalized,
-                "error_code": "",
-            }),
-            Err(error) => serde_json::json!({
-                "valid": false,
-                "eva_workspace_path": serde_json::Value::Null,
-                "error_code": error.to_string(),
-            }),
-        };
-        serde_json::to_vec(&payload).map_err(|error| error.to_string())
-    }
-
     /// Validates and persists the daily background spend ceiling in USD.
     pub(crate) async fn save_daily_budget_usd(&self, value: &str) -> Result<Vec<u8>, String> {
         let mut settings = self.journal.hive_settings().await?;
@@ -336,8 +252,6 @@ impl IpcBridge {
             return serde_json::to_vec(&serde_json::json!({
                 "accepted": false,
                 "daily_budget_usd": settings.daily_budget_usd,
-                "eva_workspace_path": settings.eva_workspace_path(),
-                "self_development_enabled": settings.eva_workspace_path().is_some(),
                 "error_code": format!(
                     "daily_budget_usd must be a number between 0 and {}",
                     crate::hive_settings::MAX_DAILY_BUDGET_USD
@@ -350,8 +264,6 @@ impl IpcBridge {
             return serde_json::to_vec(&serde_json::json!({
                 "accepted": false,
                 "daily_budget_usd": serde_json::Value::Null,
-                "eva_workspace_path": settings.eva_workspace_path(),
-                "self_development_enabled": settings.eva_workspace_path().is_some(),
                 "error_code": error.to_string(),
             }))
             .map_err(|serialization_error| serialization_error.to_string());
@@ -360,8 +272,6 @@ impl IpcBridge {
         serde_json::to_vec(&serde_json::json!({
             "accepted": true,
             "daily_budget_usd": settings.daily_budget_usd,
-            "eva_workspace_path": settings.eva_workspace_path(),
-            "self_development_enabled": settings.eva_workspace_path().is_some(),
             "error_code": "",
         }))
         .map_err(|error| error.to_string())
@@ -695,6 +605,28 @@ impl IpcBridge {
         }
     }
 
+    /// Validates and persists a full HiveSettings document (used by the Hive
+    /// daemon to persist migrated settings on startup).
+    pub(crate) async fn save_hive_settings_payload(&self, value: &str) -> Result<Vec<u8>, String> {
+        match crate::hive_settings::HiveSettings::from_json(value.trim().as_bytes()) {
+            Ok(settings) => {
+                self.journal.save_hive_settings(&settings).await?;
+                serde_json::to_vec(&serde_json::json!({
+                    "accepted": true,
+                    "setting_key": "hive_settings",
+                    "error_code": "",
+                }))
+                .map_err(|error| error.to_string())
+            }
+            Err(error) => serde_json::to_vec(&serde_json::json!({
+                "accepted": false,
+                "setting_key": "hive_settings",
+                "error_code": error.to_string(),
+            }))
+            .map_err(|serialization_error| serialization_error.to_string()),
+        }
+    }
+
     async fn save_observation_interval_secs(
         &self,
         key: &str,
@@ -726,7 +658,6 @@ impl IpcBridge {
     /// Updates a named HiveSettings entry in Core durable storage.
     pub(crate) async fn set_hive_setting(&self, key: &str, value: &str) -> Result<Vec<u8>, String> {
         let response = match key.trim() {
-            "eva_workspace_path" => self.save_eva_workspace_path(value).await,
             "watched_repositories" => self.save_watched_repositories(value).await,
             "project_permissions" => self.save_project_permissions(value).await,
             "hive_provider_profile" => self.save_hive_provider_profile(value).await,
@@ -754,10 +685,9 @@ impl IpcBridge {
             "hive_max_context_tokens" | "hive_context_compression_tokens" => {
                 self.save_hive_context_tokens_setting(key, value).await
             }
+            "hive_settings" => self.save_hive_settings_payload(value).await,
             other => serde_json::to_vec(&serde_json::json!({
                 "accepted": false,
-                "eva_workspace_path": serde_json::Value::Null,
-                "self_development_enabled": false,
                 "error_code": format!("unknown hive setting: {other}"),
             }))
             .map_err(|error| error.to_string()),
@@ -983,7 +913,6 @@ impl IpcBridge {
                 ..Default::default()
             },
             daily_budget_usd: settings.daily_budget_usd,
-            eva_workspace_path: settings.eva_workspace_path().map(str::to_owned),
             project_permissions: settings.project_permissions.clone(),
             projects,
             hive_provider_profile: settings.hive_provider_profile.clone(),

@@ -947,7 +947,7 @@ export type HoneycombMutationEvent =
 export interface HoneycombCity {
   readonly id: string
   readonly projectName: string
-  /** Основной город Королевы (исходники Евы, либо первый добавленный проект). */
+  /** Основной город Королевы (первый зарегистрированный проект). */
   readonly isPrimary: boolean
   /** Единственная Цитадель Королевы на всей карте — true только у основного города. */
   readonly hasQueenCitadel: boolean

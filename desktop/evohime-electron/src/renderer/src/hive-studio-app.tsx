@@ -28,7 +28,7 @@ export function StudioApp(): React.JSX.Element {
   const [panelOpen, setPanelOpen] = useState(true)
   const [stage, setStage] = useState<StudioGrowthStage>('pipeline')
   const [paused, setPaused] = useState(false)
-  const [evaSourceConfigured, setEvaSourceConfigured] = useState(true)
+  const [primaryProjectConfigured, setEvaSourceConfigured] = useState(true)
   const [projectCount, setProjectCount] = useState(2)
   const [agentCount, setAgentCount] = useState(5)
   const [remodelSeed, setRemodelSeed] = useState(0)
@@ -39,12 +39,12 @@ export function StudioApp(): React.JSX.Element {
       buildHoneycombStudioWorld({
         stage,
         paused,
-        evaSourceConfigured,
+        primaryProjectConfigured,
         projectCount,
         agentCount,
         remodelSeed
       }),
-    [stage, paused, evaSourceConfigured, projectCount, agentCount, remodelSeed]
+    [stage, paused, primaryProjectConfigured, projectCount, agentCount, remodelSeed]
   )
 
   const primaryCity = world.cities[0]
@@ -149,10 +149,10 @@ export function StudioApp(): React.JSX.Element {
             <label className="hive-studio__checkbox">
               <input
                 type="checkbox"
-                checked={evaSourceConfigured}
+                checked={primaryProjectConfigured}
                 onChange={(e) => setEvaSourceConfigured(e.target.checked)}
               />
-              <span>Исходники Евы настроены (приоритет)</span>
+              <span>Основной проект зарегистрирован</span>
             </label>
             <div className="hive-studio__row">
               <button

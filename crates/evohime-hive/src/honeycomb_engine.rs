@@ -133,12 +133,11 @@ impl HoneycombEngine {
     /// (single Queen Citadel in the primary city).
     pub fn open(
         db: HiveDatabase,
-        eva_workspace_path: Option<&str>,
         watched_repositories: &[String],
     ) -> Result<Self, HiveDbError> {
         let mut world = db.load_world_state(true, false, Vec::new())?;
         if world.cities.is_empty() {
-            world = init_zero_world(eva_workspace_path, watched_repositories);
+            world = init_zero_world(watched_repositories);
         }
         let mut engine = Self {
             db,
@@ -737,14 +736,13 @@ impl HoneycombEngine {
         (drive_ms + radial_wait_ms).clamp(1_200, 18_000)
     }
 
-    /// Synchronizes configured project cities while keeping the single Queen Citadel
-    /// in `eva_workspace_path` (priority) or the first watched repository.
+    /// Synchronizes configured project cities while keeping the single Queen
+    /// Citadel in the first registered project.
     pub fn sync_projects(
         &mut self,
-        eva_workspace_path: Option<&str>,
         watched_repositories: &[String],
     ) -> Result<(), HiveDbError> {
-        let desired = collect_desired_projects(eva_workspace_path, watched_repositories);
+        let desired = collect_desired_projects(watched_repositories);
         if desired.is_empty() {
             return Ok(());
         }
@@ -1478,20 +1476,9 @@ fn compute_citadel_exits(city: &HoneycombCity) -> u8 {
     (exits as u8).clamp(HONEYCOMB_MIN_CITADEL_EXITS, HONEYCOMB_MAX_CITADEL_EXITS)
 }
 
-fn collect_desired_projects(
-    eva_workspace_path: Option<&str>,
-    watched_repositories: &[String],
-) -> Vec<(String, String)> {
+fn collect_desired_projects(watched_repositories: &[String]) -> Vec<(String, String)> {
     let mut out = Vec::new();
     let mut seen_paths: Vec<String> = Vec::new();
-    if let Some(eva_path) = eva_workspace_path.map(str::trim).filter(|s| !s.is_empty()) {
-        seen_paths.push(eva_path.to_string());
-        out.push((
-            "city-eva".to_string(),
-            project_name_from_path(eva_path, "EvoHime"),
-        ));
-    }
-    let mut external_idx = 0usize;
     for repo in watched_repositories {
         let trimmed = repo.trim();
         if trimmed.is_empty()
@@ -1502,12 +1489,11 @@ fn collect_desired_projects(
             continue;
         }
         seen_paths.push(trimmed.to_string());
-        let id = format!("city-repo-{external_idx}");
-        external_idx += 1;
+        let id = format!("city-repo-{}", out.len());
         out.push((id, project_name_from_path(trimmed, "Project")));
     }
     if out.is_empty() {
-        out.push(("city-eva".to_string(), "EvoHime".to_string()));
+        out.push(("city-0".to_string(), "Hive".to_string()));
     }
     out
 }
@@ -1522,11 +1508,8 @@ fn project_name_from_path(raw: &str, fallback: &str) -> String {
         .to_string()
 }
 
-fn init_zero_world(
-    eva_workspace_path: Option<&str>,
-    watched_repositories: &[String],
-) -> HoneycombWorldState {
-    let projects = collect_desired_projects(eva_workspace_path, watched_repositories);
+fn init_zero_world(watched_repositories: &[String]) -> HoneycombWorldState {
+    let projects = collect_desired_projects(watched_repositories);
     let mut cities = Vec::new();
     let mut primary_city_id = String::new();
 
@@ -1571,7 +1554,6 @@ mod tests {
         let db = HiveDatabase::open_in_memory().expect("in-memory db");
         let engine = HoneycombEngine::open(
             db,
-            None,
             &[
                 "C:/Projects/CodexGUI".to_string(),
                 "C:/Projects/MemPulse".to_string(),
@@ -1591,7 +1573,7 @@ mod tests {
     #[test]
     fn stale_agents_are_retired_together_with_their_context() {
         let db = HiveDatabase::open_in_memory().expect("in-memory db");
-        let mut engine = HoneycombEngine::open(db, Some("C:/github/EvoHime"), &[]).expect("open");
+        let mut engine = HoneycombEngine::open(db, &[]).expect("open");
         engine.set_active_mode(true, false, true).expect("active");
 
         engine
@@ -1639,7 +1621,7 @@ mod tests {
     #[test]
     fn relay_pipeline_enforces_homogeneous_sectors_and_parks_on_pause() {
         let db = HiveDatabase::open_in_memory().expect("in-memory db");
-        let mut engine = HoneycombEngine::open(db, Some("C:/github/EvoHime"), &[]).expect("open");
+        let mut engine = HoneycombEngine::open(db, &[]).expect("open");
         engine.set_active_mode(true, false, true).expect("active");
 
         engine
@@ -1671,7 +1653,7 @@ mod tests {
         {
             let db = HiveDatabase::open(&db_path).expect("database");
             let mut engine =
-                HoneycombEngine::open(db, Some("C:/github/EvoHime"), &[]).expect("engine");
+                HoneycombEngine::open(db, &[]).expect("engine");
             engine
                 .set_active_mode(true, false, true)
                 .expect("activate hive");
@@ -1682,7 +1664,7 @@ mod tests {
         }
 
         let db = HiveDatabase::open(&db_path).expect("reopen database");
-        let engine = HoneycombEngine::open(db, Some("C:/github/EvoHime"), &[]).expect("restart");
+        let engine = HoneycombEngine::open(db, &[]).expect("restart");
         assert!(engine.world().active_dispatches.is_empty());
         assert!(engine.world().cities[0]
             .sectors
@@ -1721,38 +1703,35 @@ mod tests {
     }
 
     #[test]
-    fn sync_projects_does_not_duplicate_eva_workspace_from_watched_repositories() {
+    fn sync_projects_keeps_first_project_primary_without_duplicates() {
         let db = HiveDatabase::open_in_memory().expect("in-memory db");
         let mut engine = HoneycombEngine::open(
             db,
-            Some(r"C:\github\EvoHime"),
             &[r"C:\github\EvoHime".to_string()],
         )
         .expect("open engine");
         assert_eq!(engine.world().cities.len(), 1);
-        assert_eq!(engine.world().cities[0].id, "city-eva");
+        assert_eq!(engine.world().cities[0].id, "city-repo-0");
+        assert_eq!(engine.world().cities[0].project_name, "EvoHime");
         assert!(engine.world().cities[0].has_queen_citadel);
 
         engine
-            .sync_projects(
-                Some(r"C:\github\EvoHime"),
-                &[
-                    r"C:\github\EvoHime\".to_string(),
-                    r"C:\github\OtherRepo".to_string(),
-                    r"C:\github\OtherRepo".to_string(),
-                ],
-            )
+            .sync_projects(&[
+                r"C:\github\EvoHime\".to_string(),
+                r"C:\github\OtherRepo".to_string(),
+                r"C:\github\OtherRepo".to_string(),
+            ])
             .expect("sync projects");
         assert_eq!(engine.world().cities.len(), 2);
-        assert_eq!(engine.world().cities[0].id, "city-eva");
-        assert_eq!(engine.world().cities[1].id, "city-repo-0");
+        assert_eq!(engine.world().cities[0].id, "city-repo-0");
+        assert_eq!(engine.world().cities[1].id, "city-repo-1");
         assert_eq!(engine.world().cities[1].project_name, "OtherRepo");
     }
 
     #[test]
     fn repeated_dispatch_for_same_agent_keeps_single_vehicle() {
         let db = HiveDatabase::open_in_memory().expect("in-memory db");
-        let mut engine = HoneycombEngine::open(db, Some("C:/github/EvoHime"), &[]).expect("open");
+        let mut engine = HoneycombEngine::open(db, &[]).expect("open");
         engine.set_active_mode(true, false, true).expect("active");
 
         engine
@@ -1773,7 +1752,7 @@ mod tests {
     #[test]
     fn delegated_trip_waits_for_travel_time_and_pauses_when_hive_paused() {
         let db = HiveDatabase::open_in_memory().expect("in-memory db");
-        let mut engine = HoneycombEngine::open(db, Some("C:/github/EvoHime"), &[]).expect("open");
+        let mut engine = HoneycombEngine::open(db, &[]).expect("open");
         let initial = engine
             .dispatch_for_delegation("researcher", "план-1", 5_000)
             .expect("dispatch");
@@ -1803,7 +1782,7 @@ mod tests {
     #[test]
     fn arrived_trip_publishes_vehicle_arrived_delta_event() {
         let db = HiveDatabase::open_in_memory().expect("in-memory db");
-        let mut engine = HoneycombEngine::open(db, Some("C:/github/EvoHime"), &[]).expect("open");
+        let mut engine = HoneycombEngine::open(db, &[]).expect("open");
         let initial = engine
             .dispatch_for_delegation("researcher", "план-1", 5_000)
             .expect("dispatch");
@@ -1826,7 +1805,7 @@ mod tests {
     #[test]
     fn delegation_round_trip_drives_outbound_and_return_with_matching_role() {
         let db = HiveDatabase::open_in_memory().expect("in-memory db");
-        let mut engine = HoneycombEngine::open(db, Some("C:/github/EvoHime"), &[]).expect("open");
+        let mut engine = HoneycombEngine::open(db, &[]).expect("open");
 
         let outbound = engine
             .dispatch_for_delegation("researcher", "Исследователь Марк", 1_000)
@@ -1836,7 +1815,7 @@ mod tests {
         let out_dispatch = &engine.world().active_dispatches[0];
         assert_eq!(out_dispatch.role, HoneycombAgentRole::Executor);
         assert_eq!(out_dispatch.cargo, HoneycombCargoType::Task);
-        assert_eq!(out_dispatch.from_node_id, "city-eva:citadel");
+        assert_eq!(out_dispatch.from_node_id, "city-0:citadel");
         let sector_id = out_dispatch.to_node_id.clone();
 
         let arrived = engine.poll_trip_arrival(&outbound.trip_id, 60_000);
@@ -1852,7 +1831,7 @@ mod tests {
         assert_eq!(ret_dispatch.role, HoneycombAgentRole::Executor);
         assert_eq!(ret_dispatch.cargo, HoneycombCargoType::Report);
         assert_eq!(ret_dispatch.from_node_id, sector_id);
-        assert_eq!(ret_dispatch.to_node_id, "city-eva:citadel");
+        assert_eq!(ret_dispatch.to_node_id, "city-0:citadel");
 
         let ret_done = engine.poll_trip_arrival(&ret.trip_id, 120_000);
         assert!(ret_done.arrived);
@@ -1865,7 +1844,7 @@ mod tests {
     #[test]
     fn file_access_round_trip_gates_arrival_until_car_returns() {
         let db = HiveDatabase::open_in_memory().expect("in-memory db");
-        let mut engine = HoneycombEngine::open(db, Some("C:/github/EvoHime"), &[]).expect("open");
+        let mut engine = HoneycombEngine::open(db, &[]).expect("open");
         engine.set_active_mode(true, false, true).expect("active");
 
         let outbound = engine
@@ -1877,7 +1856,7 @@ mod tests {
         // Модуль нужен, чтобы машина знала, куда ехать за файлом.
         engine
             .remodel_city_from_checkout(
-                "city-eva",
+                "city-0",
                 std::path::Path::new(env!("CARGO_MANIFEST_DIR")),
                 61_000,
             )

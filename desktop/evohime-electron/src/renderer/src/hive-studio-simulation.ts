@@ -28,7 +28,7 @@ export type StudioGrowthStage = 'zero' | 'scouting' | 'pipeline' | 'remodeled'
 export interface HoneycombStudioOptions {
   readonly stage: StudioGrowthStage
   readonly paused: boolean
-  readonly evaSourceConfigured: boolean
+  readonly primaryProjectConfigured: boolean
   readonly projectCount: number
   readonly agentCount: number
   readonly remodelSeed: number
@@ -280,7 +280,7 @@ export function buildHoneycombStudioWorld(options: HoneycombStudioOptions): Hone
         ? Math.min(3, Math.max(1, options.agentCount))
         : Math.max(1, options.agentCount)
 
-  const primaryProjectName = options.evaSourceConfigured
+  const primaryProjectName = options.primaryProjectConfigured
     ? 'EvoHime'
     : (EXTRA_PROJECT_NAMES[0] ?? 'Project-1')
   const primaryCityId = 'city-primary'
@@ -364,7 +364,7 @@ export function buildHoneycombStudioWorld(options: HoneycombStudioOptions): Hone
   const cities: HoneycombCity[] = [primaryCityDraft]
 
   const intercityLinks: HoneycombIntercityLink[] = []
-  const secondaryNames = options.evaSourceConfigured
+  const secondaryNames = options.primaryProjectConfigured
     ? EXTRA_PROJECT_NAMES
     : EXTRA_PROJECT_NAMES.slice(1)
 

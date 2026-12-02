@@ -1590,8 +1590,6 @@ export const RENDERER_COMMANDS = [
   'core.deleteRetainedChild',
   'core.getHiveState',
   'core.getHiveObservationStatus',
-  'core.setEvaWorkspacePath',
-  'core.validateEvaWorkspacePath',
   'core.setHiveSetting',
   'core.hiveProjectLifecycle',
   'core.hiveProjectDetail',
@@ -2033,8 +2031,6 @@ export interface CommandPayloads {
   'core.deleteRetainedChild': { childId: string; expectedRegistryVersion?: number }
   'core.getHiveState': Record<string, never>
   'core.getHiveObservationStatus': Record<string, never>
-  'core.setEvaWorkspacePath': { path: string }
-  'core.validateEvaWorkspacePath': { path: string }
   'core.setHiveSetting': { key: string; value: string; provider?: string }
   'core.hiveProjectLifecycle': {
     operation: 'register' | 'update' | 'remove'
@@ -2641,8 +2637,6 @@ export interface CommandResults {
   'core.deleteRetainedChild': { accepted: boolean }
   'core.getHiveState': { accepted: boolean }
   'core.getHiveObservationStatus': { accepted: boolean }
-  'core.setEvaWorkspacePath': { accepted: boolean }
-  'core.validateEvaWorkspacePath': { accepted: boolean }
   'core.setHiveSetting': { accepted: boolean }
   'core.hiveProjectLifecycle': { accepted: boolean }
   'core.hiveProjectDetail': { accepted: boolean }

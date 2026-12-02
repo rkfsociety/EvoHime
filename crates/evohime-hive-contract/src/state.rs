@@ -406,8 +406,6 @@ pub struct HiveStateSnapshot {
     pub budget: HiveBudget,
     /// Configured daily background-work budget in USD.
     pub daily_budget_usd: f64,
-    /// Validated isolated Git checkout used for self-development, if configured.
-    pub eva_workspace_path: Option<String>,
     /// Validated list of Git repositories watched by the hive.
     #[serde(default)]
     pub watched_repositories: Vec<WatchedRepoProject>,
@@ -517,7 +515,6 @@ impl Default for HiveStateSnapshot {
             },
             budget: HiveBudget::default(),
             daily_budget_usd: settings.daily_budget_usd,
-            eva_workspace_path: None,
             watched_repositories: Vec::new(),
             project_permissions: settings.project_permissions.clone(),
             projects: Vec::new(),

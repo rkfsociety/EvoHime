@@ -538,21 +538,6 @@ impl IpcBridge {
                 self.write_response(writer, "hive.observation_status", payload)
                     .await?;
             }
-            Some(generated::command_envelope::Command::SetEvaWorkspacePath(request)) => {
-                let payload = self
-                    .save_eva_workspace_path(&request.path)
-                    .await
-                    .unwrap_or_else(error_response_payload);
-                self.write_response(writer, "hive_settings.saved", payload)
-                    .await?;
-            }
-            Some(generated::command_envelope::Command::ValidateEvaWorkspacePath(request)) => {
-                let payload = self
-                    .validate_eva_workspace_path_payload(&request.path)
-                    .unwrap_or_else(error_response_payload);
-                self.write_response(writer, "hive_settings.validated", payload)
-                    .await?;
-            }
             Some(generated::command_envelope::Command::SetHiveSetting(request)) => {
                 let payload = self
                     .set_hive_setting(&request.key, &request.value)

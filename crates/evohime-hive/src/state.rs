@@ -191,7 +191,6 @@ impl HiveStateSnapshotExt for HiveStateSnapshot {
             limits: limits_for(settings),
             budget,
             daily_budget_usd: settings.daily_budget_usd,
-            eva_workspace_path: settings.eva_workspace_path().map(str::to_owned),
             watched_repositories: settings
                 .all_workspace_paths()
                 .into_iter()

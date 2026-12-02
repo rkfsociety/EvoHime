@@ -134,61 +134,24 @@ async fn observation_daemon_reports_status_and_wakes_on_settings_change_via_ipc(
 }
 
 #[tokio::test]
-async fn saves_validated_eva_workspace_path_and_rejects_non_git_directory() {
+async fn rejects_legacy_eva_workspace_setting_key_without_special_path() {
     let directory = tempfile::tempdir().expect("temp dir");
     let journal =
         EventJournal::open(directory.path().join("workspace-setting.db")).expect("journal opens");
     let (coordinator, _events) = TaskCoordinator::new_with_journal(8, None, journal.clone());
     let bridge = IpcBridge::with_coordinator(journal.clone(), coordinator);
 
-    let checkout = tempfile::tempdir().expect("checkout");
-    let status = std::process::Command::new("git")
-        .args(["init", "--quiet"])
-        .current_dir(checkout.path())
-        .status()
-        .expect("git init");
-    assert!(status.success());
-    let path = checkout.path().to_string_lossy().into_owned();
-    let saved = bridge
-        .save_eva_workspace_path(&path)
-        .await
-        .expect("valid isolated git checkout saves");
-    let saved: serde_json::Value = serde_json::from_slice(&saved).expect("saved payload");
-    assert_eq!(saved["eva_workspace_path"], path);
-    assert_eq!(saved["self_development_enabled"], true);
-    assert_eq!(saved["watched_repositories"], serde_json::json!([]));
-    let persisted = journal.hive_settings().await.expect("settings load");
-    assert_eq!(persisted.eva_workspace_path(), Some(path.as_str()));
-    assert!(persisted.watched_repositories.is_empty());
-
-    let plain = tempfile::tempdir().expect("plain directory");
+    // The Hive has no special "Eva sources" path anymore: any checkout is
+    // registered as an ordinary project, and the legacy setting key is gone.
     let rejected = bridge
-        .save_eva_workspace_path(&plain.path().to_string_lossy())
+        .set_hive_setting("eva_workspace_path", "C:\\some\\checkout")
         .await
-        .expect("invalid workspace is reported to UI");
+        .expect("unknown key is reported to UI");
     let rejected: serde_json::Value = serde_json::from_slice(&rejected).expect("rejection payload");
     assert_eq!(rejected["accepted"], false);
-    assert_eq!(rejected["self_development_enabled"], false);
     assert!(rejected["error_code"]
         .as_str()
         .is_some_and(|error| !error.is_empty()));
-    let reloaded = journal.hive_settings().await.expect("settings reload");
-    assert!(reloaded.eva_workspace_path().is_none());
-    assert!(reloaded.watched_repositories.is_empty());
-
-    let cleared = bridge
-        .save_eva_workspace_path("")
-        .await
-        .expect("optional self-development path can be cleared");
-    let cleared: serde_json::Value = serde_json::from_slice(&cleared).expect("clear payload");
-    assert_eq!(cleared["accepted"], true);
-    assert_eq!(cleared["self_development_enabled"], false);
-    assert!(journal
-        .hive_settings()
-        .await
-        .expect("settings reload")
-        .eva_workspace_path()
-        .is_none());
 }
 
 #[tokio::test]

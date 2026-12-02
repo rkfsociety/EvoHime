@@ -1,10 +1,11 @@
 //! Self-development tools of the Queen (`eva_workspace_*`).
 //!
-//! The Queen may study her own sources, patch them, run tests and commit the
-//! result, but only inside an isolated checkout that the operator configured
-//! through `HiveSettings::eva_workspace_path`. The running product binary is
-//! never the target of these tools: the workspace is a separate clone, and
-//! every mutation is gated behind a successful test run in the same session.
+//! The Queen may study the sources of her project, patch them, run tests and
+//! commit the result, but only inside the project checkout whose permissions
+//! enabled self-development (`allow_self_tools`). The running product binary
+//! is never the target of these tools: the workspace is a separate checkout,
+//! and every mutation is gated behind a successful test run in the same
+//! session.
 //!
 //! The module intentionally keeps the security-critical decisions (path
 //! resolution, command allow-list, test gate) free of any tool-registry
@@ -70,23 +71,23 @@ pub const GIT_TOOL_IDS: &[&str] = &[
 /// Failures of the self-development loop.
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum SelfDevelopmentError {
-    /// `HiveSettings::eva_workspace_path` is not configured.
-    #[error("eva_workspace_path is not configured; self-development tools are unavailable")]
+    /// The self-development workspace is not configured for the project.
+    #[error("self-development workspace is not configured; self-development tools are unavailable")]
     WorkspaceNotConfigured,
     /// The configured path does not exist or is not a directory.
-    #[error("eva_workspace_path is not an existing directory: {0}")]
+    #[error("self-development workspace is not an existing directory: {0}")]
     WorkspaceMissing(String),
     /// The configured directory is not a git checkout.
-    #[error("eva_workspace_path is not a git repository: {0}")]
+    #[error("self-development workspace is not a git repository: {0}")]
     WorkspaceNotGitRepository(String),
     /// The configured checkout contains the currently running product binary.
-    #[error("eva_workspace_path contains the running EvoHime executable")]
+    #[error("self-development workspace contains the running EvoHime executable")]
     WorkspaceContainsRunningBinary,
     /// A requested path escapes the workspace root.
-    #[error("path escapes the eva workspace: {0}")]
+    #[error("path escapes the self-development workspace: {0}")]
     PathEscapesWorkspace(String),
     /// The command is not on the allow-list.
-    #[error("command is not permitted in the eva workspace: {0}")]
+    #[error("command is not permitted in the self-development workspace: {0}")]
     CommandNotAllowed(String),
     /// `git push` was requested before a passing test run.
     #[error("git push requires a passing eva_workspace_run_command test run in this session")]
@@ -746,7 +747,7 @@ pub async fn execute(
         })
     {
         return Err(ToolError::Execution(
-            "eva_workspace_path must be isolated from the active task workspace".into(),
+            "self-development workspace must be isolated from the active task workspace".into(),
         ));
     }
 

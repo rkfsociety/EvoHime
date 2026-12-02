@@ -1997,8 +1997,8 @@ message CommandEnvelope {
     ImageGenerationCommand image_generation = 285;
     HiveStateCommand hive_state = 286;
     // Field 287 was previously toggle_pulse (removed in favor of autonomous observation).
-    SetEvaWorkspacePathCommand set_eva_workspace_path = 288;
-    ValidateEvaWorkspacePathCommand validate_eva_workspace_path = 289;
+    // Fields 288-289 were previously set_eva_workspace_path / validate_eva_workspace_path
+    // (removed: Hive has no special "Eva sources" path; every registered project is equal).
     SetHiveSettingCommand set_hive_setting = 290;
     ListAnalysisKernels list_analysis_kernels = 291;
     HiveObservationStatusCommand hive_observation_status = 292;
@@ -2026,22 +2026,6 @@ message HiveStateCommand {
 message HiveObservationStatusCommand {
   uint32 schema_version = 1;
   string request_id = 2;
-}
-
-// Configures the isolated Git checkout available to Queen self-development.
-// An empty path clears the setting; non-empty paths are validated by Core.
-message SetEvaWorkspacePathCommand {
-  uint32 schema_version = 1;
-  string request_id = 2;
-  string path = 3;
-}
-
-// Validates whether a candidate path is an absolute existing Git repository
-// without persisting it to HiveSettings.
-message ValidateEvaWorkspacePathCommand {
-  uint32 schema_version = 1;
-  string request_id = 2;
-  string path = 3;
 }
 
 // Updates a named HiveSettings entry in Core durable storage.

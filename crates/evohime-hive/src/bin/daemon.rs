@@ -298,14 +298,15 @@ impl CoreIpcClient {
         })
     }
 
-    async fn set_eva_workspace_path(&self, path: &str) -> Result<(), HiveContractError> {
+    async fn set_hive_settings(&self, payload: &str) -> Result<(), HiveContractError> {
         let mut session = self.session.lock().await;
         let command =
-            session.command_envelope(generated::command_envelope::Command::SetEvaWorkspacePath(
-                generated::SetEvaWorkspacePathCommand {
+            session.command_envelope(generated::command_envelope::Command::SetHiveSetting(
+                generated::SetHiveSettingCommand {
                     schema_version: 1,
                     request_id: uuid::Uuid::new_v4().to_string(),
-                    path: path.to_owned(),
+                    key: "hive_settings".to_owned(),
+                    value: payload.to_owned(),
                 },
             ));
         session.write_command(command).await?;
@@ -634,17 +635,10 @@ fn build_start_task(request: HiveTaskDispatchRequest) -> generated::StartTask {
 }
 
 fn snapshot_to_settings(snapshot: &HiveStateSnapshot) -> HiveSettings {
-    let eva_path = snapshot
-        .eva_workspace_path
-        .as_deref()
-        .map(str::trim)
-        .filter(|path| !path.is_empty());
     let mut watched_repositories: Vec<String> = Vec::new();
     for repo in &snapshot.watched_repositories {
         let trimmed = repo.path.trim();
         if trimmed.is_empty()
-            || eva_path
-                .is_some_and(|eva| evohime_hive::settings::paths_refer_to_same_repo(eva, trimmed))
             || watched_repositories
                 .iter()
                 .any(|existing| evohime_hive::settings::paths_refer_to_same_repo(existing, trimmed))
@@ -657,7 +651,6 @@ fn snapshot_to_settings(snapshot: &HiveStateSnapshot) -> HiveSettings {
         local_observation_interval_secs: snapshot.local_observation_interval_secs,
         llm_dispatch_interval_secs: snapshot.llm_dispatch_interval_secs,
         daily_budget_usd: snapshot.daily_budget_usd,
-        eva_workspace_path: snapshot.eva_workspace_path.clone(),
         watched_repositories,
         project_permissions: snapshot.project_permissions.clone(),
         hive_provider_profile: snapshot.hive_provider_profile.clone(),
@@ -824,14 +817,12 @@ impl HiveJournalProvider for RealIpcJournalProvider {
         settings: &'a serde_json::Value,
     ) -> BoxFuture<'a, Result<(), HiveContractError>> {
         Box::pin(async move {
-            let parsed: HiveSettings =
-                serde_json::from_value(settings.clone()).map_err(|error| {
-                    HiveContractError::Serialization(format!(
-                        "invalid HiveSettings JSON payload: {error}"
-                    ))
-                })?;
-            let path = parsed.eva_workspace_path.as_deref().unwrap_or("");
-            self.client.set_eva_workspace_path(path).await
+            let payload = serde_json::to_string(settings).map_err(|error| {
+                HiveContractError::Serialization(format!(
+                    "failed to serialize HiveSettings: {error}"
+                ))
+            })?;
+            self.client.set_hive_settings(&payload).await
         })
     }
 
@@ -1118,7 +1109,6 @@ impl HiveCoordinator for IpcCoordinator {
                         .watched_repositories
                         .first()
                         .map(|project| project.path.clone())
-                        .or(snapshot.eva_workspace_path)
                 } else {
                     None
                 };
@@ -1176,20 +1166,6 @@ impl IpcWorkspaceProvider {
 }
 
 impl WorkspaceProvider for IpcWorkspaceProvider {
-    fn eva_workspace_path(&self) -> BoxFuture<'_, Option<String>> {
-        Box::pin(async move {
-            match self.client.fetch_hive_state().await {
-                Ok(snapshot) => {
-                    if let Ok(mut guard) = self.selected_model.write() {
-                        *guard = snapshot.hive_model.clone();
-                    }
-                    snapshot.eva_workspace_path
-                }
-                Err(_) => None,
-            }
-        })
-    }
-
     fn selected_model_name(&self) -> Option<String> {
         self.selected_model
             .read()
@@ -1271,7 +1247,6 @@ const OBSERVATION_CONTROL_WRITE_TIMEOUT: Duration = Duration::from_millis(1500);
 /// One queued city-map recompute job: immutable settings projection plus the
 /// wall-clock instant it was requested at.
 struct CityMapJob {
-    eva_workspace_path: Option<String>,
     watched_repositories: Vec<String>,
     now_ms: i64,
 }
@@ -1455,11 +1430,13 @@ fn run_city_map_job(runtime: &CityMapRuntime, job: &CityMapJob) -> Result<(), St
         }
     };
 
-    // --- Capital: live scan of the Eva workspace, or the embedded manifest.
+    // --- Capital: live scan of the first watched repository, or the
+    // embedded manifest when no repository is registered (mirrors the guard
+    // of `build_archipelago_with_budgets`).
     let capital_path = job
-        .eva_workspace_path
-        .as_deref()
-        .map(str::trim)
+        .watched_repositories
+        .first()
+        .map(|path| path.trim())
         .filter(|path| !path.is_empty());
     let mut satellite_cache: BTreeMap<String, CityIsland> = BTreeMap::new();
     let mut capital_fingerprint_entry: Option<(String, RepoFingerprint)> = None;
@@ -1490,9 +1467,9 @@ fn run_city_map_job(runtime: &CityMapRuntime, job: &CityMapJob) -> Result<(), St
     };
 
     // --- Satellites: canonical identity, bounded rescan of changed repos.
-    // The capital already renders the Eva workspace checkout: a watched
+    // The capital already renders the first watched repository: a later
     // repository pointing at the same directory must not duplicate it as a
-    // second city (mirrors the guard of `build_archipelago_with_budgets`).
+    // second city.
     let capital_canonical = capital_path.map(resolve_repo_root);
     let mut entries: Vec<(String, String, PathBuf)> = Vec::new();
     let mut seen: BTreeSet<String> = BTreeSet::new();
@@ -1656,7 +1633,6 @@ async fn run_city_map_maintenance(
         let idle_poll = Duration::from_secs(settings.local_observation_interval_secs.max(1));
         honeycomb.sync_maintenance(&state, &settings, now_ms);
         let job = CityMapJob {
-            eva_workspace_path: settings.eva_workspace_path.clone(),
             watched_repositories: settings.watched_repositories.clone(),
             now_ms,
         };
@@ -1763,7 +1739,7 @@ async fn main() -> ExitCode {
     }
 
     tracing::info!(
-        eva_workspace_path = ?settings.eva_workspace_path,
+        watched_repositories = settings.watched_repositories.len(),
         "connected to Core IPC and loaded HiveSettings"
     );
 
@@ -1791,10 +1767,8 @@ async fn main() -> ExitCode {
     let maintenance_gateway_config = gateway_config.clone();
     let control_journal = Arc::clone(&journal);
     let control_gateway_config = gateway_config.clone();
-    let honeycomb_runtime = HoneycombRuntime::open_default(
-        settings.eva_workspace_path.as_deref(),
-        &settings.watched_repositories,
-    );
+    let honeycomb_runtime =
+        HoneycombRuntime::open_default(&settings.watched_repositories);
     let survey_store: Option<Arc<dyn ProjectSurveyStore>> =
         Some(Arc::new(honeycomb_runtime.clone()));
     let daemon = HiveObservationDaemon::start(
@@ -1866,12 +1840,12 @@ struct HoneycombRuntime {
 
 impl Default for HoneycombRuntime {
     fn default() -> Self {
-        Self::in_memory(None, &[])
+        Self::in_memory(&[])
     }
 }
 
 impl HoneycombRuntime {
-    fn open_default(eva_workspace_path: Option<&str>, watched_repositories: &[String]) -> Self {
+    fn open_default(watched_repositories: &[String]) -> Self {
         let base_dir = std::env::var_os("EVOHIME_DATA_DIR")
             .filter(|v| !v.is_empty())
             .map(PathBuf::from)
@@ -1885,7 +1859,6 @@ impl HoneycombRuntime {
             if let Ok(db) = evohime_hive::honeycomb_db::HiveDatabase::open(&db_path) {
                 if let Ok(engine) = evohime_hive::honeycomb_engine::HoneycombEngine::open(
                     db,
-                    eva_workspace_path,
                     watched_repositories,
                 ) {
                     return Self {
@@ -1894,10 +1867,10 @@ impl HoneycombRuntime {
                 }
             }
         }
-        Self::in_memory(eva_workspace_path, watched_repositories)
+        Self::in_memory(watched_repositories)
     }
 
-    fn in_memory(eva_workspace_path: Option<&str>, watched_repositories: &[String]) -> Self {
+    fn in_memory(watched_repositories: &[String]) -> Self {
         let db = match evohime_hive::honeycomb_db::HiveDatabase::open_in_memory() {
             Ok(db) => db,
             Err(_) => {
@@ -1909,7 +1882,6 @@ impl HoneycombRuntime {
         #[allow(clippy::expect_used)]
         let engine = evohime_hive::honeycomb_engine::HoneycombEngine::open(
             db,
-            eva_workspace_path,
             watched_repositories,
         )
         .expect("in-memory honeycomb engine");
@@ -1988,10 +1960,7 @@ impl HoneycombRuntime {
         let Ok(mut guard) = self.engine.lock() else {
             return;
         };
-        let _ = guard.sync_projects(
-            settings.eva_workspace_path.as_deref(),
-            &settings.watched_repositories,
-        );
+        let _ = guard.sync_projects(&settings.watched_repositories);
         let (hive_active, waiting_for_limits, queen_working) = resolve_honeycomb_mode(state);
         let _ = guard.set_active_mode(hive_active, waiting_for_limits, queen_working);
         guard.sync_pause_clock(now_ms);
@@ -1999,18 +1968,26 @@ impl HoneycombRuntime {
 
         if hive_active && !waiting_for_limits {
             // Сканирование и перестройка модулей проектов (с кулдауном 5 мин внутри движка).
+            // Все зарегистрированные проекты равнозначны: идентификаторы городов
+            // должны совпадать с теми, что назначает `sync_projects`.
             let mut project_paths: Vec<(String, PathBuf)> = Vec::new();
-            if let Some(eva_path) = settings
-                .eva_workspace_path
-                .as_deref()
-                .filter(|s| !s.trim().is_empty())
-            {
-                project_paths.push(("city-eva".to_string(), PathBuf::from(eva_path)));
-            }
-            for (idx, repo) in settings.external_watched_repositories().iter().enumerate() {
-                if !repo.trim().is_empty() {
-                    project_paths.push((format!("city-repo-{idx}"), PathBuf::from(repo)));
+            let mut seen_paths: Vec<String> = Vec::new();
+            for repo in &settings.watched_repositories {
+                let trimmed = repo.trim();
+                if trimmed.is_empty()
+                    || seen_paths
+                        .iter()
+                        .any(|existing| {
+                            evohime_hive::settings::paths_refer_to_same_repo(existing, trimmed)
+                        })
+                {
+                    continue;
                 }
+                seen_paths.push(trimmed.to_string());
+                project_paths.push((
+                    format!("city-repo-{}", project_paths.len()),
+                    PathBuf::from(trimmed),
+                ));
             }
             for (city_id, path) in project_paths {
                 let _ = guard.remodel_city_from_checkout(&city_id, &path, now_ms);
@@ -2589,7 +2566,7 @@ mod tests {
         fn dispatch_recovery(
             &self,
             _failed_workers: &[FailedWorkerContext],
-            _eva_workspace_path: Option<&str>,
+            _project_root: Option<&str>,
         ) -> ObservationFuture<'_, Result<String, String>> {
             Box::pin(async { Err("noop".to_owned()) })
         }
@@ -2597,7 +2574,7 @@ mod tests {
         fn dispatch_evolution(
             &self,
             _items: &[RoadmapItem],
-            _eva_workspace_path: Option<&str>,
+            _project_root: Option<&str>,
             _survey_summary: Option<&str>,
         ) -> ObservationFuture<'_, Result<String, String>> {
             Box::pin(async { Err("noop".to_owned()) })
@@ -2767,7 +2744,7 @@ mod tests {
     fn city_map_cache_hit_keeps_snapshot_instance() {
         let runtime = CityMapRuntime::default();
         let job = CityMapJob {
-            eva_workspace_path: None,
+
             watched_repositories: Vec::new(),
             now_ms: unix_now_ms(),
         };
@@ -2789,7 +2766,7 @@ mod tests {
     fn city_map_new_satellite_changes_revision() {
         let runtime = CityMapRuntime::default();
         let empty_job = CityMapJob {
-            eva_workspace_path: None,
+
             watched_repositories: Vec::new(),
             now_ms: unix_now_ms(),
         };
@@ -2803,7 +2780,7 @@ mod tests {
         std::fs::write(src.join("main.rs"), "fn main() {}\n").expect("source file");
 
         let job = CityMapJob {
-            eva_workspace_path: None,
+
             watched_repositories: vec![temp.path().to_string_lossy().into_owned()],
             now_ms: unix_now_ms(),
         };
@@ -3033,9 +3010,9 @@ mod tests {
     }
 
     #[test]
-    fn snapshot_to_settings_excludes_eva_workspace_from_watched_repositories() {
+    fn snapshot_to_settings_round_trips_watched_repositories() {
         let settings = HiveSettings {
-            eva_workspace_path: Some(r"C:\github\EvoHime".to_string()),
+            watched_repositories: vec![r"C:\Projects\MyRepo".to_string()],
             ..Default::default()
         };
         let snapshot = HiveStateSnapshot::empty(&settings);
@@ -3043,9 +3020,8 @@ mod tests {
 
         let restored = snapshot_to_settings(&snapshot);
         assert_eq!(
-            restored.eva_workspace_path.as_deref(),
-            Some(r"C:\github\EvoHime")
+            restored.watched_repositories,
+            vec![r"C:\Projects\MyRepo".to_string()]
         );
-        assert!(restored.watched_repositories.is_empty());
     }
 }

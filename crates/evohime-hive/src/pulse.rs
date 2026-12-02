@@ -130,8 +130,8 @@ pub struct ObservationCycleReport {
     pub failed_worker_contexts: Vec<FailedWorkerContext>,
     /// Whether the active route is the primary LiteRouter route.
     pub route_is_primary: bool,
-    /// Validated isolated checkout configured for Queen self-development.
-    pub eva_workspace_path: Option<String>,
+    /// Root of the project selected for this observation cycle.
+    pub project_root: Option<String>,
     /// Stable project world identifier selected for this observation cycle.
     pub active_project_id: Option<String>,
     /// Whether proactive evolution is enabled in `HiveSettings`.
@@ -163,7 +163,7 @@ pub struct ObservationCycleReport {
 /// Discovered uncompleted roadmap item and its workspace-relative file path.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RoadmapItem {
-    /// Relative path to the roadmap/TODO file inside `eva_workspace_path`.
+    /// Relative path to the roadmap/TODO file inside `project_root`.
     pub file_path: String,
     /// 1-based line number of the item inside `file_path`.
     pub line: usize,
@@ -227,7 +227,7 @@ pub trait ObservationProbe: Send + Sync {
     fn mark_evolution_dispatched(
         &self,
         _task_id: &str,
-        _eva_workspace_path: Option<&str>,
+        _project_root: Option<&str>,
         _items: &[RoadmapItem],
     ) {
     }
@@ -236,7 +236,7 @@ pub trait ObservationProbe: Send + Sync {
     fn mark_initial_survey_dispatched(
         &self,
         _task_id: &str,
-        _eva_workspace_path: Option<&str>,
+        _project_root: Option<&str>,
         _fingerprint: Option<&str>,
     ) {
     }
@@ -256,17 +256,17 @@ pub trait ObservationTaskSink: Send + Sync {
     fn dispatch_recovery(
         &self,
         failed_workers: &[FailedWorkerContext],
-        eva_workspace_path: Option<&str>,
+        project_root: Option<&str>,
     ) -> ObservationFuture<'_, Result<String, String>>;
 
     /// Dispatches one bounded recovery task via the fallback free provider (e.g. `rout.my`).
     fn dispatch_recovery_fallback(
         &self,
         failed_workers: &[FailedWorkerContext],
-        eva_workspace_path: Option<&str>,
+        project_root: Option<&str>,
         fallback_provider: evohime_model_gateway::providers::ProviderKind,
     ) -> ObservationFuture<'_, Result<String, String>> {
-        let _ = (failed_workers, eva_workspace_path, fallback_provider);
+        let _ = (failed_workers, project_root, fallback_provider);
         Box::pin(async { Err("fallback_provider_unavailable".to_owned()) })
     }
 
@@ -274,7 +274,7 @@ pub trait ObservationTaskSink: Send + Sync {
     fn dispatch_evolution(
         &self,
         items: &[RoadmapItem],
-        eva_workspace_path: Option<&str>,
+        project_root: Option<&str>,
         survey_summary: Option<&str>,
     ) -> ObservationFuture<'_, Result<String, String>>;
 
@@ -282,7 +282,7 @@ pub trait ObservationTaskSink: Send + Sync {
     fn dispatch_initial_survey(
         &self,
         _previous_summary: Option<&str>,
-        _eva_workspace_path: Option<&str>,
+        _project_root: Option<&str>,
     ) -> ObservationFuture<'_, Result<String, String>> {
         Box::pin(async { Err("initial_survey_unavailable".to_owned()) })
     }
@@ -671,7 +671,7 @@ impl Inner {
                         self.dispatch_recovery_via_fallback(
                             &contexts,
                             &failed_workers,
-                            report.eva_workspace_path.as_deref(),
+                            report.project_root.as_deref(),
                             fallback_provider,
                         )
                         .await;
@@ -696,7 +696,7 @@ impl Inner {
                         self.dispatch_recovery_via_fallback(
                             &contexts,
                             &failed_workers,
-                            report.eva_workspace_path.as_deref(),
+                            report.project_root.as_deref(),
                             fallback_provider,
                         )
                         .await;
@@ -722,7 +722,7 @@ impl Inner {
 
                 match self
                     .tasks
-                    .dispatch_recovery(&contexts, report.eva_workspace_path.as_deref())
+                    .dispatch_recovery(&contexts, report.project_root.as_deref())
                     .await
                 {
                     Ok(task_id) => {
@@ -748,7 +748,7 @@ impl Inner {
                                 self.dispatch_recovery_via_fallback(
                                     &contexts,
                                     &failed_workers,
-                                    report.eva_workspace_path.as_deref(),
+                                    report.project_root.as_deref(),
                                     fallback_provider,
                                 )
                                 .await;
@@ -798,7 +798,7 @@ impl Inner {
                     .tasks
                     .dispatch_initial_survey(
                         report.survey_summary.as_deref(),
-                        report.eva_workspace_path.as_deref(),
+                        report.project_root.as_deref(),
                     )
                     .await
                 {
@@ -806,7 +806,7 @@ impl Inner {
                         self.mark_llm_dispatched();
                         self.probe.mark_initial_survey_dispatched(
                             &task_id,
-                            report.eva_workspace_path.as_deref(),
+                            report.project_root.as_deref(),
                             report.project_fingerprint.as_deref(),
                         );
                         self.log(
@@ -866,7 +866,7 @@ impl Inner {
                     .tasks
                     .dispatch_evolution(
                         &items,
-                        report.eva_workspace_path.as_deref(),
+                        report.project_root.as_deref(),
                         report.survey_summary.as_deref(),
                     )
                     .await
@@ -875,7 +875,7 @@ impl Inner {
                         self.mark_llm_dispatched();
                         self.probe.mark_evolution_dispatched(
                             &task_id,
-                            report.eva_workspace_path.as_deref(),
+                            report.project_root.as_deref(),
                             &items,
                         );
                         self.log(
@@ -1013,12 +1013,12 @@ impl Inner {
         &self,
         contexts: &[FailedWorkerContext],
         failed_workers: &[String],
-        eva_workspace_path: Option<&str>,
+        project_root: Option<&str>,
         fallback_provider: evohime_model_gateway::providers::ProviderKind,
     ) {
         match self
             .tasks
-            .dispatch_recovery_fallback(contexts, eva_workspace_path, fallback_provider)
+            .dispatch_recovery_fallback(contexts, project_root, fallback_provider)
             .await
         {
             Ok(task_id) => {
@@ -1132,7 +1132,7 @@ pub(crate) fn decide(report: &ObservationCycleReport, now_ms: i64) -> Observatio
         };
     }
     if report.proactive_evolution_enabled
-        && report.eva_workspace_path.is_some()
+        && report.project_root.is_some()
         && !report.evolution_in_flight
     {
         if report.initial_survey_required {
@@ -1614,7 +1614,7 @@ impl ObservationProbe for JournalObservationProbe {
     fn mark_evolution_dispatched(
         &self,
         task_id: &str,
-        eva_workspace_path: Option<&str>,
+        project_root: Option<&str>,
         items: &[RoadmapItem],
     ) {
         let mut pending = self
@@ -1627,7 +1627,7 @@ impl ObservationProbe for JournalObservationProbe {
         let pending_items = items
             .iter()
             .map(|item| PendingEvolutionItem {
-                item_key: evolution_item_key(eva_workspace_path, Some(&item.file_path), &item.text),
+                item_key: evolution_item_key(project_root, Some(&item.file_path), &item.text),
                 file_path: item.file_path.clone(),
                 text: item.text.clone(),
             })
@@ -1636,7 +1636,7 @@ impl ObservationProbe for JournalObservationProbe {
             task_id: task_id.to_owned(),
             kind: PendingEvolutionKind::Work,
             project_id: None,
-            workspace: eva_workspace_path.map(str::to_owned),
+            workspace: project_root.map(str::to_owned),
             fingerprint: None,
             items: pending_items,
         });
@@ -1645,7 +1645,7 @@ impl ObservationProbe for JournalObservationProbe {
     fn mark_initial_survey_dispatched(
         &self,
         task_id: &str,
-        eva_workspace_path: Option<&str>,
+        project_root: Option<&str>,
         fingerprint: Option<&str>,
     ) {
         let mut pending = self
@@ -1659,7 +1659,7 @@ impl ObservationProbe for JournalObservationProbe {
             task_id: task_id.to_owned(),
             kind: PendingEvolutionKind::Survey,
             project_id: None,
-            workspace: eva_workspace_path.map(str::to_owned),
+            workspace: project_root.map(str::to_owned),
             fingerprint: fingerprint.map(str::to_owned),
             items: Vec::new(),
         });
@@ -1768,16 +1768,16 @@ impl ObservationProbe for JournalObservationProbe {
             let active_project_id = selected_project
                 .as_ref()
                 .map(|project| project.project_id.clone());
-            let eva_workspace_path = selected_project
+            let project_root = selected_project
                 .as_ref()
                 .map(|project| project.path.clone());
-            let project_fingerprint = eva_workspace_path
+            let project_fingerprint = project_root
                 .as_deref()
                 .and_then(|path| compute_project_fingerprint(Path::new(path)));
             let mut survey_record = match (
                 self.survey_store.as_ref(),
                 active_project_id.as_deref(),
-                eva_workspace_path.as_deref(),
+                project_root.as_deref(),
             ) {
                 (Some(store), Some(project_id), _) => {
                     store.load_by_project(project_id).ok().flatten()
@@ -1819,7 +1819,7 @@ impl ObservationProbe for JournalObservationProbe {
             }
             let initial_survey_required = self.survey_store.is_some()
                 && settings.proactive_evolution_enabled
-                && eva_workspace_path.is_some()
+                && project_root.is_some()
                 && match (&project_fingerprint, &survey_record) {
                     (Some(current), Some(record)) => record.fingerprint != *current,
                     (Some(_), None) => true,
@@ -1886,7 +1886,7 @@ impl ObservationProbe for JournalObservationProbe {
                 failed_workers,
                 failed_worker_contexts,
                 route_is_primary,
-                eva_workspace_path,
+                project_root,
                 active_project_id,
                 proactive_evolution_enabled: settings.proactive_evolution_enabled,
                 project_fingerprint,
@@ -2216,14 +2216,14 @@ impl CoordinatorObservationTaskSink {
 
 fn build_recovery_prompt(
     failed_workers: &[FailedWorkerContext],
-    eva_workspace_path: Option<&str>,
+    project_root: Option<&str>,
 ) -> String {
     let failed = failed_workers
         .iter()
         .take(MAX_REPORTED_FAILURES)
         .map(FailedWorkerContext::format_summary)
         .collect::<Vec<_>>();
-    let workspace_path = eva_workspace_path
+    let workspace_path = project_root
         .map(str::trim)
         .filter(|path| !path.is_empty());
     let incident = format!("завершившиеся с ошибкой воркеры: {}", failed.join("; "));
@@ -2262,54 +2262,54 @@ impl ObservationTaskSink for CoordinatorObservationTaskSink {
     fn dispatch_recovery(
         &self,
         failed_workers: &[FailedWorkerContext],
-        eva_workspace_path: Option<&str>,
+        project_root: Option<&str>,
     ) -> ObservationFuture<'_, Result<String, String>> {
-        let prompt = build_recovery_prompt(failed_workers, eva_workspace_path);
+        let prompt = build_recovery_prompt(failed_workers, project_root);
         self.dispatch_primary_task(
             prompt,
             EvaPulseSignalKind::RecoveryReview,
-            eva_workspace_path,
+            project_root,
         )
     }
 
     fn dispatch_recovery_fallback(
         &self,
         failed_workers: &[FailedWorkerContext],
-        eva_workspace_path: Option<&str>,
+        project_root: Option<&str>,
         _fallback_provider: evohime_model_gateway::providers::ProviderKind,
     ) -> ObservationFuture<'_, Result<String, String>> {
-        let prompt = build_recovery_prompt(failed_workers, eva_workspace_path);
+        let prompt = build_recovery_prompt(failed_workers, project_root);
         self.dispatch_fallback_task(
             prompt,
             EvaPulseSignalKind::RecoveryReview,
-            eva_workspace_path,
+            project_root,
         )
     }
 
     fn dispatch_evolution(
         &self,
         _items: &[RoadmapItem],
-        eva_workspace_path: Option<&str>,
+        project_root: Option<&str>,
         survey_summary: Option<&str>,
     ) -> ObservationFuture<'_, Result<String, String>> {
         let prompt = proactive_evolution_prompt(survey_summary);
         self.dispatch_primary_task(
             prompt,
             EvaPulseSignalKind::EvolutionReview,
-            eva_workspace_path,
+            project_root,
         )
     }
 
     fn dispatch_initial_survey(
         &self,
         previous_summary: Option<&str>,
-        eva_workspace_path: Option<&str>,
+        project_root: Option<&str>,
     ) -> ObservationFuture<'_, Result<String, String>> {
         let prompt = initial_survey_prompt(previous_summary);
         self.dispatch_primary_task(
             prompt,
             EvaPulseSignalKind::EvolutionReview,
-            eva_workspace_path,
+            project_root,
         )
     }
 
@@ -2580,13 +2580,13 @@ fn git_output(root: &Path, args: &[&str]) -> Option<String> {
 }
 
 fn evolution_item_key(
-    eva_workspace_path: Option<&str>,
+    project_root: Option<&str>,
     eva_roadmap_path: Option<&str>,
     item: &str,
 ) -> String {
     format!(
         "{}::{}::{}",
-        eva_workspace_path.unwrap_or("").trim(),
+        project_root.unwrap_or("").trim(),
         eva_roadmap_path.unwrap_or("").trim(),
         item.trim()
     )
@@ -2779,7 +2779,7 @@ mod tests {
         fn dispatch_recovery(
             &self,
             _failed_workers: &[FailedWorkerContext],
-            _eva_workspace_path: Option<&str>,
+            _project_root: Option<&str>,
         ) -> ObservationFuture<'_, Result<String, String>> {
             self.primary_calls.fetch_add(1, Ordering::SeqCst);
             Box::pin(async move { Ok("task-pulse".into()) })
@@ -2788,7 +2788,7 @@ mod tests {
         fn dispatch_recovery_fallback(
             &self,
             _failed_workers: &[FailedWorkerContext],
-            _eva_workspace_path: Option<&str>,
+            _project_root: Option<&str>,
             _fallback_provider: evohime_model_gateway::providers::ProviderKind,
         ) -> ObservationFuture<'_, Result<String, String>> {
             self.fallback_calls.fetch_add(1, Ordering::SeqCst);
@@ -2798,7 +2798,7 @@ mod tests {
         fn dispatch_evolution(
             &self,
             _items: &[RoadmapItem],
-            _eva_workspace_path: Option<&str>,
+            _project_root: Option<&str>,
             _survey_summary: Option<&str>,
         ) -> ObservationFuture<'_, Result<String, String>> {
             self.evolution_calls.fetch_add(1, Ordering::SeqCst);
@@ -2818,7 +2818,7 @@ mod tests {
             failed_workers: Vec::new(),
             failed_worker_contexts: Vec::new(),
             route_is_primary: true,
-            eva_workspace_path: None,
+            project_root: None,
             active_project_id: None,
             proactive_evolution_enabled: false,
             project_fingerprint: None,
@@ -3095,7 +3095,7 @@ mod tests {
     }
 
     impl WorkspaceProvider for MockWorkspaceProvider {
-        fn eva_workspace_path(&self) -> evohime_hive_contract::BoxFuture<'_, Option<String>> {
+        fn project_root(&self) -> evohime_hive_contract::BoxFuture<'_, Option<String>> {
             let workspace = self.workspace.clone();
             Box::pin(async move { workspace })
         }
@@ -3156,7 +3156,7 @@ mod tests {
         let mut report = healthy_report();
         report.proactive_evolution_enabled = false;
         report.failed_workers = vec!["child-failed".into()];
-        report.eva_workspace_path = Some("/workspace".to_owned());
+        report.project_root = Some("/workspace".to_owned());
         report.roadmap_items = vec![RoadmapItem {
             file_path: "docs/plans/test.md".to_owned(),
             line: 1,
@@ -3173,7 +3173,7 @@ mod tests {
     fn decide_surveys_before_autonomous_work() {
         let mut report = healthy_report();
         report.proactive_evolution_enabled = true;
-        report.eva_workspace_path = Some("/workspace".to_owned());
+        report.project_root = Some("/workspace".to_owned());
         report.initial_survey_required = true;
 
         assert_eq!(
@@ -3787,7 +3787,7 @@ mod tests {
 
         let mut forced_report = healthy_report();
         forced_report.proactive_evolution_enabled = false;
-        forced_report.eva_workspace_path = Some("D:/eva".into());
+        forced_report.project_root = Some("D:/eva".into());
         forced_report.roadmap_items = vec![RoadmapItem {
             file_path: "docs/development-plan.md".into(),
             line: 1,
@@ -4151,7 +4151,7 @@ mod tests {
         fn dispatch_recovery(
             &self,
             _failed_workers: &[FailedWorkerContext],
-            _eva_workspace_path: Option<&str>,
+            _project_root: Option<&str>,
         ) -> ObservationFuture<'_, Result<String, String>> {
             self.primary_calls.fetch_add(1, Ordering::SeqCst);
             Box::pin(async move { Err("all_models_exhausted".to_owned()) })
@@ -4160,7 +4160,7 @@ mod tests {
         fn dispatch_recovery_fallback(
             &self,
             _failed_workers: &[FailedWorkerContext],
-            _eva_workspace_path: Option<&str>,
+            _project_root: Option<&str>,
             _fallback_provider: evohime_model_gateway::providers::ProviderKind,
         ) -> ObservationFuture<'_, Result<String, String>> {
             self.fallback_calls.fetch_add(1, Ordering::SeqCst);
@@ -4170,7 +4170,7 @@ mod tests {
         fn dispatch_evolution(
             &self,
             _items: &[RoadmapItem],
-            _eva_workspace_path: Option<&str>,
+            _project_root: Option<&str>,
             _survey_summary: Option<&str>,
         ) -> ObservationFuture<'_, Result<String, String>> {
             Box::pin(async move { Ok("task-evo".to_owned()) })
@@ -4323,7 +4323,7 @@ mod tests {
             Some(evohime_model_gateway::providers::ProviderKind::OpenAICompatible);
         report.routmy_tokens_remaining = Some(650_000);
         report.proactive_evolution_enabled = true;
-        report.eva_workspace_path = Some("/tmp/eva".to_owned());
+        report.project_root = Some("/tmp/eva".to_owned());
         report.roadmap_items = vec![RoadmapItem {
             file_path: "TODO.md".into(),
             line: 1,
@@ -4577,7 +4577,7 @@ mod tests {
                 let in_flight = !self.pending.lock().expect("lock").is_empty();
                 let mut report = healthy_report();
                 report.proactive_evolution_enabled = enabled;
-                report.eva_workspace_path = Some("/workspace".to_owned());
+                report.project_root = Some("/workspace".to_owned());
                 report.evolution_in_flight = in_flight;
                 Box::pin(async move { Ok(report) })
             }
@@ -4585,7 +4585,7 @@ mod tests {
             fn mark_evolution_dispatched(
                 &self,
                 task_id: &str,
-                _eva_workspace_path: Option<&str>,
+                _project_root: Option<&str>,
                 _items: &[RoadmapItem],
             ) {
                 self.pending.lock().expect("lock").push(task_id.to_owned());
@@ -4612,7 +4612,7 @@ mod tests {
             fn dispatch_recovery(
                 &self,
                 _failed_workers: &[FailedWorkerContext],
-                _eva_workspace_path: Option<&str>,
+                _project_root: Option<&str>,
             ) -> ObservationFuture<'_, Result<String, String>> {
                 Box::pin(async { Ok("recovery-1".to_owned()) })
             }
@@ -4620,7 +4620,7 @@ mod tests {
             fn dispatch_evolution(
                 &self,
                 _items: &[RoadmapItem],
-                _eva_workspace_path: Option<&str>,
+                _project_root: Option<&str>,
                 _survey_summary: Option<&str>,
             ) -> ObservationFuture<'_, Result<String, String>> {
                 Box::pin(async { Ok("eva-pulse-evo-1".to_owned()) })

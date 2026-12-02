@@ -55,7 +55,7 @@ describe('маршруты линий «агент → модуль» без п�
         const world = buildHoneycombStudioWorld({
           stage: 'pipeline',
           paused: false,
-          evaSourceConfigured: true,
+          primaryProjectConfigured: true,
           projectCount: 1,
           agentCount,
           remodelSeed
@@ -150,7 +150,7 @@ describe('маршруты линий «агент → модуль» без п�
     const world = buildHoneycombStudioWorld({
       stage: 'pipeline',
       paused: false,
-      evaSourceConfigured: true,
+      primaryProjectConfigured: true,
       projectCount: 1,
       agentCount: 9,
       remodelSeed: 2

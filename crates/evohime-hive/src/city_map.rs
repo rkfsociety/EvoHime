@@ -835,7 +835,8 @@ pub fn satellite_id_for(canonical_path: &str) -> String {
 }
 
 /// Builds the built-in canonical capital manifest of the EvoHime architecture
-/// (used whenever `eva_workspace_path` is missing, unreadable, or timed out).
+/// (used whenever the first watched repository is missing, unreadable, or
+/// timed out, so no live capital can be rendered).
 pub fn embedded_capital_island() -> CityIsland {
     let entries: &[(&str, CityBuildingKind, CityDistrictKind, &str)] = &[
         (
@@ -2578,9 +2579,9 @@ fn walk_source_files(
 
 /// Inputs of the archipelago build; the scanner never mutates them.
 pub struct CityMapInputs<'a> {
-    /// Configured isolated Eva checkout (the capital), when set.
-    pub eva_workspace_path: Option<&'a str>,
-    /// Watched repository roots (absolute paths).
+    /// Watched repository roots (absolute paths). The first repository is the
+    /// capital city; the rest are satellites. The Hive has no special
+    /// "Eva sources" path — every project is an ordinary checkout.
     pub watched_repositories: &'a [String],
     /// Previously published satellites keyed by public island id; reused when
     /// the scan budget is exhausted or the repository fingerprint is
@@ -2609,11 +2610,16 @@ pub fn build_archipelago_with_budgets(
     let started = Instant::now();
     // The capital is scanned first: its live scan is capped by the repo
     // budget, and any failure or timeout falls back to the embedded manifest.
-    let capital = match inputs.eva_workspace_path {
-        Some(raw) if !raw.trim().is_empty() => {
+    let capital_path = inputs
+        .watched_repositories
+        .first()
+        .map(|raw| raw.trim())
+        .filter(|path| !path.is_empty());
+    let capital = match capital_path {
+        Some(path) => {
             let deadline = Instant::now() + repo_budget.min(total_budget);
             match scan_island(
-                Path::new(raw),
+                Path::new(path),
                 CAPITAL_ISLAND_ID.to_owned(),
                 "EvoHime",
                 CityIslandRole::Capital,
@@ -2628,19 +2634,15 @@ pub fn build_archipelago_with_budgets(
     let _ = started;
 
     // Satellites: canonical order by public id, budget shared.
-    // The capital already renders the Eva workspace checkout: a watched
-    // repository pointing at the same directory must not duplicate it as a
-    // second city.
-    let workspace_canonical = inputs
-        .eva_workspace_path
-        .filter(|raw| !raw.trim().is_empty())
-        .map(resolve_repo_root);
+    // The capital already renders the first project checkout: a satellite
+    // pointing at the same directory must not duplicate it as a second city.
+    let capital_canonical = capital_path.map(resolve_repo_root);
     let mut entries: Vec<(String, String, PathBuf)> = Vec::new();
     let mut seen_canonical: BTreeSet<String> = BTreeSet::new();
-    for raw in inputs.watched_repositories {
+    for raw in inputs.watched_repositories.iter().skip(1) {
         let canonical = resolve_repo_root(raw);
         if canonical.is_empty()
-            || Some(canonical.as_str()) == workspace_canonical.as_deref()
+            || Some(canonical.as_str()) == capital_canonical.as_deref()
             || !seen_canonical.insert(canonical.clone())
         {
             continue;
@@ -3099,8 +3101,7 @@ desktop-bridge = { path = "crates/desktop-bridge" }
     #[test]
     fn live_capital_falls_back_to_embedded_when_path_is_missing() {
         let inputs = CityMapInputs {
-            eva_workspace_path: Some("Z:\\definitely\\missing\\eva-workspace"),
-            watched_repositories: &[],
+            watched_repositories: &["Z:\\definitely\\missing\\capital".to_owned()],
             cached_satellites: &BTreeMap::new(),
         };
         let snapshot = build_archipelago(&inputs, 42);
@@ -3111,7 +3112,7 @@ desktop-bridge = { path = "crates/desktop-bridge" }
     }
 
     #[test]
-    fn watched_repository_equal_to_workspace_never_duplicates_the_capital() {
+    fn duplicate_spellings_of_the_capital_never_become_satellites() {
         let tmp = tempfile::TempDir::new().expect("tempdir");
         let live = tmp.path().join("EvoHime");
         write_file(&live.join("src/lib.rs"), "pub fn eva() {}\n");
@@ -3124,7 +3125,6 @@ desktop-bridge = { path = "crates/desktop-bridge" }
             format!("{live_path}//"),
         ];
         let inputs = CityMapInputs {
-            eva_workspace_path: Some(live_path.as_str()),
             watched_repositories: &watched,
             cached_satellites: &BTreeMap::new(),
         };
@@ -3134,7 +3134,7 @@ desktop-bridge = { path = "crates/desktop-bridge" }
         assert_eq!(snapshot.capital.role, CityIslandRole::Capital);
         assert!(
             snapshot.satellites.is_empty(),
-            "a watched repository pointing at the Eva workspace must not become a satellite"
+            "a repository pointing at the capital checkout must not become a satellite"
         );
     }
 
@@ -3144,9 +3144,12 @@ desktop-bridge = { path = "crates/desktop-bridge" }
         let live = tmp.path().join("live-repo");
         write_file(&live.join("src/lib.rs"), "pub fn x() {}\n");
         let live_path = live.to_string_lossy().into_owned();
+        let watched = [
+            live_path,
+            "C:\\definitely\\missing\\satellite".to_owned(),
+        ];
         let inputs = CityMapInputs {
-            eva_workspace_path: Some(live_path.as_str()),
-            watched_repositories: &["C:\\definitely\\missing\\satellite".to_owned()],
+            watched_repositories: &watched,
             cached_satellites: &BTreeMap::new(),
         };
         let snapshot = build_archipelago(&inputs, 7);
@@ -3164,7 +3167,9 @@ desktop-bridge = { path = "crates/desktop-bridge" }
     #[test]
     fn satellites_are_capped_and_sorted_canonically() {
         let tmp = tempfile::TempDir::new().expect("tempdir");
-        let mut repos: Vec<String> = Vec::new();
+        let capital = tmp.path().join("capital");
+        write_file(&capital.join("src/lib.rs"), "pub fn c() {}\n");
+        let mut repos: Vec<String> = vec![capital.to_string_lossy().into_owned()];
         for index in 0..(MAX_SATELLITES + 4) {
             let dir = tmp.path().join(format!("repo_{index:02}"));
             write_file(&dir.join("src/lib.rs"), "pub fn f() {}\n");
@@ -3172,7 +3177,6 @@ desktop-bridge = { path = "crates/desktop-bridge" }
         }
         repos.reverse();
         let inputs = CityMapInputs {
-            eva_workspace_path: None,
             watched_repositories: &repos,
             cached_satellites: &BTreeMap::new(),
         };
@@ -3199,10 +3203,15 @@ desktop-bridge = { path = "crates/desktop-bridge" }
         let cached_island = prepare_island(cached_island);
         let mut cached = BTreeMap::new();
         cached.insert(cached_id.clone(), cached_island);
+        // The first repository is the capital (missing on disk: the embedded
+        // manifest fallback renders it); the second is the satellite.
+        let watched = [
+            "Z:\\definitely\\missing\\capital".to_owned(),
+            repo.to_string_lossy().into_owned(),
+        ];
         // Total budget exactly zero: the satellite is served from the cache.
         let inputs_cached = CityMapInputs {
-            eva_workspace_path: None,
-            watched_repositories: &[repo.to_string_lossy().into_owned()],
+            watched_repositories: &watched,
             cached_satellites: &cached,
         };
         let snapshot = build_archipelago_with_budgets(
@@ -3219,8 +3228,7 @@ desktop-bridge = { path = "crates/desktop-bridge" }
         );
         // Without cache the timeout reason is explicit.
         let inputs_no_cache = CityMapInputs {
-            eva_workspace_path: None,
-            watched_repositories: &[repo.to_string_lossy().into_owned()],
+            watched_repositories: &watched,
             cached_satellites: &BTreeMap::new(),
         };
         let snapshot = build_archipelago_with_budgets(

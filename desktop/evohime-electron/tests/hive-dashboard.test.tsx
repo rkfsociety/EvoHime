@@ -150,7 +150,7 @@ function snapshot(overrides: Record<string, unknown> = {}): Record<string, unkno
       daily_cost_nano_usd: 120_000_000
     },
     daily_budget_usd: 0.5,
-    eva_workspace_path: null,
+
     proactive_evolution_enabled: false,
     pulse_status: 'active',
     next_wake_at_ms: Date.now() + 1_800_000,
@@ -188,8 +188,6 @@ beforeEach(() => {
     apiVersion: 1,
     invoke: (async (command: RendererCommand, payload: unknown) => {
       calls.push({ command, payload })
-      if (command === 'core.setEvaWorkspacePath') return ok({ accepted: true })
-      if (command === 'core.validateEvaWorkspacePath') return ok({ accepted: true })
       if (command === 'core.setHiveSetting') return ok({ accepted: true })
       if (command === 'chat.open') return ok(null)
       if (command === 'core.getConversationEvents' || command === 'core.subscribeConversationEvents') return ok({ accepted: true })
@@ -418,32 +416,18 @@ describe('hive dashboard', () => {
     expect(screen.getByText(/Лимит: \$3\.25\/день/)).toBeTruthy()
   })
 
-  it('ui_can_add_eva_checkout_as_project', async () => {
+  it('ui_can_add_watched_repository_as_project', async () => {
     render(<HiveDashboard connection="connected" events={[event('hive_state.snapshot', snapshot())]} />)
     await userEvent.click(await screen.findByRole('button', { name: 'Настройки улья' }))
     expect(await screen.findByRole('dialog', { name: 'Настройки улья' })).toBeTruthy()
-    const input = await screen.findByRole('textbox', { name: 'Исходники Евы (self-development checkout)' })
-    await userEvent.type(input, 'D:/eva-checkout')
+    const input = await screen.findByRole('textbox', { name: 'Путь к проекту' })
+    await userEvent.type(input, 'D:/repo-two')
 
-    await userEvent.click(await screen.findByRole('button', { name: 'Добавить как проект с Self-Tools' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Добавить проект' }))
     await waitFor(() => {
-      expect(calls.find((call) => call.command === 'core.validateEvaWorkspacePath')?.payload).toEqual({ path: 'D:/eva-checkout' })
       expect(calls.find((call) => call.command === 'core.setHiveSetting')?.payload).toEqual({
-        key: 'eva_workspace_path',
-        value: 'D:/eva-checkout'
-      })
-      expect(calls.find((call) => call.command === 'core.hiveProjectLifecycle')?.payload).toEqual({
-        operation: 'register',
-        path: 'D:/eva-checkout',
-        permissionsJson: JSON.stringify({
-          read: true,
-          edit: false,
-          run_commands: false,
-          commit: false,
-          push: false,
-          allow_self_tools: true,
-          allow_autonomous_pulse: false
-        })
+        key: 'watched_repositories',
+        value: JSON.stringify(['D:/repo-two'])
       })
     })
   })
@@ -1466,7 +1450,6 @@ describe('hive dashboard', () => {
           event(
             'hive_state.snapshot',
             snapshot({
-              eva_workspace_path: 'C:\\github\\EvoHime',
               watched_repositories: ['C:\\github\\EvoHime', 'D:/repo-one']
             })
           )
@@ -1477,17 +1460,14 @@ describe('hive dashboard', () => {
     await userEvent.click(await screen.findByRole('button', { name: 'Настройки улья' }))
     const dialog = await screen.findByRole('dialog', { name: 'Настройки улья' })
     const watchedSection = within(dialog).getByTestId('watched-repositories-section')
-    // Path to Eva sources must NOT be rendered inside third-party watched repositories
-    expect(within(watchedSection).queryByText('C:\\github\\EvoHime')).toBeNull()
+    expect(within(watchedSection).getByText('C:\\github\\EvoHime')).toBeTruthy()
     expect(within(watchedSection).getByText('D:/repo-one')).toBeTruthy()
 
     const repoInput = screen.getByRole('textbox', { name: 'Путь к проекту' })
     await userEvent.type(repoInput, 'c:/github/evohime/')
     await userEvent.click(screen.getByRole('button', { name: 'Добавить проект' }))
     expect(
-      within(watchedSection).getByText(
-        'Папка исходников Евы задаётся отдельно выше и не добавляется в сторонние проекты.'
-      )
+      within(watchedSection).getByText('Этот проект уже добавлен в список.')
     ).toBeTruthy()
 
     await userEvent.clear(repoInput)
@@ -1499,17 +1479,10 @@ describe('hive dashboard', () => {
         command: 'core.setHiveSetting',
         payload: {
           key: 'watched_repositories',
-          value: JSON.stringify(['D:/repo-one', 'D:/repo-two'])
+          value: JSON.stringify(['C:\\github\\EvoHime', 'D:/repo-one', 'D:/repo-two'])
         }
       })
     })
-    expect(calls.some((call) => call.command === 'core.validateEvaWorkspacePath')).toBe(false)
-
-    // Adding or removing a watched repository must not overwrite eva_workspace_path input
-    const evaInput = within(dialog).getByRole('textbox', {
-      name: 'Исходники Евы (self-development checkout)'
-    }) as HTMLInputElement
-    expect(evaInput.value).toBe('C:\\github\\EvoHime')
 
     await userEvent.click(screen.getByRole('button', { name: 'Удалить проект D:/repo-one' }))
     await waitFor(() => {
@@ -1517,11 +1490,10 @@ describe('hive dashboard', () => {
         command: 'core.setHiveSetting',
         payload: {
           key: 'watched_repositories',
-          value: JSON.stringify(['D:/repo-two'])
+          value: JSON.stringify(['C:\\github\\EvoHime', 'D:/repo-two'])
         }
       })
     })
-    expect(evaInput.value).toBe('C:\\github\\EvoHime')
   })
 
   it('ui_can_set_per_project_autonomy_permissions', async () => {

@@ -1301,16 +1301,13 @@ impl ToolAgent {
             .as_ref()
             .and_then(|settings| settings.hive_reasoning_effort.as_deref())
             .and_then(evohime_model_gateway::ReasoningEffort::from_str_opt);
+        // The Hive has no special "Eva sources" path: Self-Tools always operate
+        // on the owning project's own checkout, so every project is equal.
         let eva_workspace_path =
             if hive_world && !read_only_subagent && effective_hive_permissions.allow_self_tools {
-                hive_settings_loaded
+                hive_project_root
                     .as_ref()
-                    .and_then(|settings| settings.eva_workspace_path().map(str::to_owned))
-                    .or_else(|| {
-                        hive_project_root
-                            .as_ref()
-                            .map(|path| path.to_string_lossy().into_owned())
-                    })
+                    .map(|path| path.to_string_lossy().into_owned())
             } else {
                 None
             };

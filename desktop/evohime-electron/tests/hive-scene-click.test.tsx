@@ -23,7 +23,7 @@ describe('клики по сцене', () => {
     const world = buildHoneycombStudioWorld({
       stage: 'pipeline',
       paused: false,
-      evaSourceConfigured: true,
+      primaryProjectConfigured: true,
       projectCount: 1,
       agentCount: 3,
       remodelSeed: 0

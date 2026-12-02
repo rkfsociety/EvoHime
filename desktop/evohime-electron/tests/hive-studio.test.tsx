@@ -17,7 +17,7 @@ describe('buildHoneycombStudioWorld (пульсы)', () => {
     const world = buildHoneycombStudioWorld({
       stage: 'zero',
       paused: false,
-      evaSourceConfigured: true,
+      primaryProjectConfigured: true,
       projectCount: 1,
       agentCount: 5,
       remodelSeed: 0
@@ -34,7 +34,7 @@ describe('buildHoneycombStudioWorld (пульсы)', () => {
     const world = buildHoneycombStudioWorld({
       stage: 'pipeline',
       paused: false,
-      evaSourceConfigured: true,
+      primaryProjectConfigured: true,
       projectCount: 3,
       agentCount: 7,
       remodelSeed: 0
@@ -72,7 +72,7 @@ describe('buildHoneycombStudioWorld (пульсы)', () => {
     const crowded = buildHoneycombStudioWorld({
       stage: 'pipeline',
       paused: false,
-      evaSourceConfigured: true,
+      primaryProjectConfigured: true,
       projectCount: 1,
       agentCount: 15,
       remodelSeed: 0
@@ -88,7 +88,7 @@ describe('buildHoneycombStudioWorld (пульсы)', () => {
     const world = buildHoneycombStudioWorld({
       stage: 'scouting',
       paused: false,
-      evaSourceConfigured: false,
+      primaryProjectConfigured: false,
       projectCount: 2,
       agentCount: 2,
       remodelSeed: 0
@@ -103,7 +103,7 @@ describe('buildHoneycombStudioWorld (пульсы)', () => {
     const world = buildHoneycombStudioWorld({
       stage: 'pipeline',
       paused: true,
-      evaSourceConfigured: true,
+      primaryProjectConfigured: true,
       projectCount: 2,
       agentCount: 6,
       remodelSeed: 0
@@ -117,7 +117,7 @@ describe('buildHoneycombStudioWorld (пульсы)', () => {
     const base = buildHoneycombStudioWorld({
       stage: 'zero',
       paused: false,
-      evaSourceConfigured: true,
+      primaryProjectConfigured: true,
       projectCount: 1,
       agentCount: 0,
       remodelSeed: 0
@@ -169,7 +169,7 @@ describe('buildHoneycombStudioWorld (пульсы)', () => {
     const base = buildHoneycombStudioWorld({
       stage: 'zero',
       paused: true,
-      evaSourceConfigured: true,
+      primaryProjectConfigured: true,
       projectCount: 1,
       agentCount: 0,
       remodelSeed: 0
@@ -221,7 +221,7 @@ describe('buildHoneycombStudioWorld (пульсы)', () => {
     const base = buildHoneycombStudioWorld({
       stage: 'pipeline',
       paused: false,
-      evaSourceConfigured: true,
+      primaryProjectConfigured: true,
       projectCount: 1,
       agentCount: 1,
       remodelSeed: 0
@@ -266,7 +266,7 @@ describe('buildHoneycombStudioWorld (пульсы)', () => {
     const base = buildHoneycombStudioWorld({
       stage: 'zero',
       paused: false,
-      evaSourceConfigured: true,
+      primaryProjectConfigured: true,
       projectCount: 1,
       agentCount: 0,
       remodelSeed: 0

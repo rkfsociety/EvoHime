@@ -74,11 +74,11 @@ pub fn builtin_input_schema(tool_id: &str) -> Value {
         // owns the schema, and the manifest derives it instead of a stub.
         "run_analysis" => crate::tools::analysis::input_schema(),
         "eva_workspace_read_file" => object(
-            serde_json::json!({"path":string("Path relative to the isolated Eva workspace")}),
+            serde_json::json!({"path":string("Path relative to the project self-development workspace")}),
             &["path"],
         ),
         "eva_workspace_write_file" => object(
-            serde_json::json!({"path":string("Path relative to the isolated Eva workspace"),"content":string("Complete UTF-8 file contents")}),
+            serde_json::json!({"path":string("Path relative to the project self-development workspace"),"content":string("Complete UTF-8 file contents")}),
             &["path", "content"],
         ),
         "eva_workspace_run_command" => object(

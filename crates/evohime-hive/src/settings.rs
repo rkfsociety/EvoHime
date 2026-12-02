@@ -184,28 +184,27 @@ mod tests {
     }
 
     #[test]
-    fn eva_workspace_path_validation() {
+    fn watched_repositories_validation() {
         let missing = HiveSettings {
-            watched_repositories: vec!["C:\\definitely\\missing\\eva-workspace".into()],
+            watched_repositories: vec!["C:\\definitely\\missing\\project".into()],
             ..HiveSettings::default()
         };
         assert!(matches!(
             missing.validate(),
-            Err(HiveSettingsError::InvalidEvaWorkspace(_))
+            Err(HiveSettingsError::InvalidProjectPath(_))
         ));
         let plain = tempfile::tempdir().expect("directory");
         let not_git = HiveSettings {
             watched_repositories: vec![plain.path().to_string_lossy().into_owned()],
             ..HiveSettings::default()
         };
-        // An ordinary project directory does not require Git (Git is only
-        // mandatory for the optional Eva self-development workspace).
+        // An ordinary project directory does not require Git.
         assert!(not_git.validate().is_ok());
         assert!(HiveSettings::default().validate().is_ok());
     }
 
     #[test]
-    fn migrates_legacy_eva_workspace_path_and_separates_it_from_watched_repositories() {
+    fn migrates_legacy_eva_workspace_path_into_projects() {
         let git_repo = tempfile::tempdir().expect("git directory");
         let status = std::process::Command::new("git")
             .args(["init", "--quiet"])
@@ -228,8 +227,11 @@ mod tests {
         .into_bytes();
 
         let loaded = HiveSettings::from_json(&legacy_json).expect("legacy settings migrate");
-        assert_eq!(loaded.eva_workspace_path(), Some(repo_path.as_str()));
-        assert!(loaded.watched_repositories.is_empty());
+        let project = loaded
+            .project_by_path(&repo_path)
+            .expect("legacy checkout registered as a project");
+        assert!(project.permissions.allow_self_tools);
+        assert!(loaded.watched_repositories.len() == 1);
         assert!(loaded.proactive_evolution_enabled);
 
         // Also migrates records written when `eva_workspace_path` key was absent
@@ -246,43 +248,8 @@ mod tests {
         .into_bytes();
         let migrated =
             HiveSettings::from_json(&conflated_json).expect("conflated settings migrate");
-        assert_eq!(migrated.eva_workspace_path(), Some(repo_path.as_str()));
-        assert!(migrated.watched_repositories.is_empty());
-    }
-
-    #[test]
-    fn core_validates_eva_workspace_path() {
-        assert!(matches!(
-            validate_eva_workspace_path(""),
-            Err(HiveSettingsError::InvalidEvaWorkspace(_))
-        ));
-        assert!(matches!(
-            validate_eva_workspace_path("."),
-            Err(HiveSettingsError::InvalidEvaWorkspace(_))
-        ));
-        assert!(matches!(
-            validate_eva_workspace_path("relative/eva-workspace"),
-            Err(HiveSettingsError::InvalidEvaWorkspace(_))
-        ));
-        assert!(matches!(
-            validate_eva_workspace_path("C:\\definitely\\missing\\eva-workspace"),
-            Err(HiveSettingsError::InvalidEvaWorkspace(_))
-        ));
-
-        let plain = tempfile::tempdir().expect("directory");
-        assert!(matches!(
-            validate_eva_workspace_path(&plain.path().to_string_lossy()),
-            Err(HiveSettingsError::InvalidEvaWorkspace(_))
-        ));
-
-        let git_repo = tempfile::tempdir().expect("git directory");
-        let status = std::process::Command::new("git")
-            .args(["init", "--quiet"])
-            .current_dir(git_repo.path())
-            .status()
-            .expect("run git init");
-        assert!(status.success());
-        assert!(validate_eva_workspace_path(&git_repo.path().to_string_lossy()).is_ok());
+        assert!(migrated.project_by_path(&repo_path).is_some());
+        assert_eq!(migrated.watched_repositories.len(), 1);
     }
 
     #[test]
@@ -290,7 +257,6 @@ mod tests {
         let plain = tempfile::tempdir().expect("plain project directory");
         let path = plain.path().to_string_lossy();
         assert!(validate_project_directory(&path).is_ok());
-        assert!(validate_eva_workspace_path(&path).is_err());
         let mut settings = HiveSettings::default();
         settings
             .register_project(&path, Some("plain"), HiveProjectPermissions::default())

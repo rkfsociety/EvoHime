@@ -242,11 +242,8 @@ pub trait HiveCoordinator: Send + Sync {
     }
 }
 
-/// Provides validated workspace paths and model selection state for the Hive.
+/// Provides model selection state for the Hive.
 pub trait WorkspaceProvider: Send + Sync {
-    /// Returns the configured and validated `eva_workspace_path`, if any.
-    fn eva_workspace_path(&self) -> BoxFuture<'_, Option<String>>;
-
     /// Returns the currently selected model name, if any.
     fn selected_model_name(&self) -> Option<String>;
 }

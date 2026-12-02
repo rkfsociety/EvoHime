@@ -330,7 +330,6 @@ interface HiveStateView {
     readonly fallbackQuotaResetUtcMidnight: boolean
   }
   readonly dailyBudgetUsd: number
-  readonly evaWorkspacePath: string | null
   readonly watchedRepositories: readonly {
     readonly path: string
     readonly status: 'idle' | 'scanning' | 'working' | 'error'
@@ -659,7 +658,6 @@ function parseHiveState(event: { readonly payload: string } | undefined): HiveSt
     dailyBudgetUsd: typeof root['daily_budget_usd'] === 'number' && Number.isFinite(root['daily_budget_usd']) && root['daily_budget_usd'] >= 0
       ? Math.min(root['daily_budget_usd'], 10_000)
       : 0,
-    evaWorkspacePath: typeof root['eva_workspace_path'] === 'string' ? root['eva_workspace_path'].slice(0, 4_096) : null,
      watchedRepositories: Array.isArray(root['watched_repositories'])
        ? root['watched_repositories'].flatMap((raw) => {
            if (typeof raw === 'string') {
@@ -676,9 +674,6 @@ function parseHiveState(event: { readonly payload: string } | undefined): HiveSt
              lastScannedAtMs: typeof item['last_scanned_at_ms'] === 'number' && Number.isSafeInteger(item['last_scanned_at_ms']) ? item['last_scanned_at_ms'] : null,
              currentTask: typeof item['current_task'] === 'string' && item['current_task'].trim().length > 0 ? item['current_task'].slice(0, 180) : null
            }]
-         }).filter((item) => {
-           const eva = typeof root['eva_workspace_path'] === 'string' ? root['eva_workspace_path'] : ''
-           return !sameRepositoryPath(item.path, eva)
          })
         : [],
     projectPermissions: Object.fromEntries(Object.entries(record(root['project_permissions']))
@@ -1178,10 +1173,10 @@ const TOOL_ACTION_LABELS: Record<string, string> = {
   eva_workspace_write_file: 'пишет файл',
   eva_workspace_run_command: 'запускает команду',
   eva_workspace_git: 'работает с git',
-  eva_workspace_git_status: 'проверяет состояние исходников',
-  eva_workspace_git_diff: 'смотрит изменения в исходниках',
-  eva_workspace_git_commit: 'фиксирует изменения в исходниках',
-  eva_workspace_git_push: 'отправляет изменения из исходников',
+  eva_workspace_git_status: 'проверяет состояние проекта',
+  eva_workspace_git_diff: 'смотрит изменения в проекте',
+  eva_workspace_git_commit: 'фиксирует изменения в проекте',
+  eva_workspace_git_push: 'отправляет изменения проекта',
   glob: 'ищет файлы по маске',
   list_dir: 'смотрит содержимое папки',
   browser_open_page: 'открывает страницу',
@@ -1893,9 +1888,6 @@ export function HiveDashboard({
   const [commandError, setCommandError] = useState<string | null>(null)
   const [preference, setPreference] = useState<HivePreference>(() => loadHivePreference())
   const [allLogs, setAllLogs] = useState(false)
-  const [evaWorkspacePath, setEvaWorkspacePath] = useState('')
-  const [evaWorkspaceDraft, setEvaWorkspaceDraft] = useState('')
-  const [evaWorkspaceBusy, setEvaWorkspaceBusy] = useState(false)
   const [watchedRepositories, setWatchedRepositories] = useState<readonly string[]>([])
   const [selectedHiveProjectId, setSelectedHiveProjectId] = useState<string | null>(null)
   const [projectPermissions, setProjectPermissions] = useState<Readonly<Record<string, HiveProjectPermissionsView>>>({})
@@ -1959,8 +1951,6 @@ export function HiveDashboard({
   const [hiveSettingsTab, setHiveSettingsTab] = useState<'projects' | 'providers' | 'limits'>('projects')
   const [hiveChatOpen, setHiveChatOpen] = useState(false)
   const [selectedDepartment, setSelectedDepartment] = useState<string | null>(null)
-  const [evaWorkspaceValidation, setEvaWorkspaceValidation] = useState<'idle' | 'checking' | 'valid' | 'invalid'>('idle')
-  const [evaWorkspaceValidationMessage, setEvaWorkspaceValidationMessage] = useState<string | null>(null)
   const [observedAt, setObservedAt] = useState<ReadonlyMap<string, string>>(() => new Map())
   const [observedAtMs, setObservedAtMs] = useState<ReadonlyMap<string, number>>(() => new Map())
   const logListRef = useRef<HTMLOListElement | null>(null)
@@ -2049,12 +2039,6 @@ export function HiveDashboard({
     return conversationEventId ? hiveConversationObservedAt.get(conversationEventId) ?? '—' : '—'
   }, [hiveConversationLogEvents, hiveConversationObservedAt, observedAt])
   const watchedReposKey = hive ? hive.watchedRepositories.map((repository) => repository.path).join('\n') : ''
-  useEffect(() => {
-    if (!hive) return
-    const configured = hive.evaWorkspacePath ?? ''
-    setEvaWorkspacePath(configured)
-    setEvaWorkspaceDraft(configured)
-  }, [hive?.evaWorkspacePath])
   useEffect(() => {
     if (!hive) return
     setWatchedRepositories(hive.watchedRepositories.map((repository) => repository.path))
@@ -2255,7 +2239,6 @@ export function HiveDashboard({
       const result = JSON.parse(hiveSettingsResult.payload) as {
         accepted?: boolean
         setting_key?: string
-        eva_workspace_path?: string | null
         watched_repositories?: readonly string[]
         hive_provider_profile?: string | null
         hive_model?: string | null
@@ -2276,7 +2259,7 @@ export function HiveDashboard({
       }
       if (result.setting_key === 'watched_repositories') {
         if (Array.isArray(result.watched_repositories)) {
-          setWatchedRepositories(result.watched_repositories.filter((item) => !sameRepositoryPath(item, evaWorkspacePath)))
+          setWatchedRepositories(result.watched_repositories)
         }
         setWatchedReposError(result.accepted ? null : (result.error_code || 'Не удалось обновить список проектов.'))
         return
@@ -2360,42 +2343,11 @@ export function HiveDashboard({
           setDailyBudgetError(result.error_code || 'Дневной лимит отклонён Core.')
         }
       }
-      if (typeof result.eva_workspace_path === 'string') {
-        // Поле настроек остаётся носителем пути для Pulse-демона и карты города;
-        // UI меняет его только через добавление checkout как проекта с Self-Tools.
-        const nextEvaPath = result.eva_workspace_path
-        setEvaWorkspacePath(nextEvaPath)
-        setEvaWorkspaceDraft(nextEvaPath)
-        if (nextEvaPath.length > 0) {
-          setWatchedRepositories((current) => current.filter((item) => !sameRepositoryPath(item, nextEvaPath)))
-        }
-      }
     } catch {
       // Некорректный JSON ответа настройки: конкретные обработчики выше уже
       // показали ошибку своего поля, дублировать её здесь нечем.
     }
   }, [hiveSettingsResult])
-  const hiveSettingsValidationResult = latest(events, 'hive_settings.validated')
-  useEffect(() => {
-    if (!hiveSettingsValidationResult) return
-    try {
-      const result = JSON.parse(hiveSettingsValidationResult.payload) as {
-        valid?: boolean
-        eva_workspace_path?: string | null
-        error_code?: string
-      }
-      if (result.valid) {
-        setEvaWorkspaceValidation('valid')
-        setEvaWorkspaceValidationMessage(null)
-      } else {
-        setEvaWorkspaceValidation('invalid')
-        setEvaWorkspaceValidationMessage(result.error_code || 'Путь не является валидным Git-репозиторием.')
-      }
-    } catch {
-      setEvaWorkspaceValidation('invalid')
-      setEvaWorkspaceValidationMessage('Core вернул некорректный ответ о проверке пути.')
-    }
-  }, [hiveSettingsValidationResult])
 
   // Метка времени ставится в момент, когда оболочка получила событие: Core не
   // публикует wall-clock для каждого события, а выдумывать время нельзя.
@@ -2836,64 +2788,6 @@ export function HiveDashboard({
     saveHivePreference(next)
   }, [])
 
-  const addEvaWorkspaceProject = useCallback(async (): Promise<void> => {
-    if (!api) return
-    const submittedPath = evaWorkspaceDraft.trim()
-    if (submittedPath.length === 0) {
-      setEvaWorkspaceValidation('invalid')
-      setEvaWorkspaceValidationMessage('Укажи путь к изолированному Git checkout исходников Евы.')
-      return
-    }
-    const existingEvaProject = (hive?.projects ?? []).find((item) => sameRepositoryPath(item.path, submittedPath))
-    if (existingEvaProject) {
-      // Дедупликация по каноническому пути: checkout уже зарегистрирован как
-      // проект — предлагаем перейти к нему, а не создаём дубликат.
-      setSelectedHiveProjectId(existingEvaProject.projectId)
-      setHiveSettingsOpen(false)
-      return
-    }
-    setEvaWorkspaceBusy(true)
-    setEvaWorkspaceValidation('checking')
-    setEvaWorkspaceValidationMessage(null)
-    try {
-      const check = await api.invoke('core.validateEvaWorkspacePath', { path: submittedPath })
-      if (!check.ok) {
-        setEvaWorkspaceValidation('invalid')
-        setEvaWorkspaceValidationMessage(check.message)
-        return
-      }
-      setEvaWorkspaceValidation('valid')
-      const saved = await api.invoke('core.setHiveSetting', { key: 'eva_workspace_path', value: submittedPath })
-      if (!saved.ok) {
-        setEvaWorkspaceValidationMessage(saved.message)
-        return
-      }
-      const outcome = await api.invoke('core.hiveProjectLifecycle', {
-        operation: 'register',
-        path: submittedPath,
-        permissionsJson: JSON.stringify({
-          ...DEFAULT_HIVE_PROJECT_PERMISSIONS,
-          allow_self_tools: true
-        })
-      })
-      if (!outcome.ok) {
-        setEvaWorkspaceValidationMessage(outcome.message)
-        return
-      }
-      if (!outcome.value.accepted) {
-        setEvaWorkspaceValidationMessage('Core отклонил регистрацию проекта self-development.')
-        return
-      }
-      requestSnapshot()
-      startCityMapBurst()
-    } catch {
-      setEvaWorkspaceValidation('invalid')
-      setEvaWorkspaceValidationMessage('Не удалось добавить checkout: Core не ответил.')
-    } finally {
-      setEvaWorkspaceBusy(false)
-    }
-  }, [api, evaWorkspaceDraft, hive, requestSnapshot, startCityMapBurst])
-
   const saveDailyBudget = useCallback(async (): Promise<void> => {
     if (!api) return
     const raw = dailyBudgetDraft.trim()
@@ -3071,10 +2965,6 @@ export function HiveDashboard({
       setWatchedReposError('Укажи путь к папке проекта.')
       return
     }
-    if (sameRepositoryPath(trimmed, evaWorkspacePath) || sameRepositoryPath(trimmed, evaWorkspaceDraft)) {
-      setWatchedReposError('Папка исходников Евы добавляется через self-development выше, а не в сторонние проекты.')
-      return
-    }
     if (watchedRepositories.some((repo) => sameRepositoryPath(repo, trimmed))) {
       setWatchedReposError('Этот проект уже добавлен в список.')
       return
@@ -3100,7 +2990,7 @@ export function HiveDashboard({
     } finally {
       setWatchedReposBusy(false)
     }
-  }, [api, evaWorkspaceDraft, evaWorkspacePath, newRepoDraft, requestSnapshot, startCityMapBurst, watchedRepositories])
+  }, [api, newRepoDraft, requestSnapshot, startCityMapBurst, watchedRepositories])
 
   const removeWatchedRepository = useCallback(async (targetPath: string): Promise<void> => {
     if (!api) return
@@ -3683,8 +3573,8 @@ export function HiveDashboard({
   }, [departments, selectedDepartment])
 
   const hiveProjects = hive?.projects ?? []
-  // Саморазвитие включено, когда хотя бы один проект зарегистрирован с Self-Tools;
-  // отдельного special-пути «исходники Евы» больше нет.
+  // Саморазвитие включено, когда хотя бы один проект зарегистрирован с Self-Tools:
+  // все проекты равнозначны, отдельного special-пути нет.
   const hiveSelfToolsEnabled = hiveProjects.some((item) => item.permissions.allow_self_tools)
   const selectedHiveProject = useMemo(() => {
     if (hiveProjects.length === 0) return null
@@ -4361,65 +4251,8 @@ export function HiveDashboard({
               {hiveSettingsTab === 'projects' ? (
                 <>
                   <p className="hive-settings-modal__lead">
-                    {translate('Укажи отдельный изолированный Git checkout. Ева сможет исследовать и исправлять только его; Core не изменяет установленный продукт.')}
+                    {translate('Добавь папки проектов: Улей изучает и улучшает любой зарегистрированный проект одинаково. Саморазвитие включается допуском Self-Tools конкретного проекта; установленный продукт не изменяется.')}
                   </p>
-
-              <section className="hive-settings-section">
-                <label className="hive-provider" htmlFor="eva-workspace-path-input">
-                  <span>{translate('Исходники Евы (self-development checkout)')}</span>
-                  <div className="hive-settings-modal__row">
-                    <input
-                      id="eva-workspace-path-input"
-                      type="text"
-                      aria-label={translate('Исходники Евы (self-development checkout)')}
-                      value={evaWorkspaceDraft}
-                      onChange={(changeEvent) => {
-                        setEvaWorkspaceDraft(changeEvent.target.value)
-                        setEvaWorkspaceValidation('idle')
-                        setEvaWorkspaceValidationMessage(null)
-                      }}
-                      placeholder="C:\\EvoHime-self-development"
-                    />
-                    {(() => {
-                      const existingEvaProject = hiveProjects.find((item) => sameRepositoryPath(item.path, evaWorkspaceDraft.trim()))
-                      return (
-                        <button
-                          type="button"
-                          className="hive-settings-btn--primary"
-                          disabled={!connected || evaWorkspaceBusy}
-                          onClick={() => void addEvaWorkspaceProject()}
-                        >
-                          {translate(evaWorkspaceBusy ? 'Добавление…' : existingEvaProject ? 'Перейти к проекту в Улье' : 'Добавить как проект с Self-Tools')}
-                        </button>
-                      )
-                    })()}
-                    {evaWorkspaceValidation === 'valid' ? (
-                      <span
-                        className="hive-settings-status hive-settings-status--valid"
-                        data-testid="eva-workspace-valid"
-                        aria-label={translate('Путь проверен: валидный Git-репозиторий')}
-                      >
-                        ✓
-                      </span>
-                    ) : null}
-                    {evaWorkspaceValidation === 'invalid' ? (
-                      <span
-                        className="hive-settings-status hive-settings-status--invalid"
-                        data-testid="eva-workspace-invalid"
-                        aria-label={translate('Путь невалиден')}
-                      >
-                        ✕
-                      </span>
-                    ) : null}
-                  </div>
-                </label>
-                <small className="hive-settings-hint">
-                  {translate('Саморазвитие — обычный проект Улья с флагом Self-Tools: Ева проверит путь и добавит checkout как проект; Core не изменяет установленный продукт.')}
-                </small>
-                {evaWorkspaceValidationMessage ? (
-                  <p role="alert" className="hive-console__error">{translate(evaWorkspaceValidationMessage)}</p>
-                ) : null}
-              </section>
 
               <section className="hive-settings-section" data-testid="watched-repositories-section">
                 <div className="hive-provider">

@@ -79,8 +79,9 @@ stateless-маршрутизатор без накопительного кон�
   `HiveProjectPermissions`); жёсткие гейты (allow-list команд, тестовый gate
   перед commit/push, изолированный checkout) сохраняются и **не
   переопределяются per project**. Отдельная привилегия `eva_workspace_path`
-  как «главного проекта» удаляется; поле остаётся только как удобный preset
-  добавления проекта.
+  как «главного проекта» удаляется вместе с самой настройкой: специального
+  пути «исходников» в Улье больше нет, при миграции старое значение
+  регистрируется как обычный проект.
 - **Пульс по проектам.** Цикл демона итерирует все зарегистрированные проекты:
   отдельный fingerprint/Survey, отдельные budget-окна и маршруты на проект
   нельзя делить (счётчики usage уже скоупятся по маршруту — добавляется
@@ -99,8 +100,9 @@ stateless-маршрутизатор без накопительного кон�
   `allow_self_tools=true` и `allow_autonomous_pulse=true` (сегодня Pulse для
   него фактически работает при `proactive_evolution_enabled`), проекты из
   `watched_repositories` — с прежними `project_permissions` и выключенной
-  автономностью. Обязателен тест «старые настройки → старые возможности»
-  (в 206.1) и бэкап настроек перед миграцией.
+  автономностью; legacy-ключ `eva_workspace_path` после миграции из настроек
+  исчезает (ни поля, ни UI). Обязателен тест «старые настройки → старые
+  возможности» (в 206.1) и бэкап настроек перед миграцией.
 - **Изоляция проектов.** Задачи проекта не видят отчёты, grant'ы, бюджеты и
   файлы других проектов: sandbox задачи — канонический checkout своего
   проекта; чтение вне checkout и symlink/hardlink/worktree-обходы
@@ -110,7 +112,8 @@ stateless-маршрутизатор без накопительного кон�
 
 - [206.1](./206-1-hive-per-project-queen-contract.md) — контракт и настройки:
   project scope в `HiveSettings`, флаги Self-Tools в `HiveProjectPermissions`,
-  upgrade-миграция `watched_repositories` + `eva_workspace_path`, staged
+  upgrade-миграция `watched_repositories` + legacy `eva_workspace_path`
+  (ключ удаляется из настроек), staged
   удаление special-casing `primary_workspace_path`.
 - [206.2](./206-2-hive-per-project-queen-core.md) — Core и делегирование:
   per-project permission-сессии, scoping `hive_world`/Королевы по проекту,

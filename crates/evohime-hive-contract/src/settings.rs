@@ -21,8 +21,6 @@
 //! `schema_agent_configurations` store under the `hive` scope, so this module
 //! does not add a second configuration owner or a new database table.
 
-use std::process::Stdio;
-
 use evohime_model_gateway::ProviderLimits;
 use serde::{Deserialize, Serialize};
 
@@ -44,7 +42,8 @@ pub struct HiveProjectPermissions {
     /// Allow agents to publish commits to a configured Git remote.
     #[serde(default)]
     pub push: bool,
-    /// Allow agents in this project to use Self-Tools (`eva_workspace_*`).
+    /// Allow agents in this project to use the autonomous workspace tools
+    /// (`eva_workspace_*`) on this project's own checkout.
     #[serde(default)]
     pub allow_self_tools: bool,
     /// Allow Pulse autonomous cycles to observe and schedule tasks for this project.
@@ -195,10 +194,8 @@ pub struct HiveSettings {
     /// `0` means no budget at all: a background cycle must not start a task.
     #[serde(default = "default_daily_budget_usd")]
     pub daily_budget_usd: f64,
-    /// Optional isolated Git checkout of EvoHime used for self-development.
-    #[serde(default)]
-    pub eva_workspace_path: Option<String>,
-    /// Optional external Git repositories watched by Queen observation cycle.
+    /// Optional Git repositories watched by Queen observation cycle (legacy
+    /// transport derived from `projects`).
     #[serde(default)]
     pub watched_repositories: Vec<String>,
     /// Explicit per-project permission overrides, keyed by validated checkout path.
@@ -308,7 +305,6 @@ impl Default for HiveSettings {
             local_observation_interval_secs: DEFAULT_LOCAL_OBSERVATION_INTERVAL_SECS,
             llm_dispatch_interval_secs: DEFAULT_LLM_DISPATCH_INTERVAL_SECS,
             daily_budget_usd: DEFAULT_DAILY_BUDGET_USD,
-            eva_workspace_path: None,
             watched_repositories: Vec::new(),
             project_permissions: std::collections::BTreeMap::new(),
             projects: Vec::new(),
@@ -563,9 +559,6 @@ impl HiveSettings {
                 return Err(HiveSettingsError::InvalidProviderLimit);
             }
         }
-        if let Some(eva_path) = self.eva_workspace_path() {
-            validate_eva_workspace_path(eva_path)?;
-        }
         for path in &self.watched_repositories {
             validate_project_directory(path)?;
         }
@@ -576,12 +569,12 @@ impl HiveSettings {
                     || !std::path::Path::new(path).is_absolute()
             })
         {
-            return Err(HiveSettingsError::InvalidEvaWorkspace(
+            return Err(HiveSettingsError::InvalidProjectPath(
                 "project permission paths must be bounded absolute paths".into(),
             ));
         }
         if self.projects.len() > MAX_HIVE_PROJECTS_HARD_LIMIT {
-            return Err(HiveSettingsError::InvalidEvaWorkspace(format!(
+            return Err(HiveSettingsError::InvalidProjectPath(format!(
                 "registered project count {} exceeds limit {MAX_HIVE_PROJECTS_HARD_LIMIT}",
                 self.projects.len()
             )));
@@ -590,12 +583,12 @@ impl HiveSettings {
         for (idx, project) in self.projects.iter().enumerate() {
             let trimmed_id = project.project_id.trim();
             if trimmed_id.is_empty() || trimmed_id != project.project_id || trimmed_id.len() > 128 {
-                return Err(HiveSettingsError::InvalidEvaWorkspace(
+                return Err(HiveSettingsError::InvalidProjectPath(
                     "project_id must be a bounded non-empty identifier".into(),
                 ));
             }
             if !seen_ids.insert(trimmed_id) {
-                return Err(HiveSettingsError::InvalidEvaWorkspace(format!(
+                return Err(HiveSettingsError::InvalidProjectPath(format!(
                     "duplicate project_id: {trimmed_id}"
                 )));
             }
@@ -604,7 +597,7 @@ impl HiveSettings {
                 .iter()
                 .any(|other| paths_refer_to_same_repo(&other.path, &project.path))
             {
-                return Err(HiveSettingsError::InvalidEvaWorkspace(format!(
+                return Err(HiveSettingsError::InvalidProjectPath(format!(
                     "duplicate project path: {}",
                     project.path
                 )));
@@ -613,35 +606,19 @@ impl HiveSettings {
         Ok(())
     }
 
-    /// Returns the isolated Eva self-development repository path, if configured.
-    pub fn eva_workspace_path(&self) -> Option<&str> {
-        self.eva_workspace_path
-            .as_deref()
-            .map(str::trim)
-            .filter(|path| !path.is_empty())
-    }
-
-    /// Returns external watched repositories excluding `eva_workspace_path`.
+    /// Returns the watched repositories scanned by the observation cycle.
     pub fn external_watched_repositories(&self) -> Vec<String> {
-        let eva = self.eva_workspace_path();
         self.watched_repositories
             .iter()
-            .filter(|repo| {
-                let trimmed = repo.trim();
-                !trimmed.is_empty()
-                    && !eva.is_some_and(|eva_path| paths_refer_to_same_repo(trimmed, eva_path))
-            })
-            .cloned()
+            .map(|repo| repo.trim())
+            .filter(|repo| !repo.is_empty())
+            .map(str::to_owned)
             .collect()
     }
 
-    /// Returns all unique workspace paths scanned by the observation cycle (`eva_workspace_path`
-    /// first when configured, followed by external `watched_repositories`).
+    /// Returns all unique workspace paths scanned by the observation cycle.
     pub fn all_workspace_paths(&self) -> Vec<&str> {
         let mut all = Vec::new();
-        if let Some(eva_path) = self.eva_workspace_path() {
-            all.push(eva_path);
-        }
         for repo in &self.watched_repositories {
             let trimmed = repo.trim();
             if !trimmed.is_empty()
@@ -715,12 +692,12 @@ impl HiveSettings {
             .iter()
             .any(|existing| paths_refer_to_same_repo(&existing.path, &canonical))
         {
-            return Err(HiveSettingsError::InvalidEvaWorkspace(format!(
+            return Err(HiveSettingsError::InvalidProjectPath(format!(
                 "project already registered: {canonical}"
             )));
         }
         if self.projects.len() >= MAX_HIVE_PROJECTS_HARD_LIMIT {
-            return Err(HiveSettingsError::InvalidEvaWorkspace(format!(
+            return Err(HiveSettingsError::InvalidProjectPath(format!(
                 "registered project count exceeds limit {MAX_HIVE_PROJECTS_HARD_LIMIT}"
             )));
         }
@@ -755,7 +732,7 @@ impl HiveSettings {
             .iter()
             .position(|project| project.project_id == project_id.trim())
             .ok_or_else(|| {
-                HiveSettingsError::InvalidEvaWorkspace(format!("unknown project_id: {project_id}"))
+                HiveSettingsError::InvalidProjectPath(format!("unknown project_id: {project_id}"))
             })?;
         if let Some(new_path) = path {
             validate_project_directory(new_path)?;
@@ -763,7 +740,7 @@ impl HiveSettings {
             if self.projects.iter().enumerate().any(|(idx, existing)| {
                 idx != target_idx && paths_refer_to_same_repo(&existing.path, &canonical)
             }) {
-                return Err(HiveSettingsError::InvalidEvaWorkspace(format!(
+                return Err(HiveSettingsError::InvalidProjectPath(format!(
                     "duplicate project path: {canonical}"
                 )));
             }
@@ -798,14 +775,9 @@ impl HiveSettings {
     /// Keeps legacy `watched_repositories` and `project_permissions` fields in sync
     /// with `projects` so older readers observe consistent metadata.
     pub fn sync_legacy_fields_from_projects(&mut self) {
-        let eva = self.eva_workspace_path().map(str::to_owned);
         self.watched_repositories = self
             .projects
             .iter()
-            .filter(|project| {
-                !eva.as_deref()
-                    .is_some_and(|eva_path| paths_refer_to_same_repo(&project.path, eva_path))
-            })
             .map(|project| project.path.clone())
             .collect();
         self.project_permissions = self
@@ -815,10 +787,15 @@ impl HiveSettings {
             .collect();
     }
 
-    /// Idempotently migrates legacy `eva_workspace_path`, `watched_repositories`,
-    /// and `project_permissions` entries into [`Self::projects`].
+    /// Idempotently migrates legacy `eva_workspace_path` (preserved as an
+    /// unknown field by older schemas), `watched_repositories`, and
+    /// `project_permissions` entries into [`Self::projects`].
     pub fn migrate_legacy_projects(&mut self, source_schema_version: u32) {
-        let eva_path = self.eva_workspace_path().map(str::to_owned);
+        let eva_path = self
+            .unknown_fields
+            .get("eva_workspace_path")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned);
         let repos = self.watched_repositories.clone();
         let proactive_enabled = self.proactive_evolution_enabled;
         let project_permissions = self.project_permissions.clone();
@@ -845,10 +822,10 @@ impl HiveSettings {
                 })
                 .map(|(_, value)| *value)
                 .unwrap_or_default();
-            if is_eva_checkout && source_schema_version < HIVE_SETTINGS_SCHEMA_VERSION {
+            if is_eva_checkout {
                 perms.allow_self_tools = true;
                 perms.allow_autonomous_pulse = proactive_enabled;
-            } else if !is_eva_checkout && source_schema_version < HIVE_SETTINGS_SCHEMA_VERSION {
+            } else if source_schema_version < HIVE_SETTINGS_SCHEMA_VERSION {
                 perms.allow_self_tools = false;
                 perms.allow_autonomous_pulse = false;
             }
@@ -871,6 +848,7 @@ impl HiveSettings {
         for repo in repos {
             add_if_missing(&repo, false);
         }
+        self.sync_legacy_fields_from_projects();
         self.schema_version = HIVE_SETTINGS_SCHEMA_VERSION;
     }
 
@@ -964,10 +942,11 @@ impl HiveSettings {
             .map_err(|error| HiveSettingsError::Serialization(error.to_string()))
     }
 
-    /// Parses and validates settings loaded from durable storage, keeping
-    /// `eva_workspace_path` separate from `watched_repositories`, migrating
+    /// Parses and validates settings loaded from durable storage, migrating
     /// legacy single-list records and v1/v2 `watched_repositories` +
-    /// `eva_workspace_path` entries into `projects`.
+    /// `eva_workspace_path` entries into `projects`. The legacy special
+    /// "Eva sources" path has no setting anymore: its checkout registers as an
+    /// ordinary project and the consumed key is dropped from unknown fields.
     pub fn from_json(bytes: &[u8]) -> Result<Self, HiveSettingsError> {
         let mut value: serde_json::Value = serde_json::from_slice(bytes)
             .map_err(|error| HiveSettingsError::Serialization(error.to_string()))?;
@@ -1019,14 +998,17 @@ impl HiveSettings {
         }
         let mut settings: Self = serde_json::from_value(value)
             .map_err(|error| HiveSettingsError::Serialization(error.to_string()))?;
-        if let Some(eva_path) = settings.eva_workspace_path().map(str::to_owned) {
-            settings
-                .watched_repositories
-                .retain(|repo| !paths_refer_to_same_repo(repo, &eva_path));
-        }
-        if source_schema_version < HIVE_SETTINGS_SCHEMA_VERSION {
+        let has_legacy_eva_path = settings
+            .unknown_fields
+            .get("eva_workspace_path")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|path| !path.trim().is_empty());
+        if source_schema_version < HIVE_SETTINGS_SCHEMA_VERSION || has_legacy_eva_path {
             settings.migrate_legacy_projects(source_schema_version);
         }
+        // The legacy "Eva sources" setting has been consumed into `projects`;
+        // drop it so it does not round-trip in persisted settings forever.
+        settings.unknown_fields.remove("eva_workspace_path");
         settings.validate()?;
         Ok(settings)
     }
@@ -1045,7 +1027,6 @@ impl HiveSettings {
                 {"name": "local_observation_interval_secs", "type": "u64", "default": DEFAULT_LOCAL_OBSERVATION_INTERVAL_SECS, "min": MIN_LOCAL_OBSERVATION_INTERVAL_SECS, "max": MAX_LOCAL_OBSERVATION_INTERVAL_SECS},
                 {"name": "llm_dispatch_interval_secs", "type": "u64", "default": DEFAULT_LLM_DISPATCH_INTERVAL_SECS, "min": MIN_LLM_DISPATCH_INTERVAL_SECS, "max": MAX_LLM_DISPATCH_INTERVAL_SECS},
                 {"name": "daily_budget_usd", "type": "f64", "zero": "no_background_task"},
-                {"name": "eva_workspace_path", "type": "optional_existing_git_directory", "default": null},
                 {"name": "watched_repositories", "type": "list_of_existing_project_directories", "default": []},
                 {"name": "hive_provider_profile", "type": "optional_string", "default": null},
                 {"name": "hive_model", "type": "optional_string", "default": null},
@@ -1136,47 +1117,8 @@ pub fn validate_project_directory(path: &str) -> Result<(), HiveSettingsError> {
     let trimmed = path.trim();
     let candidate = std::path::Path::new(trimmed);
     if trimmed.is_empty() || !candidate.is_absolute() || !candidate.is_dir() {
-        return Err(HiveSettingsError::InvalidEvaWorkspace(format!(
+        return Err(HiveSettingsError::InvalidProjectPath(format!(
             "project directory must be an existing absolute directory: {trimmed}"
-        )));
-    }
-    Ok(())
-}
-
-/// Validates that an Eva self-development workspace path is absolute, exists,
-/// and points to a Git repository root.
-pub fn validate_eva_workspace_path(path: &str) -> Result<(), HiveSettingsError> {
-    let trimmed = path.trim();
-    if trimmed.is_empty() {
-        return Err(HiveSettingsError::InvalidEvaWorkspace(
-            "path must not be empty".into(),
-        ));
-    }
-    let candidate = std::path::Path::new(trimmed);
-    if !candidate.is_absolute() {
-        return Err(HiveSettingsError::InvalidEvaWorkspace(
-            "path must be absolute".into(),
-        ));
-    }
-    if !candidate.is_dir() {
-        return Err(HiveSettingsError::InvalidEvaWorkspace(format!(
-            "eva workspace directory does not exist: {trimmed}"
-        )));
-    }
-    let git_check = std::process::Command::new("git")
-        .args(["-C", trimmed, "rev-parse", "--show-toplevel"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .output();
-    let Ok(git_output) = git_check else {
-        return Err(HiveSettingsError::InvalidEvaWorkspace(format!(
-            "directory is not a Git repository: {trimmed}"
-        )));
-    };
-    if !git_output.status.success() {
-        return Err(HiveSettingsError::InvalidEvaWorkspace(format!(
-            "directory is not a Git repository: {trimmed}"
         )));
     }
     Ok(())
@@ -1185,8 +1127,8 @@ pub fn validate_eva_workspace_path(path: &str) -> Result<(), HiveSettingsError> 
 /// Invalid hive safety settings.
 #[derive(Debug, Clone, PartialEq)]
 pub enum HiveSettingsError {
-    /// The configured isolated self-development checkout is invalid.
-    InvalidEvaWorkspace(String),
+    /// A registered project path or permission entry is invalid.
+    InvalidProjectPath(String),
     /// The persisted contract version is not supported.
     UnsupportedVersion(u32),
     /// The per-worker ceiling exceeds the hard implementation limit.
@@ -1269,7 +1211,7 @@ pub enum HiveSettingsError {
 impl std::fmt::Display for HiveSettingsError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::InvalidEvaWorkspace(message) => write!(f, "invalid eva workspace: {message}"),
+            Self::InvalidProjectPath(message) => write!(f, "invalid project path: {message}"),
             Self::UnsupportedVersion(version) => {
                 write!(f, "unsupported hive settings version: {version}")
             }
