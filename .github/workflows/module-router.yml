@@ -263,13 +263,17 @@ jobs:
           }
 
           function Resolve-DispatchedRun([PSCustomObject]$item) {
+            $expectedPath = ".github/workflows/$($item.Workflow)"
             for ($attempt = 1; $attempt -le 30; $attempt++) {
               $json = Invoke-GhRetry -ErrorMessage "Не удалось найти запуск workflow $($item.Workflow)." -Command {
-                gh api "repos/$env:REPOSITORY/actions/workflows/$($item.Workflow)/runs?event=workflow_dispatch&branch=$env:REF&per_page=20"
+                gh api "repos/$env:REPOSITORY/actions/runs?per_page=50"
               }
               $runs = @((($json | ConvertFrom-Json).workflow_runs) | Where-Object {
+                $_.path -eq $expectedPath -and
+                $_.event -eq 'workflow_dispatch' -and
+                $_.head_branch -eq $env:REF -and
                 $_.head_sha -eq $env:SHA -and
-                [DateTime]::Parse($_.created_at).ToUniversalTime() -ge $dispatchStarted.AddSeconds(-10)
+                ([DateTime]$_.created_at).ToUniversalTime() -ge $dispatchStarted.AddSeconds(-10)
               } | Sort-Object created_at -Descending)
               if ($runs.Count -gt 0) {
                 return [PSCustomObject]@{
