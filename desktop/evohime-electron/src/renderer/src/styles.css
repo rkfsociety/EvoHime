@@ -10183,7 +10183,7 @@ body {
   margin: 0;
   padding: 0;
   list-style: none;
-  max-height: 112px;
+  max-height: min(520px, 56vh);
   overflow-y: auto;
   scrollbar-width: none;
 }
