@@ -3168,10 +3168,7 @@ impl ToolAgent {
                         },
                     }
                 } else if escalation_remaining.get(&call.name).copied().unwrap_or(0) > 0
-                    && !matches!(
-                        call.name.as_str(),
-                        TOOL_READ | TOOL_LIST_DIR | TOOL_GLOB | TOOL_GREP
-                    )
+                    && !exempt_from_repeated_failure_escalation(&call.name)
                 {
                     if let Some(remaining) = escalation_remaining.get_mut(&call.name) {
                         *remaining = remaining.saturating_sub(1);
@@ -3971,10 +3968,7 @@ impl ToolAgent {
                     failures_without_success += 1;
                     if *failures >= 3
                         && !commit_blocked
-                        && !matches!(
-                            call.name.as_str(),
-                            TOOL_READ | TOOL_LIST_DIR | TOOL_GLOB | TOOL_GREP
-                        )
+                        && !exempt_from_repeated_failure_escalation(&call.name)
                     {
                         escalation_remaining.insert(call.name.clone(), 2);
                     }
@@ -4385,11 +4379,23 @@ fn tool_preflight_can_be_offered(
         ))
 }
 
+fn exempt_from_repeated_failure_escalation(tool_name: &str) -> bool {
+    matches!(
+        tool_name,
+        TOOL_READ
+            | TOOL_LIST_DIR
+            | TOOL_GLOB
+            | TOOL_GREP
+            | evohime_tool_runtime::agent::HIVE_DELEGATE_NAME
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
         adaptive_catalog_query, apply_read_only_subagent_modes, apply_session_permission_mode,
-        bounded_tool_output, grant_session_plan_execution_permissions, hive_project_read_allowed,
+        bounded_tool_output, exempt_from_repeated_failure_escalation,
+        grant_session_plan_execution_permissions, hive_project_read_allowed,
         hive_project_tool_permission, inject_observed_expected_hash, model_tool_observation,
         request_allows_mutation, subagent_tool_allowed, tool_call_arguments,
         tool_preflight_can_be_offered, update_observed_file_revision, SubagentRunScope, ToolAgent,
@@ -5666,5 +5672,14 @@ mod conversation_history_tests {
             advertised.iter().any(|name| name == "browser_open_page"),
             "active browser_open_page should remain available; got {advertised:?}"
         );
+    }
+
+    #[test]
+    fn hive_delegate_agent_is_exempt_from_repeated_failure_escalation() {
+        assert!(exempt_from_repeated_failure_escalation(
+            evohime_tool_runtime::agent::HIVE_DELEGATE_NAME
+        ));
+        assert!(exempt_from_repeated_failure_escalation("read"));
+        assert!(!exempt_from_repeated_failure_escalation("bash"));
     }
 }

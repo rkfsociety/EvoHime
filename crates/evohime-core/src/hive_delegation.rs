@@ -674,32 +674,16 @@ impl ToolAgent {
             .map(|agent| agent.created_at_ms)
             .unwrap_or(now_ms);
 
-        let mut agent = PersistentAgent {
-            schema_version: persistent_agent_registry::CONTRACT_VERSION,
-            id: agent_id.clone(),
+        let mut agent = build_registered_role_agent(
+            &agent_id,
+            &role_id,
             revision,
-            display_name: parsed.display_name.clone(),
-            role_profile_ref: RoleProfileRef {
-                id: role_id.clone(),
-                revision,
-                content_hash: format!("role-{role_id}-v{revision}"),
-            },
-            organization_scope: OrganizationScope {
-                kind: OrganizationScopeKind::Workspace,
-                id: context.workspace_root.to_string_lossy().into_owned(),
-            },
-            reporting_to_agent_id: Some("queen".to_owned()),
-            responsibility_scope: vec![ResponsibilityScope {
-                kind: ResponsibilityKind::Subsystem,
-                selector: parsed.department.clone(),
-            }],
-            default_goal_bindings: Vec::new(),
-            execution_policy_refs: allowed_tools.clone(),
-            status: LifecycleStatus::Active,
+            &parsed,
+            &context.workspace_root,
+            &allowed_tools,
             created_at_ms,
-            updated_at_ms: now_ms,
-            content_hash: String::new(),
-        };
+            now_ms,
+        )?;
         let hash = persistent_agent_registry::canonical_hash(&agent)
             .map_err(|error| ToolError::Execution(error.to_string()))?;
         agent.content_hash = hash.clone();
@@ -745,5 +729,91 @@ impl ToolAgent {
                 "status": "active",
             }),
         })
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_registered_role_agent(
+    agent_id: &str,
+    role_id: &str,
+    revision: u64,
+    parsed: &evohime_tool_runtime::agent::HiveRegisterRoleInput,
+    workspace_root: &std::path::Path,
+    allowed_tools: &[String],
+    created_at_ms: i64,
+    now_ms: i64,
+) -> Result<PersistentAgent, ToolError> {
+    use sha2::{Digest, Sha256};
+
+    let profile_bytes = serde_json::to_vec(&serde_json::json!({
+        "role": role_id,
+        "revision": revision,
+        "display_name": parsed.display_name,
+        "department": parsed.department,
+        "objective": parsed.objective,
+        "strategy": parsed.strategy,
+        "allowed_tools": allowed_tools,
+    }))
+    .map_err(|error| ToolError::Execution(error.to_string()))?;
+    let profile_hash = hex::encode(Sha256::digest(&profile_bytes));
+
+    Ok(PersistentAgent {
+        schema_version: persistent_agent_registry::CONTRACT_VERSION,
+        id: agent_id.to_owned(),
+        revision,
+        display_name: parsed.display_name.clone(),
+        role_profile_ref: RoleProfileRef {
+            id: role_id.to_owned(),
+            revision,
+            content_hash: profile_hash,
+        },
+        organization_scope: OrganizationScope {
+            kind: OrganizationScopeKind::Workspace,
+            id: workspace_root.to_string_lossy().into_owned(),
+        },
+        reporting_to_agent_id: Some("queen".to_owned()),
+        responsibility_scope: vec![ResponsibilityScope {
+            kind: ResponsibilityKind::Subsystem,
+            selector: parsed.department.clone(),
+        }],
+        default_goal_bindings: Vec::new(),
+        execution_policy_refs: allowed_tools.to_vec(),
+        status: LifecycleStatus::Active,
+        created_at_ms,
+        updated_at_ms: now_ms,
+        content_hash: String::new(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn registered_role_agent_passes_registry_validation() {
+        let parsed = evohime_tool_runtime::agent::HiveRegisterRoleInput {
+            role: "boundary-guard".to_owned(),
+            display_name: "Хранитель границ модулей".to_owned(),
+            department: "module-integrity".to_owned(),
+            objective: "Проверять изоляцию крейтов".to_owned(),
+            capabilities: vec!["workspace.read".to_owned()],
+            strategy: Some("Read-only аудит".to_owned()),
+        };
+        let allowed = sanitize_custom_role_tools(&parsed.capabilities);
+        let mut agent = build_registered_role_agent(
+            "hive-role-boundary-guard",
+            "boundary-guard",
+            1,
+            &parsed,
+            std::path::Path::new("C:\\github\\EvoHime"),
+            &allowed,
+            1_000,
+            1_000,
+        )
+        .expect("agent record builds");
+        agent.content_hash = persistent_agent_registry::canonical_hash(&agent).expect("hash");
+
+        assert_eq!(agent.role_profile_ref.content_hash.len(), 64);
+        assert!(persistent_agent_registry::validate_agent(&agent).is_ok());
     }
 }
