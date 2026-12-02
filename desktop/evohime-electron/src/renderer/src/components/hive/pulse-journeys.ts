@@ -504,7 +504,7 @@ export function stepPulseJourneys(
     readonly routes?: ClusterAccessRoutes
   } = {}
 ): readonly string[] {
-  const layouts = Array.isArray(layout) ? layout : [layout]
+  const layouts: readonly PulseCityLayout[] = Array.isArray(layout) ? layout : [layout]
   const arrivals: string[] = []
   if (world.paused) {
     state.journeys.clear()
@@ -587,7 +587,11 @@ export function stepPulseJourneys(
   for (const journey of state.journeys.values()) {
     const dispatch = activeById.get(journey.dispatchId)
     if (!dispatch) continue
-    const rebuilt = buildJourney(dispatch, layout, routes)
+    const targetLayout =
+      layouts.find((l) => l.city.id === dispatch.cityId) ??
+      layouts.find((l) => l.agents.some((a) => a.id === dispatch.agentId))
+    if (!targetLayout) continue
+    const rebuilt = buildJourney(dispatch, targetLayout, routes)
     if (rebuilt && rebuilt.legs.length > 0) {
       journey.legs = rebuilt.legs
       journey.path = [...rebuilt.path]

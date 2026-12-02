@@ -435,7 +435,12 @@ impl HoneycombEngine {
             started_at_ms: now_ms,
         };
 
-        if let Some(city) = self.world.cities.iter_mut().find(|c| c.id == primary_id) {
+        if let Some(city) = self
+            .world
+            .cities
+            .iter_mut()
+            .find(|c| c.id == target_city_id)
+        {
             for sector in &mut city.sectors {
                 if let Some(agent) = sector.agents.iter_mut().find(|a| a.id == agent_id) {
                     agent.busy = true;
@@ -522,7 +527,8 @@ impl HoneycombEngine {
                             })
                     })
             });
-        let Some((target_city_id, agent_id, sector_id, _sector_idx, _sector_count)) = matched else {
+        let Some((target_city_id, agent_id, sector_id, _sector_idx, _sector_count)) = matched
+        else {
             return Ok(HoneycombTripStatus {
                 trip_id: String::new(),
                 agent_id: String::new(),
@@ -584,7 +590,12 @@ impl HoneycombEngine {
         };
         let _ = access_kind;
 
-        if let Some(city) = self.world.cities.iter_mut().find(|c| c.id == target_city_id) {
+        if let Some(city) = self
+            .world
+            .cities
+            .iter_mut()
+            .find(|c| c.id == target_city_id)
+        {
             for sector in &mut city.sectors {
                 if let Some(agent) = sector.agents.iter_mut().find(|a| a.id == agent_id) {
                     agent.busy = true;
@@ -830,7 +841,10 @@ impl HoneycombEngine {
                         && city.is_primary == is_primary
                         && city.has_queen_citadel
                 });
-        if unchanged && self.world.primary_city_id == desired[0].0 && self.world.intercity_links.is_empty() {
+        if unchanged
+            && self.world.primary_city_id == desired[0].0
+            && self.world.intercity_links.is_empty()
+        {
             return Ok(());
         }
 
@@ -937,7 +951,12 @@ impl HoneycombEngine {
             };
             self.agent_last_active_ms
                 .insert(new_agent_id.clone(), now_ms);
-            if let Some(city) = self.world.cities.iter_mut().find(|c| c.id == target_city_id) {
+            if let Some(city) = self
+                .world
+                .cities
+                .iter_mut()
+                .find(|c| c.id == target_city_id)
+            {
                 if let Some(sector) = city.sectors.iter_mut().find(|s| s.id == sector_id) {
                     sector.agents.push(agent.clone());
                 }
@@ -993,7 +1012,12 @@ impl HoneycombEngine {
 
         let mut sector_idx = 0usize;
         let mut sector_count = 1usize;
-        if let Some(city) = self.world.cities.iter_mut().find(|c| c.id == target_city_id) {
+        if let Some(city) = self
+            .world
+            .cities
+            .iter_mut()
+            .find(|c| c.id == target_city_id)
+        {
             sector_count = city.sectors.len().max(1);
             for (idx, sector) in city.sectors.iter_mut().enumerate() {
                 if sector.id == sector_id {
