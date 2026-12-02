@@ -434,7 +434,8 @@ export function HivePulseScene({
       ctx.save()
       ctx.scale(dpr, dpr)
 
-      // Фон.
+      // Полупрозрачный фон, чтобы сквозь сцену Улья читались aurora и стекло оболочки.
+      ctx.clearRect(0, 0, width, height)
       const bgGrad = ctx.createRadialGradient(
         width / 2,
         height / 2,
@@ -443,8 +444,8 @@ export function HivePulseScene({
         height / 2,
         Math.max(width, height) * 0.75
       )
-      bgGrad.addColorStop(0, '#0f172a')
-      bgGrad.addColorStop(1, '#060a14')
+      bgGrad.addColorStop(0, 'rgba(15, 23, 42, 0.14)')
+      bgGrad.addColorStop(1, 'rgba(6, 10, 20, 0.34)')
       ctx.fillStyle = bgGrad
       ctx.fillRect(0, 0, width, height)
 

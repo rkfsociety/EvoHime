@@ -1,7 +1,7 @@
 :root {
   color-scheme: dark;
   font-family: 'Segoe UI Variable', 'Segoe UI', system-ui, sans-serif;
-  background: #070812;
+  background: transparent;
   color: #f1f5ff;
   font-synthesis: none;
 }
@@ -21,7 +21,9 @@ button { font: inherit; }
   padding: 40px;
   border: 1px solid rgb(141 130 232 / 42%);
   border-radius: 18px;
-  background: radial-gradient(ellipse at bottom, rgb(141 130 232 / 22%), transparent 54%), #070812;
+  background: radial-gradient(ellipse at bottom, rgb(141 130 232 / 22%), transparent 54%), rgb(10 12 22 / 58%);
+  backdrop-filter: blur(22px) saturate(1.35);
+  -webkit-backdrop-filter: blur(22px) saturate(1.35);
   color: #f1f5ff;
   text-align: center;
 }
@@ -51,13 +53,16 @@ button { font: inherit; }
   border: 1px solid rgb(141 130 232 / 46%);
   border-radius: 18px;
   background:
-    radial-gradient(circle at 22% 40%, rgb(141 130 232 / 14%), transparent 44%),
-    radial-gradient(circle at 90% 90%, rgb(94 168 255 / 12%), transparent 45%),
-    #070812;
+    radial-gradient(circle at 22% 40%, rgb(141 130 232 / 22%), transparent 46%),
+    radial-gradient(circle at 90% 90%, rgb(94 168 255 / 18%), transparent 48%),
+    radial-gradient(circle at 75% 15%, rgb(78 201 164 / 14%), transparent 42%),
+    rgb(10 12 22 / 46%);
+  backdrop-filter: blur(22px) saturate(1.35);
+  -webkit-backdrop-filter: blur(22px) saturate(1.35);
   box-shadow:
     0 0 0 1px rgb(141 130 232 / 18%),
-    0 24px 70px rgb(0 0 0 / 60%),
-    inset 0 1px rgb(255 255 255 / 10%);
+    0 24px 70px rgb(0 0 0 / 50%),
+    inset 0 1px rgb(255 255 255 / 14%);
 }
 
 .updater-titlebar {
@@ -69,7 +74,7 @@ button { font: inherit; }
   display: flex;
   height: 50px;
   align-items: center;
-  background: linear-gradient(180deg, rgb(7 8 18 / 84%) 0%, rgb(7 8 18 / 32%) 72%, transparent 100%);
+  background: linear-gradient(180deg, rgb(7 8 18 / 48%) 0%, rgb(7 8 18 / 16%) 72%, transparent 100%);
   color: #f1f5ff;
 }
 
@@ -185,7 +190,7 @@ button { font: inherit; }
   flex: 0 0 auto;
   flex-direction: column;
   overflow: hidden;
-  background: #070812;
+  background: transparent;
 }
 
 .updater-hero {
@@ -194,7 +199,7 @@ button { font: inherit; }
   min-height: 0;
   width: 100%;
   overflow: hidden;
-  background: #070812;
+  background: transparent;
 }
 
 .updater-hero::before {
@@ -223,8 +228,8 @@ button { font: inherit; }
   z-index: 2;
   content: '';
   background:
-    linear-gradient(180deg, rgb(7 8 18 / 58%) 0%, transparent 18%, transparent 62%, #070812 100%),
-    linear-gradient(90deg, transparent 78%, #070812 100%);
+    linear-gradient(180deg, rgb(7 8 18 / 36%) 0%, transparent 18%, transparent 62%, rgb(7 8 18 / 48%) 100%),
+    linear-gradient(90deg, transparent 78%, rgb(7 8 18 / 48%) 100%);
   pointer-events: none;
 }
 
@@ -297,7 +302,7 @@ button { font: inherit; }
   padding: 12px 16px 11px;
   border: 1px solid rgb(141 130 232 / 34%);
   border-radius: 16px;
-  background: linear-gradient(180deg, rgb(18 23 44 / 82%), rgb(10 13 26 / 90%));
+  background: linear-gradient(180deg, rgb(18 23 44 / 48%), rgb(10 13 26 / 56%));
   backdrop-filter: blur(20px) saturate(130%);
   -webkit-backdrop-filter: blur(20px) saturate(130%);
   box-shadow:
@@ -614,7 +619,9 @@ button { font: inherit; }
   padding: 12px 14px;
   border: 1px solid rgb(141 130 232 / 28%);
   border-radius: 16px;
-  background: linear-gradient(180deg, rgb(14 18 36 / 84%), rgb(9 12 24 / 92%));
+  background: linear-gradient(180deg, rgb(14 18 36 / 48%), rgb(9 12 24 / 56%));
+  backdrop-filter: blur(20px) saturate(130%);
+  -webkit-backdrop-filter: blur(20px) saturate(130%);
   box-shadow:
     0 14px 36px rgb(0 0 0 / 38%),
     inset 0 1px rgb(255 255 255 / 8%);
@@ -854,7 +861,7 @@ button { font: inherit; }
   margin: 0;
   padding: 10px 14px 16px;
   list-style: none;
-  background: linear-gradient(180deg, transparent, #070812 32%);
+  background: linear-gradient(180deg, transparent, rgb(7 8 18 / 46%) 38%);
 }
 
 .updater-step {

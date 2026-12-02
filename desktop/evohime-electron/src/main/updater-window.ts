@@ -1,5 +1,6 @@
 import { app, BrowserWindow, ipcMain, Menu, nativeImage, screen, Tray } from 'electron'
 import { existsSync } from 'node:fs'
+import { release } from 'node:os'
 import { join, resolve } from 'node:path'
 import { spawn } from 'node:child_process'
 
@@ -235,6 +236,11 @@ export async function runUpdaterApplication(options: UpdaterWindowOptions): Prom
     updaterWindow.setBounds({ x: nextX, y: nextY, width, height }, true)
   })
 
+  const acrylic = process.platform === 'win32' && (() => {
+    const [major = 0, , build = 0] = release().split('.').map((part) => Number(part))
+    return major > 10 || (major === 10 && build >= 22000)
+  })()
+
   updaterWindow = new BrowserWindow({
     width: 860,
     height: 440,
@@ -244,7 +250,8 @@ export async function runUpdaterApplication(options: UpdaterWindowOptions): Prom
     maximizable: false,
     fullscreenable: false,
     roundedCorners: true,
-    backgroundColor: '#090b12',
+    backgroundColor: acrylic ? '#00000000' : '#090b12',
+    ...(acrylic ? { backgroundMaterial: 'acrylic' as const } : {}),
     icon: join(app.getPath('exe').replace(/[\\/][^\\/]+$/, ''), 'resources', 'evohime-agent.ico'),
     webPreferences: {
       // The updater target has its own output directory (`updater-preload`),
