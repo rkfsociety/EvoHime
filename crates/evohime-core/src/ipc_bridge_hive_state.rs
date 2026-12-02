@@ -1164,11 +1164,16 @@ impl IpcBridge {
                 .map_err(|error| error.to_string())
             }
             "has_active_run" => {
-                let active = evohime_hive_contract::HiveJournalProvider::has_active_workflow_run(
-                    &self.journal,
-                    &request.task_id,
-                )
-                .await;
+                let active_task = match &self.coordinator {
+                    Some(coordinator) => coordinator.has_active_task(&request.task_id).await,
+                    None => false,
+                };
+                let active = active_task
+                    || evohime_hive_contract::HiveJournalProvider::has_active_workflow_run(
+                        &self.journal,
+                        &request.task_id,
+                    )
+                    .await;
                 serde_json::to_vec(&serde_json::json!({
                     "accepted": true,
                     "active": active,

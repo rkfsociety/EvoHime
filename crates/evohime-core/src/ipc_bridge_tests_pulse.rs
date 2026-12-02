@@ -465,3 +465,66 @@ async fn two_projects_snapshot_counters_isolation_and_removal_drain() {
     assert_eq!(after_snapshot.projects[0].project_id, id_b);
     assert_eq!(after_snapshot.projects[0].attention_count, 1);
 }
+
+#[tokio::test]
+async fn manage_worktree_lease_treats_active_coordinator_task_as_active_run() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let journal =
+        EventJournal::open(dir.path().join("worktree-lease-active.db")).expect("journal opens");
+    let (coordinator, _events) = TaskCoordinator::new_with_journal(16, None, journal.clone());
+    let bridge = IpcBridge::with_coordinator(journal, coordinator.clone());
+    let task_id = "eva-pulse-active-task-1";
+
+    let before = bridge
+        .manage_worktree_lease(&generated::ManageWorktreeLeaseCommand {
+            schema_version: 1,
+            request_id: "w1".into(),
+            operation: "has_active_run".into(),
+            worktree_id: String::new(),
+            task_id: task_id.into(),
+            base_root: String::new(),
+            branch: String::new(),
+            root_ref: String::new(),
+            base_commit: String::new(),
+        })
+        .await
+        .expect("has_active_run before");
+    let before_json: serde_json::Value = serde_json::from_slice(&before).expect("json before");
+    assert_eq!(before_json["active"], false);
+
+    coordinator.insert_active_task_for_test(task_id).await;
+    let during = bridge
+        .manage_worktree_lease(&generated::ManageWorktreeLeaseCommand {
+            schema_version: 1,
+            request_id: "w2".into(),
+            operation: "has_active_run".into(),
+            worktree_id: String::new(),
+            task_id: task_id.into(),
+            base_root: String::new(),
+            branch: String::new(),
+            root_ref: String::new(),
+            base_commit: String::new(),
+        })
+        .await
+        .expect("has_active_run during");
+    let during_json: serde_json::Value = serde_json::from_slice(&during).expect("json during");
+    assert_eq!(during_json["active"], true);
+
+    coordinator.remove_active_task_for_test(task_id).await;
+    let after = bridge
+        .manage_worktree_lease(&generated::ManageWorktreeLeaseCommand {
+            schema_version: 1,
+            request_id: "w3".into(),
+            operation: "has_active_run".into(),
+            worktree_id: String::new(),
+            task_id: task_id.into(),
+            base_root: String::new(),
+            branch: String::new(),
+            root_ref: String::new(),
+            base_commit: String::new(),
+        })
+        .await
+        .expect("has_active_run after");
+    let after_json: serde_json::Value = serde_json::from_slice(&after).expect("json after");
+    assert_eq!(after_json["active"], false);
+}

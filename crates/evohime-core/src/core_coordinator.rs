@@ -54,6 +54,21 @@ impl TaskCoordinator {
     pub(crate) fn set_command_sender_for_test(&mut self, sender: mpsc::Sender<CoreCommand>) {
         self.commands = sender;
     }
+
+    pub(crate) async fn insert_active_task_for_test(&self, task_id: &str) {
+        let mut state = self.state.lock().await;
+        state.tasks.insert(
+            task_id.to_owned(),
+            ActiveTask {
+                cancellation: CancellationToken::new(),
+            },
+        );
+    }
+
+    pub(crate) async fn remove_active_task_for_test(&self, task_id: &str) {
+        let mut state = self.state.lock().await;
+        state.tasks.remove(task_id);
+    }
 }
 
 #[path = "core_coordinator_build.rs"]
@@ -394,6 +409,12 @@ impl TaskCoordinator {
         command: CoreCommand,
     ) -> Result<(), mpsc::error::SendError<CoreCommand>> {
         self.commands.send(command).await
+    }
+
+    /// Returns whether `task_id` is currently active in the coordinator.
+    pub async fn has_active_task(&self, task_id: &str) -> bool {
+        let state = self.state.lock().await;
+        state.tasks.contains_key(task_id)
     }
 
     /// Appends a bounded, durable audit record. Failures to append (bounds
