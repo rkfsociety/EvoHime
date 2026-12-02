@@ -1122,50 +1122,56 @@ pub(crate) struct DeliveryRequirements {
 impl DeliveryRequirements {
     pub(crate) fn from_prompt(prompt: &str) -> Self {
         let prompt = prompt.to_lowercase();
+        let read_only_survey = prompt.contains("без внесения изменений")
+            || prompt.contains("без изменений кода")
+            || prompt.contains("только чтение");
+        let verification_command = contains_unnegated_marker(
+            &prompt,
+            &[
+                "тест",
+                "test",
+                "собери",
+                "сборк",
+                "прогон",
+                "cargo",
+                "npm",
+                "pytest",
+                "gradle",
+                "dotnet",
+                "ctest",
+                "git diff --check",
+            ],
+        );
         Self {
             research: contains_unnegated_marker(
                 &prompt,
                 &["изучи", "исслед", "ознаком", "найди", "объясни"],
             ),
-            mutation: contains_unnegated_marker(
-                &prompt,
-                &[
-                    "исправ",
-                    "измен",
-                    "добав",
-                    "созда",
-                    "напиш",
-                    "сгенер",
-                    "реализ",
-                    "сделай",
-                    "улучш",
-                    "удал",
-                    "убер",
-                ],
-            ),
-            verification: contains_unnegated_marker(
-                &prompt,
-                &["проверь", "провер", "тест", "test", "собери", "запусти"],
-            ),
-            verification_command: contains_unnegated_marker(
-                &prompt,
-                &[
-                    "тест",
-                    "test",
-                    "собери",
-                    "сборк",
-                    "прогон",
-                    "cargo",
-                    "npm",
-                    "pytest",
-                    "gradle",
-                    "dotnet",
-                    "ctest",
-                    "git diff --check",
-                ],
-            ),
-            diff_check: prompt.contains("git diff --check"),
-            commit: prompt.contains("коммит") || prompt.contains("commit"),
+            mutation: !read_only_survey
+                && contains_unnegated_marker(
+                    &prompt,
+                    &[
+                        "исправ",
+                        "измен",
+                        "добав",
+                        "созда",
+                        "напиш",
+                        "сгенер",
+                        "реализ",
+                        "сделай",
+                        "улучш",
+                        "удал",
+                        "убер",
+                    ],
+                ),
+            verification: (!read_only_survey || verification_command)
+                && contains_unnegated_marker(
+                    &prompt,
+                    &["проверь", "провер", "тест", "test", "собери", "запусти"],
+                ),
+            verification_command: !read_only_survey && verification_command,
+            diff_check: !read_only_survey && prompt.contains("git diff --check"),
+            commit: !read_only_survey && (prompt.contains("коммит") || prompt.contains("commit")),
         }
     }
 

@@ -1671,9 +1671,20 @@ impl ToolAgent {
         // the granted session cannot satisfy are dropped, the model keeps the
         // tools it actually has, and the drop is visible in the trace.
         // The Hive Queen delegates workspace/test/commit steps to child roles,
-        // so her delivery requirements remain active and are satisfied by role reports.
+        // so her delivery requirements depend on what the project's preflight
+        // permissions actually allow for those child roles.
         let dropped_requirements = if is_hive_queen {
-            Vec::new()
+            let preflight_allowed_tools: Vec<String> = preflight
+                .iter()
+                .filter_map(|(name, decision)| {
+                    matches!(
+                        decision,
+                        Ok(evohime_tool_runtime::ToolPreflightDecision::Allowed { .. })
+                    )
+                    .then(|| (*name).to_owned())
+                })
+                .collect();
+            delivery_requirements.degrade_unavailable(&preflight_allowed_tools)
         } else {
             delivery_requirements.degrade_unavailable(&tool_names)
         };
