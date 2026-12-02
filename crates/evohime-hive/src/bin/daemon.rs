@@ -2766,13 +2766,21 @@ mod tests {
         let baseline = runtime.current(unix_now_ms());
         assert!(baseline.satellites.is_empty());
 
+        let capital_temp = tempfile::tempdir().expect("capital tempdir");
+        let capital_src = capital_temp.path().join("src");
+        std::fs::create_dir_all(&capital_src).expect("capital src dir");
+        std::fs::write(capital_src.join("lib.rs"), "pub fn capital() {}\n").expect("capital file");
+
         let temp = tempfile::tempdir().expect("tempdir");
         let src = temp.path().join("src");
         std::fs::create_dir_all(&src).expect("src dir");
         std::fs::write(src.join("main.rs"), "fn main() {}\n").expect("source file");
 
         let job = CityMapJob {
-            watched_repositories: vec![temp.path().to_string_lossy().into_owned()],
+            watched_repositories: vec![
+                capital_temp.path().to_string_lossy().into_owned(),
+                temp.path().to_string_lossy().into_owned(),
+            ],
             now_ms: unix_now_ms(),
         };
         run_city_map_job(&runtime, &job).expect("satellite city map pass");
