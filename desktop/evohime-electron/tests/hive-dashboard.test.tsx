@@ -418,33 +418,32 @@ describe('hive dashboard', () => {
     expect(screen.getByText(/Лимит: \$3\.25\/день/)).toBeTruthy()
   })
 
-  it('ui_can_save_eva_workspace_path', async () => {
-    const { rerender } = render(<HiveDashboard connection="connected" events={[event('hive_state.snapshot', snapshot())]} />)
+  it('ui_can_add_eva_checkout_as_project', async () => {
+    render(<HiveDashboard connection="connected" events={[event('hive_state.snapshot', snapshot())]} />)
     await userEvent.click(await screen.findByRole('button', { name: 'Настройки улья' }))
     expect(await screen.findByRole('dialog', { name: 'Настройки улья' })).toBeTruthy()
-    const input = await screen.findByRole('textbox', { name: 'Путь к исходникам Евы (eva_workspace_path)' })
+    const input = await screen.findByRole('textbox', { name: 'Исходники Евы (self-development checkout)' })
     await userEvent.type(input, 'D:/eva-checkout')
 
-    await userEvent.click(await screen.findByRole('button', { name: 'Проверить' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Добавить как проект с Self-Tools' }))
     await waitFor(() => {
       expect(calls.find((call) => call.command === 'core.validateEvaWorkspacePath')?.payload).toEqual({ path: 'D:/eva-checkout' })
-    })
-    rerender(
-      <HiveDashboard
-        connection="connected"
-        events={[
-          event('hive_state.snapshot', snapshot()),
-          event('hive_settings.validated', { valid: true, eva_workspace_path: 'D:/eva-checkout', error_code: '' })
-        ]}
-      />
-    )
-    expect(await screen.findByTestId('eva-workspace-valid')).toBeTruthy()
-
-    await userEvent.click(await screen.findByRole('button', { name: 'Сохранить' }))
-    await waitFor(() => {
       expect(calls.find((call) => call.command === 'core.setHiveSetting')?.payload).toEqual({
         key: 'eva_workspace_path',
         value: 'D:/eva-checkout'
+      })
+      expect(calls.find((call) => call.command === 'core.hiveProjectLifecycle')?.payload).toEqual({
+        operation: 'register',
+        path: 'D:/eva-checkout',
+        permissionsJson: JSON.stringify({
+          read: true,
+          edit: false,
+          run_commands: false,
+          commit: false,
+          push: false,
+          allow_self_tools: true,
+          allow_autonomous_pulse: false
+        })
       })
     })
   })
@@ -1508,7 +1507,7 @@ describe('hive dashboard', () => {
 
     // Adding or removing a watched repository must not overwrite eva_workspace_path input
     const evaInput = within(dialog).getByRole('textbox', {
-      name: 'Путь к исходникам Евы (eva_workspace_path)'
+      name: 'Исходники Евы (self-development checkout)'
     }) as HTMLInputElement
     expect(evaInput.value).toBe('C:\\github\\EvoHime')
 
