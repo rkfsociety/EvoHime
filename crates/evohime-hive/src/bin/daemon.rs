@@ -2029,7 +2029,9 @@ impl HoneycombRuntime {
                 })
                 .filter_map(|project| project_id_to_city.get(&project.project_id).cloned())
                 .collect();
-            let _ = guard.set_cities_queen_working(&active_city_ids);
+            if !state.projects.is_empty() {
+                let _ = guard.set_cities_queen_working(&active_city_ids);
+            }
 
             for (city_id, path) in project_paths {
                 let _ = guard.remodel_city_from_checkout(&city_id, &path, now_ms);
@@ -2958,6 +2960,7 @@ mod tests {
                 depth: 1,
                 spawned_subagents: 0,
                 ceiling: 4,
+                project_id: None,
             });
 
         let dir = tempfile::tempdir().expect("tempdir");
@@ -3011,6 +3014,7 @@ mod tests {
                 depth: 1,
                 spawned_subagents: 0,
                 ceiling: 4,
+                project_id: None,
             });
 
         let dir = tempfile::tempdir().expect("tempdir");

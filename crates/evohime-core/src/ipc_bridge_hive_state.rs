@@ -1390,6 +1390,7 @@ impl IpcBridge {
                                             as u8,
                                         spawned_subagents: 0,
                                         ceiling: 1,
+                                        project_id: Some(project_id.clone()),
                                     },
                                 );
                             } else {

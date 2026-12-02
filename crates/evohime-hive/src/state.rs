@@ -110,6 +110,7 @@ impl HiveStateSnapshotExt for HiveStateSnapshot {
                     depth: projection.depth,
                     spawned_subagents: bounded_u16(projection.spawned_subagents as usize),
                     ceiling: bounded_u16(projection.planned_ceiling as usize),
+                    project_id: projection.project_id.clone(),
                 });
             }
         }

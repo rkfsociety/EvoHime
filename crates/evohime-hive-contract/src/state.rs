@@ -124,6 +124,9 @@ pub struct HiveActiveAgent {
     pub spawned_subagents: u16,
     /// Queen-authored ceiling in force for this agent.
     pub ceiling: u16,
+    /// Owning project identifier for isolating avatars by project sandbox.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
 }
 
 /// Task-flow counters rendered as progress bars.
