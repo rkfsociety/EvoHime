@@ -2437,8 +2437,10 @@ export function HiveDashboard({
   // любой сбой до available:false.
   const [honeycombWorld, setHoneycombWorld] = useState<import('@shared/hive-city-map').HoneycombWorldState | null>(null)
   const honeycombWorldRef = useRef<import('@shared/hive-city-map').HoneycombWorldState | null>(null)
+  const cityMapInFlightRef = useRef(false)
   const requestCityMap = useCallback((): void => {
-    if (!api) return
+    if (!api || cityMapInFlightRef.current) return
+    cityMapInFlightRef.current = true
     const currentWorld = honeycombWorldRef.current
     if (currentWorld !== null) {
       void api
@@ -2462,6 +2464,9 @@ export function HiveDashboard({
           }
         })
         .catch(() => undefined)
+        .finally(() => {
+          cityMapInFlightRef.current = false
+        })
     } else {
       void api
         .invoke('hive.getHoneycombWorld', {})
@@ -2472,6 +2477,9 @@ export function HiveDashboard({
           }
         })
         .catch(() => undefined)
+        .finally(() => {
+          cityMapInFlightRef.current = false
+        })
     }
   }, [api])
 
@@ -2505,12 +2513,17 @@ export function HiveDashboard({
     }
   }, [])
 
+  const hasActiveHiveAgents = (hive?.activeAgents.length ?? 0) > 0
+  const cityMapPollIntervalMs = hasActiveHiveAgents
+    ? Math.min(preference.intervalMs, 500)
+    : preference.intervalMs
+
   useEffect(() => {
     if (!api || !connected) return
     requestCityMap()
-    const timer = window.setInterval(requestCityMap, preference.intervalMs)
+    const timer = window.setInterval(requestCityMap, cityMapPollIntervalMs)
     return () => window.clearInterval(timer)
-  }, [api, connected, preference.intervalMs, requestCityMap])
+  }, [api, connected, cityMapPollIntervalMs, requestCityMap])
 
   useEffect(() => {
     if (!api) {

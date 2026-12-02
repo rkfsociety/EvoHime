@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import {
+  activeHoneycombDispatches,
   applyHoneycombDelta,
   HONEYCOMB_SECTOR_CAPACITY,
   parseHoneycombWorldDelta
@@ -259,6 +260,104 @@ describe('buildHoneycombStudioWorld (пульсы)', () => {
     expect(
       afterArrival.activeDispatches.some((d) => d.id === 'file-77')
     ).toBe(false)
+  })
+
+  it('syncs agent activeTripId on vehicle.dispatch so file_access dispatches stay visible', () => {
+    const base = buildHoneycombStudioWorld({
+      stage: 'zero',
+      paused: false,
+      evaSourceConfigured: true,
+      projectCount: 1,
+      agentCount: 0,
+      remodelSeed: 0
+    })
+
+    const spawnDelta = parseHoneycombWorldDelta({
+      schemaVersion: 2,
+      fromRevision: base.revision,
+      toRevision: base.revision + 1,
+      requiresFullResync: false,
+      events: [
+        {
+          type: 'sector.create',
+          cityId: base.primaryCityId,
+          sector: {
+            id: 'sector-2',
+            cityId: base.primaryCityId,
+            coord: { q: 1, r: 0 },
+            ring: 1,
+            label: 'Исполнение',
+            role: 'executor',
+            capacity: HONEYCOMB_SECTOR_CAPACITY,
+            agents: []
+          }
+        },
+        {
+          type: 'agent.spawn',
+          cityId: base.primaryCityId,
+          sectorId: 'sector-2',
+          agent: {
+            id: 'agent-30',
+            name: 'Агент agent-30',
+            role: 'executor',
+            sectorId: 'sector-2',
+            topic: 'Исследователь архитектуры',
+            busy: true,
+            activeTripId: null
+          }
+        }
+      ]
+    })
+    expect(spawnDelta).not.toBeNull()
+    const spawned = applyHoneycombDelta(base, spawnDelta!)
+
+    const fileDelta = parseHoneycombWorldDelta({
+      schemaVersion: 2,
+      fromRevision: spawned.revision,
+      toRevision: spawned.revision + 1,
+      requiresFullResync: false,
+      events: [
+        {
+          type: 'vehicle.dispatch',
+          dispatch: {
+            id: 'file-32',
+            cityId: base.primaryCityId,
+            agentId: 'agent-30',
+            role: 'executor',
+            cargo: 'file_access',
+            fromNodeId: 'sector-2',
+            toNodeId: `${base.primaryCityId}:mod:docs`,
+            filePath: 'docs/architecture.md',
+            accessKind: 'read',
+            startedAtMs: 1_700_000_001_000
+          }
+        }
+      ]
+    })
+    expect(fileDelta).not.toBeNull()
+    const reading = applyHoneycombDelta(spawned, fileDelta!)
+
+    const agentWhileReading = reading.cities[0]?.sectors[0]?.agents[0]
+    expect(agentWhileReading?.busy).toBe(true)
+    expect(agentWhileReading?.activeTripId).toBe('file-32')
+
+    const visibleDispatches = activeHoneycombDispatches(reading, [{ role: 'executor' }])
+    expect(visibleDispatches).toHaveLength(1)
+    expect(visibleDispatches[0]?.id).toBe('file-32')
+    expect(visibleDispatches[0]?.cargo).toBe('file_access')
+
+    const arrivedDelta = parseHoneycombWorldDelta({
+      schemaVersion: 2,
+      fromRevision: reading.revision,
+      toRevision: reading.revision + 1,
+      requiresFullResync: false,
+      events: [{ type: 'vehicle.arrived', dispatchId: 'file-32' }]
+    })
+    expect(arrivedDelta).not.toBeNull()
+    const finished = applyHoneycombDelta(reading, arrivedDelta!)
+    const agentAfter = finished.cities[0]?.sectors[0]?.agents[0]
+    expect(agentAfter?.activeTripId).toBeNull()
+    expect(activeHoneycombDispatches(finished, [{ role: 'executor' }])).toHaveLength(0)
   })
 })
 

@@ -1122,13 +1122,43 @@ export function applyHoneycombDelta(
         if (!activeDispatches.some((d) => d.id === event.dispatch.id)) {
           activeDispatches.push(event.dispatch)
         }
+        cities = cities.map((city) =>
+          city.id !== event.dispatch.cityId
+            ? city
+            : {
+                ...city,
+                sectors: city.sectors.map((sector) => ({
+                  ...sector,
+                  agents: sector.agents.map((agent) =>
+                    agent.id === event.dispatch.agentId
+                      ? { ...agent, busy: true, activeTripId: event.dispatch.id }
+                      : agent
+                  )
+                }))
+              }
+        )
         break
       }
       case 'vehicle.arrived': {
         const arrivedIdx = activeDispatches.findIndex((d) => d.id === event.dispatchId)
-        if (arrivedIdx >= 0) {
-          activeDispatches.splice(arrivedIdx, 1)
-        }
+        const removed = arrivedIdx >= 0 ? activeDispatches.splice(arrivedIdx, 1)[0] : undefined
+        const clearBusy = removed?.cargo === 'report'
+        cities = cities.map((city) => ({
+          ...city,
+          sectors: city.sectors.map((sector) => ({
+            ...sector,
+            agents: sector.agents.map((agent) => {
+              const matchesTrip = agent.activeTripId === event.dispatchId
+              const matchesRemoved = removed !== undefined && agent.id === removed.agentId
+              if (!matchesTrip && !(clearBusy && matchesRemoved)) return agent
+              return {
+                ...agent,
+                activeTripId: matchesTrip ? null : agent.activeTripId,
+                busy: clearBusy && matchesRemoved ? false : agent.busy
+              }
+            })
+          }))
+        }))
         break
       }
       case 'comms.authorize':
@@ -1147,12 +1177,25 @@ export function applyHoneycombDelta(
       ? true
       : world.queenWorking
   const nextDispatches = nextPaused ? [] : activeDispatches
+  const nextCities = nextPaused
+    ? cities.map((city) => ({
+        ...city,
+        sectors: city.sectors.map((sector) => ({
+          ...sector,
+          agents: sector.agents.map((agent) =>
+            agent.busy || agent.activeTripId !== null
+              ? { ...agent, busy: false, activeTripId: null }
+              : agent
+          )
+        }))
+      }))
+    : cities
 
   return {
     ...world,
     paused: nextPaused,
     queenWorking: nextQueenWorking,
-    cities,
+    cities: nextCities,
     activeDispatches: nextDispatches,
     revision: delta.toRevision
   }
