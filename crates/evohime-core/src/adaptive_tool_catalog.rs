@@ -13,6 +13,21 @@ pub const DEFAULT_MAX_TOOLS: usize = 8;
 pub const HARD_MAX_TOOLS: usize = 32;
 pub const MAX_COMPACT_DESCRIPTION_CHARS: usize = 256;
 pub const MAX_FULL_SCHEMA_BYTES: usize = 64 * 1024;
+/// Maximum number of entries retained in process-local [`SelectionCache`].
+pub const MAX_CACHE_ENTRIES: usize = 256;
+
+/// Curated fallback tool set selected when a query is empty or matches zero
+/// tools. Intersected with the already authorized [`ToolCatalogProjection`], so
+/// fallback can never widen authority.
+pub const CURATED_FALLBACK_CORE_SET: &[&str] = &[
+    "list_dir",
+    "glob",
+    "read",
+    "grep",
+    "git_status",
+    "git_diff",
+    "bash",
+];
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -86,6 +101,10 @@ impl SelectionCache {
     }
 
     pub fn insert(&mut self, result: SelectionResult) {
+        if self.entries.len() >= MAX_CACHE_ENTRIES && !self.entries.contains_key(&result.cache_key)
+        {
+            self.entries.clear();
+        }
         self.entries.insert(result.cache_key.clone(), result);
     }
 
@@ -199,12 +218,30 @@ pub fn select_deterministic(
     } else {
         None
     };
-    let selected_ids = ranked
-        .into_iter()
-        .filter(|(score, _)| fallback.is_some() || *score > 0)
-        .take(limit)
-        .map(|(_, id)| id)
-        .collect::<Vec<_>>();
+    let selected_ids = if fallback.is_some() {
+        let curated = CURATED_FALLBACK_CORE_SET
+            .iter()
+            .filter(|id| projection.tools.iter().any(|tool| tool.tool_id == **id))
+            .take(limit)
+            .map(|id| (*id).to_owned())
+            .collect::<Vec<_>>();
+        if curated.is_empty() {
+            ranked
+                .into_iter()
+                .take(limit)
+                .map(|(_, id)| id)
+                .collect::<Vec<_>>()
+        } else {
+            curated
+        }
+    } else {
+        ranked
+            .into_iter()
+            .filter(|(score, _)| *score > 0)
+            .take(limit)
+            .map(|(_, id)| id)
+            .collect::<Vec<_>>()
+    };
     Ok(SelectionResult {
         selector: SelectorKind::Deterministic,
         fallback,
@@ -212,6 +249,33 @@ pub fn select_deterministic(
         candidate_count: projection.tools.len(),
         cache_key: cache_key(projection, query, SelectorKind::Deterministic, limit),
     })
+}
+
+/// Runs [`select_deterministic`] through a process-local [`SelectionCache`].
+///
+/// The cache key hashes registry, policy, grant, query, selector kind, and
+/// limit, so any authority or registration change misses automatically.
+pub fn select_deterministic_cached(
+    cache: &mut SelectionCache,
+    projection: &ToolCatalogProjection,
+    query: &str,
+    max_tools: usize,
+) -> Result<(SelectionResult, bool), CatalogError> {
+    if max_tools > HARD_MAX_TOOLS {
+        return Err(CatalogError::MaxToolsTooLarge);
+    }
+    let limit = if max_tools == 0 {
+        DEFAULT_MAX_TOOLS
+    } else {
+        max_tools
+    };
+    let key = cache_key(projection, query, SelectorKind::Deterministic, limit);
+    if let Some(cached) = cache.get(&key) {
+        return Ok((cached.clone(), true));
+    }
+    let result = select_deterministic(projection, query, max_tools)?;
+    cache.insert(result.clone());
+    Ok((result, false))
 }
 
 pub fn validate_model_ids(
@@ -871,5 +935,63 @@ mod tests {
             .tools
             .iter()
             .any(|tool| tool.tool_id == "browser_extract"));
+    }
+
+    #[test]
+    fn empty_or_nonsense_query_selects_curated_core_set_within_projection() {
+        let projection = realistic_catalog();
+        for query in ["", "   ", "zzz_nonexistent_token_999"] {
+            let result = select_deterministic(&projection, query, 8).unwrap();
+            assert_eq!(
+                result.fallback,
+                Some(FallbackPolicy::DeterministicTopRanked),
+                "query {query:?} should trigger curated fallback"
+            );
+            assert!(
+                result.selected_ids.iter().any(|id| id == "list_dir")
+                    && result.selected_ids.iter().any(|id| id == "read")
+                    && result.selected_ids.iter().any(|id| id == "grep"),
+                "query {query:?} must select curated core-set, got {:?}",
+                result.selected_ids
+            );
+            assert!(
+                !result
+                    .selected_ids
+                    .iter()
+                    .any(|id| id == "app_list" || id == "app_open"),
+                "query {query:?} must not fall back to alphabetical prefix, got {:?}",
+                result.selected_ids
+            );
+            // Fallback must never widen authority beyond the authorized projection.
+            for id in &result.selected_ids {
+                assert!(
+                    projection.tools.iter().any(|tool| &tool.tool_id == id),
+                    "fallback selected unauthorized tool {id}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn selection_cache_hits_and_invalidates_on_authority_change() {
+        let projection = realistic_catalog();
+        let mut cache = SelectionCache::new();
+        let (first, hit_first) =
+            select_deterministic_cached(&mut cache, &projection, "покажи историю коммитов", 8)
+                .unwrap();
+        assert!(!hit_first);
+        let (second, hit_second) =
+            select_deterministic_cached(&mut cache, &projection, "покажи историю коммитов", 8)
+                .unwrap();
+        assert!(hit_second);
+        assert_eq!(first, second);
+
+        // Changing grant_hash invalidates the cache key automatically.
+        let mut changed_grant = projection.clone();
+        changed_grant.grant_hash = bounded_hash("different-grant");
+        let (_, hit_after_grant_change) =
+            select_deterministic_cached(&mut cache, &changed_grant, "покажи историю коммитов", 8)
+                .unwrap();
+        assert!(!hit_after_grant_change);
     }
 }

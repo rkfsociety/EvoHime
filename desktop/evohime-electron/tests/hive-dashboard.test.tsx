@@ -1306,6 +1306,80 @@ describe('hive dashboard', () => {
     expect(screen.queryByText(/Лимит запросов провайдера/)).toBeNull()
   })
 
+  it('ui_respects_disabled_and_custom_token_quota_for_rout', async () => {
+    const { rerender } = render(
+      <HiveDashboard
+        connection="connected"
+        events={[
+          event(
+            'hive_state.snapshot',
+            snapshot({
+              budget: {
+                provider: 'rout',
+                history_available: true,
+                model: 'openai/gpt-6-luna',
+                requests_last_minute: 0,
+                requests_last_hour: 0,
+                requests_last_day: 0,
+                minute_cap: 28,
+                hour_cap: 0,
+                day_cap: 0,
+                minute_exhausted: false,
+                hour_exhausted: false,
+                day_exhausted: false,
+                daily_cost_available: false,
+                daily_cost_nano_usd: null,
+                daily_token_quota: null,
+                daily_tokens_remaining: null,
+                quota_reset_utc_midnight: false
+              }
+            })
+          )
+        ]}
+      />
+    )
+
+    expect(await screen.findByText(/Лимит запросов провайдера:.*0 \/ 28 за минуту/)).toBeTruthy()
+    expect(screen.queryByText(/Дневной лимит:/)).toBeNull()
+    expect(screen.queryByText(/Осталось токенов:/)).toBeNull()
+
+    rerender(
+      <HiveDashboard
+        connection="connected"
+        events={[
+          event(
+            'hive_state.snapshot',
+            snapshot({
+              budget: {
+                provider: 'rout',
+                history_available: true,
+                model: 'openai/gpt-6-luna',
+                requests_last_minute: 1,
+                requests_last_hour: 2,
+                requests_last_day: 3,
+                minute_cap: 28,
+                hour_cap: 0,
+                day_cap: 0,
+                minute_exhausted: false,
+                hour_exhausted: false,
+                day_exhausted: false,
+                daily_cost_available: false,
+                daily_cost_nano_usd: null,
+                daily_token_quota: 250000,
+                daily_tokens_remaining: 180000,
+                quota_reset_utc_midnight: false
+              }
+            })
+          )
+        ]}
+      />
+    )
+
+    expect(await screen.findByText('Дневной лимит: 250 000 токенов')).toBeTruthy()
+    expect(await screen.findByText('Осталось токенов: 180000')).toBeTruthy()
+    expect(screen.queryByText(/650 000/)).toBeNull()
+  })
+
   it('ui_typing_indicator_does_not_depend_on_pulse_status', async () => {
     const conversation = hiveConversationPage('history', [
       { kind: 'task_started', taskId: 'task-sleep-1', payload: { prompt: 'Проверь состояние улья' } }

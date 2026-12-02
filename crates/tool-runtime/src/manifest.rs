@@ -101,6 +101,10 @@ pub fn builtin_input_schema(tool_id: &str) -> Value {
             serde_json::json!({"id":string("Authorized tool identifier")}),
             &["id"],
         ),
+        "skill_load" => object(
+            serde_json::json!({"skill_id":string("Trusted workspace skill identifier from metadata discovery")}),
+            &["skill_id"],
+        ),
         "workflow_start" => object(
             serde_json::json!({
                 "template_id": string("Stable ID of a fixed Core-owned workflow template"),

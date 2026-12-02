@@ -232,7 +232,13 @@ impl IpcBridge {
                 let mut should_dispatch = true;
                 let mut conversation_context = None;
                 if has_conversation {
-                    let workspace_id = crate::task_memory::project_scope_id(&start.workspace_path);
+                    let workspace_id = if hive_conversation {
+                        // Системный чат Улья общий для всех проектов и worktree:
+                        // его метаданные не привязываются к конкретному workspace_path.
+                        crate::task_memory::project_scope_id("")
+                    } else {
+                        crate::task_memory::project_scope_id(&start.workspace_path)
+                    };
                     let accepted = self
                         .journal
                         .accept_conversation_message(

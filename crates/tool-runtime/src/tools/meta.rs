@@ -13,6 +13,11 @@ pub const DESCRIBE_NAME: &str = "tool_describe";
 /// Description shown to the model for tool inspection.
 pub const DESCRIBE_DESCRIPTION: &str =
     "Show the full schema and description of one authorized tool returned by tool_search";
+/// Registry identifier for progressive disclosure of one trusted workspace skill.
+pub const SKILL_LOAD_NAME: &str = "skill_load";
+/// Description shown to the model for explicit skill body loading.
+pub const SKILL_LOAD_DESCRIPTION: &str =
+    "Load the bounded body of one trusted workspace skill by skill_id after metadata discovery";
 /// Meta-tools have no filesystem, network, shell, or mutation authority.
 pub const PERMISSIONS: &[evohime_permissions::Permission] = &[];
 /// Bounded catalog lookup deadline.
@@ -28,6 +33,12 @@ struct SearchInput {
 #[serde(deny_unknown_fields)]
 struct DescribeInput {
     id: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SkillLoadInput {
+    skill_id: String,
 }
 
 /// This adapter is intercepted by Core, where the authorized catalog snapshot
@@ -73,6 +84,24 @@ pub fn parse_describe(value: Value) -> Result<String, ToolError> {
         });
     }
     Ok(input.id)
+}
+
+/// Parses and validates the `skill_load` input: a non-empty skill identifier of
+/// at most 128 characters, returned as the trimmed `skill_id` to load.
+pub fn parse_skill_load(value: Value) -> Result<String, ToolError> {
+    let input: SkillLoadInput =
+        serde_json::from_value(value).map_err(|error| ToolError::InvalidInput {
+            tool: SKILL_LOAD_NAME.into(),
+            message: error.to_string(),
+        })?;
+    let trimmed = input.skill_id.trim();
+    if trimmed.is_empty() || trimmed.len() > 128 {
+        return Err(ToolError::InvalidInput {
+            tool: SKILL_LOAD_NAME.into(),
+            message: "skill_id must contain 1..128 characters".into(),
+        });
+    }
+    Ok(trimmed.to_owned())
 }
 
 /// Constructs a bounded error result for an unknown authorized tool.

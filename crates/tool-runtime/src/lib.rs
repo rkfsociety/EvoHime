@@ -34,10 +34,10 @@ pub mod telemetry;
 pub mod toolkit;
 mod tools;
 
-/// Input adapters for Core-owned tool catalog meta-tools.
+/// Input adapters for Core-owned tool catalog and skill meta-tools.
 pub use tools::meta::{
     not_found as meta_tool_not_found, parse_describe as parse_tool_describe,
-    parse_search as parse_tool_search,
+    parse_search as parse_tool_search, parse_skill_load, SKILL_LOAD_NAME,
 };
 
 /// Public action execution contracts.

@@ -1196,6 +1196,93 @@ async fn hive_conversation_accepts_the_authenticated_shell_role() {
 }
 
 #[tokio::test]
+async fn hive_system_chat_accepts_tasks_across_different_workspaces() {
+    let path = std::env::temp_dir().join(format!(
+        "evohime-ipc-hive-multi-ws-{}.db",
+        uuid::Uuid::now_v7()
+    ));
+    let workspace_a =
+        std::env::temp_dir().join(format!("evohime-ipc-hive-ws-a-{}", uuid::Uuid::now_v7()));
+    let workspace_b =
+        std::env::temp_dir().join(format!("evohime-ipc-hive-ws-b-{}", uuid::Uuid::now_v7()));
+    std::fs::create_dir_all(&workspace_a).expect("workspace a creates");
+    std::fs::create_dir_all(&workspace_b).expect("workspace b creates");
+    let journal = EventJournal::open(&path).expect("journal opens");
+    // Симулируем существующую БД, где hive-system-chat был создан с пустым workspace_path.
+    journal
+        .accept_conversation_message(
+            "hive-system-chat",
+            &crate::task_memory::project_scope_id(""),
+            "task-hive-legacy",
+            "task-hive-legacy",
+            "Первичная запись",
+        )
+        .await
+        .expect("legacy hive-system-chat entry accepts");
+    let (coordinator, mut events) = TaskCoordinator::new_with_journal(16, None, journal.clone());
+    let bridge = IpcBridge::with_coordinator(journal, coordinator);
+    let (mut client, server) = duplex(64 * 1024);
+    let (mut server_reader, mut server_writer) = tokio::io::split(server);
+    let shell = AuthenticatedIpcClient {
+        client_id: "hive-daemon".into(),
+        client_role: "shell".into(),
+        client_capabilities: Vec::new(),
+    };
+
+    let cases = [
+        ("task-hive-ws-a", workspace_a.to_string_lossy().into_owned()),
+        ("task-hive-ws-b", workspace_b.to_string_lossy().into_owned()),
+    ];
+    for (task_id, workspace_path) in cases {
+        let command = generated::CommandEnvelope {
+            protocol: Some(protocol()),
+            request_id: format!("req-{task_id}"),
+            client_id: "hive-daemon".into(),
+            core_instance_id: String::new(),
+            session_epoch: 0,
+            command: Some(generated::command_envelope::Command::StartTask(
+                generated::StartTask {
+                    task_id: task_id.into(),
+                    prompt: format!("Задача {task_id}"),
+                    workspace_path,
+                    execution_kind: "agent".into(),
+                    conversation_id: "hive-system-chat".into(),
+                    client_message_id: task_id.into(),
+                    ..Default::default()
+                },
+            )),
+        };
+        transport::write_frame(&mut client, &command.encode_to_vec())
+            .await
+            .expect("hive command writes");
+        bridge
+            .process_once_as(Some(&shell), None, &mut server_reader, &mut server_writer)
+            .await
+            .expect("hive command serves");
+        let started = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                match events.recv().await {
+                    Ok(CoreEvent::TaskStarted {
+                        task_id: started_id,
+                        ..
+                    }) if started_id == task_id => {
+                        break true;
+                    }
+                    Ok(_) => continue,
+                    Err(_) => break false,
+                }
+            }
+        })
+        .await;
+        assert_eq!(started, Ok(true), "expected TaskStarted for {task_id}");
+    }
+
+    let _ = std::fs::remove_file(path);
+    let _ = std::fs::remove_dir_all(workspace_a);
+    let _ = std::fs::remove_dir_all(workspace_b);
+}
+
+#[tokio::test]
 async fn handshake_exposes_runtime_identity() {
     let path =
         std::env::temp_dir().join(format!("evohime-ipc-handshake-{}.db", std::process::id()));

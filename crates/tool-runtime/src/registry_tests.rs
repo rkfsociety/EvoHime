@@ -407,6 +407,7 @@ fn bootstrap_registers_read() {
         "memory_search",
         "tool_search",
         "tool_describe",
+        "skill_load",
         "bash",
         "run_script",
         "workflow_get_catalog",
@@ -424,6 +425,57 @@ fn bootstrap_registers_read() {
         assert!(
             tools.iter().any(|tool| tool.name == name),
             "missing tool {name}"
+        );
+    }
+    for name in ["tool_search", "tool_describe", "skill_load"] {
+        assert!(
+            tools.iter().any(|tool| tool.name == name),
+            "missing meta tool {name}"
+        );
+    }
+}
+
+#[test]
+fn all_registered_builtin_schemas_are_valid_explicit_and_action_free() {
+    let registry = ToolRegistry::bootstrap();
+    let stub_schema = serde_json::json!({
+        "type": "object",
+        "properties": {
+            "input": {
+                "type": "object",
+                "description": "Tool-specific structured input"
+            }
+        },
+        "required": [],
+        "additionalProperties": false
+    });
+    for manifest in registry.manifests() {
+        manifest
+            .validate()
+            .unwrap_or_else(|error| panic!("manifest {} invalid: {error}", manifest.tool_id));
+        assert_ne!(
+            manifest.input_schema, stub_schema,
+            "tool {} still uses the generic input stub schema",
+            manifest.tool_id
+        );
+        assert_eq!(
+            manifest
+                .input_schema
+                .get("additionalProperties")
+                .and_then(serde_json::Value::as_bool),
+            Some(false),
+            "tool {} must reject unknown fields",
+            manifest.tool_id
+        );
+        let requires_action = manifest
+            .input_schema
+            .get("required")
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(|items| items.iter().any(|item| item.as_str() == Some("action")));
+        assert!(
+            !requires_action,
+            "tool {} must not require an `action` discriminator field",
+            manifest.tool_id
         );
     }
 }

@@ -483,6 +483,7 @@ impl ToolAgent {
             workflow_state: Arc::clone(&self.workflow_state),
             module_registry: self.module_registry.clone(),
             hive_child_file_gate: Arc::clone(&self.hive_child_file_gate),
+            selection_cache: Arc::clone(&self.selection_cache),
         };
         let execution_context = ConversationExecutionContext {
             preferred_route_hint: Some("hive".to_owned()),
