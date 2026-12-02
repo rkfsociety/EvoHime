@@ -3740,3 +3740,13 @@ or Electron checks is made here.
 - **Agent skill delivery (`crates/evohime-core`):** metadata-only discovery (`MAX_MODEL_SKILLS = 16`, `MAX_MODEL_SKILL_DESCRIPTION_CHARS = 256`, только `Valid` + `trusted` + grant-совместимые), прогрессивная загрузка `skill_load` (`MAX_SKILL_BODY_PROMPT_BYTES = 32768`, `effective_permissions`, typed отказы `SkillRegistryError`, durable trace `skill.loaded` с `skill_id`/`version`/`content_hash`/`cache_hit` без тела и секретов), заполнен `skill_context` в `core_coordinator_tasks`.
 - **Release routing & closure:** `release-versions/core.txt` обновлён `0.0.000597` → `0.0.000598`, обновлены `release-notes/core.md` и канонические документы, удалены `docs/plans/191-*.md`.
 - **Verification status:** локально выполнены статические проверки (`git diff --check`, проверка ссылок и границ диффа); полная сборка Rust/CI и публикация модуля `core` — `pending` (выполняются в GitHub Actions после push по правилу 4 `AGENTS.md`).
+
+## Plan 207 — Стеклянный интерфейс оболочки (закрыт 2026-12-02)
+
+Все этапы `207-1…207-4` реализованы в `desktop/evohime-electron` (`src/main/window.ts` и `src/renderer/src/styles.css`) без изменений Rust Core и IPC-протокола:
+- Windows 11 Acrylic backdrop (`backgroundMaterial: 'acrylic'`, `backgroundColor: '#00000000'`) с fallback на сплошной фон для Windows 10 и других платформ;
+- полупрозрачные токены тёмной и светлой тем, слой aurora `.shell::before` (`--aurora-1..4`), `backdrop-filter` для панелей, мелких поверхностей, всплывающих меню, модалок, карточек, сцены Улья и окна апдейтера.
+- Подтверждено зелёными CI-прогонами на ветке `main`:
+  - `shell-host module`: [46905173283](https://github.com/rkfsociety/EvoHime/actions/runs/46905173283) (`success`, включает изменения `window.ts` и окна апдейтера);
+  - `ui-bundle module`: [46955688855](https://github.com/rkfsociety/EvoHime/actions/runs/46955688855) (`success`, `HEAD` `cc643f41`).
+- Локально тесты и сборка не запускались (правило 4 `AGENTS.md`); проверены код, ссылки и `git diff --check`. Временные файлы `docs/plans/207-*.md` удалены.
