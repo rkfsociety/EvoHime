@@ -80,6 +80,43 @@ const EXTRA_SECTOR_LABELS: &[(HoneycombAgentRole, &str)] = &[
     (HoneycombAgentRole::DecisionCoordinator, "Интеграторы"),
 ];
 
+/// Idle lifetime after which an unused Honeycomb agent with stale context
+/// is eligible for automatic retirement (30 minutes).
+pub const AGENT_IDLE_RETIRE_TTL_MS: i64 = 30 * 60 * 1_000;
+
+fn human_agent_name(role: HoneycombAgentRole, topic: &str) -> String {
+    let trimmed = topic.trim();
+    if !trimmed.is_empty() {
+        return match trimmed.to_ascii_lowercase().as_str() {
+            "researcher" => "Исследователь".to_string(),
+            "planner" => "Планировщик".to_string(),
+            "architect" => "Архитектор".to_string(),
+            "implementer" | "developer" | "coder" => "Разработчик".to_string(),
+            "tester" => "Тестировщик".to_string(),
+            "reviewer" => "Ревьюер".to_string(),
+            "releaser" => "Релизер".to_string(),
+            "executor" => "Исполнитель".to_string(),
+            "analyst" => "Аналитик".to_string(),
+            "strategist" => "Стратег".to_string(),
+            "decision_coordinator" => "Координатор".to_string(),
+            _ => trimmed.to_string(),
+        };
+    }
+    match role {
+        HoneycombAgentRole::Executor => "Исполнитель".to_string(),
+        HoneycombAgentRole::Analyst => "Аналитик".to_string(),
+        HoneycombAgentRole::Strategist => "Стратег".to_string(),
+        HoneycombAgentRole::DecisionCoordinator => "Координатор".to_string(),
+    }
+}
+
+fn is_technical_agent_name(name: &str) -> bool {
+    let trimmed = name.trim();
+    trimmed.is_empty()
+        || trimmed.starts_with("Агент agent-")
+        || trimmed.starts_with("agent-")
+}
+
 /// Queen-owned Honeycomb state machine persisted in [`HiveDatabase`].
 pub struct HoneycombEngine {
     db: HiveDatabase,
@@ -88,6 +125,7 @@ pub struct HoneycombEngine {
     last_structure_hashes: HashMap<String, String>,
     trip_arrivals_ms: HashMap<String, i64>,
     return_trip_ids: BTreeSet<String>,
+    agent_last_active_ms: HashMap<String, i64>,
     paused_since_ms: Option<i64>,
     next_id_seq: u64,
 }
@@ -111,13 +149,26 @@ impl HoneycombEngine {
             last_structure_hashes: HashMap::new(),
             trip_arrivals_ms: HashMap::new(),
             return_trip_ids: BTreeSet::new(),
+            agent_last_active_ms: HashMap::new(),
             paused_since_ms: None,
             next_id_seq: 1,
         };
+        let mut renamed_agents = false;
+        for city in &mut engine.world.cities {
+            for sector in &mut city.sectors {
+                for agent in &mut sector.agents {
+                    if is_technical_agent_name(&agent.name) {
+                        agent.name = human_agent_name(agent.role, &agent.topic);
+                        renamed_agents = true;
+                    }
+                }
+            }
+        }
         // Trip deadlines are process-local. Persisted dispatches from an
         // earlier daemon generation can never arrive, so park those agents and
         // remove the stale vehicles before publishing the first world snapshot.
-        let has_runtime_state = !engine.world.active_dispatches.is_empty()
+        let has_runtime_state = renamed_agents
+            || !engine.world.active_dispatches.is_empty()
             || engine.world.cities.iter().any(|city| {
                 city.sectors.iter().any(|sector| {
                     sector
@@ -356,6 +407,7 @@ impl HoneycombEngine {
         }
 
         let travel_ms = self.estimate_trip_travel_ms(sector_idx, sector_count, now_ms);
+        self.agent_last_active_ms.insert(agent_id.clone(), now_ms);
         self.trip_arrivals_ms
             .insert(trip_id.clone(), now_ms.saturating_add(travel_ms));
         self.return_trip_ids.insert(trip_id.clone());
@@ -489,6 +541,7 @@ impl HoneycombEngine {
             .map(|m| u64::from(m.ring))
             .unwrap_or(2);
         let travel_ms = (1_200 + module_ring.saturating_sub(1) * 900).clamp(1_200, 9_000) as i64;
+        self.agent_last_active_ms.insert(agent_id.clone(), now_ms);
         self.trip_arrivals_ms
             .insert(trip_id.clone(), now_ms.saturating_add(travel_ms));
         self.world.active_dispatches.push(dispatch.clone());
@@ -791,13 +844,15 @@ impl HoneycombEngine {
             let sector_id = self.ensure_sector_for_role(&primary_id, role, &mut events)?;
             let agent = HoneycombAgent {
                 id: new_agent_id.clone(),
-                name: format!("Агент {}", new_agent_id),
+                name: human_agent_name(role, topic),
                 role,
                 sector_id: sector_id.clone(),
                 topic: topic.to_string(),
                 busy: true,
                 active_trip_id: None,
             };
+            self.agent_last_active_ms
+                .insert(new_agent_id.clone(), now_ms);
             if let Some(city) = self.world.cities.iter_mut().find(|c| c.id == primary_id) {
                 if let Some(sector) = city.sectors.iter_mut().find(|s| s.id == sector_id) {
                     sector.agents.push(agent.clone());
@@ -816,6 +871,7 @@ impl HoneycombEngine {
             (Some(a), Some(s)) => (a, s),
             _ => return Ok(events),
         };
+        self.agent_last_active_ms.insert(agent_id.clone(), now_ms);
 
         if self
             .world
@@ -974,10 +1030,50 @@ impl HoneycombEngine {
         self.world
             .active_dispatches
             .retain(|d| d.agent_id != agent_id);
+        self.agent_last_active_ms.remove(agent_id);
         if !events.is_empty() {
             self.commit_events(&events, now_ms)?;
         }
         Ok(events)
+    }
+
+    /// Returns ids of agents that are no longer active and have been idle for
+    /// at least `idle_ttl_ms` (stale context), while keeping recently used
+    /// agents available for reuse. Active agents refresh their activity
+    /// timestamp; finished agents are marked idle (`busy = false`) until their
+    /// next task or eventual retirement.
+    pub fn stale_idle_agent_ids(
+        &mut self,
+        active_keep: &[(HoneycombAgentRole, String)],
+        now_ms: i64,
+        idle_ttl_ms: i64,
+    ) -> Vec<String> {
+        let mut stale = Vec::new();
+        let primary_id = self.world.primary_city_id.clone();
+        let Some(city) = self.world.cities.iter_mut().find(|c| c.id == primary_id) else {
+            return stale;
+        };
+        for sector in &mut city.sectors {
+            for agent in &mut sector.agents {
+                let is_active = agent.active_trip_id.is_some()
+                    || active_keep
+                        .iter()
+                        .any(|(role, topic)| *role == agent.role && topic == &agent.topic);
+                if is_active {
+                    self.agent_last_active_ms.insert(agent.id.clone(), now_ms);
+                    continue;
+                }
+                agent.busy = false;
+                let last_active = *self
+                    .agent_last_active_ms
+                    .entry(agent.id.clone())
+                    .or_insert(now_ms);
+                if now_ms.saturating_sub(last_active) >= idle_ttl_ms {
+                    stale.push(agent.id.clone());
+                }
+            }
+        }
+        stale
     }
 
     /// Ids of honeycomb agents whose `(role, topic)` no longer matches any

@@ -2016,7 +2016,7 @@ impl HoneycombRuntime {
             }
 
             if !state.active_agents.is_empty() {
-                for agent in state.active_agents.iter().take(4) {
+                for agent in &state.active_agents {
                     let stage =
                         evohime_hive::honeycomb_engine::relay_stage_for_role_slug(&agent.role);
                     let topic = agent
@@ -2031,9 +2031,9 @@ impl HoneycombRuntime {
                 }
             }
 
-            // Обратная синхронизация: аватар без активного реального агента
-            // устарел — удаляем его вместе с контекстом, чтобы сцена
-            // показывала только активных и ещё переиспользуемых агентов.
+            // Удаляем только реально устаревших и неиспользуемых агентов,
+            // чей контекст давно не обновлялся (по истечении TTL простоя).
+            // Недавно работавшие агенты остаются на сцене для переиспользования.
             let keep_pairs: Vec<(HoneycombAgentRole, String)> = state
                 .active_agents
                 .iter()
@@ -2050,7 +2050,11 @@ impl HoneycombRuntime {
                     (stage.role(), topic)
                 })
                 .collect();
-            for agent_id in guard.stale_agent_ids(&keep_pairs) {
+            for agent_id in guard.stale_idle_agent_ids(
+                &keep_pairs,
+                now_ms,
+                evohime_hive::honeycomb_engine::AGENT_IDLE_RETIRE_TTL_MS,
+            ) {
                 let _ = guard.retire_agent(&agent_id, now_ms);
             }
         }
@@ -2984,21 +2988,39 @@ mod tests {
             engine: Arc::new(std::sync::Mutex::new(engine)),
         };
 
-        // Активный агент получает аватар на сцене.
+        // Активный агент получает аватар на сцене с человекочитаемым именем.
         runtime.sync_maintenance(&state, &settings, 1_000);
         let active_world = runtime.snapshot_world(false).expect("active world");
-        let agents = active_world
+        let active_names: Vec<String> = active_world
             .cities
             .iter()
             .flat_map(|city| city.sectors.iter())
             .flat_map(|sector| sector.agents.iter())
-            .count();
-        assert_eq!(agents, 1);
+            .map(|agent| agent.name.clone())
+            .collect();
+        assert_eq!(active_names, vec!["Исполнитель #1".to_string()]);
 
-        // Реальный агент завершён: аватар удаляется вместе с контекстом
-        // (опустевший сектор закрывается, поездки убираются).
+        // Сразу после завершения задачи (после прибытия машины) агент остаётся
+        // на сцене для переиспользования в спокойном состоянии, не удаляется.
         state.active_agents.clear();
-        runtime.sync_maintenance(&state, &settings, 2_000);
+        runtime.sync_maintenance(&state, &settings, 20_000);
+        let retained_world = runtime.snapshot_world(false).expect("retained world");
+        let retained_agents: Vec<_> = retained_world
+            .cities
+            .iter()
+            .flat_map(|city| city.sectors.iter())
+            .flat_map(|sector| sector.agents.iter())
+            .collect();
+        assert_eq!(retained_agents.len(), 1);
+        assert!(!retained_agents[0].busy);
+
+        // После истечения TTL простоя устаревший агент удаляется вместе с
+        // опустевшим сектором.
+        runtime.sync_maintenance(
+            &state,
+            &settings,
+            1_000 + evohime_hive::honeycomb_engine::AGENT_IDLE_RETIRE_TTL_MS,
+        );
         let idle_world = runtime.snapshot_world(false).expect("idle world");
         assert!(idle_world
             .cities

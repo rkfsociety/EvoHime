@@ -353,9 +353,14 @@ export function buildPrimaryPulseLayout(city: HoneycombCity, world: HoneycombWor
     const agent = agentById.get(agentId)
     const angle = angleById.get(agentId) ?? 0
     const radius = PULSE_AGENT_RING_RADIUS
+    const rawName = agent?.name?.trim() ?? ''
+    const topicName = agent?.topic?.trim() ?? ''
+    const isTechnicalName =
+      !rawName || rawName.startsWith('Агент agent-') || rawName.startsWith('agent-')
+    const displayName = isTechnicalName && topicName ? topicName : rawName || topicName || agentId
     return {
       id: agentId,
-      name: agent?.name ?? agentId,
+      name: displayName,
       role: agent?.role ?? 'executor',
       topic: agent?.topic ?? '',
       busy: agent?.busy ?? false,

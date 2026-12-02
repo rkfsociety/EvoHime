@@ -466,6 +466,7 @@ impl ToolAgent {
         )
         .await;
 
+        let child_file_gate = Arc::new(HiveChildVehicleGate::new());
         let agent = Self {
             gateway: Arc::clone(&self.gateway),
             gateway_slot: None,
@@ -482,7 +483,7 @@ impl ToolAgent {
             workflow_registry: Arc::clone(&self.workflow_registry),
             workflow_state: Arc::clone(&self.workflow_state),
             module_registry: self.module_registry.clone(),
-            hive_child_file_gate: Arc::clone(&self.hive_child_file_gate),
+            hive_child_file_gate: Arc::clone(&child_file_gate),
             selection_cache: Arc::clone(&self.selection_cache),
         };
         let execution_context = ConversationExecutionContext {
@@ -529,8 +530,9 @@ impl ToolAgent {
         }
         // Bind the child's personal-vehicle file gate: every file tool call of
         // this child drives its car to the owning module building and back
-        // before the tool result is revealed.
-        self.hive_child_file_gate.bind(&role, &display_name);
+        // before the tool result is revealed. Each delegated child gets its
+        // own gate so parallel delegations never overwrite each other's state.
+        child_file_gate.bind(&role, &display_name);
 
         let timed_out = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let timer = {

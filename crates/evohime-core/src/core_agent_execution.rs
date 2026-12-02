@@ -2919,7 +2919,88 @@ impl ToolAgent {
                 ChatMessage::assistant_tool_calls(result.content, tool_calls.clone())
                     .with_reasoning_content(result.thinking),
             );
-            for call in tool_calls {
+            // When the Hive Queen issues multiple `hive_delegate_agent` calls
+            // in a single turn, execute them concurrently so she can spin up
+            // as many independent agents as the task needs without waiting for
+            // each child to finish sequentially.
+            let mut prefetched_hive_delegations: std::collections::HashMap<
+                usize,
+                Result<evohime_tool_runtime::ToolResult, evohime_tool_runtime::ToolError>,
+            > = std::collections::HashMap::new();
+            let delegate_name = evohime_tool_runtime::agent::HIVE_DELEGATE_NAME;
+            let delegate_allowed_for_batch = hive_world
+                && context.agent_depth == 0
+                && !read_only_subagent
+                && escalation_remaining.get(delegate_name).copied().unwrap_or(0) == 0
+                && (discovered_tool_ids.contains(delegate_name)
+                    || (session_tool_miss(delegate_name, &tool_names).is_none()
+                        && step_loadout.allows(delegate_name)));
+            if delegate_allowed_for_batch {
+                let mut parallel_batch = Vec::new();
+                for (call_idx, call) in tool_calls.iter().enumerate() {
+                    if call.name != delegate_name {
+                        continue;
+                    }
+                    let raw_input = tool_call_arguments(&call.arguments);
+                    if let Ok((redacted, _)) = sensitive_data_guardrails::redact_json(
+                        &sensitive_data_guardrails::default_policy("tool"),
+                        &raw_input,
+                    ) {
+                        parallel_batch.push((call_idx, call.name.clone(), call.arguments.clone(), redacted));
+                    }
+                }
+                if parallel_batch.len() >= 2 {
+                    for (_, call_name, raw_args, redacted_input) in &parallel_batch {
+                        let _ = events
+                            .send(CoreEvent::ToolStarted {
+                                task_id: task_id.clone(),
+                                tool_name: call_name.clone(),
+                                arguments: bounded_tool_arguments(redacted_input),
+                            })
+                            .await;
+                        write_model_trace(
+                            "tool.started",
+                            serde_json::json!({
+                                "task_id": task_id,
+                                "tool_name": call_name,
+                                "arguments": raw_args
+                            }),
+                        );
+                    }
+                    let context_ref = &context;
+                    let task_id_ref = &task_id;
+                    let project_root_ref = hive_project_root.as_deref();
+                    let parent_binding_ref = session_binding.as_ref();
+                    let cancellation_ref = &cancellation;
+                    let parallel_futures = parallel_batch.into_iter().map(
+                        |(call_idx, _, _, redacted_input)| async move {
+                            let delegate_result = self
+                                .execute_hive_delegate_agent(
+                                    super::hive_delegation::HiveDelegateRequest {
+                                        context: context_ref,
+                                        parent_task_id: task_id_ref,
+                                        project_root: project_root_ref,
+                                        parent_binding: parent_binding_ref,
+                                        hive_world,
+                                        events,
+                                        input: redacted_input,
+                                        cancellation: cancellation_ref,
+                                    },
+                                )
+                                .await;
+                            (call_idx, delegate_result)
+                        },
+                    );
+                    let completed = futures_util::future::join_all(parallel_futures).await;
+                    if cancellation.is_cancelled() {
+                        return Err(AgentRunError::Cancelled);
+                    }
+                    for (call_idx, delegate_result) in completed {
+                        prefetched_hive_delegations.insert(call_idx, delegate_result);
+                    }
+                }
+            }
+            for (call_idx, call) in tool_calls.into_iter().enumerate() {
                 let hook_sequence = observability_sequence;
                 observability_sequence = observability_sequence.saturating_add(1);
                 let mut input = tool_call_arguments(&call.arguments);
@@ -2943,21 +3024,23 @@ impl ToolAgent {
                 } else {
                     bounded_tool_arguments(&input)
                 };
-                let _ = events
-                    .send(CoreEvent::ToolStarted {
-                        task_id: task_id.clone(),
-                        tool_name: call.name.clone(),
-                        arguments: trace_arguments,
-                    })
-                    .await;
-                write_model_trace(
-                    "tool.started",
-                    serde_json::json!({
-                        "task_id": task_id,
-                        "tool_name": call.name,
-                        "arguments": call.arguments
-                    }),
-                );
+                if !prefetched_hive_delegations.contains_key(&call_idx) {
+                    let _ = events
+                        .send(CoreEvent::ToolStarted {
+                            task_id: task_id.clone(),
+                            tool_name: call.name.clone(),
+                            arguments: trace_arguments,
+                        })
+                        .await;
+                    write_model_trace(
+                        "tool.started",
+                        serde_json::json!({
+                            "task_id": task_id,
+                            "tool_name": call.name,
+                            "arguments": call.arguments
+                        }),
+                    );
+                }
                 if call.name == "mcp_call" {
                     input = match resolve_model_mcp_input(&self.workflow_registry, input) {
                         Ok(value) => value,
@@ -3297,24 +3380,28 @@ impl ToolAgent {
                         }
                         result
                     } else if call.name == evohime_tool_runtime::agent::HIVE_DELEGATE_NAME {
-                        let result = self
-                            .execute_hive_delegate_agent(
-                                super::hive_delegation::HiveDelegateRequest {
-                                    context: &context,
-                                    parent_task_id: &task_id,
-                                    project_root: hive_project_root.as_deref(),
-                                    parent_binding: session_binding.as_ref(),
-                                    hive_world,
-                                    events,
-                                    input,
-                                    cancellation: &cancellation,
-                                },
-                            )
-                            .await;
-                        if cancellation.is_cancelled() {
-                            return Err(AgentRunError::Cancelled);
+                        if let Some(prefetched) = prefetched_hive_delegations.remove(&call_idx) {
+                            prefetched
+                        } else {
+                            let result = self
+                                .execute_hive_delegate_agent(
+                                    super::hive_delegation::HiveDelegateRequest {
+                                        context: &context,
+                                        parent_task_id: &task_id,
+                                        project_root: hive_project_root.as_deref(),
+                                        parent_binding: session_binding.as_ref(),
+                                        hive_world,
+                                        events,
+                                        input,
+                                        cancellation: &cancellation,
+                                    },
+                                )
+                                .await;
+                            if cancellation.is_cancelled() {
+                                return Err(AgentRunError::Cancelled);
+                            }
+                            result
                         }
-                        result
                     } else if call.name == evohime_tool_runtime::agent::HIVE_REGISTER_ROLE_NAME {
                         self.execute_hive_register_role(&context, hive_world, input)
                             .await
