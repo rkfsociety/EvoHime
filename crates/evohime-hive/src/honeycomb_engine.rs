@@ -905,8 +905,14 @@ impl HoneycombEngine {
             started_at_ms: now_ms,
         };
 
+        let mut sector_idx = 0usize;
+        let mut sector_count = 1usize;
         if let Some(city) = self.world.cities.iter_mut().find(|c| c.id == primary_id) {
-            for sector in &mut city.sectors {
+            sector_count = city.sectors.len().max(1);
+            for (idx, sector) in city.sectors.iter_mut().enumerate() {
+                if sector.id == sector_id {
+                    sector_idx = idx;
+                }
                 if let Some(agent) = sector.agents.iter_mut().find(|a| a.id == agent_id) {
                     agent.busy = true;
                     agent.active_trip_id = Some(trip_id.clone());
@@ -915,6 +921,9 @@ impl HoneycombEngine {
             city.citadel_exits_count = compute_citadel_exits(city);
         }
 
+        let travel_ms = self.estimate_trip_travel_ms(sector_idx, sector_count, now_ms);
+        self.trip_arrivals_ms
+            .insert(trip_id.clone(), now_ms.saturating_add(travel_ms));
         self.world.active_dispatches.push(dispatch.clone());
         events.push(HoneycombMutationEvent::VehicleDispatch { dispatch });
         self.commit_events(&events, now_ms)?;
