@@ -588,15 +588,16 @@ export function buildPulseLayout(world: HoneycombWorldState): PulseLayout {
   }
 
   const maxOuter = localLayouts.reduce((acc, item) => Math.max(acc, cityOuterRadius(item)), 420)
-  const cellSpan = maxOuter * 2 + 160
-  const cols = Math.ceil(Math.sqrt(localLayouts.length))
-  const rows = Math.ceil(localLayouts.length / cols)
+  const minDist = maxOuter * 2 + 160
+  const extCount = localLayouts.length - 1
+  const ringDist =
+    extCount >= 2 ? minDist / (2 * Math.sin(Math.PI / extCount)) : minDist
+  const orbitDist = Math.max(minDist, ringDist)
+
   const placed = localLayouts.map((layout, index) => {
-    const col = index % cols
-    const row = Math.floor(index / cols)
-    const offsetX = (col - (cols - 1) / 2) * cellSpan
-    const offsetY = (row - (rows - 1) / 2) * cellSpan
-    return shiftCityLayout(layout, offsetX, offsetY)
+    if (index === 0) return layout
+    const angle = -Math.PI / 2 + ((index - 1) * Math.PI * 2) / extCount
+    return shiftCityLayout(layout, Math.cos(angle) * orbitDist, Math.sin(angle) * orbitDist)
   })
 
   return {
