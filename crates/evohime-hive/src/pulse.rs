@@ -2699,6 +2699,7 @@ fn recovery_task_prompt(incident: &str, workspace_path: Option<&str>) -> String 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use evohime_hive_contract::HiveProjectPermissions;
     use std::collections::HashMap;
     use std::sync::atomic::AtomicUsize;
 

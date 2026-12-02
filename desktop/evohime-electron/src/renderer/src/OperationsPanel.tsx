@@ -3680,16 +3680,20 @@ export function HiveDashboard({
     if (hiveProjects.length === 0) return null
     return hiveProjects.find((item) => item.projectId === selectedHiveProjectId) ?? hiveProjects[0] ?? null
   }, [hiveProjects, selectedHiveProjectId])
+  const selectedProjectIdForDetail = selectedHiveProject?.projectId ?? null
+  const lastLoadedProjectDetailIdRef = useRef<string | null>(null)
 
   useEffect(() => {
-    if (!api || !connected || !selectedHiveProject) return
+    if (!api || !connected || !selectedProjectIdForDetail) return
+    if (lastLoadedProjectDetailIdRef.current === selectedProjectIdForDetail) return
+    lastLoadedProjectDetailIdRef.current = selectedProjectIdForDetail
     void api.invoke('core.hiveProjectDetail', {
-      projectId: selectedHiveProject.projectId,
+      projectId: selectedProjectIdForDetail,
       includeAgents: true,
       includeChat: true,
       chatLimit: 50
     }).catch(() => undefined)
-  }, [api, connected, selectedHiveProject])
+  }, [api, connected, selectedProjectIdForDetail])
 
   const queenCenterCard = (
     <div className="hive-queen-card">

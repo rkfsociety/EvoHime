@@ -618,6 +618,7 @@ fn build_start_task(request: HiveTaskDispatchRequest) -> generated::StartTask {
         prompt: request.prompt,
         workspace_path: request.workspace_root.unwrap_or_default(),
         hive_project_root: request.project_root.unwrap_or_default(),
+        hive_project_id: request.project_id.unwrap_or_default(),
         preferred_route_hint: request.preferred_route_hint.unwrap_or_default(),
         execution_kind: "agent".into(),
         conversation_id: "hive-system-chat".into(),
@@ -2502,6 +2503,7 @@ mod tests {
             prompt: "Run proactive evolution".into(),
             workspace_root: Some("D:\\github\\EvoHime".into()),
             project_root: Some("D:\\github\\EvoHime".into()),
+            project_id: None,
             preferred_route_hint: Some("hive_fallback".into()),
         });
         assert_eq!(start.conversation_id, "hive-system-chat");
@@ -2548,6 +2550,7 @@ mod tests {
             run_commands: false,
             commit: true,
             push: false,
+            ..Default::default()
         };
         let mut project_permissions = std::collections::BTreeMap::new();
         project_permissions.insert(path.clone(), permissions);
