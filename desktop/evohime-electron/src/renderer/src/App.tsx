@@ -313,15 +313,17 @@ function AppContent(): React.JSX.Element {
         </div>
       </div>
     ) : null}
-    <div className={`shell${traceOpen ? ' shell--trace-open' : ''}${sidebarCollapsed ? ' shell--sidebar-collapsed' : ''}${view === 'hive' ? ' shell--hive' : ''}${showBootSplash ? ' shell--booting' : ''}`}>
+    <div className={`shell${traceOpen ? ' shell--trace-open' : ''}${sidebarCollapsed || view !== 'chat' ? ' shell--sidebar-collapsed' : ''}${view === 'hive' ? ' shell--hive' : ''}${showBootSplash ? ' shell--booting' : ''}`}>
       <nav className="sidebar" aria-label={t('Чаты и навигация')}>
         <div className="sidebar__brand">
           <button
             type="button"
             className="sidebar__brand-toggle"
             aria-label={t('Развернуть боковую панель')}
-            title={sidebarCollapsed ? t('Развернуть боковую панель') : t('Свернуть боковую панель')}
-            onClick={() => setSidebarCollapsed((value) => !value)}
+            title={view !== 'chat' ? 'EvoHime' : sidebarCollapsed ? t('Развернуть боковую панель') : t('Свернуть боковую панель')}
+            onClick={() => {
+              if (view === 'chat') setSidebarCollapsed((value) => !value)
+            }}
           >
             <span className="sidebar__logo"><BrandLotus size={20} /></span>
           </button>
