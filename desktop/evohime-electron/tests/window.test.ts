@@ -125,7 +125,7 @@ function createWindow(): InstanceType<typeof fakeElectron.FakeBrowserWindow> {
 }
 
 describe('основное окно', () => {
-  it('на Windows 11 включает Mica и не перекрашивает фон при смене темы', () => {
+  it('на Windows 11 включает Acrylic и не перекрашивает фон при смене темы', () => {
     fakeOs.setRelease('10.0.22631')
     const window = createWindow()
 
@@ -143,7 +143,7 @@ describe('основное окно', () => {
         height: 56
       },
       backgroundColor: '#00000000',
-      backgroundMaterial: 'mica'
+      backgroundMaterial: 'acrylic'
     })
     window.setMinimized(true)
     window.emit('ready-to-show')
@@ -155,7 +155,7 @@ describe('основное окно', () => {
     fakeElectron.fakeNativeTheme.shouldUseDarkColors = false
     fakeElectron.fakeNativeTheme.emitUpdated()
 
-    // Mica рисует фон система: перекраска закрыла бы материал.
+    // Acrylic рисует фон система: перекраска закрыла бы материал.
     expect(window.backgroundUpdates).toEqual([])
     expect(window.overlayUpdates).toEqual([{
       color: '#00000000',

@@ -112,9 +112,7 @@ fn human_agent_name(role: HoneycombAgentRole, topic: &str) -> String {
 
 fn is_technical_agent_name(name: &str) -> bool {
     let trimmed = name.trim();
-    trimmed.is_empty()
-        || trimmed.starts_with("Агент agent-")
-        || trimmed.starts_with("agent-")
+    trimmed.is_empty() || trimmed.starts_with("Агент agent-") || trimmed.starts_with("agent-")
 }
 
 /// Queen-owned Honeycomb state machine persisted in [`HiveDatabase`].

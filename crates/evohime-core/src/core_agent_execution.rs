@@ -2931,7 +2931,11 @@ impl ToolAgent {
             let delegate_allowed_for_batch = hive_world
                 && context.agent_depth == 0
                 && !read_only_subagent
-                && escalation_remaining.get(delegate_name).copied().unwrap_or(0) == 0
+                && escalation_remaining
+                    .get(delegate_name)
+                    .copied()
+                    .unwrap_or(0)
+                    == 0
                 && (discovered_tool_ids.contains(delegate_name)
                     || (session_tool_miss(delegate_name, &tool_names).is_none()
                         && step_loadout.allows(delegate_name)));
@@ -2946,7 +2950,12 @@ impl ToolAgent {
                         &sensitive_data_guardrails::default_policy("tool"),
                         &raw_input,
                     ) {
-                        parallel_batch.push((call_idx, call.name.clone(), call.arguments.clone(), redacted));
+                        parallel_batch.push((
+                            call_idx,
+                            call.name.clone(),
+                            call.arguments.clone(),
+                            redacted,
+                        ));
                     }
                 }
                 if parallel_batch.len() >= 2 {
