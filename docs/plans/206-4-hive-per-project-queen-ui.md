@@ -48,9 +48,11 @@
   `docs/current-state.md`, `docs/hive-architecture.md` — описание модели
   «проект = мир»; удаление описания special-пути `primary_workspace_path`.
   Инкрементальные правки из 206.1–206.2 доводятся до полного соответствия.
-- **Release.** Поднятие `release-versions/hive.txt` (+1 от `origin/main`),
-  секция в `release-notes/hive.md` с пользовательской формулировкой; при
-  изменении Electron shell — соответствующий модуль UI-bundle по правилу 14.
+- **Release.** При изменении Electron shell — поднятие
+  `release-versions/ui-bundle.txt` (и `release-versions/shell-host.txt`, если
+  затронуты `main`/`preload`) на `+1` от `origin/main` и секции в
+  соответствующих `release-notes/*.md` по правилу 14 AGENTS.md (а `hive.txt` —
+  только если в этапе затронут `crates/evohime-hive`).
 
 ## Зависимости
 

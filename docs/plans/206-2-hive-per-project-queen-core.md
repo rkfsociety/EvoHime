@@ -35,7 +35,7 @@
   и не читает hive-настройки. Выдача остаётся caller-driven: Core сам решает
   по допускам проекта, какие `eva_workspace_*` инструменты и с каким
   разрешённым каталогом передаёт в tool-runtime; крейт получает готовый
-  sandbox-путь и список инструментов, как для любого другого вызываителя.
+  sandbox-путь и список инструментов, как для любого другого вызывателя.
 - **Изоляция файловой системы.** Цель — изоляция проектов **друг от друга**,
   а не от операционной системы (иначе сломаются сборки и тесты — целевой
   сценарий Self-Tools). Sandbox задачи:
@@ -79,7 +79,9 @@
   `core_coordinator_routing.rs`, `hive_delegation.rs`,
   `ipc_bridge_hive_state.rs` — project scope, маршрутизация без
   `primary_workspace_path()`, per-project изоляция `hive_register_role` и
-  параллельного `hive_delegate_agent`, permission-сессии, снимок;
+  параллельного `hive_delegate_agent`, permission-сессии, lifecycle-операции
+  добавления/удаления проекта (инициализация мира / drain задач), снимок и
+  lazy-detail выборка по выбранному проекту;
 - `crates/evohime-hive/src/permission_session.rs` — session id из project id;
 - deprecated-`primary_workspace_path` (shim из 206.1): 206.2 только помечает
   `#[deprecated]` и переводит вызывателей Core (`core_coordinator_routing.rs`)
