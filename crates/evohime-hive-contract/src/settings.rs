@@ -953,7 +953,11 @@ impl HiveSettings {
         let mut source_schema_version = HIVE_SETTINGS_SCHEMA_VERSION;
         if let Some(map) = value.as_object_mut() {
             let has_eva_key = map.contains_key("eva_workspace_path");
-            if !has_eva_key {
+            let has_projects = map
+                .get("projects")
+                .and_then(serde_json::Value::as_array)
+                .is_some_and(|items| !items.is_empty());
+            if !has_eva_key && !has_projects {
                 if let Some(serde_json::Value::Array(items)) = map.get_mut("watched_repositories") {
                     if let Some(first_str) = items
                         .first()
@@ -1109,7 +1113,15 @@ pub fn paths_refer_to_same_repo(left: &str, right: &str) -> bool {
     }
     let a = normalize(left);
     let b = normalize(right);
-    !a.is_empty() && a == b
+    if a.is_empty() || b.is_empty() {
+        return false;
+    }
+    if a == b {
+        return true;
+    }
+    let ca = normalize(&canonicalize_project_path(left));
+    let cb = normalize(&canonicalize_project_path(right));
+    !ca.is_empty() && ca == cb
 }
 
 /// Validates that an ordinary Hive project path is absolute and points to an existing directory.

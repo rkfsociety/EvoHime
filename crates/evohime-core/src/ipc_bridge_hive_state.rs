@@ -735,6 +735,15 @@ impl IpcBridge {
                 .map_err(|error| error.to_string());
             }
         }
+        for (path, perms) in &parsed {
+            if let Some(project) = settings
+                .projects
+                .iter_mut()
+                .find(|project| crate::hive_settings::paths_refer_to_same_repo(&project.path, path))
+            {
+                project.permissions = *perms;
+            }
+        }
         settings.project_permissions = parsed;
         self.journal.save_hive_settings(&settings).await?;
         serde_json::to_vec(&serde_json::json!({
