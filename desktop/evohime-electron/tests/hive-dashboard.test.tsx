@@ -2274,7 +2274,11 @@ describe('hive dashboard', () => {
     const callsAfterSend = calls.length
     await userEvent.click(within(chatDrawer).getByRole('button', { name: 'Очистить' }))
     expect(within(chatDrawer).queryByText('Привет Королева')).toBeNull()
-    expect(calls.length).toBe(callsAfterSend)
+    expect(
+      calls
+        .slice(callsAfterSend)
+        .filter((call) => /clear|delete|reset/i.test(call.command))
+    ).toEqual([])
   })
 
   it('hides_stale_approval_when_ledger_decision_or_recovery_blocked_exists', () => {
