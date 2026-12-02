@@ -62,7 +62,7 @@ impl FreeAccessProbePolicy {
     }
 
     /// Returns the stable serialized spelling.
-    pub(crate) fn as_str(self) -> &'static str {
+    pub fn as_str(self) -> &'static str {
         match self {
             Self::Disabled => "disabled",
             Self::PassiveOnly => "passive_only",
@@ -490,6 +490,7 @@ fn cache_key(profile: &ProviderProfile, model_id: &str) -> String {
 }
 
 /// Checks the persisted account-wide cooldown before accepting another model probe.
+#[allow(clippy::result_unit_err)]
 pub async fn credential_probe_cooldown_active(
     journal: &dyn crate::EvidenceJournal,
     credential_binding: &str,
@@ -607,6 +608,7 @@ impl FreeAccessProbeGuard {
 }
 
 /// Provider operations used by the deterministic probe state machine.
+#[allow(async_fn_in_trait)]
 pub trait FreeAccessProbeTransport: Send + Sync {
     /// Fetches typed pricing metadata without making a model completion request.
     async fn pricing(
