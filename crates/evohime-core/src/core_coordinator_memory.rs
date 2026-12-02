@@ -453,7 +453,7 @@ pub(super) async fn handle(state: Arc<Mutex<CoordinatorState>>, command: CoreCom
                     "hash_pairing" => {
                         let row = store::load(db.connection(), &connection_id).map_err(|_| "storage_failed".to_string())?.ok_or_else(|| "connection_not_found".to_string())?;
                         let connection: v::ChannelConnection = serde_json::from_slice(&row.connection_json).map_err(|_| "corrupt_channel".to_string())?;
-                        let code = request.code.as_deref().ok_or_else(|| "pairing_code_required".to_string())?;
+                        let _code = request.code.as_deref().ok_or_else(|| "pairing_code_required".to_string())?;
                         let identity = request.external_identity.as_deref().ok_or_else(|| "external_identity_required".to_string())?;
                         let code_hash = response.get("code_hash").and_then(|value| value.as_str()).unwrap_or_default().to_string();
                         let ok = store::consume_pairing(db.connection(), &connection_id, &code_hash, identity, now_ms).map_err(|_| "storage_failed".to_string())?;

@@ -459,10 +459,6 @@ fn map_tool_error(error: ToolError) -> NodeError {
     }
 }
 
-/// Подставляет значения входных портов в статические аргументы: `$port`
-/// заменяется значением одноимённого входа. Ничего, кроме объявленных
-/// входов, подставить нельзя.
-
 impl NodeAdapter for CoreNodeAdapter {
     fn execute<'a>(&'a self, invocation: NodeInvocation<'a>) -> NodeFuture<'a> {
         Box::pin(async move {
