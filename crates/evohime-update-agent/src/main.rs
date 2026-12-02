@@ -794,10 +794,25 @@ fn remote_updates(data_dir: &Path, install_dir: &Path) -> Result<Vec<UpdateCandi
     let mut available = Vec::new();
     let mut manifests = std::collections::HashMap::new();
     for component in compatibility.components {
-        let release = releases
+        let fallback_release;
+        let release = match releases
             .iter()
             .find(|release| release.tag_name == component.release_tag)
-            .ok_or_else(|| format!("updater: release отсутствует для {}", component.id))?;
+        {
+            Some(release) => release,
+            None => {
+                fallback_release = get_json::<Release>(
+                    &client,
+                    &format!(
+                        "https://api.github.com/repos/{repository}/releases/tags/{}",
+                        component.release_tag
+                    ),
+                    &format!("release для {}", component.id),
+                )
+                .map_err(|_| format!("updater: release отсутствует для {}", component.id))?;
+                &fallback_release
+            }
+        };
         let manifest_asset = release
             .assets
             .iter()
