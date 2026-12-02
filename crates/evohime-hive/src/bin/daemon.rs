@@ -2856,7 +2856,6 @@ mod tests {
             .expect("open db");
         let engine = evohime_hive::honeycomb_engine::HoneycombEngine::open(
             db,
-            None,
             &["C:/Projects/EvoHime".to_string()],
         )
         .expect("open engine");
@@ -2897,7 +2896,6 @@ mod tests {
             .expect("open db");
         let engine = evohime_hive::honeycomb_engine::HoneycombEngine::open(
             db,
-            None,
             &["C:/Projects/EvoHime".to_string()],
         )
         .expect("open engine");
@@ -2951,7 +2949,6 @@ mod tests {
             .expect("open db");
         let engine = evohime_hive::honeycomb_engine::HoneycombEngine::open(
             db,
-            None,
             &["C:/Projects/EvoHime".to_string()],
         )
         .expect("open engine");

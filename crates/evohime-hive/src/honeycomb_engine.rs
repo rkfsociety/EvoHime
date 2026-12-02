@@ -1671,7 +1671,6 @@ mod tests {
         let db = HiveDatabase::open_in_memory().expect("in-memory db");
         let mut engine = HoneycombEngine::open(
             db,
-            None,
             &[
                 "C:/Projects/Primary".to_string(),
                 "C:/Projects/Secondary".to_string(),

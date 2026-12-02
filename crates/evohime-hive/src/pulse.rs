@@ -3064,24 +3064,17 @@ mod tests {
     #[derive(Default)]
     struct MockWorkspaceProvider {
         model: Option<String>,
-        workspace: Option<String>,
     }
 
     impl MockWorkspaceProvider {
         fn with_model(model: impl Into<String>) -> Arc<Self> {
             Arc::new(Self {
                 model: Some(model.into()),
-                workspace: None,
             })
         }
     }
 
     impl WorkspaceProvider for MockWorkspaceProvider {
-        fn project_root(&self) -> evohime_hive_contract::BoxFuture<'_, Option<String>> {
-            let workspace = self.workspace.clone();
-            Box::pin(async move { workspace })
-        }
-
         fn selected_model_name(&self) -> Option<String> {
             self.model.clone()
         }
