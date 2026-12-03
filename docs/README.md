@@ -76,7 +76,7 @@ socket. Electron desktop shell и supervisor остаются Windows-компо
 | Долгосрочные направления без пошаговой реализации | [`roadmap.md`](roadmap.md) |
 | Security boundaries и release security gates | [`../SECURITY.md`](../SECURITY.md), [`security/`](security/) |
 | Evaluation catalog, deterministic runner и smoke-gate contract | [`evaluations.md`](evaluations.md), [`../tests/evals/`](../tests/evals/) |
-| Команды сборки, запуска и проверок | [`../AGENTS.md`](../AGENTS.md) |
+| Команды сборки, запуска и проверок | [`agent-reference.md`](agent-reference.md), [`../AGENTS.md`](../AGENTS.md) |
 | Установить текущий Windows-клиент | [`../installer/release-notes.md`](../installer/release-notes.md) |
 | Provider-specific configuration | [`providers/`](providers/) |
 | Core crate contracts and implementation notes | [`architecture.md`](architecture.md), [`architecture/`](architecture/) и README конкретного crate, если он существует |
