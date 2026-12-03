@@ -481,7 +481,10 @@ async fn hive_state_snapshot_retains_active_agents_beyond_512_noise_events() {
         )
         .expect("register A")
         .clone();
-    journal.save_hive_settings(&settings).await.expect("save settings");
+    journal
+        .save_hive_settings(&settings)
+        .await
+        .expect("save settings");
 
     let child_payload = serde_json::to_vec(&serde_json::json!({
         "child_task_id": "child-long-1",

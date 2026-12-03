@@ -577,7 +577,10 @@ impl CoreIpcClient {
                 generated::ReplayHiveProjectionEventsCommand {
                     schema_version: 1,
                     request_id: uuid::Uuid::new_v4().to_string(),
-                    event_types: event_types.iter().map(|value| (*value).to_owned()).collect(),
+                    event_types: event_types
+                        .iter()
+                        .map(|value| (*value).to_owned())
+                        .collect(),
                     limit: u32::try_from(limit.min(512)).unwrap_or(512),
                 },
             ),
@@ -602,13 +605,13 @@ impl CoreIpcClient {
             })?;
         let mut records = Vec::with_capacity(items.len());
         for item in items {
-            records.push(serde_json::from_value::<HiveEventRecord>(item.clone()).map_err(
-                |error| {
+            records.push(
+                serde_json::from_value::<HiveEventRecord>(item.clone()).map_err(|error| {
                     HiveContractError::Serialization(format!(
                         "failed to decode HiveEventRecord: {error}"
                     ))
-                },
-            )?);
+                })?,
+            );
         }
         Ok(records)
     }

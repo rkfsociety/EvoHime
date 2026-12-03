@@ -846,10 +846,7 @@ impl IpcBridge {
         > = std::collections::HashMap::new();
         if let Ok(events) = self
             .journal
-            .replay_recent_events_by_types(
-                evohime_hive_contract::HIVE_PROJECTION_EVENT_TYPES,
-                512,
-            )
+            .replay_recent_events_by_types(evohime_hive_contract::HIVE_PROJECTION_EVENT_TYPES, 512)
             .await
         {
             for event in events {
