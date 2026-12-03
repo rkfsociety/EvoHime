@@ -9174,17 +9174,20 @@ body {
   align-items: center;
   gap: 8px;
   min-width: 0;
+  overflow: hidden;
 }
 
 .hive-agent__topline {
   display: flex;
-  flex: none;
+  flex: 0 1 auto;
   align-items: center;
   gap: 6px;
   min-width: 0;
+  max-width: 100%;
 }
 
 .hive-agent__topline strong {
+  min-width: 0;
   overflow: hidden;
   font: 600 11.5px var(--mono);
   text-overflow: ellipsis;
