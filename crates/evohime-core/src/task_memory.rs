@@ -1,12 +1,15 @@
+use crate::paths::get_data_directory;
 use crate::sha256_hex;
 use evohime_local_storage::domains::memory::{
     MemoryPrivacy, MemoryRecord, MemoryRecordInput, MemoryScope,
 };
 use evohime_local_storage::ToolMetricRecord;
+use rusqlite::{Connection, OpenFlags};
 use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const LESSON_TTL_MS: u64 = 30 * 24 * 60 * 60 * 1000;
+const MAX_HIVE_SURVEY_SUMMARY_CHARS: usize = 6_000;
 
 /// Derives a stable memory scope ID from a workspace path.
 ///
@@ -114,6 +117,88 @@ pub fn now_millis() -> u64 {
         .unwrap_or_default()
         .as_millis()
         .min(u64::MAX as u128) as u64
+}
+
+fn normalize_survey_workspace_path(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    let trimmed = raw
+        .strip_prefix("\\\\?\\")
+        .unwrap_or(raw.as_ref())
+        .replace('\\', "/");
+    let without_trailing = trimmed.trim_end_matches('/');
+    if without_trailing.is_empty() && trimmed.starts_with('/') {
+        "/".to_owned()
+    } else {
+        without_trailing.to_lowercase()
+    }
+}
+
+fn truncate_survey_summary(summary: &str) -> Option<String> {
+    let trimmed = summary.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut chars = trimmed.char_indices();
+    if let Some((byte_idx, _)) = chars.nth(MAX_HIVE_SURVEY_SUMMARY_CHARS) {
+        let prefix = trimmed[..byte_idx].trim_end();
+        Some(format!("{prefix}\n... (сокращено)"))
+    } else {
+        Some(trimmed.to_owned())
+    }
+}
+
+/// Loads the non-archived Hive project survey summary for `workspace_root`
+/// from the default `hive.db` in read-only mode, if present.
+pub fn load_hive_project_survey_summary(workspace_root: &Path) -> Option<String> {
+    let db_path = get_data_directory().join("hive.db");
+    load_hive_project_survey_summary_from_db(&db_path, workspace_root)
+}
+
+/// Loads the non-archived Hive project survey summary for `workspace_root`
+/// from the given `hive.db` path in read-only mode, if present.
+pub fn load_hive_project_survey_summary_from_db(
+    db_path: &Path,
+    workspace_root: &Path,
+) -> Option<String> {
+    if !db_path.is_file() {
+        return None;
+    }
+    let target = normalize_survey_workspace_path(workspace_root);
+    if target.is_empty() {
+        return None;
+    }
+    let conn = Connection::open_with_flags(
+        db_path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .ok()?;
+    let _ = conn.busy_timeout(Duration::from_millis(50));
+    let mut stmt = conn
+        .prepare(
+            "SELECT workspace_path, summary
+             FROM hive_project_surveys
+             WHERE archived = 0
+             ORDER BY updated_at_ms DESC",
+        )
+        .ok()?;
+    let rows = stmt
+        .query_map([], |row| {
+            let stored_path: String = row.get(0)?;
+            let summary: String = row.get(1)?;
+            Ok((stored_path, summary))
+        })
+        .ok()?;
+    for row in rows {
+        let Ok((stored_path, summary)) = row else {
+            continue;
+        };
+        if normalize_survey_workspace_path(Path::new(&stored_path)) == target {
+            if let Some(bounded) = truncate_survey_summary(&summary) {
+                return Some(bounded);
+            }
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -239,5 +324,75 @@ mod tests {
 
         assert_eq!(scope_lower, scope_upper);
         assert_eq!(scope_lower.len(), 64);
+    }
+
+    #[test]
+    fn test_load_hive_project_survey_from_db_matches_normalized_non_archived() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db_path = dir.path().join("hive.db");
+        let conn = Connection::open(&db_path).expect("open");
+        conn.execute_batch(
+            "CREATE TABLE hive_project_surveys (
+                project_id TEXT PRIMARY KEY,
+                workspace_path TEXT NOT NULL,
+                fingerprint TEXT NOT NULL,
+                summary TEXT NOT NULL,
+                updated_at_ms INTEGER NOT NULL,
+                revision INTEGER NOT NULL,
+                archived INTEGER NOT NULL DEFAULT 0
+            );",
+        )
+        .expect("schema");
+        conn.execute(
+            "INSERT INTO hive_project_surveys (project_id, workspace_path, fingerprint, summary, updated_at_ms, revision, archived)
+             VALUES ('p-old', 'C:\\github\\EvoHime', 'fp1', 'Старая сводка', 100, 1, 1),
+                    ('p-cur', 'C:\\github\\EvoHime', 'fp2', 'Актуальный обзор проекта', 200, 2, 0);",
+            [],
+        )
+        .expect("insert");
+
+        let loaded = load_hive_project_survey_summary_from_db(
+            &db_path,
+            Path::new("\\\\?\\c:/github/evohime/"),
+        );
+        assert_eq!(loaded.as_deref(), Some("Актуальный обзор проекта"));
+    }
+
+    #[test]
+    fn test_load_hive_project_survey_from_db_missing_file_returns_none() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let missing = dir.path().join("missing-hive.db");
+        assert!(load_hive_project_survey_summary_from_db(&missing, Path::new("C:\\repo")).is_none());
+    }
+
+    #[test]
+    fn test_load_hive_project_survey_from_db_truncates_long_summary() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db_path = dir.path().join("hive.db");
+        let conn = Connection::open(&db_path).expect("open");
+        conn.execute_batch(
+            "CREATE TABLE hive_project_surveys (
+                project_id TEXT PRIMARY KEY,
+                workspace_path TEXT NOT NULL,
+                fingerprint TEXT NOT NULL,
+                summary TEXT NOT NULL,
+                updated_at_ms INTEGER NOT NULL,
+                revision INTEGER NOT NULL,
+                archived INTEGER NOT NULL DEFAULT 0
+            );",
+        )
+        .expect("schema");
+        let long_text = "я".repeat(MAX_HIVE_SURVEY_SUMMARY_CHARS + 50);
+        conn.execute(
+            "INSERT INTO hive_project_surveys (project_id, workspace_path, fingerprint, summary, updated_at_ms, revision, archived)
+             VALUES ('p-long', 'C:\\repo', 'fp', ?1, 100, 1, 0);",
+            [long_text],
+        )
+        .expect("insert");
+
+        let loaded = load_hive_project_survey_summary_from_db(&db_path, Path::new("C:\\repo"))
+            .expect("summary");
+        assert!(loaded.ends_with("... (сокращено)"));
+        assert!(loaded.chars().count() < MAX_HIVE_SURVEY_SUMMARY_CHARS + 30);
     }
 }

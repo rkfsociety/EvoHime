@@ -2015,6 +2015,29 @@ impl ToolAgent {
                     }),
                 );
             }
+            if !hive_world {
+                if let Some(survey_summary) =
+                    task_memory::load_hive_project_survey_summary(&context.workspace_root)
+                {
+                    let summary_chars = survey_summary.chars().count();
+                    messages.insert(
+                        1,
+                        ChatMessage::text(
+                            ChatRole::System,
+                            format!(
+                                "Сохранённый обзор проекта из Улья для ориентира (может быть неполным или устаревшим; проверяй актуальные файлы через инструменты):\n{survey_summary}"
+                            ),
+                        ),
+                    );
+                    write_model_trace(
+                        "task.hive_survey.retrieved",
+                        serde_json::json!({
+                            "task_id": task_id,
+                            "summary_chars": summary_chars
+                        }),
+                    );
+                }
+            }
         }
         let context_text = messages
             .iter()
