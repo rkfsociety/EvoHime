@@ -553,7 +553,7 @@ impl ToolAgent {
         let max_steps = parsed
             .max_steps
             .unwrap_or(SUBAGENT_DEFAULT_STEPS)
-            .clamp(1, DEFAULT_TOOL_ITERATIONS);
+            .max(1);
         let (sender, mut receiver) = tokio::sync::mpsc::channel::<crate::CoreEvent>(64);
         let events = EventSink::new(sender);
         let drain = tokio::spawn(async move { while receiver.recv().await.is_some() {} });

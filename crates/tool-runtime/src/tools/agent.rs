@@ -39,7 +39,7 @@ pub async fn execute(_ctx: &ToolContext, _input: Value) -> Result<ToolResult, To
 pub struct AgentRunInput {
     /// Nonempty prompt after leading and trailing whitespace are removed.
     pub prompt: String,
-    /// Optional step budget, clamped to 1 through 32 when supplied.
+    /// Optional positive step budget when supplied.
     pub max_steps: Option<usize>,
     /// Optional positive timeout in milliseconds.
     pub timeout_ms: Option<u64>,
@@ -66,7 +66,7 @@ pub fn parse_input(input: &Value) -> Result<AgentRunInput, ToolError> {
     let max_steps = input
         .get("max_steps")
         .and_then(Value::as_u64)
-        .map(|value| value.clamp(1, 32) as usize);
+        .map(|value| usize::try_from(value.max(1)).unwrap_or(usize::MAX));
     let timeout_ms = input
         .get("timeout_ms")
         .and_then(Value::as_u64)
@@ -102,7 +102,7 @@ pub struct HiveDelegateInput {
     pub scope: Option<String>,
     /// Optional acceptance criteria list.
     pub acceptance_criteria: Vec<String>,
-    /// Optional step budget, clamped to 1 through 32 when supplied.
+    /// Optional positive step budget when supplied.
     pub max_steps: Option<usize>,
     /// Optional positive timeout in milliseconds.
     pub timeout_ms: Option<u64>,
@@ -151,7 +151,7 @@ pub fn parse_hive_delegate_input(input: &Value) -> Result<HiveDelegateInput, Too
     let max_steps = input
         .get("max_steps")
         .and_then(Value::as_u64)
-        .map(|value| value.clamp(1, 32) as usize);
+        .map(|value| usize::try_from(value.max(1)).unwrap_or(usize::MAX));
     let timeout_ms = input
         .get("timeout_ms")
         .and_then(Value::as_u64)
@@ -286,5 +286,13 @@ mod tests {
         assert_eq!(parsed.max_steps, Some(4));
         assert_eq!(parsed.timeout_ms, Some(5000));
         assert_eq!(parsed.model_route.as_deref(), Some("planner"));
+
+        let large = parse_hive_delegate_input(&json!({
+            "role": "researcher",
+            "prompt": "deep audit",
+            "max_steps": 982_734
+        }))
+        .expect("large step budget");
+        assert_eq!(large.max_steps, Some(982_734));
     }
 }
