@@ -249,7 +249,7 @@ describe('hive dashboard', () => {
     )
 
     expect(await screen.findByRole('region', { name: 'Улей (Hive)' })).toBeTruthy()
-    expect(screen.getByRole('heading', { name: 'Департаменты улья' })).toBeTruthy()
+    expect(screen.getByRole('region', { name: 'Департаменты улья' })).toBeTruthy()
     expect(screen.getByRole('heading', { name: 'Королева Ева' })).toBeTruthy()
     expect(screen.getByRole('heading', { name: 'Метрики улья' })).toBeTruthy()
     const logsSection = screen.getByRole('region', { name: 'Ход работы Королевы' })
@@ -265,7 +265,7 @@ describe('hive dashboard', () => {
     // секции и сцены проверяет сам контракт отображения, а данные департаментов
     // участвуют в расчёте домов и подписей сцены.
     expect(screen.getByTestId('hive-city-scene')).toBeTruthy()
-    expect(screen.getByText('Активно: 2 / 16')).toBeTruthy()
+    expect(screen.getByText('2 / 16')).toBeTruthy()
     expect(screen.getByText('run-1:dev-01')).toBeTruthy()
     expect(screen.queryByText('executing')).toBeNull()
     expect(screen.getByText('проверяет отчёт')).toBeTruthy()
@@ -697,7 +697,7 @@ describe('hive dashboard', () => {
     // безопасными defaults, но проекция всё равно отображается.
     expect(await screen.findByText('legacy-worker')).toBeTruthy()
     expect(screen.getByText('Модель ещё не известна · лимиты запросов не настроены · история отправок недоступна')).toBeTruthy()
-    expect(screen.getByText('Активно: 1 / 4')).toBeTruthy()
+    expect(screen.getByText('1 / 4')).toBeTruthy()
   })
 
   it('игнорирует снимок с неизвестной версией схемы', async () => {
@@ -709,7 +709,7 @@ describe('hive dashboard', () => {
     )
 
     expect(await screen.findByText('Активных агентов нет.')).toBeTruthy()
-    expect(screen.getByText('Активно: 0 / 0')).toBeTruthy()
+    expect(screen.getByRole('heading', { name: 'Активные агенты (0)' })).toBeTruthy()
   })
 
   it('ui_shows_idle_state_for_empty_departments', async () => {
@@ -720,7 +720,7 @@ describe('hive dashboard', () => {
       />
     )
 
-    expect(await screen.findAllByText('Нет активных агентов')).not.toHaveLength(0)
+    expect(await screen.findByText('Активных агентов нет.')).toBeTruthy()
     expect(screen.queryByText('0 / 0')).toBeNull()
     expect(screen.queryByText('0%')).toBeNull()
   })

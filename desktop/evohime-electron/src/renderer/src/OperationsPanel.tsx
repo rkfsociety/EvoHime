@@ -2005,10 +2005,8 @@ export function HiveDashboard({
       const stageRect = stage.getBoundingClientRect()
       const hudTopRect = hudTop.getBoundingClientRect()
       const height = overlaysScene ? Math.ceil(hudTopRect.height) : 0
-      const brandEl = hudTop.querySelector<HTMLElement>('.hive-hud-top__brand')
-      const brandHeight = overlaysScene && brandEl ? Math.ceil(brandEl.getBoundingClientRect().height) : 0
       stage.style.setProperty('--hive-hud-top-height', `${height}px`)
-      stage.style.setProperty('--hive-hud-brand-height', `${brandHeight}px`)
+      stage.style.setProperty('--hive-hud-brand-height', '0px')
 
       if (!overlaysScene) {
         stage.style.setProperty('--hive-scene-safe-top', '16px')
@@ -3766,21 +3764,6 @@ export function HiveDashboard({
 
         <header className="hive-hud-top" ref={hudTopRef}>
           <div className="hive-hud-top__left">
-            <div className="hive-hud-top__brand">
-              <div className="hive-hud-top__dept-summary">
-                <h2>{translate('Департаменты улья')}</h2>
-                <span>
-                  {hiveLoading ? (
-                    <HiveSkeleton className="hive-skeleton--text" />
-                  ) : showingConnectedIdleState ? (
-                    translate('Нет активных агентов')
-                  ) : (
-                    `${translate('Активно:')} ${agentsOnline} / ${capacityLabel}`
-                  )}
-                </span>
-              </div>
-            </div>
-
             <section className="hive-hud-agents" aria-label={translate('Активные агенты')}>
               <div className="hive-panel__head hive-hud-agents__head">
                 <div className="hive-hud-agents__title">
