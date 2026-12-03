@@ -2652,15 +2652,11 @@ fn is_valid_survey_summary(summary: &str) -> bool {
         return false;
     }
     let lower = trimmed.to_ascii_lowercase();
-    if trimmed.starts_with("SKIP")
+    !(trimmed.starts_with("SKIP")
         || trimmed.starts_with("FAILED")
         || lower.contains("исходная задача прямо запрещала изменения и коммиты")
         || lower.contains("конкретную правку ты не указал")
-        || lower.contains("подтверди, что теперь нужно отступить от read-only")
-    {
-        return false;
-    }
-    true
+        || lower.contains("подтверди, что теперь нужно отступить от read-only"))
 }
 
 fn survey_summary_for_task(records: &[HiveEventRecord], task_id: &str) -> String {
@@ -3929,8 +3925,10 @@ mod tests {
         let repo_path = repo_dir.to_string_lossy().into_owned();
 
         let journal = Arc::new(MockJournal::default());
-        let mut settings = HiveSettings::default();
-        settings.proactive_evolution_enabled = true;
+        let mut settings = HiveSettings {
+            proactive_evolution_enabled: true,
+            ..HiveSettings::default()
+        };
         settings
             .register_project(
                 &repo_path,
