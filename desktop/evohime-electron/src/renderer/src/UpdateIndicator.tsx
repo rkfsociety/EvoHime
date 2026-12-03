@@ -1,5 +1,5 @@
 import { translate } from './i18n'
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 import type { UpdateStatus } from '@shared/update'
 import { updateProgress } from '@shared/update'
@@ -82,6 +82,27 @@ interface UpdateIndicatorProps {
 export function UpdateIndicator({ status }: UpdateIndicatorProps): React.JSX.Element | null {
   const api = useShellApi()
   const [confirmOpen, setConfirmOpen] = useState(false)
+  const containerRef = useRef<HTMLDivElement | null>(null)
+
+  useEffect(() => {
+    if (!confirmOpen) return
+    const handlePointerDown = (event: MouseEvent) => {
+      if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
+        setConfirmOpen(false)
+      }
+    }
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setConfirmOpen(false)
+      }
+    }
+    document.addEventListener('mousedown', handlePointerDown)
+    document.addEventListener('keydown', handleKeyDown)
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown)
+      document.removeEventListener('keydown', handleKeyDown)
+    }
+  }, [confirmOpen])
 
   const visible = status !== null && (VISIBLE_PHASES as readonly string[]).includes(status.phase)
 
@@ -93,29 +114,41 @@ export function UpdateIndicator({ status }: UpdateIndicatorProps): React.JSX.Ele
   const percent = progress === null ? null : Math.round(progress * 100)
   const ready = status.phase === 'ready'
   const available = status.phase === 'available' && (status.availableModules?.length ?? 0) > 0
+  const showAvailableIcon = status.phase === 'available'
   const steps = resolveIndicatorSteps(status, percent)
   const activeModule = running ? resolveActiveModule(status.message, status.availableModules) : null
   const showProgressBar = running || ready || failed
 
   return (
-    <div className="update-indicator">
+    <div className="update-indicator" ref={containerRef}>
       <button
         type="button"
-        className={`update-indicator__button${failed ? ' update-indicator__button--failed' : ''}${ready ? ' update-indicator__button--ready' : ''}`}
+        className={`update-indicator__button${showAvailableIcon ? ' update-indicator__button--available' : ''}${failed ? ' update-indicator__button--failed' : ''}${ready ? ' update-indicator__button--ready' : ''}`}
         aria-label={ready ? translate("Подтвердить установку обновления") : available ? translate("Открыть обновление") : translate("Прогресс скачивания обновления")}
         aria-expanded={ready || available ? confirmOpen : undefined}
         title={status.message}
         onClick={() => {
-          setConfirmOpen(true)
+          setConfirmOpen((open) => !open)
         }}
       >
-        <span
-          className={`update-indicator__circle${running && percent === null ? ' update-indicator__circle--indeterminate' : ''}`}
-          style={percent === null ? undefined : { '--update-percent': `${percent}%` } as React.CSSProperties}
-          aria-hidden="true"
-        >
-          <span>{translate(failed ? '!' : percent === null ? '…' : `${percent}%`)}</span>
-        </span>
+        {showAvailableIcon ? (
+          <span className="update-indicator__available-icon" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M12 3v12" />
+              <path d="m7 10 5 5 5-5" />
+              <path d="M5 19h14" />
+            </svg>
+            <span className="update-indicator__dot" />
+          </span>
+        ) : (
+          <span
+            className={`update-indicator__circle${running && percent === null ? ' update-indicator__circle--indeterminate' : ''}`}
+            style={percent === null ? undefined : { '--update-percent': `${percent}%` } as React.CSSProperties}
+            aria-hidden="true"
+          >
+            <span>{translate(failed ? '!' : percent === null ? '…' : `${percent}%`)}</span>
+          </span>
+        )}
       </button>
 
       {confirmOpen ? (

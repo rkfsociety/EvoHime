@@ -165,9 +165,35 @@ describe('sidebar update indicator', () => {
       availableModuleVersions: { 'shell-host': '0.0.000073', updater: '0.0.000103' }
     })} />)
 
-    fireEvent.click(screen.getByRole('button', { name: 'Открыть обновление' }))
+    const button = screen.getByRole('button', { name: 'Открыть обновление' })
+    expect(button.className).toContain('update-indicator__button--available')
+    expect(screen.queryByText('…')).toBeNull()
+
+    fireEvent.click(button)
+    expect(screen.getByRole('dialog', { name: 'Подтверждение обновления' })).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Обновить сейчас' }))
     expect(invoke).toHaveBeenCalledWith('update.prepareComponents', { selected: ['shell-host', 'updater'] })
+  })
+
+  it('toggles and closes the update dialog via button click or Escape', () => {
+    installApi()
+    render(<UpdateIndicator status={status({
+      phase: 'available',
+      message: 'Доступны обновления модулей.',
+      availableModules: ['ui-bundle']
+    })} />)
+
+    const button = screen.getByRole('button', { name: 'Открыть обновление' })
+    fireEvent.click(button)
+    expect(screen.getByRole('dialog', { name: 'Подтверждение обновления' })).toBeTruthy()
+
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(screen.queryByRole('dialog')).toBeNull()
+
+    fireEvent.click(button)
+    expect(screen.getByRole('dialog', { name: 'Подтверждение обновления' })).toBeTruthy()
+    fireEvent.click(button)
+    expect(screen.queryByRole('dialog')).toBeNull()
   })
 
   it('keeps the compact control out of the sidebar when there is no update to show', () => {

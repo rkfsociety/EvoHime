@@ -111,7 +111,6 @@ describe('responsive shell layout contract', () => {
       '.chat-rail__connection',
       '.routing-status',
       '.recovery-banner',
-      '.update-indicator',
       '.statusbar'
     ]) {
       expect(stylesheet).toContain(`${selector},`)

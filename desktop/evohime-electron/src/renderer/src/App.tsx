@@ -381,7 +381,6 @@ function AppContent(): React.JSX.Element {
             </span>
             <span className="account__chevron" aria-hidden="true"><UiIcon name="chevron-up" size={14} /></span>
           </button>
-          <UpdateIndicator status={update} />
           {accountMenuOpen ? (
             <div className="account__menu" role="menu" aria-label={t('Разделы и настройки')}>
               <button
@@ -408,6 +407,7 @@ function AppContent(): React.JSX.Element {
           <h2 className="topbar__title">{translate(title)}</h2>
           <span className="topbar__path" title={workspace ?? undefined}>{workspace ?? t('папка не выбрана')}</span>
           <span className="topbar__spacer" />
+          <UpdateIndicator status={update} />
           {view === 'chat' && !showSummary ? (
             <button type="button" className="topbar__panel-toggle" onClick={() => setSummaryVisible(true)} title={t('Сводка')}>
               <UiIcon name="list-checks" size={14} />{t('Сводка')}

@@ -5677,6 +5677,8 @@ body {
 }
 
 .topbar {
+  position: relative;
+  z-index: 25;
   min-width: 0;
   height: var(--header-height);
   min-height: var(--header-height);
@@ -5698,7 +5700,8 @@ body {
 .topbar select,
 .topbar [role='button'],
 .topbar .listening-pill,
-.topbar .status-pill {
+.topbar .status-pill,
+.topbar .update-indicator {
   -webkit-app-region: no-drag;
 }
 
@@ -6635,8 +6638,7 @@ body {
 .shell--sidebar-collapsed .sidebar__title,
 .shell--sidebar-collapsed .sidebar__projects,
 .shell--sidebar-collapsed .account__copy,
-.shell--sidebar-collapsed .account__chevron,
-.shell--sidebar-collapsed .account .update-indicator {
+.shell--sidebar-collapsed .account__chevron {
   display: none;
 }
 
@@ -6680,8 +6682,7 @@ body {
 .shell--hive .sidebar__title,
 .shell--hive .sidebar__projects,
 .shell--hive .account__copy,
-.shell--hive .account__chevron,
-.shell--hive .account .update-indicator {
+.shell--hive .account__chevron {
   display: none;
 }
 
@@ -10835,7 +10836,6 @@ body {
 .chat-rail__connection,
 .routing-status,
 .recovery-banner,
-.update-indicator,
 .statusbar,
 .topbar__divider {
   display: none;

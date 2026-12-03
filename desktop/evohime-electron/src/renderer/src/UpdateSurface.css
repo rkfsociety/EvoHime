@@ -1,4 +1,4 @@
-/* Compact background-update control in the account row. */
+/* Compact background-update control in the top bar. */
 .update-indicator {
   position: relative;
   flex: 0 0 auto;
@@ -8,27 +8,49 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 32px;
-  height: 32px;
+  width: 30px;
+  height: 30px;
   padding: 2px;
   border: 1px solid transparent;
-  border-radius: var(--radius-sm, 6px);
+  border-radius: 8px;
   background: transparent;
   color: var(--fg-muted, #a8b0c2);
   font: inherit;
   font-size: 11px;
   cursor: pointer;
+  transition: border-color 140ms ease, background 140ms ease, color 140ms ease;
 }
 
 .update-indicator__button:hover,
 .update-indicator__button[aria-expanded='true'] {
-  border-color: var(--border, rgb(255 255 255 / 9%));
-  background: var(--bg-hover, rgb(255 255 255 / 6%));
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--border));
+  background: var(--accent-soft, rgb(141 130 232 / 14%));
   color: var(--fg, #e8e8ef);
 }
 
+.update-indicator__button--available { color: var(--accent, #9a8cff); }
 .update-indicator__button--failed { color: var(--danger, #e26d6d); }
 .update-indicator__button--ready { color: var(--accent, #9a8cff); }
+
+.update-indicator__available-icon {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+}
+
+.update-indicator__dot {
+  position: absolute;
+  top: -1px;
+  right: -2px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent, #9a8cff);
+  box-shadow: 0 0 0 2px var(--bg-raised, #15151b);
+}
 
 .update-indicator__circle {
   --update-percent: 0%;
@@ -51,7 +73,7 @@
   width: 19px;
   height: 19px;
   border-radius: 50%;
-  background: var(--bg-sidebar, #111218);
+  background: var(--bg-raised, #15151b);
   z-index: 1;
 }
 
@@ -73,10 +95,12 @@
 
 .update-confirm {
   position: absolute;
-  left: -8px;
-  bottom: calc(100% + 10px);
-  z-index: 20;
-  width: min(320px, calc(100vw - 32px));
+  right: 0;
+  top: calc(100% + 10px);
+  bottom: auto;
+  left: auto;
+  z-index: 30;
+  width: min(340px, calc(100vw - 32px));
   padding: 14px;
   border: 1px solid var(--border-strong, rgb(255 255 255 / 16%));
   border-radius: var(--radius-lg, 14px);
