@@ -3383,6 +3383,7 @@ export function HiveDashboard({
   const hiveLoading = hive === null && (!connected || !hasHiveSnapshot)
   const workerSummaryLabel = showingConnectedIdleState ? '— / —' : `${agentsOnline} / ${capacityLabel}`
   const paused = hive?.queen.status === 'budget_exhausted' && budget.historyAvailable
+  const waitingApproval = effectiveActiveApprovals.length > 0
   const wakeAtMs = hive?.queen.wakeAtMs ?? null
   const observationNextWakeAtMs = observationState?.nextWakeAtMs ?? hive?.nextWakeAtMs ?? null
   const observationStatus = observationState?.status ?? hive?.observationStatus ?? ''
