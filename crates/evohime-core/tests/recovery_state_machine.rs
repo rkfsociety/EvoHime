@@ -192,7 +192,9 @@ async fn agent_run_with_terminal_task_failed_reconciles_as_failed_without_blocki
             .state,
         RecoveryState::Failed
     );
-    let health = database.read_recovery_health().expect("recovery health queries");
+    let health = database
+        .read_recovery_health()
+        .expect("recovery health queries");
     assert_eq!(health.unknown_effects, 0);
     assert_eq!(health.resumable_runs, 0);
 
@@ -287,7 +289,9 @@ async fn stale_blocked_agent_run_with_terminal_failure_clears_on_recovery() {
             .state,
         RecoveryState::Failed
     );
-    let health = database.read_recovery_health().expect("recovery health queries");
+    let health = database
+        .read_recovery_health()
+        .expect("recovery health queries");
     assert_eq!(health.unknown_effects, 0);
     assert_eq!(health.resumable_runs, 0);
 
