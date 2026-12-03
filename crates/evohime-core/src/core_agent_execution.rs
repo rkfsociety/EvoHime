@@ -1438,7 +1438,7 @@ impl ToolAgent {
         let queen_child_edit_allowed =
             !enforce_project_permission_session || effective_hive_permissions.edit;
         let queen_child_exec_allowed =
-            !enforce_project_permission_session || effective_hive_permissions.execute_commands;
+            !enforce_project_permission_session || effective_hive_permissions.run_commands;
         let queen_child_commit_allowed =
             !enforce_project_permission_session || effective_hive_permissions.commit;
         let mutation_authorized = if is_hive_queen {
