@@ -10169,6 +10169,30 @@ body {
   border-color: var(--hive-blue, var(--accent));
 }
 
+.hive-chat-icon-btn {
+  position: relative;
+}
+
+.hive-chat-icon-btn.is-active {
+  border-color: var(--hive-blue, var(--accent));
+  background: color-mix(in srgb, var(--hive-blue, var(--accent)) 18%, transparent);
+  color: #fff;
+}
+
+.hive-chat-icon-btn__badge {
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--hive-amber, #f59e0b);
+  color: #0b0e1c;
+  font: 700 9.5px/15px var(--mono);
+  text-align: center;
+}
+
 .hive-badge--active {
   border: 1px solid color-mix(in srgb, #16a34a 45%, transparent);
   background: color-mix(in srgb, #16a34a 14%, transparent);

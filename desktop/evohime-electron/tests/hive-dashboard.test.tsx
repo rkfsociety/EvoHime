@@ -250,7 +250,7 @@ describe('hive dashboard', () => {
 
     expect(await screen.findByRole('region', { name: 'Улей (Hive)' })).toBeTruthy()
     expect(screen.getByRole('region', { name: 'Департаменты улья' })).toBeTruthy()
-    expect(screen.getByRole('heading', { name: 'Королева Ева' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Написать Еве' })).toBeTruthy()
     expect(screen.getByRole('heading', { name: 'Метрики улья' })).toBeTruthy()
     const logsSection = screen.getByRole('region', { name: 'Ход работы Королевы' })
     expect(within(logsSection).getByRole('button', { name: 'Диалог с Королевой Евой' })).toBeTruthy()
@@ -735,7 +735,7 @@ describe('hive dashboard', () => {
 
     const scene = await screen.findByTestId('hive-city-scene')
     expect(scene.getAttribute('data-status')).toBe('observing')
-    expect(screen.getByRole('heading', { name: 'Королева Ева' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Написать Еве' })).toBeTruthy()
   })
 
   it('hive_city_scene_reflects_observation_status', async () => {
@@ -758,7 +758,7 @@ describe('hive dashboard', () => {
 
     const scene = await screen.findByTestId('hive-city-scene')
     expect(scene.getAttribute('data-status')).toBe('active')
-    expect(screen.getByRole('heading', { name: 'Королева Ева' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Написать Еве' })).toBeTruthy()
 
     rerender(
       <HiveDashboard

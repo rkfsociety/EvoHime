@@ -1115,14 +1115,6 @@ function formatClock(atMs: number): string {
   return at.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })
 }
 
-const QUEEN_REASON_LABELS: Record<string, string> = {
-  provider_minute_cap_reached: 'лимит запросов за минуту достигнут',
-  provider_hour_cap_reached: 'лимит запросов за час достигнут',
-  provider_4h_cap_reached: 'лимит запросов за 4 часа достигнут',
-  provider_day_cap_reached: 'лимит запросов за сутки достигнут',
-  provider_request_cap_reached: 'лимит запросов провайдера достигнут'
-}
-
 type HiveLogLevel = 'success' | 'warning' | 'info'
 
 interface HiveLogEntry {
@@ -1604,15 +1596,6 @@ const EMPTY_BUDGET: HiveStateView['budget'] = {
   fallbackTokensUsed: 0,
   fallbackDailyTokenQuota: null,
   fallbackQuotaResetUtcMidnight: false
-}
-
-/** Formats the exact reset moment Core computed, never a fixed default. */
-function formatWakeAt(wakeAtMs: number | null, nowMs: number): string {
-  if (wakeAtMs === null || !Number.isSafeInteger(wakeAtMs)) return translate('сброс не вычислен Core')
-  if (wakeAtMs <= nowMs) return translate('лимит уже должен был сброситься')
-  const resetAt = new Date(wakeAtMs)
-  if (!Number.isFinite(resetAt.getTime())) return translate('сброс не вычислен Core')
-  return `${translate('сброс в')} ${resetAt.toLocaleTimeString()}`
 }
 
 function parseEventPayloadObject(rawPayload: string): Record<string, unknown> | null {
@@ -3394,15 +3377,6 @@ export function HiveDashboard({
   const hiveLoading = hive === null && (!connected || !hasHiveSnapshot)
   const workerSummaryLabel = showingConnectedIdleState ? '— / —' : `${agentsOnline} / ${capacityLabel}`
   const paused = hive?.queen.status === 'budget_exhausted' && budget.historyAvailable
-  const queenActive = hive?.queen.status === 'active'
-  const waitingApproval = effectiveActiveApprovals.length > 0
-  const queenStatusLabel = paused
-    ? 'Ожидает (лимиты)'
-    : waitingApproval
-      ? 'Ждёт подтверждения'
-      : queenActive
-        ? 'Активна'
-        : 'Наблюдает'
   const wakeAtMs = hive?.queen.wakeAtMs ?? null
   const observationNextWakeAtMs = observationState?.nextWakeAtMs ?? hive?.nextWakeAtMs ?? null
   const observationStatus = observationState?.status ?? hive?.observationStatus ?? ''
@@ -3667,70 +3641,6 @@ export function HiveDashboard({
     }).catch(() => undefined)
   }, [api, connected, selectedProjectIdForDetail])
 
-  const queenCenterCard = (
-    <div className="hive-queen-card">
-      <div className="hive-queen-card__head">
-        <div className="hive-queen-card__identity">
-          <span className="hive-queen-card__emblem" aria-hidden="true"><HiveLotusMark size={20} /></span>
-          <div>
-            <p className="hive-queen__eyebrow">
-              {selectedHiveProject ? `Eva core · ${selectedHiveProject.name}` : `Eva core · ${hive?.queen.name || 'EvoHime'}`}
-            </p>
-            <h2>{translate('Королева Ева')}</h2>
-            <p className="hive-queen__role">{translate('Центр управления')}</p>
-          </div>
-        </div>
-        <p className={`hive-queen__status hive-queen__status--${queenActive ? 'active' : 'observing'}`}>
-          <span className="hive-dot" aria-hidden="true" />
-          {translate(queenWorking ? 'Работает' : queenStatusLabel)}
-        </p>
-      </div>
-      {hiveProjects.length > 0 ? (
-        <div className="hive-project-switcher" data-testid="hive-project-switcher">
-          <label className="hive-project-switcher__label">
-            <span>{translate('Мир проекта:')}</span>
-            <select
-              aria-label={translate('Выбор проекта Улья')}
-              value={selectedHiveProject?.projectId ?? ''}
-              onChange={(event) => setSelectedHiveProjectId(event.target.value)}
-            >
-              {hiveProjects.map((project) => (
-                <option key={project.projectId} value={project.projectId}>
-                  {project.name}
-                  {project.attentionCount > 0 ? ` (!${project.attentionCount})` : ''}
-                </option>
-              ))}
-            </select>
-          </label>
-          {selectedHiveProject ? (
-            <span className="hive-project-switcher__meta">
-              {`${translate('Запросов сегодня:')} ${selectedHiveProject.requestsToday}`}
-              {selectedHiveProject.dailyCostNanoUsd !== null ? ` · ${formatMoney(selectedHiveProject.dailyCostNanoUsd)}` : ''}
-              {selectedHiveProject.attentionCount > 0 ? ` · ${translate('Требует внимания:')} ${selectedHiveProject.attentionCount}` : ''}
-            </span>
-          ) : null}
-        </div>
-      ) : null}
-      <div className="hive-queen-card__foot">
-        <p className="hive-queen__note">
-          {paused
-            ? `${translate(QUEEN_REASON_LABELS[hive?.queen.reason ?? ''] ?? hive?.queen.reason ?? 'лимит провайдера')} · ${formatWakeAt(wakeAtMs, Date.now())}`
-            : queenWorking
-              ? translate(queenActivity)
-              : translate('Координирует агентов и выполняет задачи')}
-        </p>
-        <button
-          type="button"
-          className="hive-queen-card__chat-btn"
-          onClick={() => setHiveChatOpen(true)}
-        >
-          <UiIcon name="message" size={14} />
-          <span>{translate('Написать Еве')}</span>
-        </button>
-      </div>
-    </div>
-  )
-
   const sceneWorld = useMemo<import('@shared/hive-city-map').HoneycombWorldState | undefined>(() => {
     if (!honeycombWorld) return undefined
     const hasLiveHiveWork = proactiveEvolutionEnabled && !paused && (queenWorking || activeAgentsCount > 0)
@@ -3756,7 +3666,6 @@ export function HiveDashboard({
             status={observationStatus}
             world={sceneWorld}
             queenWorking={queenWorking}
-            queenOverlay={queenCenterCard}
             activeAgents={hive?.activeAgents ?? EMPTY_ACTIVE_AGENTS}
             oneShotDispatches
           />
@@ -4015,6 +3924,20 @@ export function HiveDashboard({
             </button>
             <button
               type="button"
+              className={`hive-settings-trigger hive-chat-icon-btn${hiveChatOpen ? ' is-active' : ''}`}
+              aria-label={translate('Написать Еве')}
+              title={translate('Написать Еве')}
+              aria-expanded={hiveChatOpen}
+              aria-controls="hive-chat-drawer"
+              onClick={() => setHiveChatOpen((open) => !open)}
+            >
+              <UiIcon name="message" size={16} />
+              {effectiveActiveApprovals.length > 0 ? (
+                <span className="hive-chat-icon-btn__badge">{effectiveActiveApprovals.length}</span>
+              ) : null}
+            </button>
+            <button
+              type="button"
               className="hive-settings-trigger"
               aria-label={translate('Настройки улья')}
               title={translate('Настройки улья')}
@@ -4067,6 +3990,24 @@ export function HiveDashboard({
                 </div>
               ) : null}
             </dl>
+            {hiveProjects.length > 0 ? (
+              <label className="hive-settings-toggle" htmlFor="hive-world-project-select" data-testid="hive-project-switcher">
+                <span>{translate('Мир проекта:')}</span>
+                <select
+                  id="hive-world-project-select"
+                  aria-label={translate('Выбор проекта Улья')}
+                  value={selectedHiveProject?.projectId ?? ''}
+                  onChange={(event) => setSelectedHiveProjectId(event.target.value)}
+                >
+                  {hiveProjects.map((project) => (
+                    <option key={project.projectId} value={project.projectId}>
+                      {project.name}
+                      {project.attentionCount > 0 ? ` (!${project.attentionCount})` : ''}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ) : null}
             <label className="hive-settings-toggle" htmlFor="queen-autonomy-toggle">
               <span>{translate('Автономность Королевы')}</span>
               <input
