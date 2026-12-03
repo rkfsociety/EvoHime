@@ -1192,7 +1192,9 @@ mod tests {
         assert_eq!(outcome, WorktreeIntegrationOutcome::Integrated);
         assert!(!lease.worktree_root.exists());
         assert_eq!(
-            std::fs::read_to_string(repo.path().join("README.md")).expect("read base readme"),
+            std::fs::read_to_string(repo.path().join("README.md"))
+                .expect("read base readme")
+                .replace("\r\n", "\n"),
             "# updated by hive\n"
         );
         assert_eq!(
