@@ -189,14 +189,20 @@ if (process.argv.includes('--evohime-browser-backend')) {
     })
     lastRepairStatus = repair.status
 
+    let previousConnectionState: ShellState['connection'] | null = null
     client.on('state', (state: ShellState) => {
+      const becameConnected =
+        state.connection === 'connected' && previousConnectionState !== 'connected'
+      previousConnectionState = state.connection
       lastShellState = state
       broadcast({ kind: 'state', state })
       if (state.connection === 'connected' && client instanceof CorePipeClient) {
         writeUpdateHealth(updateHealthFile)
-        // Демон при своём старте сбрасывает автономность Улья; если пользователь
-        // включал её в этой сессии Евы, шелл возвращает выбор после перезапуска Core.
-        scheduleHiveAutonomyRestore(client, log)
+        if (becameConnected) {
+          // Демон при своём старте сбрасывает автономность Улья; если пользователь
+          // включал её в этой сессии Евы, шелл возвращает выбор после перезапуска Core.
+          scheduleHiveAutonomyRestore(client, log)
+        }
       }
     })
     client.on('core-event', (event) => {
