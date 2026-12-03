@@ -687,7 +687,10 @@ async fn run_git(ctx: &ToolContext, args: &[&str]) -> Result<ToolResult, ToolErr
         } else {
             stderr.clone()
         };
-        if message.to_ascii_lowercase().contains("not a git repository") {
+        if message
+            .to_ascii_lowercase()
+            .contains("not a git repository")
+        {
             return Err(ToolError::InvalidInput {
                 tool: args.first().copied().unwrap_or("git").to_string(),
                 message: format!(
