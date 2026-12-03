@@ -3634,7 +3634,6 @@ export function HiveDashboard({
       && (event.eventType !== 'tool.output' || /^(resource not found|tool execution failed|permission denied)/i.test(String(eventBody(event)['output'] ?? '')))),
     observedAt, observedAtMs, 40, true, hiveChatTaskIds, observedAtForHiveEvent, hive?.activeAgents
   ).map((entry) => ({ ...entry, text: entry.text.replace(/ · (?:eva-pulse-[\w-]+|task-[\w-]+)$/, '') }))
-  const activeAgentsCount = hive?.activeAgents.length ?? 0
 
   const activity = useMemo(
     () => rawActivity.filter((entry) => !clearedLogIdSet.has(entry.id)),
