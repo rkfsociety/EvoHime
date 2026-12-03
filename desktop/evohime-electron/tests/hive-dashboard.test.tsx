@@ -235,7 +235,8 @@ describe('hive dashboard', () => {
       />
     )
 
-    expect(await screen.findByRole('heading', { name: 'Улей (Hive)' })).toBeTruthy()
+    expect(await screen.findByRole('region', { name: 'Улей (Hive)' })).toBeTruthy()
+    expect(screen.queryByRole('heading', { name: 'Улей (Hive)' })).toBeNull()
     expect(screen.queryByRole('region', { name: 'Проекты под наблюдением' })).toBeNull()
   })
 
@@ -247,7 +248,7 @@ describe('hive dashboard', () => {
       />
     )
 
-    expect(await screen.findByRole('heading', { name: 'Улей (Hive)' })).toBeTruthy()
+    expect(await screen.findByRole('region', { name: 'Улей (Hive)' })).toBeTruthy()
     expect(screen.getByRole('heading', { name: 'Департаменты улья' })).toBeTruthy()
     expect(screen.getByRole('heading', { name: 'Королева Ева' })).toBeTruthy()
     expect(screen.getByRole('heading', { name: 'Метрики улья' })).toBeTruthy()

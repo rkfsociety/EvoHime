@@ -1115,11 +1115,6 @@ function formatClock(atMs: number): string {
   return at.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })
 }
 
-function agentMonogram(id: string): string {
-  const tail = id.split(/[:\-_/]/).filter(Boolean).at(-1) ?? id
-  return tail.slice(-2).toUpperCase() || 'AI'
-}
-
 const QUEEN_REASON_LABELS: Record<string, string> = {
   provider_minute_cap_reached: 'лимит запросов за минуту достигнут',
   provider_hour_cap_reached: 'лимит запросов за час достигнут',
@@ -1972,6 +1967,7 @@ export function HiveDashboard({
   const [hiveSettingsTab, setHiveSettingsTab] = useState<'projects' | 'providers' | 'limits'>('projects')
   const [hiveChatOpen, setHiveChatOpen] = useState(false)
   const [selectedDepartment, setSelectedDepartment] = useState<string | null>(null)
+  const [agentsViewMode, setAgentsViewMode] = useState<'compact' | 'cards'>('compact')
   const [observedAt, setObservedAt] = useState<ReadonlyMap<string, string>>(() => new Map())
   const [observedAtMs, setObservedAtMs] = useState<ReadonlyMap<string, number>>(() => new Map())
   const logListRef = useRef<HTMLOListElement | null>(null)
@@ -3771,9 +3767,6 @@ export function HiveDashboard({
         <header className="hive-hud-top" ref={hudTopRef}>
           <div className="hive-hud-top__left">
             <div className="hive-hud-top__brand">
-              <p className="hive-console__eyebrow">Hive / Eva</p>
-              <h1>{translate('Улей (Hive)')}</h1>
-              <p className="hive-hud-top__subtitle">{translate('Единый центр управления Ульем и Королевой Евой')}</p>
               <div className="hive-hud-top__dept-summary">
                 <h2>{translate('Департаменты улья')}</h2>
                 <span>
@@ -3789,44 +3782,117 @@ export function HiveDashboard({
             </div>
 
             <section className="hive-hud-agents" aria-label={translate('Активные агенты')}>
-              <div className="hive-panel__head">
-                <h3>{translate('Активные агенты')} ({agentsOnline})</h3>
-                {selectedDepartmentLabel ? (
-                  <button
-                    type="button"
-                    className="hive-filter-chip"
-                    onClick={() => setSelectedDepartment(null)}
-                  >
-                    <span>{translate(selectedDepartmentLabel)}</span>
-                    <span aria-hidden="true">×</span>
-                  </button>
-                ) : null}
+              <div className="hive-panel__head hive-hud-agents__head">
+                <div className="hive-hud-agents__title">
+                  <span
+                    className={`hive-hud-agents__dot${agentsOnline > 0 ? ' is-online' : ''}`}
+                    aria-hidden="true"
+                  />
+                  <h3>{translate('Активные агенты')} ({agentsOnline})</h3>
+                </div>
+                <div className="hive-hud-agents__controls">
+                  {selectedDepartmentLabel ? (
+                    <button
+                      type="button"
+                      className="hive-filter-chip"
+                      onClick={() => setSelectedDepartment(null)}
+                    >
+                      <span>{translate(selectedDepartmentLabel)}</span>
+                      <span aria-hidden="true">×</span>
+                    </button>
+                  ) : null}
+                  <div className="hive-agent-view-switch" role="group" aria-label={translate('Активные агенты')}>
+                    <button
+                      type="button"
+                      className={agentsViewMode === 'compact' ? 'is-active' : undefined}
+                      aria-pressed={agentsViewMode === 'compact'}
+                      onClick={() => setAgentsViewMode('compact')}
+                    >
+                      {translate('Компактный')}
+                    </button>
+                    <button
+                      type="button"
+                      className={agentsViewMode === 'cards' ? 'is-active' : undefined}
+                      aria-pressed={agentsViewMode === 'cards'}
+                      onClick={() => setAgentsViewMode('cards')}
+                    >
+                      {translate('Карточки')}
+                    </button>
+                  </div>
+                </div>
               </div>
               {hiveLoading ? (
                 <ul className="hive-agent-list hive-agent-list--loading" aria-label={translate('Загрузка агентов')}>
                   {[1, 2, 3].map((item) => <li key={item}><HiveSkeleton className="hive-skeleton--avatar" /><HiveSkeleton className="hive-skeleton--agent" /></li>)}
                 </ul>
-              ) : hive && visibleAgents.length > 0 ? (
-                <ul className="hive-agent-list">
-                  {visibleAgents.slice(0, 8).map((agent) => {
-                    const agentLabel = agent.displayName || agent.id || translate(departmentLabel(agent.role)) || 'Агент'
-                    const agentStatus = activeAgentStatusLabel(agent.currentAction)
-                    return (
-                    <li key={agent.id}>
-                      <span className="hive-agent__avatar" aria-hidden="true">{agentMonogram(agentLabel)}</span>
-                      <div className="hive-agent__body">
-                        <div className="hive-agent__topline">
-                          <strong>{agentLabel}</strong>
-                          <span className="hive-role-badge">{translate(departmentLabel(agent.role))}</span>
-                        </div>
-                        {agentStatus ? <small>{translate(agentStatus)}</small> : null}
-                      </div>
-                      <span className="hive-agent__meta">{agent.spawnedSubagents} / {agent.ceiling}</span>
-                    </li>
-                    )
-                  })}
-                </ul>
-              ) : (
+              ) : hive && visibleAgents.length > 0 ? (() => {
+                const displayedAgents = visibleAgents.slice(0, 8)
+                const completedCount = displayedAgents.filter((item) => item.currentAction.trim().toLowerCase() === 'completed').length
+                return (
+                  <>
+                    <ul className={`hive-agent-list${agentsViewMode === 'cards' ? ' hive-agent-list--cards' : ''}`}>
+                      {displayedAgents.map((agent) => {
+                        const agentLabel = agent.displayName || agent.id || translate(departmentLabel(agent.role)) || 'Агент'
+                        const agentStatus = activeAgentStatusLabel(agent.currentAction)
+                        const deptCard = matchDepartmentCard(agent.role)
+                        const tone = deptCard?.key ?? 'default'
+                        const normalizedAction = agent.currentAction.trim().toLowerCase()
+                        const isCompleted = normalizedAction === 'completed'
+                        const isFailed = normalizedAction === 'failed' || normalizedAction === 'rejected' || normalizedAction === 'aborted' || normalizedAction === 'timed out' || normalizedAction === 'cancelled'
+                        const isWorking = !isCompleted && !isFailed
+                        const stateTone = isCompleted ? 'completed' : isFailed ? 'failed' : 'working'
+                        const progressPercent = isCompleted
+                          ? 100
+                          : isFailed
+                            ? 100
+                            : agent.ceiling > 0
+                              ? Math.min(92, Math.max(24, Math.round((agent.spawnedSubagents / agent.ceiling) * 100)))
+                              : 60
+
+                        return (
+                          <li key={agent.id} data-state={stateTone}>
+                            <span className="hive-agent__avatar" data-tone={tone} aria-hidden="true">
+                              <UiIcon name={deptCard?.icon ?? 'activity'} size={13} />
+                            </span>
+                            <div className="hive-agent__body">
+                              <div className="hive-agent__topline">
+                                <strong>{agentLabel}</strong>
+                                <span className="hive-role-badge">{translate(departmentLabel(agent.role))}</span>
+                              </div>
+                              {agentsViewMode === 'cards' ? (
+                                <small>{agentStatus ? translate(agentStatus) : translate(isCompleted ? 'Готово' : 'В работе')}</small>
+                              ) : agentStatus ? (
+                                <small>{translate(agentStatus)}</small>
+                              ) : null}
+                            </div>
+                            <div className="hive-agent__aside">
+                              {isWorking ? (
+                                <span className="hive-agent__eq" aria-hidden="true">
+                                  <i /><i /><i /><i />
+                                </span>
+                              ) : null}
+                              <span className="hive-agent__meta">{agent.spawnedSubagents} / {agent.ceiling}</span>
+                              {agentsViewMode === 'cards' ? (
+                                <span className="hive-agent__state-text">{translate(isCompleted ? 'Готово' : isFailed ? (agentStatus ?? 'ошибка') : 'В работе')}</span>
+                              ) : null}
+                            </div>
+                            <span
+                              className="hive-agent__progress"
+                              data-state={stateTone}
+                              style={{ width: `${progressPercent}%` }}
+                              aria-hidden="true"
+                            />
+                          </li>
+                        )
+                      })}
+                    </ul>
+                    <div className="hive-hud-agents__footer">
+                      <span>{translate('Прогресс:')}</span>
+                      <strong>{completedCount} / {displayedAgents.length}</strong>
+                    </div>
+                  </>
+                )
+              })() : (
                 <p className="hive-empty hive-hud-agents__empty">
                   {selectedDepartment
                     ? translate('В выбранном департаменте активных агентов нет.')
