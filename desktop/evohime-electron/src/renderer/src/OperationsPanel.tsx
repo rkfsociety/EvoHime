@@ -846,12 +846,6 @@ function sameRepositoryPath(left: string, right: string): boolean {
   return a.length > 0 && a === b
 }
 
-/** Percentage of a hive counter against its ceiling, clamped to 0–100. */
-function hivePercent(value: number, ceiling: number): number {
-  if (ceiling <= 0) return 0
-  return Math.max(0, Math.min(100, Math.round((value / ceiling) * 100)))
-}
-
 type HiveRequestLimitsDraft = {
   readonly rpm: number
   readonly rph: number | null
