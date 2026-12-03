@@ -73,6 +73,19 @@ pub struct HiveEventRecord {
     pub created_at_ms: i64,
 }
 
+/// Aggregated token usage for a single model within one Hive route scope.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HiveRouteModelTokens {
+    /// Model identifier from the immutable context ledger, or empty when unknown.
+    pub model: String,
+    /// Total prompt tokens recorded for this model (including cached tokens).
+    pub prompt_tokens: u64,
+    /// Total completion tokens recorded for this model.
+    pub completion_tokens: u64,
+    /// Total cache-read input tokens recorded for this model, clamped to prompt tokens per row.
+    pub cached_prompt_tokens: u64,
+}
+
 /// Minimal request to start a Hive-owned task via the Core coordinator.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HiveTaskDispatchRequest {
@@ -217,6 +230,27 @@ pub trait HiveJournalProvider: Send + Sync {
         start_ms: i64,
         route_scope: &'a str,
     ) -> BoxFuture<'a, Result<u64, HiveContractError>>;
+
+    /// Sums prompt, completion, and cache-read tokens per model for `route_scope` since `start_ms`.
+    fn route_model_tokens_since<'a>(
+        &'a self,
+        start_ms: i64,
+        route_scope: &'a str,
+    ) -> BoxFuture<'a, Result<Vec<HiveRouteModelTokens>, HiveContractError>> {
+        Box::pin(async move {
+            let total = self.route_tokens_since(start_ms, route_scope).await?;
+            if total == 0 {
+                Ok(Vec::new())
+            } else {
+                Ok(vec![HiveRouteModelTokens {
+                    model: String::new(),
+                    prompt_tokens: total,
+                    completion_tokens: 0,
+                    cached_prompt_tokens: 0,
+                }])
+            }
+        })
+    }
 
     /// Records a newly created Hive task worktree lease in durable storage.
     fn register_worktree_lease(&self, request: HiveWorktreeLeaseRequest) -> BoxFuture<'_, ()>;

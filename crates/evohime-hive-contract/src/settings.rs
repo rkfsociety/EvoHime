@@ -143,8 +143,42 @@ pub struct DelegationComplexity {
     pub independent_areas: u32,
 }
 
+fn default_token_multiplier() -> f64 {
+    1.0
+}
+
+/// Token weighting overrides for one model within a Hive provider route.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct HiveModelTokenWeights {
+    /// Multiplier applied to non-cached and output tokens (and base for cached tokens).
+    #[serde(default = "default_token_multiplier", alias = "tokenMultiplier")]
+    pub token_multiplier: f64,
+    /// Multiplier applied to cache-read input tokens relative to normal tokens (`0.0` ignores cache).
+    #[serde(default = "default_token_multiplier", alias = "cacheTokenMultiplier")]
+    pub cache_token_multiplier: f64,
+}
+
+impl Default for HiveModelTokenWeights {
+    fn default() -> Self {
+        Self {
+            token_multiplier: 1.0,
+            cache_token_multiplier: 1.0,
+        }
+    }
+}
+
+impl HiveModelTokenWeights {
+    /// Returns whether both multipliers are finite and within valid bounds.
+    pub fn is_valid(self) -> bool {
+        self.token_multiplier.is_finite()
+            && (0.0..=100.0).contains(&self.token_multiplier)
+            && self.cache_token_multiplier.is_finite()
+            && (0.0..=10.0).contains(&self.cache_token_multiplier)
+    }
+}
+
 /// Per-provider route settings stored for a specific primary or fallback Hive provider.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct HiveProviderRouteSettings {
     /// Optional model override for this provider.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -164,6 +198,9 @@ pub struct HiveProviderRouteSettings {
     /// Whether a token quota was explicitly configured.
     #[serde(default)]
     pub token_quota_configured: bool,
+    /// Per-model token weighting overrides (`token_multiplier`, `cache_token_multiplier`).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub model_token_weights: std::collections::BTreeMap<String, HiveModelTokenWeights>,
 }
 
 /// Safety ceiling for queen-driven sub-agent fan-out.
@@ -376,6 +413,21 @@ impl HiveSettings {
     /// Captures the currently active primary or fallback route settings as a
     /// `HiveProviderRouteSettings` snapshot.
     pub fn active_provider_config(&self, is_fallback: bool) -> HiveProviderRouteSettings {
+        let profile = if is_fallback {
+            self.hive_fallback_provider_profile.as_deref()
+        } else {
+            self.hive_provider_profile.as_deref()
+        };
+        let existing_weights = Self::normalize_provider_config_key(profile, is_fallback)
+            .and_then(|key| {
+                if is_fallback {
+                    self.hive_fallback_provider_configs.get(&key)
+                } else {
+                    self.hive_provider_configs.get(&key)
+                }
+            })
+            .map(|cfg| cfg.model_token_weights.clone())
+            .unwrap_or_default();
         if is_fallback {
             HiveProviderRouteSettings {
                 model: self.hive_fallback_model.clone(),
@@ -384,6 +436,7 @@ impl HiveSettings {
                 quota_reset_utc_midnight: self.hive_fallback_quota_reset_utc_midnight,
                 reset_schedule: self.hive_fallback_reset_schedule,
                 token_quota_configured: self.hive_fallback_token_quota_configured,
+                model_token_weights: existing_weights,
             }
         } else {
             HiveProviderRouteSettings {
@@ -393,6 +446,7 @@ impl HiveSettings {
                 quota_reset_utc_midnight: self.hive_quota_reset_utc_midnight,
                 reset_schedule: self.hive_reset_schedule,
                 token_quota_configured: self.hive_token_quota_configured,
+                model_token_weights: existing_weights,
             }
         }
     }
@@ -418,6 +472,28 @@ impl HiveSettings {
             self.hive_reset_schedule = config.reset_schedule;
             self.hive_token_quota_configured = config.token_quota_configured;
         }
+    }
+
+    /// Returns stored per-model token weights for the active primary or fallback provider.
+    pub fn active_model_token_weights(
+        &self,
+        is_fallback: bool,
+    ) -> std::collections::BTreeMap<String, HiveModelTokenWeights> {
+        let profile = if is_fallback {
+            self.hive_fallback_provider_profile.as_deref()
+        } else {
+            self.hive_provider_profile.as_deref()
+        };
+        Self::normalize_provider_config_key(profile, is_fallback)
+            .and_then(|key| {
+                if is_fallback {
+                    self.hive_fallback_provider_configs.get(&key)
+                } else {
+                    self.hive_provider_configs.get(&key)
+                }
+            })
+            .map(|cfg| cfg.model_token_weights.clone())
+            .unwrap_or_default()
     }
 
     /// Saves the currently active primary or fallback route settings under its
@@ -555,7 +631,17 @@ impl HiveSettings {
             .values()
             .chain(self.hive_fallback_provider_configs.values())
         {
-            if entry.daily_token_quota > 1_000_000_000_000 || !entry.reset_schedule.is_valid() {
+            if entry.daily_token_quota > 1_000_000_000_000
+                || !entry.reset_schedule.is_valid()
+                || entry.model_token_weights.len() > 64
+                || entry.model_token_weights.iter().any(|(model, weights)| {
+                    model.is_empty()
+                        || model.chars().count() > 128
+                        || model.contains('\0')
+                        || model.chars().any(char::is_whitespace)
+                        || !weights.is_valid()
+                })
+            {
                 return Err(HiveSettingsError::InvalidProviderLimit);
             }
         }

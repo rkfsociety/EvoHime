@@ -781,6 +781,8 @@ export interface ModelRateLimitSettings {
   readonly resetTimeMinutes?: number
   readonly resetUtcOffsetHours?: number
   readonly pricing?: ModelPricingSettings
+  readonly tokenMultiplier?: number | null
+  readonly cacheTokenMultiplier?: number | null
 }
 
 export type ProviderModelRateLimits = Readonly<Record<string, ModelRateLimitSettings>>

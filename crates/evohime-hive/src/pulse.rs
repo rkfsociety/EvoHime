@@ -1188,16 +1188,49 @@ async fn hive_route_quota_exhausted(
     route: &str,
     quota: u64,
     reset_utc_midnight: bool,
+    model_weights: &std::collections::BTreeMap<
+        String,
+        evohime_hive_contract::settings::HiveModelTokenWeights,
+    >,
 ) -> bool {
     if quota == 0 {
         return false;
     }
     let now_ms = now_millis();
     let start_ms = quota_window_start_ms(now_ms, reset_utc_midnight);
+    let has_custom_weights = model_weights.values().any(|w| {
+        (w.token_multiplier - 1.0).abs() > f64::EPSILON
+            || (w.cache_token_multiplier - 1.0).abs() > f64::EPSILON
+    });
+    if !has_custom_weights {
+        return journal
+            .route_tokens_since(start_ms, route)
+            .await
+            .is_ok_and(|used| used >= quota);
+    }
+    let wildcard = model_weights.get("*");
     journal
-        .route_tokens_since(start_ms, route)
+        .route_model_tokens_since(start_ms, route)
         .await
-        .is_ok_and(|used| used >= quota)
+        .is_ok_and(|rows| {
+            let used = rows.into_iter().fold(0u64, |acc, row| {
+                let w = model_weights
+                    .get(&row.model)
+                    .or(wildcard)
+                    .copied()
+                    .unwrap_or_default();
+                let weights = evohime_model_gateway::TokenQuotaWeights {
+                    token_multiplier: w.token_multiplier,
+                    cache_token_multiplier: w.cache_token_multiplier,
+                };
+                acc.saturating_add(weights.weighted_tokens(
+                    row.prompt_tokens,
+                    row.completion_tokens,
+                    row.cached_prompt_tokens,
+                ))
+            });
+            used >= quota
+        })
 }
 
 fn next_wake_at(interval: Duration) -> Option<i64> {
@@ -1723,6 +1756,20 @@ impl ObservationProbe for JournalObservationProbe {
                     settings.hive_fallback_provider_limits,
                     settings.hive_fallback_daily_token_quota,
                     settings.fallback_reset_schedule(),
+                );
+                config.apply_hive_route_model_weights(
+                    "hive",
+                    settings
+                        .active_model_token_weights(false)
+                        .into_iter()
+                        .map(|(m, w)| (m, w.token_multiplier, w.cache_token_multiplier)),
+                );
+                config.apply_hive_route_model_weights(
+                    "hive_fallback",
+                    settings
+                        .active_model_token_weights(true)
+                        .into_iter()
+                        .map(|(m, w)| (m, w.token_multiplier, w.cache_token_multiplier)),
                 );
             }
             let observation = observation::build_hive_observation_for_hive(
@@ -2356,6 +2403,7 @@ impl CoordinatorObservationTaskSink {
                     "hive",
                     settings.hive_daily_token_quota,
                     settings.hive_quota_reset_utc_midnight,
+                    &settings.active_model_token_weights(false),
                 )
                 .await
                 {
@@ -2383,6 +2431,13 @@ impl CoordinatorObservationTaskSink {
                             settings.hive_provider_limits,
                             settings.hive_daily_token_quota,
                             settings.hive_quota_reset_utc_midnight,
+                        );
+                        config.apply_hive_route_model_weights(
+                            "hive",
+                            settings
+                                .active_model_token_weights(false)
+                                .into_iter()
+                                .map(|(m, w)| (m, w.token_multiplier, w.cache_token_multiplier)),
                         );
                     }
                     preferred_route_hint =
@@ -2430,6 +2485,7 @@ impl CoordinatorObservationTaskSink {
                     "hive_fallback",
                     settings.hive_fallback_daily_token_quota,
                     settings.hive_fallback_quota_reset_utc_midnight,
+                    &settings.active_model_token_weights(true),
                 )
                 .await
                 {
@@ -2458,6 +2514,13 @@ impl CoordinatorObservationTaskSink {
                     settings.hive_fallback_provider_limits,
                     settings.hive_fallback_daily_token_quota,
                     settings.hive_fallback_quota_reset_utc_midnight,
+                );
+                config.apply_hive_route_model_weights(
+                    "hive_fallback",
+                    settings
+                        .active_model_token_weights(true)
+                        .into_iter()
+                        .map(|(m, w)| (m, w.token_multiplier, w.cache_token_multiplier)),
                 );
             }
             let route_name = observation::hive_fallback_route_name(Some(&config), fallback_profile)

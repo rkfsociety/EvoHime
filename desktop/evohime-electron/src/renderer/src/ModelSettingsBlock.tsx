@@ -130,6 +130,8 @@ export interface ModelLimitDraft {
   readonly peakInputUsdPer1M: string
   readonly peakCachedInputUsdPer1M: string
   readonly peakOutputUsdPer1M: string
+  readonly tokenMultiplier: string
+  readonly cacheTokenMultiplier: string
 }
 
 export interface ModelSettingsBlockProps {
@@ -335,6 +337,39 @@ export function ModelSettingsBlock({
                   />
                 </label>
               </div>
+
+              {trimmedModel !== '*' ? (
+                <div className="provider-form__grid">
+                  <label htmlFor={`provider-token-multiplier-${entry.key}`}>
+                    {translate('Множитель токенов (1 = 100%, 0.2 = 20%)')}
+                    <input
+                      id={`provider-token-multiplier-${entry.key}`}
+                      type="number"
+                      min={0}
+                      max={100}
+                      step="any"
+                      placeholder="1"
+                      value={entry.tokenMultiplier}
+                      onChange={(event) => onUpdateEntry(entry.key, { tokenMultiplier: event.target.value })}
+                      disabled={busy}
+                    />
+                  </label>
+                  <label htmlFor={`provider-cache-multiplier-${entry.key}`}>
+                    {translate('Учёт кэша (0 = не учитывать, 1 = 100%)')}
+                    <input
+                      id={`provider-cache-multiplier-${entry.key}`}
+                      type="number"
+                      min={0}
+                      max={10}
+                      step="any"
+                      placeholder="1"
+                      value={entry.cacheTokenMultiplier}
+                      onChange={(event) => onUpdateEntry(entry.key, { cacheTokenMultiplier: event.target.value })}
+                      disabled={busy}
+                    />
+                  </label>
+                </div>
+              ) : null}
 
               {supportsExtendedModelSpecs && trimmedModel !== '*' ? (
                 <>

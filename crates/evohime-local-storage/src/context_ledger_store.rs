@@ -60,6 +60,19 @@ pub struct DailyModelUsage {
     pub recorded_at: i64,
 }
 
+/// Aggregated token usage for a single model within one route scope.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RouteModelTokens {
+    /// Model identifier from the immutable context ledger, or empty when unknown.
+    pub model: String,
+    /// Total prompt tokens recorded for this model (including cached tokens).
+    pub prompt_tokens: u64,
+    /// Total completion tokens recorded for this model.
+    pub completion_tokens: u64,
+    /// Total cache-read input tokens recorded for this model, clamped to prompt tokens per row.
+    pub cached_prompt_tokens: u64,
+}
+
 /// Durable progress and result metadata for one context compaction operation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CompactionOperation {
@@ -485,6 +498,40 @@ impl<'a> ContextLedgerStore<'a> {
             |row| row.get(0),
         )?;
         Ok(u64::try_from(total.max(0)).unwrap_or(0))
+    }
+
+    /// Sums prompt, completion, and cache-read tokens per model for one route scope.
+    ///
+    /// Rows are grouped by the model recorded on their immutable context ledger
+    /// entry so callers can apply per-model and cache token multipliers.
+    pub fn route_model_tokens_since(
+        &self,
+        start_ms: i64,
+        route_scope: &str,
+    ) -> Result<Vec<RouteModelTokens>, StorageError> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT COALESCE(ledger.model, ''),
+                    COALESCE(SUM(usage.actual_prompt_tokens), 0),
+                    COALESCE(SUM(usage.actual_completion_tokens), 0),
+                    COALESCE(SUM(MIN(COALESCE(usage.cache_read_input_tokens, 0), usage.actual_prompt_tokens)), 0)
+             FROM context_ledger_usage AS usage
+             LEFT JOIN context_ledger AS ledger ON ledger.id = usage.ledger_id
+             WHERE usage.route_scope = ?1
+               AND usage.recorded_at >= ?2
+             GROUP BY COALESCE(ledger.model, '')",
+        )?;
+        let rows = statement.query_map(rusqlite::params![route_scope, start_ms], |row| {
+            let prompt: i64 = row.get(1)?;
+            let completion: i64 = row.get(2)?;
+            let cached: i64 = row.get(3)?;
+            Ok(RouteModelTokens {
+                model: row.get(0)?,
+                prompt_tokens: u64::try_from(prompt.max(0)).unwrap_or(0),
+                completion_tokens: u64::try_from(completion.max(0)).unwrap_or(0),
+                cached_prompt_tokens: u64::try_from(cached.max(0)).unwrap_or(0),
+            })
+        })?;
+        Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
     /// Регистрация ссылки receipt из 03.4. Записи с неэкспортированным receipt

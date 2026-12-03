@@ -29,6 +29,28 @@ impl evohime_model_router::EvidenceJournal for crate::EventJournal {
             route_scope,
         ))
     }
+
+    fn route_model_tokens_since<'a>(
+        &'a self,
+        start_ms: i64,
+        route_scope: &'a str,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<
+                    Output = Result<
+                        Vec<evohime_local_storage::context_ledger_store::RouteModelTokens>,
+                        evohime_local_storage::StorageError,
+                    >,
+                > + Send
+                + 'a,
+        >,
+    > {
+        Box::pin(crate::EventJournal::route_model_tokens_since(
+            self,
+            start_ms,
+            route_scope,
+        ))
+    }
 }
 
 #[cfg(test)]

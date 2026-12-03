@@ -293,6 +293,16 @@ function normalizeModelRate(value: unknown): ModelRateLimitSettings | null {
     resetUtcOffsetHours !== undefined
     && (typeof resetUtcOffsetHours !== 'number' || !Number.isInteger(resetUtcOffsetHours) || resetUtcOffsetHours < -12 || resetUtcOffsetHours > 14)
   ) return null
+  const tokenMultiplier = value['tokenMultiplier'] ?? value['token_multiplier']
+  if (
+    tokenMultiplier !== undefined && tokenMultiplier !== null
+    && (typeof tokenMultiplier !== 'number' || !Number.isFinite(tokenMultiplier) || tokenMultiplier < 0 || tokenMultiplier > 100)
+  ) return null
+  const cacheTokenMultiplier = value['cacheTokenMultiplier'] ?? value['cache_token_multiplier']
+  if (
+    cacheTokenMultiplier !== undefined && cacheTokenMultiplier !== null
+    && (typeof cacheTokenMultiplier !== 'number' || !Number.isFinite(cacheTokenMultiplier) || cacheTokenMultiplier < 0 || cacheTokenMultiplier > 10)
+  ) return null
   return {
     ...result,
     ...(concurrencyLimit !== undefined ? { concurrencyLimit } : {}),
@@ -305,7 +315,9 @@ function normalizeModelRate(value: unknown): ModelRateLimitSettings | null {
     ...(quotaResetUtcMidnight !== undefined ? { quotaResetUtcMidnight } : {}),
     ...(resetScheduleEnabled !== undefined ? { resetScheduleEnabled } : {}),
     ...(resetTimeMinutes !== undefined ? { resetTimeMinutes } : {}),
-    ...(resetUtcOffsetHours !== undefined ? { resetUtcOffsetHours } : {})
+    ...(resetUtcOffsetHours !== undefined ? { resetUtcOffsetHours } : {}),
+    ...(tokenMultiplier !== undefined ? { tokenMultiplier: tokenMultiplier as number | null } : {}),
+    ...(cacheTokenMultiplier !== undefined ? { cacheTokenMultiplier: cacheTokenMultiplier as number | null } : {})
   }
 }
 export function normalizeModelRateLimits(value: unknown): ProviderModelRateLimits | null {

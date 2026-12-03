@@ -395,6 +395,11 @@ const DEFAULT_HIVE_PROJECT_PERMISSIONS: HiveProjectPermissionsView = {
   allow_autonomous_pulse: false
 }
 
+interface HiveModelTokenWeightsView {
+  readonly token_multiplier: number
+  readonly cache_token_multiplier: number
+}
+
 interface HiveProviderRouteSettingsView {
   readonly model: string | null
   readonly limits: ProviderLimits
@@ -402,6 +407,7 @@ interface HiveProviderRouteSettingsView {
   readonly quotaResetUtcMidnight: boolean
   readonly resetSchedule: LimitResetSchedule
   readonly tokenQuotaConfigured: boolean
+  readonly modelTokenWeights?: Readonly<Record<string, HiveModelTokenWeightsView>>
 }
 
 /** Normalized view of the independent `hive.observation_status` projection. */
@@ -540,6 +546,21 @@ function parseHiveState(event: { readonly payload: string } | undefined): HiveSt
       const entry = entryRaw as Record<string, unknown>
       const reset = record(entry['reset_schedule'])
       const quotaResetUtcMidnight = entry['quota_reset_utc_midnight'] === true
+      const rawWeights = record(entry['model_token_weights'])
+      const modelTokenWeights: Record<string, HiveModelTokenWeightsView> = {}
+      for (const [modelName, weightRaw] of Object.entries(rawWeights)) {
+        const trimmedModel = modelName.trim()
+        const wRec = record(weightRaw)
+        const tokenMult = typeof wRec['token_multiplier'] === 'number' && Number.isFinite(wRec['token_multiplier'])
+          ? wRec['token_multiplier']
+          : 1
+        const cacheMult = typeof wRec['cache_token_multiplier'] === 'number' && Number.isFinite(wRec['cache_token_multiplier'])
+          ? wRec['cache_token_multiplier']
+          : 1
+        if (trimmedModel.length > 0 && tokenMult >= 0 && tokenMult <= 100 && cacheMult >= 0 && cacheMult <= 10) {
+          modelTokenWeights[trimmedModel] = { token_multiplier: tokenMult, cache_token_multiplier: cacheMult }
+        }
+      }
       result[key] = {
         model: typeof entry['model'] === 'string' && entry['model'].trim().length > 0
           ? entry['model'].trim().slice(0, 128)
@@ -559,7 +580,8 @@ function parseHiveState(event: { readonly payload: string } | undefined): HiveSt
             ? Math.max(-12, Math.min(14, reset['utc_offset_hours']))
             : 0
         },
-        tokenQuotaConfigured: entry['token_quota_configured'] === true
+        tokenQuotaConfigured: entry['token_quota_configured'] === true,
+        ...(Object.keys(modelTokenWeights).length > 0 ? { modelTokenWeights } : {})
       }
     }
     return result
@@ -868,22 +890,32 @@ function hiveResetDraftFromStored(schedule: LimitResetSchedule): HiveResetSchedu
 function HiveRequestLimitsEditor({
   title,
   prefix,
+  modelLabel,
   limits,
   quota,
+  tokenMultiplier,
+  cacheTokenMultiplier,
   resetSchedule,
   disabled,
   onLimitsChange,
   onQuotaChange,
+  onTokenMultiplierChange,
+  onCacheTokenMultiplierChange,
   onResetScheduleChange
 }: {
   readonly title: string
   readonly prefix: 'hive-primary' | 'hive-fallback'
+  readonly modelLabel: string
   readonly limits: HiveRequestLimitsDraft
   readonly quota: string
+  readonly tokenMultiplier: string
+  readonly cacheTokenMultiplier: string
   readonly resetSchedule: HiveResetScheduleDraft
   readonly disabled: boolean
   readonly onLimitsChange: (limits: HiveRequestLimitsDraft) => void
   readonly onQuotaChange: (quota: string) => void
+  readonly onTokenMultiplierChange: (value: string) => void
+  readonly onCacheTokenMultiplierChange: (value: string) => void
   readonly onResetScheduleChange: (schedule: HiveResetScheduleDraft) => void
 }): React.JSX.Element {
   return (
@@ -924,6 +956,36 @@ function HiveRequestLimitsEditor({
           onChange={(event) => onQuotaChange(event.target.value)}
         />
       </label>
+      <div className="provider-form__grid">
+        <label htmlFor={`${prefix}-token-multiplier`}>
+          {translate('Множитель токенов')} ({modelLabel})
+          <input
+            id={`${prefix}-token-multiplier`}
+            type="number"
+            min={0}
+            max={100}
+            step="any"
+            placeholder="1"
+            value={tokenMultiplier}
+            disabled={disabled}
+            onChange={(event) => onTokenMultiplierChange(event.target.value)}
+          />
+        </label>
+        <label htmlFor={`${prefix}-cache-multiplier`}>
+          {translate('Учёт кэша (0–1)')}
+          <input
+            id={`${prefix}-cache-multiplier`}
+            type="number"
+            min={0}
+            max={10}
+            step="any"
+            placeholder="1"
+            value={cacheTokenMultiplier}
+            disabled={disabled}
+            onChange={(event) => onCacheTokenMultiplierChange(event.target.value)}
+          />
+        </label>
+      </div>
       <LimitResetScheduleFields
         idPrefix={prefix}
         enabled={resetSchedule.enabled}
@@ -1951,6 +2013,10 @@ export function HiveDashboard({
   const [hiveFallbackLimitsDraft, setHiveFallbackLimitsDraft] = useState<HiveRequestLimitsDraft>({ rpm: 0, rph: null, rp4h: null, rpd: null })
   const [hivePrimaryQuotaDraft, setHivePrimaryQuotaDraft] = useState('0')
   const [hiveFallbackQuotaDraft, setHiveFallbackQuotaDraft] = useState('0')
+  const [hivePrimaryTokenMultiplierDraft, setHivePrimaryTokenMultiplierDraft] = useState('')
+  const [hivePrimaryCacheMultiplierDraft, setHivePrimaryCacheMultiplierDraft] = useState('')
+  const [hiveFallbackTokenMultiplierDraft, setHiveFallbackTokenMultiplierDraft] = useState('')
+  const [hiveFallbackCacheMultiplierDraft, setHiveFallbackCacheMultiplierDraft] = useState('')
   const [hivePrimaryResetDraft, setHivePrimaryResetDraft] = useState<HiveResetScheduleDraft>({ enabled: false, resetTime: '00:00', utcOffsetHours: 0 })
   const [hiveFallbackResetDraft, setHiveFallbackResetDraft] = useState<HiveResetScheduleDraft>({ enabled: false, resetTime: '00:00', utcOffsetHours: 0 })
   const [hiveMaxContextDraft, setHiveMaxContextDraft] = useState('0')
@@ -2165,6 +2231,14 @@ export function HiveDashboard({
         savedPrimaryProviderConfig?.resetSchedule ?? { enabled: false, time_minutes: 0, utc_offset_hours: 0 }
       )
     )
+    const primaryWeightKey = configuredModel || '*'
+    const primaryWeights = savedPrimaryProviderConfig?.modelTokenWeights?.[primaryWeightKey]
+    setHivePrimaryTokenMultiplierDraft(
+      primaryWeights && primaryWeights.token_multiplier !== 1 ? String(primaryWeights.token_multiplier) : ''
+    )
+    setHivePrimaryCacheMultiplierDraft(
+      primaryWeights && primaryWeights.cache_token_multiplier !== 1 ? String(primaryWeights.cache_token_multiplier) : ''
+    )
   }, [Boolean(hive), effectiveHiveProvider, savedPrimaryConfigKey])
   const activeSnapshotFallbackProfile = (hive?.hiveFallbackProviderProfile ?? '').trim().toLowerCase()
   const savedFallbackProviderConfig: HiveProviderRouteSettingsView | null = hive && effectiveHiveFallbackProvider.length > 0
@@ -2197,6 +2271,14 @@ export function HiveDashboard({
       hiveResetDraftFromStored(
         savedFallbackProviderConfig?.resetSchedule ?? { enabled: false, time_minutes: 0, utc_offset_hours: 0 }
       )
+    )
+    const fallbackWeightKey = configuredModel || '*'
+    const fallbackWeights = savedFallbackProviderConfig?.modelTokenWeights?.[fallbackWeightKey]
+    setHiveFallbackTokenMultiplierDraft(
+      fallbackWeights && fallbackWeights.token_multiplier !== 1 ? String(fallbackWeights.token_multiplier) : ''
+    )
+    setHiveFallbackCacheMultiplierDraft(
+      fallbackWeights && fallbackWeights.cache_token_multiplier !== 1 ? String(fallbackWeights.cache_token_multiplier) : ''
     )
   }, [Boolean(hive), effectiveHiveFallbackProvider, savedFallbackConfigKey])
   useEffect(() => {
@@ -2930,6 +3012,46 @@ export function HiveDashboard({
       setHiveLimitsError('Размер контекста и порог сжатия Улья должны быть целыми числами от 0 до 1000000000.')
       return
     }
+    const buildWeightsMap = (
+      existing: Readonly<Record<string, HiveModelTokenWeightsView>> | undefined,
+      modelKey: string,
+      rawTokenMult: string,
+      rawCacheMult: string
+    ): Record<string, HiveModelTokenWeightsView> | null => {
+      const tokenStr = rawTokenMult.trim().replace(',', '.')
+      const cacheStr = rawCacheMult.trim().replace(',', '.')
+      const tokenMult = tokenStr.length > 0 ? Number(tokenStr) : 1
+      const cacheMult = cacheStr.length > 0 ? Number(cacheStr) : 1
+      if (!Number.isFinite(tokenMult) || tokenMult < 0 || tokenMult > 100
+        || !Number.isFinite(cacheMult) || cacheMult < 0 || cacheMult > 10) {
+        return null
+      }
+      const next: Record<string, HiveModelTokenWeightsView> = { ...(existing ?? {}) }
+      if (tokenMult === 1 && cacheMult === 1) {
+        delete next[modelKey]
+      } else {
+        next[modelKey] = { token_multiplier: tokenMult, cache_token_multiplier: cacheMult }
+      }
+      return next
+    }
+    const primaryWeightKey = hiveModelDraft.trim() || savedPrimaryProviderConfig?.model?.trim() || '*'
+    const fallbackWeightKey = hiveFallbackModelDraft.trim() || savedFallbackProviderConfig?.model?.trim() || '*'
+    const primaryModelWeights = buildWeightsMap(
+      savedPrimaryProviderConfig?.modelTokenWeights,
+      primaryWeightKey,
+      hivePrimaryTokenMultiplierDraft,
+      hivePrimaryCacheMultiplierDraft
+    )
+    const fallbackModelWeights = buildWeightsMap(
+      savedFallbackProviderConfig?.modelTokenWeights,
+      fallbackWeightKey,
+      hiveFallbackTokenMultiplierDraft,
+      hiveFallbackCacheMultiplierDraft
+    )
+    if (primaryModelWeights === null || fallbackModelWeights === null) {
+      setHiveLimitsError('Множитель токенов должен быть от 0 до 100, а учёт кэша — от 0 до 10.')
+      return
+    }
     setHiveLimitsBusy(true)
     setHiveLimitsError(null)
     setHiveLimitsSaved(false)
@@ -2954,7 +3076,9 @@ export function HiveDashboard({
         primary_quota_reset_utc_midnight: primaryResetSchedule.enabled,
         fallback_quota_reset_utc_midnight: fallbackResetSchedule.enabled,
         primary_reset_schedule: primaryResetSchedule,
-        fallback_reset_schedule: fallbackResetSchedule
+        fallback_reset_schedule: fallbackResetSchedule,
+        primary_model_token_weights: primaryModelWeights,
+        fallback_model_token_weights: fallbackModelWeights
       })
       const maxContextOutcome = await api.invoke('core.setHiveSetting', {
         key: 'hive_max_context_tokens',
@@ -2985,7 +3109,28 @@ export function HiveDashboard({
       setHiveLimitsError('Не удалось сохранить лимиты Улья: Core не ответил.')
       setHiveLimitsBusy(false)
     }
-  }, [api, effectiveHiveFallbackProvider, effectiveHiveProvider, hiveContextCompressionDraft, hiveFallbackLimitsDraft, hiveFallbackQuotaDraft, hiveFallbackResetDraft, hiveMaxContextDraft, hivePrimaryLimitsDraft, hivePrimaryQuotaDraft, hivePrimaryResetDraft, requestSnapshot])
+  }, [
+    api,
+    effectiveHiveFallbackProvider,
+    effectiveHiveProvider,
+    hiveContextCompressionDraft,
+    hiveFallbackCacheMultiplierDraft,
+    hiveFallbackLimitsDraft,
+    hiveFallbackModelDraft,
+    hiveFallbackQuotaDraft,
+    hiveFallbackResetDraft,
+    hiveFallbackTokenMultiplierDraft,
+    hiveMaxContextDraft,
+    hiveModelDraft,
+    hivePrimaryCacheMultiplierDraft,
+    hivePrimaryLimitsDraft,
+    hivePrimaryQuotaDraft,
+    hivePrimaryResetDraft,
+    hivePrimaryTokenMultiplierDraft,
+    requestSnapshot,
+    savedFallbackProviderConfig,
+    savedPrimaryProviderConfig
+  ])
 
   const toggleProactiveEvolution = useCallback(async (nextEnabled: boolean): Promise<void> => {
     if (!api) return
@@ -4728,23 +4873,33 @@ export function HiveDashboard({
                       <HiveRequestLimitsEditor
                         title="Лимиты основного маршрута Улья"
                         prefix="hive-primary"
+                        modelLabel={hiveModelDraft.trim() || savedPrimaryProviderConfig?.model?.trim() || translate('по умолчанию')}
                         limits={hivePrimaryLimitsDraft}
                         quota={hivePrimaryQuotaDraft}
+                        tokenMultiplier={hivePrimaryTokenMultiplierDraft}
+                        cacheTokenMultiplier={hivePrimaryCacheMultiplierDraft}
                         resetSchedule={hivePrimaryResetDraft}
                         disabled={!connected || hiveLimitsBusy}
                         onLimitsChange={setHivePrimaryLimitsDraft}
                         onQuotaChange={setHivePrimaryQuotaDraft}
+                        onTokenMultiplierChange={setHivePrimaryTokenMultiplierDraft}
+                        onCacheTokenMultiplierChange={setHivePrimaryCacheMultiplierDraft}
                         onResetScheduleChange={setHivePrimaryResetDraft}
                       />
                       <HiveRequestLimitsEditor
                         title="Лимиты резервного маршрута Улья"
                         prefix="hive-fallback"
+                        modelLabel={hiveFallbackModelDraft.trim() || savedFallbackProviderConfig?.model?.trim() || translate('по умолчанию')}
                         limits={hiveFallbackLimitsDraft}
                         quota={hiveFallbackQuotaDraft}
+                        tokenMultiplier={hiveFallbackTokenMultiplierDraft}
+                        cacheTokenMultiplier={hiveFallbackCacheMultiplierDraft}
                         resetSchedule={hiveFallbackResetDraft}
                         disabled={!connected || hiveLimitsBusy}
                         onLimitsChange={setHiveFallbackLimitsDraft}
                         onQuotaChange={setHiveFallbackQuotaDraft}
+                        onTokenMultiplierChange={setHiveFallbackTokenMultiplierDraft}
+                        onCacheTokenMultiplierChange={setHiveFallbackCacheMultiplierDraft}
                         onResetScheduleChange={setHiveFallbackResetDraft}
                       />
                     </div>

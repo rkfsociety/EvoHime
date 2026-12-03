@@ -997,6 +997,43 @@ impl HiveJournalProvider for RealIpcJournalProvider {
         })
     }
 
+    fn route_model_tokens_since<'a>(
+        &'a self,
+        start_ms: i64,
+        route_scope: &'a str,
+    ) -> BoxFuture<'a, Result<Vec<evohime_hive_contract::HiveRouteModelTokens>, HiveContractError>>
+    {
+        Box::pin(async move {
+            let response = self
+                .client
+                .get_hive_model_usage(generated::GetHiveModelUsageCommand {
+                    schema_version: 1,
+                    request_id: uuid::Uuid::new_v4().to_string(),
+                    operation: "route_model_tokens".into(),
+                    provider: String::new(),
+                    model: String::new(),
+                    route_scope: route_scope.to_owned(),
+                    start_ms,
+                    now_ms: 0,
+                    minute_window_ms: 0,
+                    hour_window_ms: 0,
+                    day_window_ms: 0,
+                })
+                .await?;
+            serde_json::from_value(
+                response
+                    .get("models")
+                    .cloned()
+                    .unwrap_or(serde_json::Value::Array(Vec::new())),
+            )
+            .map_err(|error| {
+                HiveContractError::Serialization(format!(
+                    "failed to decode HiveRouteModelTokens list: {error}"
+                ))
+            })
+        })
+    }
+
     fn register_worktree_lease(&self, request: HiveWorktreeLeaseRequest) -> BoxFuture<'_, ()> {
         Box::pin(async move {
             if let Err(error) = self
@@ -2176,6 +2213,20 @@ async fn build_hive_state_snapshot_in_daemon(
             settings.hive_fallback_provider_limits,
             settings.hive_fallback_daily_token_quota,
             settings.fallback_reset_schedule(),
+        );
+        config.apply_hive_route_model_weights(
+            "hive",
+            settings
+                .active_model_token_weights(false)
+                .into_iter()
+                .map(|(m, w)| (m, w.token_multiplier, w.cache_token_multiplier)),
+        );
+        config.apply_hive_route_model_weights(
+            "hive_fallback",
+            settings
+                .active_model_token_weights(true)
+                .into_iter()
+                .map(|(m, w)| (m, w.token_multiplier, w.cache_token_multiplier)),
         );
     }
     let mut observation = evohime_hive::observation::build_hive_observation_for_hive(

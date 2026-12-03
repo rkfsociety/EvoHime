@@ -231,15 +231,10 @@ pub async fn build_hive_observation_for_hive(
     if let Some(quota) = route.daily_token_quota {
         observation.daily_token_quota = Some(quota);
         observation.quota_reset_utc_midnight = route.quota_reset_utc_midnight;
-        if let Ok(used) = journal
-            .route_tokens_since(
-                route
-                    .effective_reset_schedule()
-                    .window_start_ms(observation.now_ms),
-                &route_name,
-            )
-            .await
-        {
+        let start_ms = route
+            .effective_reset_schedule()
+            .window_start_ms(observation.now_ms);
+        if let Ok(used) = route_tokens_used(journal, route, start_ms, &route_name).await {
             observation.daily_tokens_used = used;
         }
     }
@@ -292,13 +287,10 @@ pub async fn build_hive_observation_for_hive(
             if !fb_model.is_empty() {
                 observation.fallback_model = Some(fb_model.to_owned());
             }
-            let used = journal
-                .route_tokens_since(
-                    fallback_route
-                        .effective_reset_schedule()
-                        .window_start_ms(observation.now_ms),
-                    "hive_fallback",
-                )
+            let fb_start_ms = fallback_route
+                .effective_reset_schedule()
+                .window_start_ms(observation.now_ms);
+            let used = route_tokens_used(journal, fallback_route, fb_start_ms, "hive_fallback")
                 .await
                 .unwrap_or(0);
             observation.fallback_tokens_used = used;
@@ -312,6 +304,27 @@ pub async fn build_hive_observation_for_hive(
     }
 
     observation
+}
+
+async fn route_tokens_used(
+    journal: &dyn HiveJournalProvider,
+    route: &evohime_model_gateway::config::ModelRouteConfig,
+    start_ms: i64,
+    route_scope: &str,
+) -> Result<u64, evohime_hive_contract::HiveContractError> {
+    if route.has_custom_token_weights() {
+        let rows = journal.route_model_tokens_since(start_ms, route_scope).await?;
+        Ok(rows.into_iter().fold(0u64, |acc, row| {
+            acc.saturating_add(route.weight_model_tokens(
+                &row.model,
+                row.prompt_tokens,
+                row.completion_tokens,
+                row.cached_prompt_tokens,
+            ))
+        }))
+    } else {
+        journal.route_tokens_since(start_ms, route_scope).await
+    }
 }
 
 /// Replays the bounded child projection window.

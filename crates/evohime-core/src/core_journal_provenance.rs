@@ -363,6 +363,20 @@ impl EventJournal {
         store.route_tokens_since(start_ms, route_scope)
     }
 
+    /// Sums prompt, completion, and cache-read tokens per model for one route scope.
+    pub async fn route_model_tokens_since(
+        &self,
+        start_ms: i64,
+        route_scope: &str,
+    ) -> Result<Vec<evohime_local_storage::context_ledger_store::RouteModelTokens>, StorageError>
+    {
+        let database = self.database.lock().await;
+        let store = evohime_local_storage::context_ledger_store::ContextLedgerStore::new(
+            database.connection(),
+        )?;
+        store.route_model_tokens_since(start_ms, route_scope)
+    }
+
     /// Bounded projection ledger задачи для UI (этап 01.5).
     pub async fn context_ledger_projection(
         &self,

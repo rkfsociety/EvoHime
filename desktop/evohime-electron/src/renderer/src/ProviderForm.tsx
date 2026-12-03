@@ -127,7 +127,9 @@ function createEmptyModelLimitDraft(modelId: string, nextKey: () => string): Mod
     outputUsdPer1M: '0',
     peakInputUsdPer1M: '0',
     peakCachedInputUsdPer1M: '0',
-    peakOutputUsdPer1M: '0'
+    peakOutputUsdPer1M: '0',
+    tokenMultiplier: '',
+    cacheTokenMultiplier: ''
   }
 }
 
@@ -177,7 +179,13 @@ function buildModelLimitDrafts(
         outputUsdPer1M: String(settings.pricing?.outputUsdPer1M ?? 0),
         peakInputUsdPer1M: String(settings.pricing?.peakInputUsdPer1M ?? 0),
         peakCachedInputUsdPer1M: String(settings.pricing?.peakCachedInputUsdPer1M ?? 0),
-        peakOutputUsdPer1M: String(settings.pricing?.peakOutputUsdPer1M ?? 0)
+        peakOutputUsdPer1M: String(settings.pricing?.peakOutputUsdPer1M ?? 0),
+        tokenMultiplier: settings.tokenMultiplier !== undefined && settings.tokenMultiplier !== null
+          ? String(settings.tokenMultiplier)
+          : '',
+        cacheTokenMultiplier: settings.cacheTokenMultiplier !== undefined && settings.cacheTokenMultiplier !== null
+          ? String(settings.cacheTokenMultiplier)
+          : ''
       })
     }
   }
@@ -569,11 +577,33 @@ export function ProviderForm({ connection = 'starting', events = [] }: ProviderF
           }
           resetTimeMinutes = parsedTime
         }
+        let tokenMultiplier: number | undefined
+        let cacheTokenMultiplier: number | undefined
+        if (trimmedModel !== '*') {
+          const rawMult = entry.tokenMultiplier.trim().replace(',', '.')
+          if (rawMult.length > 0) {
+            const parsedMult = Number(rawMult)
+            if (!Number.isFinite(parsedMult) || parsedMult < 0 || parsedMult > 100) {
+              setStatus({ kind: 'failed', message: 'Множитель токенов должен быть числом от 0 до 100.' })
+              return
+            }
+            tokenMultiplier = parsedMult
+          }
+          const rawCacheMult = entry.cacheTokenMultiplier.trim().replace(',', '.')
+          if (rawCacheMult.length > 0) {
+            const parsedCacheMult = Number(rawCacheMult)
+            if (!Number.isFinite(parsedCacheMult) || parsedCacheMult < 0 || parsedCacheMult > 10) {
+              setStatus({ kind: 'failed', message: 'Коэффициент учёта кэша должен быть числом от 0 до 10.' })
+              return
+            }
+            cacheTokenMultiplier = parsedCacheMult
+          }
+        }
         const hasCapabilities = schema.supportsExtendedModelSpecs
           && trimmedModel !== '*'
           && Object.values(entry.capabilities).some(Boolean)
         nextModelRateLimits[trimmedModel] = {
-          enabled: schema.hideRateLimits ? Boolean(concurrencyLimit || contextLengthTokens || contextCompressionTokens || maxOutputTokens || hasCapabilities || pricing) : entry.enabled,
+          enabled: schema.hideRateLimits ? Boolean(concurrencyLimit || contextLengthTokens || contextCompressionTokens || maxOutputTokens || hasCapabilities || pricing || tokenMultiplier !== undefined || cacheTokenMultiplier !== undefined) : entry.enabled,
           rpm,
           rph,
           rp4h,
@@ -592,7 +622,9 @@ export function ProviderForm({ connection = 'starting', events = [] }: ProviderF
                 resetUtcOffsetHours: entry.resetUtcOffsetHours
               }
             : {}),
-          ...(pricing ? { pricing } : {})
+          ...(pricing ? { pricing } : {}),
+          ...(tokenMultiplier !== undefined ? { tokenMultiplier } : {}),
+          ...(cacheTokenMultiplier !== undefined ? { cacheTokenMultiplier } : {})
         }
       }
     }

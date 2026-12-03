@@ -787,6 +787,20 @@ impl IpcBridge {
                 hive_settings.hive_fallback_daily_token_quota,
                 hive_settings.hive_fallback_quota_reset_utc_midnight,
             );
+            config.apply_hive_route_model_weights(
+                "hive",
+                hive_settings
+                    .active_model_token_weights(false)
+                    .into_iter()
+                    .map(|(m, w)| (m, w.token_multiplier, w.cache_token_multiplier)),
+            );
+            config.apply_hive_route_model_weights(
+                "hive_fallback",
+                hive_settings
+                    .active_model_token_weights(true)
+                    .into_iter()
+                    .map(|(m, w)| (m, w.token_multiplier, w.cache_token_multiplier)),
+            );
         }
         let gateway = match evohime_model_gateway::ModelGateway::from_config(&config) {
             Ok(gateway) => gateway,

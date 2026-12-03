@@ -17,6 +17,20 @@ struct HiveRequestLimitsUpdate {
     primary_reset_schedule: Option<evohime_model_gateway::config::LimitResetSchedule>,
     #[serde(default)]
     fallback_reset_schedule: Option<evohime_model_gateway::config::LimitResetSchedule>,
+    #[serde(default)]
+    primary_model_token_weights: Option<
+        std::collections::BTreeMap<
+            String,
+            evohime_hive_contract::settings::HiveModelTokenWeights,
+        >,
+    >,
+    #[serde(default)]
+    fallback_model_token_weights: Option<
+        std::collections::BTreeMap<
+            String,
+            evohime_hive_contract::settings::HiveModelTokenWeights,
+        >,
+    >,
 }
 
 impl IpcBridge {
@@ -457,6 +471,9 @@ impl IpcBridge {
         primary_entry.quota_reset_utc_midnight = primary_quota_reset_utc_midnight;
         primary_entry.reset_schedule = primary_reset_schedule;
         primary_entry.token_quota_configured = primary_token_quota_configured;
+        if let Some(weights) = update.primary_model_token_weights {
+            primary_entry.model_token_weights = weights;
+        }
         settings
             .hive_provider_configs
             .insert(target_primary_key.clone(), primary_entry.clone());
@@ -506,6 +523,9 @@ impl IpcBridge {
             fb_entry.quota_reset_utc_midnight = fallback_quota_reset_utc_midnight;
             fb_entry.reset_schedule = fallback_reset_schedule;
             fb_entry.token_quota_configured = fallback_token_quota_configured;
+            if let Some(weights) = update.fallback_model_token_weights {
+                fb_entry.model_token_weights = weights;
+            }
             settings
                 .hive_fallback_provider_configs
                 .insert(fb_key.clone(), fb_entry);
@@ -521,6 +541,7 @@ impl IpcBridge {
             return self.hive_limit_rejected(key, &error.to_string());
         }
         self.journal.save_hive_settings(&settings).await?;
+        self.notify_observation_settings_changed();
         serde_json::to_vec(&serde_json::json!({
             "accepted": true, "setting_key": key, "error_code": ""
         }))
@@ -1122,6 +1143,28 @@ impl IpcBridge {
                 }))
                 .map_err(|serialization_error| serialization_error.to_string()),
             },
+            "route_model_tokens" => {
+                match evohime_hive_contract::HiveJournalProvider::route_model_tokens_since(
+                    &self.journal,
+                    request.start_ms,
+                    &request.route_scope,
+                )
+                .await
+                {
+                    Ok(models) => serde_json::to_vec(&serde_json::json!({
+                        "ok": true,
+                        "models": models,
+                        "rate_limits": rate_limits,
+                    }))
+                    .map_err(|error| error.to_string()),
+                    Err(error) => serde_json::to_vec(&serde_json::json!({
+                        "ok": false,
+                        "error_code": error.to_string(),
+                        "rate_limits": rate_limits,
+                    }))
+                    .map_err(|serialization_error| serialization_error.to_string()),
+                }
+            }
             other => serde_json::to_vec(&serde_json::json!({
                 "ok": false,
                 "error_code": format!("unsupported get_hive_model_usage operation: {other}"),

@@ -47,6 +47,7 @@ pub mod tools;
 
 pub use crate::config::{
     ModelGatewayConfig, ModelRateLimitConfig, ModelRouteConfig, ProviderLimits, ProviderProfileId,
+    TokenQuotaWeights,
 };
 pub use crate::model_ranker::{
     get_ranked_models, get_rout_ranked_models, next_available_model, next_available_rout_model,

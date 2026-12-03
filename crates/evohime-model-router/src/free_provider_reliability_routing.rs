@@ -1934,10 +1934,26 @@ impl ProviderCatalogRoutePreflight {
         let now_ms = i64::try_from(now_ms).unwrap_or(i64::MAX);
         let start_ms =
             evohime_hive_contract::state::quota_window_start_ms(now_ms, reset_utc_midnight);
-        let used = journal
-            .route_tokens_since(start_ms, route)
-            .await
-            .map_err(|_| ProviderError::Config("provider_quota_usage_unavailable".into()))?;
+        let used = if route_config.has_custom_token_weights() {
+            journal
+                .route_model_tokens_since(start_ms, route)
+                .await
+                .map_err(|_| ProviderError::Config("provider_quota_usage_unavailable".into()))?
+                .into_iter()
+                .fold(0u64, |acc, row| {
+                    acc.saturating_add(route_config.weight_model_tokens(
+                        &row.model,
+                        row.prompt_tokens,
+                        row.completion_tokens,
+                        row.cached_prompt_tokens,
+                    ))
+                })
+        } else {
+            journal
+                .route_tokens_since(start_ms, route)
+                .await
+                .map_err(|_| ProviderError::Config("provider_quota_usage_unavailable".into()))?
+        };
         if used >= quota {
             return Err(ProviderError::Config("provider_quota_exhausted".into()));
         }

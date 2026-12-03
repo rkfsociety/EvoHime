@@ -233,6 +233,47 @@ fn route_token_totals_only_count_matching_route_scope() {
 }
 
 #[test]
+fn route_model_tokens_since_groups_by_model_and_clamps_cache_tokens() {
+    let database = database("route-model-tokens");
+    let store = ContextLedgerStore::new(database.connection()).expect("store opens");
+    for (id, model, prompt, completion, cached) in [
+        ("r-1", "openai/gpt-6-luna", 1_000, 100, Some(400)),
+        ("r-2", "openai/gpt-6-luna", 500, 50, Some(900)),
+        ("r-3", "deepseek-chat", 200, 30, None),
+    ] {
+        let mut record = entry(id, "session-1", 1_000);
+        record.model = model.to_string();
+        record.finalize_hash();
+        store.append(&record).expect("append succeeds");
+        store
+            .record_usage(&ContextLedgerUsage {
+                ledger_id: id.to_string(),
+                actual_prompt_tokens: prompt,
+                actual_completion_tokens: completion,
+                cache_read_input_tokens: cached,
+                estimator_drift: 0.0,
+                recorded_at: 2_000,
+                route_scope: "hive".to_string(),
+            })
+            .expect("usage recorded");
+    }
+
+    let mut rows = store
+        .route_model_tokens_since(1_500, "hive")
+        .expect("route model tokens");
+    rows.sort_by(|a, b| a.model.cmp(&b.model));
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].model, "deepseek-chat");
+    assert_eq!(rows[0].prompt_tokens, 200);
+    assert_eq!(rows[0].completion_tokens, 30);
+    assert_eq!(rows[0].cached_prompt_tokens, 0);
+    assert_eq!(rows[1].model, "openai/gpt-6-luna");
+    assert_eq!(rows[1].prompt_tokens, 1_500);
+    assert_eq!(rows[1].completion_tokens, 150);
+    assert_eq!(rows[1].cached_prompt_tokens, 900);
+}
+
+#[test]
 fn lookup_by_hash_finds_the_recorded_entry() {
     let database = database("by-hash");
     let store = ContextLedgerStore::new(database.connection()).expect("store opens");

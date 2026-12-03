@@ -47,6 +47,39 @@ pub trait EvidenceJournal: Send + Sync {
                 + 'a,
         >,
     >;
+    /// Sums prompt, completion, and cache-read tokens per model for one route
+    /// scope since `start_ms`.
+    fn route_model_tokens_since<'a>(
+        &'a self,
+        start_ms: i64,
+        route_scope: &'a str,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<
+                    Output = Result<
+                        Vec<evohime_local_storage::context_ledger_store::RouteModelTokens>,
+                        evohime_local_storage::StorageError,
+                    >,
+                > + Send
+                + 'a,
+        >,
+    > {
+        Box::pin(async move {
+            let total = self.route_tokens_since(start_ms, route_scope).await?;
+            if total == 0 {
+                Ok(Vec::new())
+            } else {
+                Ok(vec![
+                    evohime_local_storage::context_ledger_store::RouteModelTokens {
+                        model: String::new(),
+                        prompt_tokens: total,
+                        completion_tokens: 0,
+                        cached_prompt_tokens: 0,
+                    },
+                ])
+            }
+        })
+    }
 }
 
 /// Returns the current Unix time in milliseconds, saturating to `u64::MAX`.

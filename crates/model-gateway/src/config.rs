@@ -238,6 +238,61 @@ pub struct ModelRateLimitConfig {
     /// Optional user-configured token pricing in USD per 1M tokens.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pricing: Option<ModelPricingConfig>,
+    /// Optional token consumption multiplier for quota tracking (defaults to `1.0`).
+    #[serde(
+        default,
+        alias = "tokenMultiplier",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub token_multiplier: Option<f64>,
+    /// Optional cache-read token multiplier relative to normal tokens (`0.0` ignores cache, defaults to `1.0`).
+    #[serde(
+        default,
+        alias = "cacheTokenMultiplier",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub cache_token_multiplier: Option<f64>,
+}
+
+/// Effective token weighting factors applied when counting quota usage for a model.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TokenQuotaWeights {
+    /// Multiplier applied to non-cached input and output tokens (and base for cached tokens).
+    pub token_multiplier: f64,
+    /// Multiplier applied to cache-read input tokens relative to normal tokens.
+    pub cache_token_multiplier: f64,
+}
+
+impl Default for TokenQuotaWeights {
+    fn default() -> Self {
+        Self {
+            token_multiplier: 1.0,
+            cache_token_multiplier: 1.0,
+        }
+    }
+}
+
+impl TokenQuotaWeights {
+    /// Computes weighted quota tokens from raw prompt, completion, and cache-read counts.
+    pub fn weighted_tokens(
+        self,
+        prompt_tokens: u64,
+        completion_tokens: u64,
+        cached_prompt_tokens: u64,
+    ) -> u64 {
+        let clamped_cache = cached_prompt_tokens.min(prompt_tokens);
+        let non_cached_prompt = prompt_tokens.saturating_sub(clamped_cache);
+        let base = non_cached_prompt.saturating_add(completion_tokens) as f64;
+        let weighted =
+            (base + (clamped_cache as f64) * self.cache_token_multiplier) * self.token_multiplier;
+        if !weighted.is_finite() || weighted <= 0.0 {
+            0
+        } else if weighted >= u64::MAX as f64 {
+            u64::MAX
+        } else {
+            weighted.round() as u64
+        }
+    }
 }
 
 impl ModelRateLimitConfig {
@@ -836,6 +891,70 @@ impl ModelRouteConfig {
             })
     }
 
+    /// Returns the effective token quota weights for `model`, falling back to `"*"` and `1.0`.
+    pub fn effective_token_weights(&self, model: &str) -> TokenQuotaWeights {
+        let exact = self.model_rate_limits.get(model);
+        let wildcard = self.model_rate_limits.get("*");
+        let token_multiplier = exact
+            .and_then(|cfg| cfg.token_multiplier)
+            .or_else(|| wildcard.and_then(|cfg| cfg.token_multiplier))
+            .filter(|value| valid_token_multiplier(*value))
+            .unwrap_or(1.0);
+        let cache_token_multiplier = exact
+            .and_then(|cfg| cfg.cache_token_multiplier)
+            .or_else(|| wildcard.and_then(|cfg| cfg.cache_token_multiplier))
+            .filter(|value| valid_cache_token_multiplier(*value))
+            .unwrap_or(1.0);
+        TokenQuotaWeights {
+            token_multiplier,
+            cache_token_multiplier,
+        }
+    }
+
+    /// Returns whether any model or wildcard entry overrides the default 1:1 token weighting.
+    pub fn has_custom_token_weights(&self) -> bool {
+        self.model_rate_limits.values().any(|cfg| {
+            cfg.token_multiplier
+                .is_some_and(|value| (value - 1.0).abs() > f64::EPSILON)
+                || cfg
+                    .cache_token_multiplier
+                    .is_some_and(|value| (value - 1.0).abs() > f64::EPSILON)
+        })
+    }
+
+    /// Applies effective token weights of `model` to raw prompt, completion, and cache-read counts.
+    pub fn weight_model_tokens(
+        &self,
+        model: &str,
+        prompt_tokens: u64,
+        completion_tokens: u64,
+        cached_prompt_tokens: u64,
+    ) -> u64 {
+        self.effective_token_weights(model).weighted_tokens(
+            prompt_tokens,
+            completion_tokens,
+            cached_prompt_tokens,
+        )
+    }
+
+    /// Merges per-model token quota multipliers into `model_rate_limits`.
+    pub fn with_model_token_weights(
+        mut self,
+        weights: impl IntoIterator<Item = (String, f64, f64)>,
+    ) -> Self {
+        for (model, token_multiplier, cache_token_multiplier) in weights {
+            if !valid_token_multiplier(token_multiplier)
+                || !valid_cache_token_multiplier(cache_token_multiplier)
+            {
+                continue;
+            }
+            let entry = self.model_rate_limits.entry(model).or_default();
+            entry.token_multiplier = Some(token_multiplier);
+            entry.cache_token_multiplier = Some(cache_token_multiplier);
+        }
+        self
+    }
+
     /// Validates that an explicit profile uses its trusted transport endpoint.
     pub fn validate_provider_profile(&self) -> Result<(), ProviderError> {
         if self
@@ -1394,6 +1513,17 @@ impl ModelGatewayConfig {
         }
     }
 
+    /// Applies per-model token quota multipliers onto one isolated Hive route.
+    pub fn apply_hive_route_model_weights(
+        &mut self,
+        route_key: &str,
+        weights: impl IntoIterator<Item = (String, f64, f64)>,
+    ) {
+        if let Some(route) = self.routes.get_mut(route_key) {
+            *route = route.clone().with_model_token_weights(weights);
+        }
+    }
+
     /// Applies durable request and token caps to the isolated Hive routes.
     pub fn apply_hive_route_limits(
         &mut self,
@@ -1481,6 +1611,14 @@ fn valid_pricing_rate(value: f64) -> bool {
     value.is_finite() && (0.0..=10_000.0).contains(&value)
 }
 
+fn valid_token_multiplier(value: f64) -> bool {
+    value.is_finite() && (0.0..=100.0).contains(&value)
+}
+
+fn valid_cache_token_multiplier(value: f64) -> bool {
+    value.is_finite() && (0.0..=10.0).contains(&value)
+}
+
 fn validate_model_rate_limits(
     limits: &HashMap<String, ModelRateLimitConfig>,
 ) -> Result<(), ProviderError> {
@@ -1495,6 +1633,10 @@ fn validate_model_rate_limits(
                 || limit
                     .daily_token_quota
                     .is_some_and(|quota| quota > MAX_DAILY_TOKEN_QUOTA)
+                || limit.token_multiplier.is_some_and(|m| !valid_token_multiplier(m))
+                || limit
+                    .cache_token_multiplier
+                    .is_some_and(|m| !valid_cache_token_multiplier(m))
                 || limit.pricing.is_some_and(|pricing| {
                     !valid_pricing_rate(pricing.input_usd_per_1m)
                         || !valid_pricing_rate(pricing.cached_input_usd_per_1m)
@@ -2394,5 +2536,23 @@ mod tests {
         assert_eq!(star.rpm, 12);
         assert_eq!(star.reset_time_minutes, 90);
         assert_eq!(star.reset_utc_offset_hours, 2);
+    }
+
+    #[test]
+    fn weight_model_tokens_applies_model_and_cache_multipliers() {
+        let route = ModelRouteConfig::literouter("sk-test", "openai/gpt-6-luna").with_model_token_weights(
+            [("openai/gpt-6-luna".to_string(), 0.2, 0.0)],
+        );
+        assert!(route.has_custom_token_weights());
+        // 13_057_153 prompt (1_078_092 cached) + 200_377 completion -> (11_979_061 + 200_377) * 0.2 = 2_435_887.6 -> 2_435_888
+        assert_eq!(
+            route.weight_model_tokens("openai/gpt-6-luna", 13_057_153, 200_377, 1_078_092),
+            2_435_888
+        );
+        // Unconfigured model keeps 1:1 raw sum
+        assert_eq!(
+            route.weight_model_tokens("other-model", 1_000, 100, 400),
+            1_100
+        );
     }
 }
