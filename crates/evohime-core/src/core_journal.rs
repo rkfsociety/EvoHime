@@ -12,6 +12,7 @@ pub struct EventJournal {
     pub(crate) database: Arc<Mutex<LocalDatabase>>,
     pub(crate) database_path: Arc<std::path::PathBuf>,
     pub(crate) database_pool: Arc<PreparedDatabasePool>,
+    pub(crate) workspace_index_bootstrap: Arc<tokio::sync::Mutex<()>>,
     pub(crate) writer: Arc<std::sync::mpsc::SyncSender<JournalWrite>>,
     #[cfg(test)]
     pub(crate) test_fail_after_primary: Arc<std::sync::atomic::AtomicBool>,

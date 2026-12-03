@@ -687,6 +687,15 @@ async fn run_git(ctx: &ToolContext, args: &[&str]) -> Result<ToolResult, ToolErr
         } else {
             stderr.clone()
         };
+        if message.to_ascii_lowercase().contains("not a git repository") {
+            return Err(ToolError::InvalidInput {
+                tool: args.first().copied().unwrap_or("git").to_string(),
+                message: format!(
+                    "workspace '{}' is not a Git repository; select a repository workspace before using Git tools",
+                    ctx.workspace_root.display()
+                ),
+            });
+        }
         return Err(ToolError::Execution(format!(
             "{command_text} failed: {message}"
         )));
@@ -881,6 +890,34 @@ mod tests {
                 ctx.workspace_root.display()
             ))
         );
+    }
+
+    #[tokio::test]
+    async fn status_on_non_repository_has_actionable_workspace_error() {
+        let dir = tempdir().expect("tempdir");
+        let ctx = ToolContext {
+            workspace_root: dir.path().to_path_buf(),
+            task_id: Uuid::nil(),
+            session_id: None,
+            progress_tx: None,
+            eva_workspace_root: None,
+            self_development_profile: None,
+            agent_depth: 1,
+            self_development_test_gate: std::sync::Arc::new(tokio::sync::Mutex::new(
+                crate::tools::self_development::TestGate::default(),
+            )),
+        };
+
+        let error = status(&ctx, Value::Null)
+            .await
+            .expect_err("non-repository workspace must be rejected");
+        match error {
+            ToolError::InvalidInput { message, .. } => {
+                assert!(message.contains("not a Git repository"));
+                assert!(message.contains("select a repository workspace"));
+            }
+            other => panic!("unexpected error: {other:?}"),
+        }
     }
 
     #[tokio::test]

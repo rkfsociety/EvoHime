@@ -1843,6 +1843,39 @@ impl ToolAgent {
             // Local Agentic RAG is best-effort and offline. A failed or stale
             // index never blocks the task and never weakens tool permissions;
             // it only withholds unvalidated evidence from the model.
+            // The canonical contract (architecture/context-knowledge.md,
+            // "Интеграция") requires the agent loop to run an incremental
+            // index before the first model call. Without it a workspace that
+            // was never indexed manually keeps `generation: null`, every task
+            // degrades to "workspace index is unavailable", and the RAG
+            // evidence path stays permanently dark. Best-effort: an indexing
+            // failure never blocks the task.
+            match journal
+                .ensure_workspace_indexed(&context.workspace_root, &cancellation)
+                .await
+            {
+                Ok(Some(summary)) => write_model_trace(
+                    "workspace_rag.bootstrap_index",
+                    serde_json::json!({
+                        "task_id": task_id,
+                        "generation": summary.generation,
+                        "files": summary.indexed_files,
+                        "chunks": summary.chunks,
+                        "excluded": summary.excluded
+                    }),
+                ),
+                Ok(None) => {}
+                Err(crate::workspace_rag::RagError::Cancelled) => {
+                    return Err(AgentRunError::Cancelled);
+                }
+                Err(error) => write_model_trace(
+                    "workspace_rag.bootstrap_index_degraded",
+                    serde_json::json!({
+                        "task_id": task_id,
+                        "error_class": error.to_string().split(':').next().unwrap_or("rag")
+                    }),
+                ),
+            }
             let rag_index = journal
                 .workspace_index_status(&context.workspace_root)
                 .await;

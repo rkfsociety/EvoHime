@@ -230,4 +230,40 @@ mod tests {
                 if tool == NAME && path == "missing.txt"
         ));
     }
+
+    #[tokio::test]
+    async fn directory_read_names_list_dir_instead_of_raw_os_error() {
+        let dir = tempdir().expect("tempdir");
+        std_fs::create_dir(dir.path().join("subdir")).expect("mkdir");
+        let ctx = ToolContext {
+            workspace_root: dir.path().to_path_buf(),
+            task_id: uuid::Uuid::nil(),
+            session_id: None,
+            progress_tx: None,
+            eva_workspace_root: None,
+            self_development_profile: None,
+            agent_depth: 1,
+            self_development_test_gate: std::sync::Arc::new(tokio::sync::Mutex::new(
+                crate::tools::self_development::TestGate::default(),
+            )),
+        };
+
+        let error = execute(&ctx, json!({ "path": "subdir" }))
+            .await
+            .expect_err("directory read must fail with an actionable message");
+
+        match error {
+            ToolError::Execution(message) => {
+                assert!(
+                    message.contains("directory") && message.contains("list_dir"),
+                    "unexpected message: {message}"
+                );
+                assert!(
+                    !message.contains("os error"),
+                    "raw OS error must not leak: {message}"
+                );
+            }
+            other => panic!("unexpected error: {other:?}"),
+        }
+    }
 }

@@ -42,6 +42,7 @@ impl EventJournal {
             database,
             database_path: Arc::new(path),
             database_pool,
+            workspace_index_bootstrap: Arc::new(Mutex::new(())),
             writer: Arc::new(sender),
             #[cfg(test)]
             test_fail_after_primary: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -211,6 +212,27 @@ impl EventJournal {
         })
         .await
         .map_err(|error| crate::workspace_rag::RagError::InvalidConfig(error.to_string()))?
+    }
+
+    /// Ensures a workspace has a published RAG index, serializing concurrent
+    /// first-use bootstrap attempts across tasks. Existing indexes are left
+    /// untouched; failures remain best-effort at the caller.
+    pub(crate) async fn ensure_workspace_indexed(
+        &self,
+        workspace_root: &std::path::Path,
+        cancellation: &CancellationToken,
+    ) -> Result<Option<crate::workspace_rag::IndexSummary>, crate::workspace_rag::RagError> {
+        let _guard = tokio::select! {
+            _ = cancellation.cancelled() => return Err(crate::workspace_rag::RagError::Cancelled),
+            guard = self.workspace_index_bootstrap.lock() => guard,
+        };
+        let status = self.workspace_index_status(workspace_root).await?;
+        if status.status == "published" && !status.dirty {
+            return Ok(None);
+        }
+        self.index_workspace_knowledge(workspace_root, false, cancellation, |_| {})
+            .await
+            .map(Some)
     }
 
     /// Returns index generation and freshness metadata for a workspace.
@@ -527,5 +549,37 @@ impl EventJournal {
             .compact_shadow_for_task(&ledger.task_id)
             .map_err(|error| StorageError::Context(error.to_string()))?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod workspace_index_bootstrap_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn first_workspace_use_publishes_one_index_and_reuses_it() {
+        let directory = tempfile::tempdir().expect("temporary workspace");
+        std::fs::write(directory.path().join("README.md"), "workspace evidence")
+            .expect("workspace file");
+        let journal = EventJournal::open(directory.path().join("journal.db")).expect("journal");
+        let cancellation = CancellationToken::new();
+
+        let first = journal
+            .ensure_workspace_indexed(directory.path(), &cancellation)
+            .await
+            .expect("bootstrap indexing succeeds");
+        assert!(first.is_some());
+        let second = journal
+            .ensure_workspace_indexed(directory.path(), &cancellation)
+            .await
+            .expect("existing index is reused");
+        assert!(second.is_none());
+        let status = journal
+            .workspace_index_status(directory.path())
+            .await
+            .expect("index status is available");
+        assert_eq!(status.status, "published");
+        assert!(status.generation.is_some());
+        assert!(status.chunks > 0);
     }
 }

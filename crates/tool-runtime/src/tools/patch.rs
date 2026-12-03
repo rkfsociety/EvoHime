@@ -379,6 +379,15 @@ pub async fn execute(ctx: &ToolContext, value: Value) -> Result<ToolResult, Tool
                     hint: String::new(),
                 };
             }
+            if matches!(
+                &error,
+                crate::revision_safe_workspace_files::RevisionError::NotAFile
+            ) {
+                return ToolError::InvalidInput {
+                    tool: NAME.to_string(),
+                    message: "path is a directory, not a file".to_string(),
+                };
+            }
             crate::revision_safe_workspace_files::permission(
                 error,
                 NAME,

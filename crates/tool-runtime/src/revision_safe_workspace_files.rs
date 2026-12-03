@@ -89,6 +89,9 @@ pub enum RevisionError {
     /// Upload namespace files cannot be modified after creation.
     #[error("uploads are immutable")]
     Immutable,
+    /// The path names a directory, not a readable text file.
+    #[error("path is a directory, not a file; use list_dir for directory contents")]
+    NotAFile,
     /// The underlying filesystem operation failed.
     #[error("file operation failed: {0}")]
     Io(#[from] std::io::Error),
@@ -218,6 +221,9 @@ fn make_ref(namespace: Namespace, path: String, bytes: &[u8]) -> FileRef {
 /// Reads a bounded UTF-8 file and returns its digest and revision metadata.
 pub async fn read(ctx: &ToolContext, logical: &str) -> Result<(FileRef, String), RevisionError> {
     let (namespace, path, resolved) = resolve(ctx, logical, false)?;
+    if resolved.is_dir() {
+        return Err(RevisionError::NotAFile);
+    }
     let bytes = read_bounded(&resolved).await?;
     let text = String::from_utf8(bytes.clone()).map_err(|_| RevisionError::InvalidPath)?;
     Ok((make_ref(namespace, path, &bytes), text))
