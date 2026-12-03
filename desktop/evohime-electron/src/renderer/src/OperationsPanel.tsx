@@ -1115,6 +1115,14 @@ function formatClock(atMs: number): string {
   return at.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })
 }
 
+const QUEEN_REASON_LABELS: Record<string, string> = {
+  provider_minute_cap_reached: 'лимит запросов за минуту достигнут',
+  provider_hour_cap_reached: 'лимит запросов за час достигнут',
+  provider_4h_cap_reached: 'лимит запросов за 4 часа достигнут',
+  provider_day_cap_reached: 'лимит запросов за сутки достигнут',
+  provider_request_cap_reached: 'лимит запросов провайдера достигнут'
+}
+
 type HiveLogLevel = 'success' | 'warning' | 'info'
 
 interface HiveLogEntry {
@@ -1596,6 +1604,15 @@ const EMPTY_BUDGET: HiveStateView['budget'] = {
   fallbackTokensUsed: 0,
   fallbackDailyTokenQuota: null,
   fallbackQuotaResetUtcMidnight: false
+}
+
+/** Formats the exact reset moment Core computed, never a fixed default. */
+function formatWakeAt(wakeAtMs: number | null, nowMs: number): string {
+  if (wakeAtMs === null || !Number.isSafeInteger(wakeAtMs)) return translate('сброс не вычислен Core')
+  if (wakeAtMs <= nowMs) return translate('лимит уже должен был сброситься')
+  const resetAt = new Date(wakeAtMs)
+  if (!Number.isFinite(resetAt.getTime())) return translate('сброс не вычислен Core')
+  return `${translate('сброс в')} ${resetAt.toLocaleTimeString()}`
 }
 
 function parseEventPayloadObject(rawPayload: string): Record<string, unknown> | null {
@@ -3961,7 +3978,7 @@ export function HiveDashboard({
           <aside className="hive-hud-status" aria-label={translate('Метрики улья')}>
             <div className="hive-panel__head">
               <h2>{translate('Метрики улья')}</h2>
-              <span className="hive-hud-status__badge">{translate(observationStatusLabel)}</span>
+              <span className="hive-hud-status__badge">{translate(paused ? 'Ожидает (лимиты)' : observationStatusLabel)}</span>
             </div>
             <div className="hive-metrics-summary">
               <div className="hive-metrics">
@@ -4045,6 +4062,11 @@ export function HiveDashboard({
                 <option value="high">{translate('Высокий')}</option>
               </select>
             </label>
+            {paused ? (
+              <p className="hive-budget-card__notice">
+                {`${translate(QUEEN_REASON_LABELS[hive?.queen.reason ?? ''] ?? hive?.queen.reason ?? 'лимит провайдера')} · ${formatWakeAt(wakeAtMs, Date.now())}`}
+              </p>
+            ) : null}
             {proactiveEvolutionError ? (
               <p role="alert" className="hive-console__error">{translate(proactiveEvolutionError)}</p>
             ) : null}
@@ -4819,7 +4841,12 @@ export function HiveDashboard({
                     {translate('Текущий провайдер не использует денежный биллинг — ограничение идёт по лимитам запросов и токенов, значение 0 не блокирует работу.')}
                   </small>
                 ) : null}
-                {proactiveEvolutionError ? (
+                {paused ? (
+              <p className="hive-budget-card__notice">
+                {`${translate(QUEEN_REASON_LABELS[hive?.queen.reason ?? ''] ?? hive?.queen.reason ?? 'лимит провайдера')} · ${formatWakeAt(wakeAtMs, Date.now())}`}
+              </p>
+            ) : null}
+            {proactiveEvolutionError ? (
                   <p role="alert" className="hive-console__error">{translate(proactiveEvolutionError)}</p>
                 ) : null}
               </section>
