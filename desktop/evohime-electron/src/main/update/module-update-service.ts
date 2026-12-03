@@ -53,6 +53,8 @@ export interface ModuleUpdateServiceOptions {
   readonly quitForApply?: () => void
   /** Notifies the host when an `--apply` worker exits without requesting app exit. */
   readonly onApplyComplete?: (succeeded: boolean) => void
+  /** Launches the standalone updater UI and exits the shell instead of applying in-process. */
+  readonly launchUpdaterOnApply?: () => boolean
 }
 
 function joinNativePath(root: string, ...parts: string[]): string {
@@ -167,6 +169,9 @@ export class ModuleUpdateService {
 
   async prepareComponents(_selected: readonly string[]): Promise<UpdateStatus> {
     if (this.applyInFlight || this.current.phase === 'applying') return this.current
+    if (!this.current.blocking && this.options.launchUpdaterOnApply?.()) {
+      return this.current
+    }
     this.applyInFlight = true
     this.lastSerialized = ''
     this.exitRequested = false

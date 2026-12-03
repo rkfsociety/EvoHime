@@ -132,7 +132,9 @@
 .update-confirm__progress-fill--failed { width: 100%; background: var(--danger, #e26d6d); }
 .update-confirm__progress-fill--indeterminate { width: 38%; animation: update-progress-indeterminate 1.2s ease-in-out infinite; }
 .update-confirm__progress-label { flex: 0 0 auto; min-width: 32px; text-align: right; color: var(--fg, #e8e8ef); font-size: 11px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.update-confirm__busy { margin: 10px 0 0; color: var(--fg-muted, #9b9baa); font-size: 11px; line-height: 1.4; }
 .update-confirm__actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
+.update-confirm__actions button:disabled { opacity: 0.45; cursor: not-allowed; }
 .update-confirm__modules { display: grid; gap: 7px; margin: 14px 0 0; padding: 0; list-style: none; }
 .update-confirm__modules li { display: flex; justify-content: space-between; gap: 12px; padding: 9px 10px; border: 1px solid transparent; border-radius: 8px; background: var(--bg-sunken, #0a0a0d); color: var(--fg-muted, #9b9baa); font-size: 11px; }
 .update-confirm__modules li.update-confirm__module--active { border-color: rgb(141 130 232 / 42%); }

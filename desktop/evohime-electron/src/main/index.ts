@@ -210,7 +210,7 @@ if (process.argv.includes('--evohime-browser-backend')) {
       if (event.taskId) {
         if (event.eventType === 'task.started' || event.eventType === 'task.queued' || event.eventType === 'task.running' || event.eventType === 'approval.required') {
           activeCoreTaskIds.add(event.taskId)
-        } else if (event.eventType === 'task.completed' || event.eventType === 'task.failed' || event.eventType === 'task.cancelled') {
+        } else if (event.eventType === 'task.completed' || event.eventType === 'task.failed' || event.eventType === 'task.cancelled' || event.eventType === 'task.stopped') {
           activeCoreTaskIds.delete(event.taskId)
         }
       }
@@ -666,11 +666,16 @@ function markRelaunchHiddenIfNeeded(): void {
   }
 }
 
-function isIdleForAutoApply(): boolean {
-  if (activeCoreTaskIds.size > 0) return false
+function isShellBusy(): boolean {
+  if (activeCoreTaskIds.size > 0) return true
   if (lastRepairStatus && ['diagnosing', 'repairing', 'committing', 'pushing'].includes(lastRepairStatus.phase)) {
-    return false
+    return true
   }
+  return false
+}
+
+function isIdleForAutoApply(): boolean {
+  if (isShellBusy()) return false
   const now = Date.now()
   if (lastCoreEventAtMs > 0 && now - lastCoreEventAtMs < IDLE_APPLY_QUIET_MS) return false
   if (lastVoiceCommandAtMs > 0 && now - lastVoiceCommandAtMs < IDLE_APPLY_QUIET_MS) return false
@@ -703,6 +708,7 @@ function createUpdateService(): UpdateController {
       canAutoApplyOnIdle: isIdleForAutoApply,
       onBeforeAutoApply: markRelaunchHiddenIfNeeded,
       skipLaunchGate: postUpdateLaunch || updaterCheckedLaunch,
+      launchUpdaterOnApply: () => launchStandaloneUpdaterForApply(dirname(app.getPath('exe'))),
       emit: (status) => {
         lastUpdateStatus = status
         broadcast({ kind: 'update', status })
@@ -746,6 +752,30 @@ const UPDATE_QUIT_GRACE_MS = 5_000
  * tray's own quit path, which clears that veto, and the timer is the backstop
  * for anything else that could refuse to close.
  */
+function launchStandaloneUpdaterForApply(installDirectory: string): boolean {
+  if (isShellBusy()) {
+    log('info', 'shell.update_deferred_while_busy', { activeTasks: activeCoreTaskIds.size })
+    return true
+  }
+  const updaterExecutable = join(installDirectory, 'updater', 'EvoHimeUpdater.exe')
+  if (!existsSync(updaterExecutable)) return false
+  try {
+    log('info', 'shell.launch_standalone_updater', { updaterExecutable, installDirectory })
+    const child = spawn(updaterExecutable, ['--install-dir', installDirectory], {
+      cwd: installDirectory,
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: true
+    })
+    child.unref()
+    quitForUpdate()
+    return true
+  } catch (error) {
+    log('error', 'shell.launch_standalone_updater_failed', { error })
+    return false
+  }
+}
+
 function quitForUpdate(): void {
   if (tray) {
     tray.forceQuit()

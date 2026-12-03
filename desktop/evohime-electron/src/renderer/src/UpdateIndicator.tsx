@@ -76,10 +76,11 @@ function resolveActiveModule(message: string, modules: readonly string[] | undef
 
 interface UpdateIndicatorProps {
   readonly status: UpdateStatus | null
+  readonly busy?: boolean
 }
 
 /** Compact, always-available entry point for the non-blocking installer update. */
-export function UpdateIndicator({ status }: UpdateIndicatorProps): React.JSX.Element | null {
+export function UpdateIndicator({ status, busy = false }: UpdateIndicatorProps): React.JSX.Element | null {
   const api = useShellApi()
   const [confirmOpen, setConfirmOpen] = useState(false)
   const containerRef = useRef<HTMLDivElement | null>(null)
@@ -222,12 +223,28 @@ export function UpdateIndicator({ status }: UpdateIndicatorProps): React.JSX.Ele
               })}
             </ul>
           ) : null}
+          {busy && (ready || available) ? (
+            <p className="update-confirm__busy">
+              {translate('Обновление станет доступно, когда текущие задачи завершатся.')}
+            </p>
+          ) : null}
           <div className="update-confirm__actions">
             <button type="button" onClick={() => setConfirmOpen(false)}>{translate("Закрыть")}</button>
-            {ready ? <button type="button" onClick={() => void api?.invoke('update.restart', {})}>{translate("Обновить")}</button> : null}
+            {ready ? (
+              <button
+                type="button"
+                disabled={busy}
+                title={busy ? translate('Дождитесь завершения текущих задач, чтобы обновить EvoHime') : undefined}
+                onClick={() => void api?.invoke('update.restart', {})}
+              >
+                {translate("Обновить")}
+              </button>
+            ) : null}
             {available ? (
               <button
                 type="button"
+                disabled={busy}
+                title={busy ? translate('Дождитесь завершения текущих задач, чтобы обновить EvoHime') : undefined}
                 onClick={() => {
                   setConfirmOpen(false)
                   void api?.invoke('update.prepareComponents', { selected: status.availableModules ?? [] })

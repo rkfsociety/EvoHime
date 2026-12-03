@@ -209,6 +209,27 @@ describe('sidebar update indicator', () => {
       unmount()
     }
   })
+
+  it('disables the update action while EvoHime has running tasks', () => {
+    const invoke = installApi()
+    render(
+      <UpdateIndicator
+        busy
+        status={status({
+          phase: 'available',
+          message: 'Доступны обновления модулей.',
+          availableModules: ['shell-host']
+        })}
+      />
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'Открыть обновление' }))
+    const applyButton = screen.getByRole('button', { name: 'Обновить сейчас' }) as HTMLButtonElement
+    expect(applyButton.disabled).toBe(true)
+    expect(screen.getByText('Обновление станет доступно, когда текущие задачи завершатся.')).toBeTruthy()
+    fireEvent.click(applyButton)
+    expect(invoke).not.toHaveBeenCalled()
+  })
 })
 
 describe('standalone updater window', () => {

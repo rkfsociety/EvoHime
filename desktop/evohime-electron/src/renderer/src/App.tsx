@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import type {
   ConnectionState,
@@ -134,6 +134,7 @@ function AppContent(): React.JSX.Element {
   const [everConnected, setEverConnected] = useState(false)
   const [bootBypassed, setBootBypassed] = useState(false)
   const accountMenuRef = useRef<HTMLDivElement | null>(null)
+  const appBusy = useMemo(() => isAppBusy(events, repair), [events, repair])
   const bootReady = state !== null && state.connection === 'connected' && !providerLoading && identityLoaded
   useEffect(() => {
     if (bootReady) setEverConnected(true)
@@ -407,7 +408,7 @@ function AppContent(): React.JSX.Element {
           <h2 className="topbar__title">{translate(title)}</h2>
           <span className="topbar__path" title={workspace ?? undefined}>{workspace ?? t('папка не выбрана')}</span>
           <span className="topbar__spacer" />
-          <UpdateIndicator status={update} />
+          <UpdateIndicator status={update} busy={appBusy} />
           {view === 'chat' && !showSummary ? (
             <button type="button" className="topbar__panel-toggle" onClick={() => setSummaryVisible(true)} title={t('Сводка')}>
               <UiIcon name="list-checks" size={14} />{t('Сводка')}
@@ -673,4 +674,41 @@ function countPendingApprovals(events: readonly CoreEvent[], resolvedApprovalIds
 
 function sameWorkspacePath(left: string | null, right: string | null): boolean {
   return left === right || (left !== null && right !== null && left.toLowerCase() === right.toLowerCase())
+}
+
+const ACTIVE_APP_EVENT_TYPES = new Set([
+  'task.started',
+  'task.queued',
+  'task.running',
+  'approval.required',
+  'tool.started',
+  'agent.message.delta'
+])
+const TERMINAL_APP_EVENT_TYPES = new Set([
+  'task.completed',
+  'task.failed',
+  'task.stopped',
+  'task.cancelled'
+])
+
+function isAppBusy(events: readonly CoreEvent[], repair: RepairStatus | null): boolean {
+  if (repair && ['diagnosing', 'repairing', 'committing', 'pushing'].includes(repair.phase)) {
+    return true
+  }
+  const recoveryBlocked = collectRecoveryBlockedTaskIds(events)
+  const latestActive = new Map<string, number>()
+  const latestTerminal = new Map<string, number>()
+  for (const event of events) {
+    if (!event.taskId || recoveryBlocked.has(event.taskId)) continue
+    const key = `${event.sessionEpoch ?? 0}:${event.taskId}`
+    if (ACTIVE_APP_EVENT_TYPES.has(event.eventType)) {
+      latestActive.set(key, Math.max(latestActive.get(key) ?? -1, event.sequenceId))
+    } else if (TERMINAL_APP_EVENT_TYPES.has(event.eventType)) {
+      latestTerminal.set(key, Math.max(latestTerminal.get(key) ?? -1, event.sequenceId))
+    }
+  }
+  for (const [key, activeSeq] of latestActive.entries()) {
+    if (activeSeq > (latestTerminal.get(key) ?? -1)) return true
+  }
+  return false
 }
