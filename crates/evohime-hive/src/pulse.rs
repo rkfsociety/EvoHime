@@ -3928,7 +3928,7 @@ mod tests {
         init_git_repo_with_commit(&repo_dir);
         let repo_path = repo_dir.to_string_lossy().into_owned();
 
-        let journal = Arc::new(FakeJournalProvider::default());
+        let journal = Arc::new(MockJournal::default());
         let mut settings = HiveSettings::default();
         settings.proactive_evolution_enabled = true;
         settings
