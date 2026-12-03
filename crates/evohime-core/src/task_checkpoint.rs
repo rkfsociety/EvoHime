@@ -286,8 +286,9 @@ fn build_checkpoint(
         },
     ];
     if let Some(ledger) = ledger {
+        let ledger_ref_hash = crate::sha256_hex(ledger.id.as_bytes());
         workflow_refs.push(CheckpointRef {
-            id: format!("context-ledger-{}", ledger.id),
+            id: format!("context-ledger-{ledger_ref_hash}"),
             kind: "context_ledger".into(),
             content_hash: Some(ledger.context_ledger_hash.clone()),
             sensitivity: CheckpointSensitivity::Internal,
@@ -578,5 +579,59 @@ mod tests {
             .unwrap_or_default()
             .contains("blind retry"));
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn runtime_builder_hashes_long_context_ledger_id_to_bounded_ref() {
+        let long_task_id = format!(
+            "eva-pulse-{}:role-ipc_security_auditor-{}:ledger-iteration-1234567890",
+            uuid::Uuid::nil(),
+            uuid::Uuid::nil()
+        );
+        let ledger = ContextLedgerEntry {
+            id: long_task_id.clone(),
+            schema_version: 1,
+            task_id: long_task_id.clone(),
+            session_id: "session-1".into(),
+            model_call_id: "call-1".into(),
+            created_at: 1,
+            provider: "test".into(),
+            model: "test-model".into(),
+            profile_version: "v1".into(),
+            profile_snapshot: "{}".into(),
+            tokenizer_version: "v1".into(),
+            normalizer_version: "v1".into(),
+            strategy_version: "v1".into(),
+            mandatory_tokens: 100,
+            selected_optional_tokens: 0,
+            reserves_tokens: 100,
+            estimated_prompt_tokens: 100,
+            selected_items: Vec::new(),
+            dropped_items: Vec::new(),
+            mandatory_parts: Vec::new(),
+            ladder_levels_applied: Vec::new(),
+            compression: Vec::new(),
+            loadout: None,
+            fallback_estimator: false,
+            replan_of: None,
+            outcome: evohime_context_budget::ledger::LedgerOutcome::Sent,
+            budget_unavailable: None,
+            context_ledger_hash: "a".repeat(64),
+        };
+        let checkpoint = build_checkpoint(
+            &long_task_id,
+            "workspace-1",
+            9,
+            None,
+            CheckpointStatus::InProgress,
+            CheckpointCaptureReason::RunStarted,
+            Some(&ledger),
+        )
+        .expect("checkpoint builds even for long delegated ledger id");
+        assert_eq!(checkpoint.validate(), Ok(()));
+        assert!(checkpoint
+            .workflow_refs
+            .iter()
+            .any(|reference| reference.kind == "context_ledger" && reference.id.len() <= 128));
     }
 }

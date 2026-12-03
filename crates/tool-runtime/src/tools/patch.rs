@@ -138,7 +138,11 @@ fn parse_hunks(patch: &str) -> Result<Vec<ParsedHunk>, ToolError> {
         let mut new_lines = Vec::new();
         while let Some(raw_next) = hunk_lines.peek() {
             let next = strip_cr(raw_next);
-            if next.starts_with("@@") || next.starts_with("---") || next.starts_with("+++") {
+            if next.starts_with("@@")
+                || next.starts_with("---")
+                || next.starts_with("+++")
+                || next.starts_with("*** ")
+            {
                 break;
             }
             let Some(raw_item) = hunk_lines.next() else {
@@ -566,5 +570,37 @@ mod tests {
         .await
         .expect_err("ambiguous snippet must fail");
         assert!(err.to_string().contains("matched 2 places"));
+    }
+
+    #[tokio::test]
+    async fn unified_diff_ignores_trailing_end_patch_marker() {
+        let dir = tempdir().expect("tempdir");
+        std_fs::write(dir.path().join("lib.rs"), "fn alpha() {}\n").expect("write");
+
+        let ctx = test_ctx(dir.path());
+        let read_res = crate::tools::filesystem::execute(&ctx, json!({"path": "lib.rs"}))
+            .await
+            .expect("read succeeds");
+        let hash = read_res.structured["content_hash"]
+            .as_str()
+            .expect("hash")
+            .to_string();
+
+        let patch = "\
+--- a/lib.rs
++++ b/lib.rs
+@@ -1,1 +1,2 @@
+ fn alpha() {}
++fn beta() {}
+*** End Patch";
+        let result = execute(
+            &ctx,
+            json!({"path": "lib.rs", "patch": patch, "expected_hash": hash}),
+        )
+        .await
+        .expect("trailing *** End Patch marker should not fail");
+        assert_eq!(result.structured["hunks_applied"], 1);
+        let updated = std_fs::read_to_string(dir.path().join("lib.rs")).expect("read");
+        assert_eq!(updated, "fn alpha() {}\nfn beta() {}\n");
     }
 }

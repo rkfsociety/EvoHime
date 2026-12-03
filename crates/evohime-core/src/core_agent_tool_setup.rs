@@ -224,6 +224,11 @@ impl ToolAgent {
         scope: &str,
     ) -> Result<evohime_receipts::capability::CapabilitySnapshotV1, String> {
         use evohime_receipts::capability::{CapabilityLimits, CapabilitySnapshotV1};
+        let effective_scope = if scope.trim().is_empty() {
+            "workspace"
+        } else {
+            scope
+        };
         CapabilitySnapshotV1 {
             snapshot_id: format!("snapshot:{action_id}"),
             run_id: format!("run:{task_id}"),
@@ -234,8 +239,8 @@ impl ToolAgent {
             policy_version: 1,
             policy_hash: evohime_receipts::sha256_hex(b"policy:tool-v1"),
             manifest_hash: evohime_receipts::sha256_hex(tool.as_bytes()),
-            workspace_anchors: vec![format!("scope:{scope}")],
-            operation_scopes: vec![scope.into()],
+            workspace_anchors: vec![format!("scope:{effective_scope}")],
+            operation_scopes: vec![effective_scope.into()],
             permissions: vec![PERMISSION_POLICY_ID.into()],
             tool_identities: vec![tool.into()],
             network_routes: vec![],

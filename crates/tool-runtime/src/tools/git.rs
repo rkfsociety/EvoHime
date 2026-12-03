@@ -148,6 +148,13 @@ pub async fn diff(ctx: &ToolContext, input: Value) -> Result<ToolResult, ToolErr
     let input = parse_optional_input::<DiffInput>(&input, DIFF_NAME)?;
     let mut args = vec!["diff", "--no-ext-diff", "--unified=3"];
     if let Some(path) = input.path.as_deref() {
+        if std::path::Path::new(path).is_absolute() {
+            return Err(ToolError::InvalidInput {
+                tool: DIFF_NAME.to_string(),
+                message: "path must be workspace-relative (within the current worktree)"
+                    .to_string(),
+            });
+        }
         args.push("--");
         args.push(path);
     }
@@ -913,6 +920,27 @@ mod tests {
         assert!(
             error.to_string().contains("unknown field"),
             "error must name the rejected field: {error}"
+        );
+    }
+
+    #[tokio::test]
+    async fn diff_rejects_absolute_external_path_with_actionable_error() {
+        let (_dir, ctx, _) = init_repo();
+        let external = ctx
+            .workspace_root
+            .parent()
+            .expect("parent")
+            .join("other-worktree");
+        let error = diff(&ctx, json!({"path": external.to_string_lossy()}))
+            .await
+            .expect_err("absolute path must be rejected before invoking git");
+        assert!(
+            matches!(&error, ToolError::InvalidInput { .. }),
+            "unexpected error: {error:?}"
+        );
+        assert!(
+            error.to_string().contains("workspace-relative"),
+            "unexpected message: {error}"
         );
     }
 
