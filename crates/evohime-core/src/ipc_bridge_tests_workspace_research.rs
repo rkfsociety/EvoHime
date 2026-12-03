@@ -833,7 +833,7 @@ async fn git_read_failure_is_an_error_response_and_not_a_connection_drop() {
         .await
         .expect("a failed git read still answers instead of dropping the frame");
     let json: serde_json::Value = serde_json::from_slice(&payload).expect("error json");
-    assert_eq!(json["error_code"], "execution_failed");
+    assert_eq!(json["error_code"], "invalid_input");
     assert!(
         json["structured"]["error_message"]
             .as_str()
@@ -841,7 +841,7 @@ async fn git_read_failure_is_an_error_response_and_not_a_connection_drop() {
             .contains("not a git repository"),
         "the diagnostic keeps the git stderr: {json}"
     );
-    assert_eq!(json["structured"]["error_code"], "execution_failed");
+    assert_eq!(json["structured"]["error_code"], "invalid_input");
     assert_eq!(json["truncated"], false);
 
     let _ = std::fs::remove_dir_all(root);
