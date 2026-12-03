@@ -66,7 +66,7 @@ begin
   Lines[3] := '  "repositoryUrl": "{#UpdateRepository}",';
   Lines[4] := '  "branch": "{#UpdateBranch}",';
   Lines[5] := '  "launchPolicy": "installer",';
-  Lines[6] := '  "checkIntervalMinutes": 30,';
+  Lines[6] := '  "checkIntervalMinutes": 5,';
   Lines[7] := '  "moduleManifest": "evohime.components.json"';
   Lines[8] := '}';
   SaveStringsToUTF8FileWithoutBOM(Directory + '\update.json', Lines, False);

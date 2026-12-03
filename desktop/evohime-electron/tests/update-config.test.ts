@@ -30,7 +30,7 @@ describe('update config', () => {
     expect(config.repositoryUrl).toBe(DEFAULT_REPOSITORY_URL)
     expect(config.branch).toBe(DEFAULT_BRANCH)
     expect(config.launchPolicy).toBe('installer')
-    expect(config.checkIntervalMs).toBe(60_000)
+    expect(config.checkIntervalMs).toBe(5 * 60_000)
     expect(config.requireGreenCommit).toBe(true)
     expect(config.greenCommitDepth).toBe(10)
     expect(config.sourceDirectory).toBe('C:\\data\\EvoHime\\source')
@@ -50,7 +50,7 @@ describe('update config', () => {
     expect(config.repositoryUrl).toBe('https://example.invalid/evo.git')
     expect(config.branch).toBe('release/next')
     expect(config.launchPolicy).toBe('apply-ready')
-    expect(config.checkIntervalMs).toBe(120 * 60_000)
+    expect(config.checkIntervalMs).toBe(5 * 60_000)
   })
 
   it('migrates persisted local-build configs to CI installers', () => {
@@ -86,10 +86,10 @@ describe('update config', () => {
     expect(normalizeBranch('a/../b')).toBeNull()
     expect(normalizeBranch('main')).toBe('main')
 
-    // The interval is clamped, so a config file cannot turn the check into a
-    // busy loop.
-    expect(load({ checkIntervalMinutes: 0 }).checkIntervalMs).toBe(60_000)
-    expect(load({ checkIntervalMinutes: 10_000 }).checkIntervalMs).toBe(24 * 60 * 60_000)
+    // The check interval is fixed at 5 minutes and cannot be changed via config.
+    expect(load({ checkIntervalMinutes: 0 }).checkIntervalMs).toBe(5 * 60_000)
+    expect(load({ checkIntervalMinutes: 1 }).checkIntervalMs).toBe(5 * 60_000)
+    expect(load({ checkIntervalMinutes: 10_000 }).checkIntervalMs).toBe(5 * 60_000)
 
     // The same for how much history one check may walk through.
     expect(load({ greenCommitDepth: 0 }).greenCommitDepth).toBe(1)

@@ -56,10 +56,8 @@ export interface UpdateConfig {
   readonly installDirectory: string
 }
 
-const MIN_CHECK_INTERVAL_MS = 60_000
-const DEFAULT_CHECK_INTERVAL_MS = 60_000
+const FIXED_CHECK_INTERVAL_MS = 5 * 60_000
 const DEFAULT_GREEN_DEPTH = 10
-const MAX_CHECK_INTERVAL_MS = 24 * 60 * 60_000
 
 export interface ConfigInputs {
   readonly dataDirectory: string
@@ -106,7 +104,7 @@ export function loadUpdateConfig(inputs: ConfigInputs): UpdateConfig {
     repositoryUrl,
     branch,
     launchPolicy: enabled ? effectiveLaunchPolicy : 'off',
-    checkIntervalMs: normalizeInterval(file['checkIntervalMinutes']),
+    checkIntervalMs: FIXED_CHECK_INTERVAL_MS,
     requireGreenCommit:
       normalizeBoolean(environment['EVOHIME_UPDATE_REQUIRE_GREEN']) ??
       normalizeBoolean(file['requireGreenCommit']) ??
@@ -185,11 +183,6 @@ function normalizeBoolean(value: unknown): boolean | null {
   if (value === '1' || value === 'true') return true
   if (value === '0' || value === 'false') return false
   return null
-}
-
-function normalizeInterval(value: unknown): number {
-  if (typeof value !== 'number' || !Number.isFinite(value)) return DEFAULT_CHECK_INTERVAL_MS
-  return Math.min(MAX_CHECK_INTERVAL_MS, Math.max(MIN_CHECK_INTERVAL_MS, Math.round(value) * 60_000))
 }
 
 /** Bounded so a config file cannot turn one check into a hundred API calls. */
