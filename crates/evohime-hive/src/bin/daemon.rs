@@ -563,6 +563,56 @@ impl CoreIpcClient {
             .collect())
     }
 
+    async fn replay_recent_events_by_types(
+        &self,
+        event_types: &[&str],
+        limit: usize,
+    ) -> Result<Vec<HiveEventRecord>, HiveContractError> {
+        if event_types.is_empty() || limit == 0 {
+            return Ok(Vec::new());
+        }
+        let mut session = self.session.lock().await;
+        let command = session.command_envelope(
+            generated::command_envelope::Command::ReplayHiveProjectionEvents(
+                generated::ReplayHiveProjectionEventsCommand {
+                    schema_version: 1,
+                    request_id: uuid::Uuid::new_v4().to_string(),
+                    event_types: event_types.iter().map(|value| (*value).to_owned()).collect(),
+                    limit: u32::try_from(limit.min(512)).unwrap_or(512),
+                },
+            ),
+        );
+        session.write_command(command).await?;
+        let event = session
+            .wait_for_event_type("hive_projection_events.snapshot")
+            .await?;
+        let response: serde_json::Value =
+            serde_json::from_slice(&event.payload).map_err(|error| {
+                HiveContractError::Serialization(format!(
+                    "failed to decode hive_projection_events.snapshot: {error}"
+                ))
+            })?;
+        let items = response
+            .get("events")
+            .and_then(serde_json::Value::as_array)
+            .ok_or_else(|| {
+                HiveContractError::Serialization(
+                    "hive_projection_events.snapshot missing events".into(),
+                )
+            })?;
+        let mut records = Vec::with_capacity(items.len());
+        for item in items {
+            records.push(serde_json::from_value::<HiveEventRecord>(item.clone()).map_err(
+                |error| {
+                    HiveContractError::Serialization(format!(
+                        "failed to decode HiveEventRecord: {error}"
+                    ))
+                },
+            )?);
+        }
+        Ok(records)
+    }
+
     async fn sync_rate_limits_from_core(&self) {
         const SYNC_INTERVAL: std::time::Duration = std::time::Duration::from_secs(30);
         {
@@ -772,6 +822,36 @@ impl HiveJournalProvider for RealIpcJournalProvider {
         limit: usize,
     ) -> BoxFuture<'_, Result<Vec<HiveEventRecord>, HiveContractError>> {
         Box::pin(async move { self.client.replay_events(after_sequence, limit).await })
+    }
+
+    fn replay_recent_events_by_types<'a>(
+        &'a self,
+        event_types: &'a [&'a str],
+        limit: usize,
+    ) -> BoxFuture<'a, Result<Vec<HiveEventRecord>, HiveContractError>> {
+        Box::pin(async move {
+            match self
+                .client
+                .replay_recent_events_by_types(event_types, limit)
+                .await
+            {
+                Ok(records) => Ok(records),
+                Err(error) => {
+                    tracing::debug!(
+                        error = %error,
+                        "Core IPC replay_recent_events_by_types unavailable; falling back to tail window"
+                    );
+                    let latest = self.client.latest_sequence().await.unwrap_or(0);
+                    let window = i64::try_from(limit).unwrap_or(i64::MAX);
+                    let after = latest.saturating_sub(window.saturating_sub(1));
+                    let records = self.client.replay_events(after, limit).await?;
+                    Ok(records
+                        .into_iter()
+                        .filter(|record| event_types.contains(&record.event_type.as_str()))
+                        .collect())
+                }
+            }
+        })
     }
 
     fn record_audit<'a>(

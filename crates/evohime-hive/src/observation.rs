@@ -336,10 +336,11 @@ async fn route_tokens_used(
 pub async fn replay_hive_projections(
     journal: &dyn HiveJournalProvider,
 ) -> Vec<MinimalChildWorkflowPayload> {
-    let latest = journal.latest_sequence().await;
-    let after = latest.saturating_sub(i64::from(HIVE_REPLAY_WINDOW) - 1);
     let records = journal
-        .replay_events(after, HIVE_REPLAY_WINDOW as usize)
+        .replay_recent_events_by_types(
+            evohime_hive_contract::HIVE_PROJECTION_EVENT_TYPES,
+            HIVE_REPLAY_WINDOW as usize,
+        )
         .await
         .unwrap_or_default();
     let mut by_child: BTreeMap<String, MinimalChildWorkflowPayload> = BTreeMap::new();
@@ -405,10 +406,11 @@ pub async fn replay_hive_projections(
 /// orphaned `Running`/`Queued` records from a crash or update cannot appear as
 /// active agents in a fresh session.
 pub async fn reconcile_stale_hive_children_on_startup(journal: &dyn HiveJournalProvider) -> usize {
-    let latest = journal.latest_sequence().await;
-    let after = latest.saturating_sub(i64::from(HIVE_REPLAY_WINDOW) - 1);
     let records = journal
-        .replay_events(after, HIVE_REPLAY_WINDOW as usize)
+        .replay_recent_events_by_types(
+            evohime_hive_contract::HIVE_PROJECTION_EVENT_TYPES,
+            HIVE_REPLAY_WINDOW as usize,
+        )
         .await
         .unwrap_or_default();
     let mut by_child: BTreeMap<String, MinimalChildWorkflowPayload> = BTreeMap::new();
@@ -554,10 +556,37 @@ mod tests {
 
         fn replay_events(
             &self,
-            _after_sequence: i64,
-            _limit: usize,
+            after_sequence: i64,
+            limit: usize,
         ) -> BoxFuture<'_, Result<Vec<HiveEventRecord>, HiveContractError>> {
-            Box::pin(async move { Ok(self.events.clone()) })
+            Box::pin(async move {
+                Ok(self
+                    .events
+                    .iter()
+                    .filter(|event| event.sequence_id > after_sequence)
+                    .take(limit)
+                    .cloned()
+                    .collect())
+            })
+        }
+
+        fn replay_recent_events_by_types<'a>(
+            &'a self,
+            event_types: &'a [&'a str],
+            limit: usize,
+        ) -> BoxFuture<'a, Result<Vec<HiveEventRecord>, HiveContractError>> {
+            Box::pin(async move {
+                let mut filtered: Vec<HiveEventRecord> = self
+                    .events
+                    .iter()
+                    .filter(|event| event_types.contains(&event.event_type.as_str()))
+                    .rev()
+                    .take(limit)
+                    .cloned()
+                    .collect();
+                filtered.reverse();
+                Ok(filtered)
+            })
         }
 
         fn record_audit<'a>(
@@ -723,6 +752,42 @@ mod tests {
         let projections = replay_hive_projections(&journal).await;
         assert_eq!(projections.len(), 1);
         assert_eq!(projections[0].state, HiveChildState::Failed);
+    }
+
+    #[tokio::test]
+    async fn replay_hive_projections_retains_running_child_beyond_512_noise_events() {
+        let hive_payload = serde_json::json!({
+            "child_task_id": "child-long-1",
+            "parent_task_id": "eva-pulse-root-1",
+            "role": "researcher",
+            "display_name": "Исследователь карты Улья",
+            "state": "running"
+        });
+        let mut events = vec![HiveEventRecord {
+            sequence_id: 1,
+            task_id: "eva-pulse-root-1".into(),
+            event_type: "child.workflow".into(),
+            payload: serde_json::to_vec(&hive_payload).expect("json"),
+            created_at_ms: 1000,
+        }];
+        for seq in 2..=650_i64 {
+            events.push(HiveEventRecord {
+                sequence_id: seq,
+                task_id: "child-long-1".into(),
+                event_type: "tool.started".into(),
+                payload: br#"{"tool_name":"read"}"#.to_vec(),
+                created_at_ms: 1000 + seq,
+            });
+        }
+        let journal = MockJournal {
+            events,
+            hive_roots: vec!["eva-pulse-root-1".into()],
+        };
+
+        let projections = replay_hive_projections(&journal).await;
+        assert_eq!(projections.len(), 1);
+        assert_eq!(projections[0].child_task_id, "child-long-1");
+        assert_eq!(projections[0].state, HiveChildState::Running);
     }
 
     #[test]

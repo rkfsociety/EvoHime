@@ -832,6 +832,10 @@ impl IpcBridge {
             String,
             std::collections::HashSet<String>,
         > = std::collections::HashMap::new();
+        let mut active_agents_map: std::collections::HashMap<
+            String,
+            crate::hive_state::HiveActiveAgent,
+        > = std::collections::HashMap::new();
         let mut attention_by_project: std::collections::HashMap<
             String,
             std::collections::HashSet<String>,
@@ -840,9 +844,26 @@ impl IpcBridge {
             String,
             std::collections::HashSet<String>,
         > = std::collections::HashMap::new();
-        if let Ok(events) = self.journal.replay_events(0, 512).await {
+        if let Ok(events) = self
+            .journal
+            .replay_recent_events_by_types(
+                evohime_hive_contract::HIVE_PROJECTION_EVENT_TYPES,
+                512,
+            )
+            .await
+        {
             for event in events {
                 if event.event_type != "child.workflow" {
+                    let terminal_state = match event.event_type.as_str() {
+                        "task.completed" | "task.failed" | "task.stopped" => true,
+                        _ => false,
+                    };
+                    if terminal_state && !event.task_id.trim().is_empty() {
+                        active_agents_map.remove(&event.task_id);
+                        for active in active_by_project.values_mut() {
+                            active.remove(&event.task_id);
+                        }
+                    }
                     continue;
                 }
                 let Ok(val) = serde_json::from_slice::<serde_json::Value>(&event.payload) else {
@@ -876,6 +897,42 @@ impl IpcBridge {
                     .and_then(serde_json::Value::as_str)
                     .unwrap_or_default();
                 if state == "running" {
+                    let role = val
+                        .get("role")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("worker")
+                        .to_owned();
+                    let display_name = val
+                        .get("display_name")
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::to_owned);
+                    let depth = val
+                        .get("depth")
+                        .and_then(serde_json::Value::as_u64)
+                        .unwrap_or(1) as u8;
+                    let spawned_subagents = val
+                        .get("spawned_subagents")
+                        .and_then(serde_json::Value::as_u64)
+                        .unwrap_or(0)
+                        .min(u16::MAX as u64) as u16;
+                    let ceiling = val
+                        .get("planned_ceiling")
+                        .and_then(serde_json::Value::as_u64)
+                        .unwrap_or(1)
+                        .min(u16::MAX as u64) as u16;
+                    active_agents_map.insert(
+                        child_id.clone(),
+                        crate::hive_state::HiveActiveAgent {
+                            id: child_id.clone(),
+                            display_name,
+                            role,
+                            current_action: "running".into(),
+                            depth,
+                            spawned_subagents,
+                            ceiling,
+                            project_id: Some(project_id.clone()),
+                        },
+                    );
                     active_by_project
                         .entry(project_id.clone())
                         .or_default()
@@ -885,6 +942,7 @@ impl IpcBridge {
                         .or_default()
                         .remove(&child_id);
                 } else {
+                    active_agents_map.remove(&child_id);
                     if let Some(active) = active_by_project.get_mut(&project_id) {
                         active.remove(&child_id);
                     }
@@ -899,6 +957,9 @@ impl IpcBridge {
                 }
             }
         }
+        let mut active_agents: Vec<crate::hive_state::HiveActiveAgent> =
+            active_agents_map.into_values().take(64).collect();
+        active_agents.sort_by(|left, right| left.id.cmp(&right.id));
         let mut total_active_agents = 0_u16;
         let projects: Vec<crate::hive_state::HiveProjectSummary> = settings
             .projects()
@@ -999,6 +1060,7 @@ impl IpcBridge {
             hive_context_compression_tokens: settings.hive_context_compression_tokens,
             local_observation_interval_secs: settings.local_observation_interval_secs,
             llm_dispatch_interval_secs: settings.llm_dispatch_interval_secs,
+            active_agents,
             ..Default::default()
         }
     }
@@ -1369,6 +1431,29 @@ impl IpcBridge {
         serde_json::to_vec(&result).map_err(|error| error.to_string())
     }
 
+    pub(super) async fn replay_hive_projection_events(
+        &self,
+        request: &generated::ReplayHiveProjectionEventsCommand,
+    ) -> Result<Vec<u8>, String> {
+        use evohime_hive_contract::HiveJournalProvider as _;
+
+        let limit = (request.limit as usize).clamp(1, 512);
+        let types: Vec<&str> = if request.event_types.is_empty() {
+            evohime_hive_contract::HIVE_PROJECTION_EVENT_TYPES.to_vec()
+        } else {
+            request.event_types.iter().map(String::as_str).collect()
+        };
+        let events = self
+            .journal
+            .replay_recent_events_by_types(&types, limit)
+            .await
+            .map_err(|error| error.to_string())?;
+        serde_json::to_vec(&serde_json::json!({
+            "events": events,
+        }))
+        .map_err(|error| error.to_string())
+    }
+
     pub(super) async fn hive_project_detail(
         &self,
         request: &generated::HiveProjectDetailCommand,
@@ -1379,65 +1464,87 @@ impl IpcBridge {
         let project = settings.project_by_id(&request.project_id).cloned();
         let mut active_agents = Vec::new();
         let mut chat_events = Vec::new();
-        if project.is_some() && (request.include_agents || request.include_chat) {
-            if let Ok(events) = self.journal.replay_events(0, 512).await {
+        if project.is_some() && request.include_agents {
+            if let Ok(events) = self
+                .journal
+                .replay_recent_events_by_types(
+                    evohime_hive_contract::HIVE_PROJECTION_EVENT_TYPES,
+                    512,
+                )
+                .await
+            {
                 let mut seen_children =
                     std::collections::HashMap::<String, crate::hive_state::HiveActiveAgent>::new();
                 for event in events {
-                    if event.event_type == "child.workflow" {
-                        if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&event.payload)
+                    if event.event_type != "child.workflow" {
+                        if matches!(
+                            event.event_type.as_str(),
+                            "task.completed" | "task.failed" | "task.stopped"
+                        ) && !event.task_id.trim().is_empty()
                         {
-                            let event_project =
-                                val.get("project_id").and_then(serde_json::Value::as_str);
-                            if event_project != Some(request.project_id.as_str()) {
-                                continue;
-                            }
-                            let Some(child_id) = val
-                                .get("child_task_id")
-                                .and_then(serde_json::Value::as_str)
-                                .map(str::to_owned)
-                            else {
-                                continue;
-                            };
-                            let state = val
-                                .get("state")
-                                .and_then(serde_json::Value::as_str)
-                                .unwrap_or_default();
-                            if state == "running" {
-                                let role = val
-                                    .get("role")
-                                    .and_then(serde_json::Value::as_str)
-                                    .unwrap_or("worker")
-                                    .to_owned();
-                                let display_name = val
-                                    .get("display_name")
-                                    .and_then(serde_json::Value::as_str)
-                                    .map(str::to_owned);
-                                seen_children.insert(
-                                    child_id.clone(),
-                                    crate::hive_state::HiveActiveAgent {
-                                        id: child_id,
-                                        display_name,
-                                        role,
-                                        current_action: "running".into(),
-                                        depth: val
-                                            .get("depth")
-                                            .and_then(serde_json::Value::as_u64)
-                                            .unwrap_or(1)
-                                            as u8,
-                                        spawned_subagents: 0,
-                                        ceiling: 1,
-                                        project_id: Some(request.project_id.clone()),
-                                    },
-                                );
-                            } else {
-                                seen_children.remove(&child_id);
-                            }
+                            seen_children.remove(&event.task_id);
                         }
-                    } else if request.include_chat
-                        && event.event_type.starts_with("hive.")
-                        && chat_events.len() < (request.chat_limit.clamp(1, 200) as usize)
-                    {
+                        continue;
+                    }
+                    if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&event.payload) {
+                        let event_project =
+                            val.get("project_id").and_then(serde_json::Value::as_str);
+                        if event_project != Some(request.project_id.as_str()) {
+                            continue;
+                        }
+                        let Some(child_id) = val
+                            .get("child_task_id")
+                            .and_then(serde_json::Value::as_str)
+                            .map(str::to_owned)
+                        else {
+                            continue;
+                        };
+                        let state = val
+                            .get("state")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or_default();
+                        if state == "running" {
+                            let role = val
+                                .get("role")
+                                .and_then(serde_json::Value::as_str)
+                                .unwrap_or("worker")
+                                .to_owned();
+                            let display_name = val
+                                .get("display_name")
+                                .and_then(serde_json::Value::as_str)
+                                .map(str::to_owned);
+                            seen_children.insert(
+                                child_id.clone(),
+                                crate::hive_state::HiveActiveAgent {
+                                    id: child_id,
+                                    display_name,
+                                    role,
+                                    current_action: "running".into(),
+                                    depth: val
+                                        .get("depth")
+                                        .and_then(serde_json::Value::as_u64)
+                                        .unwrap_or(1)
+                                        as u8,
+                                    spawned_subagents: 0,
+                                    ceiling: 1,
+                                    project_id: Some(request.project_id.clone()),
+                                },
+                            );
+                        } else {
+                            seen_children.remove(&child_id);
+                        }
+                    }
+                }
+                active_agents = seen_children.into_values().take(64).collect();
+            }
+        }
+        if project.is_some() && request.include_chat {
+            let latest = self.journal.latest_sequence().await;
+            let after = latest.saturating_sub(511);
+            if let Ok(events) = self.journal.replay_events(after, 512).await {
+                let chat_limit = request.chat_limit.clamp(1, 200) as usize;
+                for event in events {
+                    if event.event_type.starts_with("hive.") && chat_events.len() < chat_limit {
                         if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&event.payload)
                         {
                             if val.get("project_id").and_then(serde_json::Value::as_str)
@@ -1453,9 +1560,6 @@ impl IpcBridge {
                             }
                         }
                     }
-                }
-                if request.include_agents {
-                    active_agents = seen_children.into_values().take(64).collect();
                 }
             }
         }

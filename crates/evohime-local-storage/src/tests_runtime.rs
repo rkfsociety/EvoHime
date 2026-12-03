@@ -1755,3 +1755,27 @@ fn reconcile_startup_flags_open_dispatch_marker_as_unknown_outcome() {
     );
     let _ = std::fs::remove_file(&path);
 }
+
+#[test]
+fn read_recent_events_by_types_keeps_child_workflow_beyond_tail_noise() {
+    let (database, path) = temp_db("recent-by-types");
+    database
+        .record_audit("root-1", "child.workflow", br#"{"child_task_id":"c-1","state":"running"}"#)
+        .expect("child.workflow recorded");
+    for idx in 0..600 {
+        database
+            .record_audit("c-1", "tool.started", format!(r#"{{"step":{idx}}}"#).as_bytes())
+            .expect("noise recorded");
+    }
+    database
+        .record_audit("c-1", "task.completed", br#"{"task_id":"c-1"}"#)
+        .expect("task.completed recorded");
+
+    let filtered = database
+        .read_recent_events_by_types(&["child.workflow", "task.completed"], 10)
+        .expect("filtered events read");
+    assert_eq!(filtered.len(), 2);
+    assert_eq!(filtered[0].event_type, "child.workflow");
+    assert_eq!(filtered[1].event_type, "task.completed");
+    let _ = std::fs::remove_file(&path);
+}

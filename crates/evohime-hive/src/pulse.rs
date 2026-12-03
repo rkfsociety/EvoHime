@@ -1781,6 +1781,15 @@ impl ObservationProbe for JournalObservationProbe {
                 now_ms,
             )
             .await;
+            let projection_records = self
+                .journal
+                .replay_recent_events_by_types(
+                    evohime_hive_contract::HIVE_PROJECTION_EVENT_TYPES,
+                    HIVE_REPLAY_WINDOW as usize,
+                )
+                .await
+                .unwrap_or_default();
+            let projections = replay_projections_from_records(&projection_records);
             let latest = self.journal.latest_sequence().await;
             let after = latest.saturating_sub(i64::from(HIVE_REPLAY_WINDOW) - 1);
             let records = self
@@ -1788,7 +1797,6 @@ impl ObservationProbe for JournalObservationProbe {
                 .replay_events(after, HIVE_REPLAY_WINDOW as usize)
                 .await
                 .unwrap_or_default();
-            let projections = replay_projections_from_records(&records);
             let minimal_projections: Vec<MinimalChildWorkflowPayload> = projections
                 .iter()
                 .map(|p| MinimalChildWorkflowPayload {

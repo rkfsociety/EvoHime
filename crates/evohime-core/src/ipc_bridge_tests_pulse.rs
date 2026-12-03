@@ -467,6 +467,50 @@ async fn two_projects_snapshot_counters_isolation_and_removal_drain() {
 }
 
 #[tokio::test]
+async fn hive_state_snapshot_retains_active_agents_beyond_512_noise_events() {
+    let dir = tempdir().expect("tempdir");
+    let journal = std::sync::Arc::new(
+        CoreJournal::open(&dir.path().join("events.db")).expect("open journal"),
+    );
+    let mut settings = crate::hive_settings::HiveSettings::default();
+    let project = settings
+        .register_project(
+            &dir.path().join("proj-a").to_string_lossy(),
+            Some("Project A"),
+            Default::default(),
+        )
+        .expect("register A")
+        .clone();
+    journal.save_hive_settings(&settings).await.expect("save settings");
+
+    let child_payload = serde_json::to_vec(&serde_json::json!({
+        "child_task_id": "child-long-1",
+        "parent_task_id": "eva-pulse-1",
+        "project_id": project.project_id,
+        "role": "researcher",
+        "display_name": "Исследователь архитектуры",
+        "state": "running"
+    }))
+    .expect("json");
+    journal
+        .record_audit("eva-pulse-1", "child.workflow", &child_payload)
+        .await
+        .expect("record child");
+    for _ in 0..600 {
+        journal
+            .record_audit("child-long-1", "tool.started", br#"{"tool_name":"read"}"#)
+            .await
+            .expect("record noise");
+    }
+
+    let bridge = make_bridge(journal);
+    let snapshot = bridge.hive_state_snapshot_with_options(true).await;
+    assert_eq!(snapshot.metrics.total_agents_online, 1);
+    assert_eq!(snapshot.active_agents.len(), 1);
+    assert_eq!(snapshot.active_agents[0].id, "child-long-1");
+}
+
+#[tokio::test]
 async fn manage_worktree_lease_treats_active_coordinator_task_as_active_run() {
     let dir = tempfile::tempdir().expect("tempdir");
     let journal =

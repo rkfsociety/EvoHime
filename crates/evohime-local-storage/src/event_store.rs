@@ -165,6 +165,49 @@ impl LocalDatabase {
         Ok(rows.collect::<Result<Vec<_>, _>>()?)
     }
 
+    /// Reads up to `limit` most recent journal events matching any of `event_types`,
+    /// returned in ascending sequence order (oldest first).
+    pub fn read_recent_events_by_types(
+        &self,
+        event_types: &[&str],
+        limit: usize,
+    ) -> Result<Vec<EventRecord>, StorageError> {
+        if event_types.is_empty() || limit == 0 {
+            return Ok(Vec::new());
+        }
+        let placeholders = (1..=event_types.len())
+            .map(|idx| format!("?{idx}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let limit_param_idx = event_types.len() + 1;
+        let sql = format!(
+            "SELECT sequence_id, task_id, event_type, payload, created_at
+             FROM events
+             WHERE event_type IN ({placeholders})
+             ORDER BY sequence_id DESC
+             LIMIT ?{limit_param_idx}"
+        );
+        let mut statement = self.connection.prepare(&sql)?;
+        let limit = limit.min(i64::MAX as usize) as i64;
+        let mut params: Vec<rusqlite::types::Value> = event_types
+            .iter()
+            .map(|event_type| rusqlite::types::Value::Text((*event_type).to_owned()))
+            .collect();
+        params.push(rusqlite::types::Value::Integer(limit));
+        let rows = statement.query_map(rusqlite::params_from_iter(params), |row| {
+            Ok(EventRecord {
+                sequence_id: row.get(0)?,
+                task_id: row.get(1)?,
+                event_type: row.get(2)?,
+                payload: row.get(3)?,
+                created_at: row.get(4)?,
+            })
+        })?;
+        let mut events = rows.collect::<Result<Vec<_>, _>>()?;
+        events.reverse();
+        Ok(events)
+    }
+
     /// Reads one task's events up to `limit`, returning them oldest first.
     pub fn read_task_events(
         &self,

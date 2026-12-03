@@ -2010,6 +2010,7 @@ message CommandEnvelope {
     UpdateProviderConfigCommand update_provider_config = 298;
     HiveProjectLifecycleCommand hive_project_lifecycle = 299;
     HiveProjectDetailCommand hive_project_detail = 300;
+    ReplayHiveProjectionEventsCommand replay_hive_projection_events = 301;
   }
 }
 
@@ -2110,6 +2111,15 @@ message HiveProjectDetailCommand {
   bool include_agents = 4;
   bool include_chat = 5;
   uint32 chat_limit = 6;
+}
+
+// Replays the most recent journal events matching any of `event_types` for Hive
+// projection reconstruction without truncating long-running tasks at the tail window.
+message ReplayHiveProjectionEventsCommand {
+  uint32 schema_version = 1;
+  string request_id = 2;
+  repeated string event_types = 3;
+  uint32 limit = 4;
 }
 
 // Applies updated provider settings (endpoints, keys, limits, reset schedules,

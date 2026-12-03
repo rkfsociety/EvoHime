@@ -395,6 +395,39 @@ impl evohime_hive_contract::HiveJournalProvider for EventJournal {
         })
     }
 
+    fn replay_recent_events_by_types<'a>(
+        &'a self,
+        event_types: &'a [&'a str],
+        limit: usize,
+    ) -> evohime_hive_contract::BoxFuture<
+        'a,
+        Result<
+            Vec<evohime_hive_contract::HiveEventRecord>,
+            evohime_hive_contract::HiveContractError,
+        >,
+    > {
+        Box::pin(async move {
+            let records = self
+                .replay_recent_by_types(event_types, limit)
+                .await
+                .map_err(|error| {
+                    evohime_hive_contract::HiveContractError::Storage(error.to_string())
+                })?;
+            Ok(records
+                .into_iter()
+                .map(|record| evohime_hive_contract::HiveEventRecord {
+                    sequence_id: record.sequence_id,
+                    task_id: record.task_id,
+                    event_type: record.event_type,
+                    payload: record.payload,
+                    created_at_ms: chrono::DateTime::parse_from_rfc3339(&record.created_at)
+                        .map(|value| value.timestamp_millis())
+                        .unwrap_or(0),
+                })
+                .collect())
+        })
+    }
+
     fn record_audit<'a>(
         &'a self,
         task_id: &'a str,

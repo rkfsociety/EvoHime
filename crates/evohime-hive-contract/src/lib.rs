@@ -158,6 +158,14 @@ pub struct HiveModelUsage {
     pub cache_read_input_tokens: Option<u32>,
 }
 
+/// Event types required to reconstruct active and terminal Hive child workflow projections.
+pub const HIVE_PROJECTION_EVENT_TYPES: &[&str] = &[
+    "child.workflow",
+    "task.completed",
+    "task.failed",
+    "task.stopped",
+];
+
 /// Durable journal and settings operations required by the Hive.
 pub trait HiveJournalProvider: Send + Sync {
     /// Returns the latest committed journal sequence number.
@@ -169,6 +177,28 @@ pub trait HiveJournalProvider: Send + Sync {
         after_sequence: i64,
         limit: usize,
     ) -> BoxFuture<'_, Result<Vec<HiveEventRecord>, HiveContractError>>;
+
+    /// Replays up to `limit` most recent journal events matching any of `event_types`,
+    /// ordered oldest-first.
+    fn replay_recent_events_by_types<'a>(
+        &'a self,
+        event_types: &'a [&'a str],
+        limit: usize,
+    ) -> BoxFuture<'a, Result<Vec<HiveEventRecord>, HiveContractError>> {
+        Box::pin(async move {
+            if event_types.is_empty() || limit == 0 {
+                return Ok(Vec::new());
+            }
+            let latest = self.latest_sequence().await;
+            let window = i64::try_from(limit).unwrap_or(i64::MAX);
+            let after = latest.saturating_sub(window.saturating_sub(1));
+            let records = self.replay_events(after, limit).await?;
+            Ok(records
+                .into_iter()
+                .filter(|record| event_types.contains(&record.event_type.as_str()))
+                .collect())
+        })
+    }
 
     /// Records an audit event for a Hive task or dead-letter record.
     fn record_audit<'a>(

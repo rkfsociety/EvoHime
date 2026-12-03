@@ -602,6 +602,14 @@ impl IpcBridge {
                 self.write_response(writer, "hive_project.detail", payload)
                     .await?;
             }
+            Some(generated::command_envelope::Command::ReplayHiveProjectionEvents(request)) => {
+                let payload = self
+                    .replay_hive_projection_events(&request)
+                    .await
+                    .unwrap_or_else(error_response_payload);
+                self.write_response(writer, "hive_projection_events.snapshot", payload)
+                    .await?;
+            }
             Some(generated::command_envelope::Command::GetRetainedChild(request)) => {
                 let (reply, response) = oneshot::channel();
                 let coordinator = self

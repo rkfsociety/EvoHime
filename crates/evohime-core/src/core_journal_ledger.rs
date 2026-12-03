@@ -479,6 +479,20 @@ impl EventJournal {
         database.read_events_after(after_sequence, limit)
     }
 
+    /// Reads up to `limit` most recent events matching any of `event_types`,
+    /// returned oldest first.
+    pub async fn replay_recent_by_types(
+        &self,
+        event_types: &[&str],
+        limit: usize,
+    ) -> Result<Vec<EventRecord>, StorageError> {
+        let lease = self.checkout_read_database()?;
+        let database = lease
+            .database()
+            .ok_or_else(|| StorageError::InvalidInput("journal read lease is empty".into()))?;
+        database.read_recent_events_by_types(event_types, limit)
+    }
+
     /// Highest recorded sequence; zero when nothing has been journalled yet.
     pub async fn latest_sequence(&self) -> i64 {
         let Ok(lease) = self.checkout_read_database() else {
