@@ -83,10 +83,14 @@ async fn run_git(root: &Path, args: &[&str]) -> Option<std::process::Output> {
         .ok()
 }
 
-/// Synchronizes a repository with its configured upstream before Hive starts
-/// work. Clean checkouts that are behind are fast-forwarded; dirty, ahead,
-/// diverged, or unconfigured checkouts fail closed instead of creating a task
-/// from a stale or ambiguous revision. Non-Git directories return `Ok(false)`.
+/// Prepares a repository before Hive starts work in an isolated task worktree.
+///
+/// Clean checkouts that are strictly behind their configured upstream are
+/// fast-forwarded. Dirty working trees, local unpushed commits (`ahead > 0`),
+/// diverged histories, missing upstreams, or offline remotes are logged and
+/// allowed to proceed from local `HEAD` so autonomous work is not blocked.
+/// Only missing `HEAD` or an in-progress merge/rebase/cherry-pick in the base
+/// checkout fails closed. Non-Git directories return `Ok(false)`.
 pub async fn synchronize_checkout(root: &Path) -> Result<bool, String> {
     let Some(repository) = run_git(root, &["rev-parse", "--is-inside-work-tree"]).await else {
         return Ok(false);
@@ -117,12 +121,14 @@ pub async fn synchronize_checkout(root: &Path) -> Result<bool, String> {
         return Err("не удалось проверить состояние Git checkout".to_owned());
     }
     if !String::from_utf8_lossy(&status.stdout).trim().is_empty() {
-        return Err(
-            "Git checkout содержит незакоммиченные изменения; работа Улья остановлена".into(),
+        tracing::info!(
+            root = %root.display(),
+            "base Git checkout has uncommitted changes; skipping fast-forward and isolating Hive task in worktree"
         );
+        return Ok(true);
     }
 
-    let upstream = run_git(
+    let Some(upstream) = run_git(
         root,
         &[
             "rev-parse",
@@ -132,70 +138,88 @@ pub async fn synchronize_checkout(root: &Path) -> Result<bool, String> {
         ],
     )
     .await
-    .ok_or_else(|| "не удалось определить upstream Git checkout".to_owned())?;
+    else {
+        return Ok(true);
+    };
     if !upstream.status.success() {
-        return Err("у Git checkout не настроена отслеживаемая upstream-ветка".into());
+        tracing::info!(
+            root = %root.display(),
+            "Git checkout has no upstream tracking branch; proceeding from local HEAD"
+        );
+        return Ok(true);
     }
     let upstream = String::from_utf8_lossy(&upstream.stdout).trim().to_owned();
     let Some((remote, _branch)) = upstream.split_once('/') else {
-        return Err("у Git checkout настроена некорректная upstream-ветка".into());
+        return Ok(true);
     };
     if remote.is_empty() {
-        return Err("у Git checkout не настроена отслеживаемая upstream-ветка".into());
+        return Ok(true);
     }
 
-    let fetch = run_git(root, &["fetch", "--no-tags", remote])
-        .await
-        .ok_or_else(|| "не удалось связаться с Git remote перед началом работы".to_owned())?;
+    let Some(fetch) = run_git(root, &["fetch", "--no-tags", remote]).await else {
+        tracing::warn!(
+            root = %root.display(),
+            remote = %remote,
+            "failed to contact Git remote; proceeding from local HEAD"
+        );
+        return Ok(true);
+    };
     if !fetch.status.success() {
         let detail = String::from_utf8_lossy(&fetch.stderr).trim().to_owned();
-        return Err(if detail.is_empty() {
-            "не удалось обновить данные Git remote; работа Улья остановлена".into()
-        } else {
-            format!("не удалось обновить данные Git remote: {detail}")
-        });
+        tracing::warn!(
+            root = %root.display(),
+            remote = %remote,
+            detail = %detail,
+            "git fetch failed; proceeding from local HEAD"
+        );
+        return Ok(true);
     }
 
-    let counts = run_git(
+    let Some(counts) = run_git(
         root,
         &["rev-list", "--left-right", "--count", "HEAD...@{upstream}"],
     )
     .await
-    .ok_or_else(|| "не удалось сравнить checkout с upstream".to_owned())?;
+    else {
+        return Ok(true);
+    };
     if !counts.status.success() {
-        return Err("не удалось сравнить checkout с upstream".into());
+        return Ok(true);
     }
     let counts = String::from_utf8_lossy(&counts.stdout);
     let mut values = counts.split_whitespace();
-    let ahead = values
-        .next()
-        .and_then(|value| value.parse::<u64>().ok())
-        .ok_or_else(|| "Git вернул некорректный результат сравнения с upstream".to_owned())?;
-    let behind = values
-        .next()
-        .and_then(|value| value.parse::<u64>().ok())
-        .ok_or_else(|| "Git вернул некорректный результат сравнения с upstream".to_owned())?;
-    if ahead > 0 && behind > 0 {
-        return Err(
-            "Git checkout разошёлся с upstream; требуется ручное разрешение истории".into(),
-        );
-    }
+    let Some(ahead) = values.next().and_then(|value| value.parse::<u64>().ok()) else {
+        return Ok(true);
+    };
+    let Some(behind) = values.next().and_then(|value| value.parse::<u64>().ok()) else {
+        return Ok(true);
+    };
     if ahead > 0 {
-        return Err(format!(
-            "Git checkout опережает upstream на {ahead} коммит(ов); сначала опубликуйте их"
-        ));
+        tracing::info!(
+            root = %root.display(),
+            ahead,
+            behind,
+            "Git checkout is ahead of upstream; proceeding from local HEAD"
+        );
+        return Ok(true);
     }
     if behind > 0 {
-        let merge = run_git(root, &["merge", "--ff-only", "@{upstream}"])
-            .await
-            .ok_or_else(|| "не удалось обновить Git checkout до upstream".to_owned())?;
-        if !merge.status.success() {
-            let detail = String::from_utf8_lossy(&merge.stderr).trim().to_owned();
-            return Err(if detail.is_empty() {
-                "не удалось выполнить безопасное fast-forward обновление".into()
-            } else {
-                format!("не удалось выполнить безопасное fast-forward обновление: {detail}")
-            });
+        match run_git(root, &["merge", "--ff-only", "@{upstream}"]).await {
+            Some(merge) if merge.status.success() => {}
+            Some(merge) => {
+                let detail = String::from_utf8_lossy(&merge.stderr).trim().to_owned();
+                tracing::warn!(
+                    root = %root.display(),
+                    detail = %detail,
+                    "fast-forward merge failed; proceeding from local HEAD"
+                );
+            }
+            None => {
+                tracing::warn!(
+                    root = %root.display(),
+                    "fast-forward merge timed out; proceeding from local HEAD"
+                );
+            }
         }
     }
     Ok(true)
@@ -342,6 +366,144 @@ pub async fn cleanup_if_clean(
     }
 }
 
+/// Collects a bounded summary of uncommitted changes in `base_root` and
+/// preserved Hive task worktrees with unintegrated edits or commits.
+///
+/// Used to give the next proactive Hive cycle visibility into interrupted work
+/// after a restart or update without blocking startup.
+pub async fn collect_unfinished_work_summary(
+    base_root: &Path,
+    exclude_task_id: Option<&str>,
+) -> Option<String> {
+    collect_unfinished_work_summary_in(base_root, exclude_task_id, None).await
+}
+
+async fn collect_unfinished_work_summary_in(
+    base_root: &Path,
+    exclude_task_id: Option<&str>,
+    worktree_base_dir: Option<&Path>,
+) -> Option<String> {
+    let mut sections: Vec<String> = Vec::new();
+
+    if let Some(base_status) = run_git(base_root, &["status", "--porcelain=v1"]).await {
+        if base_status.status.success() {
+            let text = String::from_utf8_lossy(&base_status.stdout);
+            let lines: Vec<&str> = text
+                .lines()
+                .map(str::trim_end)
+                .filter(|line| !line.is_empty())
+                .take(15)
+                .collect();
+            if !lines.is_empty() {
+                sections.push(format!(
+                    "- Незакоммиченные изменения в основном репозитории (`{}` — не затирай их, работай в своём worktree):\n  {}",
+                    base_root.display(),
+                    lines.join("\n  ")
+                ));
+            }
+        }
+    }
+
+    let service_parent = worktree_base_dir
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| default_hive_worktree_base_dir(base_root));
+    if service_parent.is_dir() {
+        let exclude_id = exclude_task_id.map(sanitize_worktree_id);
+        let base_head = run_git(base_root, &["rev-parse", "--verify", "HEAD"])
+            .await
+            .filter(|out| out.status.success())
+            .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+            .filter(|head| !head.is_empty());
+
+        let mut candidates: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
+        if let Ok(mut entries) = tokio::fs::read_dir(&service_parent).await {
+            while let Ok(Some(entry)) = entries.next_entry().await {
+                let path = entry.path();
+                if !path.is_dir() {
+                    continue;
+                }
+                let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                    continue;
+                };
+                if !name.starts_with("hive-") {
+                    continue;
+                }
+                if exclude_id.as_deref() == Some(name) {
+                    continue;
+                }
+                let modified = entry
+                    .metadata()
+                    .await
+                    .and_then(|meta| meta.modified())
+                    .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+                candidates.push((modified, path));
+            }
+        }
+        candidates.sort_by(|a, b| b.0.cmp(&a.0));
+
+        let mut worktree_notes: Vec<String> = Vec::new();
+        for (_, worktree_root) in candidates {
+            if worktree_notes.len() >= 5 {
+                break;
+            }
+            let mut dirty_lines: Vec<String> = Vec::new();
+            if let Some(status) = run_git(&worktree_root, &["status", "--porcelain=v1"]).await {
+                if status.status.success() {
+                    dirty_lines = String::from_utf8_lossy(&status.stdout)
+                        .lines()
+                        .map(str::trim_end)
+                        .filter(|line| !line.is_empty())
+                        .take(12)
+                        .map(str::to_owned)
+                        .collect();
+                }
+            }
+            let mut commit_lines: Vec<String> = Vec::new();
+            if let Some(ref base_commit) = base_head {
+                let range = format!("{base_commit}..HEAD");
+                if let Some(log) =
+                    run_git(&worktree_root, &["log", "--oneline", "-n", "5", &range]).await
+                {
+                    if log.status.success() {
+                        commit_lines = String::from_utf8_lossy(&log.stdout)
+                            .lines()
+                            .map(str::trim)
+                            .filter(|line| !line.is_empty())
+                            .map(str::to_owned)
+                            .collect();
+                    }
+                }
+            }
+            if dirty_lines.is_empty() && commit_lines.is_empty() {
+                continue;
+            }
+            let mut note = format!("- Worktree `{}`:", worktree_root.display());
+            if !commit_lines.is_empty() {
+                note.push_str("\n  Коммиты не в main:\n    ");
+                note.push_str(&commit_lines.join("\n    "));
+            }
+            if !dirty_lines.is_empty() {
+                note.push_str("\n  Незакоммиченные файлы:\n    ");
+                note.push_str(&dirty_lines.join("\n    "));
+            }
+            worktree_notes.push(note);
+        }
+
+        if !worktree_notes.is_empty() {
+            sections.push(format!(
+                "Сохранившиеся worktree с незавершённой работой от прошлых запусков:\n{}",
+                worktree_notes.join("\n")
+            ));
+        }
+    }
+
+    if sections.is_empty() {
+        None
+    } else {
+        Some(sections.join("\n\n"))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -470,7 +632,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn synchronize_checkout_rejects_dirty_repository_before_fetching() {
+    async fn synchronize_checkout_allows_dirty_repository_without_modifying_worktree() {
         let remote = tempfile::tempdir().expect("create bare remote");
         let repo = tempfile::tempdir().expect("create repository");
         assert!(std::process::Command::new("git")
@@ -485,10 +647,79 @@ mod tests {
         configured_repository(repo.path(), remote.path());
         std::fs::write(repo.path().join("README.md"), "uncommitted\n").expect("dirty repository");
 
-        let error = synchronize_checkout(repo.path())
+        assert!(synchronize_checkout(repo.path())
             .await
-            .expect_err("dirty checkout must be rejected");
-        assert!(error.contains("незакоммиченные изменения"));
+            .expect("dirty checkout should not block hive"));
+        assert_eq!(
+            std::fs::read_to_string(repo.path().join("README.md")).expect("read README"),
+            "uncommitted\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn synchronize_checkout_allows_ahead_repository() {
+        let remote = tempfile::tempdir().expect("create bare remote");
+        let repo = tempfile::tempdir().expect("create repository");
+        assert!(std::process::Command::new("git")
+            .args([
+                "init",
+                "--bare",
+                remote.path().to_str().expect("remote path")
+            ])
+            .status()
+            .expect("git init bare")
+            .success());
+        configured_repository(repo.path(), remote.path());
+        std::fs::write(repo.path().join("README.md"), "local commit\n").expect("write change");
+        assert!(git(repo.path(), &["commit", "-am", "local unpushed"])
+            .status
+            .success());
+
+        assert!(synchronize_checkout(repo.path())
+            .await
+            .expect("ahead checkout should not block hive"));
+    }
+
+    #[tokio::test]
+    async fn collect_unfinished_work_summary_reports_dirty_repo_and_pending_worktree() {
+        let repo = tempfile::tempdir().expect("create repo tempdir");
+        let service_dir = tempfile::tempdir().expect("create service tempdir");
+        assert!(git(repo.path(), &["init", "-q"]).status.success());
+        assert!(
+            git(repo.path(), &["config", "user.email", "test@example.com"])
+                .status
+                .success()
+        );
+        assert!(git(repo.path(), &["config", "user.name", "Test User"])
+            .status
+            .success());
+        std::fs::write(repo.path().join("README.md"), "# init\n").expect("write readme");
+        assert!(git(repo.path(), &["add", "README.md"]).status.success());
+        assert!(git(repo.path(), &["commit", "-qm", "initial"])
+            .status
+            .success());
+
+        let lease = prepare_for_task_in(
+            None,
+            "eva-pulse-prev",
+            repo.path(),
+            Some(service_dir.path()),
+        )
+        .await
+        .expect("worktree lease");
+        std::fs::write(lease.worktree_root.join("README.md"), "# wip\n").expect("write wip");
+        std::fs::write(repo.path().join("notes.txt"), "local draft\n").expect("write base dirty");
+
+        let summary = collect_unfinished_work_summary_in(
+            repo.path(),
+            Some("eva-pulse-current"),
+            Some(service_dir.path()),
+        )
+        .await
+        .expect("summary should be present");
+        assert!(summary.contains("notes.txt"));
+        assert!(summary.contains("eva-pulse-prev"));
+        assert!(summary.contains("README.md"));
     }
 
     #[tokio::test]

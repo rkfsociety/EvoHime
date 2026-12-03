@@ -2363,8 +2363,26 @@ impl ObservationTaskSink for CoordinatorObservationTaskSink {
         project_root: Option<&str>,
         survey_summary: Option<&str>,
     ) -> ObservationFuture<'_, Result<String, String>> {
-        let prompt = proactive_evolution_prompt(survey_summary);
-        self.dispatch_primary_task(prompt, EvaPulseSignalKind::EvolutionReview, project_root)
+        let project_root_owned = project_root.map(str::to_owned);
+        let survey_summary_owned = survey_summary.map(str::to_owned);
+        Box::pin(async move {
+            let pending_work = match project_root_owned.as_deref() {
+                Some(root) => {
+                    crate::worktree::collect_unfinished_work_summary(Path::new(root), None).await
+                }
+                None => None,
+            };
+            let prompt = proactive_evolution_prompt_with_pending(
+                survey_summary_owned.as_deref(),
+                pending_work.as_deref(),
+            );
+            self.dispatch_primary_task(
+                prompt,
+                EvaPulseSignalKind::EvolutionReview,
+                project_root_owned.as_deref(),
+            )
+            .await
+        })
     }
 
     fn dispatch_initial_survey(
@@ -2571,15 +2589,37 @@ fn initial_survey_prompt(previous_summary: Option<&str>) -> String {
     )
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 fn proactive_evolution_prompt(survey_summary: Option<&str>) -> String {
+    proactive_evolution_prompt_with_pending(survey_summary, None)
+}
+
+fn proactive_evolution_prompt_with_pending(
+    survey_summary: Option<&str>,
+    pending_work: Option<&str>,
+) -> String {
     let survey = survey_summary
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .unwrap_or("Сохранённого изучения пока нет; опирайся на отчёты исследователей.");
+    let pending_section = pending_work
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(|pending| {
+            format!(
+                "\n\nНезавершённая работа и локальные изменения (проверь в первую очередь):\n\
+                 {pending}\n\n\
+                 Если в сохранившихся worktree есть актуальная незавершённая работа от прерванных задач, \
+                 сначала изучи её (через `git -C <worktree>` или чтение файлов), перенеси нужные правки/коммиты \
+                 в свой worktree, доведите задачу до проверенного результата и удали отработанный старый worktree, \
+                 прежде чем брать новую задачу."
+            )
+        })
+        .unwrap_or_default();
     format!(
         "Ты — Королева Ева. Ты работаешь в автономном режиме 24/7 как оркестратор Улья.\n\n\
          Сохранённое изучение проекта (может быть неполным; сверяйся с актуальными файлами):\n\
-         {survey}\n\n\
+         {survey}{pending_section}\n\n\
          Изучи актуальное состояние проекта и определи, что делать:\n\
          1. Если в проекте есть нереализованные планы — выбери один наиболее полезный и безопасный и реализуй его.\n\
          2. Если незавершённых планов нет — найди места для улучшения или оптимизации проекта, не ухудшая качество кода и работу продукта.\n\
@@ -3755,6 +3795,13 @@ mod tests {
         assert!(prompt.contains("сама ничего не читай, не редактируй и не запускай"));
         assert!(prompt.contains("нереализованные планы"));
         assert!(prompt.contains("улучшения или оптимизации"));
+
+        let prompt_with_pending = proactive_evolution_prompt_with_pending(
+            None,
+            Some("Сохранившиеся worktree: hive-eva-pulse-prev"),
+        );
+        assert!(prompt_with_pending.contains("Незавершённая работа и локальные изменения"));
+        assert!(prompt_with_pending.contains("hive-eva-pulse-prev"));
     }
 
     #[tokio::test]
