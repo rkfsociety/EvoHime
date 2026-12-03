@@ -2019,6 +2019,11 @@ export function HiveDashboard({
         : 16
       stage.style.setProperty('--hive-scene-safe-bottom', `${safeBottom}px`)
 
+      const agentsMaxHeight = dockRect && dockRect.height > 0
+        ? Math.max(160, Math.floor(dockRect.top - hudTopRect.top - 12))
+        : Math.max(240, Math.floor(stageRect.height - 200))
+      stage.style.setProperty('--hive-agents-max-height', `${agentsMaxHeight}px`)
+
       const gapBetweenDockAndRail = dockRect && rightRailRect
         ? rightRailRect.left - dockRect.right
         : Number.POSITIVE_INFINITY
@@ -2047,6 +2052,7 @@ export function HiveDashboard({
       stage.style.removeProperty('--hive-scene-safe-top')
       stage.style.removeProperty('--hive-scene-safe-right')
       stage.style.removeProperty('--hive-scene-safe-bottom')
+      stage.style.removeProperty('--hive-agents-max-height')
       stage.style.removeProperty('--hive-scene-camera-bottom')
     }
   }, [])
@@ -3718,7 +3724,7 @@ export function HiveDashboard({
                   {[1, 2, 3].map((item) => <li key={item}><HiveSkeleton className="hive-skeleton--avatar" /><HiveSkeleton className="hive-skeleton--agent" /></li>)}
                 </ul>
               ) : hive && visibleAgents.length > 0 ? (() => {
-                const displayedAgents = visibleAgents.slice(0, 8)
+                const displayedAgents = visibleAgents
                 const completedCount = displayedAgents.filter((item) => item.currentAction.trim().toLowerCase() === 'completed').length
                 return (
                   <>

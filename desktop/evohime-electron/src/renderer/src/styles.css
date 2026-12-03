@@ -7921,7 +7921,7 @@ body {
   flex-direction: column;
   gap: 8px;
   width: 100%;
-  max-height: min(270px, 34vh);
+  max-height: var(--hive-agents-max-height, min(440px, 56vh));
   padding: 10px 11px;
   border: 1px solid rgb(255 255 255 / 12%);
   border-radius: 14px;
@@ -7929,8 +7929,7 @@ body {
   box-shadow: 0 12px 28px -18px rgb(0 0 0 / 85%), inset 0 1px 0 rgb(255 255 255 / 7%);
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
-  overflow-y: auto;
-  scrollbar-width: none;
+  overflow: hidden;
 }
 
 .hive-hud-agents::-webkit-scrollbar {
@@ -8008,8 +8007,10 @@ body {
 }
 
 .hive-hud-agents .hive-agent-list {
-  flex: none;
-  overflow: visible;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: none;
   gap: 6px;
 }
 
