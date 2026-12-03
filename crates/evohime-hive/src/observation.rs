@@ -313,7 +313,9 @@ async fn route_tokens_used(
     route_scope: &str,
 ) -> Result<u64, evohime_hive_contract::HiveContractError> {
     if route.has_custom_token_weights() {
-        let rows = journal.route_model_tokens_since(start_ms, route_scope).await?;
+        let rows = journal
+            .route_model_tokens_since(start_ms, route_scope)
+            .await?;
         Ok(rows.into_iter().fold(0u64, |acc, row| {
             acc.saturating_add(route.weight_model_tokens(
                 &row.model,

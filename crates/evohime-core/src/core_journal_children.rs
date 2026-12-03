@@ -412,36 +412,6 @@ impl evohime_hive_contract::HiveJournalProvider for EventJournal {
         })
     }
 
-    fn route_model_tokens_since<'a>(
-        &'a self,
-        start_ms: i64,
-        route_scope: &'a str,
-    ) -> evohime_hive_contract::BoxFuture<
-        'a,
-        Result<
-            Vec<evohime_hive_contract::HiveRouteModelTokens>,
-            evohime_hive_contract::HiveContractError,
-        >,
-    > {
-        Box::pin(async move {
-            let rows = self
-                .route_model_tokens_since(start_ms, route_scope)
-                .await
-                .map_err(|error| {
-                    evohime_hive_contract::HiveContractError::Storage(error.to_string())
-                })?;
-            Ok(rows
-                .into_iter()
-                .map(|row| evohime_hive_contract::HiveRouteModelTokens {
-                    model: row.model,
-                    prompt_tokens: row.prompt_tokens,
-                    completion_tokens: row.completion_tokens,
-                    cached_prompt_tokens: row.cached_prompt_tokens,
-                })
-                .collect())
-        })
-    }
-
     fn prune_signal_records<'a>(
         &'a self,
         event_types: &'a [&'a str],

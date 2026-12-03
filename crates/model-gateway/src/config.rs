@@ -1633,7 +1633,9 @@ fn validate_model_rate_limits(
                 || limit
                     .daily_token_quota
                     .is_some_and(|quota| quota > MAX_DAILY_TOKEN_QUOTA)
-                || limit.token_multiplier.is_some_and(|m| !valid_token_multiplier(m))
+                || limit
+                    .token_multiplier
+                    .is_some_and(|m| !valid_token_multiplier(m))
                 || limit
                     .cache_token_multiplier
                     .is_some_and(|m| !valid_cache_token_multiplier(m))
@@ -2540,9 +2542,8 @@ mod tests {
 
     #[test]
     fn weight_model_tokens_applies_model_and_cache_multipliers() {
-        let route = ModelRouteConfig::literouter("sk-test", "openai/gpt-6-luna").with_model_token_weights(
-            [("openai/gpt-6-luna".to_string(), 0.2, 0.0)],
-        );
+        let route = ModelRouteConfig::literouter("sk-test", "openai/gpt-6-luna")
+            .with_model_token_weights([("openai/gpt-6-luna".to_string(), 0.2, 0.0)]);
         assert!(route.has_custom_token_weights());
         // 13_057_153 prompt (1_078_092 cached) + 200_377 completion -> (11_979_061 + 200_377) * 0.2 = 2_435_887.6 -> 2_435_888
         assert_eq!(

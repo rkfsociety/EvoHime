@@ -3066,6 +3066,10 @@ export function HiveDashboard({
         time_minutes: fallbackResetTime,
         utc_offset_hours: hiveFallbackResetDraft.utcOffsetHours
       }
+      const includePrimaryWeights = Object.keys(primaryModelWeights).length > 0
+        || Object.keys(savedPrimaryProviderConfig?.modelTokenWeights ?? {}).length > 0
+      const includeFallbackWeights = Object.keys(fallbackModelWeights).length > 0
+        || Object.keys(savedFallbackProviderConfig?.modelTokenWeights ?? {}).length > 0
       const value = JSON.stringify({
         primary_profile: effectiveHiveProvider,
         fallback_profile: effectiveHiveFallbackProvider || null,
@@ -3077,8 +3081,8 @@ export function HiveDashboard({
         fallback_quota_reset_utc_midnight: fallbackResetSchedule.enabled,
         primary_reset_schedule: primaryResetSchedule,
         fallback_reset_schedule: fallbackResetSchedule,
-        primary_model_token_weights: primaryModelWeights,
-        fallback_model_token_weights: fallbackModelWeights
+        ...(includePrimaryWeights ? { primary_model_token_weights: primaryModelWeights } : {}),
+        ...(includeFallbackWeights ? { fallback_model_token_weights: fallbackModelWeights } : {})
       })
       const maxContextOutcome = await api.invoke('core.setHiveSetting', {
         key: 'hive_max_context_tokens',

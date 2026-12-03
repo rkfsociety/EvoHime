@@ -19,17 +19,11 @@ struct HiveRequestLimitsUpdate {
     fallback_reset_schedule: Option<evohime_model_gateway::config::LimitResetSchedule>,
     #[serde(default)]
     primary_model_token_weights: Option<
-        std::collections::BTreeMap<
-            String,
-            evohime_hive_contract::settings::HiveModelTokenWeights,
-        >,
+        std::collections::BTreeMap<String, evohime_hive_contract::settings::HiveModelTokenWeights>,
     >,
     #[serde(default)]
     fallback_model_token_weights: Option<
-        std::collections::BTreeMap<
-            String,
-            evohime_hive_contract::settings::HiveModelTokenWeights,
-        >,
+        std::collections::BTreeMap<String, evohime_hive_contract::settings::HiveModelTokenWeights>,
     >,
 }
 
