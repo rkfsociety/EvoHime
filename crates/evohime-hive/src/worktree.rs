@@ -25,6 +25,25 @@ pub struct HiveWorktreeLease {
     pub base_commit: String,
 }
 
+fn worktree_branch_name(worktree_id: &str) -> String {
+    format!("hive/{worktree_id}")
+}
+
+/// Outcome of finalizing an isolated Hive task worktree after execution.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WorktreeIntegrationOutcome {
+    /// Task is still running in a detached workflow; worktree kept intact.
+    SkippedActive,
+    /// Worktree had uncommitted changes and was preserved.
+    PreservedDirty,
+    /// Worktree had local commits that could not be integrated automatically.
+    PreservedCommitted,
+    /// Worktree had no new commits and was removed cleanly.
+    RemovedClean,
+    /// Worktree commits were integrated into the base branch and the worktree was removed.
+    Integrated,
+}
+
 fn sanitize_worktree_id(task_id: &str) -> String {
     let suffix: String = task_id
         .bytes()
@@ -257,6 +276,7 @@ async fn prepare_for_task_in(
     }
 
     let worktree_id = sanitize_worktree_id(task_id);
+    let branch_name = worktree_branch_name(&worktree_id);
     let service_parent = worktree_base_dir
         .map(Path::to_path_buf)
         .unwrap_or_else(|| default_hive_worktree_base_dir(base_root));
@@ -271,7 +291,14 @@ async fn prepare_for_task_in(
         let worktree_str = worktree_root.to_string_lossy().into_owned();
         let add_output = run_git(
             base_root,
-            &["worktree", "add", "--detach", &worktree_str, &base_commit],
+            &[
+                "worktree",
+                "add",
+                "-B",
+                &branch_name,
+                &worktree_str,
+                &base_commit,
+            ],
         )
         .await?;
         if !add_output.status.success() {
@@ -290,7 +317,7 @@ async fn prepare_for_task_in(
                 worktree_id: worktree_id.clone(),
                 task_id: task_id.to_owned(),
                 base_root: base_root.to_string_lossy().into_owned(),
-                branch: "detached".into(),
+                branch: branch_name,
                 root_ref: worktree_root.to_string_lossy().into_owned(),
                 base_commit: base_commit.clone(),
             })
@@ -303,6 +330,188 @@ async fn prepare_for_task_in(
         worktree_id,
         base_commit,
     })
+}
+
+async fn remove_worktree_and_branch(
+    base_root: &Path,
+    worktree_root: &Path,
+    branch_name: Option<&str>,
+    force: bool,
+) -> bool {
+    let worktree_str = worktree_root.to_string_lossy().into_owned();
+    let args: &[&str] = if force {
+        &["worktree", "remove", "--force", &worktree_str]
+    } else {
+        &["worktree", "remove", &worktree_str]
+    };
+    let Some(remove_output) = run_git(base_root, args).await else {
+        return false;
+    };
+    if !remove_output.status.success() {
+        return false;
+    }
+    if let Some(branch) = branch_name.filter(|name| name.starts_with("hive/")) {
+        let _ = run_git(base_root, &["branch", "-D", branch]).await;
+    }
+    true
+}
+
+async fn try_integrate_commits_into_base(
+    base_root: &Path,
+    base_commit: &str,
+    wt_head: &str,
+) -> bool {
+    let Some(branch_out) = run_git(base_root, &["symbolic-ref", "--short", "HEAD"]).await else {
+        return false;
+    };
+    if !branch_out.status.success()
+        || String::from_utf8_lossy(&branch_out.stdout)
+            .trim()
+            .is_empty()
+    {
+        return false;
+    }
+
+    let Some(base_status) = run_git(base_root, &["status", "--porcelain"]).await else {
+        return false;
+    };
+    if !base_status.status.success()
+        || !String::from_utf8_lossy(&base_status.stdout)
+            .trim()
+            .is_empty()
+    {
+        return false;
+    }
+
+    for git_ref in ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REBASE_HEAD"] {
+        if run_git(base_root, &["rev-parse", "-q", "--verify", git_ref])
+            .await
+            .is_some_and(|out| out.status.success())
+        {
+            return false;
+        }
+    }
+
+    let Some(base_head_out) = run_git(base_root, &["rev-parse", "HEAD"]).await else {
+        return false;
+    };
+    if !base_head_out.status.success() {
+        return false;
+    }
+    let base_head = String::from_utf8_lossy(&base_head_out.stdout)
+        .trim()
+        .to_owned();
+
+    if base_head == base_commit {
+        let Some(merge_out) = run_git(base_root, &["merge", "--ff-only", wt_head]).await else {
+            return false;
+        };
+        return merge_out.status.success();
+    }
+
+    let range = format!("{base_commit}..{wt_head}");
+    let Some(cp_out) = run_git(base_root, &["cherry-pick", &range]).await else {
+        let _ = run_git(base_root, &["cherry-pick", "--abort"]).await;
+        return false;
+    };
+    if !cp_out.status.success() {
+        let _ = run_git(base_root, &["cherry-pick", "--abort"]).await;
+        return false;
+    }
+    true
+}
+
+/// Finalizes a Hive task worktree after execution: removes clean worktrees with
+/// no new commits, and when `allow_integrate` is enabled, fast-forwards or
+/// cherry-picks clean worktree commits back into the base branch before removal.
+pub async fn integrate_and_cleanup(
+    journal: Option<&dyn HiveJournalProvider>,
+    lease: &HiveWorktreeLease,
+    task_id: &str,
+    allow_integrate: bool,
+) -> WorktreeIntegrationOutcome {
+    if !lease.worktree_root.exists() {
+        return WorktreeIntegrationOutcome::RemovedClean;
+    }
+    if let Some(journal) = journal {
+        if journal.has_active_workflow_run(task_id).await {
+            return WorktreeIntegrationOutcome::SkippedActive;
+        }
+    }
+    let Some(status_output) = run_git(&lease.worktree_root, &["status", "--porcelain"]).await
+    else {
+        return WorktreeIntegrationOutcome::PreservedDirty;
+    };
+    if !status_output.status.success()
+        || !String::from_utf8_lossy(&status_output.stdout)
+            .trim()
+            .is_empty()
+    {
+        return WorktreeIntegrationOutcome::PreservedDirty;
+    }
+
+    let Some(head_output) = run_git(&lease.worktree_root, &["rev-parse", "HEAD"]).await else {
+        return WorktreeIntegrationOutcome::PreservedCommitted;
+    };
+    if !head_output.status.success() {
+        return WorktreeIntegrationOutcome::PreservedCommitted;
+    }
+    let wt_head = String::from_utf8_lossy(&head_output.stdout)
+        .trim()
+        .to_owned();
+    let branch_name = worktree_branch_name(&lease.worktree_id);
+
+    if wt_head == lease.base_commit {
+        if remove_worktree_and_branch(
+            &lease.base_root,
+            &lease.worktree_root,
+            Some(&branch_name),
+            false,
+        )
+        .await
+        {
+            if let Some(journal) = journal {
+                journal
+                    .mark_worktree_cleanup_pending(&lease.worktree_id)
+                    .await;
+            }
+        }
+        return WorktreeIntegrationOutcome::RemovedClean;
+    }
+
+    if !allow_integrate {
+        return WorktreeIntegrationOutcome::PreservedCommitted;
+    }
+
+    if !try_integrate_commits_into_base(&lease.base_root, &lease.base_commit, &wt_head).await {
+        tracing::warn!(
+            task_id = %task_id,
+            worktree_id = %lease.worktree_id,
+            "could not integrate Hive worktree commits into base checkout; preserving worktree"
+        );
+        return WorktreeIntegrationOutcome::PreservedCommitted;
+    }
+
+    if remove_worktree_and_branch(
+        &lease.base_root,
+        &lease.worktree_root,
+        Some(&branch_name),
+        false,
+    )
+    .await
+    {
+        if let Some(journal) = journal {
+            journal
+                .mark_worktree_cleanup_pending(&lease.worktree_id)
+                .await;
+        }
+    }
+    tracing::info!(
+        task_id = %task_id,
+        worktree_id = %lease.worktree_id,
+        "integrated Hive worktree commits into base checkout and cleaned up worktree"
+    );
+    WorktreeIntegrationOutcome::Integrated
 }
 
 /// Removes a Hive task worktree after execution if and only if its working tree
@@ -318,52 +527,7 @@ pub async fn cleanup_if_clean(
     lease: &HiveWorktreeLease,
     task_id: &str,
 ) {
-    if !lease.worktree_root.exists() {
-        return;
-    }
-    if let Some(journal) = journal {
-        if journal.has_active_workflow_run(task_id).await {
-            return;
-        }
-    }
-    let Some(status_output) = run_git(&lease.worktree_root, &["status", "--porcelain"]).await
-    else {
-        return;
-    };
-    if !status_output.status.success()
-        || !String::from_utf8_lossy(&status_output.stdout)
-            .trim()
-            .is_empty()
-    {
-        return;
-    }
-
-    let Some(head_output) = run_git(&lease.worktree_root, &["rev-parse", "HEAD"]).await else {
-        return;
-    };
-    if !head_output.status.success()
-        || String::from_utf8_lossy(&head_output.stdout).trim() != lease.base_commit
-    {
-        // A clean worktree may still contain a valuable local commit. Preserve
-        // it for explicit integration instead of silently deleting its ref.
-        return;
-    }
-
-    let worktree_str = lease.worktree_root.to_string_lossy().into_owned();
-    let Some(remove_output) =
-        run_git(&lease.base_root, &["worktree", "remove", &worktree_str]).await
-    else {
-        return;
-    };
-    if !remove_output.status.success() {
-        return;
-    }
-
-    if let Some(journal) = journal {
-        journal
-            .mark_worktree_cleanup_pending(&lease.worktree_id)
-            .await;
-    }
+    let _ = integrate_and_cleanup(journal, lease, task_id, false).await;
 }
 
 /// Collects a bounded summary of uncommitted changes in `base_root` and
@@ -575,13 +739,9 @@ async fn prune_clean_worktrees_on_startup_in(
             }
         }
 
-        let worktree_str = path.to_string_lossy().into_owned();
-        if let Some(remove) =
-            run_git(base_root, &["worktree", "remove", "--force", &worktree_str]).await
-        {
-            if remove.status.success() {
-                pruned += 1;
-            }
+        let branch_name = worktree_branch_name(name);
+        if remove_worktree_and_branch(base_root, &path, Some(&branch_name), true).await {
+            pruned += 1;
         }
     }
 
@@ -979,5 +1139,162 @@ mod tests {
             .trim(),
             "task result"
         );
+    }
+
+    #[tokio::test]
+    async fn integrate_and_cleanup_fast_forwards_clean_base_and_removes_worktree() {
+        let repo = tempfile::tempdir().expect("create repo tempdir");
+        let service_dir = tempfile::tempdir().expect("create service tempdir");
+        assert!(git(repo.path(), &["init", "-q"]).status.success());
+        assert!(
+            git(repo.path(), &["config", "user.email", "test@example.com"])
+                .status
+                .success()
+        );
+        assert!(git(repo.path(), &["config", "user.name", "Test User"])
+            .status
+            .success());
+        std::fs::write(repo.path().join("README.md"), "# test\n").expect("write readme");
+        assert!(git(repo.path(), &["add", "README.md"]).status.success());
+        assert!(git(repo.path(), &["commit", "-qm", "initial"])
+            .status
+            .success());
+
+        let lease = prepare_for_task_in(
+            None,
+            "eva-integrate-ff",
+            repo.path(),
+            Some(service_dir.path()),
+        )
+        .await
+        .expect("worktree lease should be created");
+
+        let branch = String::from_utf8_lossy(
+            &git(&lease.worktree_root, &["rev-parse", "--abbrev-ref", "HEAD"]).stdout,
+        )
+        .trim()
+        .to_owned();
+        assert_eq!(branch, "hive/hive-eva-integrate-ff");
+
+        std::fs::write(lease.worktree_root.join("README.md"), "# updated by hive\n")
+            .expect("write update");
+        assert!(git(&lease.worktree_root, &["add", "README.md"])
+            .status
+            .success());
+        assert!(git(
+            &lease.worktree_root,
+            &["commit", "-qm", "hive: update readme"]
+        )
+        .status
+        .success());
+
+        let outcome = integrate_and_cleanup(None, &lease, "eva-integrate-ff", true).await;
+        assert_eq!(outcome, WorktreeIntegrationOutcome::Integrated);
+        assert!(!lease.worktree_root.exists());
+        assert_eq!(
+            std::fs::read_to_string(repo.path().join("README.md")).expect("read base readme"),
+            "# updated by hive\n"
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&git(repo.path(), &["log", "-1", "--format=%s"]).stdout).trim(),
+            "hive: update readme"
+        );
+    }
+
+    #[tokio::test]
+    async fn integrate_and_cleanup_cherry_picks_when_base_moved_forward() {
+        let repo = tempfile::tempdir().expect("create repo tempdir");
+        let service_dir = tempfile::tempdir().expect("create service tempdir");
+        assert!(git(repo.path(), &["init", "-q"]).status.success());
+        assert!(
+            git(repo.path(), &["config", "user.email", "test@example.com"])
+                .status
+                .success()
+        );
+        assert!(git(repo.path(), &["config", "user.name", "Test User"])
+            .status
+            .success());
+        std::fs::write(repo.path().join("README.md"), "# test\n").expect("write readme");
+        assert!(git(repo.path(), &["add", "README.md"]).status.success());
+        assert!(git(repo.path(), &["commit", "-qm", "initial"])
+            .status
+            .success());
+
+        let lease = prepare_for_task_in(
+            None,
+            "eva-integrate-cp",
+            repo.path(),
+            Some(service_dir.path()),
+        )
+        .await
+        .expect("worktree lease should be created");
+
+        std::fs::write(repo.path().join("OTHER.md"), "base change\n").expect("write base");
+        assert!(git(repo.path(), &["add", "OTHER.md"]).status.success());
+        assert!(git(repo.path(), &["commit", "-qm", "base: other change"])
+            .status
+            .success());
+
+        std::fs::write(lease.worktree_root.join("HIVE.md"), "hive change\n").expect("write hive");
+        assert!(git(&lease.worktree_root, &["add", "HIVE.md"])
+            .status
+            .success());
+        assert!(
+            git(&lease.worktree_root, &["commit", "-qm", "hive: add file"])
+                .status
+                .success()
+        );
+
+        let outcome = integrate_and_cleanup(None, &lease, "eva-integrate-cp", true).await;
+        assert_eq!(outcome, WorktreeIntegrationOutcome::Integrated);
+        assert!(!lease.worktree_root.exists());
+        assert!(repo.path().join("OTHER.md").is_file());
+        assert!(repo.path().join("HIVE.md").is_file());
+    }
+
+    #[tokio::test]
+    async fn integrate_and_cleanup_preserves_worktree_when_base_is_dirty() {
+        let repo = tempfile::tempdir().expect("create repo tempdir");
+        let service_dir = tempfile::tempdir().expect("create service tempdir");
+        assert!(git(repo.path(), &["init", "-q"]).status.success());
+        assert!(
+            git(repo.path(), &["config", "user.email", "test@example.com"])
+                .status
+                .success()
+        );
+        assert!(git(repo.path(), &["config", "user.name", "Test User"])
+            .status
+            .success());
+        std::fs::write(repo.path().join("README.md"), "# test\n").expect("write readme");
+        assert!(git(repo.path(), &["add", "README.md"]).status.success());
+        assert!(git(repo.path(), &["commit", "-qm", "initial"])
+            .status
+            .success());
+
+        let lease = prepare_for_task_in(
+            None,
+            "eva-integrate-dirty-base",
+            repo.path(),
+            Some(service_dir.path()),
+        )
+        .await
+        .expect("worktree lease should be created");
+
+        std::fs::write(lease.worktree_root.join("HIVE.md"), "hive change\n").expect("write hive");
+        assert!(git(&lease.worktree_root, &["add", "HIVE.md"])
+            .status
+            .success());
+        assert!(
+            git(&lease.worktree_root, &["commit", "-qm", "hive: add file"])
+                .status
+                .success()
+        );
+
+        std::fs::write(repo.path().join("README.md"), "# user draft\n").expect("dirty base");
+
+        let outcome = integrate_and_cleanup(None, &lease, "eva-integrate-dirty-base", true).await;
+        assert_eq!(outcome, WorktreeIntegrationOutcome::PreservedCommitted);
+        assert!(lease.worktree_root.exists());
+        assert!(!repo.path().join("HIVE.md").exists());
     }
 }

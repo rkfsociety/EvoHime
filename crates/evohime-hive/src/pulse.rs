@@ -1380,15 +1380,23 @@ impl JournalObservationProbe {
             match evolution_task_outcome(records, &entry.task_id) {
                 Some(EvolutionOutcome::Succeeded) => {
                     if entry.kind == PendingEvolutionKind::Survey {
-                        if let (Some(workspace), Some(fingerprint)) =
-                            (entry.workspace.clone(), entry.fingerprint.clone())
-                        {
-                            completed_survey = Some(CompletedSurvey {
-                                project_id: entry.project_id.clone(),
-                                workspace,
-                                fingerprint,
-                                summary: survey_summary_for_task(records, &entry.task_id),
-                            });
+                        let summary = survey_summary_for_task(records, &entry.task_id);
+                        if is_valid_survey_summary(&summary) {
+                            if let (Some(workspace), Some(fingerprint)) =
+                                (entry.workspace.clone(), entry.fingerprint.clone())
+                            {
+                                completed_survey = Some(CompletedSurvey {
+                                    project_id: entry.project_id.clone(),
+                                    workspace,
+                                    fingerprint,
+                                    summary,
+                                });
+                            }
+                        } else {
+                            tracing::warn!(
+                                task_id = %entry.task_id,
+                                "ignoring invalid or refusal project survey summary"
+                            );
                         }
                     }
                     // A completed work task usually marks its roadmap item as `[x]`;
@@ -1906,12 +1914,9 @@ impl ObservationProbe for JournalObservationProbe {
             let initial_survey_required = self.survey_store.is_some()
                 && settings.proactive_evolution_enabled
                 && project_root.is_some()
-                && match (&project_fingerprint, &survey_record) {
-                    (Some(current), Some(record)) => record.fingerprint != *current,
-                    (Some(_), None) => true,
-                    (None, None) => true,
-                    (None, Some(_)) => false,
-                };
+                && survey_record
+                    .as_ref()
+                    .is_none_or(|record| !is_valid_survey_summary(&record.summary));
             let survey_summary = survey_record.map(|record| record.summary);
             let rate_limit_model = observation.model.as_str();
             let rate_limited_until_ms = if rate_limit_model.is_empty() {
@@ -2567,7 +2572,7 @@ const PROJECT_CONTEXT_PREAMBLE: &str = "\
 ПЕРЕД ТЕМ КАК ПЛАНИРОВАТЬ ИЗМЕНЕНИЯ, делегируй изучение контекста проекта агенту роли `researcher` через `hive_delegate_agent` (сама ничего не читай и не запускай):\n\
 1. Поручи агенту `researcher` найти и прочитать все действующие `AGENTS.md` от корня проекта до затрагиваемых каталогов, а также обязательные для задачи файлы правил, `docs/architecture.md` и связанные доменные документы. При начале каждой новой задачи перечитывай правила, не полагайся на сохранённый обзор.\n\
 2. Поручи агенту `researcher` выполнить `git log -n 5`, чтобы увидеть, что делалось в проекте до тебя.\n\
-3. До любой работы в Git проверь, что checkout синхронизирован с upstream: fetch, сравнение локальных и удалённых коммитов и чистоты дерева. Если remote недоступен, есть локальные незакоммиченные/неопубликованные изменения или история разошлась — не начинай изменение и сообщи о блокере. Не переписывай и не сбрасывай чужую историю.\n\
+3. До работы в Git проверь состояние текущего worktree и (если доступен remote) синхронизацию через `fetch` и `git log`. Незакоммиченные правки в основном checkout пользователя не являются блокером, так как ты работаешь в изолированном worktree Улья; коммить проверенные изменения в текущую ветку worktree без `push`.\n\
 4. Всё чтение файлов, поиск, проверку ссылок, `git status`/`git diff`/`git log` и подготовку плана выполняй строго через read-only роли (`researcher`, `planner`, `reviewer`) — они не требуют подтверждения пользователя. НЕ вызывай `implementer`, `tester` или `releaser` для первичной разведки; запускай их только когда всё уже изучено и готов конкретный план реализации.\n\
 5. Непосредственно перед коммитом или пушем перечитай действующие правила проекта и настройки его разрешений в Улье. Именно они определяют порядок работы, проверки и допустимую публикацию; разрешённые настройками действия выполняй автономно.\n\
 Только после отчёта агента переходи к планированию и делегированию следующих шагов.\n\n";
@@ -2612,12 +2617,8 @@ fn proactive_evolution_prompt_with_pending(
         .filter(|value| !value.is_empty())
         .map(|pending| {
             format!(
-                "\n\nНезавершённая работа и локальные изменения (проверь в первую очередь):\n\
-                 {pending}\n\n\
-                 Если в сохранившихся worktree есть актуальная незавершённая работа от прерванных задач, \
-                 сначала изучи её (через `git -C <worktree>` или чтение файлов), перенеси нужные правки/коммиты \
-                 в свой worktree, доведите задачу до проверенного результата и удали отработанный старый worktree, \
-                 прежде чем брать новую задачу."
+                "\n\nНезавершённая работа и локальные изменения (справка, не пытайся открывать или удалять чужие worktree за пределами своего workspace):\n\
+                 {pending}"
             )
         })
         .unwrap_or_default();
@@ -2629,15 +2630,37 @@ fn proactive_evolution_prompt_with_pending(
          1. Если в проекте есть нереализованные планы — выбери один наиболее полезный и безопасный и реализуй его.\n\
          2. Если незавершённых планов нет — найди места для улучшения или оптимизации проекта, не ухудшая качество кода и работу продукта.\n\
          3. Если улучшать или оптимизировать нечего — подготовь краткий отчёт о состоянии проекта и продолжай следить за его развитием. В этом случае не вноси изменения и начни ответ словом \"SKIP\".\n\n\
-         Правила работы: сама ничего не читай, не редактируй и не запускай — все исследования, планирование, изменения, тесты и коммит выполняй через специализированные роли `hive_delegate_agent` с понятным русским именем в `agent_name`. Ты сама решаешь, сколько агентов нужно под задачу; независимые подзадачи делегируй нескольким агентам параллельно в одном шаге, а для связанных шагов переиспользуй уже созданных агентов по их `agent_name`:\n\
+         Правила работы в изолированном worktree:\n\
+         - Задача выполняется в выделенном Git worktree Улья (на временной ветке `hive/...`).\n\
+         - Если правила проекта требуют коммитить в `main`, в рамках этого worktree `releaser` должен создать task-only коммит прямо в текущую ветку worktree (не отказывайся из-за имени ветки и не переключайся на `main`).\n\
+         - После завершения задачи Улей сам перенесёт готовый коммит в `main` и удалит worktree; не выполняй `git push` вручную из worktree.\n\n\
+         Правила делегирования: сама ничего не читай, не редактируй и не запускай — все исследования, планирование, изменения, тесты и коммит выполняй через специализированные роли `hive_delegate_agent` с понятным русским именем в `agent_name`. Ты сама решаешь, сколько агентов нужно под задачу; независимые подзадачи делегируй нескольким агентам параллельно в одном шаге, а для связанных шагов переиспользуй уже созданных агентов по их `agent_name`:\n\
          - `researcher` — изучение проекта, планов, текущего состояния и истории;\n\
          - `planner` — конкретный план изменений;\n\
          - `implementer` — реализация по плану и разрешениям проекта (обязательно передай `plan_summary`);\n\
-         - `tester` — тесты и линтеры;\n\
+         - `tester` — тесты и линтеры (только если правила проекта разрешают локальные запуски);\n\
          - `reviewer` — проверка результата;\n\
-         - `releaser` — коммит и, если нужно, пуш.\n\n\
+         - `releaser` — коммит проверенных изменений в текущую ветку worktree.\n\n\
           Работай в первую очередь по правилам текущего проекта и разрешениям, явно заданным для него в Улье. Настройки проекта определяют автономность: не запрашивай подтверждение для действий, которые ими разрешены. Перед коммитом и пушем перечитай правила проекта. Если подходящей работы нет, верни \"SKIP\" и краткий отчёт."
     )
+}
+
+fn is_valid_survey_summary(summary: &str) -> bool {
+    let trimmed = summary.trim();
+    if trimmed.is_empty() || trimmed == "Изучение завершено без текстового отчёта."
+    {
+        return false;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if trimmed.starts_with("SKIP")
+        || trimmed.starts_with("FAILED")
+        || lower.contains("исходная задача прямо запрещала изменения и коммиты")
+        || lower.contains("конкретную правку ты не указал")
+        || lower.contains("подтверди, что теперь нужно отступить от read-only")
+    {
+        return false;
+    }
+    true
 }
 
 fn survey_summary_for_task(records: &[HiveEventRecord], task_id: &str) -> String {
@@ -3877,6 +3900,79 @@ mod tests {
         let report = probe.observe().await.expect("observe dirty project");
         assert!(!report.initial_survey_required);
         assert_eq!(report.survey_summary.as_deref(), Some("Карта проекта"));
+
+        // A new commit on main must not reset Hive back into read-only survey mode
+        // when a valid survey already exists.
+        assert!(std::process::Command::new("git")
+            .args(["-C", &repo_path, "add", "draft.txt"])
+            .status()
+            .expect("git add")
+            .success());
+        assert!(std::process::Command::new("git")
+            .args(["-C", &repo_path, "commit", "-qm", "second commit"])
+            .status()
+            .expect("git commit")
+            .success());
+        let report = probe.observe().await.expect("observe after new commit");
+        assert!(!report.initial_survey_required);
+        assert_eq!(report.survey_summary.as_deref(), Some("Карта проекта"));
+    }
+
+    #[tokio::test]
+    async fn refusal_survey_output_is_rejected_and_does_not_overwrite_store() {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let repo_dir = directory.path().join("eva-repo");
+        std::fs::create_dir_all(repo_dir.join("docs")).expect("docs dir");
+        std::fs::write(repo_dir.join("docs/architecture.md"), "# Architecture\n")
+            .expect("write architecture");
+        init_git_repo_with_commit(&repo_dir);
+        let repo_path = repo_dir.to_string_lossy().into_owned();
+
+        let journal = Arc::new(FakeJournalProvider::default());
+        let mut settings = HiveSettings::default();
+        settings.proactive_evolution_enabled = true;
+        settings
+            .register_project(
+                &repo_path,
+                Some("eva-repo"),
+                HiveProjectPermissions {
+                    allow_self_tools: true,
+                    allow_autonomous_pulse: true,
+                    ..HiveProjectPermissions::default()
+                },
+            )
+            .expect("register project");
+        journal.save_settings(&settings);
+
+        let store = Arc::new(FakeSurveyStore::default());
+        let probe = JournalObservationProbe::new(
+            journal.clone(),
+            None,
+            Arc::new(MockWorkspaceProvider::default()),
+        )
+        .with_survey_store(store.clone());
+
+        let report = probe.observe().await.expect("observe");
+        let fingerprint = report
+            .project_fingerprint
+            .clone()
+            .expect("project fingerprint");
+        probe.mark_initial_survey_dispatched("survey-bad", Some(&repo_path), Some(&fingerprint));
+        journal.record_event(
+            "task.completed",
+            "survey-bad",
+            serde_json::json!({
+                "task_id": "survey-bad",
+                "TaskCompleted": {
+                    "task_id": "survey-bad",
+                    "final_message": "Роман, исходная задача прямо запрещала изменения и коммиты. Конкретную правку ты не указал.",
+                },
+            }),
+        );
+
+        let report = probe.observe().await.expect("observe after refusal");
+        assert!(report.initial_survey_required);
+        assert!(store.load(&repo_path).expect("load survey").is_none());
     }
 
     #[tokio::test]

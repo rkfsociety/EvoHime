@@ -1277,10 +1277,26 @@ impl HiveCoordinator for IpcCoordinator {
                         for _ in 0..720 {
                             tokio::time::sleep(Duration::from_secs(5)).await;
                             if !journal.has_active_workflow_run(&task_id).await {
-                                evohime_hive::worktree::cleanup_if_clean(
+                                let allow_integrate = match journal.load_hive_settings_json().await
+                                {
+                                    Ok(Some(value)) => {
+                                        serde_json::from_value::<HiveSettings>(value)
+                                            .ok()
+                                            .and_then(|settings| {
+                                                let base_str = worktree.base_root.to_string_lossy();
+                                                settings
+                                                    .project_by_path(&base_str)
+                                                    .map(|project| project.permissions.commit)
+                                            })
+                                            .unwrap_or(false)
+                                    }
+                                    _ => false,
+                                };
+                                let _ = evohime_hive::worktree::integrate_and_cleanup(
                                     Some(journal.as_ref()),
                                     &worktree,
                                     &task_id,
+                                    allow_integrate,
                                 )
                                 .await;
                                 break;
