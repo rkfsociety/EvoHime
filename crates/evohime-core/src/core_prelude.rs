@@ -1139,7 +1139,6 @@ impl DeliveryRequirements {
                 "gradle",
                 "dotnet",
                 "ctest",
-                "git diff --check",
             ],
         );
         Self {
@@ -1232,6 +1231,11 @@ impl DeliveryRequirements {
 /// permission preflight; this list never widens authority.
 pub(crate) fn delivery_required_tool_ids(requirements: DeliveryRequirements) -> Vec<&'static str> {
     let mut ids = Vec::new();
+    if requirements.research {
+        ids.push(TOOL_LIST_DIR);
+        ids.push(TOOL_READ);
+        ids.push(TOOL_GREP);
+    }
     if requirements.mutation {
         ids.extend_from_slice(DELIVERY_MUTATION_TOOLS);
     }

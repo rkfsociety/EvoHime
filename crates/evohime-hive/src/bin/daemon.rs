@@ -1825,7 +1825,7 @@ async fn main() -> ExitCode {
     }
 
     let mut client_opt = None;
-    for attempt in 1..=10 {
+    for attempt in 1..=24 {
         match CoreIpcClient::connect().await {
             Ok(client) => {
                 client_opt = Some(Arc::new(client));
@@ -1833,7 +1833,7 @@ async fn main() -> ExitCode {
             }
             Err(error) => {
                 tracing::warn!(attempt, error = %error, "failed to connect to Core IPC; retrying");
-                if attempt < 10 {
+                if attempt < 24 {
                     tokio::time::sleep(std::time::Duration::from_millis(500)).await;
                 }
             }

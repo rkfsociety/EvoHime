@@ -1860,7 +1860,12 @@ impl ObservationProbe for JournalObservationProbe {
                 active_project_id.as_deref(),
                 project_root.as_deref(),
             ) {
-                (Some(store), Some(project_id), _) => {
+                (Some(store), Some(project_id), Some(path)) => store
+                    .load_by_project(project_id)
+                    .ok()
+                    .flatten()
+                    .or_else(|| store.load(path).ok().flatten()),
+                (Some(store), Some(project_id), None) => {
                     store.load_by_project(project_id).ok().flatten()
                 }
                 (Some(store), None, Some(path)) => store.load(path).ok().flatten(),

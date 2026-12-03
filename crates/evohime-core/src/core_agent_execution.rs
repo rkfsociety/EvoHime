@@ -1435,13 +1435,23 @@ impl ToolAgent {
             }
             preflight.push((tool.name, decision));
         }
-        let mutation_authorized = preflight.iter().any(|(name, decision)| {
-            DELIVERY_MUTATION_TOOLS.contains(name)
-                && matches!(
-                    decision,
-                    Ok(evohime_tool_runtime::ToolPreflightDecision::Allowed { .. })
-                )
-        });
+        let queen_child_edit_allowed =
+            !enforce_project_permission_session || effective_hive_permissions.edit;
+        let queen_child_exec_allowed =
+            !enforce_project_permission_session || effective_hive_permissions.execute_commands;
+        let queen_child_commit_allowed =
+            !enforce_project_permission_session || effective_hive_permissions.commit;
+        let mutation_authorized = if is_hive_queen {
+            queen_child_edit_allowed
+        } else {
+            preflight.iter().any(|(name, decision)| {
+                DELIVERY_MUTATION_TOOLS.contains(name)
+                    && matches!(
+                        decision,
+                        Ok(evohime_tool_runtime::ToolPreflightDecision::Allowed { .. })
+                    )
+            })
+        };
         let router_mutation_intent = request_allows_mutation(&prompt);
         let mutation_intent = router_mutation_intent || mutation_authorized;
         let mut delivery_requirements = DeliveryRequirements::from_prompt(&prompt);
@@ -1651,17 +1661,21 @@ impl ToolAgent {
         // so her delivery requirements depend on what the project's preflight
         // permissions actually allow for those child roles.
         let dropped_requirements = if is_hive_queen {
-            let preflight_allowed_tools: Vec<String> = preflight
-                .iter()
-                .filter(|(_, decision)| {
-                    matches!(
-                        decision,
-                        Ok(evohime_tool_runtime::ToolPreflightDecision::Allowed { .. })
-                    )
-                })
-                .map(|(name, _)| (*name).to_owned())
-                .collect();
-            delivery_requirements.degrade_unavailable(&preflight_allowed_tools)
+            let mut child_allowed_tools = Vec::new();
+            if queen_child_edit_allowed {
+                child_allowed_tools.extend(
+                    DELIVERY_MUTATION_TOOLS
+                        .iter()
+                        .map(|name| (*name).to_owned()),
+                );
+            }
+            if queen_child_exec_allowed {
+                child_allowed_tools.push(DELIVERY_VERIFICATION_TOOL.to_owned());
+            }
+            if queen_child_commit_allowed {
+                child_allowed_tools.push(DELIVERY_COMMIT_TOOL.to_owned());
+            }
+            delivery_requirements.degrade_unavailable(&child_allowed_tools)
         } else {
             delivery_requirements.degrade_unavailable(&tool_names)
         };
@@ -2818,11 +2832,12 @@ impl ToolAgent {
                 }
             }
             if tool_calls.is_empty() {
+                let has_grep_tool = tool_names.iter().any(|name| name == TOOL_GREP);
                 let research_done = !delivery_requirements.research
                     || (research_observations >= 3
                         && research_has_overview
                         && research_has_content
-                        && research_has_search
+                        && (research_has_search || !has_grep_tool)
                         && !model_is_waiting_instead_of_reporting(&result.content));
                 let missing = delivery_requirements.missing(
                     research_done,

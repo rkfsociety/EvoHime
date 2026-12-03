@@ -542,13 +542,20 @@ export function HivePulseScene({
           ctx.arc(agent.x, agent.y, 5, 0, Math.PI * 2)
           ctx.fill()
 
-          ctx.font = '600 12px "Segoe UI", sans-serif'
-          ctx.textAlign = 'center'
-          ctx.fillStyle = '#cbd5f5'
-          ctx.fillText(agent.name, agent.x, agent.y - 22)
-          ctx.font = '10px "Segoe UI", sans-serif'
-          ctx.fillStyle = '#64748b'
-          ctx.fillText(agent.sectorLabel, agent.x, agent.y + 30)
+          const showLabels =
+            cityLayout.agents.length <= 8 ||
+            agent.busy ||
+            (hoveredRef.current?.kind === 'agent' && hoveredRef.current.id === agent.id) ||
+            (selectedRef.current?.kind === 'agent' && selectedRef.current.id === agent.id)
+          if (showLabels) {
+            ctx.font = '600 12px "Segoe UI", sans-serif'
+            ctx.textAlign = 'center'
+            ctx.fillStyle = '#cbd5f5'
+            ctx.fillText(agent.name, agent.x, agent.y - 22)
+            ctx.font = '10px "Segoe UI", sans-serif'
+            ctx.fillStyle = '#64748b'
+            ctx.fillText(agent.sectorLabel, agent.x, agent.y + 30)
+          }
           ctx.globalAlpha = dim
         }
 

@@ -1049,9 +1049,15 @@ export function syncLiveHiveWorld(
     const nextSectors = city.sectors.map((sector) => ({
       ...sector,
       agents: sector.agents.map((agent) => {
-        const busy = matchedAgentIds.has(agent.id) || (agent.busy && agent.activeTripId !== null)
+        const hasActiveDispatch =
+          agent.activeTripId !== null &&
+          world.activeDispatches.some((dispatch) => dispatch.id === agent.activeTripId)
+        const busy = matchedAgentIds.has(agent.id) || (agent.busy && hasActiveDispatch)
+        const nextActiveTripId = busy ? agent.activeTripId : null
         if (busy) cityHasBusyAgent = true
-        return busy === agent.busy ? agent : { ...agent, busy }
+        return busy === agent.busy && nextActiveTripId === agent.activeTripId
+          ? agent
+          : { ...agent, busy, activeTripId: nextActiveTripId }
       })
     }))
     const cityQueenWorking =
@@ -1321,10 +1327,13 @@ export function applyHoneycombDelta(
               const matchesTrip = agent.activeTripId === event.dispatchId
               const matchesRemoved = removed !== undefined && agent.id === removed.agentId
               if (!matchesTrip && !(clearBusy && matchesRemoved)) return agent
+              const hasOtherDispatch = activeDispatches.some((d) => d.agentId === agent.id)
+              const fallbackClearReturn =
+                matchesTrip && !hasOtherDispatch && event.dispatchId.startsWith('return-')
               return {
                 ...agent,
                 activeTripId: matchesTrip ? null : agent.activeTripId,
-                busy: clearBusy && matchesRemoved ? false : agent.busy
+                busy: (clearBusy && matchesRemoved) || fallbackClearReturn ? false : agent.busy
               }
             })
           }))

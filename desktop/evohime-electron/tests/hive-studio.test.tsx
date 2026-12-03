@@ -377,6 +377,28 @@ describe('buildHoneycombStudioWorld (пульсы)', () => {
     expect(pausedSynced.queenWorking).toBe(false)
     expect(pausedSynced.cities[0]?.sectors[0]?.agents[0]?.busy).toBe(false)
     expect(pausedSynced.activeDispatches).toHaveLength(0)
+
+    const staleAgentWorld = {
+      ...reading,
+      activeDispatches: [],
+      cities: reading.cities.map((city) => ({
+        ...city,
+        sectors: city.sectors.map((sector) => ({
+          ...sector,
+          agents: sector.agents.map((agent) => ({
+            ...agent,
+            busy: true,
+            activeTripId: 'stale-trip'
+          }))
+        }))
+      }))
+    }
+    const clearedStale = syncLiveHiveWorld(staleAgentWorld, [], {
+      paused: false,
+      queenWorking: true
+    })
+    expect(clearedStale.cities[0]?.sectors[0]?.agents[0]?.busy).toBe(false)
+    expect(clearedStale.cities[0]?.sectors[0]?.agents[0]?.activeTripId).toBeNull()
   })
 })
 

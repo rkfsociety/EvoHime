@@ -787,6 +787,23 @@ mod tests {
         assert!(requirements.verification);
         assert!(requirements.diff_check);
         assert!(requirements.commit);
+        assert!(requirements.verification_command);
+    }
+
+    #[test]
+    fn git_diff_check_alone_does_not_require_heavy_verification_command() {
+        let requirements = super::DeliveryRequirements::from_prompt(
+            "исправь docs/README.md и проверь через git diff --check",
+        );
+        assert!(requirements.mutation);
+        assert!(requirements.verification);
+        assert!(requirements.diff_check);
+        assert!(!requirements.verification_command);
+        let required_tools = super::delivery_required_tool_ids(super::DeliveryRequirements {
+            research: true,
+            ..requirements
+        });
+        assert!(required_tools.contains(&"grep"));
     }
 
     #[test]
