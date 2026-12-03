@@ -491,8 +491,8 @@ export function HivePulseScene({
             cityLayout.centerY,
             agent.x,
             agent.y,
-            busy ? `${base}55` : `${base}22`,
-            busy ? 2.2 : 1.2
+            busy ? `${base}77` : `${base}33`,
+            busy ? 2.4 : 1.3
           )
         }
 

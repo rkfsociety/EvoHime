@@ -3,7 +3,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 
 import { HIVE_SYSTEM_CHAT_ID } from '@shared/api'
 import type { AmbientProposal, AmbientProposalList, ChatProviderMode, ConnectionState, ConversationEventProjection, CoreEvent, LimitResetSchedule, ModelTier, ProviderLimits, RepairStatus } from '@shared/api'
-import { activeHoneycombDispatches as importActiveHoneycombDispatches } from '@shared/hive-city-map'
+import { syncLiveHiveWorld } from '@shared/hive-city-map'
 import { LimitResetScheduleFields, formatResetTime, parseResetTime } from './ModelSettingsBlock'
 
 import { useShellApi } from './shell-api'
@@ -3816,20 +3816,12 @@ export function HiveDashboard({
 
   const sceneWorld = useMemo<import('@shared/hive-city-map').HoneycombWorldState | undefined>(() => {
     if (!honeycombWorld) return undefined
-    const hasLiveHiveWork = proactiveEvolutionEnabled && !paused && (queenWorking || activeAgentsCount > 0)
-    if (!hasLiveHiveWork || activeAgentsCount === 0) {
-      return {
-        ...honeycombWorld,
-        paused: !proactiveEvolutionEnabled || paused || honeycombWorld.paused,
-        activeDispatches: []
-      }
-    }
-    const activeAgents = hive?.activeAgents ?? []
-    const activeDispatches = importActiveHoneycombDispatches(honeycombWorld, activeAgents)
-    return activeDispatches.length === honeycombWorld.activeDispatches.length
-      ? honeycombWorld
-      : { ...honeycombWorld, activeDispatches }
-  }, [activeAgentsCount, honeycombWorld, hive?.activeAgents, paused, proactiveEvolutionEnabled, queenWorking])
+    const effectivePaused = !proactiveEvolutionEnabled || paused || honeycombWorld.paused
+    return syncLiveHiveWorld(honeycombWorld, hive?.activeAgents ?? EMPTY_ACTIVE_AGENTS, {
+      paused: effectivePaused,
+      queenWorking
+    })
+  }, [honeycombWorld, hive?.activeAgents, paused, proactiveEvolutionEnabled, queenWorking])
 
   return (
     <section className="hive-console" aria-label={translate('Улей (Hive)')}>
@@ -3840,7 +3832,6 @@ export function HiveDashboard({
             world={sceneWorld}
             queenWorking={queenWorking}
             activeAgents={hive?.activeAgents ?? EMPTY_ACTIVE_AGENTS}
-            oneShotDispatches
           />
         </section>
 

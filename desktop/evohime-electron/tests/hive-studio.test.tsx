@@ -7,7 +7,8 @@ import {
   activeHoneycombDispatches,
   applyHoneycombDelta,
   HONEYCOMB_SECTOR_CAPACITY,
-  parseHoneycombWorldDelta
+  parseHoneycombWorldDelta,
+  syncLiveHiveWorld
 } from '../src/shared/hive-city-map'
 import { StudioApp } from '../src/renderer/src/hive-studio-app'
 import { buildHoneycombStudioWorld } from '../src/renderer/src/hive-studio-simulation'
@@ -354,6 +355,28 @@ describe('buildHoneycombStudioWorld (пульсы)', () => {
     const agentAfter = finished.cities[0]?.sectors[0]?.agents[0]
     expect(agentAfter?.activeTripId).toBeNull()
     expect(activeHoneycombDispatches(finished, [{ role: 'executor' }])).toHaveLength(0)
+
+    const liveSynced = syncLiveHiveWorld(
+      finished,
+      [{ displayName: 'Исследователь', role: 'executor', currentAction: 'researching' }],
+      { paused: false, queenWorking: true }
+    )
+    expect(liveSynced.queenWorking).toBe(true)
+    expect(liveSynced.cities[0]?.queenWorking).toBe(true)
+    expect(liveSynced.cities[0]?.sectors[0]?.agents[0]?.busy).toBe(true)
+    expect(liveSynced.activeDispatches).toHaveLength(1)
+    expect(liveSynced.activeDispatches[0]?.cargo).toBe('task')
+    expect(liveSynced.activeDispatches[0]?.toNodeId).toBe('agent-30')
+
+    const pausedSynced = syncLiveHiveWorld(
+      liveSynced,
+      [{ displayName: 'Исследователь', role: 'executor', currentAction: 'researching' }],
+      { paused: true, queenWorking: true }
+    )
+    expect(pausedSynced.paused).toBe(true)
+    expect(pausedSynced.queenWorking).toBe(false)
+    expect(pausedSynced.cities[0]?.sectors[0]?.agents[0]?.busy).toBe(false)
+    expect(pausedSynced.activeDispatches).toHaveLength(0)
   })
 })
 

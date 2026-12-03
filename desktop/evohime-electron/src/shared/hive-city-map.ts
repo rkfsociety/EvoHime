@@ -904,6 +904,36 @@ export interface HoneycombVehicleDispatch {
 export interface ActiveHiveAgentReference {
   readonly displayName?: string
   readonly role: string
+  readonly currentAction?: string
+}
+
+function relayRoleForSlug(role: string): HoneycombAgentRole {
+  const lower = role.trim().toLowerCase()
+  if (
+    lower.includes('analyst') ||
+    lower.includes('reviewer') ||
+    lower.includes('аналит') ||
+    lower.includes('ревиз')
+  ) {
+    return 'analyst'
+  }
+  if (
+    lower.includes('plan') ||
+    lower.includes('architect') ||
+    lower.includes('стратег') ||
+    lower.includes('архитект')
+  ) {
+    return 'strategist'
+  }
+  if (
+    lower.includes('release') ||
+    lower.includes('coord') ||
+    lower.includes('интегр') ||
+    lower.includes('релиз')
+  ) {
+    return 'decision_coordinator'
+  }
+  return 'executor'
 }
 
 /** Keeps at most one current Honeycomb trip per active Hive agent. */
@@ -928,6 +958,149 @@ export function activeHoneycombDispatches(
   return [...newestByAgent.values()]
     .sort((left, right) => right.startedAtMs - left.startedAtMs)
     .slice(0, activeAgents.length)
+}
+
+/**
+ * Synchronizes Honeycomb world state with live Hive agents and Queen activity so
+ * active workers stay highlighted and linked to the Queen even after short
+ * backend trips expire.
+ */
+export function syncLiveHiveWorld(
+  world: HoneycombWorldState,
+  activeAgents: readonly ActiveHiveAgentReference[],
+  options: { readonly paused: boolean; readonly queenWorking: boolean }
+): HoneycombWorldState {
+  if (options.paused) {
+    return {
+      ...world,
+      paused: true,
+      queenWorking: false,
+      cities: world.cities.map((city) => ({
+        ...city,
+        queenWorking: false,
+        sectors: city.sectors.map((sector) => ({
+          ...sector,
+          agents: sector.agents.map((agent) =>
+            agent.busy || agent.activeTripId !== null
+              ? { ...agent, busy: false, activeTripId: null }
+              : agent
+          )
+        }))
+      })),
+      activeDispatches: []
+    }
+  }
+
+  const workingAgents = activeAgents.filter(
+    (agent) => (agent.currentAction ?? '').trim().toLowerCase() !== 'completed'
+  )
+
+  if (workingAgents.length === 0 && !options.queenWorking) {
+    return {
+      ...world,
+      paused: false,
+      queenWorking: false,
+      cities: world.cities.map((city) => ({
+        ...city,
+        queenWorking: false,
+        sectors: city.sectors.map((sector) => ({
+          ...sector,
+          agents: sector.agents.map((agent) =>
+            agent.busy || agent.activeTripId !== null
+              ? { ...agent, busy: false, activeTripId: null }
+              : agent
+          )
+        }))
+      })),
+      activeDispatches: []
+    }
+  }
+
+  const allNodes: { readonly cityId: string; readonly agent: HoneycombAgent }[] = []
+  for (const city of world.cities) {
+    for (const sector of city.sectors) {
+      for (const agent of sector.agents) {
+        allNodes.push({ cityId: city.id, agent })
+      }
+    }
+  }
+
+  const matchedAgentIds = new Set<string>()
+  for (const liveAgent of workingAgents) {
+    const label = (liveAgent.displayName ?? '').trim().toLowerCase()
+    let match = label
+      ? allNodes.find(
+          ({ agent }) =>
+            !matchedAgentIds.has(agent.id) &&
+            (agent.topic.trim().toLowerCase() === label ||
+              agent.name.trim().toLowerCase() === label)
+        )
+      : undefined
+    if (!match) {
+      const targetRole = relayRoleForSlug(liveAgent.role)
+      match = allNodes.find(
+        ({ agent }) => !matchedAgentIds.has(agent.id) && agent.role === targetRole
+      )
+    }
+    if (match) {
+      matchedAgentIds.add(match.agent.id)
+    }
+  }
+
+  const nextQueenWorking = options.queenWorking || matchedAgentIds.size > 0
+  const nextCities = world.cities.map((city) => {
+    let cityHasBusyAgent = false
+    const nextSectors = city.sectors.map((sector) => ({
+      ...sector,
+      agents: sector.agents.map((agent) => {
+        const busy = matchedAgentIds.has(agent.id) || (agent.busy && agent.activeTripId !== null)
+        if (busy) cityHasBusyAgent = true
+        return busy === agent.busy ? agent : { ...agent, busy }
+      })
+    }))
+    const cityQueenWorking =
+      nextQueenWorking &&
+      city.hasQueenCitadel &&
+      (city.isPrimary || city.id === world.primaryCityId || cityHasBusyAgent)
+    return {
+      ...city,
+      queenWorking: cityQueenWorking,
+      sectors: nextSectors
+    }
+  })
+
+  const syncedWorld: HoneycombWorldState = {
+    ...world,
+    paused: false,
+    queenWorking: nextQueenWorking,
+    cities: nextCities
+  }
+  const realDispatches = activeHoneycombDispatches(syncedWorld, workingAgents)
+  const dispatchedAgents = new Set(realDispatches.map((dispatch) => dispatch.agentId))
+  const syntheticDispatches: HoneycombVehicleDispatch[] = []
+  for (const city of nextCities) {
+    for (const sector of city.sectors) {
+      for (const agent of sector.agents) {
+        if (!agent.busy || dispatchedAgents.has(agent.id)) continue
+        dispatchedAgents.add(agent.id)
+        syntheticDispatches.push({
+          id: `live-queen-${agent.id}`,
+          cityId: city.id,
+          agentId: agent.id,
+          role: agent.role,
+          cargo: 'task',
+          fromNodeId: city.id,
+          toNodeId: agent.id,
+          startedAtMs: 0
+        })
+      }
+    }
+  }
+
+  return {
+    ...syncedWorld,
+    activeDispatches: [...realDispatches, ...syntheticDispatches]
+  }
 }
 
 export type HoneycombMutationEvent =
