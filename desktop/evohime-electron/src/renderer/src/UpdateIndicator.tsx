@@ -8,7 +8,7 @@ import { isDownloadPhaseMessage, isInstallPhaseMessage } from '@shared/updater'
 import { useShellApi } from './shell-api'
 import './UpdateSurface.css'
 
-const VISIBLE_PHASES = ['checking', 'available', 'preparing', 'ready', 'applying', 'failed'] as const
+const VISIBLE_PHASES = ['available', 'ready', 'applying'] as const
 
 type IndicatorStepState = 'pending' | 'active' | 'done' | 'failed'
 
@@ -104,7 +104,10 @@ export function UpdateIndicator({ status }: UpdateIndicatorProps): React.JSX.Ele
     }
   }, [confirmOpen])
 
-  const visible = status !== null && (VISIBLE_PHASES as readonly string[]).includes(status.phase)
+  const visible =
+    status !== null &&
+    (VISIBLE_PHASES as readonly string[]).includes(status.phase) &&
+    (status.phase !== 'available' || (status.availableModules?.length ?? 0) > 0)
 
   if (!visible || !status) return null
 

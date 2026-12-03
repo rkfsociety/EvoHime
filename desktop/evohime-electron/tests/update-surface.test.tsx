@@ -76,7 +76,7 @@ describe('sidebar update indicator', () => {
     render(
       <UpdateIndicator
         status={status({
-          phase: 'preparing',
+          phase: 'applying',
           message: 'Скачиваю проверенный установщик…',
           downloadProgress: 0.3,
           steps: initialUpdateSteps().slice(0, 2).map((step, index) => ({
@@ -196,9 +196,18 @@ describe('sidebar update indicator', () => {
     expect(screen.queryByRole('dialog')).toBeNull()
   })
 
-  it('keeps the compact control out of the sidebar when there is no update to show', () => {
-    const { container } = render(<UpdateIndicator status={status({ phase: 'up-to-date' })} />)
-    expect(container.firstChild).toBeNull()
+  it('keeps the compact control out of the sidebar when there is no actionable update to show', () => {
+    for (const hiddenStatus of [
+      status({ phase: 'up-to-date' }),
+      status({ phase: 'checking', message: 'Проверяю версии и целостность модулей…' }),
+      status({ phase: 'preparing', message: 'Скачиваю обновление…' }),
+      status({ phase: 'failed', error: 'updater: release отсутствует для shell-host' }),
+      status({ phase: 'available', availableModules: [] })
+    ]) {
+      const { container, unmount } = render(<UpdateIndicator status={hiddenStatus} />)
+      expect(container.firstChild).toBeNull()
+      unmount()
+    }
   })
 })
 

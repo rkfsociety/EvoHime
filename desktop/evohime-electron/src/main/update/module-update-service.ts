@@ -197,7 +197,11 @@ export class ModuleUpdateService {
   }
 
   restart(): boolean {
-    return false
+    if (!this.options.enabled || this.applyInFlight || this.current.phase !== 'ready') return false
+    const modules = this.current.availableModules ?? []
+    if (modules.length === 0) return false
+    void this.prepareComponents(modules)
+    return true
   }
 
   skip(): UpdateStatus {
