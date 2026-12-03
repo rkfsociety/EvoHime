@@ -19,25 +19,69 @@ impl LocalDatabase {
         verifier: &str,
         evidence_json: &[u8],
     ) -> Result<RunReconciliationRecord, StorageError> {
-        let state = if success {
-            "reconciled_success"
+        let (reconciliation_state, next_effect_state) = if success {
+            ("reconciled_success", Some("completed_success"))
         } else {
-            "reconciled_blocked"
+            ("reconciled_blocked", None)
         };
+        self.reconcile_agent_run_effect_with_state(
+            effect_id,
+            reconciliation_state,
+            next_effect_state,
+            verifier,
+            evidence_json,
+        )
+    }
+
+    /// Records a verified terminal failure/stop outcome for an agent-run side effect.
+    ///
+    /// Advances an `unknown` effect to `completed_failure` so tasks that already
+    /// recorded `task.failed`, `task.stopped`, or `task.cancelled` in the event
+    /// journal do not remain stuck in `unknown` / `BLOCKED`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StorageError`] when the database transaction or record lookup
+    /// fails.
+    pub fn reconcile_agent_run_effect_terminal_failure(
+        &self,
+        effect_id: &str,
+        verifier: &str,
+        evidence_json: &[u8],
+    ) -> Result<RunReconciliationRecord, StorageError> {
+        self.reconcile_agent_run_effect_with_state(
+            effect_id,
+            "reconciled_failed",
+            Some("completed_failure"),
+            verifier,
+            evidence_json,
+        )
+    }
+
+    fn reconcile_agent_run_effect_with_state(
+        &self,
+        effect_id: &str,
+        reconciliation_state: &str,
+        next_effect_state: Option<&str>,
+        verifier: &str,
+        evidence_json: &[u8],
+    ) -> Result<RunReconciliationRecord, StorageError> {
         let transaction = self.connection.unchecked_transaction()?;
         let inserted = transaction.execute(
             "INSERT INTO agent_run_reconciliations(
                 effect_id, state, verifier, evidence_json
              ) VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT(effect_id) DO NOTHING",
-            rusqlite::params![effect_id, state, verifier, evidence_json],
+            rusqlite::params![effect_id, reconciliation_state, verifier, evidence_json],
         )? == 1;
-        if inserted && success {
-            transaction.execute(
-                "UPDATE agent_run_effects SET state = 'completed_success',
-                 result_hash = ?1 WHERE effect_id = ?2 AND state = 'unknown'",
-                rusqlite::params![verifier, effect_id],
-            )?;
+        if inserted {
+            if let Some(effect_state) = next_effect_state {
+                transaction.execute(
+                    "UPDATE agent_run_effects SET state = ?1,
+                     result_hash = ?2 WHERE effect_id = ?3 AND state = 'unknown'",
+                    rusqlite::params![effect_state, verifier, effect_id],
+                )?;
+            }
         }
         transaction.commit()?;
         self.connection

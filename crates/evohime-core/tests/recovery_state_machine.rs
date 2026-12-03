@@ -146,6 +146,157 @@ async fn startup_recovery_drives_the_durable_recovery_state_machine_to_blocked()
 }
 
 #[tokio::test]
+async fn agent_run_with_terminal_task_failed_reconciles_as_failed_without_blocking() {
+    let path = temp_path("agent-failed");
+    {
+        let database = LocalDatabase::open(&path).expect("database opens");
+        seed_executing_effect(
+            &database,
+            "run-agent-failed",
+            "effect-agent-failed",
+            "task-agent-failed",
+            "agent_task",
+        );
+        database
+            .append_event(
+                "task-agent-failed",
+                "task.failed",
+                br#"{"error_code":"task_failed"}"#,
+            )
+            .expect("terminal event persists");
+    }
+
+    let journal = EventJournal::open(&path).expect("journal reopens");
+    let reconciliations = journal
+        .recover_and_reconcile_after_restart()
+        .await
+        .expect("agent recovery runs");
+    assert_eq!(reconciliations.len(), 1);
+    assert_eq!(reconciliations[0].verifier, "task_event_journal");
+    assert_eq!(reconciliations[0].state, "reconciled_failed");
+
+    let database = LocalDatabase::open(&path).expect("database reopens for assertions");
+    assert_eq!(
+        database
+            .get_agent_run_effect("effect-agent-failed")
+            .unwrap()
+            .unwrap()
+            .state,
+        "completed_failure"
+    );
+    assert_eq!(
+        database
+            .latest_agent_recovery("run-agent-failed")
+            .unwrap()
+            .unwrap()
+            .state,
+        RecoveryState::Failed
+    );
+    let health = database.recovery_health().expect("recovery health queries");
+    assert_eq!(health.unknown_effects, 0);
+    assert_eq!(health.resumable_runs, 0);
+
+    let _ = std::fs::remove_file(&path);
+    let _ = std::fs::remove_file(path.with_extension("db-wal"));
+    let _ = std::fs::remove_file(path.with_extension("db-shm"));
+}
+
+#[tokio::test]
+async fn stale_blocked_agent_run_with_terminal_failure_clears_on_recovery() {
+    let path = temp_path("agent-stale-blocked");
+    {
+        let database = LocalDatabase::open(&path).expect("database opens");
+        seed_executing_effect(
+            &database,
+            "run-agent-stale",
+            "effect-agent-stale",
+            "task-agent-stale",
+            "agent_task",
+        );
+        database.recover_unknown_effects().expect("sweep runs");
+        database
+            .transition_agent_recovery(evohime_local_storage::RecoveryTransitionInput {
+                run_id: "run-agent-stale",
+                next: RecoveryState::Recovering,
+                effect_id: "effect-agent-stale",
+                idempotency_key: "run-agent-stale:recovering",
+                verifier: "startup",
+                evidence_json: br#"{"reason":"process_restart"}"#,
+                decision: "recovery_started",
+            })
+            .expect("recovering transitions");
+        database
+            .transition_agent_recovery(evohime_local_storage::RecoveryTransitionInput {
+                run_id: "run-agent-stale",
+                next: RecoveryState::Reconciling,
+                effect_id: "effect-agent-stale",
+                idempotency_key: "run-agent-stale:reconciling",
+                verifier: "task_event_journal",
+                evidence_json: br#"{"reason":"verifying_outcome"}"#,
+                decision: "verifier_started",
+            })
+            .expect("reconciling transitions");
+        database
+            .reconcile_agent_run_effect(
+                "effect-agent-stale",
+                false,
+                "task_event_journal",
+                br#"{"decision":"blocked"}"#,
+            )
+            .expect("blocked reconciliation persists");
+        database
+            .transition_agent_recovery(evohime_local_storage::RecoveryTransitionInput {
+                run_id: "run-agent-stale",
+                next: RecoveryState::Blocked,
+                effect_id: "effect-agent-stale",
+                idempotency_key: "run-agent-stale:blocked",
+                verifier: "task_event_journal",
+                evidence_json: br#"{"decision":"blocked"}"#,
+                decision: "blocked",
+            })
+            .expect("blocked state persists");
+        database
+            .append_event(
+                "task-agent-stale",
+                "task.failed",
+                br#"{"error_code":"task_failed"}"#,
+            )
+            .expect("terminal failure persists");
+    }
+
+    let journal = EventJournal::open(&path).expect("journal reopens");
+    journal
+        .recover_and_reconcile_after_restart()
+        .await
+        .expect("recovery clears stale blocked run");
+
+    let database = LocalDatabase::open(&path).expect("database reopens for assertions");
+    assert_eq!(
+        database
+            .get_agent_run_effect("effect-agent-stale")
+            .unwrap()
+            .unwrap()
+            .state,
+        "completed_failure"
+    );
+    assert_eq!(
+        database
+            .latest_agent_recovery("run-agent-stale")
+            .unwrap()
+            .unwrap()
+            .state,
+        RecoveryState::Failed
+    );
+    let health = database.recovery_health().expect("recovery health queries");
+    assert_eq!(health.unknown_effects, 0);
+    assert_eq!(health.resumable_runs, 0);
+
+    let _ = std::fs::remove_file(&path);
+    let _ = std::fs::remove_file(path.with_extension("db-wal"));
+    let _ = std::fs::remove_file(path.with_extension("db-shm"));
+}
+
+#[tokio::test]
 async fn agent_run_reconciles_only_from_a_durable_terminal_event() {
     let path = temp_path("agent-completed");
     {

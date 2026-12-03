@@ -1,5 +1,6 @@
 use crate::{
-    LocalDatabase, RecoveryState, RecoveryTransitionInput, RunRecoveryRecord, StorageError,
+    LocalDatabase, RecoveredRunRecord, RecoveryState, RecoveryTransitionInput, RunRecoveryRecord,
+    StorageError,
 };
 use rusqlite::OptionalExtension;
 
@@ -298,6 +299,127 @@ impl LocalDatabase {
         )?;
         transaction.commit()?;
         Ok(record)
+    }
+
+    /// Returns `unknown` agent-run effects whose latest recovery state is `BLOCKED`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StorageError`] if the SQLite query fails.
+    pub fn stale_blocked_agent_runs(&self) -> Result<Vec<RecoveredRunRecord>, StorageError> {
+        let mut statement = self.connection.prepare(
+            "SELECT e.run_id, e.task_id, e.effect_id, e.kind
+             FROM agent_run_effects e
+             JOIN agent_run_recovery r ON r.run_id = e.run_id
+             WHERE e.state = 'unknown'
+               AND r.id = (SELECT MAX(r2.id) FROM agent_run_recovery r2 WHERE r2.run_id = e.run_id)
+               AND r.state = 'BLOCKED'",
+        )?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok(RecoveredRunRecord {
+                    run_id: row.get(0)?,
+                    work_item_id: row.get(1)?,
+                    effect_id: row.get(2)?,
+                    kind: row.get(3)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// Resolves a previously `BLOCKED` agent run as `FAILED` when a durable
+    /// terminal failure/stop event is later confirmed in the event journal.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StorageError`] when the SQLite transaction or query fails.
+    pub fn resolve_blocked_agent_run_as_failed(
+        &self,
+        run_id: &str,
+        effect_id: &str,
+        idempotency_key: &str,
+        verifier: &str,
+        evidence_json: &[u8],
+    ) -> Result<Option<RunRecoveryRecord>, StorageError> {
+        let transaction = self.connection.unchecked_transaction()?;
+        let current_state: Option<String> = transaction
+            .query_row(
+                "SELECT state FROM agent_run_recovery WHERE run_id = ?1 ORDER BY id DESC LIMIT 1",
+                [run_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if current_state.as_deref() != Some(RecoveryState::Blocked.as_str()) {
+            transaction.commit()?;
+            return Ok(None);
+        }
+
+        transaction.execute(
+            "UPDATE agent_run_effects SET state = 'completed_failure', result_hash = ?1
+             WHERE effect_id = ?2 AND state = 'unknown'",
+            rusqlite::params![verifier, effect_id],
+        )?;
+        transaction.execute(
+            "UPDATE agent_run_reconciliations
+             SET state = 'reconciled_failed', verifier = ?1, evidence_json = ?2
+             WHERE effect_id = ?3 AND state = 'reconciled_blocked'",
+            rusqlite::params![verifier, evidence_json, effect_id],
+        )?;
+        transaction.execute(
+            "INSERT INTO agent_run_recovery(
+                run_id, state, effect_id, idempotency_key, verifier, evidence_json, decision
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'failed')",
+            rusqlite::params![
+                run_id,
+                RecoveryState::Failed.as_str(),
+                effect_id,
+                idempotency_key,
+                verifier,
+                evidence_json,
+            ],
+        )?;
+        let task_id: String = transaction.query_row(
+            "SELECT task_id FROM agent_run_effects WHERE run_id = ?1",
+            [run_id],
+            |row| row.get(0),
+        )?;
+        let payload = serde_json::to_vec(&serde_json::json!({
+            "run_id": run_id,
+            "effect_id": effect_id,
+            "idempotency_key": idempotency_key,
+            "verifier": verifier,
+            "evidence": serde_json::from_slice::<serde_json::Value>(evidence_json)
+                .unwrap_or_else(|_| serde_json::json!({"raw_bytes": evidence_json})),
+            "decision": "failed",
+            "state": RecoveryState::Failed.as_str(),
+        }))?;
+        transaction.execute(
+            "INSERT INTO events(task_id, event_type, payload) VALUES (?1, 'run.recovery.decision', ?2)",
+            rusqlite::params![task_id, payload],
+        )?;
+        let record = transaction.query_row(
+            "SELECT id, run_id, state, effect_id, idempotency_key, verifier,
+             evidence_json, decision, created_at
+             FROM agent_run_recovery WHERE run_id = ?1 ORDER BY id DESC LIMIT 1",
+            [run_id],
+            |row| {
+                Ok(RunRecoveryRecord {
+                    id: row.get(0)?,
+                    run_id: row.get(1)?,
+                    state: RecoveryState::parse(&row.get::<_, String>(2)?)
+                        .map_err(|_| rusqlite::Error::InvalidQuery)?,
+                    effect_id: row.get(3)?,
+                    idempotency_key: row.get(4)?,
+                    verifier: row.get(5)?,
+                    evidence_json: row.get(6)?,
+                    decision: row.get(7)?,
+                    created_at: row.get(8)?,
+                })
+            },
+        )?;
+        transaction.commit()?;
+        Ok(Some(record))
     }
 
     /// Returns the latest agent-effect recovery record for a run, if present.

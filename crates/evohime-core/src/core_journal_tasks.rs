@@ -389,20 +389,24 @@ impl EventJournal {
                 "verifier_started",
             )?;
 
-            let (success, verifier, idempotency_key, evidence) = if record.kind == "agent_task" {
-                let terminal_event = database
-                    .read_task_events(&record.work_item_id, 256)?
-                    .into_iter()
-                    .rev()
-                    .find(|event| {
-                        matches!(
-                            event.event_type.as_str(),
-                            "task.completed" | "task.failed" | "task.stopped"
-                        )
-                    });
-                let success = terminal_event
-                    .as_ref()
-                    .is_some_and(|event| event.event_type == "task.completed");
+            enum AgentOutcome {
+                Completed,
+                Failed,
+                Unknown,
+            }
+
+            let (outcome, verifier, idempotency_key, evidence) = if record.kind == "agent_task" {
+                let terminal_event = find_terminal_task_event(&database, &record.work_item_id)?;
+                let outcome = match terminal_event.as_ref().map(|event| event.event_type.as_str()) {
+                    Some("task.completed") => AgentOutcome::Completed,
+                    Some("task.failed" | "task.stopped" | "task.cancelled") => AgentOutcome::Failed,
+                    _ => AgentOutcome::Unknown,
+                };
+                let decision = match outcome {
+                    AgentOutcome::Completed => "completed",
+                    AgentOutcome::Failed => "failed",
+                    AgentOutcome::Unknown => "blocked",
+                };
                 let verifier = "task_event_journal";
                 let idempotency_key = format!("{}:agent-task", record.run_id);
                 let evidence = serde_json::json!({
@@ -414,9 +418,9 @@ impl EventJournal {
                         "event_type": event.event_type,
                         "sequence_id": event.sequence_id,
                     })),
-                    "decision": if success { "completed" } else { "blocked" },
+                    "decision": decision,
                 });
-                (success, verifier, idempotency_key, evidence)
+                (outcome, verifier, idempotency_key, evidence)
             } else {
                 let snapshot = database.latest_snapshot_for_task(&record.work_item_id)?;
                 let success = snapshot
@@ -435,35 +439,71 @@ impl EventJournal {
                         .map(|snapshot| snapshot.id.clone()),
                     "decision": if success { "applied" } else { "blocked" },
                 });
-                (success, verifier, idempotency_key, evidence)
-            };
-            let reconciliation = if record.kind == "agent_task" {
-                database.reconcile_agent_run_effect(
-                    &record.effect_id,
-                    success,
+                (
+                    if success {
+                        AgentOutcome::Completed
+                    } else {
+                        AgentOutcome::Unknown
+                    },
                     verifier,
-                    &serde_json::to_vec(&evidence)?,
-                )?
+                    idempotency_key,
+                    evidence,
+                )
+            };
+            let evidence_bytes = serde_json::to_vec(&evidence)?;
+            let reconciliation = if record.kind == "agent_task" {
+                match outcome {
+                    AgentOutcome::Completed => database.reconcile_agent_run_effect(
+                        &record.effect_id,
+                        true,
+                        verifier,
+                        &evidence_bytes,
+                    )?,
+                    AgentOutcome::Failed => database.reconcile_agent_run_effect_terminal_failure(
+                        &record.effect_id,
+                        verifier,
+                        &evidence_bytes,
+                    )?,
+                    AgentOutcome::Unknown => database.reconcile_agent_run_effect(
+                        &record.effect_id,
+                        false,
+                        verifier,
+                        &evidence_bytes,
+                    )?,
+                }
             } else {
                 database.reconcile_run_effect(
                     &record.effect_id,
-                    success,
+                    matches!(outcome, AgentOutcome::Completed),
                     verifier,
-                    &serde_json::to_vec(&evidence)?,
+                    &evidence_bytes,
                 )?
             };
-            if success {
+            if matches!(outcome, AgentOutcome::Completed) {
                 database.update_run_status(&record.run_id, "completed")?;
             }
-            database.append_event(
-                &record.work_item_id,
-                if success {
-                    "run.reconciliation.completed"
-                } else {
-                    "run.recovery.blocked"
-                },
-                &serde_json::to_vec(&evidence)?,
-            )?;
+            let (audit_event_type, next_recovery_state, recovery_suffix, decision_label) =
+                match outcome {
+                    AgentOutcome::Completed => (
+                        "run.reconciliation.completed",
+                        RecoveryState::Resumable,
+                        "resumable",
+                        "applied",
+                    ),
+                    AgentOutcome::Failed => (
+                        "run.reconciliation.completed",
+                        RecoveryState::Failed,
+                        "failed",
+                        "failed",
+                    ),
+                    AgentOutcome::Unknown => (
+                        "run.recovery.blocked",
+                        RecoveryState::Blocked,
+                        "blocked",
+                        "blocked",
+                    ),
+                };
+            database.append_event(&record.work_item_id, audit_event_type, &evidence_bytes)?;
             database.append_event(
                 &record.work_item_id,
                 "run.reconciliation.audit",
@@ -472,28 +512,55 @@ impl EventJournal {
                     "idempotency_key": idempotency_key,
                     "verifier": verifier,
                     "evidence": evidence,
-                    "decision": if success { "applied" } else { "blocked" },
+                    "decision": decision_label,
                 }))?,
             )?;
 
             recovery_transition(
-                if success {
-                    RecoveryState::Resumable
-                } else {
-                    RecoveryState::Blocked
-                },
+                next_recovery_state,
                 &format!(
                     "{}:{}:{}",
-                    record.run_id,
-                    record.effect_id,
-                    if success { "resumable" } else { "blocked" }
+                    record.run_id, record.effect_id, recovery_suffix
                 ),
                 verifier,
-                &serde_json::to_vec(&evidence)?,
-                if success { "applied" } else { "blocked" },
+                &evidence_bytes,
+                decision_label,
             )?;
 
             reconciliations.push(reconciliation);
+        }
+
+        for blocked in database.stale_blocked_agent_runs()? {
+            let Some(terminal_event) = find_terminal_task_event(&database, &blocked.work_item_id)?
+            else {
+                continue;
+            };
+            if !matches!(
+                terminal_event.event_type.as_str(),
+                "task.failed" | "task.stopped" | "task.cancelled"
+            ) {
+                continue;
+            }
+            let verifier = "task_event_journal";
+            let idempotency_key = format!("{}:{}:resolved-failed", blocked.run_id, blocked.effect_id);
+            let evidence = serde_json::json!({
+                "run_id": blocked.run_id,
+                "effect_id": blocked.effect_id,
+                "idempotency_key": format!("{}:agent-task", blocked.run_id),
+                "verifier": verifier,
+                "terminal_event": {
+                    "event_type": terminal_event.event_type,
+                    "sequence_id": terminal_event.sequence_id,
+                },
+                "decision": "failed",
+            });
+            database.resolve_blocked_agent_run_as_failed(
+                &blocked.run_id,
+                &blocked.effect_id,
+                &idempotency_key,
+                verifier,
+                &serde_json::to_vec(&evidence)?,
+            )?;
         }
         Ok(reconciliations)
     }
@@ -576,4 +643,20 @@ impl EventJournal {
         transaction.commit()?;
         Ok(None)
     }
+}
+
+fn find_terminal_task_event(
+    database: &evohime_local_storage::LocalDatabase,
+    task_id: &str,
+) -> Result<Option<EventRecord>, StorageError> {
+    Ok(database
+        .read_task_events(task_id, 256)?
+        .into_iter()
+        .rev()
+        .find(|event| {
+            matches!(
+                event.event_type.as_str(),
+                "task.completed" | "task.failed" | "task.stopped" | "task.cancelled"
+            )
+        }))
 }
