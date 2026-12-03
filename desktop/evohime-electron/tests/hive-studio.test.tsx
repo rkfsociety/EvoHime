@@ -399,6 +399,96 @@ describe('buildHoneycombStudioWorld (пульсы)', () => {
     })
     expect(clearedStale.cities[0]?.sectors[0]?.agents[0]?.busy).toBe(false)
     expect(clearedStale.cities[0]?.sectors[0]?.agents[0]?.activeTripId).toBeNull()
+
+    const mismatchedWorld = {
+      ...reading,
+      cities: reading.cities.map((city) => ({
+        ...city,
+        sectors: city.sectors.map((sector) => ({
+          ...sector,
+          agents: [
+            {
+              id: 'agent-scout',
+              name: 'Разведчик workspace',
+              role: 'executor' as const,
+              sectorId: sector.id,
+              topic: 'Разведчик workspace',
+              busy: true,
+              activeTripId: 'trip-scout'
+            },
+            {
+              id: 'agent-planner',
+              name: 'Исследователь планов',
+              role: 'executor' as const,
+              sectorId: sector.id,
+              topic: 'Исследователь планов',
+              busy: true,
+              activeTripId: 'trip-planner'
+            }
+          ]
+        }))
+      })),
+      activeDispatches: [
+        {
+          id: 'trip-scout',
+          cityId: reading.primaryCityId,
+          agentId: 'agent-scout',
+          role: 'executor' as const,
+          pulseKind: 'task' as const,
+          fromNodeId: reading.primaryCityId,
+          toNodeId: 'agent-scout',
+          startedAtMs: 100
+        },
+        {
+          id: 'trip-planner',
+          cityId: reading.primaryCityId,
+          agentId: 'agent-planner',
+          role: 'executor' as const,
+          pulseKind: 'task' as const,
+          fromNodeId: reading.primaryCityId,
+          toNodeId: 'agent-planner',
+          startedAtMs: 200
+        }
+      ]
+    }
+    const noWrongHighlight = syncLiveHiveWorld(
+      mismatchedWorld,
+      [{ displayName: 'Разработчик безопасности', role: 'developer', currentAction: 'executing' }],
+      { paused: false, queenWorking: true }
+    )
+    const agentsAfterMismatch = noWrongHighlight.cities[0]?.sectors[0]?.agents ?? []
+    expect(agentsAfterMismatch.every((agent) => !agent.busy && agent.activeTripId === null)).toBe(true)
+    expect(noWrongHighlight.activeDispatches).toHaveLength(0)
+
+    const withSecurityDev = {
+      ...mismatchedWorld,
+      cities: mismatchedWorld.cities.map((city) => ({
+        ...city,
+        sectors: city.sectors.map((sector) => ({
+          ...sector,
+          agents: [
+            ...sector.agents,
+            {
+              id: 'agent-sec',
+              name: 'Разработчик безопасности',
+              role: 'executor' as const,
+              sectorId: sector.id,
+              topic: 'Разработчик безопасности',
+              busy: false,
+              activeTripId: null
+            }
+          ]
+        }))
+      }))
+    }
+    const exactHighlight = syncLiveHiveWorld(
+      withSecurityDev,
+      [{ displayName: 'Разработчик безопасности', role: 'developer', currentAction: 'executing' }],
+      { paused: false, queenWorking: true }
+    )
+    const agentsAfterExact = exactHighlight.cities[0]?.sectors[0]?.agents ?? []
+    expect(agentsAfterExact.filter((agent) => agent.busy).map((agent) => agent.id)).toEqual(['agent-sec'])
+    expect(exactHighlight.activeDispatches.map((dispatch) => dispatch.agentId)).toEqual(['agent-sec'])
   })
 })
 

@@ -1032,7 +1032,9 @@ export function syncLiveHiveWorld(
               agent.name.trim().toLowerCase() === label)
         )
       : undefined
-    if (!match) {
+    // Fallback by role only when liveAgent has no explicit displayName;
+    // otherwise we would light up an unrelated idle worker with a different name.
+    if (!match && !label) {
       const targetRole = relayRoleForSlug(liveAgent.role)
       match = allNodes.find(
         ({ agent }) => !matchedAgentIds.has(agent.id) && agent.role === targetRole
@@ -1049,10 +1051,7 @@ export function syncLiveHiveWorld(
     const nextSectors = city.sectors.map((sector) => ({
       ...sector,
       agents: sector.agents.map((agent) => {
-        const hasActiveDispatch =
-          agent.activeTripId !== null &&
-          world.activeDispatches.some((dispatch) => dispatch.id === agent.activeTripId)
-        const busy = matchedAgentIds.has(agent.id) || (agent.busy && hasActiveDispatch)
+        const busy = matchedAgentIds.has(agent.id)
         const nextActiveTripId = busy ? agent.activeTripId : null
         if (busy) cityHasBusyAgent = true
         return busy === agent.busy && nextActiveTripId === agent.activeTripId

@@ -1493,12 +1493,14 @@ fn pick_unique_sector_label(role: HoneycombAgentRole, used: &BTreeSet<String>) -
             return (*label).to_string();
         }
     }
-    for (_, label) in EXTRA_SECTOR_LABELS {
-        if !used.contains(*label) {
-            return (*label).to_string();
+    let mut index = 2usize;
+    loop {
+        let candidate = format!("{primary} {index}");
+        if !used.contains(&candidate) {
+            return candidate;
         }
+        index += 1;
     }
-    format!("{primary}-доп")
 }
 
 fn compute_citadel_exits(city: &HoneycombCity) -> u8 {
@@ -1922,5 +1924,21 @@ mod tests {
         let done = engine.poll_trip_arrival(&trip.trip_id, 120_000);
         assert!(done.arrived);
         assert!(engine.world().active_dispatches.is_empty());
+    }
+
+    #[test]
+    fn extra_executor_sectors_never_borrow_other_roles_labels() {
+        let mut used = BTreeSet::new();
+        let first = pick_unique_sector_label(HoneycombAgentRole::Executor, &used);
+        assert_eq!(first, "Исполнители");
+        used.insert(first);
+
+        let second = pick_unique_sector_label(HoneycombAgentRole::Executor, &used);
+        assert_eq!(second, "Разведчики");
+        used.insert(second);
+
+        let third = pick_unique_sector_label(HoneycombAgentRole::Executor, &used);
+        assert_eq!(third, "Исполнители 2");
+        assert!(!["Ревизоры", "Архитекторы", "Интеграторы"].contains(&third.as_str()));
     }
 }
