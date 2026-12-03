@@ -439,7 +439,7 @@ async fn collect_unfinished_work_summary_in(
                 candidates.push((modified, path));
             }
         }
-        candidates.sort_by(|a, b| b.0.cmp(&a.0));
+        candidates.sort_by_key(|a| std::cmp::Reverse(a.0));
 
         let mut worktree_notes: Vec<String> = Vec::new();
         for (_, worktree_root) in candidates {

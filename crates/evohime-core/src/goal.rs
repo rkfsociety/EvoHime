@@ -442,7 +442,7 @@ mod tests {
     async fn cancel_stale_hive_goals_on_startup_cancels_only_active_hive_goals() {
         let directory = tempfile::tempdir().expect("tempdir");
         let journal =
-            crate::EventJournal::open(&directory.path().join("events.db")).expect("open journal");
+            crate::EventJournal::open(directory.path().join("events.db")).expect("open journal");
         let runtime = GoalRuntime::new(journal);
         let now = 1_700_000_000_000i64;
         let make_goal = |id: &str, chat_id: &str| GoalV1 {
