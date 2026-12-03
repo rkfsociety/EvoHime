@@ -189,6 +189,43 @@ impl GoalRuntime {
             command,
         )
     }
+
+    /// Cancels leftover `active` goals belonging to the Hive system chat on
+    /// Core startup so interrupted autonomous runs do not linger as active.
+    pub async fn cancel_stale_hive_goals_on_startup(
+        &self,
+    ) -> Result<usize, evohime_local_storage::StorageError> {
+        let database = self.journal.database().lock().await;
+        let stale: Vec<(String, i64)> = {
+            let mut statement = database.connection().prepare(
+                "SELECT id, version FROM goals
+                 WHERE chat_id = 'hive-system-chat' AND status = 'active'
+                 ORDER BY created_at_ms ASC LIMIT 100",
+            )?;
+            let rows = statement.query_map([], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+            })?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+        let store = GoalStore::new(database.connection());
+        let mut cancelled = 0usize;
+        for (goal_id, version_i64) in stale {
+            let Ok(expected_version) = u64::try_from(version_i64) else {
+                continue;
+            };
+            let idempotency_key = format!("core-startup-cancel:{goal_id}:v{expected_version}");
+            let digest = Sha256::digest(idempotency_key.as_bytes());
+            let command_hash: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+            store.transition(
+                &goal_id,
+                expected_version,
+                GoalStatus::Cancelled,
+                GoalCommand::new("core", &idempotency_key, &command_hash),
+            )?;
+            cancelled += 1;
+        }
+        Ok(cancelled)
+    }
 }
 
 /// A client may request a link, but only Core can attest that the referenced
@@ -399,5 +436,77 @@ mod tests {
             .warning
             .contains("Checkpoint missing-checkpoint"));
         assert!(recovery[0].warning.contains("запрещено"));
+    }
+
+    #[tokio::test]
+    async fn cancel_stale_hive_goals_on_startup_cancels_only_active_hive_goals() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let journal =
+            crate::EventJournal::open(&directory.path().join("events.db")).expect("open journal");
+        let runtime = GoalRuntime::new(journal);
+        let now = 1_700_000_000_000i64;
+        let make_goal = |id: &str, chat_id: &str| GoalV1 {
+            schema_version: GOAL_SCHEMA_VERSION,
+            id: id.into(),
+            version: 1,
+            workspace_id: "ws-1".into(),
+            chat_id: chat_id.into(),
+            objective: "Test goal".into(),
+            criteria: vec![GoalCriterionV1::new("c-1", GoalCriterionKind::Artifact, "Done")],
+            status: GoalStatus::Active,
+            progress_summary: "Active".into(),
+            completed_criteria: Vec::new(),
+            remaining_criteria: Vec::new(),
+            blockers: Vec::new(),
+            next_action: None,
+            workflow_run_ids: Vec::new(),
+            child_run_ids: Vec::new(),
+            checkpoint_id: None,
+            token_budget: None,
+            cost_budget_micros: None,
+            continuation_budget: None,
+            created_at_ms: now,
+            updated_at_ms: now,
+            created_by: "core".into(),
+            updated_by: "core".into(),
+            content_hash: String::new(),
+        };
+
+        let hive_goal = make_goal("goal-hive-stale", "hive-system-chat");
+        let user_goal = make_goal("goal-user-active", "user-chat-1");
+        runtime
+            .create(
+                &hive_goal,
+                GoalCommand::new("core", "create-hive-stale", &"a".repeat(64)),
+            )
+            .await
+            .expect("create hive goal");
+        runtime
+            .create(
+                &user_goal,
+                GoalCommand::new("core", "create-user-active", &"b".repeat(64)),
+            )
+            .await
+            .expect("create user goal");
+
+        let cancelled = runtime
+            .cancel_stale_hive_goals_on_startup()
+            .await
+            .expect("cancel stale hive goals");
+        assert_eq!(cancelled, 1);
+
+        let hive_after = runtime
+            .get("goal-hive-stale")
+            .await
+            .expect("get hive goal")
+            .expect("hive goal exists");
+        assert_eq!(hive_after.status, GoalStatus::Cancelled);
+
+        let user_after = runtime
+            .get("goal-user-active")
+            .await
+            .expect("get user goal")
+            .expect("user goal exists");
+        assert_eq!(user_after.status, GoalStatus::Active);
     }
 }

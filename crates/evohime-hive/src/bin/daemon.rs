@@ -1896,6 +1896,17 @@ async fn main() -> ExitCode {
             "reconciled stale hive child projections on startup"
         );
     }
+    for repo in &settings.watched_repositories {
+        let pruned =
+            evohime_hive::worktree::prune_clean_worktrees_on_startup(Path::new(&repo.path)).await;
+        if pruned > 0 {
+            tracing::info!(
+                repo = %repo.path,
+                pruned,
+                "pruned stale clean hive worktrees on startup"
+            );
+        }
+    }
 
     let gateway_config = match ModelGatewayConfig::from_env() {
         Ok(config) => Some(config),

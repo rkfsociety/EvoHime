@@ -471,6 +471,18 @@ async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     if !coordinator.recover_memory_extractions().await {
         tracing::warn!("memory extraction recovery could not acquire a background slot");
     }
+    match evohime_core::goal::GoalRuntime::new(journal.clone())
+        .cancel_stale_hive_goals_on_startup()
+        .await
+    {
+        Ok(cancelled) if cancelled > 0 => {
+            tracing::info!(cancelled, "cancelled stale active hive goals on startup");
+        }
+        Ok(_) => {}
+        Err(error) => {
+            tracing::warn!(error = %error, "failed to cancel stale active hive goals on startup");
+        }
+    }
     let background_journal = journal.clone();
     let logs_dir = data_dir.join("logs");
     evohime_core::prune_old_logs(&logs_dir, evohime_core::now_unix_millis());

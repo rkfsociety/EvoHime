@@ -2658,27 +2658,18 @@ fn bounded_survey_summary(text: &str) -> String {
 
 /// Computes the durable fingerprint used to decide whether a project survey is stale.
 ///
-/// The fingerprint combines the current commit, porcelain status, and numstat
-/// diffs. A clean checkout therefore produces a stable value across daemon
-/// restarts without reading the whole repository into memory.
+/// The fingerprint tracks `HEAD` so uncommitted user drafts in the base checkout
+/// do not force a full re-survey before Hive can resume evolution in an isolated
+/// worktree.
 fn compute_project_fingerprint(root: &Path) -> Option<String> {
     let commit = git_output(root, &["rev-parse", "HEAD"])?;
-    let status = git_output(root, &["status", "--porcelain=v1"])?;
-    let mut material = String::with_capacity(commit.len() + status.len() + 256);
-    material.push_str(commit.trim());
-    material.push('\n');
-    material.push_str(&status);
-    if !status.trim().is_empty() {
-        if let Some(diff) = git_output(root, &["diff", "--numstat"]) {
-            material.push_str(&diff);
-        }
-        if let Some(diff) = git_output(root, &["diff", "--cached", "--numstat"]) {
-            material.push_str(&diff);
-        }
+    let trimmed = commit.trim();
+    if trimmed.is_empty() {
+        return None;
     }
     Some(format!(
         "{:032x}",
-        crate::city_map::fnv1a_128(material.as_bytes())
+        crate::city_map::fnv1a_128(trimmed.as_bytes())
     ))
 }
 
@@ -3873,6 +3864,12 @@ mod tests {
 
         // A second unchanged cycle reuses the durable record instead of re-studying.
         let report = probe.observe().await.expect("observe unchanged project");
+        assert!(!report.initial_survey_required);
+        assert_eq!(report.survey_summary.as_deref(), Some("Карта проекта"));
+
+        // Uncommitted drafts in the base checkout must not force a re-survey.
+        std::fs::write(repo_dir.join("draft.txt"), "local draft\n").expect("write draft");
+        let report = probe.observe().await.expect("observe dirty project");
         assert!(!report.initial_survey_required);
         assert_eq!(report.survey_summary.as_deref(), Some("Карта проекта"));
     }

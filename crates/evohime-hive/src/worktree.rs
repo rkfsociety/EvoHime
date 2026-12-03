@@ -504,6 +504,91 @@ async fn collect_unfinished_work_summary_in(
     }
 }
 
+/// Removes clean, un-branched Hive worktrees whose commits are already part of
+/// `base_root`'s `HEAD`, while preserving dirty worktrees and worktrees with
+/// unmerged local commits.
+pub async fn prune_clean_worktrees_on_startup(base_root: &Path) -> usize {
+    prune_clean_worktrees_on_startup_in(base_root, None).await
+}
+
+async fn prune_clean_worktrees_on_startup_in(
+    base_root: &Path,
+    worktree_base_dir: Option<&Path>,
+) -> usize {
+    let service_parent = worktree_base_dir
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| default_hive_worktree_base_dir(base_root));
+    if !service_parent.is_dir() {
+        return 0;
+    }
+
+    let base_head = run_git(base_root, &["rev-parse", "--verify", "HEAD"])
+        .await
+        .filter(|out| out.status.success())
+        .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+        .filter(|head| !head.is_empty());
+
+    let mut pruned = 0usize;
+    let Ok(mut entries) = tokio::fs::read_dir(&service_parent).await else {
+        return 0;
+    };
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if !name.starts_with("hive-") {
+            continue;
+        }
+        let Some(status) = run_git(&path, &["status", "--porcelain=v1"]).await else {
+            continue;
+        };
+        if !status.status.success() || !String::from_utf8_lossy(&status.stdout).trim().is_empty() {
+            continue;
+        }
+
+        if let Some(ref base_commit) = base_head {
+            let Some(wt_head_out) = run_git(&path, &["rev-parse", "--verify", "HEAD"]).await else {
+                continue;
+            };
+            if !wt_head_out.status.success() {
+                continue;
+            }
+            let wt_head = String::from_utf8_lossy(&wt_head_out.stdout)
+                .trim()
+                .to_owned();
+            if wt_head != *base_commit {
+                let Some(ancestor) = run_git(
+                    base_root,
+                    &["merge-base", "--is-ancestor", &wt_head, base_commit],
+                )
+                .await
+                else {
+                    continue;
+                };
+                if !ancestor.status.success() {
+                    continue;
+                }
+            }
+        }
+
+        let worktree_str = path.to_string_lossy().into_owned();
+        if let Some(remove) = run_git(base_root, &["worktree", "remove", "--force", &worktree_str]).await {
+            if remove.status.success() {
+                pruned += 1;
+            }
+        }
+    }
+
+    if pruned > 0 {
+        let _ = run_git(base_root, &["worktree", "prune"]).await;
+    }
+    pruned
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -720,6 +805,71 @@ mod tests {
         assert!(summary.contains("notes.txt"));
         assert!(summary.contains("eva-pulse-prev"));
         assert!(summary.contains("README.md"));
+    }
+
+    #[tokio::test]
+    async fn prune_clean_worktrees_on_startup_removes_clean_and_preserves_dirty_or_committed() {
+        let repo = tempfile::tempdir().expect("create repo tempdir");
+        let service_dir = tempfile::tempdir().expect("create service tempdir");
+        assert!(git(repo.path(), &["init", "-q"]).status.success());
+        assert!(
+            git(repo.path(), &["config", "user.email", "test@example.com"])
+                .status
+                .success()
+        );
+        assert!(git(repo.path(), &["config", "user.name", "Test User"])
+            .status
+            .success());
+        std::fs::write(repo.path().join("README.md"), "# init\n").expect("write readme");
+        assert!(git(repo.path(), &["add", "README.md"]).status.success());
+        assert!(git(repo.path(), &["commit", "-qm", "initial"])
+            .status
+            .success());
+
+        let clean_lease = prepare_for_task_in(
+            None,
+            "eva-pulse-clean",
+            repo.path(),
+            Some(service_dir.path()),
+        )
+        .await
+        .expect("clean lease");
+        let dirty_lease = prepare_for_task_in(
+            None,
+            "eva-pulse-dirty",
+            repo.path(),
+            Some(service_dir.path()),
+        )
+        .await
+        .expect("dirty lease");
+        std::fs::write(dirty_lease.worktree_root.join("README.md"), "# dirty\n")
+            .expect("write dirty");
+
+        let committed_lease = prepare_for_task_in(
+            None,
+            "eva-pulse-committed",
+            repo.path(),
+            Some(service_dir.path()),
+        )
+        .await
+        .expect("committed lease");
+        std::fs::write(
+            committed_lease.worktree_root.join("README.md"),
+            "# committed\n",
+        )
+        .expect("write committed");
+        assert!(
+            git(&committed_lease.worktree_root, &["commit", "-am", "local"])
+                .status
+                .success()
+        );
+
+        let pruned =
+            prune_clean_worktrees_on_startup_in(repo.path(), Some(service_dir.path())).await;
+        assert_eq!(pruned, 1);
+        assert!(!clean_lease.worktree_root.exists());
+        assert!(dirty_lease.worktree_root.exists());
+        assert!(committed_lease.worktree_root.exists());
     }
 
     #[tokio::test]
