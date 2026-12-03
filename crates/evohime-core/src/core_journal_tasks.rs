@@ -397,7 +397,10 @@ impl EventJournal {
 
             let (outcome, verifier, idempotency_key, evidence) = if record.kind == "agent_task" {
                 let terminal_event = find_terminal_task_event(&database, &record.work_item_id)?;
-                let outcome = match terminal_event.as_ref().map(|event| event.event_type.as_str()) {
+                let outcome = match terminal_event
+                    .as_ref()
+                    .map(|event| event.event_type.as_str())
+                {
                     Some("task.completed") => AgentOutcome::Completed,
                     Some("task.failed" | "task.stopped" | "task.cancelled") => AgentOutcome::Failed,
                     _ => AgentOutcome::Unknown,
@@ -518,10 +521,7 @@ impl EventJournal {
 
             recovery_transition(
                 next_recovery_state,
-                &format!(
-                    "{}:{}:{}",
-                    record.run_id, record.effect_id, recovery_suffix
-                ),
+                &format!("{}:{}:{}", record.run_id, record.effect_id, recovery_suffix),
                 verifier,
                 &evidence_bytes,
                 decision_label,
@@ -542,7 +542,8 @@ impl EventJournal {
                 continue;
             }
             let verifier = "task_event_journal";
-            let idempotency_key = format!("{}:{}:resolved-failed", blocked.run_id, blocked.effect_id);
+            let idempotency_key =
+                format!("{}:{}:resolved-failed", blocked.run_id, blocked.effect_id);
             let evidence = serde_json::json!({
                 "run_id": blocked.run_id,
                 "effect_id": blocked.effect_id,
