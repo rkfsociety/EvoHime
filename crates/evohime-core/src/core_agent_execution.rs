@@ -1970,9 +1970,13 @@ impl ToolAgent {
                 )
                 .await
                 .unwrap_or_default();
+            let lesson_root = hive_project_root
+                .as_deref()
+                .unwrap_or(&context.workspace_root);
+            let lesson_scope_id = task_memory::workspace_scope_id(lesson_root);
             if let Ok(lessons) = journal
                 .search_lessons(
-                    &scope_id,
+                    &lesson_scope_id,
                     &user_prompt,
                     &task_memory::now_millis().to_string(),
                     5,
@@ -2993,8 +2997,14 @@ impl ToolAgent {
                         }
                     }
                 }
-                self.persist_lesson(&task_id, &context.workspace_root, hive_world)
-                    .await;
+                self.persist_lesson(
+                    &task_id,
+                    hive_project_root
+                        .as_deref()
+                        .unwrap_or(&context.workspace_root),
+                    hive_world,
+                )
+                .await;
                 let extraction_source = self
                     .capture_dialog_memory_source(
                         memory::DialogMemorySourceContext {
@@ -4381,8 +4391,14 @@ impl ToolAgent {
                             ("failure_count".into(), failures_without_success.to_string()),
                         ],
                     );
-                    self.persist_lesson(&task_id, &context.workspace_root, hive_world)
-                        .await;
+                    self.persist_lesson(
+                        &task_id,
+                        hive_project_root
+                            .as_deref()
+                            .unwrap_or(&context.workspace_root),
+                        hive_world,
+                    )
+                    .await;
                     if defer_completion_event {
                         return Err(AgentRunError::Internal(message));
                     }
@@ -4409,8 +4425,14 @@ impl ToolAgent {
                 ("commit_done".into(), commit_done.to_string()),
             ],
         );
-        self.persist_lesson(&task_id, &context.workspace_root, hive_world)
-            .await;
+        self.persist_lesson(
+            &task_id,
+            hive_project_root
+                .as_deref()
+                .unwrap_or(&context.workspace_root),
+            hive_world,
+        )
+        .await;
         if defer_completion_event {
             return Err(AgentRunError::Internal(message));
         }

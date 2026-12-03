@@ -63,11 +63,12 @@ pub fn project_scope_id(workspace_root: &str) -> String {
 /// Builds a private memory lesson from tool failures in a completed task.
 ///
 /// Returns `None` when no metric contains a failure class. The lesson groups
-/// unique tool names and failure kinds, and is scoped to the supplied workspace.
+/// unique tool names and failure kinds, and is scoped to the supplied project
+/// root so tool recovery lessons are shared across chats and Hive runs.
 pub fn build_lesson(
     task_id: &str,
     workspace_root: &Path,
-    hive: bool,
+    _hive: bool,
     metrics: &[ToolMetricRecord],
 ) -> Option<MemoryRecord> {
     let failures = metrics
@@ -97,7 +98,7 @@ pub fn build_lesson(
     let mut record = MemoryRecord::new(MemoryRecordInput {
         id: format!("lesson-{task_id}-{lesson_key}"),
         scope: MemoryScope::Project,
-        scope_id: task_memory_scope_id(workspace_root, hive),
+        scope_id: workspace_scope_id(workspace_root),
         title: "Подтверждённый урок восстановления инструмента".to_owned(),
         content,
         provenance: format!("task:{task_id}"),
@@ -394,5 +395,22 @@ mod tests {
             .expect("summary");
         assert!(loaded.ends_with("... (сокращено)"));
         assert!(loaded.chars().count() < MAX_HIVE_SURVEY_SUMMARY_CHARS + 30);
+    }
+
+    #[test]
+    fn test_build_lesson_shares_scope_between_chat_and_hive() {
+        let root = Path::new("C:\\github\\EvoHime");
+        let metrics = vec![ToolMetricRecord {
+            task_id: "t-1".to_owned(),
+            tool_name: "read".to_owned(),
+            duration_ms: 10,
+            status: "failed".to_owned(),
+            failure_kind: Some("not_found".to_owned()),
+            created_at: "1".to_owned(),
+        }];
+        let chat_lesson = build_lesson("t-chat", root, false, &metrics).expect("chat lesson");
+        let hive_lesson = build_lesson("t-hive", root, true, &metrics).expect("hive lesson");
+        assert_eq!(chat_lesson.scope_id, hive_lesson.scope_id);
+        assert_eq!(chat_lesson.scope_id, workspace_scope_id(root));
     }
 }
