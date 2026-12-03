@@ -363,7 +363,9 @@ mod tests {
     fn test_load_hive_project_survey_from_db_missing_file_returns_none() {
         let dir = tempfile::tempdir().expect("tempdir");
         let missing = dir.path().join("missing-hive.db");
-        assert!(load_hive_project_survey_summary_from_db(&missing, Path::new("C:\\repo")).is_none());
+        assert!(
+            load_hive_project_survey_summary_from_db(&missing, Path::new("C:\\repo")).is_none()
+        );
     }
 
     #[test]
