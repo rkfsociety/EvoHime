@@ -851,10 +851,10 @@ impl IpcBridge {
         {
             for event in events {
                 if event.event_type != "child.workflow" {
-                    let terminal_state = match event.event_type.as_str() {
-                        "task.completed" | "task.failed" | "task.stopped" => true,
-                        _ => false,
-                    };
+                    let terminal_state = matches!(
+                        event.event_type.as_str(),
+                        "task.completed" | "task.failed" | "task.stopped"
+                    );
                     if terminal_state && !event.task_id.trim().is_empty() {
                         active_agents_map.remove(&event.task_id);
                         for active in active_by_project.values_mut() {
