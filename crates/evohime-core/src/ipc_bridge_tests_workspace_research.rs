@@ -838,7 +838,9 @@ async fn git_read_failure_is_an_error_response_and_not_a_connection_drop() {
         .as_str()
         .unwrap_or_default();
     assert!(
-        error_message.to_ascii_lowercase().contains("not a git repository"),
+        error_message
+            .to_ascii_lowercase()
+            .contains("not a git repository"),
         "the diagnostic explains the Git workspace error: {json}"
     );
     assert_eq!(json["structured"]["error_code"], "invalid_input");
