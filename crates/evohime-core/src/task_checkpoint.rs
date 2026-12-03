@@ -273,7 +273,7 @@ fn build_checkpoint(
         CheckpointRef {
             id: format!("task-scope-{task_ref_hash}"),
             kind: "task_scope".into(),
-            content_hash: Some(task_ref_hash),
+            content_hash: Some(task_ref_hash.clone()),
             sensitivity: CheckpointSensitivity::Internal,
             provenance: Provenance::core("core:task-runtime"),
         },
@@ -325,7 +325,11 @@ fn build_checkpoint(
         id: format!("task-checkpoint-{}", uuid::Uuid::new_v4()),
         version: TASK_CHECKPOINT_VERSION,
         workspace_id: workspace_id.into(),
-        chat_id: Some(task_id.into()),
+        chat_id: Some(if task_id.len() <= 128 {
+            task_id.into()
+        } else {
+            format!("task-{task_ref_hash}")
+        }),
         goal_id: None,
         parent_checkpoint_id,
         objective: "Task continuity checkpoint".into(),
