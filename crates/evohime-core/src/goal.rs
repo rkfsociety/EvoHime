@@ -446,13 +446,12 @@ mod tests {
         let runtime = GoalRuntime::new(journal);
         let now = 1_700_000_000_000i64;
         let make_goal = |id: &str, chat_id: &str| GoalV1 {
-            schema_version: GOAL_SCHEMA_VERSION,
             id: id.into(),
             version: 1,
             workspace_id: "ws-1".into(),
-            chat_id: chat_id.into(),
+            chat_id: Some(chat_id.into()),
             objective: "Test goal".into(),
-            criteria: vec![GoalCriterionV1::new(
+            success_criteria: vec![GoalCriterionV1::new(
                 "c-1",
                 GoalCriterionKind::Artifact,
                 "Done",

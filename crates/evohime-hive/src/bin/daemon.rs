@@ -1898,10 +1898,10 @@ async fn main() -> ExitCode {
     }
     for repo in &settings.watched_repositories {
         let pruned =
-            evohime_hive::worktree::prune_clean_worktrees_on_startup(Path::new(&repo.path)).await;
+            evohime_hive::worktree::prune_clean_worktrees_on_startup(Path::new(repo)).await;
         if pruned > 0 {
             tracing::info!(
-                repo = %repo.path,
+                repo = %repo,
                 pruned,
                 "pruned stale clean hive worktrees on startup"
             );
