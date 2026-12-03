@@ -4044,22 +4044,6 @@ export function HiveDashboard({
               {fallbackStatusText ? <p className="hive-budget-card__routmy">{fallbackStatusText}</p> : null}
               {budget.exhausted ? <p className="hive-budget-card__notice">{translate('Лимит запросов исчерпан — Core приостановит отправку до сброса окна.')}</p> : null}
             </div>
-
-            <div className="hive-activity-bars" aria-hidden="true">
-              {departments.slice(0, 8).map((department) => {
-                const loadPercent = hivePercent(department.activeCount, department.maxCapacity)
-                const heightPercent = department.activeCount > 0 ? Math.max(24, loadPercent) : 14
-                return (
-                  <div
-                    key={department.key}
-                    className={`hive-activity-bars__col${department.activeCount > 0 ? ' hive-activity-bars__col--active' : ''}`}
-                    title={`${translate(department.label)}: ${department.activeCount}`}
-                  >
-                    <span style={{ height: `${heightPercent}%` }} />
-                  </div>
-                )
-              })}
-            </div>
           </section>
         </div>
 

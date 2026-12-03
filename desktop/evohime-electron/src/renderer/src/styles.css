@@ -8544,37 +8544,6 @@ body {
   transition: width 240ms ease;
 }
 
-.hive-activity-bars {
-  display: grid;
-  grid-template-columns: repeat(8, minmax(0, 1fr));
-  align-items: end;
-  gap: 5px;
-  height: 28px;
-  padding-top: 2px;
-}
-
-.hive-activity-bars__col {
-  display: flex;
-  align-items: flex-end;
-  height: 100%;
-  border-radius: 4px;
-  background: rgb(255 255 255 / 5%);
-  overflow: hidden;
-}
-
-.hive-activity-bars__col > span {
-  display: block;
-  width: 100%;
-  border-radius: 4px 4px 0 0;
-  background: linear-gradient(180deg, rgb(141 130 232 / 42%), rgb(94 168 255 / 22%));
-  transition: height 240ms ease;
-}
-
-.hive-activity-bars__col--active > span {
-  background: linear-gradient(180deg, var(--hive-blue), var(--hive-violet));
-  box-shadow: 0 0 10px rgb(94 168 255 / 45%);
-}
-
 /* Кнопка-лаунчер чата и выдвижная стеклянная шторка справа. */
 
 .hive-chat-launcher {
