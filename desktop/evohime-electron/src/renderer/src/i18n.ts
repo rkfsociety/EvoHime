@@ -1730,6 +1730,12 @@ const ENGLISH: Readonly<Record<string, string>> = {
   'Открыть диалог': 'Open dialogue',
   'Закрыть диалог': 'Close dialogue',
   'В выбранном департаменте активных агентов нет.': 'No active agents in the selected department.',
+  'в очереди': 'queued',
+  'проверяет отчёт': 'validating report',
+  'ждёт координатора': 'waiting for parent',
+  'дорабатывает план': 'revising plan',
+  'тайм-аут': 'timed out',
+  'прервано': 'aborted',
   'Центр обновлений': 'Update center'
 }
 

@@ -991,6 +991,27 @@ function departmentLabel(role: string): string {
   return matchDepartmentCard(role)?.label ?? role
 }
 
+const ACTIVE_AGENT_STATUS_LABELS: Readonly<Record<string, string>> = {
+  queued: 'в очереди',
+  'validating report': 'проверяет отчёт',
+  'waiting for parent': 'ждёт координатора',
+  'revising plan': 'дорабатывает план',
+  completed: 'завершено',
+  rejected: 'отклонено',
+  failed: 'ошибка',
+  cancelled: 'отменено',
+  'timed out': 'тайм-аут',
+  aborted: 'прервано'
+}
+
+function activeAgentStatusLabel(currentAction: string): string | null {
+  const normalized = currentAction.trim().toLowerCase()
+  if (!normalized || normalized === 'executing' || normalized === 'running') {
+    return null
+  }
+  return ACTIVE_AGENT_STATUS_LABELS[normalized] ?? currentAction.trim()
+}
+
 function departmentView(departments: HiveStateView['departments']): readonly DepartmentView[] {
   const buckets = new Map<string, { active: number; max: number }>()
   const extra: HiveStateView['departments'][number][] = []
@@ -3789,6 +3810,7 @@ export function HiveDashboard({
                 <ul className="hive-agent-list">
                   {visibleAgents.slice(0, 8).map((agent) => {
                     const agentLabel = agent.displayName || agent.id || translate(departmentLabel(agent.role)) || 'Агент'
+                    const agentStatus = activeAgentStatusLabel(agent.currentAction)
                     return (
                     <li key={agent.id}>
                       <span className="hive-agent__avatar" aria-hidden="true">{agentMonogram(agentLabel)}</span>
@@ -3797,7 +3819,7 @@ export function HiveDashboard({
                           <strong>{agentLabel}</strong>
                           <span className="hive-role-badge">{translate(departmentLabel(agent.role))}</span>
                         </div>
-                        <small>{translate(agent.currentAction) || translate('ожидание')}</small>
+                        {agentStatus ? <small>{translate(agentStatus)}</small> : null}
                       </div>
                       <span className="hive-agent__meta">{agent.spawnedSubagents} / {agent.ceiling}</span>
                     </li>

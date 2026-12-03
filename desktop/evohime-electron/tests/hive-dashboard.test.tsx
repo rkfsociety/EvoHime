@@ -266,7 +266,8 @@ describe('hive dashboard', () => {
     expect(screen.getByTestId('hive-city-scene')).toBeTruthy()
     expect(screen.getByText('Активно: 2 / 16')).toBeTruthy()
     expect(screen.getByText('run-1:dev-01')).toBeTruthy()
-    expect(screen.getByText('executing')).toBeTruthy()
+    expect(screen.queryByText('executing')).toBeNull()
+    expect(screen.getByText('проверяет отчёт')).toBeTruthy()
     expect(screen.getAllByText('98%').length).toBeGreaterThan(0)
     // Snapshot запрашивается у Core, а не берётся из мока.
     await waitFor(() => {
