@@ -464,10 +464,7 @@ impl ToolAgent {
         let read_only = !role_requires_mutation_session(&role, &allowed_tools);
         let _plan_summary = parsed.plan_summary.as_deref();
 
-        let max_steps = parsed
-            .max_steps
-            .unwrap_or(HIVE_CHILD_DEFAULT_STEPS)
-            .max(1);
+        let max_steps = parsed.max_steps.unwrap_or(HIVE_CHILD_DEFAULT_STEPS).max(1);
         let child_task_id = format!("{parent_task_id}:role-{role}-{}", uuid::Uuid::new_v4());
         let display_name =
             resolve_agent_display_name(parsed.agent_name.as_deref(), &role, &child_task_id);

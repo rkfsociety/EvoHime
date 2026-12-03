@@ -550,10 +550,7 @@ impl ToolAgent {
             ));
         }
         let depth = context.agent_depth.saturating_add(1);
-        let max_steps = parsed
-            .max_steps
-            .unwrap_or(SUBAGENT_DEFAULT_STEPS)
-            .max(1);
+        let max_steps = parsed.max_steps.unwrap_or(SUBAGENT_DEFAULT_STEPS).max(1);
         let (sender, mut receiver) = tokio::sync::mpsc::channel::<crate::CoreEvent>(64);
         let events = EventSink::new(sender);
         let drain = tokio::spawn(async move { while receiver.recv().await.is_some() {} });
