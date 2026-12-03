@@ -26,7 +26,7 @@
 import type {
   HoneycombCity,
   HoneycombModuleNode,
-  HoneycombVehicleDispatch,
+  HoneycombPulseDispatch,
   HoneycombWorldState
 } from '@shared/hive-city-map'
 
@@ -43,13 +43,11 @@ export const ROLE_COLORS: Record<string, string> = {
   decision_coordinator: '#f472b6'
 }
 
-export const CARGO_COLORS: Record<string, string> = {
+export const PULSE_KIND_COLORS: Record<string, string> = {
   task: '#38bdf8',
   report: '#4ade80',
   analysis: '#a78bfa',
   decision: '#fbbf24',
-  comms_request: '#f472b6',
-  comms_approved: '#f472b6',
   file_access: '#fb923c'
 }
 
@@ -264,7 +262,7 @@ function toClusterNode(
 /** Активные файловые поездки: агент → кластер (по модулю-владельцу файла). */
 function resolveDispatchModule(
   city: HoneycombCity,
-  dispatch: HoneycombVehicleDispatch
+  dispatch: HoneycombPulseDispatch
 ): HoneycombModuleNode | null {
   const modulesById = new Map(city.modules.map((m) => [m.id, m] as const))
   if (dispatch.filePath !== undefined) {
@@ -283,8 +281,8 @@ function resolveDispatchModule(
   return null
 }
 
-function fileDispatchesOf(world: HoneycombWorldState): readonly HoneycombVehicleDispatch[] {
-  return world.activeDispatches.filter((d) => d.cargo === 'file_access')
+function fileDispatchesOf(world: HoneycombWorldState): readonly HoneycombPulseDispatch[] {
+  return world.activeDispatches.filter((d) => d.pulseKind === 'file_access')
 }
 
 /**
@@ -609,7 +607,7 @@ export function buildPulseLayout(world: HoneycombWorldState): PulseLayout {
 /** Модуль кластера, к которому относится файловая поездка (для линии «агент → кластер»). */
 export function resolveDispatchCluster(
   layout: PulseCityLayout,
-  dispatch: HoneycombVehicleDispatch
+  dispatch: HoneycombPulseDispatch
 ): PulseClusterNode | null {
   for (const cluster of layout.clusters) {
     if (cluster.cityId !== dispatch.cityId) continue
@@ -633,7 +631,7 @@ export function resolveDispatchCluster(
  */
 export function dispatchTargetModule(
   cluster: PulseClusterNode,
-  dispatch: HoneycombVehicleDispatch
+  dispatch: HoneycombPulseDispatch
 ): HoneycombModuleNode | null {
   const direct = cluster.modules.find((module) => module.id === dispatch.toNodeId)
   if (direct) return direct

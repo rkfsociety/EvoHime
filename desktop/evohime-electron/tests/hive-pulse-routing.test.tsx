@@ -66,7 +66,7 @@ describe('маршруты линий «агент → модуль» без п�
         const queen = { x: primary.centerX, y: primary.centerY }
 
         for (const dispatch of world.activeDispatches) {
-          if (dispatch.cargo !== 'file_access') continue
+          if (dispatch.pulseKind !== 'file_access') continue
           const path = routes.byDispatch.get(dispatch.id)
           expect(path).toBeDefined()
           if (!path) continue

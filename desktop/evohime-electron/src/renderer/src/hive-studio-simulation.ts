@@ -13,13 +13,13 @@ import {
   HONEYCOMB_SECTOR_CAPACITY,
   type HoneycombAgent,
   type HoneycombAgentRole,
-  type HoneycombCargoType,
   type HoneycombCity,
   type HoneycombEdge,
   type HoneycombIntercityLink,
   type HoneycombModuleNode,
+  type HoneycombPulseDispatch,
+  type HoneycombPulseKind,
   type HoneycombSector,
-  type HoneycombVehicleDispatch,
   type HoneycombWorldState
 } from '@shared/hive-city-map'
 
@@ -50,7 +50,7 @@ const AGENT_TOPICS: readonly string[] = [
   'Хранилище SQLite'
 ]
 
-const CARGO_BY_ROLE: Record<HoneycombAgentRole, HoneycombCargoType> = {
+const PULSE_KIND_BY_ROLE: Record<HoneycombAgentRole, HoneycombPulseKind> = {
   executor: 'task',
   analyst: 'report',
   strategist: 'analysis',
@@ -403,41 +403,22 @@ export function buildHoneycombStudioWorld(options: HoneycombStudioOptions): Hone
     })
   }
 
-  // Генерируем реальные рейсы конвейера (при паузе список пуст — машины в домах).
-  const activeDispatches: HoneycombVehicleDispatch[] = []
+  // Генерируем активные импульсы конвейера (при паузе список пуст).
+  const activeDispatches: HoneycombPulseDispatch[] = []
   if (!options.paused && options.stage !== 'zero') {
     allAgents.forEach((agent, idx) => {
       const targetModules = cities.flatMap((c) => c.modules)
       const moduleTarget = targetModules[idx % Math.max(1, targetModules.length)]
       const queenHubId = `${primaryCityId}:citadel`
-      const peerAgent = allAgents[(idx + 1) % allAgents.length]
 
-      // Каждый 4-й агент демонстрирует заезд к Королеве за разрешением на меж-агентное общение.
-      if (
-        options.stage === 'pipeline' &&
-        idx % 4 === 3 &&
-        peerAgent &&
-        peerAgent.sectorId !== agent.sectorId
-      ) {
+      if (options.stage !== 'scouting' && moduleTarget && idx % 3 === 2) {
+        // Файловое обращение: пульс «агент → кластер → агент».
         activeDispatches.push({
           id: `trip-${idx + 1}`,
           cityId: primaryCityId,
           agentId: agent.id,
           role: agent.role,
-          cargo: 'comms_request',
-          fromNodeId: agent.sectorId,
-          toNodeId: queenHubId,
-          finalTargetNodeId: peerAgent.sectorId,
-          startedAtMs: 1_000 + idx
-        })
-      } else if (options.stage !== 'scouting' && moduleTarget && idx % 3 === 2) {
-        // Файловая поездка: пульс «агент → кластер → агент».
-        activeDispatches.push({
-          id: `trip-${idx + 1}`,
-          cityId: primaryCityId,
-          agentId: agent.id,
-          role: agent.role,
-          cargo: 'file_access',
+          pulseKind: 'file_access',
           fromNodeId: agent.sectorId,
           toNodeId: moduleTarget.id,
           filePath: `${moduleTarget.relativePath}/sample-file-${idx}.rs`,
@@ -450,7 +431,7 @@ export function buildHoneycombStudioWorld(options: HoneycombStudioOptions): Hone
           cityId: primaryCityId,
           agentId: agent.id,
           role: agent.role,
-          cargo: CARGO_BY_ROLE[agent.role],
+          pulseKind: PULSE_KIND_BY_ROLE[agent.role],
           fromNodeId: queenHubId,
           toNodeId: moduleTarget ? moduleTarget.id : agent.sectorId,
           startedAtMs: 1_000 + idx

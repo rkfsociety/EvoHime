@@ -10,8 +10,8 @@ use std::path::{Path, PathBuf};
 
 use evohime_hive_contract::honeycomb::{
     HoneycombAgent, HoneycombAgentRole, HoneycombCity, HoneycombEdge, HoneycombHexCoord,
-    HoneycombIntercityLink, HoneycombModuleNode, HoneycombMutationEvent, HoneycombSector,
-    HoneycombVehicleDispatch, HoneycombWorldDelta, HoneycombWorldState, HONEYCOMB_SECTOR_CAPACITY,
+    HoneycombIntercityLink, HoneycombModuleNode, HoneycombMutationEvent, HoneycombPulseDispatch,
+    HoneycombSector, HoneycombWorldDelta, HoneycombWorldState, HONEYCOMB_SECTOR_CAPACITY,
     HONEYCOMB_WORLD_SCHEMA_VERSION,
 };
 use rusqlite::backup::Backup;
@@ -284,7 +284,7 @@ impl HiveDatabase {
         &self,
         paused: bool,
         queen_working: bool,
-        active_dispatches: Vec<HoneycombVehicleDispatch>,
+        active_dispatches: Vec<HoneycombPulseDispatch>,
     ) -> Result<HoneycombWorldState, HiveDbError> {
         let mut city_stmt = self.conn.prepare(
             "SELECT id, project_name, is_primary, has_queen_citadel, citadel_exits_count,

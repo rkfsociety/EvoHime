@@ -1,15 +1,14 @@
-//! Queen's Honeycomb pipeline engine: role relay, sector lifecycle, comms authorization,
+//! Queen's Honeycomb pipeline engine: role relay, sector lifecycle,
 //! cooled-down city remodeling, and provider-limit parking (Plan 200).
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 
 use evohime_hive_contract::honeycomb::{
-    HoneycombAgent, HoneycombAgentRole, HoneycombCargoType, HoneycombCity, HoneycombEdge,
-    HoneycombHexCoord, HoneycombModuleNode, HoneycombMutationEvent, HoneycombSector,
-    HoneycombTripStatus, HoneycombVehicleDispatch, HoneycombWorldState,
-    HONEYCOMB_MAX_CITADEL_EXITS, HONEYCOMB_MIN_CITADEL_EXITS, HONEYCOMB_SECTOR_CAPACITY,
-    HONEYCOMB_WORLD_SCHEMA_VERSION,
+    HoneycombAgent, HoneycombAgentRole, HoneycombCity, HoneycombEdge, HoneycombHexCoord,
+    HoneycombModuleNode, HoneycombMutationEvent, HoneycombPulseDispatch, HoneycombPulseKind,
+    HoneycombSector, HoneycombTripStatus, HoneycombWorldState, HONEYCOMB_MAX_CITADEL_EXITS,
+    HONEYCOMB_MIN_CITADEL_EXITS, HONEYCOMB_SECTOR_CAPACITY, HONEYCOMB_WORLD_SCHEMA_VERSION,
 };
 
 use crate::city_map::{scan_island, CityIslandRole, MAX_REPO_SCAN_DURATION};
@@ -42,23 +41,23 @@ impl RelayStage {
         }
     }
 
-    /// Returns the cargo delivered from the Queen to the agent at this stage.
-    pub const fn inbound_cargo(self) -> HoneycombCargoType {
+    /// Returns the pulse kind sent from the Queen to the agent at this stage.
+    pub const fn inbound_pulse_kind(self) -> HoneycombPulseKind {
         match self {
-            Self::Execution => HoneycombCargoType::Task,
-            Self::Analysis => HoneycombCargoType::Report,
-            Self::Strategy => HoneycombCargoType::Analysis,
-            Self::DecisionCoordination => HoneycombCargoType::Decision,
+            Self::Execution => HoneycombPulseKind::Task,
+            Self::Analysis => HoneycombPulseKind::Report,
+            Self::Strategy => HoneycombPulseKind::Analysis,
+            Self::DecisionCoordination => HoneycombPulseKind::Decision,
         }
     }
 
-    /// Returns the cargo carried back from the agent to the Queen upon stage completion.
-    pub const fn return_cargo(self) -> HoneycombCargoType {
+    /// Returns the pulse kind returned from the agent to the Queen upon stage completion.
+    pub const fn return_pulse_kind(self) -> HoneycombPulseKind {
         match self {
-            Self::Execution => HoneycombCargoType::Report,
-            Self::Analysis => HoneycombCargoType::Analysis,
-            Self::Strategy => HoneycombCargoType::Decision,
-            Self::DecisionCoordination => HoneycombCargoType::Task,
+            Self::Execution => HoneycombPulseKind::Report,
+            Self::Analysis => HoneycombPulseKind::Analysis,
+            Self::Strategy => HoneycombPulseKind::Decision,
+            Self::DecisionCoordination => HoneycombPulseKind::Task,
         }
     }
 
@@ -421,15 +420,14 @@ impl HoneycombEngine {
         self.clear_agent_dispatches(&agent_id, now_ms)?;
 
         let trip_id = self.alloc_id("return");
-        let dispatch = HoneycombVehicleDispatch {
+        let dispatch = HoneycombPulseDispatch {
             id: trip_id.clone(),
             city_id: target_city_id.clone(),
             agent_id: agent_id.clone(),
             role: target_role,
-            cargo: stage.return_cargo(),
+            pulse_kind: stage.return_pulse_kind(),
             from_node_id: sector_id,
             to_node_id: format!("{target_city_id}:citadel"),
-            final_target_node_id: None,
             file_path: None,
             access_kind: None,
             started_at_ms: now_ms,
@@ -456,15 +454,15 @@ impl HoneycombEngine {
         self.return_trip_ids.insert(trip_id.clone());
         self.world.active_dispatches.push(dispatch.clone());
         self.commit_events(
-            &[HoneycombMutationEvent::VehicleDispatch { dispatch }],
+            &[HoneycombMutationEvent::PulseDispatch { dispatch }],
             now_ms,
         )?;
         Ok(self.build_trip_status(&trip_id, &agent_id, now_ms))
     }
 
-    /// Dispatches the agent's personal vehicle from its cell to the project module
-    /// building that owns `file_path` (or the nearest outer module as fallback) and
-    /// back. The round-trip is one dispatch: the renderer drives the car to the
+    /// Dispatches the agent's file-access pulse from its cell to the project module
+    /// cluster that owns `file_path` (or the nearest outer module as fallback) and
+    /// back. The round-trip is one dispatch: the renderer animates the pulse to the
     /// module and the engine only reports arrival after both legs complete.
     pub fn dispatch_file_access(
         &mut self,
@@ -575,15 +573,14 @@ impl HoneycombEngine {
         self.clear_agent_dispatches(&agent_id, now_ms)?;
 
         let trip_id = self.alloc_id("file");
-        let dispatch = HoneycombVehicleDispatch {
+        let dispatch = HoneycombPulseDispatch {
             id: trip_id.clone(),
             city_id: target_city_id.clone(),
             agent_id: agent_id.clone(),
             role: target_role,
-            cargo: HoneycombCargoType::FileAccess,
+            pulse_kind: HoneycombPulseKind::FileAccess,
             from_node_id: sector_id,
             to_node_id: module_id.clone(),
-            final_target_node_id: None,
             file_path: Some(file_path.to_string()),
             access_kind: Some(access_kind.to_string()),
             started_at_ms: now_ms,
@@ -621,7 +618,7 @@ impl HoneycombEngine {
             .insert(trip_id.clone(), now_ms.saturating_add(travel_ms));
         self.world.active_dispatches.push(dispatch.clone());
         self.commit_events(
-            &[HoneycombMutationEvent::VehicleDispatch { dispatch }],
+            &[HoneycombMutationEvent::PulseDispatch { dispatch }],
             now_ms,
         )?;
         Ok(self.build_trip_status(&trip_id, &agent_id, now_ms))
@@ -673,7 +670,7 @@ impl HoneycombEngine {
         }
         let events = stale_ids
             .into_iter()
-            .map(|dispatch_id| HoneycombMutationEvent::VehicleArrived { dispatch_id })
+            .map(|dispatch_id| HoneycombMutationEvent::PulseArrived { dispatch_id })
             .collect::<Vec<_>>();
         self.commit_events(&events, now_ms)
     }
@@ -746,7 +743,7 @@ impl HoneycombEngine {
         self.world.revision = self.world.revision.saturating_add(1);
         let _ = self.db.append_mutation_events(
             self.world.revision,
-            &[HoneycombMutationEvent::VehicleArrived {
+            &[HoneycombMutationEvent::PulseArrived {
                 dispatch_id: trip_id.to_owned(),
             }],
             now_ms,
@@ -996,15 +993,14 @@ impl HoneycombEngine {
             .map(ToString::to_string)
             .unwrap_or_else(|| sector_id.clone());
 
-        let dispatch = HoneycombVehicleDispatch {
+        let dispatch = HoneycombPulseDispatch {
             id: trip_id.clone(),
             city_id: target_city_id.clone(),
             agent_id: agent_id.clone(),
             role,
-            cargo: stage.inbound_cargo(),
+            pulse_kind: stage.inbound_pulse_kind(),
             from_node_id: citadel_node,
             to_node_id: destination,
-            final_target_node_id: None,
             file_path: None,
             access_kind: None,
             started_at_ms: now_ms,
@@ -1035,76 +1031,7 @@ impl HoneycombEngine {
         self.trip_arrivals_ms
             .insert(trip_id.clone(), now_ms.saturating_add(travel_ms));
         self.world.active_dispatches.push(dispatch.clone());
-        events.push(HoneycombMutationEvent::VehicleDispatch { dispatch });
-        self.commit_events(&events, now_ms)?;
-        Ok(events)
-    }
-
-    /// Authorizes inter-agent communication: vehicle routes through the Queen's
-    /// Citadel first (`comms_request`) before continuing to `to_sector_id`.
-    pub fn authorize_inter_agent_comms(
-        &mut self,
-        from_agent_id: &str,
-        to_agent_id: &str,
-        now_ms: i64,
-    ) -> Result<Vec<HoneycombMutationEvent>, HiveDbError> {
-        if self.world.paused {
-            return Ok(Vec::new());
-        }
-
-        let primary_id = self.world.primary_city_id.clone();
-        let mut from_sector: Option<String> = None;
-        let mut to_sector: Option<String> = None;
-        let mut from_role = HoneycombAgentRole::Executor;
-
-        if let Some(city) = self.world.cities.iter().find(|c| c.id == primary_id) {
-            for sector in &city.sectors {
-                for agent in &sector.agents {
-                    if agent.id == from_agent_id {
-                        from_sector = Some(sector.id.clone());
-                        from_role = agent.role;
-                    }
-                    if agent.id == to_agent_id {
-                        to_sector = Some(sector.id.clone());
-                    }
-                }
-            }
-        }
-
-        let (origin_sector, target_sector) = match (from_sector, to_sector) {
-            (Some(o), Some(t)) => (o, t),
-            _ => return Ok(Vec::new()),
-        };
-
-        let trip_id = self.alloc_id("comms");
-        let dispatch = HoneycombVehicleDispatch {
-            id: trip_id,
-            city_id: primary_id.clone(),
-            agent_id: from_agent_id.to_string(),
-            role: from_role,
-            cargo: HoneycombCargoType::CommsRequest,
-            from_node_id: origin_sector,
-            to_node_id: format!("{primary_id}:citadel"),
-            final_target_node_id: Some(target_sector),
-            file_path: None,
-            access_kind: None,
-            started_at_ms: now_ms,
-        };
-
-        let events = vec![
-            HoneycombMutationEvent::CommsAuthorize {
-                city_id: primary_id,
-                from_agent_id: from_agent_id.to_string(),
-                to_agent_id: to_agent_id.to_string(),
-            },
-            HoneycombMutationEvent::VehicleDispatch {
-                dispatch: dispatch.clone(),
-            },
-        ];
-        self.world
-            .active_dispatches
-            .retain(|existing| existing.agent_id != from_agent_id);
-        self.world.active_dispatches.push(dispatch);
+        events.push(HoneycombMutationEvent::PulseDispatch { dispatch });
         self.commit_events(&events, now_ms)?;
         Ok(events)
     }
@@ -1899,7 +1826,7 @@ mod tests {
             .expect("delta");
         assert!(!delta.requires_full_resync);
         assert!(delta.events.iter().any(
-            |event| matches!(event, HoneycombMutationEvent::VehicleArrived { dispatch_id } if dispatch_id == &initial.trip_id)
+            |event| matches!(event, HoneycombMutationEvent::PulseArrived { dispatch_id } if dispatch_id == &initial.trip_id)
         ));
     }
 
@@ -1915,7 +1842,7 @@ mod tests {
         assert_eq!(engine.world().active_dispatches.len(), 1);
         let out_dispatch = &engine.world().active_dispatches[0];
         assert_eq!(out_dispatch.role, HoneycombAgentRole::Executor);
-        assert_eq!(out_dispatch.cargo, HoneycombCargoType::Task);
+        assert_eq!(out_dispatch.pulse_kind, HoneycombPulseKind::Task);
         assert_eq!(out_dispatch.from_node_id, "city-0:citadel");
         let sector_id = out_dispatch.to_node_id.clone();
 
@@ -1930,7 +1857,7 @@ mod tests {
         assert_eq!(engine.world().active_dispatches.len(), 1);
         let ret_dispatch = &engine.world().active_dispatches[0];
         assert_eq!(ret_dispatch.role, HoneycombAgentRole::Executor);
-        assert_eq!(ret_dispatch.cargo, HoneycombCargoType::Report);
+        assert_eq!(ret_dispatch.pulse_kind, HoneycombPulseKind::Report);
         assert_eq!(ret_dispatch.from_node_id, sector_id);
         assert_eq!(ret_dispatch.to_node_id, "city-0:citadel");
 
@@ -1976,7 +1903,7 @@ mod tests {
         assert!(!trip.arrived);
         assert_eq!(engine.world().active_dispatches.len(), 1);
         let dispatch = &engine.world().active_dispatches[0];
-        assert_eq!(dispatch.cargo, HoneycombCargoType::FileAccess);
+        assert_eq!(dispatch.pulse_kind, HoneycombPulseKind::FileAccess);
         assert_eq!(
             dispatch.file_path.as_deref(),
             Some("crates/evohime-hive/src/lib.rs")

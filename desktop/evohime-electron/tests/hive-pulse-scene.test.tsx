@@ -176,7 +176,7 @@ describe('pulse layout (кластеры без пересечений)', () => 
     const state = createPulseJourneyState()
     let straightChecked = 0
     for (const dispatch of world.activeDispatches) {
-      if (dispatch.cargo !== 'file_access') continue
+      if (dispatch.pulseKind !== 'file_access') continue
       const agent = layout.primary.agents.find((a) => a.id === dispatch.agentId)
       expect(agent).toBeDefined()
       const cluster = layout.primary.clusters.find((c) =>
@@ -308,7 +308,7 @@ describe('pulse journeys (тайминги 1с / 1с)', () => {
       cityId: world.primaryCityId,
       agentId: 'agent-1',
       role: 'executor',
-      cargo: 'file_access',
+      pulseKind: 'file_access',
       fromNodeId: 'anywhere',
       toNodeId: module.id,
       startedAtMs: 0
@@ -384,7 +384,7 @@ describe('pulse journeys (тайминги 1с / 1с)', () => {
     for (const dispatch of world.activeDispatches) {
       const agent = layout.primary.agents.find((a) => a.id === dispatch.agentId)
       expect(agent).toBeDefined()
-      if (dispatch.cargo === 'file_access') {
+      if (dispatch.pulseKind === 'file_access') {
         const cluster = layout.primary.clusters.find((cluster) =>
           cluster.modules.some((module) => module.id === dispatch.toNodeId)
         )

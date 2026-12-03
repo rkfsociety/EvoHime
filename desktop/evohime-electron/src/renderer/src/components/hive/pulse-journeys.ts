@@ -12,7 +12,7 @@
  * о прибытии. При паузе пульсы замирают.
  */
 
-import type { HoneycombVehicleDispatch, HoneycombWorldState } from '@shared/hive-city-map'
+import type { HoneycombPulseDispatch, HoneycombWorldState } from '@shared/hive-city-map'
 import type { PulseCityLayout, PulseClusterNode } from './pulse-layout'
 import { PULSE_MODULE_RADIUS, clusterModuleOffset, dispatchTargetModule, resolveDispatchCluster } from './pulse-layout'
 
@@ -25,7 +25,7 @@ export interface PulseJourney {
   readonly dispatchId: string
   readonly agentId: string
   readonly role: string
-  readonly cargo: string
+  readonly pulseKind: string
   /** Полный путь направления «туда» (для отрисовки статичной линии). */
   path: { x: number; y: number }[]
   /** Индекс текущего плеча: 0 — «туда», 1 — «обратно». */
@@ -88,7 +88,7 @@ export function buildClusterAccessRoutes(
 
   const agentOrder = new Map(layout.agents.map((agent, index) => [agent.id, index] as const))
   const fileDispatches = world.activeDispatches
-    .filter((dispatch) => dispatch.cargo === 'file_access' && dispatch.cityId === layout.city.id)
+    .filter((dispatch) => dispatch.pulseKind === 'file_access' && dispatch.cityId === layout.city.id)
     .sort(
       (a, b) => (agentOrder.get(a.agentId) ?? 9999) - (agentOrder.get(b.agentId) ?? 9999)
     )
@@ -402,7 +402,7 @@ function legsFromPath(
  * (центр), файловый доступ — к конкретному модулю внутри кластера.
  */
 export function buildJourney(
-  dispatch: HoneycombVehicleDispatch,
+  dispatch: HoneycombPulseDispatch,
   layout: PulseCityLayout,
   routes?: ClusterAccessRoutes
 ): PulseJourney | null {
@@ -410,7 +410,7 @@ export function buildJourney(
   if (!agent) return null
   const queen = pointOf(layout.centerX, layout.centerY)
 
-  if (dispatch.cargo === 'file_access') {
+  if (dispatch.pulseKind === 'file_access') {
     // Маршрут берётся из общего набора (построен с учётом непересечения
     // всех линий); без набора — строится одиночно.
     const routed = routes?.byDispatch.get(dispatch.id)
@@ -437,7 +437,7 @@ export function buildJourney(
       dispatchId: dispatch.id,
       agentId: agent.id,
       role: agent.role,
-      cargo: dispatch.cargo,
+      pulseKind: dispatch.pulseKind,
       path: forward,
       legIndex: 0,
       legElapsedSec: 0,
@@ -459,7 +459,7 @@ export function buildJourney(
     dispatchId: dispatch.id,
     agentId: agent.id,
     role: agent.role,
-    cargo: dispatch.cargo,
+    pulseKind: dispatch.pulseKind,
     path: [queen, pointOf(agent.x, agent.y)],
     legIndex: 0,
     legElapsedSec: 0,

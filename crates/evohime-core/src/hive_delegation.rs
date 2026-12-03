@@ -242,16 +242,16 @@ async fn wait_for_hive_vehicle_return(
 }
 
 /// Context of a delegated Hive child agent that gates its file tool calls on
-/// personal-vehicle round trips to the owning project module building.
+/// file-access pulse round trips to the owning project module cluster.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct HiveChildVehicleGate {
+pub(crate) struct HiveChildPulseGate {
     /// Delegated Hive role slug (e.g. `researcher`, `implementer`).
     role: Arc<std::sync::RwLock<Option<String>>>,
     /// Short task topic matching the delegated agent.
     topic: Arc<std::sync::RwLock<Option<String>>>,
 }
 
-impl HiveChildVehicleGate {
+impl HiveChildPulseGate {
     /// Creates an empty gate; filled by `hive_delegate_agent` before the child run.
     pub fn new() -> Self {
         Self::default()
@@ -478,7 +478,7 @@ impl ToolAgent {
         )
         .await;
 
-        let child_file_gate = Arc::new(HiveChildVehicleGate::new());
+        let child_file_gate = Arc::new(HiveChildPulseGate::new());
         let agent = Self {
             gateway: Arc::clone(&self.gateway),
             gateway_slot: None,

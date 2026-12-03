@@ -140,7 +140,7 @@ impl ToolAgent {
             workflow_state: Arc::new(crate::core_agent::WorkflowRuntimeState::new()),
             module_registry: None,
             hive_child_file_gate: Arc::new(
-                super::core_agent::hive_delegation::HiveChildVehicleGate::new(),
+                super::core_agent::hive_delegation::HiveChildPulseGate::new(),
             ),
             selection_cache: Arc::new(std::sync::Mutex::new(
                 adaptive_tool_catalog::SelectionCache::new(),

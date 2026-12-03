@@ -907,10 +907,10 @@ pub struct ToolAgent {
     /// workflow-узлов (план 203.5). `None` означает деградацию: узлы с
     /// сервисной логикой честно помечаются unavailable-ошибкой.
     module_registry: Option<crate::module_registry::ModuleRegistry>,
-    /// Personal-vehicle file gate of the currently delegated Hive child agent.
+    /// File-access pulse gate of the currently delegated Hive child agent.
     /// Empty when the run is not a Hive delegated child: file tools execute
     /// immediately. Bound by `hive_delegate_agent` before the child run.
-    hive_child_file_gate: Arc<super::core_agent::hive_delegation::HiveChildVehicleGate>,
+    hive_child_file_gate: Arc<super::core_agent::hive_delegation::HiveChildPulseGate>,
     /// Process-local adaptive tool catalog selection cache (keyed by registry,
     /// policy, grant, query, and limit hashes).
     selection_cache: Arc<std::sync::Mutex<adaptive_tool_catalog::SelectionCache>>,

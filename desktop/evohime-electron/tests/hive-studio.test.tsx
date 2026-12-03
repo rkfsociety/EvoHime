@@ -96,7 +96,7 @@ describe('buildHoneycombStudioWorld (пульсы)', () => {
     expect(world.cities[1]?.hasQueenCitadel).toBe(true)
   })
 
-  it('parks all vehicles when paused (zero dispatches on roads)', () => {
+  it('clears all active pulses when paused', () => {
     const world = buildHoneycombStudioWorld({
       stage: 'pipeline',
       paused: true,
@@ -162,7 +162,7 @@ describe('buildHoneycombStudioWorld (пульсы)', () => {
     expect(next.cities[0]?.sectors[0]?.agents).toHaveLength(1)
   })
 
-  it('unpauses paused world when delta brings vehicle.dispatch or paused=false', () => {
+  it('unpauses paused world when delta brings pulse.dispatch or paused=false', () => {
     const base = buildHoneycombStudioWorld({
       stage: 'zero',
       paused: true,
@@ -180,13 +180,13 @@ describe('buildHoneycombStudioWorld (пульсы)', () => {
       requiresFullResync: false,
       events: [
         {
-          type: 'vehicle.dispatch',
+          type: 'pulse.dispatch',
           dispatch: {
             id: 'trip-1',
             cityId: base.primaryCityId,
             agentId: 'agent-1',
             role: 'executor',
-            cargo: 'task',
+            pulseKind: 'task',
             fromNodeId: `${base.primaryCityId}:citadel`,
             toNodeId: `${base.primaryCityId}:sector:0`,
             startedAtMs: 1_700_000_000_000
@@ -214,7 +214,7 @@ describe('buildHoneycombStudioWorld (пульсы)', () => {
     expect(pausedAgain.activeDispatches).toHaveLength(0)
   })
 
-  it('removes a finished one-shot trip on vehicle.arrived delta', () => {
+  it('removes a finished one-shot pulse on pulse.arrived delta', () => {
     const base = buildHoneycombStudioWorld({
       stage: 'pipeline',
       paused: false,
@@ -228,7 +228,7 @@ describe('buildHoneycombStudioWorld (пульсы)', () => {
       cityId: base.primaryCityId,
       agentId: 'agent-1',
       role: 'executor' as const,
-      cargo: 'file_access' as const,
+      pulseKind: 'file_access' as const,
       fromNodeId: `${base.primaryCityId}:sector:0`,
       toNodeId: `${base.primaryCityId}:citadel`,
       startedAtMs: 1_700_000_000_000
@@ -238,28 +238,28 @@ describe('buildHoneycombStudioWorld (пульсы)', () => {
       fromRevision: base.revision,
       toRevision: base.revision + 1,
       requiresFullResync: false,
-      events: [{ type: 'vehicle.dispatch', dispatch }]
+      events: [{ type: 'pulse.dispatch', dispatch }]
     })
     expect(dispatchDelta).not.toBeNull()
-    const withVehicle = applyHoneycombDelta(base, dispatchDelta!)
-    expect(withVehicle.activeDispatches).toHaveLength(2)
+    const withPulse = applyHoneycombDelta(base, dispatchDelta!)
+    expect(withPulse.activeDispatches).toHaveLength(2)
 
     const arrivedDelta = parseHoneycombWorldDelta({
       schemaVersion: 2,
-      fromRevision: withVehicle.revision,
-      toRevision: withVehicle.revision + 1,
+      fromRevision: withPulse.revision,
+      toRevision: withPulse.revision + 1,
       requiresFullResync: false,
-      events: [{ type: 'vehicle.arrived', dispatchId: 'file-77' }]
+      events: [{ type: 'pulse.arrived', dispatchId: 'file-77' }]
     })
     expect(arrivedDelta).not.toBeNull()
-    const afterArrival = applyHoneycombDelta(withVehicle, arrivedDelta!)
+    const afterArrival = applyHoneycombDelta(withPulse, arrivedDelta!)
     expect(afterArrival.activeDispatches).toHaveLength(1)
     expect(
       afterArrival.activeDispatches.some((d) => d.id === 'file-77')
     ).toBe(false)
   })
 
-  it('syncs agent activeTripId on vehicle.dispatch so file_access dispatches stay visible', () => {
+  it('syncs agent activeTripId on pulse.dispatch so file_access dispatches stay visible', () => {
     const base = buildHoneycombStudioWorld({
       stage: 'zero',
       paused: false,
@@ -315,13 +315,13 @@ describe('buildHoneycombStudioWorld (пульсы)', () => {
       requiresFullResync: false,
       events: [
         {
-          type: 'vehicle.dispatch',
+          type: 'pulse.dispatch',
           dispatch: {
             id: 'file-32',
             cityId: base.primaryCityId,
             agentId: 'agent-30',
             role: 'executor',
-            cargo: 'file_access',
+            pulseKind: 'file_access',
             fromNodeId: 'sector-2',
             toNodeId: `${base.primaryCityId}:mod:docs`,
             filePath: 'docs/architecture.md',
@@ -341,14 +341,14 @@ describe('buildHoneycombStudioWorld (пульсы)', () => {
     const visibleDispatches = activeHoneycombDispatches(reading, [{ role: 'executor' }])
     expect(visibleDispatches).toHaveLength(1)
     expect(visibleDispatches[0]?.id).toBe('file-32')
-    expect(visibleDispatches[0]?.cargo).toBe('file_access')
+    expect(visibleDispatches[0]?.pulseKind).toBe('file_access')
 
     const arrivedDelta = parseHoneycombWorldDelta({
       schemaVersion: 2,
       fromRevision: reading.revision,
       toRevision: reading.revision + 1,
       requiresFullResync: false,
-      events: [{ type: 'vehicle.arrived', dispatchId: 'file-32' }]
+      events: [{ type: 'pulse.arrived', dispatchId: 'file-32' }]
     })
     expect(arrivedDelta).not.toBeNull()
     const finished = applyHoneycombDelta(reading, arrivedDelta!)
@@ -365,7 +365,7 @@ describe('buildHoneycombStudioWorld (пульсы)', () => {
     expect(liveSynced.cities[0]?.queenWorking).toBe(true)
     expect(liveSynced.cities[0]?.sectors[0]?.agents[0]?.busy).toBe(true)
     expect(liveSynced.activeDispatches).toHaveLength(1)
-    expect(liveSynced.activeDispatches[0]?.cargo).toBe('task')
+    expect(liveSynced.activeDispatches[0]?.pulseKind).toBe('task')
     expect(liveSynced.activeDispatches[0]?.toNodeId).toBe('agent-30')
 
     const pausedSynced = syncLiveHiveWorld(

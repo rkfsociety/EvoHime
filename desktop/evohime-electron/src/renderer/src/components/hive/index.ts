@@ -12,7 +12,7 @@ export {
   dispatchTargetModule,
   groupModulesIntoClusters,
   resolveDispatchCluster,
-  CARGO_COLORS,
+  PULSE_KIND_COLORS,
   PULSE_MODULE_RADIUS,
   ROLE_COLORS,
   type PulseCityLayout,

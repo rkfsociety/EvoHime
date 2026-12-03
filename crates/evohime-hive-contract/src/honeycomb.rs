@@ -43,10 +43,10 @@ impl HoneycombAgentRole {
     }
 }
 
-/// Cargo kind carried by a vehicle along the hive road network.
+/// Pulse kind carried along the hive network lines.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum HoneycombCargoType {
+pub enum HoneycombPulseKind {
     /// Task dispatched from the Queen to an executor.
     Task,
     /// Report returned by an executor or forwarded to an analyst.
@@ -55,12 +55,8 @@ pub enum HoneycombCargoType {
     Analysis,
     /// Decision returned by a strategist or forwarded to a coordinator.
     Decision,
-    /// Inter-agent communication request routed through the Queen first.
-    CommsRequest,
-    /// Approved inter-agent communication continuing to the target agent.
-    CommsApproved,
-    /// File access trip: an agent's personal car driving to a project module
-    /// building and back carrying the read/write result.
+    /// File access pulse: an agent's pulse to a project module
+    /// cluster and back carrying the read/write result.
     FileAccess,
 }
 
@@ -179,31 +175,29 @@ pub struct HoneycombIntercityLink {
     pub to_ring: u16,
 }
 
-/// Active vehicle dispatch along the city/intercity road graph.
+/// Active pulse dispatch along the city/intercity network lines.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct HoneycombVehicleDispatch {
+pub struct HoneycombPulseDispatch {
     /// Unique dispatch identifier.
     pub id: String,
     /// City where the dispatch originates.
     pub city_id: String,
     /// Identifier of the owning agent.
     pub agent_id: String,
-    /// Role of the agent / vehicle.
+    /// Role of the agent / pulse.
     pub role: HoneycombAgentRole,
-    /// Cargo carried by this trip.
-    pub cargo: HoneycombCargoType,
-    /// Origin road node identifier.
+    /// Pulse kind carried by this dispatch.
+    #[serde(alias = "cargo")]
+    pub pulse_kind: HoneycombPulseKind,
+    /// Origin node identifier.
     pub from_node_id: String,
-    /// Destination road node identifier (the Citadel when requesting comms approval).
+    /// Destination node identifier.
     pub to_node_id: String,
-    /// Final target agent/sector node after Queen comms approval, if any.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub final_target_node_id: Option<String>,
-    /// Accessed file path for `file_access` trips, if any.
+    /// Accessed file path for `file_access` pulses, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file_path: Option<String>,
-    /// Access kind of a `file_access` trip (`read` or `write`): write trips
+    /// Access kind of a `file_access` pulse (`read` or `write`): write pulses
     /// carry the modification outbound and the result back.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub access_kind: Option<String>,
@@ -289,30 +283,20 @@ pub enum HoneycombMutationEvent {
         /// Unlinked edge identifier.
         edge_id: String,
     },
-    /// Authorizes inter-agent communication through the Queen's Citadel.
-    #[serde(rename = "comms.authorize", rename_all = "camelCase")]
-    CommsAuthorize {
-        /// Owning city identifier.
-        city_id: String,
-        /// Requesting agent identifier.
-        from_agent_id: String,
-        /// Target agent identifier.
-        to_agent_id: String,
-    },
-    /// Dispatches a vehicle along the road graph.
-    #[serde(rename = "vehicle.dispatch", rename_all = "camelCase")]
-    VehicleDispatch {
+    /// Dispatches a pulse along the network lines.
+    #[serde(rename = "pulse.dispatch", rename_all = "camelCase")]
+    PulseDispatch {
         /// Active dispatch payload.
-        dispatch: HoneycombVehicleDispatch,
+        dispatch: HoneycombPulseDispatch,
     },
-    /// Removes an arrived or replaced vehicle dispatch from the active list.
+    /// Removes an arrived or replaced pulse dispatch from the active list.
     ///
-    /// Without this event the renderer keeps a finished one-shot trip on the
-    /// roads until a full resync, so a single agent appeared to flood the city
-    /// with cars during rapid file access.
-    #[serde(rename = "vehicle.arrived", rename_all = "camelCase")]
-    VehicleArrived {
-        /// Identifier of the removed dispatch (`HoneycombVehicleDispatch::id`).
+    /// Without this event the renderer keeps a finished one-shot pulse on the
+    /// lines until a full resync, so a single agent appeared to flood the scene
+    /// with pulses during rapid file access.
+    #[serde(rename = "pulse.arrived", rename_all = "camelCase")]
+    PulseArrived {
+        /// Identifier of the removed dispatch (`HoneycombPulseDispatch::id`).
         dispatch_id: String,
     },
 }
@@ -354,7 +338,7 @@ pub struct HoneycombCity {
 pub struct HoneycombWorldState {
     /// Schema version (`2`).
     pub schema_version: u32,
-    /// Whether the Hive is paused (zero vehicles on roads when `true`).
+    /// Whether the Hive is paused (zero pulses on lines when `true`).
     pub paused: bool,
     /// Whether the Queen is actively processing work.
     pub queen_working: bool,
@@ -364,8 +348,8 @@ pub struct HoneycombWorldState {
     pub cities: Vec<HoneycombCity>,
     /// Intercity highways connecting outermost rings.
     pub intercity_links: Vec<HoneycombIntercityLink>,
-    /// Currently active vehicle dispatches (empty when paused).
-    pub active_dispatches: Vec<HoneycombVehicleDispatch>,
+    /// Currently active pulse dispatches (empty when paused).
+    pub active_dispatches: Vec<HoneycombPulseDispatch>,
     /// Monotonic revision counter used for delta sync and traffic rebinding.
     pub revision: u64,
 }
@@ -454,14 +438,22 @@ mod tests {
 
     #[test]
     fn mutation_event_serializes_with_expected_type_tag() {
-        let event = HoneycombMutationEvent::CommsAuthorize {
-            city_id: "city-primary".to_string(),
-            from_agent_id: "agent-1".to_string(),
-            to_agent_id: "agent-2".to_string(),
+        let event = HoneycombMutationEvent::PulseDispatch {
+            dispatch: HoneycombPulseDispatch {
+                id: "pulse-1".to_string(),
+                city_id: "city-primary".to_string(),
+                agent_id: "agent-1".to_string(),
+                role: HoneycombAgentRole::Executor,
+                pulse_kind: HoneycombPulseKind::Task,
+                from_node_id: "city-primary:citadel".to_string(),
+                to_node_id: "city-primary:sector:0".to_string(),
+                file_path: None,
+                access_kind: None,
+                started_at_ms: 1_700_000_000_000,
+            },
         };
         let json = serde_json::to_value(&event).expect("serialize mutation event");
-        assert_eq!(json["type"], "comms.authorize");
-        assert_eq!(json["fromAgentId"], "agent-1");
-        assert_eq!(json["toAgentId"], "agent-2");
+        assert_eq!(json["type"], "pulse.dispatch");
+        assert_eq!(json["dispatch"]["pulseKind"], "task");
     }
 }

@@ -812,13 +812,11 @@ export type HoneycombAgentRole =
   | 'strategist'
   | 'decision_coordinator'
 
-export type HoneycombCargoType =
+export type HoneycombPulseKind =
   | 'task'
   | 'report'
   | 'analysis'
   | 'decision'
-  | 'comms_request'
-  | 'comms_approved'
   | 'file_access'
 
 export interface HoneycombHexCoord {
@@ -883,24 +881,22 @@ export interface HoneycombIntercityLink {
   readonly toRing: number
 }
 
-export interface HoneycombVehicleDispatch {
+export interface HoneycombPulseDispatch {
   readonly id: string
   readonly cityId: string
   readonly agentId: string
   readonly role: HoneycombAgentRole
-  readonly cargo: HoneycombCargoType
+  readonly pulseKind: HoneycombPulseKind
   readonly fromNodeId: string
   readonly toNodeId: string
-  /** Если задано — после заезда к Королеве за разрешением машина едет к целевому агенту. */
-  readonly finalTargetNodeId?: string | undefined
-  /** Путь к файлу для поездок `file_access` (личная машина агента к модулю). */
+  /** Путь к файлу для импульсов `file_access` (обращение агента к модулю). */
   readonly filePath?: string | undefined
-  /** Род операции файловой поездки (`read`/`write`). */
+  /** Род файлового обращения (`read`/`write`). */
   readonly accessKind?: string | undefined
   readonly startedAtMs: number
 }
 
-/** Minimal live Hive projection used to cap moving vehicles to active agents. */
+/** Minimal live Hive projection used to cap active pulses to active agents. */
 export interface ActiveHiveAgentReference {
   readonly displayName?: string
   readonly role: string
@@ -936,17 +932,17 @@ function relayRoleForSlug(role: string): HoneycombAgentRole {
   return 'executor'
 }
 
-/** Keeps at most one current Honeycomb trip per active Hive agent. */
+/** Keeps at most one current Honeycomb pulse per active Hive agent. */
 export function activeHoneycombDispatches(
   world: HoneycombWorldState,
   activeAgents: readonly ActiveHiveAgentReference[]
-): readonly HoneycombVehicleDispatch[] {
+): readonly HoneycombPulseDispatch[] {
   if (activeAgents.length === 0) return []
   const agentsById = new Map(
     world.cities.flatMap((city) => city.sectors.flatMap((sector) => sector.agents))
       .map((agent) => [agent.id, agent] as const)
   )
-  const newestByAgent = new Map<string, HoneycombVehicleDispatch>()
+  const newestByAgent = new Map<string, HoneycombPulseDispatch>()
   for (const dispatch of world.activeDispatches) {
     const agent = agentsById.get(dispatch.agentId)
     if (!agent?.busy || agent.activeTripId !== dispatch.id) continue
@@ -1077,7 +1073,7 @@ export function syncLiveHiveWorld(
   }
   const realDispatches = activeHoneycombDispatches(syncedWorld, workingAgents)
   const dispatchedAgents = new Set(realDispatches.map((dispatch) => dispatch.agentId))
-  const syntheticDispatches: HoneycombVehicleDispatch[] = []
+  const syntheticDispatches: HoneycombPulseDispatch[] = []
   for (const city of nextCities) {
     for (const sector of city.sectors) {
       for (const agent of sector.agents) {
@@ -1088,7 +1084,7 @@ export function syncLiveHiveWorld(
           cityId: city.id,
           agentId: agent.id,
           role: agent.role,
-          cargo: 'task',
+          pulseKind: 'task',
           fromNodeId: city.id,
           toNodeId: agent.id,
           startedAtMs: 0
@@ -1113,9 +1109,8 @@ export type HoneycombMutationEvent =
   | { readonly type: 'building.demolish'; readonly cityId: string; readonly nodeId: string }
   | { readonly type: 'edge.link'; readonly cityId: string; readonly edge: HoneycombEdge }
   | { readonly type: 'edge.unlink'; readonly cityId: string; readonly edgeId: string }
-  | { readonly type: 'comms.authorize'; readonly cityId: string; readonly fromAgentId: string; readonly toAgentId: string }
-  | { readonly type: 'vehicle.dispatch'; readonly dispatch: HoneycombVehicleDispatch }
-  | { readonly type: 'vehicle.arrived'; readonly dispatchId: string }
+  | { readonly type: 'pulse.dispatch'; readonly dispatch: HoneycombPulseDispatch }
+  | { readonly type: 'pulse.arrived'; readonly dispatchId: string }
 
 export interface HoneycombCity {
   readonly id: string
@@ -1145,7 +1140,7 @@ export interface HoneycombWorldState {
   readonly primaryCityId: string
   readonly cities: readonly HoneycombCity[]
   readonly intercityLinks: readonly HoneycombIntercityLink[]
-  readonly activeDispatches: readonly HoneycombVehicleDispatch[]
+  readonly activeDispatches: readonly HoneycombPulseDispatch[]
   readonly revision: number
 }
 
@@ -1213,7 +1208,7 @@ export function applyHoneycombDelta(
     edges: [...c.edges]
   }))
   const activeDispatches = [...world.activeDispatches]
-  let sawVehicleDispatch = false
+  let sawPulseDispatch = false
 
   for (const event of delta.events) {
     switch (event.type) {
@@ -1292,8 +1287,8 @@ export function applyHoneycombDelta(
         }
         break
       }
-      case 'vehicle.dispatch': {
-        sawVehicleDispatch = true
+      case 'pulse.dispatch': {
+        sawPulseDispatch = true
         if (!activeDispatches.some((d) => d.id === event.dispatch.id)) {
           activeDispatches.push(event.dispatch)
         }
@@ -1314,10 +1309,10 @@ export function applyHoneycombDelta(
         )
         break
       }
-      case 'vehicle.arrived': {
+      case 'pulse.arrived': {
         const arrivedIdx = activeDispatches.findIndex((d) => d.id === event.dispatchId)
         const removed = arrivedIdx >= 0 ? activeDispatches.splice(arrivedIdx, 1)[0] : undefined
-        const clearBusy = removed?.cargo === 'report'
+        const clearBusy = removed?.pulseKind === 'report'
         cities = cities.map((city) => ({
           ...city,
           sectors: city.sectors.map((sector) => ({
@@ -1336,19 +1331,17 @@ export function applyHoneycombDelta(
         }))
         break
       }
-      case 'comms.authorize':
-        break
     }
   }
 
   const nextPaused = delta.paused !== undefined
     ? delta.paused
-    : sawVehicleDispatch
+    : sawPulseDispatch
       ? false
       : world.paused
   const nextQueenWorking = delta.queenWorking !== undefined
     ? delta.queenWorking
-    : sawVehicleDispatch
+    : sawPulseDispatch
       ? true
       : world.queenWorking
   const nextDispatches = nextPaused ? [] : activeDispatches

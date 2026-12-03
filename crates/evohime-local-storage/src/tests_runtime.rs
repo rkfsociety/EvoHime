@@ -1758,9 +1758,11 @@ fn reconcile_startup_flags_open_dispatch_marker_as_unknown_outcome() {
 
 #[test]
 fn read_recent_events_by_types_keeps_child_workflow_beyond_tail_noise() {
-    let (database, path) = temp_db("recent-by-types");
+    let path = temp_database_path("recent-by-types");
+    let _ = std::fs::remove_file(&path);
+    let database = LocalDatabase::open(&path).expect("database opens");
     database
-        .record_audit(
+        .append_event(
             "root-1",
             "child.workflow",
             br#"{"child_task_id":"c-1","state":"running"}"#,
@@ -1768,7 +1770,7 @@ fn read_recent_events_by_types_keeps_child_workflow_beyond_tail_noise() {
         .expect("child.workflow recorded");
     for idx in 0..600 {
         database
-            .record_audit(
+            .append_event(
                 "c-1",
                 "tool.started",
                 format!(r#"{{"step":{idx}}}"#).as_bytes(),
@@ -1776,7 +1778,7 @@ fn read_recent_events_by_types_keeps_child_workflow_beyond_tail_noise() {
             .expect("noise recorded");
     }
     database
-        .record_audit("c-1", "task.completed", br#"{"task_id":"c-1"}"#)
+        .append_event("c-1", "task.completed", br#"{"task_id":"c-1"}"#)
         .expect("task.completed recorded");
 
     let filtered = database
@@ -1785,5 +1787,6 @@ fn read_recent_events_by_types_keeps_child_workflow_beyond_tail_noise() {
     assert_eq!(filtered.len(), 2);
     assert_eq!(filtered[0].event_type, "child.workflow");
     assert_eq!(filtered[1].event_type, "task.completed");
+    drop(database);
     let _ = std::fs::remove_file(&path);
 }

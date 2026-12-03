@@ -468,14 +468,14 @@ async fn two_projects_snapshot_counters_isolation_and_removal_drain() {
 
 #[tokio::test]
 async fn hive_state_snapshot_retains_active_agents_beyond_512_noise_events() {
-    let dir = tempdir().expect("tempdir");
-    let journal = std::sync::Arc::new(
-        CoreJournal::open(&dir.path().join("events.db")).expect("open journal"),
-    );
+    let dir = tempfile::tempdir().expect("tempdir");
+    let proj_a_dir = dir.path().join("proj-a");
+    std::fs::create_dir_all(&proj_a_dir).expect("mkdir proj-a");
+    let journal = EventJournal::open(dir.path().join("events.db")).expect("open journal");
     let mut settings = crate::hive_settings::HiveSettings::default();
     let project = settings
         .register_project(
-            &dir.path().join("proj-a").to_string_lossy(),
+            &proj_a_dir.to_string_lossy(),
             Some("Project A"),
             Default::default(),
         )
@@ -506,7 +506,7 @@ async fn hive_state_snapshot_retains_active_agents_beyond_512_noise_events() {
             .expect("record noise");
     }
 
-    let bridge = make_bridge(journal);
+    let bridge = IpcBridge::new(journal.clone());
     let snapshot = bridge.hive_state_snapshot_with_options(true).await;
     assert_eq!(snapshot.metrics.total_agents_online, 1);
     assert_eq!(snapshot.active_agents.len(), 1);
