@@ -358,7 +358,7 @@ describe('buildHoneycombStudioWorld (пульсы)', () => {
 
     const liveSynced = syncLiveHiveWorld(
       finished,
-      [{ displayName: 'Исследователь', role: 'executor', currentAction: 'researching' }],
+      [{ displayName: 'Исследователь архитектуры', role: 'executor', currentAction: 'researching' }],
       { paused: false, queenWorking: true }
     )
     expect(liveSynced.queenWorking).toBe(true)
@@ -370,7 +370,7 @@ describe('buildHoneycombStudioWorld (пульсы)', () => {
 
     const pausedSynced = syncLiveHiveWorld(
       liveSynced,
-      [{ displayName: 'Исследователь', role: 'executor', currentAction: 'researching' }],
+      [{ displayName: 'Исследователь архитектуры', role: 'executor', currentAction: 'researching' }],
       { paused: true, queenWorking: true }
     )
     expect(pausedSynced.paused).toBe(true)
