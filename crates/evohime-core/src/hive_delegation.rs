@@ -468,13 +468,6 @@ impl ToolAgent {
             .max_steps
             .unwrap_or(HIVE_CHILD_DEFAULT_STEPS)
             .clamp(1, DEFAULT_TOOL_ITERATIONS);
-        let timeout_cap = evohime_tool_runtime::agent::TIMEOUT.as_millis() as u64;
-        let timeout = std::time::Duration::from_millis(
-            parsed
-                .timeout_ms
-                .unwrap_or(timeout_cap)
-                .clamp(1_000, timeout_cap),
-        );
         let child_task_id = format!("{parent_task_id}:role-{role}-{}", uuid::Uuid::new_v4());
         let display_name =
             resolve_agent_display_name(parsed.agent_name.as_deref(), &role, &child_task_id);
@@ -558,16 +551,6 @@ impl ToolAgent {
         // own gate so parallel delegations never overwrite each other's state.
         child_file_gate.bind(&role, &display_name);
 
-        let timed_out = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let timer = {
-            let timed_out = Arc::clone(&timed_out);
-            let run_cancel = run_cancel.clone();
-            tokio::spawn(async move {
-                tokio::time::sleep(timeout).await;
-                timed_out.store(true, std::sync::atomic::Ordering::SeqCst);
-                run_cancel.cancel();
-            })
-        };
         let result = Box::pin(agent.run_once_with_cancellation(
             child_task_id.clone(),
             child_prompt,
@@ -577,8 +560,6 @@ impl ToolAgent {
             execution_context,
         ))
         .await;
-        timer.abort();
-        let timed_out = timed_out.load(std::sync::atomic::Ordering::SeqCst);
 
         match result {
             Ok(summary) => {
@@ -629,7 +610,6 @@ impl ToolAgent {
             Err(error) => {
                 let child_state = match &error {
                     AgentRunError::Timeout(_) => "timed_out",
-                    AgentRunError::Cancelled if timed_out => "timed_out",
                     AgentRunError::Cancelled => "cancelled",
                     _ => "failed",
                 };
@@ -646,7 +626,6 @@ impl ToolAgent {
                     AgentRunError::Timeout(seconds) => {
                         ToolError::TimedOut(std::time::Duration::from_secs(seconds))
                     }
-                    AgentRunError::Cancelled if timed_out => ToolError::TimedOut(timeout),
                     AgentRunError::Cancelled => {
                         ToolError::Execution("hive_delegate_agent was cancelled".into())
                     }

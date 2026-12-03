@@ -554,13 +554,6 @@ impl ToolAgent {
             .max_steps
             .unwrap_or(SUBAGENT_DEFAULT_STEPS)
             .clamp(1, DEFAULT_TOOL_ITERATIONS);
-        let timeout_cap = evohime_tool_runtime::agent::TIMEOUT.as_millis() as u64;
-        let timeout = std::time::Duration::from_millis(
-            parsed
-                .timeout_ms
-                .unwrap_or(timeout_cap)
-                .clamp(1_000, timeout_cap),
-        );
         let (sender, mut receiver) = tokio::sync::mpsc::channel::<crate::CoreEvent>(64);
         let events = EventSink::new(sender);
         let drain = tokio::spawn(async move { while receiver.recv().await.is_some() {} });
@@ -612,16 +605,6 @@ impl ToolAgent {
         // Cancel cooperatively instead of dropping the future: the nested run
         // still has to clear its read-only permission session on the way out.
         let run_cancel = cancellation.child_token();
-        let timed_out = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let timer = {
-            let timed_out = Arc::clone(&timed_out);
-            let run_cancel = run_cancel.clone();
-            tokio::spawn(async move {
-                tokio::time::sleep(timeout).await;
-                timed_out.store(true, std::sync::atomic::Ordering::SeqCst);
-                run_cancel.cancel();
-            })
-        };
         // `Box::pin` breaks the async-fn type cycle:
         // run_agent -> run_once_inner -> run_agent.
         let result = Box::pin(agent.run_once_with_cancellation(
@@ -633,9 +616,7 @@ impl ToolAgent {
             execution_context,
         ))
         .await;
-        timer.abort();
         drain.abort();
-        let timed_out = timed_out.load(std::sync::atomic::Ordering::SeqCst);
         match result {
             Ok(summary) => {
                 let had_answer = !summary.trim().is_empty();
@@ -663,7 +644,6 @@ impl ToolAgent {
                 AgentRunError::Timeout(seconds) => {
                     ToolError::TimedOut(std::time::Duration::from_secs(seconds))
                 }
-                AgentRunError::Cancelled if timed_out => ToolError::TimedOut(timeout),
                 AgentRunError::Cancelled => ToolError::Execution("run_agent was cancelled".into()),
                 other => ToolError::Execution(bounded_tool_output(
                     &format!("run_agent failed: {other}"),
@@ -4099,7 +4079,9 @@ impl ToolAgent {
                 } else {
                     let failures = consecutive_failures.entry(call.name.clone()).or_default();
                     *failures += 1;
-                    failures_without_success += 1;
+                    if counts_toward_consecutive_failure_stop(&call.name) {
+                        failures_without_success += 1;
+                    }
                     if *failures >= 3
                         && !commit_blocked
                         && !exempt_from_repeated_failure_escalation(&call.name)
@@ -4524,16 +4506,24 @@ fn exempt_from_repeated_failure_escalation(tool_name: &str) -> bool {
     )
 }
 
+fn counts_toward_consecutive_failure_stop(tool_name: &str) -> bool {
+    !matches!(
+        tool_name,
+        evohime_tool_runtime::agent::HIVE_DELEGATE_NAME | evohime_tool_runtime::agent::NAME
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
         adaptive_catalog_query, apply_read_only_subagent_modes, apply_session_permission_mode,
         bounded_tool_output, check_cross_project_path_isolation,
-        exempt_from_repeated_failure_escalation, grant_session_plan_execution_permissions,
-        hive_project_read_allowed, hive_project_tool_permission, inject_observed_expected_hash,
-        model_tool_observation, request_allows_mutation, subagent_tool_allowed,
-        tool_call_arguments, tool_preflight_can_be_offered, update_observed_file_revision,
-        SubagentRunScope, ToolAgent, MAX_TRACE_TOOL_OUTPUT_BYTES, TOOL_OUTPUT_TRUNCATION_SUFFIX,
+        counts_toward_consecutive_failure_stop, exempt_from_repeated_failure_escalation,
+        grant_session_plan_execution_permissions, hive_project_read_allowed,
+        hive_project_tool_permission, inject_observed_expected_hash, model_tool_observation,
+        request_allows_mutation, subagent_tool_allowed, tool_call_arguments,
+        tool_preflight_can_be_offered, update_observed_file_revision, SubagentRunScope, ToolAgent,
+        MAX_TRACE_TOOL_OUTPUT_BYTES, TOOL_OUTPUT_TRUNCATION_SUFFIX,
     };
     use crate::logging::redact_boundary_text;
     use crate::sensitive_data_guardrails;
@@ -5879,5 +5869,12 @@ mod conversation_history_tests {
         ));
         assert!(exempt_from_repeated_failure_escalation("read"));
         assert!(!exempt_from_repeated_failure_escalation("bash"));
+        assert!(!counts_toward_consecutive_failure_stop(
+            evohime_tool_runtime::agent::HIVE_DELEGATE_NAME
+        ));
+        assert!(!counts_toward_consecutive_failure_stop(
+            evohime_tool_runtime::agent::NAME
+        ));
+        assert!(counts_toward_consecutive_failure_stop("bash"));
     }
 }
