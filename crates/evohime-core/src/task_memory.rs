@@ -403,11 +403,14 @@ mod tests {
     fn test_build_lesson_shares_scope_between_chat_and_hive() {
         let root = Path::new("C:\\github\\EvoHime");
         let metrics = vec![ToolMetricRecord {
+            id: 1,
             task_id: "t-1".to_owned(),
             tool_name: "read".to_owned(),
-            duration_ms: 10,
-            status: "failed".to_owned(),
+            iteration: 1,
+            ok: false,
             failure_kind: Some("not_found".to_owned()),
+            recovery_hint: false,
+            escalated: false,
             created_at: "1".to_owned(),
         }];
         let chat_lesson = build_lesson("t-chat", root, false, &metrics).expect("chat lesson");
