@@ -576,7 +576,9 @@ async fn prune_clean_worktrees_on_startup_in(
         }
 
         let worktree_str = path.to_string_lossy().into_owned();
-        if let Some(remove) = run_git(base_root, &["worktree", "remove", "--force", &worktree_str]).await {
+        if let Some(remove) =
+            run_git(base_root, &["worktree", "remove", "--force", &worktree_str]).await
+        {
             if remove.status.success() {
                 pruned += 1;
             }

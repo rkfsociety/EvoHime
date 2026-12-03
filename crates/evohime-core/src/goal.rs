@@ -452,7 +452,11 @@ mod tests {
             workspace_id: "ws-1".into(),
             chat_id: chat_id.into(),
             objective: "Test goal".into(),
-            criteria: vec![GoalCriterionV1::new("c-1", GoalCriterionKind::Artifact, "Done")],
+            criteria: vec![GoalCriterionV1::new(
+                "c-1",
+                GoalCriterionKind::Artifact,
+                "Done",
+            )],
             status: GoalStatus::Active,
             progress_summary: "Active".into(),
             completed_criteria: Vec::new(),
