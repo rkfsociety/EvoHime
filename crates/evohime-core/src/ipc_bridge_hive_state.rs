@@ -702,7 +702,8 @@ impl IpcBridge {
 
     /// Updates a named HiveSettings entry in Core durable storage.
     pub(crate) async fn set_hive_setting(&self, key: &str, value: &str) -> Result<Vec<u8>, String> {
-        let response = match key.trim() {
+        let normalized_key = key.trim();
+        let response = match normalized_key {
             "watched_repositories" => self.save_watched_repositories(value).await,
             "project_permissions" => self.save_project_permissions(value).await,
             "hive_provider_profile" => self.save_hive_provider_profile(value).await,
@@ -713,7 +714,8 @@ impl IpcBridge {
             "hive_fallback_model" => self.save_hive_fallback_model(value).await,
             "daily_budget_usd" => self.save_daily_budget_usd(value).await,
             "local_observation_interval_secs" | "llm_dispatch_interval_secs" => {
-                self.save_observation_interval_secs(key.trim(), value).await
+                self.save_observation_interval_secs(normalized_key, value)
+                    .await
             }
             "hive_request_limits" => self.save_hive_request_limits_batch(value).await,
             "hive_provider_limits" | "hive_fallback_provider_limits" => {
@@ -737,6 +739,31 @@ impl IpcBridge {
             }))
             .map_err(|error| error.to_string()),
         }?;
+        let updates_hive_gateway = matches!(
+            normalized_key,
+            "hive_provider_profile"
+                | "hive_model"
+                | "hive_fallback_provider_profile"
+                | "hive_fallback_model"
+                | "hive_request_limits"
+                | "hive_provider_limits"
+                | "hive_fallback_provider_limits"
+                | "hive_daily_token_quota"
+                | "hive_fallback_daily_token_quota"
+                | "hive_quota_reset_utc_midnight"
+                | "hive_fallback_quota_reset_utc_midnight"
+                | "hive_settings"
+        );
+        if updates_hive_gateway
+            && serde_json::from_slice::<serde_json::Value>(&response)
+                .ok()
+                .and_then(|parsed| parsed.get("accepted").and_then(serde_json::Value::as_bool))
+                .unwrap_or(false)
+        {
+            if let Ok(settings) = self.journal.hive_settings().await {
+                self.refresh_hive_gateway_routes(&settings).await;
+            }
+        }
         self.notify_observation_settings_changed();
         Ok(response)
     }

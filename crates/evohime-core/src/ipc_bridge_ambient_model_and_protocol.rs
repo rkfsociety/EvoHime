@@ -767,40 +767,7 @@ impl IpcBridge {
             }
         };
         if let Ok(hive_settings) = self.journal.hive_settings().await {
-            config.apply_hive_route_overrides(
-                hive_settings.hive_provider_profile.as_deref(),
-                hive_settings.hive_model.as_deref(),
-            );
-            config.apply_hive_fallback_route_overrides(
-                hive_settings.hive_fallback_provider_profile.as_deref(),
-                hive_settings.hive_fallback_model.as_deref(),
-            );
-            config.apply_hive_route_limits(
-                "hive",
-                hive_settings.hive_provider_limits,
-                hive_settings.hive_daily_token_quota,
-                hive_settings.hive_quota_reset_utc_midnight,
-            );
-            config.apply_hive_route_limits(
-                "hive_fallback",
-                hive_settings.hive_fallback_provider_limits,
-                hive_settings.hive_fallback_daily_token_quota,
-                hive_settings.hive_fallback_quota_reset_utc_midnight,
-            );
-            config.apply_hive_route_model_weights(
-                "hive",
-                hive_settings
-                    .active_model_token_weights(false)
-                    .into_iter()
-                    .map(|(m, w)| (m, w.token_multiplier, w.cache_token_multiplier)),
-            );
-            config.apply_hive_route_model_weights(
-                "hive_fallback",
-                hive_settings
-                    .active_model_token_weights(true)
-                    .into_iter()
-                    .map(|(m, w)| (m, w.token_multiplier, w.cache_token_multiplier)),
-            );
+            apply_hive_settings_to_gateway_config(&mut config, &hive_settings);
         }
         let gateway = match evohime_model_gateway::ModelGateway::from_config(&config) {
             Ok(gateway) => gateway,
@@ -874,6 +841,116 @@ impl IpcBridge {
             "modelConfig": snapshot,
         })
     }
+
+    /// Reapplies durable Hive route, model, limit, and weight overrides onto
+    /// the live gateway configuration and swaps the shared gateway for new
+    /// tasks without restarting Core.
+    pub(crate) async fn refresh_hive_gateway_routes(
+        &self,
+        hive_settings: &crate::hive_settings::HiveSettings,
+    ) {
+        let Some(mut config) = self.gateway_config_snapshot() else {
+            return;
+        };
+        apply_hive_settings_to_gateway_config(&mut config, hive_settings);
+        let gateway = match evohime_model_gateway::ModelGateway::from_config(&config) {
+            Ok(gateway) => gateway,
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    "failed to rebuild model gateway after Hive settings update"
+                );
+                return;
+            }
+        };
+        let probe_policy = std::env::var("MODEL_PROVIDER_FREE_ACCESS_PROBE_POLICY")
+            .map(|value| crate::free_access_probe::FreeAccessProbePolicy::parse(&value))
+            .unwrap_or_default();
+        let probe_consent = std::env::var("MODEL_PROVIDER_FREE_ACCESS_PROBE_CONSENT_BINDING").ok();
+        let routing_mode = std::env::var("MODEL_FREE_ACCESS_ROUTING_MODE")
+            .map(|value| crate::free_access_probe::FreeAccessRoutingMode::parse(&value))
+            .unwrap_or_default();
+        let allow_paid = std::env::var("MODEL_FREE_ACCESS_ALLOW_PAID_FALLBACK")
+            .is_ok_and(|value| value.eq_ignore_ascii_case("true"));
+        let probe_coordinator = crate::free_access_probe::FreeAccessProbeCoordinator::new(
+            config.clone(),
+            self.journal.clone(),
+            self.free_access_evidence.clone(),
+            self.free_access_probe_guard.clone(),
+            probe_policy,
+            probe_consent,
+            self.free_access_probe_cancellation.clone(),
+        );
+        let preflight = std::sync::Arc::new(
+            crate::free_provider_reliability_routing::ProviderCatalogRoutePreflight::new(
+                config.clone(),
+                self.provider_catalog_snapshots.clone(),
+            )
+            .with_quota_journal(self.journal.clone())
+            .with_free_access_policy(
+                routing_mode,
+                allow_paid,
+                Some(probe_coordinator),
+                self.free_access_evidence.clone(),
+            ),
+        );
+        let gateway = std::sync::Arc::new(gateway.with_route_preflight(preflight));
+        if let Ok(mut guard) = self.gateway_config.write() {
+            *guard = Some(config);
+        }
+        if let Some(slot) = self.shared_gateway.as_ref() {
+            if let Ok(mut guard) = slot.write() {
+                *guard = gateway;
+            }
+        }
+        tracing::info!(
+            hive_provider_profile = ?hive_settings.hive_provider_profile,
+            hive_model = ?hive_settings.hive_model,
+            hive_fallback_provider_profile = ?hive_settings.hive_fallback_provider_profile,
+            hive_fallback_model = ?hive_settings.hive_fallback_model,
+            "live Hive gateway routes refreshed for upcoming tasks"
+        );
+    }
+}
+
+fn apply_hive_settings_to_gateway_config(
+    config: &mut evohime_model_gateway::ModelGatewayConfig,
+    hive_settings: &crate::hive_settings::HiveSettings,
+) {
+    config.apply_hive_route_overrides(
+        hive_settings.hive_provider_profile.as_deref(),
+        hive_settings.hive_model.as_deref(),
+    );
+    config.apply_hive_fallback_route_overrides(
+        hive_settings.hive_fallback_provider_profile.as_deref(),
+        hive_settings.hive_fallback_model.as_deref(),
+    );
+    config.apply_hive_route_limits_with_schedule(
+        "hive",
+        hive_settings.hive_provider_limits,
+        hive_settings.hive_daily_token_quota,
+        hive_settings.primary_reset_schedule(),
+    );
+    config.apply_hive_route_limits_with_schedule(
+        "hive_fallback",
+        hive_settings.hive_fallback_provider_limits,
+        hive_settings.hive_fallback_daily_token_quota,
+        hive_settings.fallback_reset_schedule(),
+    );
+    config.apply_hive_route_model_weights(
+        "hive",
+        hive_settings
+            .active_model_token_weights(false)
+            .into_iter()
+            .map(|(m, w)| (m, w.token_multiplier, w.cache_token_multiplier)),
+    );
+    config.apply_hive_route_model_weights(
+        "hive_fallback",
+        hive_settings
+            .active_model_token_weights(true)
+            .into_iter()
+            .map(|(m, w)| (m, w.token_multiplier, w.cache_token_multiplier)),
+    );
 }
 
 fn resolve_catalog_route<'a>(
@@ -1150,6 +1227,68 @@ mod tests {
         assert_eq!(
             bridge.current_model_config().map(|cfg| cfg.model),
             Some("gpt-4o-mini".to_string())
+        );
+    }
+
+    #[tokio::test]
+    async fn set_hive_model_rebuilds_shared_gateway_hive_route_for_new_tasks() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let journal = EventJournal::open(dir.path().join("events.db")).expect("open journal");
+        let initial_gateway = Arc::new(evohime_model_gateway::mock_gateway(vec!["old".into()]));
+        let shared_slot: crate::core_agent::SharedModelGateway =
+            Arc::new(std::sync::RwLock::new(Arc::clone(&initial_gateway)));
+        let bridge = IpcBridge::new(journal).with_shared_gateway(Arc::clone(&shared_slot));
+
+        let env_map = serde_json::json!({
+            "MODEL_PROVIDER": "openai_compatible",
+            "OPENAI_API_KEY": "sk-chat-key",
+            "OPENAI_BASE_URL": "https://api.example.com/v1",
+            "OPENAI_MODEL": "gpt-4o-mini",
+            "HIVE_API_KEY": "sk-hive-key",
+            "HIVE_MODEL": "openai/gpt-6-luna"
+        });
+        let payload = serde_json::to_vec(&env_map).expect("serialize env map");
+        let outcome = bridge.apply_live_provider_config(&payload).await;
+        assert_eq!(outcome["applied"], serde_json::json!(true));
+
+        let existing_task_gateway = shared_slot.read().expect("read lock").clone();
+        assert_eq!(
+            existing_task_gateway
+                .route_model_name("hive")
+                .expect("initial hive route"),
+            "openai/gpt-6-luna"
+        );
+
+        let raw = bridge
+            .set_hive_setting("hive_model", "openai/gpt-6-luna@main")
+            .await
+            .expect("set hive_model");
+        let parsed: serde_json::Value = serde_json::from_slice(&raw).expect("parse response");
+        assert_eq!(parsed["accepted"], serde_json::json!(true));
+        assert_eq!(
+            parsed["hive_model"],
+            serde_json::json!("openai/gpt-6-luna@main")
+        );
+
+        let next_task_gateway = shared_slot.read().expect("read lock").clone();
+        assert_eq!(
+            next_task_gateway
+                .route_model_name("hive")
+                .expect("updated hive route"),
+            "openai/gpt-6-luna@main"
+        );
+        assert_eq!(
+            bridge
+                .gateway_config_snapshot()
+                .and_then(|cfg| cfg.routes.get("hive").map(|r| r.literouter.model.clone())),
+            Some("openai/gpt-6-luna@main".to_string())
+        );
+        // Existing in-flight task still keeps its original snapshot.
+        assert_eq!(
+            existing_task_gateway
+                .route_model_name("hive")
+                .expect("existing hive route"),
+            "openai/gpt-6-luna"
         );
     }
 }
