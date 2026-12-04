@@ -45,7 +45,7 @@ pub async fn execute(ctx: &ToolContext, input: Value) -> Result<ToolResult, Tool
         message: error.to_string(),
     })?;
 
-    let (file_ref, content) = crate::revision_safe_workspace_files::read(ctx, &input.path)
+    let (file_ref, content) = crate::revision_safe_workspace_files::read_preview(ctx, &input.path)
         .await
         .map_err(|error| {
             if matches!(error, crate::revision_safe_workspace_files::RevisionError::Io(ref io) if io.kind() == std::io::ErrorKind::NotFound) {
@@ -154,6 +154,45 @@ mod tests {
 
         assert!(result.output.contains("hello"));
         assert_eq!(result.structured["bytes"], 11);
+    }
+
+    #[tokio::test]
+    async fn read_tool_returns_a_line_window_from_a_file_above_full_read_limit() {
+        let dir = tempdir().expect("tempdir");
+        let file_path = dir.path().join("generated.txt");
+        let content = format!(
+            "{}tail",
+            "x\n".repeat(crate::revision_safe_workspace_files::MAX_FILE_BYTES / 2 + 1)
+        );
+        std_fs::write(&file_path, &content).expect("write");
+
+        let ctx = ToolContext {
+            workspace_root: dir.path().to_path_buf(),
+            task_id: uuid::Uuid::nil(),
+            session_id: None,
+            progress_tx: None,
+            eva_workspace_root: None,
+            self_development_profile: None,
+            agent_depth: 1,
+            self_development_test_gate: std::sync::Arc::new(tokio::sync::Mutex::new(
+                crate::tools::self_development::TestGate::default(),
+            )),
+        };
+        let result = execute(
+            &ctx,
+            json!({ "path": "generated.txt", "offset": 2, "limit": 2 }),
+        )
+        .await
+        .expect("read tool should preview a file larger than the full-read boundary");
+
+        assert!(
+            result.structured["bytes"].as_u64().unwrap()
+                > crate::revision_safe_workspace_files::MAX_FILE_BYTES as u64
+        );
+        assert_eq!(result.structured["start_line"], 2);
+        assert_eq!(result.structured["end_line"], 3);
+        assert!(result.output.starts_with("2: x\n3: x"));
+        assert!(result.structured["truncated"].as_bool().unwrap());
     }
 
     #[test]

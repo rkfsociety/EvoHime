@@ -8,8 +8,10 @@ use std::path::{Path, PathBuf};
 use tokio::fs;
 use tokio::io::AsyncReadExt;
 
-/// Maximum size accepted for one mediated file in bytes.
+/// Maximum size accepted for full-content mediated file operations in bytes.
 pub const MAX_FILE_BYTES: usize = 4 * 1024 * 1024;
+/// Maximum size accepted by the line-window reader, which returns only a small preview.
+pub const MAX_PREVIEW_FILE_BYTES: usize = 64 * 1024 * 1024;
 
 /// Logical storage namespace for a mediated workspace file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -72,7 +74,7 @@ pub enum RevisionError {
     /// The path traverses outside its namespace or resolves through a symlink.
     #[error("revision-safe workspace path escapes its namespace")]
     Escape,
-    /// The file exceeds [`MAX_FILE_BYTES`].
+    /// The file exceeds the bounded limit for the requested operation.
     #[error("file exceeds the bounded size limit")]
     TooLarge,
     /// The expected and observed content digests differ.
@@ -225,8 +227,28 @@ pub async fn read(ctx: &ToolContext, logical: &str) -> Result<(FileRef, String),
         return Err(RevisionError::NotAFile);
     }
     let bytes = read_bounded(&resolved).await?;
-    let text = String::from_utf8(bytes.clone()).map_err(|_| RevisionError::InvalidPath)?;
-    Ok((make_ref(namespace, path, &bytes), text))
+    let file_ref = make_ref(namespace, path, &bytes);
+    let text = String::from_utf8(bytes).map_err(|_| RevisionError::InvalidPath)?;
+    Ok((file_ref, text))
+}
+
+/// Reads a UTF-8 file for a bounded line-window preview.
+///
+/// This allows the `read` tool to inspect larger generated source files while
+/// keeping the amount buffered in memory bounded. Full-content operations
+/// continue to use [`read`] and its smaller [`MAX_FILE_BYTES`] limit.
+pub async fn read_preview(
+    ctx: &ToolContext,
+    logical: &str,
+) -> Result<(FileRef, String), RevisionError> {
+    let (namespace, path, resolved) = resolve(ctx, logical, false)?;
+    if resolved.is_dir() {
+        return Err(RevisionError::NotAFile);
+    }
+    let bytes = read_bounded_with_limit(&resolved, MAX_PREVIEW_FILE_BYTES).await?;
+    let file_ref = make_ref(namespace, path, &bytes);
+    let text = String::from_utf8(bytes).map_err(|_| RevisionError::InvalidPath)?;
+    Ok((file_ref, text))
 }
 
 /// Writes bounded content; replacing an existing file requires its current digest.
@@ -344,18 +366,22 @@ pub async fn move_file(
 }
 
 async fn read_bounded(path: &Path) -> Result<Vec<u8>, RevisionError> {
-    if fs::metadata(path).await?.len() > MAX_FILE_BYTES as u64 {
+    read_bounded_with_limit(path, MAX_FILE_BYTES).await
+}
+
+async fn read_bounded_with_limit(path: &Path, max_bytes: usize) -> Result<Vec<u8>, RevisionError> {
+    if fs::metadata(path).await?.len() > max_bytes as u64 {
         return Err(RevisionError::TooLarge);
     }
     let mut file = fs::File::open(path).await?;
-    let mut bytes = Vec::with_capacity(MAX_FILE_BYTES.min(16 * 1024));
+    let mut bytes = Vec::with_capacity(max_bytes.min(16 * 1024));
     let mut chunk = [0_u8; 16 * 1024];
     loop {
         let read = file.read(&mut chunk).await?;
         if read == 0 {
             break;
         }
-        if bytes.len() > MAX_FILE_BYTES.saturating_sub(read) {
+        if bytes.len() > max_bytes.saturating_sub(read) {
             return Err(RevisionError::TooLarge);
         }
         bytes.extend_from_slice(&chunk[..read]);
@@ -459,6 +485,25 @@ mod tests {
 
         assert!(matches!(
             read(&ctx, "workspace/large.bin").await,
+            Err(RevisionError::TooLarge)
+        ));
+    }
+
+    #[tokio::test]
+    async fn read_preview_accepts_files_above_full_read_limit() {
+        let dir = tempdir().unwrap();
+        let ctx = context(dir.path());
+        let content = format!("{}tail", "x\n".repeat(MAX_FILE_BYTES / 2 + 1));
+        std::fs::write(dir.path().join("large.txt"), &content).unwrap();
+
+        let (file_ref, read_content) = read_preview(&ctx, "workspace/large.txt")
+            .await
+            .expect("line preview reader accepts generated source larger than the full-read bound");
+
+        assert!(file_ref.bytes > MAX_FILE_BYTES);
+        assert_eq!(read_content, content);
+        assert!(matches!(
+            read(&ctx, "workspace/large.txt").await,
             Err(RevisionError::TooLarge)
         ));
     }
