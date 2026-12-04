@@ -1,5 +1,14 @@
 use super::*;
 
+fn record_workspace_index_usage(
+    database: &evohime_local_storage::LocalDatabase,
+    workspace_root: &std::path::Path,
+) -> Result<(), crate::workspace_rag::RagError> {
+    let workspace_key = crate::workspace_rag::workspace_key(workspace_root)?;
+    database.record_workspace_index_use(&workspace_key, crate::task_memory::now_millis() as i64)?;
+    Ok(())
+}
+
 impl EventJournal {
     pub(crate) fn checkout_read_database(
         &self,
@@ -201,6 +210,7 @@ impl EventJournal {
                     "workspace database lease is empty".into(),
                 ));
             };
+            record_workspace_index_usage(database, &workspace_root)?;
             crate::workspace_rag::index_workspace(
                 database.connection_mut(),
                 &workspace_root,
@@ -237,7 +247,7 @@ impl EventJournal {
 
     /// Returns index generation and freshness metadata for a workspace.
     ///
-    /// Uses a read lease so index inspection does not lock the writer database.
+    /// Uses the prepared pool and refreshes the coalesced workspace usage marker.
     ///
     /// # Errors
     ///
@@ -253,6 +263,7 @@ impl EventJournal {
         let database = lease.database().ok_or_else(|| {
             crate::workspace_rag::RagError::InvalidConfig("journal read lease is empty".into())
         })?;
+        record_workspace_index_usage(database, workspace_root)?;
         crate::workspace_rag::get_index_status(database.connection(), workspace_root)
     }
 
@@ -311,6 +322,7 @@ impl EventJournal {
                     "workspace database lease is empty".into(),
                 ));
             };
+            record_workspace_index_usage(database, &workspace_root)?;
             crate::workspace_rag::search_workspace_with_progress(
                 crate::workspace_rag::SearchWorkspaceInput {
                     connection: database.connection_mut(),
@@ -346,6 +358,7 @@ impl EventJournal {
         search: &crate::workspace_rag::SearchResult,
     ) -> Result<crate::workspace_rag::ContextBuildResult, crate::workspace_rag::RagError> {
         let database = self.database.lock().await;
+        record_workspace_index_usage(&database, workspace_root)?;
         let context = crate::workspace_rag::build_evidence_context(
             database.connection(),
             workspace_root,
@@ -378,6 +391,7 @@ impl EventJournal {
         context: crate::workspace_rag::ContextBuildResult,
     ) -> Result<crate::workspace_rag::ContextBuildResult, crate::workspace_rag::RagError> {
         let database = self.database.lock().await;
+        record_workspace_index_usage(&database, workspace_root)?;
         crate::workspace_rag::finalize_citations(
             database.connection(),
             workspace_root,
@@ -412,6 +426,7 @@ impl EventJournal {
                     "workspace database lease is empty".into(),
                 ));
             };
+            record_workspace_index_usage(database, &workspace_root)?;
             crate::workspace_rag::build_vector_index(
                 database.connection_mut(),
                 &workspace_root,
@@ -446,6 +461,7 @@ impl EventJournal {
         let database = lease.database().ok_or_else(|| {
             crate::workspace_rag::RagError::InvalidConfig("journal read lease is empty".into())
         })?;
+        record_workspace_index_usage(database, workspace_root)?;
         crate::workspace_rag::verify_document_provenance(
             database.connection(),
             workspace_root,
@@ -581,5 +597,15 @@ mod workspace_index_bootstrap_tests {
         assert_eq!(status.status, "published");
         assert!(status.generation.is_some());
         assert!(status.chunks > 0);
+        let database = journal.database.lock().await;
+        let last_used_at_ms: i64 = database
+            .connection()
+            .query_row(
+                "SELECT last_used_at_ms FROM workspace_index_usage WHERE workspace_key = ?1",
+                [&status.workspace_key],
+                |row| row.get(0),
+            )
+            .expect("workspace index use is recorded");
+        assert!(last_used_at_ms > 0);
     }
 }

@@ -417,6 +417,12 @@ impl TaskCoordinator {
         state.tasks.contains_key(task_id)
     }
 
+    /// Returns whether any foreground Core task is currently active.
+    pub async fn has_active_tasks(&self) -> bool {
+        let state = self.state.lock().await;
+        !state.tasks.is_empty()
+    }
+
     /// Appends a bounded, durable audit record. Failures to append (bounds
     /// exceeded, invalid fields) are non-fatal to the caller: audit logging
     /// must never block or fail a live command.
@@ -873,6 +879,20 @@ impl TaskCoordinator {
 #[cfg(test)]
 mod routing_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn active_task_snapshot_tracks_foreground_tasks() {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let journal = crate::EventJournal::open(directory.path().join("active-tasks.db"))
+            .expect("journal opens");
+        let (coordinator, _events) = TaskCoordinator::new_with_journal(8, None, journal);
+
+        assert!(!coordinator.has_active_tasks().await);
+        coordinator.insert_active_task_for_test("active-task").await;
+        assert!(coordinator.has_active_tasks().await);
+        coordinator.remove_active_task_for_test("active-task").await;
+        assert!(!coordinator.has_active_tasks().await);
+    }
 
     /// Регрессия инцидента 2026-11-30: IndexWorkspace/RebuildIndex
     /// маршрутизировались в `capabilities_runtime`, а GetTaskSnapshot/

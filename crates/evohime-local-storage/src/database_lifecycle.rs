@@ -22,7 +22,8 @@ use crate::{
     remote_conversation_channels_store, retained_child_store, skill_trust_pipeline_store,
     standing_approval_profiles_store, task_checkpoint, team_coordination_policies_store,
     team_sop_protocols_store, toolkit_store, visual_workflow_builder_store, workflow_package_store,
-    workflow_store, workspace_state_checkpoint, LocalDatabase, StorageError, SCHEMA_VERSION,
+    workflow_store, workspace_index_usage_store, workspace_state_checkpoint, LocalDatabase,
+    StorageError, SCHEMA_VERSION,
 };
 
 impl LocalDatabase {
@@ -99,6 +100,7 @@ impl LocalDatabase {
             }
         }
         connection.pragma_update(None, "journal_mode", "WAL")?;
+        workspace_index_usage_store::install_schema(&connection)?;
         evohime_receipts::runtime::install_schema(&connection)
             .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
         model_provenance::install_schema(&connection)

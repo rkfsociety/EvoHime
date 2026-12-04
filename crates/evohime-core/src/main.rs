@@ -518,6 +518,8 @@ async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         .await;
     coordinator.attach_kernel_host(kernel_host).await;
     proactivity.attach_coordinator(coordinator.clone()).await;
+    let workspace_index_maintenance_task =
+        evohime_core::spawn_workspace_index_maintenance(journal.clone(), coordinator.clone());
     if !coordinator.recover_memory_extractions().await {
         tracing::warn!("memory extraction recovery could not acquire a background slot");
     }
@@ -738,6 +740,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     approval_gc_task.abort();
     receipt_retention_task.abort();
     ambient_retention_task.abort();
+    workspace_index_maintenance_task.abort();
     Ok(())
 }
 

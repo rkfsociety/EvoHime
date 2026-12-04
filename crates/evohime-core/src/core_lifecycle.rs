@@ -123,3 +123,121 @@ pub fn spawn_ambient_retention(journal: EventJournal) -> tokio::task::JoinHandle
         }
     })
 }
+
+/// Removes workspace search indexes that have not been used for 90 days and
+/// compacts the database while Core has no active tasks or database readers.
+pub fn spawn_workspace_index_maintenance(
+    journal: EventJournal,
+    coordinator: TaskCoordinator,
+) -> tokio::task::JoinHandle<()> {
+    const RETENTION_MS: i64 = 90 * 24 * 60 * 60 * 1000;
+    const MINIMUM_FREE_BYTES: u64 = 64 * 1024 * 1024;
+    const CHECK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+
+    tokio::spawn(async move {
+        let mut compaction_failures = 0u8;
+        let mut compaction_suppressed = false;
+        loop {
+            tokio::time::sleep(CHECK_INTERVAL).await;
+            if coordinator.has_active_tasks().await {
+                continue;
+            }
+            let Ok(database) = Arc::clone(&journal.database).try_lock_owned() else {
+                continue;
+            };
+            let Some(pool_maintenance) = journal.database_pool.try_begin_maintenance() else {
+                continue;
+            };
+            if coordinator.has_active_tasks().await {
+                continue;
+            }
+
+            let cutoff_ms = task_memory::now_millis() as i64 - RETENTION_MS;
+            let allow_compaction = !compaction_suppressed;
+            let result = tokio::task::spawn_blocking(move || {
+                let _pool_maintenance = pool_maintenance;
+                let mut database = database;
+                let purge = database
+                    .purge_unused_workspace_indexes(cutoff_ms)
+                    .map_err(|error| error.to_string())?;
+                let index_data_removed = purge.documents_removed > 0
+                    || purge.chunks_removed > 0
+                    || purge.fts_rows_removed > 0
+                    || purge.vector_rows_removed > 0;
+                let minimum_free_bytes = if index_data_removed {
+                    0
+                } else {
+                    MINIMUM_FREE_BYTES
+                };
+                let compaction = if allow_compaction || index_data_removed {
+                    database
+                        .compact_if_reclaimable(minimum_free_bytes)
+                        .map_err(|error| error.to_string())
+                } else {
+                    Ok(evohime_local_storage::workspace_index_usage_store::DatabaseCompactionResult::NotNeeded)
+                };
+                Ok::<_, String>((purge, compaction))
+            })
+            .await;
+
+            match result {
+                Ok(Ok((purge, compaction))) => {
+                    let index_data_removed = purge.documents_removed > 0
+                        || purge.chunks_removed > 0
+                        || purge.fts_rows_removed > 0
+                        || purge.vector_rows_removed > 0;
+                    if index_data_removed {
+                        compaction_failures = 0;
+                        compaction_suppressed = false;
+                    }
+                    match compaction {
+                        Ok(evohime_local_storage::workspace_index_usage_store::DatabaseCompactionResult::Compacted) => {
+                            compaction_failures = 0;
+                            compaction_suppressed = false;
+                            tracing::info!(
+                                workspaces_removed = purge.workspaces_removed,
+                                documents_removed = purge.documents_removed,
+                                chunks_removed = purge.chunks_removed,
+                                fts_rows_removed = purge.fts_rows_removed,
+                                vector_rows_removed = purge.vector_rows_removed,
+                                "workspace index maintenance completed and database compacted"
+                            );
+                        }
+                        Ok(evohime_local_storage::workspace_index_usage_store::DatabaseCompactionResult::Busy) => {
+                            compaction_failures = compaction_failures.saturating_add(1);
+                            tracing::debug!("workspace database compaction deferred because SQLite is busy");
+                        }
+                        Ok(evohime_local_storage::workspace_index_usage_store::DatabaseCompactionResult::NotNeeded) => {
+                            if purge.workspaces_removed > 0 {
+                                tracing::info!(
+                                    workspaces_removed = purge.workspaces_removed,
+                                    documents_removed = purge.documents_removed,
+                                    chunks_removed = purge.chunks_removed,
+                                    fts_rows_removed = purge.fts_rows_removed,
+                                    vector_rows_removed = purge.vector_rows_removed,
+                                    "workspace indexes purged; SQLite has no reclaimable pages to compact"
+                                );
+                            }
+                        }
+                        Err(error) => {
+                            compaction_failures = compaction_failures.saturating_add(1);
+                            tracing::warn!(%error, "workspace database compaction failed");
+                        }
+                    }
+                    if compaction_failures >= 3 && !compaction_suppressed {
+                        compaction_suppressed = true;
+                        tracing::warn!(
+                            "workspace database compaction paused after three failed attempts"
+                        );
+                    }
+                }
+                Ok(Err(error)) => {
+                    tracing::warn!(%error, "workspace index maintenance failed");
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "workspace index maintenance worker failed");
+                }
+            }
+        }
+    })
+}

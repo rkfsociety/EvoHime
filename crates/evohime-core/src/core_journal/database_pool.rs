@@ -11,6 +11,7 @@ struct PoolState {
     idle: Vec<LocalDatabase>,
     total: usize,
     generation: u64,
+    maintenance: bool,
 }
 
 /// A small blocking pool for independent EventJournal read and RAG operations.
@@ -31,6 +32,10 @@ pub(crate) struct PreparedDatabaseLease {
     generation: u64,
 }
 
+pub(crate) struct PreparedDatabaseMaintenance {
+    pool: Arc<PreparedDatabasePool>,
+}
+
 impl PreparedDatabasePool {
     pub(crate) fn new(path: impl AsRef<Path>) -> Result<Arc<Self>, StorageError> {
         let path = path.as_ref().to_path_buf();
@@ -42,6 +47,7 @@ impl PreparedDatabasePool {
                 idle: vec![database],
                 total: 1,
                 generation: 0,
+                maintenance: false,
             }),
             available: Condvar::new(),
         }))
@@ -52,6 +58,13 @@ impl PreparedDatabasePool {
             let mut state = self.state.lock().map_err(|_| {
                 StorageError::InvalidInput("prepared database pool is poisoned".into())
             })?;
+            if state.maintenance {
+                state = self.available.wait(state).map_err(|_| {
+                    StorageError::InvalidInput("prepared database pool is poisoned".into())
+                })?;
+                drop(state);
+                continue;
+            }
             if let Some(database) = state.idle.pop() {
                 return Ok(PreparedDatabaseLease {
                     pool: Arc::clone(self),
@@ -96,6 +109,20 @@ impl PreparedDatabasePool {
         }
     }
 
+    /// Closes idle connections and blocks new checkouts while Core owns the primary database.
+    pub(crate) fn try_begin_maintenance(self: &Arc<Self>) -> Option<PreparedDatabaseMaintenance> {
+        let mut state = self.state.lock().ok()?;
+        if state.maintenance || state.total != state.idle.len() {
+            return None;
+        }
+        state.maintenance = true;
+        state.total = 0;
+        state.idle.clear();
+        Some(PreparedDatabaseMaintenance {
+            pool: Arc::clone(self),
+        })
+    }
+
     /// Drops idle connections and fences in-flight connections from being
     /// returned after a database restore replaces the SQLite file.
     pub(crate) fn invalidate(&self) {
@@ -111,6 +138,16 @@ impl PreparedDatabasePool {
     #[cfg(test)]
     fn idle_len(&self) -> usize {
         self.state.lock().expect("pool state").idle.len()
+    }
+}
+
+impl Drop for PreparedDatabaseMaintenance {
+    fn drop(&mut self) {
+        let Ok(mut state) = self.pool.state.lock() else {
+            return;
+        };
+        state.maintenance = false;
+        self.pool.available.notify_all();
     }
 }
 
@@ -213,5 +250,39 @@ mod tests {
         let _ = fs::remove_file(&path);
         let _ = fs::remove_file(path.with_extension("db-wal"));
         let _ = fs::remove_file(path.with_extension("db-shm"));
+    }
+
+    #[test]
+    fn maintenance_gate_waits_for_leases_and_blocks_new_checkouts() {
+        let (_directory, path) = database_path();
+        let _database = LocalDatabase::open(&path).expect("database opens");
+        let pool = PreparedDatabasePool::new(&path).expect("pool opens");
+
+        let active = pool.checkout().expect("lease acquired");
+        assert!(pool.try_begin_maintenance().is_none());
+        drop(active);
+
+        let maintenance = pool
+            .try_begin_maintenance()
+            .expect("idle pool enters maintenance");
+        let pool_for_reader = Arc::clone(&pool);
+        let (started_sender, started_receiver) = std::sync::mpsc::sync_channel(1);
+        let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+        let reader = std::thread::spawn(move || {
+            started_sender.send(()).expect("reader thread started");
+            let _lease = pool_for_reader.checkout().expect("lease after maintenance");
+            sender.send(()).expect("maintenance released");
+        });
+        started_receiver
+            .recv_timeout(std::time::Duration::from_secs(1))
+            .expect("reader thread reached the pool");
+        assert!(receiver
+            .recv_timeout(std::time::Duration::from_millis(20))
+            .is_err());
+        drop(maintenance);
+        receiver
+            .recv_timeout(std::time::Duration::from_secs(1))
+            .expect("checkout resumes after maintenance");
+        reader.join().expect("reader thread completes");
     }
 }

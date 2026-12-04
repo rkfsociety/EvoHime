@@ -322,7 +322,7 @@ pub mod core_journal_ambient;
 mod core_lifecycle;
 pub use core_lifecycle::{
     attach_permission_audit_sink, spawn_ambient_retention, spawn_approval_gc,
-    spawn_model_provenance_retention, spawn_receipt_retention,
+    spawn_model_provenance_retention, spawn_receipt_retention, spawn_workspace_index_maintenance,
 };
 mod core_agent;
 pub(crate) use core_agent::*;

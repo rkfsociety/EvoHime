@@ -455,6 +455,7 @@ fn atomic_swap_database(
         fs::rename(replacement, &database_path)?;
         let reopened = reopen_connection(&database_path)?;
         validate_sqlite_connection(&reopened, expected_schema)?;
+        crate::workspace_index_usage_store::install_schema(&reopened)?;
         database.connection = reopened;
         // Cleanup is deliberately best-effort after the new connection has
         // been validated. A cleanup failure must not roll back a valid swap
