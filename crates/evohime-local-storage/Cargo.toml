@@ -12,7 +12,7 @@ evohime-context-budget = { path = "../context-budget" }
 evohime-listener-contract = { path = "../evohime-listener-contract" }
 evohime-receipts = { path = "../evohime-receipts" }
 evohime-model-provenance = { path = "../evohime-model-provenance" }
-rusqlite = { version = "0.43", features = ["backup", "bundled", "fallible_uint"] }
+rusqlite = { version = "0.43", features = ["backup", "bundled", "fallible_uint", "hooks", "limits"] }
 serde = { workspace = true }
 thiserror = { workspace = true }
 serde_json = { workspace = true }

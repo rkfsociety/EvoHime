@@ -263,7 +263,7 @@ pub enum ToolPreflightDecision {
 /// the expected declared surface. A test asserts equality with the actual
 /// bootstrap result, so updating `bootstrap` without this constant fails the
 /// test suite.
-pub const BUILTIN_TOOL_COUNT: usize = 98;
+pub const BUILTIN_TOOL_COUNT: usize = 100;
 
 const DRY_RUN_TOOLS: &[&str] = &[
     "write",
@@ -403,6 +403,12 @@ impl ToolRegistry {
             description: tools::filesystem::DESCRIPTION,
             permissions: tools::filesystem::PERMISSIONS,
             timeout: tools::filesystem::TIMEOUT,
+        });
+        registry.register(ToolDefinition {
+            name: tools::sqlite_inspect::NAME,
+            description: tools::sqlite_inspect::DESCRIPTION,
+            permissions: tools::sqlite_inspect::PERMISSIONS,
+            timeout: tools::sqlite_inspect::TIMEOUT,
         });
         registry.register(ToolDefinition {
             name: tools::write::NAME,
@@ -849,6 +855,12 @@ impl ToolRegistry {
             permissions: tools::archive::LIST_PERMISSIONS,
             timeout: tools::archive::LIST_TIMEOUT,
         });
+        registry.register(ToolDefinition {
+            name: tools::archive::READ_NAME,
+            description: tools::archive::READ_DESCRIPTION,
+            permissions: tools::archive::READ_PERMISSIONS,
+            timeout: tools::archive::READ_TIMEOUT,
+        });
 
         // ======== Logs Operations ========
         registry.register(ToolDefinition {
@@ -1257,6 +1269,9 @@ impl ToolRegistry {
             | tools::workflow::STATUS_NAME
             | tools::workflow::CANCEL_NAME => tools::workflow::execute(ctx, input).await,
             tools::filesystem::NAME => tools::filesystem::execute(ctx, input).await,
+            tools::sqlite_inspect::NAME => Err(ToolError::Execution(
+                "sqlite_inspect is dispatched by the Core read-only database boundary".into(),
+            )),
             tools::write::NAME => tools::write::execute(ctx, input).await,
             tools::patch::NAME => tools::patch::execute(ctx, input).await,
             tools::search::NAME => tools::search::execute(ctx, input).await,
@@ -1393,6 +1408,7 @@ impl ToolRegistry {
             tools::archive::CREATE_NAME => tools::archive::create(ctx, input).await,
             tools::archive::EXTRACT_NAME => tools::archive::extract(ctx, input).await,
             tools::archive::LIST_NAME => tools::archive::list(ctx, input).await,
+            tools::archive::READ_NAME => tools::archive::read_entry(ctx, input).await,
 
             // Logs Operations
             tools::logs::TAIL_NAME => tools::logs::tail(ctx, input).await,

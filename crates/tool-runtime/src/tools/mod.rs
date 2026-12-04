@@ -42,6 +42,8 @@ pub mod search;
 pub mod self_development;
 /// Policy-bound direct program execution.
 pub mod shell;
+/// Read-only SQLite database inspection input and catalog contract.
+pub mod sqlite_inspect;
 /// Core-owned durable workflow orchestration entry points.
 pub mod workflow;
 /// Revision-safe workspace file writing.

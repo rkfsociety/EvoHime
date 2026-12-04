@@ -452,6 +452,17 @@ const CROSS_LINGUAL_PREFIXES: &[(&str, &[&str])] = &[
     ("скопир", &["copy", "file_copy"]),
     ("размер", &["stat", "metadata", "file_stat"]),
     ("метадан", &["stat", "metadata", "file_stat"]),
+    (
+        "sqlite",
+        &["sqlite", "database", "inspect", "sqlite_inspect"],
+    ),
+    (
+        "database",
+        &["sqlite", "database", "inspect", "sqlite_inspect"],
+    ),
+    ("баз", &["sqlite", "database", "inspect", "sqlite_inspect"]),
+    ("таблиц", &["table", "schema", "sqlite_inspect"]),
+    ("sql", &["query", "sqlite_inspect"]),
     // Git
     ("гит", &["git", "repository"]),
     ("репозитор", &["git", "repository"]),
@@ -598,12 +609,15 @@ const CROSS_LINGUAL_PREFIXES: &[(&str, &[&str])] = &[
             "archive_create",
             "archive_extract",
             "archive_list",
+            "archive_read",
         ],
     ),
     ("упак", &["archive", "create", "zip", "archive_create"]),
     ("сжа", &["archive", "create", "archive_create"]),
     ("сожм", &["archive", "create", "archive_create"]),
     ("распак", &["archive", "extract", "archive_extract"]),
+    ("прочитай архив", &["archive", "entry", "archive_read"]),
+    ("содержимое архива", &["archive", "entry", "archive_read"]),
     (
         "извлек",
         &["archive", "extract", "browser_extract", "archive_extract"],
@@ -811,6 +825,11 @@ mod tests {
                 manifest("archive_create", "Create a tar.gz or zip archive"),
                 manifest("archive_extract", "Extract a tar.gz or zip archive"),
                 manifest("archive_list", "List contents of an archive"),
+                manifest("archive_read", "Read a bounded entry range from an archive"),
+                manifest(
+                    "sqlite_inspect",
+                    "Inspect SQLite tables and read-only queries",
+                ),
                 manifest("browser_extract", "Extract text from a web page"),
                 manifest(
                     "browser_open_page",
@@ -859,6 +878,8 @@ mod tests {
 
         let cases = [
             ("прочитай файл конфига", "read"),
+            ("покажи таблицы базы данных", "sqlite_inspect"),
+            ("прочитай файл внутри архива", "archive_read"),
             ("покажи содержимое папки", "list_dir"),
             ("найди все rust-файлы", "glob"),
             ("найди функцию в коде", "grep"),

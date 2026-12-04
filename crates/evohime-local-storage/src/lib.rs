@@ -107,6 +107,8 @@ pub mod durable_remote_task_bridge_store;
 mod event_export;
 mod event_store;
 mod event_trigger_runtime_store;
+/// Bounded read-only inspection for user-provided SQLite databases.
+pub mod sqlite_inspection;
 /// Core-facing persistence operations for event-trigger definitions and redacted event history.
 pub use event_trigger_runtime_store::{
     definition_owner_scope as event_trigger_definition_owner_scope,

@@ -35,6 +35,11 @@ write             {"path":"docs/new.md","content":"..."}
 edit              {"path":"a/b.rs","patch":"--- a/...","expected_hash":"<hash>"}
 mkdir             {"path":"docs/new-dir"}
 file_stat         {"path":"docs/README.md"}
+archive_list      {"archive":"backup.zip"}
+archive_read      {"archive":"backup.zip","entry":"logs/app.jsonl","offset_bytes":0,"limit_bytes":32768}
+sqlite_inspect    {"path":"data/events.db","action":"tables"}
+sqlite_inspect    {"path":"data/events.db","action":"schema","table":"runs"}
+sqlite_inspect    {"path":"data/events.db","action":"query","query":"SELECT status, count(*) AS n FROM runs GROUP BY status","limit":50}
 file_move         {"from":"a.txt","to":"b.txt","expected_hash":"<hash>"}
 file_copy         {"from":"a.txt","to":"b.txt","expected_hash":"<hash>"}
 file_delete       {"path":"a.txt","expected_hash":"<hash>"}
@@ -92,6 +97,22 @@ provider-запрос без преобразований.
 `query`, строку или массив в `glob`, и флаг `regex`. Поиск литеральный по
 умолчанию: без ripgrep `regex: true` возвращает `InvalidInput`, поэтому для
 регулярных выражений проверяй наличие `rg` заранее.
+
+`sqlite_inspect` открывает только workspace SQLite-файлы для чтения. Сначала
+используй `action:"tables"`, затем `schema` или `query` с обычным `SELECT`.
+SQLite запрещает запись и `ATTACH`, запрос ограничен 8 секундами, 100 строками
+и 256 КиБ результата; большие BLOB показываются только размером и коротким
+hex-префиксом. Для размера большого BLOB запрашивай `length(column)` и
+выбирай только нужные поля.
+
+`archive_read` читает выбранную запись ZIP/TAR порциями без распаковки всего
+архива. Возьми точное имя из `archive_list`; следующую порцию начинай с
+`next_offset_bytes`. Один вызов возвращает не более 64 КиБ, поиск позиции и
+чтение ограничены бюджетом 64 МиБ. TAR.GZ может потребовать последовательного
+прохода через предыдущие записи, поэтому дальние позиции могут не попасть в
+бюджет одного вызова. Читалка принимает не более 4096 записей и ZIP-индекс до
+8 МиБ; ZIP64 пока не поддерживается. Текст возвращается в UTF-8, бинарный
+фрагмент — в base64; чтение не создаёт распакованных файлов.
 
 `run_script` запускает скрипт-файл из воркспейса интерпретатором из
 allow-list: `powershell` (pwsh с fallback на powershell), `python` или

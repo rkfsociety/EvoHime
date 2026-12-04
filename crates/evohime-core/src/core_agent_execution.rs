@@ -20,6 +20,9 @@ const SUBAGENT_TOOL_ALLOWLIST: &[&str] = &[
     "list_dir",
     "grep",
     "file_stat",
+    "sqlite_inspect",
+    "archive_list",
+    "archive_read",
     "git_status",
     "git_diff",
     "git_log",
@@ -81,6 +84,7 @@ fn hive_project_tool_permission(
     }
     use evohime_permissions::Permission;
     let denied = match tool_name {
+        "sqlite_inspect" | "archive_list" | "archive_read" => !permissions.read,
         "write"
         | "edit"
         | "file_delete"
@@ -130,7 +134,9 @@ fn hive_project_tool_permission(
         | "file_copy"
         | "mkdir"
         | "eva_workspace_write_file" => Permission::FilesystemWrite,
-        "eva_workspace_read_file" => Permission::FilesystemRead,
+        "eva_workspace_read_file" | "sqlite_inspect" | "archive_list" | "archive_read" => {
+            Permission::FilesystemRead
+        }
         "eva_workspace_git_status" | "eva_workspace_git_diff" => Permission::GitRead,
         "bash" | "run_script" | "eva_workspace_run_command" => Permission::ShellExecute,
         "cargo_fmt" => Permission::FilesystemWrite,
@@ -150,7 +156,15 @@ fn check_cross_project_path_isolation(
     let Some(obj) = input.as_object() else {
         return Ok(());
     };
-    for key in ["path", "source", "destination", "root", "directory", "cwd"] {
+    for key in [
+        "path",
+        "archive",
+        "source",
+        "destination",
+        "root",
+        "directory",
+        "cwd",
+    ] {
         let Some(raw) = obj.get(key).and_then(serde_json::Value::as_str) else {
             continue;
         };
@@ -264,14 +278,20 @@ fn workspace_file_revision_key(path: &str) -> Option<String> {
 /// back to the workspace root node for calls without a path (git/shell).
 fn file_gate_target(tool_name: &str, input: &serde_json::Value) -> Option<(String, String)> {
     let access_kind = match tool_name {
-        "read" | "list_dir" | "glob" | "grep" | "file_stat" => "read",
+        "read" | "list_dir" | "glob" | "grep" | "file_stat" | "sqlite_inspect" | "archive_list"
+        | "archive_read" => "read",
         "write" | "edit" | "file_delete" | "file_move" | "file_copy" => "write",
         "git_status" | "git_diff" | "git_log" => "read",
         "bash" | "run_script" => "exec",
         _ => return None,
     };
+    let path_key = if matches!(tool_name, "archive_read" | "archive_list") {
+        "archive"
+    } else {
+        "path"
+    };
     let path = input
-        .get("path")
+        .get(path_key)
         .and_then(serde_json::Value::as_str)
         .map(str::trim)
         .filter(|path| !path.is_empty() && *path != ".")
@@ -3390,6 +3410,9 @@ impl ToolAgent {
                             | "glob"
                             | "grep"
                             | "file_stat"
+                            | "sqlite_inspect"
+                            | "archive_list"
+                            | "archive_read"
                             | "git_status"
                             | "git_diff"
                             | "git_log"
@@ -4002,8 +4025,7 @@ impl ToolAgent {
                                                 }
                                             }
                                             let outcome = match self
-                                                .tools
-                                                .execute_after_durable_approval(
+                                                .execute_tool_after_approval(
                                                     &context,
                                                     &tool,
                                                     input,
@@ -4098,7 +4120,10 @@ impl ToolAgent {
                     research_observations += 1;
                     research_has_overview |=
                         matches!(call.name.as_str(), TOOL_LIST_DIR | TOOL_GLOB);
-                    research_has_content |= matches!(call.name.as_str(), TOOL_READ | TOOL_GREP);
+                    research_has_content |= matches!(
+                        call.name.as_str(),
+                        TOOL_READ | TOOL_GREP | "sqlite_inspect" | "archive_read"
+                    );
                     research_has_search |= call.name == TOOL_GREP;
                 }
                 if call.name == evohime_tool_runtime::agent::HIVE_DELEGATE_NAME && outcome.ok {
@@ -4654,6 +4679,9 @@ mod tests {
             "list_dir",
             "grep",
             "file_stat",
+            "sqlite_inspect",
+            "archive_list",
+            "archive_read",
             "git_status",
             "git_diff",
             "git_log",
@@ -4689,6 +4717,24 @@ mod tests {
     }
 
     #[test]
+    fn new_read_tools_use_the_correct_hive_file_gate_paths() {
+        assert_eq!(
+            file_gate_target(
+                "sqlite_inspect",
+                &serde_json::json!({"path":"data/events.sqlite"})
+            ),
+            Some(("data/events.sqlite".into(), "read".into()))
+        );
+        assert_eq!(
+            file_gate_target(
+                "archive_read",
+                &serde_json::json!({"archive":"backups/large.zip","entry":"logs/app.jsonl"})
+            ),
+            Some(("backups/large.zip".into(), "read".into()))
+        );
+    }
+
+    #[test]
     fn project_permissions_gate_each_mutation_category() {
         let permissions = crate::hive_settings::HiveProjectPermissions::default();
         assert!(hive_project_read_allowed(permissions, true));
@@ -4719,6 +4765,25 @@ mod tests {
         assert_eq!(
             hive_project_tool_permission("git_status", permissions, true),
             None
+        );
+        assert_eq!(
+            hive_project_tool_permission("sqlite_inspect", permissions, true),
+            None
+        );
+        assert_eq!(
+            hive_project_tool_permission("archive_read", permissions, true),
+            None
+        );
+        assert_eq!(
+            hive_project_tool_permission(
+                "sqlite_inspect",
+                crate::hive_settings::HiveProjectPermissions {
+                    read: false,
+                    ..permissions
+                },
+                true
+            ),
+            Some(Permission::FilesystemRead)
         );
         assert_eq!(
             hive_project_tool_permission("git_push", permissions, false),

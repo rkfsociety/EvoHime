@@ -73,6 +73,7 @@ pub fn builtin_input_schema(tool_id: &str) -> Value {
         // Declared kernel surface keeps one source of truth: the tool module
         // owns the schema, and the manifest derives it instead of a stub.
         "run_analysis" => crate::tools::analysis::input_schema(),
+        "sqlite_inspect" => crate::tools::sqlite_inspect::input_schema(),
         "eva_workspace_read_file" => object(
             serde_json::json!({"path":string("Path relative to the project self-development workspace")}),
             &["path"],
@@ -514,6 +515,10 @@ pub fn builtin_input_schema(tool_id: &str) -> Value {
             serde_json::json!({"archive":string("Workspace archive path")}),
             &["archive"],
         ),
+        "archive_read" => object(
+            serde_json::json!({"archive":string("Workspace ZIP, TAR, TAR.GZ, or TGZ path"),"entry":{"type":"string","maxLength":4096,"description":"Exact entry path returned by archive_list"},"offset_bytes":{"type":"integer","minimum":0,"description":"Byte offset in the entry (default 0)"},"limit_bytes":{"type":"integer","minimum":1,"maximum":65536,"description":"Maximum entry bytes returned (default 32768)"}}),
+            &["archive", "entry"],
+        ),
         // Retired raw CDP names stay registered for diagnostics only: the
         // executor always fails closed with `legacy_disabled`, and the typed
         // Core IPC browser surface is the supported path.
@@ -751,6 +756,35 @@ mod tests {
             protocol_version: "1".into(),
         }
     }
+
+    #[test]
+    fn bounded_sqlite_and_archive_read_schemas_are_closed() {
+        let sqlite = builtin_input_schema("sqlite_inspect");
+        assert_eq!(sqlite["additionalProperties"], Value::Bool(false));
+        assert_eq!(sqlite["required"], serde_json::json!(["path", "action"]));
+        let sqlite_validator = jsonschema::validator_for(&sqlite).expect("SQLite schema");
+        assert!(sqlite_validator
+            .validate(&serde_json::json!({"path":"data.sqlite","action":"tables"}))
+            .is_ok());
+        assert!(sqlite_validator
+            .validate(&serde_json::json!({"path":"data.sqlite","action":"query","query":"SELECT 1","limit":100}))
+            .is_ok());
+        assert!(sqlite_validator
+            .validate(&serde_json::json!({"path":"data.sqlite","action":"query","query":"SELECT 1","limit":101}))
+            .is_err());
+
+        let archive = builtin_input_schema("archive_read");
+        assert_eq!(archive["additionalProperties"], Value::Bool(false));
+        assert_eq!(archive["required"], serde_json::json!(["archive", "entry"]));
+        let archive_validator = jsonschema::validator_for(&archive).expect("archive read schema");
+        assert!(archive_validator
+            .validate(&serde_json::json!({"archive":"backup.zip","entry":"docs/readme.txt","offset_bytes":0,"limit_bytes":65536}))
+            .is_ok());
+        assert!(archive_validator
+            .validate(&serde_json::json!({"archive":"backup.zip","entry":"docs/readme.txt","limit_bytes":65537}))
+            .is_err());
+    }
+
     #[test]
     fn round_trip_and_hash_are_stable() {
         let m = manifest();

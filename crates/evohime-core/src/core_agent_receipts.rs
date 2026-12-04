@@ -338,6 +338,9 @@ impl ToolAgent {
                         | TOOL_LIST_DIR
                         | TOOL_GLOB
                         | TOOL_GREP
+                        | "sqlite_inspect"
+                        | "archive_list"
+                        | "archive_read"
                         | "file_stat"
                         | "git_status"
                         | "git_diff"
@@ -351,8 +354,7 @@ impl ToolAgent {
                         self.receipt_sampling_decision(candidate_id, name).await
                     {
                         let result = self
-                            .tools
-                            .execute_with_cancellation(context, name, input.clone(), cancellation)
+                            .execute_tool_effect(context, name, input.clone(), cancellation)
                             .await;
                         if result.is_ok() {
                             self.receipt_unsampled_marker(
@@ -398,8 +400,7 @@ impl ToolAgent {
                     .await
                     .map_err(evohime_tool_runtime::ToolError::Execution)?;
                 let result = self
-                    .tools
-                    .execute_with_cancellation(context, name, input, cancellation)
+                    .execute_tool_effect(context, name, input, cancellation)
                     .await;
                 if let Some(request) = request {
                     if matches!(
@@ -421,6 +422,38 @@ impl ToolAgent {
                 }
                 result
             }
+        }
+    }
+
+    pub(super) async fn execute_tool_effect(
+        &self,
+        context: &ToolContext,
+        name: &str,
+        input: serde_json::Value,
+        cancellation: CancellationToken,
+    ) -> Result<evohime_tool_runtime::ToolResult, evohime_tool_runtime::ToolError> {
+        if name == evohime_tool_runtime::tools::sqlite_inspect::NAME {
+            crate::sqlite_inspection_tool::execute(context, input, cancellation).await
+        } else {
+            self.tools
+                .execute_with_cancellation(context, name, input, cancellation)
+                .await
+        }
+    }
+
+    pub(super) async fn execute_tool_after_approval(
+        &self,
+        context: &ToolContext,
+        name: &str,
+        input: serde_json::Value,
+        cancellation: CancellationToken,
+    ) -> Result<evohime_tool_runtime::ToolResult, evohime_tool_runtime::ToolError> {
+        if name == evohime_tool_runtime::tools::sqlite_inspect::NAME {
+            crate::sqlite_inspection_tool::execute(context, input, cancellation).await
+        } else {
+            self.tools
+                .execute_after_durable_approval(context, name, input, cancellation)
+                .await
         }
     }
 

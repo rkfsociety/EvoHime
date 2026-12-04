@@ -2,7 +2,7 @@ use crate::{ToolContext, ToolError, ToolResult};
 use evohime_permissions::Permission;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use std::io::{self, Read};
+use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
@@ -453,9 +453,33 @@ pub const LIST_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_LIST_STDOUT_BYTES: usize = 1024 * 1024;
 const MAX_LIST_STDERR_BYTES: usize = 64 * 1024;
 
+/// Registry identifier for reading one bounded range from an archive entry.
+pub const READ_NAME: &str = "archive_read";
+/// Catalog summary for bounded archive entry reads.
+pub const READ_DESCRIPTION: &str =
+    "Read a bounded byte range from one ZIP or TAR archive entry without extracting the archive";
+/// Permission required to read an archive entry.
+pub const READ_PERMISSIONS: &[Permission] = &[Permission::FilesystemRead];
+/// Maximum runtime for one archive entry read.
+pub const READ_TIMEOUT: Duration = Duration::from_secs(30);
+const MAX_ENTRY_RANGE_BYTES: usize = 64 * 1024;
+const MAX_ENTRY_SCAN_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_ZIP_DIRECTORY_BYTES: u64 = 8 * 1024 * 1024;
+
 #[derive(Debug, Deserialize)]
 struct ListInput {
     archive: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReadInput {
+    archive: String,
+    entry: String,
+    #[serde(default, deserialize_with = "super::deserialize_optional_usize")]
+    offset_bytes: Option<usize>,
+    #[serde(default, deserialize_with = "super::deserialize_optional_usize")]
+    limit_bytes: Option<usize>,
 }
 
 /// Lists bounded metadata for entries in a workspace archive.
@@ -505,6 +529,286 @@ pub async fn list(ctx: &ToolContext, input: Value) -> Result<ToolResult, ToolErr
             "entries": stdout.lines().collect::<Vec<_>>()
         }),
     })
+}
+
+/// Reads a byte range from one archive entry without extracting other entries.
+///
+/// ZIP, TAR, and gzip-compressed TAR archives are supported. Each call returns
+/// at most 64 KiB and scans at most 64 MiB of uncompressed archive data.
+///
+/// # Errors
+///
+/// Returns [`ToolError`] for invalid paths, unsupported archives, missing
+/// entries, scan limits, corrupt archive data, or I/O errors.
+pub async fn read_entry(ctx: &ToolContext, input: Value) -> Result<ToolResult, ToolError> {
+    use base64::Engine;
+
+    let opts: ReadInput =
+        serde_json::from_value(input).map_err(|error| ToolError::InvalidInput {
+            tool: READ_NAME.to_string(),
+            message: error.to_string(),
+        })?;
+    if opts.archive.trim().is_empty() || opts.entry.trim().is_empty() || opts.entry.len() > 4096 {
+        return Err(ToolError::InvalidInput {
+            tool: READ_NAME.into(),
+            message: "archive and entry are required; entry must be at most 4096 bytes".into(),
+        });
+    }
+    let offset = opts.offset_bytes.unwrap_or(0);
+    let limit = opts
+        .limit_bytes
+        .unwrap_or(32 * 1024)
+        .clamp(1, MAX_ENTRY_RANGE_BYTES);
+    let range_end = offset
+        .checked_add(limit)
+        .ok_or_else(|| ToolError::InvalidInput {
+            tool: READ_NAME.into(),
+            message: "offset_bytes plus limit_bytes overflows".into(),
+        })?;
+    if range_end as u64 > MAX_ENTRY_SCAN_BYTES {
+        return Err(ToolError::InvalidInput {
+            tool: READ_NAME.into(),
+            message: "requested range exceeds the 64 MiB scan budget; start from a smaller offset"
+                .into(),
+        });
+    }
+
+    let archive = ctx
+        .sandbox()?
+        .resolve_existing_for_tool(&opts.archive, READ_NAME)?;
+    let archive_for_worker = archive.clone();
+    let entry_name = opts.entry.clone();
+    let range = tokio::task::spawn_blocking(move || {
+        read_archive_entry(&archive_for_worker, &entry_name, offset, limit)
+    })
+    .await
+    .map_err(|error| ToolError::Execution(format!("archive read worker failed: {error}")))?
+    .map_err(|error| ToolError::Execution(format!("archive read failed: {error}")))?;
+
+    let (content, encoding) = match std::str::from_utf8(&range.bytes) {
+        Ok(text) => (text.to_owned(), "utf-8"),
+        Err(_) => (
+            base64::engine::general_purpose::STANDARD.encode(&range.bytes),
+            "base64",
+        ),
+    };
+    let next_offset = (offset as u64).saturating_add(range.bytes.len() as u64);
+    let structured = json!({
+        "archive": opts.archive,
+        "entry": opts.entry,
+        "entry_size_bytes": range.entry_size,
+        "offset_bytes": offset,
+        "returned_bytes": range.bytes.len(),
+        "next_offset_bytes": next_offset,
+        "truncated": next_offset < range.entry_size,
+        "encoding": encoding,
+        "content": content
+    });
+    Ok(ToolResult {
+        output: structured.to_string(),
+        structured,
+    })
+}
+
+struct ArchiveEntryRange {
+    bytes: Vec<u8>,
+    entry_size: u64,
+}
+
+fn read_archive_entry(
+    archive_path: &Path,
+    entry_name: &str,
+    offset: usize,
+    limit: usize,
+) -> io::Result<ArchiveEntryRange> {
+    let name = archive_path
+        .file_name()
+        .map(|name| name.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    if name.ends_with(".zip") {
+        validate_zip_directory(archive_path)?;
+        let file = std::fs::File::open(archive_path)?;
+        let mut archive = zip::ZipArchive::new(file)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        if archive.len() > MAX_ARCHIVE_ENTRIES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "archive contains too many entries",
+            ));
+        }
+        let mut entry = archive
+            .by_name(entry_name)
+            .map_err(|error| io::Error::new(io::ErrorKind::NotFound, error))?;
+        let entry_size = entry.size();
+        read_entry_range(&mut entry, entry_size, offset, limit)
+    } else if name.ends_with(".tar")
+        || name.ends_with(".tar.gz")
+        || name.ends_with(".tgz")
+        || name.ends_with(".gz")
+    {
+        let file = std::fs::File::open(archive_path)?;
+        let reader: Box<dyn Read> = if name.ends_with(".gz") || name.ends_with(".tgz") {
+            Box::new(flate2::read::GzDecoder::new(file))
+        } else {
+            Box::new(file)
+        };
+        let mut archive = tar::Archive::new(reader);
+        let mut scanned = 0_u64;
+        for (index, entry) in archive.entries()?.enumerate() {
+            if index >= MAX_ARCHIVE_ENTRIES {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "archive contains too many entries",
+                ));
+            }
+            let mut entry = entry?;
+            let size = entry.size();
+            let path = entry.path()?.to_string_lossy().replace('\\', "/");
+            if path == entry_name {
+                let remaining = size.saturating_sub(offset as u64);
+                let requested_scan = (limit as u64).min(remaining);
+                if scanned
+                    .saturating_add(offset as u64)
+                    .saturating_add(requested_scan)
+                    > MAX_ENTRY_SCAN_BYTES
+                {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "archive entry is beyond the 64 MiB scan budget",
+                    ));
+                }
+                return read_entry_range(&mut entry, size, offset, limit);
+            }
+            scanned = scanned.saturating_add(size);
+            if scanned > MAX_ENTRY_SCAN_BYTES {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "archive entry is beyond the 64 MiB scan budget",
+                ));
+            }
+        }
+        Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "archive entry was not found",
+        ))
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "unsupported archive type; expected .zip, .tar, .tar.gz, or .tgz",
+        ))
+    }
+}
+
+fn validate_zip_directory(archive_path: &Path) -> io::Result<()> {
+    const EOCD_SIGNATURE: &[u8; 4] = b"PK\x05\x06";
+    const EOCD_FIXED_BYTES: usize = 22;
+    const MAX_EOCD_SEARCH_BYTES: usize = EOCD_FIXED_BYTES + u16::MAX as usize;
+
+    let mut file = std::fs::File::open(archive_path)?;
+    let file_len = file.metadata()?.len();
+    let tail_len = file_len.min(MAX_EOCD_SEARCH_BYTES as u64) as usize;
+    if tail_len < EOCD_FIXED_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "ZIP end-of-directory record is missing",
+        ));
+    }
+    file.seek(SeekFrom::End(-(tail_len as i64)))?;
+    let mut tail = vec![0; tail_len];
+    file.read_exact(&mut tail)?;
+
+    let eocd_index = tail
+        .windows(4)
+        .enumerate()
+        .rev()
+        .find_map(|(index, bytes)| {
+            if bytes != EOCD_SIGNATURE || index + EOCD_FIXED_BYTES > tail.len() {
+                return None;
+            }
+            let comment_len = u16::from_le_bytes([tail[index + 20], tail[index + 21]]) as usize;
+            (index + EOCD_FIXED_BYTES + comment_len == tail.len()).then_some(index)
+        })
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "ZIP end-of-directory record is missing or malformed",
+            )
+        })?;
+    let eocd_offset = file_len.saturating_sub(tail_len as u64) + eocd_index as u64;
+    let record = &tail[eocd_index..];
+    let disk_number = u16::from_le_bytes([record[4], record[5]]);
+    let directory_disk = u16::from_le_bytes([record[6], record[7]]);
+    let disk_entries = u16::from_le_bytes([record[8], record[9]]);
+    let total_entries = u16::from_le_bytes([record[10], record[11]]);
+    let directory_size = u32::from_le_bytes([record[12], record[13], record[14], record[15]]);
+    let directory_offset = u32::from_le_bytes([record[16], record[17], record[18], record[19]]);
+
+    if disk_number != 0 || directory_disk != 0 || disk_entries != total_entries {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "multi-disk ZIP archives are not supported",
+        ));
+    }
+    if total_entries == u16::MAX || directory_size == u32::MAX || directory_offset == u32::MAX {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "ZIP64 directory metadata exceeds the bounded reader format",
+        ));
+    }
+    if total_entries as usize > MAX_ARCHIVE_ENTRIES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "archive contains too many entries",
+        ));
+    }
+    if directory_size as u64 > MAX_ZIP_DIRECTORY_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "ZIP central directory exceeds 8 MiB",
+        ));
+    }
+    if (directory_offset as u64).saturating_add(directory_size as u64) > eocd_offset {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "ZIP central directory is outside the archive bounds",
+        ));
+    }
+    Ok(())
+}
+
+fn read_entry_range(
+    reader: &mut impl Read,
+    entry_size: u64,
+    offset: usize,
+    limit: usize,
+) -> io::Result<ArchiveEntryRange> {
+    if offset as u64 > entry_size {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "offset_bytes is past the end of the archive entry",
+        ));
+    }
+    if offset > 0 {
+        let skipped = io::copy(&mut reader.by_ref().take(offset as u64), &mut io::sink())?;
+        if skipped != offset as u64 {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "archive entry ended before offset_bytes",
+            ));
+        }
+    }
+    let available = entry_size.saturating_sub(offset as u64).min(limit as u64) as usize;
+    let mut bytes = vec![0; available];
+    let mut filled = 0;
+    while filled < bytes.len() {
+        let read = reader.read(&mut bytes[filled..])?;
+        if read == 0 {
+            break;
+        }
+        filled += read;
+    }
+    bytes.truncate(filled);
+    Ok(ArchiveEntryRange { bytes, entry_size })
 }
 
 struct BoundedCommandOutput {
@@ -660,6 +964,53 @@ mod tests {
             .unwrap();
         writer_task.await.unwrap();
         assert_eq!(output.len(), MAX_LIST_STDOUT_BYTES + 1);
+    }
+
+    #[test]
+    fn archive_entry_reader_returns_only_the_requested_zip_range() {
+        let dir = tempdir().expect("tempdir");
+        let archive_path = dir.path().join("large.zip");
+        let file = std_fs::File::create(&archive_path).expect("archive");
+        let mut writer = zip::ZipWriter::new(file);
+        writer
+            .start_file("docs/readme.txt", zip::write::SimpleFileOptions::default())
+            .expect("entry");
+        std::io::Write::write_all(&mut writer, b"hello from a large archive")
+            .expect("entry content");
+        writer.finish().expect("finish archive");
+
+        let range = read_archive_entry(&archive_path, "docs/readme.txt", 6, 4)
+            .expect("selected entry range should be readable");
+        assert_eq!(range.entry_size, 26);
+        assert_eq!(range.bytes, b"from");
+    }
+
+    #[test]
+    fn archive_entry_reader_reads_gzip_tar_without_extracting() {
+        use flate2::{write::GzEncoder, Compression};
+
+        let dir = tempdir().expect("tempdir");
+        let archive_path = dir.path().join("bundle.tar.gz");
+        let file = std_fs::File::create(&archive_path).expect("archive");
+        let encoder = GzEncoder::new(file, Compression::default());
+        let mut builder = tar::Builder::new(encoder);
+        let content = b"stream the chosen tar entry";
+        let mut header = tar::Header::new_gnu();
+        header.set_path("src/readme.txt").expect("entry path");
+        header.set_size(content.len() as u64);
+        header.set_cksum();
+        builder
+            .append(&header, std::io::Cursor::new(content))
+            .expect("entry");
+        builder
+            .into_inner()
+            .expect("tar finish")
+            .finish()
+            .expect("gzip finish");
+
+        let range = read_archive_entry(&archive_path, "src/readme.txt", 7, 6)
+            .expect("selected gzip tar entry range should be readable");
+        assert_eq!(range.bytes, b"the ch");
     }
 
     #[tokio::test]
