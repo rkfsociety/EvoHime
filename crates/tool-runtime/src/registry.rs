@@ -404,12 +404,27 @@ impl ToolRegistry {
             permissions: tools::filesystem::PERMISSIONS,
             timeout: tools::filesystem::TIMEOUT,
         });
-        registry.register(ToolDefinition {
-            name: tools::sqlite_inspect::NAME,
-            description: tools::sqlite_inspect::DESCRIPTION,
-            permissions: tools::sqlite_inspect::PERMISSIONS,
-            timeout: tools::sqlite_inspect::TIMEOUT,
-        });
+        for (name, description) in [
+            (
+                tools::sqlite_inspect::NAME,
+                tools::sqlite_inspect::DESCRIPTION,
+            ),
+            (
+                tools::sqlite_inspect::SCHEMA_NAME,
+                tools::sqlite_inspect::SCHEMA_DESCRIPTION,
+            ),
+            (
+                tools::sqlite_inspect::QUERY_NAME,
+                tools::sqlite_inspect::QUERY_DESCRIPTION,
+            ),
+        ] {
+            registry.register(ToolDefinition {
+                name,
+                description,
+                permissions: tools::sqlite_inspect::PERMISSIONS,
+                timeout: tools::sqlite_inspect::TIMEOUT,
+            });
+        }
         registry.register(ToolDefinition {
             name: tools::write::NAME,
             description: tools::write::DESCRIPTION,
@@ -1269,8 +1284,11 @@ impl ToolRegistry {
             | tools::workflow::STATUS_NAME
             | tools::workflow::CANCEL_NAME => tools::workflow::execute(ctx, input).await,
             tools::filesystem::NAME => tools::filesystem::execute(ctx, input).await,
-            tools::sqlite_inspect::NAME => Err(ToolError::Execution(
-                "sqlite_inspect is dispatched by the Core read-only database boundary".into(),
+            tools::sqlite_inspect::NAME
+            | tools::sqlite_inspect::SCHEMA_NAME
+            | tools::sqlite_inspect::QUERY_NAME => Err(ToolError::Execution(
+                "SQLite inspection tools are dispatched by the Core read-only database boundary"
+                    .into(),
             )),
             tools::write::NAME => tools::write::execute(ctx, input).await,
             tools::patch::NAME => tools::patch::execute(ctx, input).await,

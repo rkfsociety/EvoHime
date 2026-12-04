@@ -21,6 +21,8 @@ const SUBAGENT_TOOL_ALLOWLIST: &[&str] = &[
     "grep",
     "file_stat",
     "sqlite_inspect",
+    "sqlite_schema",
+    "sqlite_query",
     "archive_list",
     "archive_read",
     "git_status",
@@ -84,7 +86,9 @@ fn hive_project_tool_permission(
     }
     use evohime_permissions::Permission;
     let denied = match tool_name {
-        "sqlite_inspect" | "archive_list" | "archive_read" => !permissions.read,
+        "sqlite_inspect" | "sqlite_schema" | "sqlite_query" | "archive_list" | "archive_read" => {
+            !permissions.read
+        }
         "write"
         | "edit"
         | "file_delete"
@@ -134,9 +138,12 @@ fn hive_project_tool_permission(
         | "file_copy"
         | "mkdir"
         | "eva_workspace_write_file" => Permission::FilesystemWrite,
-        "eva_workspace_read_file" | "sqlite_inspect" | "archive_list" | "archive_read" => {
-            Permission::FilesystemRead
-        }
+        "eva_workspace_read_file"
+        | "sqlite_inspect"
+        | "sqlite_schema"
+        | "sqlite_query"
+        | "archive_list"
+        | "archive_read" => Permission::FilesystemRead,
         "eva_workspace_git_status" | "eva_workspace_git_diff" => Permission::GitRead,
         "bash" | "run_script" | "eva_workspace_run_command" => Permission::ShellExecute,
         "cargo_fmt" => Permission::FilesystemWrite,
@@ -278,8 +285,8 @@ fn workspace_file_revision_key(path: &str) -> Option<String> {
 /// back to the workspace root node for calls without a path (git/shell).
 fn file_gate_target(tool_name: &str, input: &serde_json::Value) -> Option<(String, String)> {
     let access_kind = match tool_name {
-        "read" | "list_dir" | "glob" | "grep" | "file_stat" | "sqlite_inspect" | "archive_list"
-        | "archive_read" => "read",
+        "read" | "list_dir" | "glob" | "grep" | "file_stat" | "sqlite_inspect"
+        | "sqlite_schema" | "sqlite_query" | "archive_list" | "archive_read" => "read",
         "write" | "edit" | "file_delete" | "file_move" | "file_copy" => "write",
         "git_status" | "git_diff" | "git_log" => "read",
         "bash" | "run_script" => "exec",
@@ -3411,6 +3418,8 @@ impl ToolAgent {
                             | "grep"
                             | "file_stat"
                             | "sqlite_inspect"
+                            | "sqlite_schema"
+                            | "sqlite_query"
                             | "archive_list"
                             | "archive_read"
                             | "git_status"
@@ -4122,7 +4131,12 @@ impl ToolAgent {
                         matches!(call.name.as_str(), TOOL_LIST_DIR | TOOL_GLOB);
                     research_has_content |= matches!(
                         call.name.as_str(),
-                        TOOL_READ | TOOL_GREP | "sqlite_inspect" | "archive_read"
+                        TOOL_READ
+                            | TOOL_GREP
+                            | "sqlite_inspect"
+                            | "sqlite_schema"
+                            | "sqlite_query"
+                            | "archive_read"
                     );
                     research_has_search |= call.name == TOOL_GREP;
                 }
@@ -4680,6 +4694,8 @@ mod tests {
             "grep",
             "file_stat",
             "sqlite_inspect",
+            "sqlite_schema",
+            "sqlite_query",
             "archive_list",
             "archive_read",
             "git_status",
@@ -4721,6 +4737,8 @@ mod tests {
         assert_eq!(
             file_gate_target(
                 "sqlite_inspect",
+                "sqlite_schema",
+                "sqlite_query",
                 &serde_json::json!({"path":"data/events.sqlite"})
             ),
             Some(("data/events.sqlite".into(), "read".into()))
@@ -4768,6 +4786,8 @@ mod tests {
         );
         assert_eq!(
             hive_project_tool_permission("sqlite_inspect", permissions, true),
+            hive_project_tool_permission("sqlite_schema", permissions, true),
+            hive_project_tool_permission("sqlite_query", permissions, true),
             None
         );
         assert_eq!(
@@ -4777,6 +4797,8 @@ mod tests {
         assert_eq!(
             hive_project_tool_permission(
                 "sqlite_inspect",
+                "sqlite_schema",
+                "sqlite_query",
                 crate::hive_settings::HiveProjectPermissions {
                     read: false,
                     ..permissions

@@ -454,15 +454,42 @@ const CROSS_LINGUAL_PREFIXES: &[(&str, &[&str])] = &[
     ("метадан", &["stat", "metadata", "file_stat"]),
     (
         "sqlite",
-        &["sqlite", "database", "inspect", "sqlite_inspect"],
+        &[
+            "sqlite",
+            "database",
+            "inspect",
+            "sqlite_inspect",
+            "sqlite_schema",
+            "sqlite_query",
+        ],
     ),
     (
         "database",
-        &["sqlite", "database", "inspect", "sqlite_inspect"],
+        &[
+            "sqlite",
+            "database",
+            "inspect",
+            "sqlite_inspect",
+            "sqlite_schema",
+            "sqlite_query",
+        ],
     ),
-    ("баз", &["sqlite", "database", "inspect", "sqlite_inspect"]),
-    ("таблиц", &["table", "schema", "sqlite_inspect"]),
-    ("sql", &["query", "sqlite_inspect"]),
+    (
+        "баз",
+        &[
+            "sqlite",
+            "database",
+            "inspect",
+            "sqlite_inspect",
+            "sqlite_schema",
+            "sqlite_query",
+        ],
+    ),
+    (
+        "таблиц",
+        &["table", "schema", "sqlite_inspect", "sqlite_schema"],
+    ),
+    ("sql", &["query", "sqlite_query"]),
     // Git
     ("гит", &["git", "repository"]),
     ("репозитор", &["git", "repository"]),
@@ -826,10 +853,9 @@ mod tests {
                 manifest("archive_extract", "Extract a tar.gz or zip archive"),
                 manifest("archive_list", "List contents of an archive"),
                 manifest("archive_read", "Read a bounded entry range from an archive"),
-                manifest(
-                    "sqlite_inspect",
-                    "Inspect SQLite tables and read-only queries",
-                ),
+                manifest("sqlite_inspect", "List tables in a SQLite database"),
+                manifest("sqlite_schema", "Show one SQLite table definition"),
+                manifest("sqlite_query", "Run a bounded read-only SQLite query"),
                 manifest("browser_extract", "Extract text from a web page"),
                 manifest(
                     "browser_open_page",
@@ -879,6 +905,7 @@ mod tests {
         let cases = [
             ("прочитай файл конфига", "read"),
             ("покажи таблицы базы данных", "sqlite_inspect"),
+            ("выполни запрос к базе данных", "sqlite_query"),
             ("прочитай файл внутри архива", "archive_read"),
             ("покажи содержимое папки", "list_dir"),
             ("найди все rust-файлы", "glob"),

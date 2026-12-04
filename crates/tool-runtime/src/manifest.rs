@@ -73,7 +73,15 @@ pub fn builtin_input_schema(tool_id: &str) -> Value {
         // Declared kernel surface keeps one source of truth: the tool module
         // owns the schema, and the manifest derives it instead of a stub.
         "run_analysis" => crate::tools::analysis::input_schema(),
-        "sqlite_inspect" => crate::tools::sqlite_inspect::input_schema(),
+        "sqlite_inspect" => {
+            crate::tools::sqlite_inspect::input_schema(crate::tools::sqlite_inspect::Action::Tables)
+        }
+        "sqlite_schema" => {
+            crate::tools::sqlite_inspect::input_schema(crate::tools::sqlite_inspect::Action::Schema)
+        }
+        "sqlite_query" => {
+            crate::tools::sqlite_inspect::input_schema(crate::tools::sqlite_inspect::Action::Query)
+        }
         "eva_workspace_read_file" => object(
             serde_json::json!({"path":string("Path relative to the project self-development workspace")}),
             &["path"],
@@ -759,18 +767,29 @@ mod tests {
 
     #[test]
     fn bounded_sqlite_and_archive_read_schemas_are_closed() {
-        let sqlite = builtin_input_schema("sqlite_inspect");
-        assert_eq!(sqlite["additionalProperties"], Value::Bool(false));
-        assert_eq!(sqlite["required"], serde_json::json!(["path", "action"]));
-        let sqlite_validator = jsonschema::validator_for(&sqlite).expect("SQLite schema");
-        assert!(sqlite_validator
-            .validate(&serde_json::json!({"path":"data.sqlite","action":"tables"}))
+        let sqlite_tables = builtin_input_schema("sqlite_inspect");
+        assert_eq!(sqlite_tables["additionalProperties"], Value::Bool(false));
+        assert_eq!(sqlite_tables["required"], serde_json::json!(["path"]));
+        assert!(jsonschema::validator_for(&sqlite_tables)
+            .expect("SQLite tables schema")
+            .validate(&serde_json::json!({"path":"data.sqlite"}))
             .is_ok());
-        assert!(sqlite_validator
-            .validate(&serde_json::json!({"path":"data.sqlite","action":"query","query":"SELECT 1","limit":100}))
+
+        let sqlite_schema = builtin_input_schema("sqlite_schema");
+        assert_eq!(
+            sqlite_schema["required"],
+            serde_json::json!(["path", "table"])
+        );
+        assert!(sqlite_schema["properties"].get("action").is_none());
+
+        let sqlite_query = builtin_input_schema("sqlite_query");
+        let query_validator =
+            jsonschema::validator_for(&sqlite_query).expect("SQLite query schema");
+        assert!(query_validator
+            .validate(&serde_json::json!({"path":"data.sqlite","query":"SELECT 1","limit":100}))
             .is_ok());
-        assert!(sqlite_validator
-            .validate(&serde_json::json!({"path":"data.sqlite","action":"query","query":"SELECT 1","limit":101}))
+        assert!(query_validator
+            .validate(&serde_json::json!({"path":"data.sqlite","query":"SELECT 1","limit":101}))
             .is_err());
 
         let archive = builtin_input_schema("archive_read");

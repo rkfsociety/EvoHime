@@ -339,6 +339,8 @@ impl ToolAgent {
                         | TOOL_GLOB
                         | TOOL_GREP
                         | "sqlite_inspect"
+                        | "sqlite_schema"
+                        | "sqlite_query"
                         | "archive_list"
                         | "archive_read"
                         | "file_stat"
@@ -432,8 +434,13 @@ impl ToolAgent {
         input: serde_json::Value,
         cancellation: CancellationToken,
     ) -> Result<evohime_tool_runtime::ToolResult, evohime_tool_runtime::ToolError> {
-        if name == evohime_tool_runtime::sqlite_inspect::NAME {
-            crate::sqlite_inspection_tool::execute(context, input, cancellation).await
+        if matches!(
+            name,
+            evohime_tool_runtime::sqlite_inspect::NAME
+                | evohime_tool_runtime::sqlite_inspect::SCHEMA_NAME
+                | evohime_tool_runtime::sqlite_inspect::QUERY_NAME
+        ) {
+            crate::sqlite_inspection_tool::execute(context, name, input, cancellation).await
         } else {
             self.tools
                 .execute_with_cancellation(context, name, input, cancellation)
@@ -448,8 +455,13 @@ impl ToolAgent {
         input: serde_json::Value,
         cancellation: CancellationToken,
     ) -> Result<evohime_tool_runtime::ToolResult, evohime_tool_runtime::ToolError> {
-        if name == evohime_tool_runtime::sqlite_inspect::NAME {
-            crate::sqlite_inspection_tool::execute(context, input, cancellation).await
+        if matches!(
+            name,
+            evohime_tool_runtime::sqlite_inspect::NAME
+                | evohime_tool_runtime::sqlite_inspect::SCHEMA_NAME
+                | evohime_tool_runtime::sqlite_inspect::QUERY_NAME
+        ) {
+            crate::sqlite_inspection_tool::execute(context, name, input, cancellation).await
         } else {
             self.tools
                 .execute_after_durable_approval(context, name, input, cancellation)

@@ -370,6 +370,8 @@ fn bootstrap_registers_read() {
         "edit",
         "read",
         "sqlite_inspect",
+        "sqlite_schema",
+        "sqlite_query",
         "grep",
         "file_stat",
         "write",

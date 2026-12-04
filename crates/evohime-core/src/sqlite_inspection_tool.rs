@@ -11,16 +11,33 @@ use tokio_util::sync::CancellationToken;
 /// Executes a workspace-scoped SQLite inspection in a blocking worker.
 pub(crate) async fn execute(
     context: &ToolContext,
+    name: &str,
     value: Value,
     cancellation: CancellationToken,
 ) -> Result<ToolResult, ToolError> {
-    let input = evohime_tool_runtime::sqlite_inspect::parse_input(value)?;
+    let action = match name {
+        evohime_tool_runtime::sqlite_inspect::NAME => {
+            evohime_tool_runtime::sqlite_inspect::Action::Tables
+        }
+        evohime_tool_runtime::sqlite_inspect::SCHEMA_NAME => {
+            evohime_tool_runtime::sqlite_inspect::Action::Schema
+        }
+        evohime_tool_runtime::sqlite_inspect::QUERY_NAME => {
+            evohime_tool_runtime::sqlite_inspect::Action::Query
+        }
+        _ => {
+            return Err(ToolError::Execution(
+                "unknown SQLite inspection tool".into(),
+            ))
+        }
+    };
+    let input = evohime_tool_runtime::sqlite_inspect::parse_input(value, action)?;
     let path = context
         .sandbox()?
-        .resolve_existing_for_tool(&input.path, evohime_tool_runtime::sqlite_inspect::NAME)?;
+        .resolve_existing_for_tool(&input.path, name)?;
     let cancelled = Arc::new(AtomicBool::new(false));
     let worker_cancelled = Arc::clone(&cancelled);
-    let action = match input.action {
+    let action = match action {
         evohime_tool_runtime::sqlite_inspect::Action::Tables => "tables",
         evohime_tool_runtime::sqlite_inspect::Action::Schema => "schema",
         evohime_tool_runtime::sqlite_inspect::Action::Query => "query",
