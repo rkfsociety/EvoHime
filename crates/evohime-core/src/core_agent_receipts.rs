@@ -432,7 +432,7 @@ impl ToolAgent {
         input: serde_json::Value,
         cancellation: CancellationToken,
     ) -> Result<evohime_tool_runtime::ToolResult, evohime_tool_runtime::ToolError> {
-        if name == evohime_tool_runtime::tools::sqlite_inspect::NAME {
+        if name == evohime_tool_runtime::sqlite_inspect::NAME {
             crate::sqlite_inspection_tool::execute(context, input, cancellation).await
         } else {
             self.tools
@@ -448,7 +448,7 @@ impl ToolAgent {
         input: serde_json::Value,
         cancellation: CancellationToken,
     ) -> Result<evohime_tool_runtime::ToolResult, evohime_tool_runtime::ToolError> {
-        if name == evohime_tool_runtime::tools::sqlite_inspect::NAME {
+        if name == evohime_tool_runtime::sqlite_inspect::NAME {
             crate::sqlite_inspection_tool::execute(context, input, cancellation).await
         } else {
             self.tools
