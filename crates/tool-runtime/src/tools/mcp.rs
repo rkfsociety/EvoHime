@@ -10,7 +10,8 @@ pub const NAME: &str = "mcp_call";
 /// Registry identifier for reading configured MCP server tool catalogs.
 pub const DISCOVER_NAME: &str = "mcp_discover";
 /// Short user-facing summary shown in tool catalogs.
-pub const DESCRIPTION: &str = "Call a tool on a configured MCP server; first use mcp_discover to see its allowlisted tools";
+pub const DESCRIPTION: &str =
+    "Call a tool on a configured MCP server; first use mcp_discover to see its allowlisted tools";
 /// Short user-facing summary shown in tool catalogs.
 pub const DISCOVER_DESCRIPTION: &str = "List user-enabled tools on configured MCP servers";
 /// Permission required to call an MCP endpoint.
@@ -152,12 +153,11 @@ pub fn discover(
         max_tools: Option<usize>,
     }
 
-    let input: DiscoverInput = serde_json::from_value(value).map_err(|error| {
-        ToolError::InvalidInput {
+    let input: DiscoverInput =
+        serde_json::from_value(value).map_err(|error| ToolError::InvalidInput {
             tool: DISCOVER_NAME.to_string(),
             message: error.to_string(),
-        }
-    })?;
+        })?;
     let limit = input
         .max_tools
         .unwrap_or(MAX_DISCOVERED_TOOLS)
@@ -176,7 +176,12 @@ pub fn discover(
             continue;
         }
         let mut tools = Vec::new();
-        for tool in server.tools.iter().filter(|tool| tool.enabled).take(remaining) {
+        for tool in server
+            .tools
+            .iter()
+            .filter(|tool| tool.enabled)
+            .take(remaining)
+        {
             let schema_bytes = match serde_json::to_vec(&tool.input_schema) {
                 Ok(schema) if schema.len() <= MAX_DISCOVERED_SCHEMA_BYTES => schema,
                 _ => continue,
@@ -193,8 +198,8 @@ pub fn discover(
             }
             tools.push(serde_json::json!({
                 "name": tool.tool_name,
-                "title": truncate(&tool.title, 256),
-                "description": truncate(&tool.description, 1024),
+                "title": bounded_text(&tool.title, 256),
+                "description": bounded_text(&tool.description, 1024),
                 "input_schema": tool.input_schema,
             }));
             remaining = remaining.saturating_sub(1);
@@ -207,7 +212,7 @@ pub fn discover(
         if !tools.is_empty() {
             servers.push(serde_json::json!({
                 "server_id": server.server_id,
-                "display_name": truncate(&server.display_name, 256),
+                "display_name": bounded_text(&server.display_name, 256),
                 "tools": tools,
             }));
         }
@@ -243,7 +248,9 @@ pub fn validate_endpoint(value: &str) -> Result<Url, ToolError> {
     if url.scheme() != "https" && !is_local_http_override(&url) {
         return Err(ToolError::InvalidInput {
             tool: NAME.to_string(),
-            message: "MCP endpoint must use HTTPS; local HTTP requires the private-network override".into(),
+            message:
+                "MCP endpoint must use HTTPS; local HTTP requires the private-network override"
+                    .into(),
         });
     }
     if url.query().is_some() || url.fragment().is_some() {
@@ -287,9 +294,10 @@ pub async fn list_remote_tools(
                 truncate(&error.to_string())
             )));
         }
-        let result = response.body.get("result").ok_or_else(|| {
-            ToolError::Execution("mcp tools/list response has no result".into())
-        })?;
+        let result = response
+            .body
+            .get("result")
+            .ok_or_else(|| ToolError::Execution("mcp tools/list response has no result".into()))?;
         let page_tools = result
             .get("tools")
             .and_then(Value::as_array)
@@ -449,7 +457,9 @@ async fn post_with_compatibility(
 
 fn needs_legacy_fallback(response: &JsonRpcResponse) -> bool {
     let error = response.body.get("error");
-    let code = error.and_then(|error| error.get("code")).and_then(Value::as_i64);
+    let code = error
+        .and_then(|error| error.get("code"))
+        .and_then(Value::as_i64);
     if code == Some(-32022) {
         let supports_legacy = error
             .and_then(|error| error.pointer("/data/supported"))
@@ -543,17 +553,14 @@ async fn post_legacy_json_rpc(
         Some(&init_id),
     )?;
     if init_body.get("error").is_some() || init_body.get("result").is_none() {
-        return Err(ToolError::Execution("mcp legacy initialize was rejected".into()));
+        return Err(ToolError::Execution(
+            "mcp legacy initialize was rejected".into(),
+        ));
     }
     let legacy_version = init_body
         .pointer("/result/protocolVersion")
         .and_then(Value::as_str)
-        .filter(|version| {
-            matches!(
-                *version,
-                "2025-11-25" | "2025-06-18" | "2025-03-26"
-            )
-        })
+        .filter(|version| matches!(*version, "2025-11-25" | "2025-06-18" | "2025-03-26"))
         .ok_or_else(|| {
             ToolError::Execution("mcp server selected an unsupported legacy version".into())
         })?;
@@ -567,10 +574,9 @@ async fn post_legacy_json_rpc(
     if let Some(session_id) = session_id.as_deref() {
         notification = notification.header("Mcp-Session-Id", session_id);
     }
-    let notification_response = notification
-        .send()
-        .await
-        .map_err(|error| ToolError::Execution(format!("mcp initialized notification failed: {error}")))?;
+    let notification_response = notification.send().await.map_err(|error| {
+        ToolError::Execution(format!("mcp initialized notification failed: {error}"))
+    })?;
     ssrf::assert_safe_peer(notification_response.remote_addr()).map_err(|message| {
         ToolError::InvalidInput {
             tool: NAME.to_string(),
@@ -688,7 +694,11 @@ fn contains_mcp_header(value: &Value) -> bool {
 }
 
 fn bounded_text(value: &str, max_chars: usize) -> String {
-    value.chars().filter(|character| !character.is_control()).take(max_chars).collect()
+    value
+        .chars()
+        .filter(|character| !character.is_control())
+        .take(max_chars)
+        .collect()
 }
 
 fn parse_json_rpc_body(
@@ -702,7 +712,9 @@ fn parse_json_rpc_body(
         if value.get("id").is_none()
             || expected_id.is_some_and(|expected_id| value.get("id") != Some(expected_id))
         {
-            return Err(ToolError::Execution("mcp response id does not match request".into()));
+            return Err(ToolError::Execution(
+                "mcp response id does not match request".into(),
+            ));
         }
         return Ok(value);
     }

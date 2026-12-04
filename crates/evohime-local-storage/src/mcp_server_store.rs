@@ -131,9 +131,8 @@ pub fn save_server(
         [&server.server_id],
         |row| row.get(0),
     )?;
-    let count: i64 = transaction.query_row("SELECT COUNT(*) FROM mcp_servers", [], |row| {
-        row.get(0)
-    })?;
+    let count: i64 =
+        transaction.query_row("SELECT COUNT(*) FROM mcp_servers", [], |row| row.get(0))?;
     if !exists && count >= MAX_SERVERS {
         return Err(rusqlite::Error::InvalidParameterName(
             "mcp_server_limit".into(),
@@ -181,9 +180,8 @@ pub fn replace_tools(
     }
     let mut prior_enabled = std::collections::BTreeMap::new();
     {
-        let mut statement = transaction.prepare(
-            "SELECT tool_name,enabled FROM mcp_server_tools WHERE server_id=?1",
-        )?;
+        let mut statement = transaction
+            .prepare("SELECT tool_name,enabled FROM mcp_server_tools WHERE server_id=?1")?;
         for row in statement.query_map([server_id], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)? != 0))
         })? {
@@ -200,7 +198,11 @@ pub fn replace_tools(
         validate_text("tool_name", &tool.tool_name, 128)?;
         validate_text("title", &tool.title, 256)?;
         validate_text("description", &tool.description, 4096)?;
-        validate_text("input_schema_json", &tool.input_schema_json, MAX_SCHEMA_BYTES)?;
+        validate_text(
+            "input_schema_json",
+            &tool.input_schema_json,
+            MAX_SCHEMA_BYTES,
+        )?;
         let schema: serde_json::Value = serde_json::from_str(&tool.input_schema_json)
             .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
         if !schema.is_object() {
@@ -209,7 +211,10 @@ pub fn replace_tools(
             ));
         }
     }
-    transaction.execute("DELETE FROM mcp_server_tools WHERE server_id=?1", [server_id])?;
+    transaction.execute(
+        "DELETE FROM mcp_server_tools WHERE server_id=?1",
+        [server_id],
+    )?;
     for tool in tools {
         transaction.execute(
             "INSERT INTO mcp_server_tools(server_id,tool_name,title,description,input_schema_json,enabled)
@@ -259,7 +264,10 @@ pub fn set_server_enabled(
 /// Removes a configured server and its discovered tool catalog.
 pub fn remove_server(connection: &Connection, server_id: &str) -> Result<bool, rusqlite::Error> {
     let transaction = connection.unchecked_transaction()?;
-    transaction.execute("DELETE FROM mcp_server_tools WHERE server_id=?1", [server_id])?;
+    transaction.execute(
+        "DELETE FROM mcp_server_tools WHERE server_id=?1",
+        [server_id],
+    )?;
     let removed = transaction.execute("DELETE FROM mcp_servers WHERE server_id=?1", [server_id])?;
     transaction.commit()?;
     Ok(removed == 1)
@@ -275,5 +283,9 @@ fn validate_text(field: &str, value: &str, max_bytes: usize) -> Result<(), rusql
 }
 
 fn bool_to_sql(value: bool) -> i64 {
-    if value { 1 } else { 0 }
+    if value {
+        1
+    } else {
+        0
+    }
 }

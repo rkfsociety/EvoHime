@@ -301,8 +301,7 @@ impl IpcBridge {
                 }
             }
             "mcp_add_server" => {
-                let (Some(display_name), Some(endpoint)) =
-                    (text("display_name"), text("endpoint"))
+                let (Some(display_name), Some(endpoint)) = (text("display_name"), text("endpoint"))
                 else {
                     return integration_provider_result(
                         request,
@@ -370,8 +369,12 @@ impl IpcBridge {
                 };
                 let server = {
                     let database = self.journal.database().lock().await;
-                    match evohime_local_storage::mcp_server_store::list_servers(database.connection()) {
-                        Ok(servers) => servers.into_iter().find(|server| server.server_id == server_id),
+                    match evohime_local_storage::mcp_server_store::list_servers(
+                        database.connection(),
+                    ) {
+                        Ok(servers) => servers
+                            .into_iter()
+                            .find(|server| server.server_id == server_id),
                         Err(_) => {
                             return integration_provider_result(
                                 request,
@@ -483,9 +486,10 @@ impl IpcBridge {
                 }
             }
             "mcp_set_server_enabled" => {
-                let (Some(server_id), Some(enabled)) =
-                    (text("server_id"), input.get("enabled").and_then(serde_json::Value::as_bool))
-                else {
+                let (Some(server_id), Some(enabled)) = (
+                    text("server_id"),
+                    input.get("enabled").and_then(serde_json::Value::as_bool),
+                ) else {
                     return integration_provider_result(
                         request,
                         "rejected",
@@ -651,34 +655,34 @@ impl IpcBridge {
             .into_iter()
             .find(|server| server.server_id == server_id)
             .ok_or("server_not_found")?;
-        let tools = evohime_local_storage::mcp_server_store::list_tools(
-            database.connection(),
-            server_id,
-        )
-        .map_err(|_| "storage_error")?
-        .into_iter()
-        .filter_map(|tool| {
-            serde_json::from_str(&tool.input_schema_json)
-                .ok()
-                .map(|input_schema| {
-                    evohime_tool_runtime::mcp_server_registry::McpToolDefinition {
-                        tool_name: tool.tool_name,
-                        title: tool.title,
-                        description: tool.description,
-                        input_schema,
-                        enabled: tool.enabled,
-                    }
+        let tools =
+            evohime_local_storage::mcp_server_store::list_tools(database.connection(), server_id)
+                .map_err(|_| "storage_error")?
+                .into_iter()
+                .filter_map(|tool| {
+                    serde_json::from_str(&tool.input_schema_json)
+                        .ok()
+                        .map(|input_schema| {
+                            evohime_tool_runtime::mcp_server_registry::McpToolDefinition {
+                                tool_name: tool.tool_name,
+                                title: tool.title,
+                                description: tool.description,
+                                input_schema,
+                                enabled: tool.enabled,
+                            }
+                        })
                 })
-        })
-        .collect();
+                .collect();
         runtime
-            .replace(evohime_tool_runtime::mcp_server_registry::McpServerDefinition {
-                server_id: server.server_id,
-                display_name: server.display_name,
-                endpoint: server.endpoint,
-                enabled: server.enabled,
-                tools,
-            })
+            .replace(
+                evohime_tool_runtime::mcp_server_registry::McpServerDefinition {
+                    server_id: server.server_id,
+                    display_name: server.display_name,
+                    endpoint: server.endpoint,
+                    enabled: server.enabled,
+                    tools,
+                },
+            )
             .map_err(|_| "registry_unavailable")?;
         Ok(())
     }

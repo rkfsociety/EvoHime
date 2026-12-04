@@ -79,7 +79,11 @@ impl McpServerRegistry {
         if !server.enabled {
             return Err("server_disabled");
         }
-        if !server.tools.iter().any(|tool| tool.tool_name == tool_name && tool.enabled) {
+        if !server
+            .tools
+            .iter()
+            .any(|tool| tool.tool_name == tool_name && tool.enabled)
+        {
             return Err("tool_not_allowed");
         }
         Ok(server.endpoint.clone())

@@ -142,7 +142,6 @@ pub mod free_access_evidence_store;
 pub mod git_remote_publication_protocol_store;
 /// Persistence for locally selected public GitHub repositories.
 pub mod github_repository_store;
-pub mod mcp_server_store;
 /// Persistence for durable user and runtime goals.
 pub mod goal;
 /// Persistence for grounded research records.
@@ -182,6 +181,7 @@ pub mod local_model_compatibility_gateway_store;
 pub mod local_model_performance_calibration_store;
 /// Persistence for local model runtime manager state.
 pub mod local_model_runtime_manager_store;
+pub mod mcp_server_store;
 /// Persistence for memory extraction records.
 pub mod memory_extraction_store;
 mod memory_inputs;

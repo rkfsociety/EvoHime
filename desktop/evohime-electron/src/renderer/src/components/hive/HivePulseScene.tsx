@@ -20,7 +20,7 @@ import {
   type PulseJourneyState
 } from './pulse-journeys'
 
-export const MIN_CAMERA_ZOOM = 0.28
+export const MIN_CAMERA_ZOOM = 0.05
 export const MAX_CAMERA_ZOOM = 2.6
 
 export interface PulseCamera {

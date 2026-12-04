@@ -445,8 +445,8 @@ mod tests {
             .as_object_mut()
             .expect("city object")
             .remove("projectPath");
-        let legacy_state: HoneycombWorldState =
-            serde_json::from_value(legacy_json).expect("deserialize legacy city without projectPath");
+        let legacy_state: HoneycombWorldState = serde_json::from_value(legacy_json)
+            .expect("deserialize legacy city without projectPath");
         assert_eq!(legacy_state.cities[0].project_path, "");
     }
 

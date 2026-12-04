@@ -1527,7 +1527,11 @@ fn collect_desired_projects(watched_repositories: &[String]) -> Vec<(String, Str
         }
         seen_paths.push(trimmed.to_string());
         let id = format!("city-repo-{}", out.len());
-        out.push((id, project_name_from_path(trimmed, "Project"), trimmed.to_owned()));
+        out.push((
+            id,
+            project_name_from_path(trimmed, "Project"),
+            trimmed.to_owned(),
+        ));
     }
     if out.is_empty() {
         out.push(("city-0".to_string(), "Hive".to_string(), String::new()));
@@ -1762,7 +1766,10 @@ mod tests {
         assert_eq!(engine.world().cities[0].id, "city-repo-0");
         assert_eq!(engine.world().cities[1].id, "city-repo-1");
         assert_eq!(engine.world().cities[1].project_name, "OtherRepo");
-        assert_eq!(engine.world().cities[1].project_path, r"C:\github\OtherRepo");
+        assert_eq!(
+            engine.world().cities[1].project_path,
+            r"C:\github\OtherRepo"
+        );
     }
 
     #[test]
