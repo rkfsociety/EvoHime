@@ -263,7 +263,7 @@ pub enum ToolPreflightDecision {
 /// the expected declared surface. A test asserts equality with the actual
 /// bootstrap result, so updating `bootstrap` without this constant fails the
 /// test suite.
-pub const BUILTIN_TOOL_COUNT: usize = 100;
+pub const BUILTIN_TOOL_COUNT: usize = 102;
 
 const DRY_RUN_TOOLS: &[&str] = &[
     "write",
