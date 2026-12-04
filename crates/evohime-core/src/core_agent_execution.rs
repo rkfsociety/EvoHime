@@ -4737,12 +4737,16 @@ mod tests {
         assert_eq!(
             file_gate_target(
                 "sqlite_inspect",
-                "sqlite_schema",
-                "sqlite_query",
                 &serde_json::json!({"path":"data/events.sqlite"})
             ),
             Some(("data/events.sqlite".into(), "read".into()))
         );
+        for tool in ["sqlite_schema", "sqlite_query"] {
+            assert_eq!(
+                file_gate_target(tool, &serde_json::json!({"path":"data/events.sqlite"})),
+                Some(("data/events.sqlite".into(), "read".into()))
+            );
+        }
         assert_eq!(
             file_gate_target(
                 "archive_read",
@@ -4784,12 +4788,9 @@ mod tests {
             hive_project_tool_permission("git_status", permissions, true),
             None
         );
-        assert_eq!(
-            hive_project_tool_permission("sqlite_inspect", permissions, true),
-            hive_project_tool_permission("sqlite_schema", permissions, true),
-            hive_project_tool_permission("sqlite_query", permissions, true),
-            None
-        );
+        for tool in ["sqlite_inspect", "sqlite_schema", "sqlite_query"] {
+            assert_eq!(hive_project_tool_permission(tool, permissions, true), None);
+        }
         assert_eq!(
             hive_project_tool_permission("archive_read", permissions, true),
             None
@@ -4797,8 +4798,6 @@ mod tests {
         assert_eq!(
             hive_project_tool_permission(
                 "sqlite_inspect",
-                "sqlite_schema",
-                "sqlite_query",
                 crate::hive_settings::HiveProjectPermissions {
                     read: false,
                     ..permissions
@@ -4807,6 +4806,19 @@ mod tests {
             ),
             Some(Permission::FilesystemRead)
         );
+        for tool in ["sqlite_schema", "sqlite_query"] {
+            assert_eq!(
+                hive_project_tool_permission(
+                    tool,
+                    crate::hive_settings::HiveProjectPermissions {
+                        read: false,
+                        ..permissions
+                    },
+                    true
+                ),
+                Some(Permission::FilesystemRead)
+            );
+        }
         assert_eq!(
             hive_project_tool_permission("git_push", permissions, false),
             None
