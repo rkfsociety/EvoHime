@@ -76,7 +76,7 @@ pub fn list_servers(connection: &Connection) -> Result<Vec<McpServerRecord>, rus
         "SELECT server_id,display_name,endpoint,enabled,refreshed_at_ms
          FROM mcp_servers ORDER BY display_name COLLATE NOCASE,server_id LIMIT ?1",
     )?;
-    statement
+    let records = statement
         .query_map([MAX_SERVERS], |row| {
             Ok(McpServerRecord {
                 server_id: row.get(0)?,
@@ -86,7 +86,8 @@ pub fn list_servers(connection: &Connection) -> Result<Vec<McpServerRecord>, rus
                 refreshed_at_ms: row.get(4)?,
             })
         })?
-        .collect()
+        .collect();
+    records
 }
 
 /// Lists all discovered tools for one server, including disabled tools.
@@ -98,7 +99,7 @@ pub fn list_tools(
         "SELECT server_id,tool_name,title,description,input_schema_json,enabled
          FROM mcp_server_tools WHERE server_id=?1 ORDER BY tool_name LIMIT ?2",
     )?;
-    statement
+    let records = statement
         .query_map(params![server_id, MAX_TOOLS_PER_SERVER as i64], |row| {
             Ok(McpToolRecord {
                 server_id: row.get(0)?,
@@ -109,7 +110,8 @@ pub fn list_tools(
                 enabled: row.get::<_, i64>(5)? != 0,
             })
         })?
-        .collect()
+        .collect();
+    records
 }
 
 /// Saves or updates one server without replacing its discovered tool choices.

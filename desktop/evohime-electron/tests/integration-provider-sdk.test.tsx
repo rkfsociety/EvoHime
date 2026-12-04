@@ -19,9 +19,10 @@ describe('GitHub public repository integration', () => {
     })
     render(<IntegrationProviderPanel />)
 
-    await waitFor(() => expect(invoke).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(invoke).toHaveBeenCalledTimes(3))
     expect(invoke.mock.calls.some(([command]) => command === 'integrationProvider.listCatalog')).toBe(true)
     expect(invoke.mock.calls.some(([, payload]) => (payload as { operation?: string }).operation === 'list_repositories')).toBe(true)
+    expect(invoke.mock.calls.some(([, payload]) => (payload as { operation?: string }).operation === 'mcp_list_servers')).toBe(true)
     expect(invoke.mock.calls.some(([, payload]) => (payload as { operation?: string }).operation === 'refresh_repository')).toBe(false)
 
     const catalogRequest = invoke.mock.calls.find(([command]) => command === 'integrationProvider.listCatalog')?.[1] as { requestId: string }
