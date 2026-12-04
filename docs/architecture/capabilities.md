@@ -344,6 +344,26 @@ authenticated/additive: commands 175–176 и event 35; Electron показыв�
 metadata-only Integrations в `SettingsModal`. Unknown/unavailable outcomes
 fail closed и не повторяют внешний effect вслепую.
 
+### User-configured MCP Chat Connections v1
+
+Core хранит в SQLite schema v185 remote MCP server records и bounded tool
+catalogs. Renderer добавляет HTTPS Streamable HTTP endpoint через существующий
+authenticated Integration Provider IPC, запрашивает `tools/list` только по
+явному действию пользователя и требует отдельного включения каждого tool.
+Endpoints с URL credentials, query или fragment отклоняются; DNS, redirects и
+фактический peer проходят существующую SSRF-проверку. Tool metadata untrusted,
+схема ограничена 4 KiB, catalog — 32 tools на сервер; server tools с
+`x-mcp-header` не публикуются, так как их header binding не реализован.
+
+В чате `mcp_discover` отдаёт только user-enabled записи, максимум 64 tools и
+128 KiB serialized catalog. `mcp_call` повторно проверяет включение сервера и
+tool по Core-owned runtime projection, разрешает endpoint только по `server_id`
+и вызывает `tools/call` через существующий `Permission::McpCall` approval path.
+Используются MCP protocol `2026-07-28` и legacy Streamable HTTP initialize
+версии `2025-11-25`, `2025-06-18` и `2025-03-26`; JSON и bounded SSE responses
+поддержаны. OAuth, bearer credentials, local stdio, resources/prompts и
+server-driven input requests не входят в эту версию.
+
 ### GitHub Public Repository Integration v1
 
 Settings «Интеграции» позволяет сохранить до 50 идентификаторов публичных

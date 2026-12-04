@@ -19,6 +19,9 @@ impl IpcBridge {
                 serde_json::Value::Null,
             );
         }
+        if operation.starts_with("mcp_") {
+            return self.dispatch_mcp_connection_operation(&request).await;
+        }
         if operation == "list_catalog" || operation == "get_provider" {
             let manifest = match crate::github_public_repository::manifest() {
                 Ok(manifest) => manifest,
@@ -256,6 +259,428 @@ impl IpcBridge {
                 serde_json::Value::Null,
             ),
         }
+    }
+
+    async fn dispatch_mcp_connection_operation(
+        &self,
+        request: &generated::IntegrationProviderSdkCommand,
+    ) -> serde_json::Value {
+        let operation = request.operation.as_str();
+        let input = if request.payload.is_empty() {
+            serde_json::Value::Null
+        } else {
+            match serde_json::from_slice::<serde_json::Value>(&request.payload) {
+                Ok(value) => value,
+                Err(_) => {
+                    return integration_provider_result(
+                        request,
+                        "rejected",
+                        "invalid_payload",
+                        serde_json::Value::Null,
+                    );
+                }
+            }
+        };
+        let text = |key: &str| input.get(key).and_then(serde_json::Value::as_str);
+        match operation {
+            "mcp_list_servers" => {
+                let database = self.journal.database().lock().await;
+                match evohime_local_storage::mcp_server_store::list_servers(database.connection()) {
+                    Ok(servers) => integration_provider_result(
+                        request,
+                        "ok",
+                        "",
+                        serde_json::json!({"servers":servers}),
+                    ),
+                    Err(_) => integration_provider_result(
+                        request,
+                        "error",
+                        "storage_error",
+                        serde_json::Value::Null,
+                    ),
+                }
+            }
+            "mcp_add_server" => {
+                let (Some(display_name), Some(endpoint)) =
+                    (text("display_name"), text("endpoint"))
+                else {
+                    return integration_provider_result(
+                        request,
+                        "rejected",
+                        "server_fields_required",
+                        serde_json::Value::Null,
+                    );
+                };
+                let endpoint = match evohime_tool_runtime::mcp::validate_endpoint(endpoint) {
+                    Ok(endpoint) => endpoint,
+                    Err(_) => {
+                        return integration_provider_result(
+                            request,
+                            "rejected",
+                            "invalid_or_unsafe_endpoint",
+                            serde_json::Value::Null,
+                        );
+                    }
+                };
+                let server_id = format!("mcp.{}", uuid::Uuid::new_v4().simple());
+                let server = evohime_local_storage::mcp_server_store::McpServerRecord {
+                    server_id: server_id.clone(),
+                    display_name: display_name.trim().to_string(),
+                    endpoint: endpoint.to_string(),
+                    enabled: false,
+                    refreshed_at_ms: None,
+                };
+                let database = self.journal.database().lock().await;
+                match evohime_local_storage::mcp_server_store::save_server(
+                    database.connection(),
+                    &server,
+                ) {
+                    Ok(()) => integration_provider_result(
+                        request,
+                        "ok",
+                        "",
+                        serde_json::json!({"server_id":server_id,"enabled":false}),
+                    ),
+                    Err(rusqlite::Error::InvalidParameterName(name))
+                        if name == "mcp_server_limit" =>
+                    {
+                        integration_provider_result(
+                            request,
+                            "rejected",
+                            "server_limit",
+                            serde_json::Value::Null,
+                        )
+                    }
+                    Err(_) => integration_provider_result(
+                        request,
+                        "error",
+                        "storage_error",
+                        serde_json::Value::Null,
+                    ),
+                }
+            }
+            "mcp_refresh_server" => {
+                let Some(server_id) = text("server_id") else {
+                    return integration_provider_result(
+                        request,
+                        "rejected",
+                        "server_id_required",
+                        serde_json::Value::Null,
+                    );
+                };
+                let server = {
+                    let database = self.journal.database().lock().await;
+                    match evohime_local_storage::mcp_server_store::list_servers(database.connection()) {
+                        Ok(servers) => servers.into_iter().find(|server| server.server_id == server_id),
+                        Err(_) => {
+                            return integration_provider_result(
+                                request,
+                                "error",
+                                "storage_error",
+                                serde_json::Value::Null,
+                            );
+                        }
+                    }
+                };
+                let Some(server) = server else {
+                    return integration_provider_result(
+                        request,
+                        "rejected",
+                        "server_not_found",
+                        serde_json::Value::Null,
+                    );
+                };
+                let discovered = match evohime_tool_runtime::mcp::list_remote_tools(
+                    &server.endpoint,
+                )
+                .await
+                {
+                    Ok(tools) => tools,
+                    Err(error) => {
+                        tracing::warn!(server_id = %server.server_id, error = %error, "MCP catalog refresh failed");
+                        return integration_provider_result(
+                            request,
+                            "error",
+                            "mcp_unavailable",
+                            serde_json::Value::Null,
+                        );
+                    }
+                };
+                let stored = discovered
+                    .into_iter()
+                    .map(|tool| {
+                        let input_schema_json = serde_json::to_string(&tool.input_schema)
+                            .unwrap_or_else(|_| "{}".into());
+                        evohime_local_storage::mcp_server_store::McpToolRecord {
+                            server_id: server.server_id.clone(),
+                            tool_name: tool.tool_name,
+                            title: tool.title,
+                            description: tool.description,
+                            input_schema_json,
+                            enabled: false,
+                        }
+                    })
+                    .collect::<Vec<_>>();
+                let now_ms = crate::now_unix_millis().min(i64::MAX as u64) as i64;
+                let result = {
+                    let database = self.journal.database().lock().await;
+                    evohime_local_storage::mcp_server_store::replace_tools(
+                        database.connection(),
+                        &server.server_id,
+                        &stored,
+                        now_ms,
+                    )
+                };
+                if result.is_err() {
+                    return integration_provider_result(
+                        request,
+                        "error",
+                        "storage_error",
+                        serde_json::Value::Null,
+                    );
+                }
+                if let Err(code) = self.sync_mcp_runtime(&server.server_id).await {
+                    return integration_provider_result(
+                        request,
+                        "error",
+                        code,
+                        serde_json::Value::Null,
+                    );
+                }
+                integration_provider_result(
+                    request,
+                    "ok",
+                    "",
+                    serde_json::json!({"server_id":server.server_id,"tools":stored}),
+                )
+            }
+            "mcp_list_tools" => {
+                let Some(server_id) = text("server_id") else {
+                    return integration_provider_result(
+                        request,
+                        "rejected",
+                        "server_id_required",
+                        serde_json::Value::Null,
+                    );
+                };
+                let database = self.journal.database().lock().await;
+                match evohime_local_storage::mcp_server_store::list_tools(
+                    database.connection(),
+                    server_id,
+                ) {
+                    Ok(tools) => integration_provider_result(
+                        request,
+                        "ok",
+                        "",
+                        serde_json::json!({"tools":tools}),
+                    ),
+                    Err(_) => integration_provider_result(
+                        request,
+                        "error",
+                        "storage_error",
+                        serde_json::Value::Null,
+                    ),
+                }
+            }
+            "mcp_set_server_enabled" => {
+                let (Some(server_id), Some(enabled)) =
+                    (text("server_id"), input.get("enabled").and_then(serde_json::Value::as_bool))
+                else {
+                    return integration_provider_result(
+                        request,
+                        "rejected",
+                        "server_fields_required",
+                        serde_json::Value::Null,
+                    );
+                };
+                let changed = {
+                    let database = self.journal.database().lock().await;
+                    evohime_local_storage::mcp_server_store::set_server_enabled(
+                        database.connection(),
+                        server_id,
+                        enabled,
+                    )
+                };
+                match changed {
+                    Ok(false) => integration_provider_result(
+                        request,
+                        "rejected",
+                        "server_not_found",
+                        serde_json::Value::Null,
+                    ),
+                    Err(_) => integration_provider_result(
+                        request,
+                        "error",
+                        "storage_error",
+                        serde_json::Value::Null,
+                    ),
+                    Ok(true) => match self.sync_mcp_runtime(server_id).await {
+                        Ok(()) => integration_provider_result(
+                            request,
+                            "ok",
+                            "",
+                            serde_json::json!({"server_id":server_id,"enabled":enabled}),
+                        ),
+                        Err(code) => integration_provider_result(
+                            request,
+                            "error",
+                            code,
+                            serde_json::Value::Null,
+                        ),
+                    },
+                }
+            }
+            "mcp_set_tool_enabled" => {
+                let (Some(server_id), Some(tool_name), Some(enabled)) = (
+                    text("server_id"),
+                    text("tool_name"),
+                    input.get("enabled").and_then(serde_json::Value::as_bool),
+                ) else {
+                    return integration_provider_result(
+                        request,
+                        "rejected",
+                        "tool_fields_required",
+                        serde_json::Value::Null,
+                    );
+                };
+                let changed = {
+                    let database = self.journal.database().lock().await;
+                    evohime_local_storage::mcp_server_store::set_tool_enabled(
+                        database.connection(),
+                        server_id,
+                        tool_name,
+                        enabled,
+                    )
+                };
+                match changed {
+                    Ok(false) => integration_provider_result(
+                        request,
+                        "rejected",
+                        "tool_not_found",
+                        serde_json::Value::Null,
+                    ),
+                    Err(_) => integration_provider_result(
+                        request,
+                        "error",
+                        "storage_error",
+                        serde_json::Value::Null,
+                    ),
+                    Ok(true) => match self.sync_mcp_runtime(server_id).await {
+                        Ok(()) => integration_provider_result(
+                            request,
+                            "ok",
+                            "",
+                            serde_json::json!({"server_id":server_id,"tool_name":tool_name,"enabled":enabled}),
+                        ),
+                        Err(code) => integration_provider_result(
+                            request,
+                            "error",
+                            code,
+                            serde_json::Value::Null,
+                        ),
+                    },
+                }
+            }
+            "mcp_remove_server" => {
+                let Some(server_id) = text("server_id") else {
+                    return integration_provider_result(
+                        request,
+                        "rejected",
+                        "server_id_required",
+                        serde_json::Value::Null,
+                    );
+                };
+                let removed = {
+                    let database = self.journal.database().lock().await;
+                    evohime_local_storage::mcp_server_store::remove_server(
+                        database.connection(),
+                        server_id,
+                    )
+                };
+                match removed {
+                    Ok(true) => {
+                        if let Some(tools) = self.tools.as_ref() {
+                            if tools.mcp_servers().remove(server_id).is_err() {
+                                return integration_provider_result(
+                                    request,
+                                    "error",
+                                    "registry_unavailable",
+                                    serde_json::Value::Null,
+                                );
+                            }
+                        }
+                        integration_provider_result(
+                            request,
+                            "ok",
+                            "",
+                            serde_json::json!({"removed":true}),
+                        )
+                    }
+                    Ok(false) => integration_provider_result(
+                        request,
+                        "rejected",
+                        "server_not_found",
+                        serde_json::Value::Null,
+                    ),
+                    Err(_) => integration_provider_result(
+                        request,
+                        "error",
+                        "storage_error",
+                        serde_json::Value::Null,
+                    ),
+                }
+            }
+            _ => integration_provider_result(
+                request,
+                "unavailable",
+                "unsupported_operation",
+                serde_json::Value::Null,
+            ),
+        }
+    }
+
+    async fn sync_mcp_runtime(&self, server_id: &str) -> Result<(), &'static str> {
+        let runtime = self
+            .tools
+            .as_ref()
+            .ok_or("tool_registry_unavailable")?
+            .mcp_servers();
+        let database = self.journal.database().lock().await;
+        let server = evohime_local_storage::mcp_server_store::list_servers(database.connection())
+            .map_err(|_| "storage_error")?
+            .into_iter()
+            .find(|server| server.server_id == server_id)
+            .ok_or("server_not_found")?;
+        let tools = evohime_local_storage::mcp_server_store::list_tools(
+            database.connection(),
+            server_id,
+        )
+        .map_err(|_| "storage_error")?
+        .into_iter()
+        .filter_map(|tool| {
+            serde_json::from_str(&tool.input_schema_json)
+                .ok()
+                .map(|input_schema| {
+                    evohime_tool_runtime::mcp_server_registry::McpToolDefinition {
+                        tool_name: tool.tool_name,
+                        title: tool.title,
+                        description: tool.description,
+                        input_schema,
+                        enabled: tool.enabled,
+                    }
+                })
+        })
+        .collect();
+        runtime
+            .replace(evohime_tool_runtime::mcp_server_registry::McpServerDefinition {
+                server_id: server.server_id,
+                display_name: server.display_name,
+                endpoint: server.endpoint,
+                enabled: server.enabled,
+                tools,
+            })
+            .map_err(|_| "registry_unavailable")?;
+        Ok(())
     }
 
     pub(crate) async fn dispatch_event_trigger_runtime(

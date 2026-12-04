@@ -263,7 +263,7 @@ pub enum ToolPreflightDecision {
 /// the expected declared surface. A test asserts equality with the actual
 /// bootstrap result, so updating `bootstrap` without this constant fails the
 /// test suite.
-pub const BUILTIN_TOOL_COUNT: usize = 97;
+pub const BUILTIN_TOOL_COUNT: usize = 98;
 
 const DRY_RUN_TOOLS: &[&str] = &[
     "write",
@@ -363,6 +363,7 @@ pub struct ToolRegistry {
     /// fails closed with `analysis_kernel_unavailable`; there is no in-process
     /// fallback that would bypass the supervisor worker.
     kernel_host: Option<std::sync::Arc<dyn crate::KernelHost>>,
+    mcp_servers: crate::mcp_server_registry::McpServerRegistry,
 }
 
 impl ToolRegistry {
@@ -520,6 +521,12 @@ impl ToolRegistry {
         registry.register(ToolDefinition {
             name: tools::mcp::NAME,
             description: tools::mcp::DESCRIPTION,
+            permissions: tools::mcp::PERMISSIONS,
+            timeout: tools::mcp::TIMEOUT,
+        });
+        registry.register(ToolDefinition {
+            name: tools::mcp::DISCOVER_NAME,
+            description: tools::mcp::DISCOVER_DESCRIPTION,
             permissions: tools::mcp::PERMISSIONS,
             timeout: tools::mcp::TIMEOUT,
         });
@@ -951,6 +958,7 @@ impl ToolRegistry {
             manifest_cache: HashMap::new(),
             permissions,
             kernel_host: None,
+            mcp_servers: crate::mcp_server_registry::McpServerRegistry::default(),
         }
     }
 
@@ -968,6 +976,20 @@ impl ToolRegistry {
     /// Returns the attached kernel host, if any.
     pub fn kernel_host(&self) -> Option<&std::sync::Arc<dyn crate::KernelHost>> {
         self.kernel_host.as_ref()
+    }
+
+    /// Attaches the shared Core-owned registry of configured MCP servers.
+    pub fn with_mcp_servers(
+        mut self,
+        servers: crate::mcp_server_registry::McpServerRegistry,
+    ) -> Self {
+        self.mcp_servers = servers;
+        self
+    }
+
+    /// Returns the shared registry of configured MCP servers.
+    pub fn mcp_servers(&self) -> &crate::mcp_server_registry::McpServerRegistry {
+        &self.mcp_servers
     }
 
     /// Adds or replaces a registration and its derived manifest.
@@ -1254,7 +1276,10 @@ impl ToolRegistry {
             tools::git::SHOW_NAME => tools::git::show(ctx, input).await,
             tools::git::BLAME_NAME => tools::git::blame(ctx, input).await,
             tools::git::CHANGED_FILES_NAME => tools::git::changed_files(ctx, input).await,
-            tools::mcp::NAME => tools::mcp::execute(ctx, input).await,
+            tools::mcp::NAME => {
+                tools::mcp::execute_with_registry(ctx, &self.mcp_servers, input).await
+            }
+            tools::mcp::DISCOVER_NAME => tools::mcp::discover(&self.mcp_servers, input),
             tools::memory::NAME => tools::memory::execute(ctx, input).await,
             tools::goal::CREATE_NAME => tools::goal::execute_create(ctx, input).await,
             tools::goal::NAME => tools::goal::execute(ctx, input).await,

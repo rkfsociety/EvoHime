@@ -727,6 +727,35 @@ body {
 
 .integration-provider__repos li {
   justify-content: space-between;
+  flex-wrap: wrap;
+}
+
+.integration-provider__mcp {
+  margin-top: 24px;
+  padding-top: 18px;
+  border-top: 1px solid var(--border);
+}
+
+.integration-provider__mcp > p,
+.integration-provider__mcp li > span {
+  color: var(--fg-muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.integration-provider__mcp li > span {
+  flex-basis: 100%;
+}
+
+.integration-provider__mcp details {
+  flex-basis: 100%;
+}
+
+.integration-provider__mcp pre {
+  max-height: 240px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .event-trigger-runtime { max-width: 900px; }

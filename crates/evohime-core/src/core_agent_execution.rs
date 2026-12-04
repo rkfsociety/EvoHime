@@ -1526,6 +1526,15 @@ impl ToolAgent {
         if request_mentions_workflow(&prompt) {
             required_ids.extend_from_slice(&WORKFLOW_TOOL_IDS);
         }
+        if self
+            .tools
+            .mcp_servers()
+            .list()
+            .iter()
+            .any(|server| server.enabled && server.tools.iter().any(|tool| tool.enabled))
+        {
+            required_ids.extend_from_slice(&["mcp_discover", "mcp_call"]);
+        }
         if !has_active_goal {
             required_ids.push("goal_create");
         }
@@ -3230,7 +3239,7 @@ impl ToolAgent {
                     );
                 }
                 if call.name == "mcp_call" {
-                    input = match resolve_model_mcp_input(&self.workflow_registry, input) {
+                    input = match resolve_model_mcp_input(self.tools.mcp_servers(), input) {
                         Ok(value) => value,
                         Err(error) => {
                             let _ = events

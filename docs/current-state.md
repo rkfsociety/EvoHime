@@ -107,6 +107,24 @@ redirect отключён, каждый ответ ограничен 512 KiB, �
 Проверки реализации и доставки для этого checkout отмечены в
 [`release-evidence.md`](release-evidence.md).
 
+## Универсальные MCP-подключения
+
+Settings → «Интеграции» добавляет удалённые MCP Streamable HTTP серверы по
+HTTPS. Core проверяет endpoint существующей SSRF-политикой; query, fragment и
+встроенные URL credentials запрещены. Пользователь обновляет `tools/list` и
+включает сервер и каждый нужный инструмент отдельно. Настройки и bounded
+input schemas хранятся в Core SQLite (schema v185); секреты и bearer-токены не
+поддерживаются и не сохраняются.
+
+В обычном чате Core предлагает `mcp_discover` и `mcp_call` для включённых
+подключений. `mcp_discover` выдаёт ограниченный каталог и схему аргументов;
+`mcp_call` повторно связывает `server_id` и имя инструмента с Core-owned
+allowlist, endpoint и permission `McpCall` перед внешним вызовом. Поддержаны
+Streamable HTTP protocol `2026-07-28` и legacy initialize lifecycle
+`2025-11-25`, `2025-06-18` и `2025-03-26`; SSE-ответы читаются как bounded
+JSON-RPC. Инструменты с `x-mcp-header` исключаются, локальные stdio и OAuth
+пока недоступны. Описания и схемы серверов считаются недоверенными данными.
+
 ## Триггеры событий
 
 Settings → «Триггеры событий» создаёт versioned правила с привязкой к конкретной
@@ -120,7 +138,7 @@ Webhook-провайдер не подключён.
 
 `evohime-local-storage` сейчас имеет внутреннюю migration boundary
 `src/migrations.rs` с numbered installers для v001–v026, v032–v039,
-v042–v116 и v149–v181, а также
+v042–v116 и v149–v185, а также
 bounded-context фасады в `src/domains.rs`. Все исторические installers теперь
 вынесены из `lib.rs`; старые store-модули сохраняются только там, где они
 ещё являются совместимым публичным контрактом, а новые доменные вызовы

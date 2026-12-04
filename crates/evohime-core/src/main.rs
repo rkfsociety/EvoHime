@@ -178,8 +178,58 @@ async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         journal.clone(),
         analysis_kernels.clone(),
     ));
+    let mcp_servers = evohime_tool_runtime::mcp_server_registry::McpServerRegistry::default();
+    {
+        let database = journal.database().lock().await;
+        match evohime_local_storage::mcp_server_store::list_servers(database.connection()) {
+            Ok(servers) => {
+                for server in servers {
+                    let tools = match evohime_local_storage::mcp_server_store::list_tools(
+                        database.connection(),
+                        &server.server_id,
+                    ) {
+                        Ok(tools) => tools,
+                        Err(error) => {
+                            tracing::warn!(server_id = %server.server_id, error = %error, "failed to load MCP tool catalog");
+                            continue;
+                        }
+                    };
+                    let tools = tools
+                        .into_iter()
+                        .filter_map(|tool| {
+                            serde_json::from_str(&tool.input_schema_json)
+                                .ok()
+                                .map(|input_schema| {
+                                    evohime_tool_runtime::mcp_server_registry::McpToolDefinition {
+                                        tool_name: tool.tool_name,
+                                        title: tool.title,
+                                        description: tool.description,
+                                        input_schema,
+                                        enabled: tool.enabled,
+                                    }
+                                })
+                        })
+                        .collect();
+                    if let Err(error) = mcp_servers.replace(
+                        evohime_tool_runtime::mcp_server_registry::McpServerDefinition {
+                            server_id: server.server_id,
+                            display_name: server.display_name,
+                            endpoint: server.endpoint,
+                            enabled: server.enabled,
+                            tools,
+                        },
+                    ) {
+                        tracing::warn!(error, "failed to register MCP server in runtime catalog");
+                    }
+                }
+            }
+            Err(error) => tracing::warn!(error = %error, "failed to load MCP server catalog"),
+        }
+    }
     let tools = std::sync::Arc::new(
-        evohime_tool_runtime::ToolRegistry::bootstrap().with_kernel_host(kernel_host.clone()),
+        evohime_tool_runtime::ToolRegistry::bootstrap()
+            .with_kernel_host(kernel_host.clone())
+            .with_mcp_servers(mcp_servers),
     );
     let _permission_audit_task =
         evohime_core::attach_permission_audit_sink(journal.clone(), &tools).await;

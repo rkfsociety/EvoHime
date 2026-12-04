@@ -19,6 +19,7 @@ pub mod execution_policy_profiles;
 pub mod kernel_host;
 /// Tool manifest schema and validation contracts.
 pub mod manifest;
+pub mod mcp_server_registry;
 /// Network access capability and host allow-list controls.
 pub mod network_capability;
 mod registry;

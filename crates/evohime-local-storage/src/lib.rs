@@ -142,6 +142,7 @@ pub mod free_access_evidence_store;
 pub mod git_remote_publication_protocol_store;
 /// Persistence for locally selected public GitHub repositories.
 pub mod github_repository_store;
+pub mod mcp_server_store;
 /// Persistence for durable user and runtime goals.
 pub mod goal;
 /// Persistence for grounded research records.
@@ -318,7 +319,7 @@ pub use backup::{
 };
 
 /// Current schema version installed by [`LocalDatabase`].
-pub const SCHEMA_VERSION: u32 = 184;
+pub const SCHEMA_VERSION: u32 = 185;
 
 pub use records::{
     EventRecord, ImportedTask, ProjectPolicyRecord, ProjectRecord, ProvenanceRecord,

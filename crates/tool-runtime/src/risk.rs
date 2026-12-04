@@ -62,6 +62,7 @@ pub fn classify_call_risk(tool_name: &str, input: &Value) -> ToolRiskLevel {
         | "memory_search"
         | "git_pull"
         | "browser_session_navigate" => ToolRiskLevel::Low,
+        "mcp_discover" => ToolRiskLevel::Low,
 
         "write"
         | "edit"
