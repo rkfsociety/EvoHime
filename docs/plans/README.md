@@ -1,7 +1,7 @@
 # Планы реализации
 
 Каталог `docs/plans/` содержит только незавершённые implementation contracts.
-Обновлено: 2026-12-02. Наличие комплекта `NN-0` ... `NN-4` означает, что
+Обновлено: 2026-12-04. Наличие комплекта `NN-0` ... `NN-4` означает, что
 направление ещё не закрыто; статус реализации не выводится из одного файла
 плана.
 
@@ -35,7 +35,7 @@
 | 193 | [Agent Coordination, Loop Guards и Session Recall](193-0-core-agent-coordination-loop-guards-and-session-recall.md) | active; анализ DeepSeek Harness, audit checkout и trace evidence 2026-11-17 (лимит шагов маскировался как completed) |
 | 194 | [Background Jobs Control Center](194-0-core-background-jobs-control-center.md) | active; UX/IPC поверх реализованного background-execution/v1 |
 | 195 | [Capability Extensions и Workflow Composition](195-0-core-capability-extension-and-workflow-composition.md) | active; declarative extension поверх существующих owners |
-| 203 | [Фактический перенос вызовов из `evohime-core` в внешние сервисы и очистка микроядра](203-0-core-service-migration-and-cleanup.md) | active; 4 волны переноса логики/тестов, переключения на `ModuleRegistry` и удаления старых модулей из `evohime-core` |
+| 203 | [Фактический перенос вызовов из `evohime-core` во внешние сервисы и очистка микроядра](203-0-core-service-migration-and-cleanup.md) | active; волны 1–2 выполнены по существу, этап 203.5 закрыт, переносы волн 3–4 и очистка зависимостей продолжаются |
 | 205 | [Пользовательская поверхность запланированных задач](205-0-core-scheduled-tasks-user-surface.md) | active; создание расписания из пресета, история запусков, чат автозадачи в левой панели |
 
 Незавершённые numbered plans: `184–188`, `193–195`, `203`, `205`.

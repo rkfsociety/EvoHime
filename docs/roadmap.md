@@ -1,6 +1,6 @@
 # EvoHime — roadmap
 
-Обновлено: 2026-11-27.
+Обновлено: 2026-12-04.
 
 Это краткая продуктовая карта, а не список отдельных задач. Исполняемый порядок
 находится в [`development-plan.md`](development-plan.md), подтверждённое
@@ -38,8 +38,11 @@ EvoHime — один локальный Windows-клиент Ева, распр�
 Компонентный манифест, выборочная транзакция, UI bundle и recovery являются
 текущим базовым контрактом поставки; детали описаны в
 [`architecture.md`](architecture.md), а проверки — в [`release-evidence.md`](release-evidence.md).
-Направление микроядерной декомпозиции (`план 202`) выделяет прикладные сервисы и
-декларативные данные (`core-assets`) в независимые модули с быстрыми обновлениями.
+Микроядерная декомпозиция из плана 202 закрыта и описана в
+[`architecture/core-services.md`](architecture/core-services.md). План 203
+продолжает перенос фактического исполнения в сервисы и удаление дублирующей
+логики из `evohime-core`; Core сохраняет владение состоянием, разрешениями и
+побочными эффектами.
 
 Развивать declarative capability descriptors и workflow composition поверх
 существующих ToolRegistry, Capability/Skill Registry, workflow runtime и
