@@ -1,6 +1,52 @@
 use crate::{EventRecord, LocalDatabase, StorageError, ToolMetricInput, ToolMetricRecord};
 
 impl LocalDatabase {
+    /// Reads a bounded, time-scoped page of events matching the supplied kinds.
+    pub fn read_events_since_ms(
+        &self,
+        start_ms: i64,
+        event_types: &[&str],
+        limit: usize,
+    ) -> Result<Vec<EventRecord>, StorageError> {
+        if event_types.is_empty() || limit == 0 {
+            return Ok(Vec::new());
+        }
+        let placeholders = (1..=event_types.len())
+            .map(|idx| format!("?{}", idx + 1))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let limit_idx = event_types.len() + 2;
+        let sql = format!(
+            "SELECT sequence_id, task_id, event_type, payload, created_at
+             FROM events
+             WHERE created_at >= strftime('%Y-%m-%dT%H:%M:%fZ', ?1 / 1000.0, 'unixepoch')
+               AND event_type IN ({placeholders})
+             ORDER BY sequence_id DESC LIMIT ?{limit_idx}"
+        );
+        let mut statement = self.connection.prepare(&sql)?;
+        let mut params: Vec<rusqlite::types::Value> = vec![
+            rusqlite::types::Value::Integer(start_ms),
+        ];
+        params.extend(event_types.iter().map(|event_type| {
+            rusqlite::types::Value::Text((*event_type).to_owned())
+        }));
+        params.push(rusqlite::types::Value::Integer(
+            limit.min(i64::MAX as usize) as i64,
+        ));
+        let rows = statement.query_map(rusqlite::params_from_iter(params), |row| {
+            Ok(EventRecord {
+                sequence_id: row.get(0)?,
+                task_id: row.get(1)?,
+                event_type: row.get(2)?,
+                payload: row.get(3)?,
+                created_at: row.get(4)?,
+            })
+        })?;
+        let mut events = rows.collect::<Result<Vec<_>, _>>()?;
+        events.reverse();
+        Ok(events)
+    }
+
     /// Appends a task event and returns its sequence ID.
     pub fn append_event(
         &self,

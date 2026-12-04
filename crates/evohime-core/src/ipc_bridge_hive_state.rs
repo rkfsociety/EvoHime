@@ -1486,6 +1486,11 @@ impl IpcBridge {
 
         let settings = self.journal.hive_settings().await.unwrap_or_default();
         let project = settings.project_by_id(&request.project_id).cloned();
+        let history = if project.is_some() {
+            Some(self.hive_activity_summary(&request.project_id).await?)
+        } else {
+            None
+        };
         let mut active_agents = Vec::new();
         let mut chat_events = Vec::new();
         if project.is_some() && request.include_agents {
@@ -1593,9 +1598,228 @@ impl IpcBridge {
             "project": project,
             "active_agents": active_agents,
             "chat_events": chat_events,
+            "history": history,
         }))
         .map_err(|error| error.to_string())
     }
+
+    async fn hive_activity_summary(&self, project_id: &str) -> Result<serde_json::Value, String> {
+        const LIMIT: usize = 50_001;
+        const EVENT_TYPES: &[&str] = &[
+            "hive.task.scope",
+            "child.workflow",
+            "task.started",
+            "task.completed",
+            "task.failed",
+            "task.stopped",
+            "tool.started",
+            "tool.telemetry",
+        ];
+        const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+        let generated_at_ms = crate::task_memory::now_millis() as i64;
+        let events = self
+            .journal
+            .replay_events_since_ms(
+                generated_at_ms.saturating_sub(30 * DAY_MS),
+                EVENT_TYPES,
+                LIMIT,
+            )
+            .await
+            .map_err(|error| error.to_string())?;
+        let truncated = events.len() == LIMIT;
+        let project_by_task = hive_project_task_map(&events);
+        let mut periods = serde_json::Map::new();
+        for (period, duration_ms) in [
+            ("day", DAY_MS),
+            ("week", 7 * DAY_MS),
+            ("month", 30 * DAY_MS),
+        ] {
+            let start_ms = generated_at_ms.saturating_sub(duration_ms);
+            let mut started = std::collections::HashSet::new();
+            let mut completed = std::collections::HashSet::new();
+            let mut failed = std::collections::HashSet::new();
+            let mut stopped = std::collections::HashSet::new();
+            let mut delegated = std::collections::HashSet::new();
+            let mut file_paths = std::collections::HashSet::new();
+            let mut file_write_calls = 0_u64;
+            let mut successful_file_writes = 0_u64;
+            let mut command_calls = 0_u64;
+            let mut read_calls = 0_u64;
+            let mut tool_calls = 0_u64;
+            for event in &events {
+                if !hive_event_in_window(&event.created_at, start_ms)
+                    || project_by_task.get(&event.task_id).map(String::as_str)
+                        != Some(project_id)
+                {
+                    continue;
+                }
+                let Some(body) = hive_event_body(&event.payload) else {
+                    continue;
+                };
+                match event.event_type.as_str() {
+                    "task.started" => {
+                        started.insert(event.task_id.as_str());
+                    }
+                    "task.completed" => {
+                        completed.insert(event.task_id.as_str());
+                    }
+                    "task.failed" => {
+                        failed.insert(event.task_id.as_str());
+                    }
+                    "task.stopped" => {
+                        stopped.insert(event.task_id.as_str());
+                    }
+                    "child.workflow" => {
+                        if let Some(child_id) = body.get("child_task_id").and_then(|v| v.as_str()) {
+                            delegated.insert(child_id.to_owned());
+                        }
+                    }
+                    "tool.started" => {
+                        let tool_name = body
+                            .get("tool_name")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or_default()
+                            .to_ascii_lowercase();
+                        if tool_name.is_empty() {
+                            continue;
+                        }
+                        tool_calls = tool_calls.saturating_add(1);
+                        if is_hive_file_write_tool(&tool_name) {
+                            file_write_calls = file_write_calls.saturating_add(1);
+                            if let Some(path) = hive_tool_target_path(&body) {
+                                file_paths.insert(path.to_ascii_lowercase());
+                            }
+                        } else if is_hive_command_tool(&tool_name) {
+                            command_calls = command_calls.saturating_add(1);
+                        } else if is_hive_read_tool(&tool_name) {
+                            read_calls = read_calls.saturating_add(1);
+                        }
+                    }
+                    "tool.telemetry" => {
+                        let tool_name = body
+                            .get("tool_name")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or_default()
+                            .to_ascii_lowercase();
+                        if is_hive_file_write_tool(&tool_name)
+                            && body.get("ok").and_then(|v| v.as_bool()) == Some(true)
+                        {
+                            successful_file_writes = successful_file_writes.saturating_add(1);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let report = serde_json::json!({
+                "tasks_started": started.len(),
+                "tasks_completed": completed.len(),
+                "tasks_failed": failed.len(),
+                "tasks_stopped": stopped.len(),
+                "delegated_agents": delegated.len(),
+                "files_targeted": file_paths.len(),
+                "file_write_calls": file_write_calls,
+                "successful_file_writes": successful_file_writes,
+                "command_calls": command_calls,
+                "read_calls": read_calls,
+                "tool_calls": tool_calls,
+            });
+            periods.insert(period.to_owned(), report);
+        }
+        Ok(serde_json::json!({
+            "schema_version": 1,
+            "project_id": project_id,
+            "truncated": truncated,
+            "periods": periods,
+        }))
+    }
+}
+
+fn hive_event_body(payload: &[u8]) -> Option<serde_json::Value> {
+    let value = serde_json::from_slice::<serde_json::Value>(payload).ok()?;
+    if let Some(object) = value.as_object() {
+        if object.len() == 1 {
+            return object.values().next().cloned();
+        }
+    }
+    Some(value)
+}
+
+fn hive_event_in_window(created_at: &str, start_ms: i64) -> bool {
+    chrono::DateTime::parse_from_rfc3339(created_at)
+        .map(|value| value.timestamp_millis() >= start_ms)
+        .unwrap_or(false)
+}
+
+fn hive_project_task_map(
+    events: &[evohime_local_storage::EventRecord],
+) -> std::collections::HashMap<String, String> {
+    let mut tasks = std::collections::HashMap::new();
+    for event in events {
+        let Some(body) = hive_event_body(&event.payload) else {
+            continue;
+        };
+        match event.event_type.as_str() {
+            "hive.task.scope" => {
+                if let Some(project_id) = body.get("project_id").and_then(|v| v.as_str()) {
+                    tasks.insert(event.task_id.clone(), project_id.to_owned());
+                }
+            }
+            "child.workflow" => {
+                let Some(project_id) = body.get("project_id").and_then(|v| v.as_str()) else {
+                    continue;
+                };
+                tasks.insert(event.task_id.clone(), project_id.to_owned());
+                if let Some(parent_id) = body.get("parent_task_id").and_then(|v| v.as_str()) {
+                    tasks.insert(parent_id.to_owned(), project_id.to_owned());
+                }
+                if let Some(child_id) = body.get("child_task_id").and_then(|v| v.as_str()) {
+                    tasks.insert(child_id.to_owned(), project_id.to_owned());
+                }
+            }
+            _ => {}
+        }
+    }
+    tasks
+}
+
+fn is_hive_file_write_tool(tool: &str) -> bool {
+    matches!(
+        tool,
+        "write" | "write_file" | "edit" | "apply_patch" | "eva_workspace_write_file"
+    ) || tool.ends_with(".write_file")
+}
+
+fn is_hive_command_tool(tool: &str) -> bool {
+    matches!(
+        tool,
+        "bash" | "powershell" | "cmd" | "terminal_execute" | "eva_workspace_run_command"
+    )
+}
+
+fn is_hive_read_tool(tool: &str) -> bool {
+    tool == "read"
+        || tool == "list_dir"
+        || tool == "glob"
+        || tool == "grep"
+        || tool == "git_status"
+        || tool == "git_diff"
+        || tool.starts_with("search")
+}
+
+fn hive_tool_target_path(body: &serde_json::Value) -> Option<String> {
+    let arguments = body.get("arguments")?;
+    let parsed = match arguments {
+        serde_json::Value::String(text) => serde_json::from_str::<serde_json::Value>(text).ok()?,
+        value => value.clone(),
+    };
+    let path = ["path", "file_path", "file", "relative_path"]
+        .iter()
+        .find_map(|key| parsed.get(*key).and_then(|value| value.as_str()))?;
+    let normalized = path.trim().replace('\\', "/");
+    if normalized.is_empty() || normalized.len() > 1024 {
+        return None;
+    }
+    Some(normalized)
 }
 
 fn unavailable_observation_status_payload() -> Result<Vec<u8>, serde_json::Error> {

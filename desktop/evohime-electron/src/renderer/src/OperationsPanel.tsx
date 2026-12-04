@@ -389,6 +389,53 @@ interface HiveProjectSummaryView {
   readonly surveyStale: boolean
 }
 
+type HiveSummaryPeriod = 'day' | 'week' | 'month'
+
+interface HiveActivityCountsView {
+  readonly tasks_started: number
+  readonly tasks_completed: number
+  readonly tasks_failed: number
+  readonly tasks_stopped: number
+  readonly delegated_agents: number
+  readonly files_targeted: number
+  readonly file_write_calls: number
+  readonly successful_file_writes: number
+  readonly command_calls: number
+  readonly read_calls: number
+  readonly tool_calls: number
+}
+
+interface HiveActivitySummaryView {
+  readonly project_id: string
+  readonly truncated: boolean
+  readonly periods: Readonly<Record<HiveSummaryPeriod, HiveActivityCountsView>>
+}
+
+function readHiveActivitySummary(event: CoreEvent | undefined, projectId: string): HiveActivitySummaryView | null {
+  if (!event || event.eventType !== 'hive.project.detail') return null
+  const detail = eventBody(event)
+  if (detail['project_id'] !== projectId || typeof detail['history'] !== 'object' || detail['history'] === null) return null
+  const history = detail['history'] as Record<string, unknown>
+  const periods = history['periods'] as Record<string, unknown> | undefined
+  if (!periods || history['project_id'] !== projectId) return null
+  const toCounts = (value: unknown): HiveActivityCountsView | null => {
+    if (!value || typeof value !== 'object') return null
+    const row = value as Record<string, unknown>
+    const keys = ['tasks_started', 'tasks_completed', 'tasks_failed', 'tasks_stopped', 'delegated_agents', 'files_targeted', 'file_write_calls', 'successful_file_writes', 'command_calls', 'read_calls', 'tool_calls'] as const
+    if (keys.some((key) => typeof row[key] !== 'number' || !Number.isFinite(row[key]))) return null
+    return row as unknown as HiveActivityCountsView
+  }
+  const day = toCounts(periods['day'])
+  const week = toCounts(periods['week'])
+  const month = toCounts(periods['month'])
+  if (!day || !week || !month) return null
+  return {
+    project_id: projectId,
+    truncated: history['truncated'] === true,
+    periods: { day, week, month }
+  }
+}
+
 const DEFAULT_HIVE_PROJECT_PERMISSIONS: HiveProjectPermissionsView = {
   read: true,
   edit: false,
@@ -1429,7 +1476,7 @@ function hiveLogEntries(
   activeAgents: HiveStateView['activeAgents'] = []
 ): readonly HiveLogEntry[] {
   return events
-    .filter((event) => event.eventType !== 'hive_state.snapshot' && event.eventType !== 'hive.observation_status')
+    .filter((event) => event.eventType !== 'hive_state.snapshot' && event.eventType !== 'hive.observation_status' && event.eventType !== 'hive.project.detail')
     .filter((event) => !event.taskId || chatTaskIds.has(event.taskId) || event.taskId.startsWith('eva-pulse-'))
     .filter((event) => includeNoise || !HIVE_LOG_NOISE_EVENTS.has(event.eventType))
     .sort((left, right) => {
@@ -1472,7 +1519,7 @@ function formatHiveLogsForClipboard(
     ''
   ]
   const relevant = events
-    .filter((event) => event.eventType !== 'hive_state.snapshot' && event.eventType !== 'hive.observation_status')
+    .filter((event) => event.eventType !== 'hive_state.snapshot' && event.eventType !== 'hive.observation_status' && event.eventType !== 'hive.project.detail')
     .filter((event) => !event.taskId || chatTaskIds.has(event.taskId) || event.taskId.startsWith('eva-pulse-'))
     .sort((left, right) => {
       const leftAt = observedAtMs.get(coreEventKey(left)) ?? 0
@@ -1964,6 +2011,7 @@ export function HiveDashboard({
   const [commandError, setCommandError] = useState<string | null>(null)
   const [preference, setPreference] = useState<HivePreference>(() => loadHivePreference())
   const [allLogs, setAllLogs] = useState(false)
+  const [hiveSummaryPeriod, setHiveSummaryPeriod] = useState<HiveSummaryPeriod>('day')
   const [watchedRepositories, setWatchedRepositories] = useState<readonly string[]>([])
   const [selectedHiveProjectId, setSelectedHiveProjectId] = useState<string | null>(null)
   const [projectPermissions, setProjectPermissions] = useState<Readonly<Record<string, HiveProjectPermissionsView>>>({})
@@ -3818,18 +3866,34 @@ export function HiveDashboard({
     : cityMapRequestAvailability
   const selectedProjectIdForDetail = selectedHiveProject?.projectId ?? null
   const lastLoadedProjectDetailIdRef = useRef<string | null>(null)
+  const latestHiveTerminalKey = events.reduce((latest, event) => {
+    if (!event.taskId.startsWith('eva-pulse-') || !['task.completed', 'task.failed', 'task.stopped'].includes(event.eventType)) return latest
+    return event.sequenceId > latest.sequenceId ? { sequenceId: event.sequenceId, taskId: event.taskId } : latest
+  }, { sequenceId: 0, taskId: '' })
+  const hiveDetailEvent = events.find((event) => {
+    if (event.eventType !== 'hive.project.detail') return false
+    return eventBody(event)['project_id'] === selectedProjectIdForDetail
+  })
+  const hiveActivitySummary = selectedProjectIdForDetail
+    ? readHiveActivitySummary(hiveDetailEvent, selectedProjectIdForDetail)
+    : null
+  const periodSummary = hiveActivitySummary?.periods[hiveSummaryPeriod] ?? null
 
   useEffect(() => {
-    if (!api || !connected || !selectedProjectIdForDetail) return
-    if (lastLoadedProjectDetailIdRef.current === selectedProjectIdForDetail) return
-    lastLoadedProjectDetailIdRef.current = selectedProjectIdForDetail
+    if (!api || !connected || !selectedProjectIdForDetail) {
+      lastLoadedProjectDetailIdRef.current = null
+      return
+    }
+    const requestKey = `${selectedProjectIdForDetail}:${latestHiveTerminalKey.sequenceId}:${latestHiveTerminalKey.taskId}`
+    if (lastLoadedProjectDetailIdRef.current === requestKey) return
+    lastLoadedProjectDetailIdRef.current = requestKey
     void api.invoke('core.hiveProjectDetail', {
       projectId: selectedProjectIdForDetail,
       includeAgents: true,
       includeChat: true,
       chatLimit: 50
     }).catch(() => undefined)
-  }, [api, connected, selectedProjectIdForDetail])
+  }, [api, connected, selectedProjectIdForDetail, latestHiveTerminalKey.sequenceId, latestHiveTerminalKey.taskId])
 
   const sceneWorld = useMemo<import('@shared/hive-city-map').HoneycombWorldState | undefined>(() => {
     if (!honeycombWorld || !selectedHoneycombCity) return undefined
@@ -3985,6 +4049,53 @@ export function HiveDashboard({
               )}
             </section>
           </div>
+          <section className="hive-summary-card" aria-label={translate('Сводка работы Улья')}>
+            <div className="hive-summary-card__heading">
+              <div>
+                <span className="hive-summary-card__eyebrow">{translate('Сводка работы')}</span>
+                <strong>{selectedHiveProject?.name ?? translate('Проект не выбран')}</strong>
+              </div>
+              <span className="hive-summary-card__scope">{translate('по проекту')}</span>
+            </div>
+            <div className="hive-summary-card__periods" role="group" aria-label={translate('Период сводки')}>
+              {([
+                ['day', 'Сутки'],
+                ['week', 'Неделя'],
+                ['month', 'Месяц']
+              ] as const).map(([value, label]) => (
+                <button
+                  key={value}
+                  type="button"
+                  className={hiveSummaryPeriod === value ? 'is-active' : undefined}
+                  aria-pressed={hiveSummaryPeriod === value}
+                  onClick={() => setHiveSummaryPeriod(value)}
+                >
+                  {translate(label)}
+                </button>
+              ))}
+            </div>
+            {periodSummary ? (
+              <div className="hive-summary-card__metrics">
+                <div><strong>{periodSummary.tasks_completed}</strong><span>{translate('Задач завершено')}</span></div>
+                <div><strong>{periodSummary.tasks_failed}</strong><span>{translate('С ошибкой')}</span></div>
+                <div><strong>{periodSummary.files_targeted}</strong><span>{translate('Целей записи')}</span></div>
+                <div><strong>{periodSummary.successful_file_writes}</strong><span>{translate('Успешных записей')}</span></div>
+                <div><strong>{periodSummary.delegated_agents}</strong><span>{translate('Подзадач агентам')}</span></div>
+                <div><strong>{periodSummary.command_calls}</strong><span>{translate('Команд запущено')}</span></div>
+              </div>
+            ) : (
+              <p className="hive-summary-card__empty">
+                {selectedHiveProject
+                  ? connected ? translate('Сводка загружается или за период ещё нет задач.') : translate('Ожидается подключение Core.')
+                  : translate('Зарегистрируй проект, чтобы увидеть его сводку.')}
+              </p>
+            )}
+            <small className="hive-summary-card__note">
+              {hiveActivitySummary?.truncated
+                ? translate('Журнал большой: показаны данные из последних записей.')
+                : translate('Число файлов считается по целям вызовов записи; история до обновления может быть неполной.')}
+            </small>
+          </section>
         </header>
 
         {effectiveActiveApprovals.length > 0 || commandError ? (

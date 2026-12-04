@@ -5,6 +5,20 @@ fn serialize_payload<T: serde::Serialize>(value: &T) -> Result<Vec<u8>, StorageE
 }
 
 impl EventJournal {
+    /// Replays a bounded page of selected durable events newer than `start_ms`.
+    pub async fn replay_events_since_ms(
+        &self,
+        start_ms: i64,
+        event_types: &[&str],
+        limit: usize,
+    ) -> Result<Vec<EventRecord>, StorageError> {
+        let lease = self.checkout_read_database()?;
+        let database = lease
+            .database()
+            .ok_or_else(|| StorageError::InvalidInput("journal read lease is empty".into()))?;
+        database.read_events_since_ms(start_ms, event_types, limit)
+    }
+
     /// Appends one Core event to the durable journal and returns its sequence.
     ///
     /// Writes are serialized through the journal writer so event ordering is

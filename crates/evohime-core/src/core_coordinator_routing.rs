@@ -124,6 +124,24 @@ pub(super) async fn handle(state: Arc<Mutex<CoordinatorState>>, command: CoreCom
             let resolved_project_id = hive_project_id
                 .clone()
                 .or_else(|| resolved_hive_project.map(|project| project.project_id.clone()));
+            if hive_route {
+                if let (Some(journal), Some(project_id)) =
+                    (state_guard.journal.as_ref(), resolved_project_id.as_deref())
+                {
+                    let payload = serde_json::json!({
+                        "schema_version": 1,
+                        "project_id": project_id,
+                    });
+                    if let Ok(payload) = serde_json::to_vec(&payload) {
+                        if let Err(error) = journal
+                            .record_audit(&task_id, "hive.task.scope", &payload)
+                            .await
+                        {
+                            tracing::warn!(task_id = %task_id, error = %error, "failed to persist Hive project scope");
+                        }
+                    }
+                }
+            }
             let mut workspace_root = match workspace_root {
                 Some(root) => root,
                 None if hive_route => {
