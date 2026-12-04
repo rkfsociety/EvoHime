@@ -3,7 +3,12 @@ import { app } from 'electron'
 import { JsonlLogger } from './diagnostics/logger'
 import { logDirectory } from './paths'
 import { hardenProcess, type HardeningOptions } from './security'
+import { updaterUserDataDirectory } from './updater-instance'
 import { runUpdaterApplication } from './updater-window'
+
+// The updater launches the shell while flushing its own logs. Give it a
+// separate Electron lock so that it cannot block EvoHime.exe from starting.
+app.setPath('userData', updaterUserDataDirectory(app.getPath('appData')))
 
 const logger = new JsonlLogger({ directory: logDirectory(), stream: 'updater' })
 const log: HardeningOptions['log'] = (level, event, fields) => logger.write(level, event, fields)

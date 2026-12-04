@@ -70,6 +70,7 @@ $modulePaths = @{
     'updater' = @(
         'crates/evohime-update-agent',
         'crates/evohime-updater',
+        'desktop/evohime-electron/src/main/updater-instance.ts',
         'desktop/evohime-electron/src/main/updater.ts',
         'desktop/evohime-electron/src/main/updater-window.ts',
         'desktop/evohime-electron/src/main/update/module-update-service.ts',
