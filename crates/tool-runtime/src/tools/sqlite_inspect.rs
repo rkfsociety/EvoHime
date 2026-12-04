@@ -78,7 +78,7 @@ pub fn parse_input(value: Value, action: Action) -> Result<Input, ToolError> {
             if input
                 .table
                 .as_deref()
-                .map_or(true, |table| table.trim().is_empty())
+                .is_none_or(|table| table.trim().is_empty())
             {
                 return Err(invalid(tool_name, "schema requires a non-empty table name"));
             }
