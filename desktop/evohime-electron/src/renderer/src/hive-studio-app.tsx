@@ -7,6 +7,7 @@
 
 import { useMemo, useState } from 'react'
 
+import { selectHoneycombCityWorld } from '@shared/hive-city-map'
 import { BrandLotus } from './BrandLotus'
 import { HivePulseScene } from './components/hive'
 import {
@@ -30,6 +31,7 @@ export function StudioApp(): React.JSX.Element {
   const [paused, setPaused] = useState(false)
   const [primaryProjectConfigured, setEvaSourceConfigured] = useState(true)
   const [projectCount, setProjectCount] = useState(2)
+  const [selectedProjectCityId, setSelectedProjectCityId] = useState<string | null>(null)
   const [agentCount, setAgentCount] = useState(5)
   const [remodelSeed, setRemodelSeed] = useState(0)
   const [timeScale, setTimeScale] = useState<1 | 10 | 100>(1)
@@ -48,6 +50,12 @@ export function StudioApp(): React.JSX.Element {
   )
 
   const primaryCity = world.cities[0]
+  const selectedCityId = world.cities.find((city) => city.id === selectedProjectCityId)?.id
+    ?? world.primaryCityId
+  const sceneWorld = useMemo(
+    () => selectHoneycombCityWorld(world, selectedCityId) ?? world,
+    [world, selectedCityId]
+  )
 
   return (
     <div className="hive-studio">
@@ -171,19 +179,31 @@ export function StudioApp(): React.JSX.Element {
                 + проект
               </button>
             </div>
+            <label className="hive-studio__row">
+              <span>Карта проекта</span>
+              <select
+                aria-label="Проект на карте"
+                value={selectedCityId}
+                onChange={(event) => setSelectedProjectCityId(event.target.value)}
+              >
+                {world.cities.map((city) => (
+                  <option key={city.id} value={city.id}>{city.projectName}</option>
+                ))}
+              </select>
+            </label>
             <p className="hive-studio__hint">
-              Основной город: <strong>{primaryCity?.projectName ?? '—'}</strong> · СКМ — перемещение,
+              Сейчас открыт город: <strong>{sceneWorld.cities[0]?.projectName ?? '—'}</strong> · СКМ — перемещение,
               колёсико — зум.
             </p>
           </fieldset>
         </aside>
       ) : null}
 
-      <main className="hive-stage hive-stage--studio">
+      <main className={`hive-stage hive-stage--studio${panelOpen ? ' hive-stage--studio-panel-open' : ''}`}>
         <HivePulseScene
           status={paused ? 'disabled' : 'active'}
-          world={world}
-          queenWorking={world.queenWorking}
+          world={sceneWorld}
+          queenWorking={sceneWorld.queenWorking}
           timeScale={timeScale}
         />
       </main>

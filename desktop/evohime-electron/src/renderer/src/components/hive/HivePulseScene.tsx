@@ -23,6 +23,55 @@ import {
 export const MIN_CAMERA_ZOOM = 0.28
 export const MAX_CAMERA_ZOOM = 2.6
 
+export interface PulseCamera {
+  readonly x: number
+  readonly y: number
+  readonly zoom: number
+}
+
+/** Fits every city and its visible nodes into the current canvas viewport. */
+export function fitPulseLayoutCamera(
+  layout: PulseLayout,
+  viewportWidth: number,
+  viewportHeight: number,
+  padding = 64
+): PulseCamera {
+  let minX = Number.POSITIVE_INFINITY
+  let minY = Number.POSITIVE_INFINITY
+  let maxX = Number.NEGATIVE_INFINITY
+  let maxY = Number.NEGATIVE_INFINITY
+
+  const includeCircle = (x: number, y: number, radius: number): void => {
+    minX = Math.min(minX, x - radius)
+    minY = Math.min(minY, y - radius)
+    maxX = Math.max(maxX, x + radius)
+    maxY = Math.max(maxY, y + radius)
+  }
+
+  for (const city of [layout.primary, ...layout.secondary]) {
+    includeCircle(city.centerX, city.centerY, city.queenRadius + 18)
+    for (const agent of city.agents) includeCircle(agent.x, agent.y, 72)
+    for (const cluster of city.clusters) includeCircle(cluster.x, cluster.y, cluster.radius + 42)
+  }
+
+  const boundsWidth = Math.max(1, maxX - minX)
+  const boundsHeight = Math.max(1, maxY - minY)
+  const width = Number.isFinite(viewportWidth) && viewportWidth > 0 ? viewportWidth : 800
+  const height = Number.isFinite(viewportHeight) && viewportHeight > 0 ? viewportHeight : 600
+  const availableWidth = Math.max(1, width - padding * 2)
+  const availableHeight = Math.max(1, height - padding * 2)
+  const zoom = Math.max(
+    MIN_CAMERA_ZOOM,
+    Math.min(MAX_CAMERA_ZOOM, availableWidth / boundsWidth, availableHeight / boundsHeight)
+  )
+
+  return {
+    x: (minX + maxX) / 2,
+    y: (minY + maxY) / 2,
+    zoom: Number(zoom.toFixed(2))
+  }
+}
+
 /** Длительность плавного перетекания линий при перестройке маршрутов, мс. */
 const ACCESS_LINE_TRANSITION_MS = 600
 
@@ -82,13 +131,17 @@ export type HiveCityMapPayload =
   | { readonly available: true; readonly snapshot: import('@shared/hive-city-map').HiveCityMapSnapshot }
   | { readonly available: false; readonly snapshot: null }
 
+export type HiveMapAvailability = 'loading' | 'unavailable' | 'available' | 'project-not-found'
+
 export interface HiveCitySceneProps {
   readonly status: string
   readonly world?: HoneycombWorldState | undefined
+  readonly mapAvailability?: HiveMapAvailability | undefined
   readonly queenWorking?: boolean | undefined
   readonly queenOverlay?: React.ReactNode | undefined
   readonly timeScale?: number | undefined
   readonly activeAgents?: readonly HiveCityAgentHint[] | undefined
+  readonly projectActiveAgentsCount?: number | undefined
   readonly onDispatchArrived?: ((dispatchId: string) => void) | undefined
   readonly oneShotDispatches?: boolean | undefined
 }
@@ -105,12 +158,11 @@ interface AnimatedPose {
   scale: number
 }
 
-function buildFallbackWorld(status: string, queenWorking: boolean): HoneycombWorldState {
-  const paused = status === 'disabled' || status === 'sleeping' || status === 'waiting_for_limits'
+function buildFallbackWorld(): HoneycombWorldState {
   return {
     schemaVersion: 2,
-    paused,
-    queenWorking: !paused && queenWorking,
+    paused: false,
+    queenWorking: false,
     primaryCityId: 'city-eva',
     cities: [
       {
@@ -179,20 +231,35 @@ function drawPulseDot(
   ctx.fill()
 }
 
+function screenFont(sizePx: number, worldScale: number, weight: 400 | 600 = 400): string {
+  const scale = Math.max(0.05, worldScale)
+  return `${weight} ${sizePx / scale}px "Segoe UI", sans-serif`
+}
+
 export function HivePulseScene({
   status,
   world: worldProp,
-  queenWorking = false,
+  mapAvailability: mapAvailabilityProp,
   queenOverlay,
   timeScale = 1,
   activeAgents,
+  projectActiveAgentsCount,
   onDispatchArrived,
   oneShotDispatches = false
 }: HiveCitySceneProps): React.JSX.Element {
   const normalizedStatus = status.trim() || 'idle'
+  const requestedMapAvailability = mapAvailabilityProp ?? (worldProp ? 'available' : 'loading')
+  const mapAvailability = requestedMapAvailability === 'available' && worldProp === undefined
+    ? 'unavailable'
+    : requestedMapAvailability
+  const hasAvailableWorld = mapAvailability === 'available' && worldProp !== undefined
+  const activeAgentCount = activeAgents?.filter(
+    (agent) => agent.currentAction.trim().toLowerCase() !== 'completed'
+  ).length ?? 0
+  const visibleActiveAgentCount = projectActiveAgentsCount ?? activeAgentCount
   const world = useMemo(
-    () => worldProp ?? buildFallbackWorld(normalizedStatus, queenWorking),
-    [worldProp, normalizedStatus, queenWorking]
+    () => worldProp ?? buildFallbackWorld(),
+    [worldProp]
   )
 
   const layout = useMemo<PulseLayout>(() => buildPulseLayout(world), [world])
@@ -200,6 +267,8 @@ export function HivePulseScene({
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const containerRef = useRef<HTMLDivElement | null>(null)
   const cameraRef = useRef({ x: 0, y: 0, zoom: 0.5 })
+  const cameraUserAdjustedRef = useRef(false)
+  const cameraCityIdRef = useRef(world.primaryCityId)
   const panDragRef = useRef({ active: false, lastX: 0, lastY: 0 })
   const clusterPosesRef = useRef<Map<string, AnimatedPose>>(new Map())
   const agentPosesRef = useRef<Map<string, AnimatedPose>>(new Map())
@@ -237,6 +306,40 @@ export function HivePulseScene({
     return Math.max(MIN_CAMERA_ZOOM, Math.min(MAX_CAMERA_ZOOM, value))
   }, [])
 
+  const fitCamera = useCallback((force: boolean): void => {
+    if (!force && cameraUserAdjustedRef.current) return
+    if (force) cameraUserAdjustedRef.current = false
+    const canvas = canvasRef.current
+    if (!canvas) return
+    const width = canvas.clientWidth
+    const height = canvas.clientHeight
+    if (width <= 0 || height <= 0) return
+    const next = fitPulseLayoutCamera(layout, width, height)
+    cameraRef.current = next
+    setZoomUi(next.zoom)
+  }, [layout])
+
+  useEffect(() => {
+    if (cameraCityIdRef.current === world.primaryCityId) return
+    cameraCityIdRef.current = world.primaryCityId
+    cameraUserAdjustedRef.current = false
+    fitCamera(true)
+  }, [fitCamera, world.primaryCityId])
+
+  useEffect(() => {
+    const canvas = canvasRef.current
+    if (!canvas) return
+    const fitWhenPristine = (): void => fitCamera(false)
+    fitWhenPristine()
+    const resizeObserver = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(fitWhenPristine)
+    resizeObserver?.observe(canvas)
+    window.addEventListener('resize', fitWhenPristine)
+    return () => {
+      resizeObserver?.disconnect()
+      window.removeEventListener('resize', fitWhenPristine)
+    }
+  }, [fitCamera])
+
   const applyZoom = useCallback(
     (nextZoom: number, anchorScreenX?: number, anchorScreenY?: number): void => {
       const clamped = clampZoom(nextZoom)
@@ -254,15 +357,11 @@ export function HivePulseScene({
       } else {
         cam.zoom = clamped
       }
+      cameraUserAdjustedRef.current = true
       setZoomUi(Number(clamped.toFixed(2)))
     },
     [clampZoom]
   )
-
-  const resetCamera = useCallback((): void => {
-    cameraRef.current = { x: 0, y: 0, zoom: 0.5 }
-    setZoomUi(0.5)
-  }, [])
 
   // Наведение и выбор узлов.
   const hitTest = useCallback(
@@ -548,13 +647,13 @@ export function HivePulseScene({
             (hoveredRef.current?.kind === 'agent' && hoveredRef.current.id === agent.id) ||
             (selectedRef.current?.kind === 'agent' && selectedRef.current.id === agent.id)
           if (showLabels) {
-            ctx.font = '600 12px "Segoe UI", sans-serif'
+            ctx.font = screenFont(12, cam.zoom, 600)
             ctx.textAlign = 'center'
-            ctx.fillStyle = '#cbd5f5'
-            ctx.fillText(agent.name, agent.x, agent.y - 22)
-            ctx.font = '10px "Segoe UI", sans-serif'
-            ctx.fillStyle = '#64748b'
-            ctx.fillText(agent.sectorLabel, agent.x, agent.y + 30)
+            ctx.fillStyle = '#e2e8f0'
+            ctx.fillText(agent.name, agent.x, agent.y - 14 / cam.zoom)
+            ctx.font = screenFont(10, cam.zoom)
+            ctx.fillStyle = '#aab7ca'
+            ctx.fillText(agent.sectorLabel, agent.x, agent.y + 21 / cam.zoom)
           }
           ctx.globalAlpha = dim
         }
@@ -586,12 +685,12 @@ export function HivePulseScene({
             ctx.fillStyle = cityQueenWorking ? `${queenColor}aa` : `${queenColor}55`
             ctx.fill()
           }
-          ctx.font = '600 13px "Segoe UI", sans-serif'
+          ctx.font = screenFont(13, cam.zoom, 600)
           ctx.textAlign = 'center'
-          ctx.fillStyle = '#e2e8f0'
+          ctx.fillStyle = '#f8fafc'
           const label =
             allCities.length > 1 ? `Королева · ${cityLayout.city.projectName}` : 'Королева'
-          ctx.fillText(label, q.x, q.y - cityLayout.queenRadius - 12)
+          ctx.fillText(label, q.x, q.y - cityLayout.queenRadius - 10 / cam.zoom)
         } else {
           ctx.beginPath()
           ctx.arc(cityLayout.centerX, cityLayout.centerY, cityLayout.queenRadius, 0, Math.PI * 2)
@@ -600,10 +699,14 @@ export function HivePulseScene({
           ctx.lineWidth = 2.5
           ctx.strokeStyle = '#475569'
           ctx.stroke()
-          ctx.font = '600 12px "Segoe UI", sans-serif'
+          ctx.font = screenFont(12, cam.zoom, 600)
           ctx.textAlign = 'center'
-          ctx.fillStyle = '#94a3b8'
-          ctx.fillText(cityLayout.city.projectName, cityLayout.centerX, cityLayout.centerY - cityLayout.queenRadius - 10)
+          ctx.fillStyle = '#dbeafe'
+          ctx.fillText(
+            cityLayout.city.projectName,
+            cityLayout.centerX,
+            cityLayout.centerY - cityLayout.queenRadius - 10 / cam.zoom
+          )
         }
 
         // Кластеры.
@@ -623,7 +726,7 @@ export function HivePulseScene({
           ctx.fillStyle = anchored ? 'rgba(251, 146, 60, 0.08)' : 'rgba(30, 41, 59, 0.42)'
           ctx.fill()
           ctx.lineWidth = anchored ? 2 : 1.2
-          ctx.strokeStyle = anchored ? 'rgba(251, 146, 60, 0.55)' : 'rgba(100, 116, 139, 0.4)'
+          ctx.strokeStyle = anchored ? 'rgba(251, 146, 60, 0.68)' : 'rgba(148, 163, 184, 0.56)'
           ctx.stroke()
 
           // Модули кластера — соты-чипы внутри (позиции — clusterModuleOffset).
@@ -641,20 +744,23 @@ export function HivePulseScene({
             ctx.stroke()
             if (cam.zoom > 1.15) {
               const text = String(module.fileCount)
-              ctx.font = text.length > 2 ? '7px "Segoe UI", sans-serif' : '9px "Segoe UI", sans-serif'
+              ctx.font = screenFont(text.length > 2 ? 8 : 10, cam.zoom * scale)
               ctx.textAlign = 'center'
-              ctx.fillStyle = '#94a3b8'
+              ctx.fillStyle = '#cbd5e1'
               ctx.fillText(text, mx, my + 3)
             }
           })
 
-          ctx.font = '600 11px "Segoe UI", sans-serif'
+          const labelZoom = cam.zoom * scale
+          ctx.font = screenFont(12, labelZoom, 600)
           ctx.textAlign = 'center'
-          ctx.fillStyle = anchored ? '#fdba74' : '#8fa3bf'
-          ctx.fillText(cluster.label, 0, -cluster.radius - 8)
-          ctx.font = '9px "Segoe UI", sans-serif'
-          ctx.fillStyle = '#475569'
-          ctx.fillText(`${cluster.fileCount} файлов`, 0, -cluster.radius - (cam.zoom > 0.9 ? 22 : -4))
+          ctx.fillStyle = anchored ? '#fed7aa' : '#dbeafe'
+          ctx.fillText(cluster.label, 0, -cluster.radius - 8 / labelZoom)
+          if (cam.zoom > 0.9) {
+            ctx.font = screenFont(10, labelZoom)
+            ctx.fillStyle = '#aab7ca'
+            ctx.fillText(`${cluster.fileCount} файлов`, 0, -cluster.radius - 22 / labelZoom)
+          }
           ctx.restore()
         }
       }
@@ -821,6 +927,9 @@ export function HivePulseScene({
       data-testid="hive-city-scene"
       data-mode="2d-canvas"
       data-status={normalizedStatus}
+      data-map-availability={mapAvailability}
+      data-city-id={hasAvailableWorld ? world.primaryCityId : undefined}
+      data-paused={world.paused}
       ref={containerRef}
     >
       <canvas
@@ -830,6 +939,7 @@ export function HivePulseScene({
         onWheel={handleWheel}
         onPointerDown={(event) => {
           if (event.button === 1) {
+            cameraUserAdjustedRef.current = true
             panDragRef.current = { active: true, lastX: event.clientX, lastY: event.clientY }
             setMmbPanning(true)
             event.preventDefault()
@@ -874,15 +984,44 @@ export function HivePulseScene({
       ) : null}
 
       <div className="hive-city-scene__camera-hud">
-        <button type="button" onClick={resetCamera} aria-label="Сбросить масштаб">
-          Сброс
+        <button type="button" onClick={() => fitCamera(true)} aria-label="Вписать карту">
+          Вписать
         </button>
         <span data-testid="hive-camera-zoom">{Math.round(zoomUi * 100)}%</span>
       </div>
 
-      {world.paused ? (
-        <div className="hive-city-scene__pause-badge" data-testid="hive-pulse-paused">
-          Пауза Улья — пульсы остановлены
+      {mapAvailability !== 'available' || (hasAvailableWorld && (world.paused || visibleActiveAgentCount > 0)) || normalizedStatus === 'waiting_for_limits' ? (
+        <div className="hive-city-scene__status-badges" aria-live="polite">
+          {mapAvailability === 'loading' ? (
+            <span className="hive-city-scene__status-badge hive-city-scene__status-badge--loading" data-testid="hive-map-loading">
+              Загрузка карты проектов…
+            </span>
+          ) : null}
+          {mapAvailability === 'unavailable' ? (
+            <span className="hive-city-scene__status-badge hive-city-scene__status-badge--unavailable" data-testid="hive-map-unavailable">
+              Карта проекта недоступна
+            </span>
+          ) : null}
+          {mapAvailability === 'project-not-found' ? (
+            <span className="hive-city-scene__status-badge hive-city-scene__status-badge--unavailable" data-testid="hive-project-map-missing">
+              Город выбранного проекта не найден
+            </span>
+          ) : null}
+          {hasAvailableWorld && world.paused ? (
+            <span className="hive-city-scene__status-badge hive-city-scene__status-badge--paused" data-testid="hive-pulse-paused">
+              Пульсы остановлены
+            </span>
+          ) : null}
+          {hasAvailableWorld && visibleActiveAgentCount > 0 ? (
+            <span className="hive-city-scene__status-badge hive-city-scene__status-badge--active" data-testid="hive-active-work-status">
+              Агенты выполняют задачи · {visibleActiveAgentCount}
+            </span>
+          ) : null}
+          {normalizedStatus === 'waiting_for_limits' ? (
+            <span className="hive-city-scene__status-badge hive-city-scene__status-badge--observation" data-testid="hive-observation-waiting-status">
+              Фоновое наблюдение ждёт лимита
+            </span>
+          ) : null}
         </div>
       ) : null}
 

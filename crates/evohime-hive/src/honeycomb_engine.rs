@@ -182,6 +182,7 @@ impl HoneycombEngine {
             }
             engine.world.revision = engine.world.revision.saturating_add(1);
         }
+        engine.sync_projects(watched_repositories)?;
         engine.recompute_intercity_layout();
         engine.db.save_world_state(&engine.world)?;
         Ok(engine)
@@ -831,10 +832,11 @@ impl HoneycombEngine {
                 .iter()
                 .zip(desired.iter())
                 .enumerate()
-                .all(|(idx, (city, (desired_id, desired_name)))| {
+                .all(|(idx, (city, (desired_id, desired_name, desired_path)))| {
                     let is_primary = idx == 0;
                     city.id == *desired_id
                         && city.project_name == *desired_name
+                        && city.project_path == *desired_path
                         && city.is_primary == is_primary
                         && city.has_queen_citadel
                 });
@@ -845,18 +847,20 @@ impl HoneycombEngine {
             return Ok(());
         }
 
-        let desired_ids: BTreeSet<String> = desired.iter().map(|(id, _)| id.clone()).collect();
+        let desired_ids: BTreeSet<String> = desired.iter().map(|(id, _, _)| id.clone()).collect();
         self.world.cities.retain(|c| desired_ids.contains(&c.id));
 
-        for (idx, (city_id, project_name)) in desired.iter().enumerate() {
+        for (idx, (city_id, project_name, project_path)) in desired.iter().enumerate() {
             let is_primary = idx == 0;
             if let Some(existing) = self.world.cities.iter_mut().find(|c| c.id == *city_id) {
                 existing.project_name = project_name.clone();
+                existing.project_path = project_path.clone();
                 existing.is_primary = is_primary;
                 existing.has_queen_citadel = true;
             } else {
                 self.world.cities.push(HoneycombCity {
                     id: city_id.clone(),
+                    project_path: project_path.clone(),
                     project_name: project_name.clone(),
                     is_primary,
                     has_queen_citadel: true,
@@ -1509,7 +1513,7 @@ fn compute_citadel_exits(city: &HoneycombCity) -> u8 {
     (exits as u8).clamp(HONEYCOMB_MIN_CITADEL_EXITS, HONEYCOMB_MAX_CITADEL_EXITS)
 }
 
-fn collect_desired_projects(watched_repositories: &[String]) -> Vec<(String, String)> {
+fn collect_desired_projects(watched_repositories: &[String]) -> Vec<(String, String, String)> {
     let mut out = Vec::new();
     let mut seen_paths: Vec<String> = Vec::new();
     for repo in watched_repositories {
@@ -1523,10 +1527,10 @@ fn collect_desired_projects(watched_repositories: &[String]) -> Vec<(String, Str
         }
         seen_paths.push(trimmed.to_string());
         let id = format!("city-repo-{}", out.len());
-        out.push((id, project_name_from_path(trimmed, "Project")));
+        out.push((id, project_name_from_path(trimmed, "Project"), trimmed.to_owned()));
     }
     if out.is_empty() {
-        out.push(("city-0".to_string(), "Hive".to_string()));
+        out.push(("city-0".to_string(), "Hive".to_string(), String::new()));
     }
     out
 }
@@ -1546,13 +1550,14 @@ fn init_zero_world(watched_repositories: &[String]) -> HoneycombWorldState {
     let mut cities = Vec::new();
     let mut primary_city_id = String::new();
 
-    for (idx, (id, name)) in projects.into_iter().enumerate() {
+    for (idx, (id, name, project_path)) in projects.into_iter().enumerate() {
         let is_primary = idx == 0;
         if is_primary {
             primary_city_id = id.clone();
         }
         cities.push(HoneycombCity {
             id,
+            project_path,
             project_name: name,
             is_primary,
             has_queen_citadel: true,
@@ -1743,6 +1748,7 @@ mod tests {
         assert_eq!(engine.world().cities.len(), 1);
         assert_eq!(engine.world().cities[0].id, "city-repo-0");
         assert_eq!(engine.world().cities[0].project_name, "EvoHime");
+        assert_eq!(engine.world().cities[0].project_path, r"C:\github\EvoHime");
         assert!(engine.world().cities[0].has_queen_citadel);
 
         engine
@@ -1756,6 +1762,7 @@ mod tests {
         assert_eq!(engine.world().cities[0].id, "city-repo-0");
         assert_eq!(engine.world().cities[1].id, "city-repo-1");
         assert_eq!(engine.world().cities[1].project_name, "OtherRepo");
+        assert_eq!(engine.world().cities[1].project_path, r"C:\github\OtherRepo");
     }
 
     #[test]

@@ -4,13 +4,15 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { PROVIDER_PROFILE_IDS, type CommandOutcome, type ConversationEventProjection, type CoreEvent, type EvoHimeApiV1, type RendererCommand } from '../src/shared/api'
+import type { HoneycombWorldOutcome } from '../src/shared/hive-city-map'
 import { HiveDashboard } from '../src/renderer/src/OperationsPanel'
+import { buildHoneycombStudioWorld } from '../src/renderer/src/hive-studio-simulation'
 import { ProviderStateProvider } from '../src/renderer/src/provider-state'
 import { PROVIDER_PROFILE_LABELS } from '../src/renderer/src/provider-labels'
 import { getProviderSchema } from '../src/renderer/src/provider-schema'
 
 async function openQueenChatDrawer(): Promise<void> {
-  await userEvent.click(await screen.findByRole('button', { name: 'Диалог с Королевой Евой' }))
+  await userEvent.click(await screen.findByRole('button', { name: 'Написать Еве' }))
 }
 
 function render(ui: React.ReactElement): ReturnType<typeof rtlRender> {
@@ -24,6 +26,7 @@ function render(ui: React.ReactElement): ReturnType<typeof rtlRender> {
 const calls: Array<{ command: string; payload: unknown }> = []
 let nextSequence = 1
 let providerOverrides: Record<string, unknown> = {}
+let honeycombWorldResponse: HoneycombWorldOutcome | null = null
 
 function ok<C extends RendererCommand>(value: unknown): CommandOutcome<C> {
   return { ok: true, value } as CommandOutcome<C>
@@ -183,12 +186,14 @@ beforeEach(() => {
   calls.length = 0
   nextSequence = 1
   providerOverrides = {}
+  honeycombWorldResponse = null
   window.localStorage.clear()
   const api: EvoHimeApiV1 = {
     apiVersion: 1,
     invoke: (async (command: RendererCommand, payload: unknown) => {
       calls.push({ command, payload })
       if (command === 'core.setHiveSetting') return ok({ accepted: true })
+      if (command === 'hive.getHoneycombWorld' && honeycombWorldResponse) return ok(honeycombWorldResponse)
       if (command === 'chat.open') return ok(null)
       if (command === 'core.getConversationEvents' || command === 'core.subscribeConversationEvents') return ok({ accepted: true })
       if (command === 'chat.create') {
@@ -223,6 +228,79 @@ afterEach(() => {
 })
 
 describe('hive dashboard', () => {
+  it('shows only the selected project city on the Hive map', async () => {
+    const generatedWorld = buildHoneycombStudioWorld({
+      stage: 'pipeline',
+      paused: false,
+      primaryProjectConfigured: true,
+      projectCount: 2,
+      agentCount: 2,
+      remodelSeed: 0
+    })
+    const [primaryCity, secondaryCity] = generatedWorld.cities
+    expect(primaryCity).toBeDefined()
+    expect(secondaryCity).toBeDefined()
+    honeycombWorldResponse = {
+      available: true,
+      world: {
+        ...generatedWorld,
+        cities: generatedWorld.cities.map((city, index) => ({
+          ...city,
+          projectPath: index === 0 ? 'C:/Repos/EvoHime' : 'D:/Repos/CodexGUI'
+        }))
+      }
+    }
+    const projectPermissions = {
+      read: true,
+      edit: false,
+      run_commands: false,
+      commit: false,
+      push: false,
+      allow_self_tools: false,
+      allow_autonomous_pulse: false
+    }
+
+    render(
+      <HiveDashboard
+        connection="connected"
+        events={[event('hive_state.snapshot', snapshot({
+          projects: [
+            {
+              project_id: 'project-evohime',
+              path: 'C:/Repos/EvoHime',
+              name: 'EvoHime',
+              permissions: projectPermissions,
+              queen: { status: 'active' },
+              active_agents_count: 0,
+              attention_count: 0,
+              daily_cost_nano_usd: null,
+              requests_today: 0,
+              survey_stale: false
+            },
+            {
+              project_id: 'project-codexgui',
+              path: 'D:/Repos/CodexGUI',
+              name: 'CodexGUI',
+              permissions: projectPermissions,
+              queen: { status: 'active' },
+              active_agents_count: 0,
+              attention_count: 0,
+              daily_cost_nano_usd: null,
+              requests_today: 0,
+              survey_stale: false
+            }
+          ]
+        }))]}
+      />
+    )
+
+    const scene = await screen.findByTestId('hive-city-scene')
+    await waitFor(() => expect(scene.getAttribute('data-city-id')).toBe(primaryCity?.id))
+
+    await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Выбор проекта Улья' }), 'project-codexgui')
+    await waitFor(() => expect(scene.getAttribute('data-city-id')).toBe(secondaryCity?.id))
+  })
+
   it('does not render watched repositories panel in the hive dock', async () => {
     render(
       <HiveDashboard
@@ -253,17 +331,16 @@ describe('hive dashboard', () => {
     expect(screen.getByRole('button', { name: 'Написать Еве' })).toBeTruthy()
     expect(screen.getByRole('heading', { name: 'Метрики улья' })).toBeTruthy()
     const logsSection = screen.getByRole('region', { name: 'Ход работы Королевы' })
-    expect(within(logsSection).getByRole('button', { name: 'Диалог с Королевой Евой' })).toBeTruthy()
+    expect(within(logsSection).queryByRole('button', { name: 'Диалог с Королевой Евой' })).toBeNull()
     expect(document.querySelector('.hive-dock__card--launcher')).toBeNull()
     const agentsHeading = screen.getByRole('heading', { name: 'Активные агенты (2)' })
     expect(agentsHeading).toBeTruthy()
     expect(agentsHeading.closest('.hive-hud-top')).toBeTruthy()
     expect(agentsHeading.closest('.hive-dock')).toBeNull()
 
-    // Департаменты теперь отрисовываются внутри сцены архипелага: в jsdom
-    // WebGL/3D-текст не попадает в DOM как обычные текстовые узлы. Наличие
-    // секции и сцены проверяет сам контракт отображения, а данные департаментов
-    // участвуют в расчёте домов и подписей сцены.
+    // Департаменты отрисовываются на Canvas-карте выбранного проекта; наличие
+    // секции и сцены проверяет контракт отображения, а данные департаментов
+    // участвуют в расчёте узлов и подписей карты.
     expect(screen.getByTestId('hive-city-scene')).toBeTruthy()
     expect(screen.getByText('2 / 16')).toBeTruthy()
     expect(screen.getByText('run-1:dev-01')).toBeTruthy()
@@ -339,7 +416,7 @@ describe('hive dashboard', () => {
     })
   })
 
-  it('показывает статус наблюдения Улья из снимка Core', async () => {
+  it('показывает недоступность карты отдельно от работы и ожидания EvaPulse', async () => {
     render(
       <HiveDashboard
         connection="connected"
@@ -348,6 +425,10 @@ describe('hive dashboard', () => {
     )
 
     expect((await screen.findAllByText('Улей ожидает (лимиты)')).length).toBeGreaterThan(0)
+    expect(await screen.findByTestId('hive-map-unavailable')).toBeTruthy()
+    expect(screen.getByTestId('hive-observation-waiting-status')).toBeTruthy()
+    expect(screen.queryByTestId('hive-active-work-status')).toBeNull()
+    expect(screen.queryByTestId('hive-pulse-paused')).toBeNull()
   })
 
   it('предпочитает отдельную hive.observation_status projection снимку Улья', async () => {
@@ -935,7 +1016,7 @@ describe('hive dashboard', () => {
       await Promise.resolve()
       await Promise.resolve()
     })
-    fireEvent.click(screen.getByRole('button', { name: 'Диалог с Королевой Евой' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Написать Еве' }))
     expect(screen.getByTestId('queen-typing-indicator')).toBeTruthy()
     await act(async () => {
       vi.advanceTimersByTime(60_000)

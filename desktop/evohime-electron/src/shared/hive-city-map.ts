@@ -1119,6 +1119,8 @@ export type HoneycombMutationEvent =
 
 export interface HoneycombCity {
   readonly id: string
+  /** Absolute project checkout path when supplied by the current Hive daemon. */
+  readonly projectPath?: string | undefined
   readonly projectName: string
   /** Основной город Королевы (первый зарегистрированный проект). */
   readonly isPrimary: boolean
@@ -1179,6 +1181,55 @@ export function parseHoneycombWorldState(raw: unknown): HoneycombWorldState | nu
   if (!Array.isArray(obj['activeDispatches'])) return null
   if (typeof obj['revision'] !== 'number' || !Number.isFinite(obj['revision'])) return null
   return raw as HoneycombWorldState
+}
+
+function normalizedProjectPath(path: string): string {
+  return path.trim().replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase()
+}
+
+function projectPathLeaf(path: string): string {
+  const normalized = path.trim().replace(/[\\/]+$/, '')
+  return normalized.split(/[\\/]/).at(-1) ?? ''
+}
+
+/** Resolves the city associated with one registered project without guessing across duplicate names. */
+export function findHoneycombProjectCity(
+  world: HoneycombWorldState,
+  project: { readonly path: string; readonly name: string }
+): HoneycombCity | null {
+  const projectPath = normalizedProjectPath(project.path)
+  if (projectPath.length > 0) {
+    const pathMatches = world.cities.filter(
+      (city) => city.projectPath !== undefined && normalizedProjectPath(city.projectPath) === projectPath
+    )
+    if (pathMatches.length === 1) return pathMatches[0] ?? null
+    if (pathMatches.length > 1) return null
+  }
+
+  const candidateNames = [...new Set([project.name.trim(), projectPathLeaf(project.path).trim()])]
+    .filter((name) => name.length > 0)
+    .map((name) => name.toLowerCase())
+  const nameMatches = world.cities.filter((city) =>
+    candidateNames.includes(city.projectName.trim().toLowerCase())
+  )
+  return nameMatches.length === 1 ? nameMatches[0] ?? null : null
+}
+
+/** Projects one city's map into a standalone world for the Hive scene. */
+export function selectHoneycombCityWorld(
+  world: HoneycombWorldState,
+  cityId: string
+): HoneycombWorldState | null {
+  const city = world.cities.find((candidate) => candidate.id === cityId)
+  if (!city) return null
+  return {
+    ...world,
+    queenWorking: city.queenWorking ?? world.queenWorking,
+    primaryCityId: city.id,
+    cities: [{ ...city, isPrimary: true, worldCenterX: 0, worldCenterY: 0 }],
+    intercityLinks: [],
+    activeDispatches: world.activeDispatches.filter((dispatch) => dispatch.cityId === city.id)
+  }
 }
 
 export function parseHoneycombWorldDelta(raw: unknown): HoneycombWorldDelta | null {

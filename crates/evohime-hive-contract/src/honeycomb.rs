@@ -307,6 +307,9 @@ pub enum HoneycombMutationEvent {
 pub struct HoneycombCity {
     /// Stable project city identifier.
     pub id: String,
+    /// Project checkout path used to associate this city with its project selector.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub project_path: String,
     /// Display name of the project.
     pub project_name: String,
     /// Whether this city is the Queen's primary city.
@@ -403,6 +406,7 @@ mod tests {
             primary_city_id: "city-primary".to_string(),
             cities: vec![HoneycombCity {
                 id: "city-primary".to_string(),
+                project_path: "C:/Repos/EvoHime".to_string(),
                 project_name: "EvoHime".to_string(),
                 is_primary: true,
                 has_queen_citadel: true,
@@ -433,7 +437,17 @@ mod tests {
         assert_eq!(json["schemaVersion"], 2);
         assert_eq!(json["primaryCityId"], "city-primary");
         assert_eq!(json["cities"][0]["hasQueenCitadel"], true);
+        assert_eq!(json["cities"][0]["projectPath"], "C:/Repos/EvoHime");
         assert_eq!(json["cities"][0]["sectors"][0]["role"], "executor");
+
+        let mut legacy_json = json;
+        legacy_json["cities"][0]
+            .as_object_mut()
+            .expect("city object")
+            .remove("projectPath");
+        let legacy_state: HoneycombWorldState =
+            serde_json::from_value(legacy_json).expect("deserialize legacy city without projectPath");
+        assert_eq!(legacy_state.cities[0].project_path, "");
     }
 
     #[test]

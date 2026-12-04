@@ -330,6 +330,7 @@ impl HiveDatabase {
 
             cities.push(HoneycombCity {
                 id,
+                project_path: String::new(),
                 project_name,
                 is_primary,
                 has_queen_citadel,
@@ -998,6 +999,7 @@ mod tests {
             primary_city_id: "city-primary".to_string(),
             cities: vec![HoneycombCity {
                 id: "city-primary".to_string(),
+                project_path: String::new(),
                 project_name: "EvoHime".to_string(),
                 is_primary: true,
                 has_queen_citadel: true,
@@ -1061,6 +1063,7 @@ mod tests {
             primary_city_id: "city-primary".to_string(),
             cities: vec![HoneycombCity {
                 id: "city-primary".to_string(),
+                project_path: String::new(),
                 project_name: "EvoHime".to_string(),
                 is_primary: true,
                 has_queen_citadel: true,

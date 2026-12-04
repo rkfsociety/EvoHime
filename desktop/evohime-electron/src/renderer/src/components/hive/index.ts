@@ -1,9 +1,12 @@
 export {
   HivePulseScene,
+  fitPulseLayoutCamera,
   MAX_CAMERA_ZOOM,
   MIN_CAMERA_ZOOM,
+  type PulseCamera,
   type HiveCityAgentHint,
   type HiveCityMapPayload,
+  type HiveMapAvailability,
   type HiveCitySceneProps
 } from './HivePulseScene'
 export {

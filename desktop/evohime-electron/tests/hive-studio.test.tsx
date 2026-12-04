@@ -6,8 +6,10 @@ import { afterEach, describe, expect, it } from 'vitest'
 import {
   activeHoneycombDispatches,
   applyHoneycombDelta,
+  findHoneycombProjectCity,
   HONEYCOMB_SECTOR_CAPACITY,
   parseHoneycombWorldDelta,
+  selectHoneycombCityWorld,
   syncLiveHiveWorld
 } from '../src/shared/hive-city-map'
 import { StudioApp } from '../src/renderer/src/hive-studio-app'
@@ -492,6 +494,82 @@ describe('buildHoneycombStudioWorld (пульсы)', () => {
   })
 })
 
+describe('карта выбранного проекта', () => {
+  it('matches a registered project by its normalized checkout path', () => {
+    const world = buildHoneycombStudioWorld({
+      stage: 'pipeline',
+      paused: false,
+      primaryProjectConfigured: true,
+      projectCount: 3,
+      agentCount: 5,
+      remodelSeed: 0
+    })
+    const cities = world.cities.map((city, index) => ({
+      ...city,
+      projectPath: index === 2 ? 'C:\\Repos\\Workspace\\OtherRepo' : `C:\\Repos\\Project-${index}`
+    }))
+    const withProjectPaths = { ...world, cities }
+
+    expect(
+      findHoneycombProjectCity(withProjectPaths, {
+        path: 'c:/repos/workspace/otherrepo/',
+        name: 'renamed display name'
+      })?.id
+    ).toBe(cities[2]?.id)
+  })
+
+  it('supports older daemon snapshots by a unique project name', () => {
+    const world = buildHoneycombStudioWorld({
+      stage: 'pipeline',
+      paused: false,
+      primaryProjectConfigured: true,
+      projectCount: 2,
+      agentCount: 2,
+      remodelSeed: 0
+    })
+
+    expect(
+      findHoneycombProjectCity(world, { path: 'D:\\Repos\\CodexGUI', name: 'CodexGUI' })?.id
+    ).toBe(world.cities[1]?.id)
+  })
+
+  it('does not guess between duplicate project names when path identity is missing', () => {
+    const world = buildHoneycombStudioWorld({
+      stage: 'pipeline',
+      paused: false,
+      primaryProjectConfigured: true,
+      projectCount: 2,
+      agentCount: 2,
+      remodelSeed: 0
+    })
+    const cities = world.cities.map((city) => ({ ...city, projectName: 'Shared' }))
+
+    expect(
+      findHoneycombProjectCity({ ...world, cities }, { path: 'D:\\Repos\\Shared', name: 'Shared' })
+    ).toBeNull()
+  })
+
+  it('projects exactly one city at the origin and drops other cities links', () => {
+    const world = buildHoneycombStudioWorld({
+      stage: 'pipeline',
+      paused: false,
+      primaryProjectConfigured: true,
+      projectCount: 3,
+      agentCount: 5,
+      remodelSeed: 0
+    })
+    const selectedCity = world.cities[2]!
+    const selectedWorld = selectHoneycombCityWorld(world, selectedCity.id)
+
+    expect(selectedWorld?.primaryCityId).toBe(selectedCity.id)
+    expect(selectedWorld?.cities).toHaveLength(1)
+    expect(selectedWorld?.cities[0]?.worldCenterX).toBe(0)
+    expect(selectedWorld?.cities[0]?.worldCenterY).toBe(0)
+    expect(selectedWorld?.intercityLinks).toHaveLength(0)
+    expect(selectedWorld?.activeDispatches.every((dispatch) => dispatch.cityId === selectedCity.id)).toBe(true)
+  })
+})
+
 describe('Hive Studio app (2D)', () => {
   afterEach(() => {
     cleanup()
@@ -505,6 +583,12 @@ describe('Hive Studio app (2D)', () => {
     expect(scene.getAttribute('data-mode')).toBe('2d-canvas')
     expect(screen.getByTestId('hive-city-canvas')).toBeTruthy()
     expect(screen.getByTestId('studio-agent-summary').textContent).toContain('агентов: 5 · секторов: 4')
+    const projectSelector = screen.getByRole('combobox', { name: 'Проект на карте' })
+    const initialCityId = screen.getByTestId('hive-city-scene').getAttribute('data-city-id')
+    expect(initialCityId).toBeTruthy()
+
+    await user.selectOptions(projectSelector, 'city-ext-1')
+    expect(screen.getByTestId('hive-city-scene').getAttribute('data-city-id')).toBe('city-ext-1')
 
     await user.click(screen.getByRole('button', { name: 'Добавить агента' }))
     await user.click(screen.getByRole('button', { name: 'Добавить агента' }))

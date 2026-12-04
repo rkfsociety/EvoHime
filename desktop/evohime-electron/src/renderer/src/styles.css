@@ -10693,12 +10693,22 @@ body {
   pointer-events: auto;
 }
 
-.hive-city-scene__pause-badge {
+.hive-city-scene__status-badges {
   position: absolute;
   top: 14px;
-  left: calc((100% - max(0px, var(--hive-scene-safe-right, 16px) - 16px)) / 2);
+  left: 50%;
   transform: translateX(-50%);
   z-index: 6;
+  display: flex;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  width: max-content;
+  max-width: calc(100% - 32px);
+  pointer-events: none;
+}
+
+.hive-city-scene__status-badge {
   padding: 6px 14px;
   border-radius: 999px;
   border: 1px solid rgb(148 163 184 / 40%);
@@ -10707,6 +10717,31 @@ body {
   font-size: 12px;
   letter-spacing: 0.02em;
   white-space: nowrap;
+}
+
+.hive-city-scene__status-badge--active {
+  border-color: rgb(74 222 128 / 42%);
+  color: #bbf7d0;
+}
+
+.hive-city-scene__status-badge--observation {
+  border-color: rgb(251 191 36 / 48%);
+  color: #fde68a;
+}
+
+.hive-city-scene__status-badge--paused {
+  border-color: rgb(148 163 184 / 40%);
+  color: #cbd5f5;
+}
+
+.hive-city-scene__status-badge--loading {
+  border-color: rgb(56 189 248 / 45%);
+  color: #bae6fd;
+}
+
+.hive-city-scene__status-badge--unavailable {
+  border-color: rgb(248 113 113 / 48%);
+  color: #fecaca;
 }
 
 .hive-city-scene__details {

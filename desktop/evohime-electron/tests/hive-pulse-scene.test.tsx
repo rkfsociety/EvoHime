@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import {
   clusterModuleOffset,
+  fitPulseLayoutCamera,
   HivePulseScene,
   MAX_CAMERA_ZOOM,
   MIN_CAMERA_ZOOM,
@@ -47,6 +48,7 @@ describe('HivePulseScene (2D Canvas, пульсы)', () => {
     expect(scene.getAttribute('data-mode')).toBe('2d-canvas')
     expect(scene.getAttribute('data-status')).toBe('observing')
     expect(screen.getByTestId('hive-city-canvas')).toBeTruthy()
+    expect(screen.getByTestId('hive-map-loading')).toBeTruthy()
 
     rerender(<HivePulseScene status="active" />)
     expect(screen.getByTestId('hive-city-scene').getAttribute('data-status')).toBe('active')
@@ -65,6 +67,7 @@ describe('HivePulseScene (2D Canvas, пульсы)', () => {
     render(<HivePulseScene status="active" world={world} queenWorking />)
     const canvas = screen.getByTestId('hive-city-canvas')
     const zoomLabel = screen.getByTestId('hive-camera-zoom')
+    expect(screen.getByRole('button', { name: 'Вписать карту' })).toBeTruthy()
 
     for (let i = 0; i < 20; i += 1) {
       fireEvent.wheel(canvas, { deltaY: -100, clientX: 200, clientY: 200 })
@@ -86,6 +89,63 @@ describe('HivePulseScene (2D Canvas, пульсы)', () => {
     fireEvent.pointerMove(canvas, { clientX: 140, clientY: 130, pointerId: 1 })
     fireEvent.pointerUp(canvas, { pointerId: 1 })
     expect(screen.getByTestId('hive-city-scene').className).not.toContain('hive-city-scene--panning')
+  })
+
+  it('fits the complete layout to the available viewport', () => {
+    const world = buildHoneycombStudioWorld({
+      stage: 'pipeline',
+      paused: false,
+      primaryProjectConfigured: true,
+      projectCount: 3,
+      agentCount: 15,
+      remodelSeed: 0
+    })
+    const layout = buildPulseLayout(world)
+    const fitted = fitPulseLayoutCamera(layout, 1200, 800)
+    const fittedToSmallViewport = fitPulseLayoutCamera(layout, 600, 400)
+
+    expect(fitted.zoom).toBeGreaterThanOrEqual(MIN_CAMERA_ZOOM)
+    expect(fitted.zoom).toBeLessThanOrEqual(MAX_CAMERA_ZOOM)
+    expect(fittedToSmallViewport.zoom).toBeLessThan(fitted.zoom)
+    expect(fitted.x).toBeCloseTo(fittedToSmallViewport.x, 6)
+    expect(fitted.y).toBeCloseTo(fittedToSmallViewport.y, 6)
+  })
+
+  it('shows active work separately from EvaPulse waiting for limits', () => {
+    const world = buildHoneycombStudioWorld({
+      stage: 'pipeline',
+      paused: false,
+      primaryProjectConfigured: true,
+      projectCount: 1,
+      agentCount: 1,
+      remodelSeed: 0
+    })
+
+    render(
+      <HivePulseScene
+        status="waiting_for_limits"
+        world={world}
+        activeAgents={[{ id: 'agent-1', role: 'executor', currentAction: 'executing' }]}
+      />
+    )
+
+    expect(screen.getByTestId('hive-active-work-status').textContent).toContain('Агенты выполняют задачи')
+    expect(screen.getByTestId('hive-observation-waiting-status').textContent).toContain('Фоновое наблюдение ждёт лимита')
+    expect(screen.queryByTestId('hive-pulse-paused')).toBeNull()
+  })
+
+  it('does not present active agents over a placeholder when map data is unavailable', () => {
+    render(
+      <HivePulseScene
+        status="active"
+        mapAvailability="unavailable"
+        activeAgents={[{ id: 'agent-1', role: 'executor', currentAction: 'executing' }]}
+      />
+    )
+
+    expect(screen.getByTestId('hive-map-unavailable')).toBeTruthy()
+    expect(screen.queryByTestId('hive-active-work-status')).toBeNull()
+    expect(screen.queryByTestId('hive-pulse-paused')).toBeNull()
   })
 
   it('shows the pause badge and stops journeys when the hive is paused', () => {

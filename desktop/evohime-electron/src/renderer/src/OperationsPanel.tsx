@@ -3,7 +3,11 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 
 import { HIVE_SYSTEM_CHAT_ID } from '@shared/api'
 import type { AmbientProposal, AmbientProposalList, ChatProviderMode, ConnectionState, ConversationEventProjection, CoreEvent, LimitResetSchedule, ModelTier, ProviderLimits, RepairStatus } from '@shared/api'
-import { syncLiveHiveWorld } from '@shared/hive-city-map'
+import {
+  findHoneycombProjectCity,
+  selectHoneycombCityWorld,
+  syncLiveHiveWorld
+} from '@shared/hive-city-map'
 import { LimitResetScheduleFields, formatResetTime, parseResetTime } from './ModelSettingsBlock'
 
 import { useShellApi } from './shell-api'
@@ -2591,6 +2595,12 @@ export function HiveDashboard({
   // любой сбой до available:false.
   const [honeycombWorld, setHoneycombWorld] = useState<import('@shared/hive-city-map').HoneycombWorldState | null>(null)
   const honeycombWorldRef = useRef<import('@shared/hive-city-map').HoneycombWorldState | null>(null)
+  const [cityMapUnavailable, setCityMapUnavailable] = useState(false)
+  const cityMapRequestAvailability = honeycombWorld !== null
+    ? 'available'
+    : !api || !connected || cityMapUnavailable
+      ? 'unavailable'
+      : 'loading'
   const cityMapInFlightRef = useRef(false)
   const requestCityMap = useCallback((): void => {
     if (!api || cityMapInFlightRef.current) return
@@ -2607,6 +2617,7 @@ export function HiveDashboard({
             if (full.ok && full.value.available) {
               honeycombWorldRef.current = full.value.world
               setHoneycombWorld(full.value.world)
+              setCityMapUnavailable(false)
             }
             return
           }
@@ -2628,9 +2639,12 @@ export function HiveDashboard({
           if (outcome.ok && outcome.value.available) {
             honeycombWorldRef.current = outcome.value.world
             setHoneycombWorld(outcome.value.world)
+            setCityMapUnavailable(false)
+          } else {
+            setCityMapUnavailable(true)
           }
         })
-        .catch(() => undefined)
+        .catch(() => setCityMapUnavailable(true))
         .finally(() => {
           cityMapInFlightRef.current = false
         })
@@ -3792,6 +3806,16 @@ export function HiveDashboard({
     if (hiveProjects.length === 0) return null
     return hiveProjects.find((item) => item.projectId === selectedHiveProjectId) ?? hiveProjects[0] ?? null
   }, [hiveProjects, selectedHiveProjectId])
+  const selectedHoneycombCity = useMemo(() => {
+    if (!honeycombWorld) return null
+    if (selectedHiveProject) return findHoneycombProjectCity(honeycombWorld, selectedHiveProject)
+    return honeycombWorld.cities.find((city) => city.id === honeycombWorld.primaryCityId)
+      ?? honeycombWorld.cities[0]
+      ?? null
+  }, [honeycombWorld, selectedHiveProject])
+  const cityMapAvailability = honeycombWorld !== null
+    ? selectedHoneycombCity ? 'available' : 'project-not-found'
+    : cityMapRequestAvailability
   const selectedProjectIdForDetail = selectedHiveProject?.projectId ?? null
   const lastLoadedProjectDetailIdRef = useRef<string | null>(null)
 
@@ -3808,13 +3832,20 @@ export function HiveDashboard({
   }, [api, connected, selectedProjectIdForDetail])
 
   const sceneWorld = useMemo<import('@shared/hive-city-map').HoneycombWorldState | undefined>(() => {
-    if (!honeycombWorld) return undefined
-    const effectivePaused = !proactiveEvolutionEnabled || paused || honeycombWorld.paused
-    return syncLiveHiveWorld(honeycombWorld, hive?.activeAgents ?? EMPTY_ACTIVE_AGENTS, {
+    if (!honeycombWorld || !selectedHoneycombCity) return undefined
+    const activeAgents = hive?.activeAgents ?? EMPTY_ACTIVE_AGENTS
+    const hasActiveAgentWork = activeAgents.some(
+      (agent) => (agent.currentAction ?? '').trim().toLowerCase() !== 'completed'
+    )
+    const queenHasForegroundWork = queenTyping && !waitingApproval
+    const hasForegroundWork = hasActiveAgentWork || queenHasForegroundWork
+    const effectivePaused = (!proactiveEvolutionEnabled || paused || honeycombWorld.paused) && !hasForegroundWork
+    const syncedWorld = syncLiveHiveWorld(honeycombWorld, activeAgents, {
       paused: effectivePaused,
-      queenWorking
+      queenWorking: hasForegroundWork
     })
-  }, [honeycombWorld, hive?.activeAgents, paused, proactiveEvolutionEnabled, queenWorking])
+    return selectHoneycombCityWorld(syncedWorld, selectedHoneycombCity.id) ?? undefined
+  }, [honeycombWorld, selectedHoneycombCity, hive?.activeAgents, paused, proactiveEvolutionEnabled, queenTyping, waitingApproval])
 
   return (
     <section className="hive-console" aria-label={translate('Улей (Hive)')}>
@@ -3823,8 +3854,10 @@ export function HiveDashboard({
           <HivePulseScene
             status={observationStatus}
             world={sceneWorld}
+            mapAvailability={cityMapAvailability}
             queenWorking={queenWorking}
             activeAgents={hive?.activeAgents ?? EMPTY_ACTIVE_AGENTS}
+            projectActiveAgentsCount={selectedHiveProject?.activeAgentsCount}
           />
         </section>
 
@@ -4196,20 +4229,6 @@ export function HiveDashboard({
             <div className="hive-panel__head">
               <h3>{translate('Ход работы Королевы')}</h3>
               <div className="hive-panel__actions">
-                <button
-                  type="button"
-                  className={`hive-logs-chat-btn${hiveChatOpen ? ' hive-logs-chat-btn--open' : ''}`}
-                  aria-label={translate('Диалог с Королевой Евой')}
-                  aria-expanded={hiveChatOpen}
-                  aria-controls="hive-chat-drawer"
-                  onClick={() => setHiveChatOpen((open) => !open)}
-                >
-                  <UiIcon name="message" size={12} />
-                  <span>{translate('Диалог')}</span>
-                  {effectiveActiveApprovals.length > 0 ? (
-                    <span className="hive-chat-launcher__alert">{effectiveActiveApprovals.length}</span>
-                  ) : null}
-                </button>
                 <button
                   type="button"
                   className="hive-link-button"
