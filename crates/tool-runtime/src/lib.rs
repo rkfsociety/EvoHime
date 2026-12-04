@@ -107,6 +107,8 @@ pub use tools::mcp;
 pub use tools::memory;
 /// Queen self-development tools and their safety gates.
 pub use tools::self_development;
+/// Read-only SQLite database inspection tool adapter.
+pub use tools::sqlite_inspect;
 /// Patch, search, shell, and file-writing adapters.
 pub use tools::{patch, search, shell, write};
 

@@ -14,23 +14,22 @@ pub(crate) async fn execute(
     value: Value,
     cancellation: CancellationToken,
 ) -> Result<ToolResult, ToolError> {
-    let input = evohime_tool_runtime::tools::sqlite_inspect::parse_input(value)?;
-    let path = context.sandbox()?.resolve_existing_for_tool(
-        &input.path,
-        evohime_tool_runtime::tools::sqlite_inspect::NAME,
-    )?;
+    let input = evohime_tool_runtime::sqlite_inspect::parse_input(value)?;
+    let path = context
+        .sandbox()?
+        .resolve_existing_for_tool(&input.path, evohime_tool_runtime::sqlite_inspect::NAME)?;
     let cancelled = Arc::new(AtomicBool::new(false));
     let worker_cancelled = Arc::clone(&cancelled);
     let action = match input.action {
-        evohime_tool_runtime::tools::sqlite_inspect::Action::Tables => "tables",
-        evohime_tool_runtime::tools::sqlite_inspect::Action::Schema => "schema",
-        evohime_tool_runtime::tools::sqlite_inspect::Action::Query => "query",
+        evohime_tool_runtime::sqlite_inspect::Action::Tables => "tables",
+        evohime_tool_runtime::sqlite_inspect::Action::Schema => "schema",
+        evohime_tool_runtime::sqlite_inspect::Action::Query => "query",
     };
     let table = input.table;
     let query = input.query;
     let row_limit = input
         .limit
-        .unwrap_or(evohime_tool_runtime::tools::sqlite_inspect::DEFAULT_ROW_LIMIT);
+        .unwrap_or(evohime_tool_runtime::sqlite_inspect::DEFAULT_ROW_LIMIT);
     let worker = tokio::task::spawn_blocking(move || {
         evohime_local_storage::sqlite_inspection::inspect_read_only(
             &path,

@@ -24,12 +24,13 @@ impl LocalDatabase {
              ORDER BY sequence_id DESC LIMIT ?{limit_idx}"
         );
         let mut statement = self.connection.prepare(&sql)?;
-        let mut params: Vec<rusqlite::types::Value> = vec![
-            rusqlite::types::Value::Integer(start_ms),
-        ];
-        params.extend(event_types.iter().map(|event_type| {
-            rusqlite::types::Value::Text((*event_type).to_owned())
-        }));
+        let mut params: Vec<rusqlite::types::Value> =
+            vec![rusqlite::types::Value::Integer(start_ms)];
+        params.extend(
+            event_types
+                .iter()
+                .map(|event_type| rusqlite::types::Value::Text((*event_type).to_owned())),
+        );
         params.push(rusqlite::types::Value::Integer(
             limit.min(i64::MAX as usize) as i64,
         ));

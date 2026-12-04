@@ -1648,8 +1648,7 @@ impl IpcBridge {
             let mut tool_calls = 0_u64;
             for event in &events {
                 if !hive_event_in_window(&event.created_at, start_ms)
-                    || project_by_task.get(&event.task_id).map(String::as_str)
-                        != Some(project_id)
+                    || project_by_task.get(&event.task_id).map(String::as_str) != Some(project_id)
                 {
                     continue;
                 }
