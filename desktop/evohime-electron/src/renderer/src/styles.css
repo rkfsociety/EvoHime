@@ -7947,16 +7947,15 @@ body {
 .hive-summary-card {
   position: absolute;
   top: 0;
-  left: 50%;
+  right: 0;
   z-index: 7;
   display: flex;
   flex-direction: column;
   gap: 10px;
-  width: min(332px, calc(100vw - 36px));
+  width: min(332px, calc(100% - 28px));
   max-height: min(284px, 42vh);
   padding: 12px;
   overflow: auto;
-  transform: translateX(-50%);
   pointer-events: auto;
   border: 1px solid color-mix(in srgb, var(--hive-blue) 38%, rgb(255 255 255 / 12%));
   border-radius: 14px;
@@ -10179,6 +10178,11 @@ body {
     order: 1;
     flex-direction: column;
     margin: 0;
+  }
+
+  .hive-summary-card {
+    position: static;
+    width: min(332px, 100%);
   }
 
   .hive-hud-top__right,
