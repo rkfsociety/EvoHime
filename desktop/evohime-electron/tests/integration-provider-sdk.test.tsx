@@ -27,6 +27,7 @@ describe('GitHub public repository integration', () => {
 
     const catalogRequest = invoke.mock.calls.find(([command]) => command === 'integrationProvider.listCatalog')?.[1] as { requestId: string }
     const listRequest = invoke.mock.calls.find(([, payload]) => (payload as { operation?: string }).operation === 'list_repositories')?.[1] as { requestId: string }
+    const mcpListRequest = invoke.mock.calls.find(([, payload]) => (payload as { operation?: string }).operation === 'mcp_list_servers')?.[1] as { requestId: string }
     const emit = (requestId: string, operation: string, fields: object = {}) => {
       act(() => {
         onShellEvent?.({
@@ -40,6 +41,7 @@ describe('GitHub public repository integration', () => {
     }
     emit(catalogRequest.requestId, 'list_catalog', { providers: [{ id: 'github.public', display_name: 'GitHub' }] })
     emit(listRequest.requestId, 'list_repositories', { repositories: [] })
+    emit(mcpListRequest.requestId, 'mcp_list_servers', { servers: [] })
     expect(await screen.findByText('Пока нет подключённых репозиториев.')).toBeTruthy()
 
     fireEvent.change(screen.getByLabelText('Публичный репозиторий owner/repo'), { target: { value: 'octocat/Hello-World' } })

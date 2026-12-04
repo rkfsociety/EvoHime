@@ -1110,7 +1110,7 @@ pub(crate) fn resolve_model_mcp_input(
     serde_json::to_value(ResolvedMcpInput {
         url: endpoint,
         server_id: input.server_id,
-        tool_name: input.tool_name,
+        tool_name: input.tool_name.clone(),
         method: "tools/call".into(),
         params: serde_json::json!({
             "name": input.tool_name,
