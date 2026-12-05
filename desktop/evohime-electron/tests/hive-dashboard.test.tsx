@@ -1290,7 +1290,7 @@ describe('hive dashboard', () => {
 
     await waitFor(() => {
       const rows = list.querySelectorAll('.hive-log-row__text')
-      expect(rows[0]?.textContent).toBe('Задача остановлена с ошибкой · task-new')
+      expect(rows[0]?.textContent).toBe('Задача остановлена с ошибкой · task-new: Операция завершилась ошибкой.')
       expect(rows[1]?.textContent).toBe('Задача завершена · task-old')
       expect(list.scrollTop).toBe(0)
     })
