@@ -1976,7 +1976,6 @@ impl ImageGenerationRuntime {
         &self,
         route_id: &str,
         model_id: &str,
-        allow_cloud: bool,
         request: &ImageGenerationRequest,
         capability_epoch: u64,
         inputs: &[(String, Vec<u8>)],
@@ -2037,7 +2036,7 @@ impl ImageGenerationRuntime {
             "mime_type": request.mime_type,
             "deadline_ms": request.deadline_ms.unwrap_or(MAX_PROVIDER_DEADLINE_MS),
             "capability_epoch": capability_epoch,
-            "allow_cloud": allow_cloud,
+            "allow_cloud": request.allow_cloud,
             "input_images": input_images,
             "mask_image": mask_image,
         });
@@ -2495,7 +2494,6 @@ impl ImageGenerationRuntime {
             .generate_via_service(
                 &route_id,
                 &model_id,
-                request.allow_cloud,
                 &request,
                 capability.capability_epoch,
                 &input_bytes,
