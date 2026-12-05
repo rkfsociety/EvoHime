@@ -718,13 +718,15 @@ describe('hive dashboard', () => {
     expect(activity.textContent).not.toContain('other.txt')
   })
 
-  it('shows queen delegation label instead of eva answering on empty message delta', async () => {
+  it('keeps empty queen message deltas out of high-level activity', async () => {
     render(<HiveDashboard connection="connected" events={[
       event('hive_state.snapshot', snapshot()),
+      event('task.started', { prompt: 'Исследовать проект' }, 'eva-pulse-test'),
       event('agent.message.delta', { content: '' }, 'eva-pulse-test')
     ]} />)
     const activity = await screen.findByLabelText('Ход работы Королевы')
-    expect(within(activity).getByText('Королева Ева делегирует задачи')).toBeTruthy()
+    expect(within(activity).getByText('Задача запущена')).toBeTruthy()
+    expect(activity.textContent).not.toContain('делегирует задачи')
     expect(activity.textContent).not.toContain('Ева отвечает')
   })
 
