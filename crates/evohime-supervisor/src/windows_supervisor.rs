@@ -1405,7 +1405,7 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
         "evohime-core",
         "evohime-core-watchdog",
         "evohime-supervisor",
-        StdDuration::from_secs(10),
+        CORE_STARTUP_LEASE_TTL,
         watchdog_max_attempts,
     )
     .map_err(|error| -> Box<dyn std::error::Error> { Box::new(error) })?;
@@ -1798,7 +1798,7 @@ async fn wait_for_core(
         let heartbeat_fresh = !heartbeat_is_stale_for_generation(
             heartbeat_path,
             generation_started_at,
-            StdDuration::from_secs(5),
+            CORE_HEARTBEAT_STALE_AFTER,
         );
         heartbeat_seen |= heartbeat_fresh;
         match runtime.observe_tick(now_ms(), heartbeat_fresh) {
@@ -1839,8 +1839,11 @@ async fn wait_for_core(
 // first heartbeat. The installer allows 90 seconds for the relaunched app to
 // report health, so reserve 30 seconds for the shell/IPC handshake and give
 // Core a bounded 60-second startup window. After the first heartbeat, retain
-// the existing 10-second watchdog threshold.
+// the existing 10-second watchdog threshold. Keep the supervisor's in-memory
+// lease valid through that window and the heartbeat-stale margin as well.
+const CORE_HEARTBEAT_STALE_AFTER: StdDuration = StdDuration::from_secs(5);
 const CORE_STARTUP_GRACE: StdDuration = StdDuration::from_secs(60);
+const CORE_STARTUP_LEASE_TTL: StdDuration = StdDuration::from_secs(65);
 const CORE_HEALTH_TIMEOUT: StdDuration = StdDuration::from_secs(10);
 
 fn core_health_timeout_elapsed(
@@ -1865,8 +1868,9 @@ mod tests {
         heartbeat_is_stale, heartbeat_is_stale_for_generation, is_day_catalog_name,
         is_deferred_update_recovery_error, listener_enabled_in_data_dir, now_ms,
         open_rotated_append_limited, prune_old_logs, recover_pending_update, restart_backoff,
-        should_reset_restart_budget, utc_day_string, JobObject, SupervisorSession,
-        AMBIENT_CONTROL_FILE_NAME, CORE_STARTUP_GRACE, LOG_RETENTION_DAYS,
+        should_reset_restart_budget, utc_day_string, JobObject, SupervisorRuntime,
+        SupervisorSession, TickEvent, AMBIENT_CONTROL_FILE_NAME, CORE_HEARTBEAT_STALE_AFTER,
+        CORE_STARTUP_GRACE, CORE_STARTUP_LEASE_TTL, LOG_RETENTION_DAYS,
     };
     use evohime_tx::UpdateTransaction;
     use std::time::{Duration as StdDuration, SystemTime, UNIX_EPOCH};
@@ -1996,6 +2000,34 @@ mod tests {
             true,
             true,
         ));
+    }
+
+    #[test]
+    fn supervisor_runtime_lease_survives_the_startup_grace() {
+        let mut runtime = SupervisorRuntime::new(
+            "evohime-core",
+            "evohime-core-watchdog",
+            "evohime-supervisor",
+            CORE_STARTUP_LEASE_TTL,
+            3,
+        )
+        .expect("supervisor runtime");
+        runtime
+            .start_generation(1_000)
+            .expect("core generation starts");
+
+        let heartbeat_at = 1_000 + CORE_STARTUP_GRACE.as_millis() as u64;
+        let events = runtime
+            .observe_tick(heartbeat_at, true)
+            .expect("startup heartbeat is observed");
+
+        assert!(events
+            .iter()
+            .any(|event| matches!(event, TickEvent::LeaseRenewed)));
+        assert!(!events
+            .iter()
+            .any(|event| matches!(event, TickEvent::LeaseLost)));
+        assert!(CORE_STARTUP_LEASE_TTL >= CORE_STARTUP_GRACE + CORE_HEARTBEAT_STALE_AFTER);
     }
 
     #[test]
