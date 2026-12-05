@@ -1,13 +1,14 @@
 import { release } from 'node:os'
 import { join } from 'node:path'
 
-import { BrowserWindow, nativeTheme, type TitleBarOverlay } from 'electron'
+import { BrowserWindow, nativeTheme, screen, type TitleBarOverlay } from 'electron'
 
 import type { AppLocale, AppTheme } from '../shared/api'
 import { attachContextMenu } from './context-menu'
 import { hardenWebContents, isProduction, type HardeningOptions } from './security'
 import { resourcePath } from './paths'
 import { resolveUiEntry } from './ui-bundle'
+import type { WindowBounds, WindowState } from './window-state'
 
 /**
  * The single application window. It never gets Node integration, always runs a
@@ -20,6 +21,8 @@ export interface WindowOptions extends HardeningOptions {
   readonly onRendererFailure: (reason: string) => void
   readonly getLocale?: () => AppLocale
   readonly shouldShowOnReady?: () => boolean
+  readonly restoreState?: WindowState | null
+  readonly onWindowStateChanged?: (state: WindowState) => void
 }
 
 const TITLEBAR_HEIGHT = 48
@@ -57,13 +60,17 @@ export function applyWindowTheme(theme: AppTheme): void {
 export function createMainWindow(options: WindowOptions): BrowserWindow {
   const dark = nativeTheme.shouldUseDarkColors
   const acrylic = supportsAcrylic()
+  const savedState = options.restoreState ?? null
+  const savedBounds = savedState && isWindowBoundsVisible(savedState.bounds)
+    ? savedState.bounds
+    : null
   const window = new BrowserWindow({
-    width: 1_360,
-    height: 860,
+    width: savedBounds?.width ?? 1_360,
+    height: savedBounds?.height ?? 860,
     minWidth: 1_280,
     minHeight: 800,
     useContentSize: true,
-    center: true,
+    ...(savedBounds ? { x: savedBounds.x, y: savedBounds.y } : { center: true }),
     show: false,
     titleBarStyle: 'hidden',
     titleBarOverlay: titleBarOverlayOptions(dark),
@@ -102,7 +109,57 @@ export function createMainWindow(options: WindowOptions): BrowserWindow {
     nativeTheme.off('updated', syncTheme)
   })
 
+  if (options.onWindowStateChanged) {
+    let persistTimer: ReturnType<typeof setTimeout> | null = null
+    const initialContentBounds = window.getContentBounds()
+    let lastNormalContentSize = {
+      width: initialContentBounds.width,
+      height: initialContentBounds.height
+    }
+    const rememberNormalContentSize = (): void => {
+      if (window.isMaximized() || window.isMinimized()) return
+      const { width, height } = window.getContentBounds()
+      lastNormalContentSize = { width, height }
+    }
+    const persistWindowState = (): void => {
+      persistTimer = null
+      if (window.isDestroyed()) return
+      rememberNormalContentSize()
+      const normalBounds = window.getNormalBounds()
+      options.onWindowStateChanged?.({
+        bounds: {
+          x: normalBounds.x,
+          y: normalBounds.y,
+          ...lastNormalContentSize
+        },
+        maximized: window.isMaximized()
+      })
+    }
+    const scheduleWindowStatePersistence = (): void => {
+      rememberNormalContentSize()
+      if (persistTimer !== null) clearTimeout(persistTimer)
+      persistTimer = setTimeout(persistWindowState, 250)
+    }
+    const flushWindowState = (): void => {
+      if (persistTimer !== null) {
+        clearTimeout(persistTimer)
+        persistTimer = null
+      }
+      persistWindowState()
+    }
+
+    window.on('move', scheduleWindowStatePersistence)
+    window.on('resize', scheduleWindowStatePersistence)
+    window.on('maximize', scheduleWindowStatePersistence)
+    window.on('unmaximize', scheduleWindowStatePersistence)
+    window.on('close', flushWindowState)
+    window.once('closed', () => {
+      if (persistTimer !== null) clearTimeout(persistTimer)
+    })
+  }
+
   window.once('ready-to-show', () => {
+    if (savedState?.maximized) window.maximize()
     if (options.shouldShowOnReady === undefined || options.shouldShowOnReady()) {
       focusWindow(window)
     }
@@ -121,6 +178,18 @@ export function createMainWindow(options: WindowOptions): BrowserWindow {
 
   void loadRenderer(window)
   return window
+}
+
+function isWindowBoundsVisible(bounds: WindowBounds): boolean {
+  return screen.getAllDisplays().some(({ workArea }) => {
+    const intersectionWidth = Math.min(bounds.x + bounds.width, workArea.x + workArea.width) -
+      Math.max(bounds.x, workArea.x)
+    const intersectionHeight = Math.min(bounds.y + bounds.height, workArea.y + workArea.height) -
+      Math.max(bounds.y, workArea.y)
+    // Keep enough of the title bar reachable so an unplugged monitor cannot
+    // leave the restored window stranded outside the current desktop.
+    return intersectionWidth >= 80 && intersectionHeight >= TITLEBAR_HEIGHT
+  })
 }
 
 export function loadRenderer(window: BrowserWindow): Promise<void> {

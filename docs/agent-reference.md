@@ -105,7 +105,7 @@ Test-NetConnection index.crates.io -Port 443
 - SQLite и backup: `%LOCALAPPDATA%\EvoHime` или `EVOHIME_DATA_DIR`;
 - core log: `%LOCALAPPDATA%\EvoHime\logs\core.jsonl`;
 - supervisor log: `%LOCALAPPDATA%\EvoHime\logs\supervisor.jsonl`;
-- локальное состояние оболочки: `%LOCALAPPDATA%\EvoHime\shell\` — `workspaces.json`, `chats.json`, `provider.json`;
+- локальное состояние оболочки: `%LOCALAPPDATA%\EvoHime\shell\` — `workspaces.json`, `chats.json`, `provider.json`, `window-state.json` (положение, размер и развёрнутое состояние окна);
 - обновление: `%LOCALAPPDATA%\EvoHime\update.json` (пишет установщик), `source\` — git checkout, `update-staging\` — собранный пакет, `update-state\` — журнал транзакции. В dev-запуске обновление выключено; для отладки есть `EVOHIME_UPDATE_ENABLED`, `EVOHIME_UPDATE_BRANCH`, `EVOHIME_UPDATE_SOURCE_DIR`, `EVOHIME_UPDATE_INSTALL_DIR`;
 - экспорт событий — JSONL через `LocalDatabase::export_events_jsonl`.
 

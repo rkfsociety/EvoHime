@@ -34,6 +34,7 @@ import { createOverlay, type OverlayController } from './overlay'
 import { applyWindowTheme, createMainWindow, focusWindow, loadRenderer } from './window'
 import { WorkspaceService, windowChooser } from './workspace-service'
 import { WorkspaceStore } from './workspace-store'
+import { WindowStateStore } from './window-state'
 import { runBrowserBackend } from './browser-backend'
 
 /**
@@ -256,10 +257,31 @@ if (process.argv.includes('--evohime-browser-backend')) {
     let launchGateCompleted = false
     let launchGateOutcome: Awaited<ReturnType<UpdateController['runLaunchGate']>> = 'continue'
 
+    const windowStateStore = new WindowStateStore(WindowStateStore.defaultPath(dataDirectory()))
+    let windowStateWriteFailed = false
+    let savedWindowState: ReturnType<WindowStateStore['read']> = null
+    try {
+      savedWindowState = windowStateStore.read()
+    } catch (error) {
+      log('warn', 'shell.window_state_read_failed', { error })
+    }
+
     mainWindow = createMainWindow({
       ...hardening,
       onRendererFailure: handleRendererFailure,
       getLocale: () => shellLocale,
+      restoreState: savedWindowState,
+      onWindowStateChanged: (state) => {
+        try {
+          windowStateStore.write(state)
+          windowStateWriteFailed = false
+        } catch (error) {
+          if (!windowStateWriteFailed) {
+            log('warn', 'shell.window_state_write_failed', { error })
+          }
+          windowStateWriteFailed = true
+        }
+      },
       shouldShowOnReady: () => launchGateCompleted && launchGateOutcome !== 'applying' && !relaunchHiddenOnStart
     })
     tray = createTray({
