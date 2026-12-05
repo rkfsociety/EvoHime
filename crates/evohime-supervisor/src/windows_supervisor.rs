@@ -18,6 +18,7 @@ use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     net::windows::named_pipe::ServerOptions,
     process::Command,
+    sync::watch,
     time::{sleep, Duration},
 };
 
@@ -1154,13 +1155,14 @@ async fn run_listener_supervision(
 // Windows to fail-fast the listener while it loaded an otherwise valid engine.
 const LISTENER_MEMORY_LIMIT_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
-/// Hive daemon is deliberately outside the Core generation Job Object. Its own
-/// job lets it survive a Core crash while still guaranteeing cleanup when this
-/// supervisor task ends.
+/// Hive starts only after Core's current generation reports healthy and is
+/// restarted when that generation ends. Its own Job Object guarantees cleanup
+/// when this supervisor task ends without coupling its lifetime to Core's job.
 async fn run_hive_supervision(
     hive_exe: PathBuf,
     context_path: PathBuf,
     logger: std::sync::Arc<SupervisorLogger>,
+    mut core_readiness: watch::Receiver<CoreReadiness>,
 ) {
     let max_restarts = std::env::var("EVOHIME_HIVE_MAX_RESTARTS")
         .ok()
@@ -1168,6 +1170,9 @@ async fn run_hive_supervision(
         .unwrap_or(3);
     let mut restarts = 0;
     loop {
+        let Some(core_generation) = wait_for_core_ready(&mut core_readiness).await else {
+            return;
+        };
         let job = match JobObject::create() {
             Ok(job) => job,
             Err(error) => {
@@ -1206,12 +1211,39 @@ async fn run_hive_supervision(
             return;
         }
         let _ = logger.write("hive.spawned", json!({"restart": restarts}));
-        let status = child.wait().await;
+        let mut core_interrupted = false;
+        let status = loop {
+            tokio::select! {
+                status = child.wait() => break status,
+                changed = core_readiness.changed() => {
+                    let readiness = if changed.is_ok() {
+                        *core_readiness.borrow_and_update()
+                    } else {
+                        core_interrupted = true;
+                        let _ = child.kill().await;
+                        break child.wait().await;
+                    };
+                    if !core_readiness_matches(readiness, core_generation) {
+                        core_interrupted = true;
+                        let _ = child.kill().await;
+                        break child.wait().await;
+                    }
+                }
+            }
+        };
         drop(job);
         let _ = logger.write(
             "hive.exit",
             json!({"status": status.ok().and_then(|s| s.code())}),
         );
+        let current_readiness = *core_readiness.borrow();
+        if core_interrupted || !core_readiness_matches(current_readiness, core_generation) {
+            let _ = logger.write(
+                "hive.waiting_for_core",
+                json!({"generation": current_readiness.generation}),
+            );
+            continue;
+        }
         if restarts >= max_restarts {
             let _ = logger.write(
                 "hive.restart_budget_exhausted",
@@ -1224,6 +1256,31 @@ async fn run_hive_supervision(
             250u64.saturating_mul(2u64.saturating_pow(restarts.min(6))),
         ))
         .await;
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct CoreReadiness {
+    generation: u64,
+    ready: bool,
+}
+
+fn core_readiness_matches(readiness: CoreReadiness, generation: u64) -> bool {
+    readiness.ready && readiness.generation == generation
+}
+
+async fn wait_for_core_ready(readiness: &mut watch::Receiver<CoreReadiness>) -> Option<u64> {
+    loop {
+        let current = *readiness.borrow_and_update();
+        if readiness.has_changed().is_err() {
+            return None;
+        }
+        if current.ready {
+            return Some(current.generation);
+        }
+        if readiness.changed().await.is_err() {
+            return None;
+        }
     }
 }
 
@@ -1328,6 +1385,10 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
             None
         }
     };
+    let (core_readiness_tx, core_readiness_rx) = watch::channel(CoreReadiness {
+        generation: 0,
+        ready: false,
+    });
     if let Some(session) = session.as_ref() {
         let context = SupervisorSessionContext {
             launch_context: session.launch_context.clone(),
@@ -1359,7 +1420,13 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
         let hive_context_path = session.context_path.clone();
         let hive_logger = std::sync::Arc::clone(&logger);
         tokio::spawn(async move {
-            run_hive_supervision(hive_exe, hive_context_path, hive_logger).await;
+            run_hive_supervision(
+                hive_exe,
+                hive_context_path,
+                hive_logger,
+                core_readiness_rx,
+            )
+            .await;
         });
     }
     let max_restarts = std::env::var("EVOHIME_CORE_MAX_RESTARTS")
@@ -1370,6 +1437,7 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let backoff_base = restart_backoff_base();
     let backoff_cap = restart_backoff_cap();
     let mut restarts = 0;
+    let mut core_generation = 0_u64;
     let heartbeat_path = core_data_dir().join("core-heartbeat");
     let rotation_journal = core_data_dir()
         .join(evohime_receipts::key_lifecycle::KEY_DIR)
@@ -1415,6 +1483,11 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut service_pool = ServicePool::new();
 
     loop {
+        core_generation = core_generation.saturating_add(1);
+        core_readiness_tx.send_replace(CoreReadiness {
+            generation: core_generation,
+            ready: false,
+        });
         let _ = logger.write("core.spawn", json!({"restart": restarts}));
         let generation_started = SystemTime::now();
         match runtime.start_generation(now_ms()) {
@@ -1442,8 +1515,14 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
             &mut runtime,
             install_dir.as_deref(),
             &mut service_pool,
+            core_generation,
+            &core_readiness_tx,
         )
         .await?;
+        core_readiness_tx.send_replace(CoreReadiness {
+            generation: core_generation,
+            ready: false,
+        });
         let _ = logger.write(
             "core.exit",
             json!({"success": status.success(), "code": status.code()}),
@@ -1786,6 +1865,8 @@ async fn wait_for_core(
     runtime: &mut SupervisorRuntime,
     install_dir: Option<&Path>,
     service_pool: &mut ServicePool,
+    core_generation: u64,
+    core_readiness: &watch::Sender<CoreReadiness>,
 ) -> io::Result<std::process::ExitStatus> {
     let mut heartbeat_seen = false;
     let started = tokio::time::Instant::now();
@@ -1800,7 +1881,15 @@ async fn wait_for_core(
             generation_started_at,
             CORE_HEARTBEAT_STALE_AFTER,
         );
+        let first_heartbeat = heartbeat_fresh && !heartbeat_seen;
         heartbeat_seen |= heartbeat_fresh;
+        if first_heartbeat {
+            let readiness = CoreReadiness {
+                generation: core_generation,
+                ready: true,
+            };
+            core_readiness.send_replace(readiness);
+        }
         match runtime.observe_tick(now_ms(), heartbeat_fresh) {
             Ok(events) => log_runtime_events(logger, &events),
             Err(error) => {
