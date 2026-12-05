@@ -529,7 +529,8 @@ impl ToolAgent {
             Arc::clone(&self.gateway),
         )
         .with_module_registry(module_registry);
-        let run = runtime.start(&context.task_id.to_string(), request);
+        let task_id = context.task_id.to_string();
+        let run = runtime.start(&task_id, request);
         let projection = tokio::select! {
             _ = cancellation.cancelled() => return Err(ToolError::Execution("tool cancelled".into())),
             result = tokio::time::timeout(evohime_tool_runtime::image_generation::TIMEOUT, run) => {

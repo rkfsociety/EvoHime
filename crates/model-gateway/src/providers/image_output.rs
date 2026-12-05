@@ -371,14 +371,19 @@ fn decode_image_response(
 }
 
 fn decode_base64(encoded: &str) -> Result<Vec<u8>, ProviderError> {
-    if encoded.is_empty() || encoded.len() > MAX_ENCODED_IMAGE_BYTES || encoded.len() % 4 != 0 {
+    if encoded.is_empty() || encoded.len() > MAX_ENCODED_IMAGE_BYTES {
+        return Err(ProviderError::Api(
+            "image output encoding is invalid".into(),
+        ));
+    }
+    let (chunks, remainder) = encoded.as_bytes().as_chunks::<4>();
+    if !remainder.is_empty() {
         return Err(ProviderError::Api(
             "image output encoding is invalid".into(),
         ));
     }
     let mut output = Vec::with_capacity(encoded.len().saturating_mul(3) / 4);
-    let chunks = encoded.as_bytes().chunks_exact(4);
-    for (index, chunk) in chunks.enumerate() {
+    for (index, chunk) in chunks.iter().enumerate() {
         let last = index + 1 == encoded.len() / 4;
         let a = base64_value(chunk[0])?;
         let b = base64_value(chunk[1])?;

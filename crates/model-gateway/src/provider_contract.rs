@@ -124,9 +124,10 @@ impl ImageOutputModel {
             && self.id.len() <= 256
             && self.id == self.id.trim()
             && !self.id.chars().any(char::is_control)
-            && self.name.as_ref().map_or(true, |name| {
-                name.len() <= 256 && !name.chars().any(char::is_control)
-            })
+            && self
+                .name
+                .as_ref()
+                .is_none_or(|name| name.len() <= 256 && !name.chars().any(char::is_control))
             && self.supported_parameters.len() <= 64
             && self.supported_parameters.iter().all(|parameter| {
                 !parameter.trim().is_empty()

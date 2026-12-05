@@ -184,7 +184,7 @@ impl Drop for MediaSpool {
 /// Удаляет каталоги обмена, оставшиеся от прерванных исполнений.
 ///
 /// Каталог живёт только на время одного вызова, поэтому при штатном
-/// завершении его удаляет [`MediaSpool`]; после аварии или остановки Core он
+/// завершении его удаляет `MediaSpool`; после аварии или остановки Core он
 /// остался бы на диске вместе с картинками. Возраст ограничен: свежий каталог
 /// может принадлежать параллельно работающему исполнению.
 pub fn prune_media_spool(older_than: std::time::Duration) {
@@ -1356,7 +1356,11 @@ impl ImageGenerationRuntime {
     fn gateway_snapshot(&self) -> std::sync::Arc<evohime_model_gateway::ModelGateway> {
         self.gateway_slot
             .as_ref()
-            .and_then(|slot| slot.read().ok().map(std::sync::Arc::clone))
+            .and_then(|slot| {
+                slot.read()
+                    .ok()
+                    .map(|gateway| std::sync::Arc::clone(&*gateway))
+            })
             .unwrap_or_else(|| std::sync::Arc::clone(&self.gateway))
     }
 
