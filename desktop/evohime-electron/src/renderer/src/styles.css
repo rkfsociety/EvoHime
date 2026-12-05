@@ -6692,6 +6692,16 @@ body {
   padding: 6px;
 }
 
+.shell--account-menu-open .sidebar {
+  z-index: 30;
+}
+
+.shell--sidebar-collapsed .account__menu {
+  right: auto;
+  left: 10px;
+  width: min(280px, calc(100vw - 88px));
+}
+
 /* Вкладка «Улей»: список чатов скрыт; слева остаётся рельс с кнопками
    навигации и кнопкой аккаунта — как при свёрнутой панели. */
 .shell--hive {

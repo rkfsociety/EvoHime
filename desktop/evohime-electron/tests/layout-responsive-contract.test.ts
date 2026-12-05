@@ -107,6 +107,13 @@ describe('responsive shell layout contract', () => {
     expect(stylesheet).toContain('--header-height: 48px;')
   })
 
+  it('opens the account menu over the workspace when the sidebar is collapsed', () => {
+    expect(appSource).toContain("accountMenuOpen ? ' shell--account-menu-open' : ''")
+    expect(stylesheet).toContain('.shell--account-menu-open .sidebar {\n  z-index: 30;')
+    expect(stylesheet).toContain('.shell--sidebar-collapsed .account__menu {')
+    expect(stylesheet).toContain('width: min(280px, calc(100vw - 88px));')
+  })
+
   it('hides program status plates without reserving layout space', () => {
     expect(stylesheet).toContain("grid-template-areas: 'sidebar main';")
     for (const selector of [
