@@ -50,10 +50,8 @@ impl SettingsDatabase {
         if current_version > SETTINGS_DATABASE_SCHEMA_VERSION {
             return Err(StorageError::UnsupportedSchema(current_version));
         }
-        if current_version < SETTINGS_DATABASE_SCHEMA_VERSION {
-            if existed {
-                backup_database(&connection, &path.with_extension("db.bak"))?;
-            }
+        if current_version < SETTINGS_DATABASE_SCHEMA_VERSION && existed {
+            backup_database(&connection, &path.with_extension("db.bak"))?;
         }
         let transaction = connection.transaction()?;
         configurations::install_schema(&transaction)?;
