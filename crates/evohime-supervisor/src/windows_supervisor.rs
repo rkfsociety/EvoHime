@@ -1420,13 +1420,7 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
         let hive_context_path = session.context_path.clone();
         let hive_logger = std::sync::Arc::clone(&logger);
         tokio::spawn(async move {
-            run_hive_supervision(
-                hive_exe,
-                hive_context_path,
-                hive_logger,
-                core_readiness_rx,
-            )
-            .await;
+            run_hive_supervision(hive_exe, hive_context_path, hive_logger, core_readiness_rx).await;
         });
     }
     let max_restarts = std::env::var("EVOHIME_CORE_MAX_RESTARTS")
