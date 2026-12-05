@@ -44,15 +44,22 @@ pub(crate) fn install_schema(connection: &Connection) -> Result<(), StorageError
          CREATE INDEX IF NOT EXISTS idx_workspace_index_usage_last_used
              ON workspace_index_usage(last_used_at_ms);",
     )?;
-    connection.execute(
-        "INSERT OR IGNORE INTO workspace_index_usage(workspace_key, last_used_at_ms)
-         SELECT workspace_key,
-                COALESCE(MAX(COALESCE(published_at, finished_at, started_at)), 0)
-         FROM workspace_index_runs
-         WHERE status = 'published'
-         GROUP BY workspace_key",
+    let workspace_index_runs_exists = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'workspace_index_runs')",
         [],
+        |row| row.get::<_, bool>(0),
     )?;
+    if workspace_index_runs_exists {
+        connection.execute(
+            "INSERT OR IGNORE INTO workspace_index_usage(workspace_key, last_used_at_ms)
+             SELECT workspace_key,
+                    COALESCE(MAX(COALESCE(published_at, finished_at, started_at)), 0)
+             FROM workspace_index_runs
+             WHERE status = 'published'
+             GROUP BY workspace_key",
+            [],
+        )?;
+    }
     Ok(())
 }
 
@@ -297,7 +304,7 @@ mod tests {
     #[test]
     fn usage_timestamp_is_monotonic_and_seeded_from_published_indexes() {
         let directory = tempfile::tempdir().expect("temporary directory");
-        let mut database =
+        let database =
             LocalDatabase::open(directory.path().join("usage.db")).expect("database opens");
         insert_run(&database, "workspace-seeded", "published", 10, Some(20));
 
@@ -318,6 +325,22 @@ mod tests {
             )
             .expect("usage row exists");
         assert_eq!(used_at, 3_600_030);
+    }
+
+    #[test]
+    fn installer_tolerates_workspace_runs_not_created_yet() {
+        let connection = Connection::open_in_memory().expect("in-memory database opens");
+
+        install_schema(&connection).expect("usage schema installs before workspace runs");
+
+        let usage_table_exists: bool = connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'workspace_index_usage')",
+                [],
+                |row| row.get(0),
+            )
+            .expect("usage table can be queried");
+        assert!(usage_table_exists);
     }
 
     #[test]
