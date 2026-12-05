@@ -103,6 +103,10 @@ describe('responsive shell layout contract', () => {
     expect(stylesheet).toContain('.statusbar {\n    height: auto;\n    min-height: 26px;\n    flex-wrap: wrap;')
   })
 
+  it('uses the compact height for the main top bar', () => {
+    expect(stylesheet).toContain('--header-height: 48px;')
+  })
+
   it('hides program status plates without reserving layout space', () => {
     expect(stylesheet).toContain("grid-template-areas: 'sidebar main';")
     for (const selector of [

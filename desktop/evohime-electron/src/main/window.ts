@@ -22,7 +22,7 @@ export interface WindowOptions extends HardeningOptions {
   readonly shouldShowOnReady?: () => boolean
 }
 
-const TITLEBAR_HEIGHT = 56
+const TITLEBAR_HEIGHT = 48
 const DARK_BACKGROUND = '#0c1017'
 const LIGHT_BACKGROUND = '#f3f5f9'
 

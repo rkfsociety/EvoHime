@@ -140,7 +140,7 @@ describe('основное окно', () => {
       titleBarOverlay: {
         color: '#00000000',
         symbolColor: '#a6b1c2',
-        height: 56
+        height: 48
       },
       backgroundColor: '#00000000',
       backgroundMaterial: 'acrylic'
@@ -160,7 +160,7 @@ describe('основное окно', () => {
     expect(window.overlayUpdates).toEqual([{
       color: '#00000000',
       symbolColor: '#516075',
-      height: 56
+      height: 48
     }])
   })
 

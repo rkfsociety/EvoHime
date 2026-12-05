@@ -4886,7 +4886,7 @@ button.button:hover,
   --radius: 12px;
   --radius-lg: 16px;
   --sidebar-width: 304px;
-  --header-height: 56px;
+  --header-height: 48px;
   --chat-column-max: 860px;
   --chat-gutter: clamp(18px, 2.6vw, 28px);
   --surface-shadow: 0 18px 46px rgb(0 0 0 / 36%);
