@@ -1787,6 +1787,7 @@ async fn wait_for_core(
     install_dir: Option<&Path>,
     service_pool: &mut ServicePool,
 ) -> io::Result<std::process::ExitStatus> {
+    let mut heartbeat_seen = false;
     let started = tokio::time::Instant::now();
     let generation_started_at = SystemTime::now();
     let mut tick: u32 = 0;
@@ -1799,23 +1800,21 @@ async fn wait_for_core(
             generation_started_at,
             StdDuration::from_secs(5),
         );
+        heartbeat_seen |= heartbeat_fresh;
         match runtime.observe_tick(now_ms(), heartbeat_fresh) {
             Ok(events) => log_runtime_events(logger, &events),
             Err(error) => {
                 let _ = logger.write("runtime.error", json!({"error": error.to_string()}));
             }
         }
-        if started.elapsed() > Duration::from_secs(10)
-            && heartbeat_is_stale_for_generation(
-                heartbeat_path,
-                generation_started_at,
-                StdDuration::from_secs(5),
-            )
-        {
+        let elapsed = started.elapsed();
+        if core_health_timeout_elapsed(elapsed, heartbeat_seen, heartbeat_fresh) {
             let _ = logger.write(
                 "core.health_timeout",
                 json!({
                     "heartbeat": heartbeat_path.display().to_string(),
+                    "elapsed_ms": elapsed.as_millis(),
+                    "startup_grace_elapsed": !heartbeat_seen,
                     "generation_started_at_ms": generation_started_at
                         .duration_since(UNIX_EPOCH)
                         .unwrap_or_default()
@@ -1836,14 +1835,39 @@ async fn wait_for_core(
     }
 }
 
+// Core opens its database and performs restart recovery before writing its
+// first heartbeat. The installer allows 90 seconds for the relaunched app to
+// report health, so reserve 30 seconds for the shell/IPC handshake and give
+// Core a bounded 60-second startup window. After the first heartbeat, retain
+// the existing 10-second watchdog threshold.
+const CORE_STARTUP_GRACE: StdDuration = StdDuration::from_secs(60);
+const CORE_HEALTH_TIMEOUT: StdDuration = StdDuration::from_secs(10);
+
+fn core_health_timeout_elapsed(
+    elapsed: StdDuration,
+    heartbeat_seen: bool,
+    heartbeat_fresh: bool,
+) -> bool {
+    if heartbeat_fresh {
+        return false;
+    }
+    if heartbeat_seen {
+        elapsed > CORE_HEALTH_TIMEOUT
+    } else {
+        elapsed > CORE_STARTUP_GRACE
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        day_catalog_epoch_days, heartbeat_is_current_generation, heartbeat_is_stale,
+        core_health_timeout_elapsed, day_catalog_epoch_days, heartbeat_is_current_generation,
+        heartbeat_is_stale,
         heartbeat_is_stale_for_generation, is_day_catalog_name, is_deferred_update_recovery_error,
         listener_enabled_in_data_dir, now_ms, open_rotated_append_limited, prune_old_logs,
         recover_pending_update, restart_backoff, should_reset_restart_budget, utc_day_string,
-        JobObject, SupervisorSession, AMBIENT_CONTROL_FILE_NAME, LOG_RETENTION_DAYS,
+        JobObject, SupervisorSession, AMBIENT_CONTROL_FILE_NAME, CORE_STARTUP_GRACE,
+        LOG_RETENTION_DAYS,
     };
     use evohime_tx::UpdateTransaction;
     use std::time::{Duration as StdDuration, SystemTime, UNIX_EPOCH};
@@ -1930,6 +1954,49 @@ mod tests {
         let path =
             std::env::temp_dir().join(format!("evohime-missing-heartbeat-{}", std::process::id()));
         assert!(heartbeat_is_stale(&path, StdDuration::from_secs(5)));
+    }
+
+    #[test]
+    fn core_startup_gets_a_bounded_window_before_first_heartbeat() {
+        assert!(!core_health_timeout_elapsed(
+            StdDuration::from_secs(10),
+            false,
+            false,
+        ));
+        assert!(!core_health_timeout_elapsed(
+            CORE_STARTUP_GRACE,
+            false,
+            false,
+        ));
+        assert!(core_health_timeout_elapsed(
+            CORE_STARTUP_GRACE + StdDuration::from_secs(1),
+            false,
+            false,
+        ));
+        assert!(!core_health_timeout_elapsed(
+            CORE_STARTUP_GRACE + StdDuration::from_secs(1),
+            false,
+            true,
+        ));
+    }
+
+    #[test]
+    fn core_keeps_the_existing_timeout_after_a_heartbeat() {
+        assert!(!core_health_timeout_elapsed(
+            StdDuration::from_secs(10),
+            true,
+            false,
+        ));
+        assert!(core_health_timeout_elapsed(
+            StdDuration::from_secs(11),
+            true,
+            false,
+        ));
+        assert!(!core_health_timeout_elapsed(
+            StdDuration::from_secs(11),
+            true,
+            true,
+        ));
     }
 
     #[test]
