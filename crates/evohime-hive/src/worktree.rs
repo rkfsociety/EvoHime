@@ -1,16 +1,16 @@
 //! Automatic Git worktree isolation for Hive tasks.
 //!
 //! Ordinary chats and the Hive can target the same repository at the same time.
-//! To prevent concurrent edits and Git index lock contention without polluting
-//! the target repository, each Hive task runs in its own detached worktree
-//! under the EvoHime service data directory (`hive-worktrees/`) whenever the
-//! target directory is a Git repository with an existing `HEAD` commit.
+//! To prevent concurrent edits and Git index lock contention, each Hive task
+//! runs in its own detached worktree under the selected project's ignored
+//! `.evohime/worktrees/hive/` directory whenever the target directory is a Git
+//! repository with an existing `HEAD` commit.
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
 use evohime_hive_contract::{HiveJournalProvider, HiveWorktreeLeaseRequest};
-use tokio::process::Command;
+use tokio::{io::AsyncWriteExt, process::Command};
 
 /// Active detached worktree allocated for a single Hive task.
 #[derive(Debug, Clone)]
@@ -70,7 +70,11 @@ fn workspace_scope_id(base_root: &Path) -> String {
     format!("{hash:016x}")
 }
 
-fn default_hive_worktree_base_dir(base_root: &Path) -> PathBuf {
+fn project_hive_worktree_base_dir(base_root: &Path) -> PathBuf {
+    base_root.join(".evohime").join("worktrees").join("hive")
+}
+
+fn legacy_hive_worktree_base_dir(base_root: &Path) -> PathBuf {
     let data_dir = std::env::var_os("EVOHIME_DATA_DIR")
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
@@ -83,6 +87,105 @@ fn default_hive_worktree_base_dir(base_root: &Path) -> PathBuf {
     data_dir
         .join("hive-worktrees")
         .join(workspace_scope_id(base_root))
+}
+
+fn hive_worktree_base_dirs(base_root: &Path, override_dir: Option<&Path>) -> Vec<PathBuf> {
+    if let Some(path) = override_dir {
+        return vec![path.to_path_buf()];
+    }
+    let mut paths = vec![
+        project_hive_worktree_base_dir(base_root),
+        legacy_hive_worktree_base_dir(base_root),
+    ];
+    paths.dedup();
+    paths
+}
+
+async fn ensure_project_worktree_excluded(base_root: &Path) -> bool {
+    const IGNORE_RULE: &str = "/.evohime/worktrees/hive/";
+
+    let Some(output) = run_git(base_root, &["rev-parse", "--git-path", "info/exclude"]).await
+    else {
+        return false;
+    };
+    if !output.status.success() {
+        return false;
+    }
+    let exclude_path = PathBuf::from(String::from_utf8_lossy(&output.stdout).trim());
+    if exclude_path.as_os_str().is_empty() {
+        return false;
+    }
+    let exclude_path = if exclude_path.is_absolute() {
+        exclude_path
+    } else {
+        base_root.join(exclude_path)
+    };
+    let contents = match tokio::fs::read_to_string(&exclude_path).await {
+        Ok(contents) => contents,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(_) => return false,
+    };
+    if contents.lines().any(|line| line.trim() == IGNORE_RULE) {
+        return true;
+    }
+
+    let Ok(mut exclude) = tokio::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&exclude_path)
+        .await
+    else {
+        return false;
+    };
+    if !contents.is_empty() && !contents.ends_with('\n') && exclude.write_all(b"\n").await.is_err()
+    {
+        return false;
+    }
+    exclude
+        .write_all(format!("{IGNORE_RULE}\n").as_bytes())
+        .await
+        .is_ok()
+}
+
+async fn ensure_project_worktree_parent(
+    base_root: &Path,
+    parent: &Path,
+    worktree_root: &Path,
+) -> bool {
+    let Ok(canonical_base) = tokio::fs::canonicalize(base_root).await else {
+        return false;
+    };
+    let mut nearest_existing = parent;
+    while !nearest_existing.exists() {
+        let Some(ancestor) = nearest_existing.parent() else {
+            return false;
+        };
+        nearest_existing = ancestor;
+    }
+    let Ok(canonical_existing) = tokio::fs::canonicalize(nearest_existing).await else {
+        return false;
+    };
+    if !canonical_existing.starts_with(&canonical_base)
+        || tokio::fs::create_dir_all(parent).await.is_err()
+    {
+        return false;
+    }
+    let Ok(canonical_parent) = tokio::fs::canonicalize(parent).await else {
+        return false;
+    };
+    if !canonical_parent.starts_with(&canonical_base) {
+        return false;
+    }
+    if !worktree_root.exists() {
+        return true;
+    }
+    match tokio::fs::canonicalize(worktree_root).await {
+        Ok(canonical_worktree) => {
+            canonical_worktree != canonical_parent
+                && canonical_worktree.starts_with(canonical_parent)
+        }
+        Err(_) => false,
+    }
 }
 
 async fn run_git(root: &Path, args: &[&str]) -> Option<std::process::Output> {
@@ -277,16 +380,28 @@ async fn prepare_for_task_in(
 
     let worktree_id = sanitize_worktree_id(task_id);
     let branch_name = worktree_branch_name(&worktree_id);
-    let service_parent = worktree_base_dir
+    let worktree_parent = worktree_base_dir
         .map(Path::to_path_buf)
-        .unwrap_or_else(|| default_hive_worktree_base_dir(base_root));
-    let worktree_root = service_parent.join(&worktree_id);
+        .unwrap_or_else(|| project_hive_worktree_base_dir(base_root));
+    let worktree_root = worktree_parent.join(&worktree_id);
+
+    if worktree_base_dir.is_none() {
+        let safe_path = ensure_project_worktree_excluded(base_root).await
+            && ensure_project_worktree_parent(base_root, &worktree_parent, &worktree_root).await;
+        if !safe_path {
+            tracing::warn!(
+                task_id = %task_id,
+                worktree_parent = %worktree_parent.display(),
+                "project worktree directory is unavailable or escapes the project; using the base workspace"
+            );
+            return None;
+        }
+    }
 
     if !worktree_root.exists() {
-        if let Some(parent) = worktree_root.parent() {
-            if tokio::fs::create_dir_all(parent).await.is_err() {
-                return None;
-            }
+        if worktree_base_dir.is_some() && tokio::fs::create_dir_all(&worktree_parent).await.is_err()
+        {
+            return None;
         }
         let worktree_str = worktree_root.to_string_lossy().into_owned();
         let add_output = run_git(
@@ -568,10 +683,11 @@ async fn collect_unfinished_work_summary_in(
         }
     }
 
-    let service_parent = worktree_base_dir
-        .map(Path::to_path_buf)
-        .unwrap_or_else(|| default_hive_worktree_base_dir(base_root));
-    if service_parent.is_dir() {
+    let mut worktree_notes: Vec<String> = Vec::new();
+    for worktree_parent in hive_worktree_base_dirs(base_root, worktree_base_dir) {
+        if !worktree_parent.is_dir() {
+            continue;
+        }
         let exclude_id = exclude_task_id.map(sanitize_worktree_id);
         let base_head = run_git(base_root, &["rev-parse", "--verify", "HEAD"])
             .await
@@ -580,7 +696,7 @@ async fn collect_unfinished_work_summary_in(
             .filter(|head| !head.is_empty());
 
         let mut candidates: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
-        if let Ok(mut entries) = tokio::fs::read_dir(&service_parent).await {
+        if let Ok(mut entries) = tokio::fs::read_dir(&worktree_parent).await {
             while let Ok(Some(entry)) = entries.next_entry().await {
                 let path = entry.path();
                 if !path.is_dir() {
@@ -605,7 +721,6 @@ async fn collect_unfinished_work_summary_in(
         }
         candidates.sort_by_key(|a| std::cmp::Reverse(a.0));
 
-        let mut worktree_notes: Vec<String> = Vec::new();
         for (_, worktree_root) in candidates {
             if worktree_notes.len() >= 5 {
                 break;
@@ -652,13 +767,13 @@ async fn collect_unfinished_work_summary_in(
             }
             worktree_notes.push(note);
         }
+    }
 
-        if !worktree_notes.is_empty() {
-            sections.push(format!(
-                "Сохранившиеся worktree с незавершённой работой от прошлых запусков:\n{}",
-                worktree_notes.join("\n")
-            ));
-        }
+    if !worktree_notes.is_empty() {
+        sections.push(format!(
+            "Сохранившиеся worktree с незавершённой работой от прошлых запусков:\n{}",
+            worktree_notes.join("\n")
+        ));
     }
 
     if sections.is_empty() {
@@ -679,13 +794,6 @@ async fn prune_clean_worktrees_on_startup_in(
     base_root: &Path,
     worktree_base_dir: Option<&Path>,
 ) -> usize {
-    let service_parent = worktree_base_dir
-        .map(Path::to_path_buf)
-        .unwrap_or_else(|| default_hive_worktree_base_dir(base_root));
-    if !service_parent.is_dir() {
-        return 0;
-    }
-
     let base_head = run_git(base_root, &["rev-parse", "--verify", "HEAD"])
         .await
         .filter(|out| out.status.success())
@@ -693,55 +801,60 @@ async fn prune_clean_worktrees_on_startup_in(
         .filter(|head| !head.is_empty());
 
     let mut pruned = 0usize;
-    let Ok(mut entries) = tokio::fs::read_dir(&service_parent).await else {
-        return 0;
-    };
-    while let Ok(Some(entry)) = entries.next_entry().await {
-        let path = entry.path();
-        if !path.is_dir() {
-            continue;
-        }
-        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+    for worktree_parent in hive_worktree_base_dirs(base_root, worktree_base_dir) {
+        let Ok(mut entries) = tokio::fs::read_dir(&worktree_parent).await else {
             continue;
         };
-        if !name.starts_with("hive-") {
-            continue;
-        }
-        let Some(status) = run_git(&path, &["status", "--porcelain=v1"]).await else {
-            continue;
-        };
-        if !status.status.success() || !String::from_utf8_lossy(&status.stdout).trim().is_empty() {
-            continue;
-        }
-
-        if let Some(ref base_commit) = base_head {
-            let Some(wt_head_out) = run_git(&path, &["rev-parse", "--verify", "HEAD"]).await else {
-                continue;
-            };
-            if !wt_head_out.status.success() {
+        while let Ok(Some(entry)) = entries.next_entry().await {
+            let path = entry.path();
+            if !path.is_dir() {
                 continue;
             }
-            let wt_head = String::from_utf8_lossy(&wt_head_out.stdout)
-                .trim()
-                .to_owned();
-            if wt_head != *base_commit {
-                let Some(ancestor) = run_git(
-                    base_root,
-                    &["merge-base", "--is-ancestor", &wt_head, base_commit],
-                )
-                .await
+            let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if !name.starts_with("hive-") {
+                continue;
+            }
+            let Some(status) = run_git(&path, &["status", "--porcelain=v1"]).await else {
+                continue;
+            };
+            if !status.status.success()
+                || !String::from_utf8_lossy(&status.stdout).trim().is_empty()
+            {
+                continue;
+            }
+
+            if let Some(ref base_commit) = base_head {
+                let Some(wt_head_out) = run_git(&path, &["rev-parse", "--verify", "HEAD"]).await
                 else {
                     continue;
                 };
-                if !ancestor.status.success() {
+                if !wt_head_out.status.success() {
                     continue;
                 }
+                let wt_head = String::from_utf8_lossy(&wt_head_out.stdout)
+                    .trim()
+                    .to_owned();
+                if wt_head != *base_commit {
+                    let Some(ancestor) = run_git(
+                        base_root,
+                        &["merge-base", "--is-ancestor", &wt_head, base_commit],
+                    )
+                    .await
+                    else {
+                        continue;
+                    };
+                    if !ancestor.status.success() {
+                        continue;
+                    }
+                }
             }
-        }
 
-        let branch_name = worktree_branch_name(name);
-        if remove_worktree_and_branch(base_root, &path, Some(&branch_name), true).await {
-            pruned += 1;
+            let branch_name = worktree_branch_name(name);
+            if remove_worktree_and_branch(base_root, &path, Some(&branch_name), true).await {
+                pruned += 1;
+            }
         }
     }
 
@@ -1035,9 +1148,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn prepare_for_task_isolates_worktree_outside_repo_and_cleans_up() {
+    async fn prepare_for_task_places_worktree_inside_project_and_cleans_up() {
         let repo = tempfile::tempdir().expect("create repo tempdir");
-        let service_dir = tempfile::tempdir().expect("create service tempdir");
 
         let init = std::process::Command::new("git")
             .args(["init"])
@@ -1075,19 +1187,17 @@ mod tests {
             .expect("git commit");
         assert!(commit.status.success());
 
-        let lease = prepare_for_task_in(
-            None,
-            "eva-pulse-test-1",
-            repo.path(),
-            Some(service_dir.path()),
-        )
-        .await
-        .expect("worktree lease should be created");
+        let lease = prepare_for_task(None, "eva-pulse-test-1", repo.path())
+            .await
+            .expect("worktree lease should be created");
 
-        assert!(lease.worktree_root.starts_with(service_dir.path()));
-        assert!(!lease.worktree_root.starts_with(repo.path()));
-        assert!(!repo.path().join(".evohime").exists());
+        assert!(lease
+            .worktree_root
+            .starts_with(repo.path().join(".evohime/worktrees/hive")));
         assert!(lease.worktree_root.join("README.md").is_file());
+        assert!(git(repo.path(), &["status", "--porcelain"])
+            .stdout
+            .is_empty());
 
         cleanup_if_clean(None, &lease, "eva-pulse-test-1").await;
         assert!(!lease.worktree_root.exists());
