@@ -19,6 +19,7 @@ import type { UiIconName } from './UiIcon'
 import { HivePulseScene } from './components/hive'
 import { catalogErrorMessage, safeCatalogErrorCode } from './catalog-error'
 import { canonicalTool } from './tool-names'
+import { failureReasonText } from './recovery-state'
 import {
   applyConversationEvents,
   applyInitialConversationHistory,
@@ -1236,6 +1237,12 @@ interface HiveLogEntry {
   readonly at: string
   readonly level: HiveLogLevel
   readonly text: string
+  readonly reason: string
+}
+
+function localizedHiveLogDescription(entry: HiveLogEntry): string {
+  const label = translate(entry.text)
+  return entry.reason ? `${label}: ${translate(entry.reason)}` : label
 }
 
 const HIVE_LOG_ICONS: Record<HiveLogLevel, UiIconName> = {
@@ -1273,6 +1280,7 @@ function coreEventKey(event: CoreEvent): string {
 const MAX_HIVE_LOGS_CLIPBOARD_CHARS = 60_000
 const MAX_HIVE_LOG_PAYLOAD_CHARS = 1000
 const HIVE_LOGS_CLIPBOARD_LIMIT = 100
+const SAFE_HIVE_FAILURE_CODE_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,63}$/
 
 /** Служебные события: в компактном списке логов скрыты, чтобы не заглушать действия Евы. */
 const HIVE_LOG_NOISE_EVENTS: ReadonlySet<string> = new Set([
@@ -1445,6 +1453,14 @@ function describeHiveEvent(event: CoreEvent, activeAgents: HiveStateView['active
   }
 }
 
+/** Human-readable reason from Core's redacted stable failure code. */
+function describeHiveFailure(event: CoreEvent): string {
+  if (event.eventType !== 'task.failed') return ''
+  const errorCode = eventBody(event)['error_code']
+  if (typeof errorCode !== 'string' || !SAFE_HIVE_FAILURE_CODE_PATTERN.test(errorCode)) return ''
+  return failureReasonText(errorCode)
+}
+
 /** Что Королева или делегированный агент делает прямо сейчас: по последнему событию незавершённой задачи. */
 function queenCurrentActivity(
   events: readonly CoreEvent[],
@@ -1490,7 +1506,8 @@ function hiveLogEntries(
         id: key,
         at: observedAtFor(event),
         level: hiveLogLevel(event.eventType),
-        text: describeHiveEvent(event, activeAgents)
+        text: describeHiveEvent(event, activeAgents),
+        reason: describeHiveFailure(event)
       }
     })
 }
@@ -4357,7 +4374,7 @@ export function HiveDashboard({
               <ol className="hive-activity-list">
                 {activity.map((entry) => (
                   <li key={entry.id} className={`hive-activity-row hive-activity-row--${entry.level}`}>
-                    <time>{entry.at}</time><span>{translate(entry.text)}</span>
+                    <time>{entry.at}</time><span>{localizedHiveLogDescription(entry)}</span>
                   </li>
                 ))}
               </ol>
@@ -4394,13 +4411,16 @@ export function HiveDashboard({
               </div>
             </div>
             <ol ref={logListRef} className={`hive-log-list${allLogs ? ' hive-log-list--expanded' : ''}`}>
-              {logs.map((entry) => (
-                <li key={entry.id} className={`hive-log-row hive-log-row--${entry.level}`}>
-                  <span className="hive-log-row__icon" aria-hidden="true"><UiIcon name={HIVE_LOG_ICONS[entry.level]} size={14} /></span>
-                  <time className="hive-log-row__time">{entry.at}</time>
-                  <span className="hive-log-row__text" title={translate(entry.text)}>{translate(entry.text)}</span>
-                </li>
-              ))}
+              {logs.map((entry) => {
+                const description = localizedHiveLogDescription(entry)
+                return (
+                  <li key={entry.id} className={`hive-log-row hive-log-row--${entry.level}`}>
+                    <span className="hive-log-row__icon" aria-hidden="true"><UiIcon name={HIVE_LOG_ICONS[entry.level]} size={14} /></span>
+                    <time className="hive-log-row__time">{entry.at}</time>
+                    <span className="hive-log-row__text" title={description}>{description}</span>
+                  </li>
+                )
+              })}
             </ol>
             {logs.length === 0 ? <p className="hive-empty hive-empty--compact">{translate('Событий пока нет.')}</p> : null}
               </section>
