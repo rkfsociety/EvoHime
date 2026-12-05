@@ -33,7 +33,6 @@ const ScheduledPanel = lazy(() => import('./ScheduledPanel').then((module) => ({
 const OperationsPanel = lazy(() => import('./OperationsPanel').then((module) => ({ default: module.OperationsPanel })))
 const HivePanel = lazy(() => import('./OperationsPanel').then((module) => ({ default: module.HiveDashboard })))
 const PlanReviewPanel = lazy(() => import('./PlanReviewPanel').then((module) => ({ default: module.PlanReviewPanel })))
-const OverviewPanel = lazy(() => import('./OverviewPanel').then((module) => ({ default: module.OverviewPanel })))
 const ListeningPanel = lazy(() => import('./ListeningPanel').then((module) => ({ default: module.ListeningPanel })))
 const TracePanel = lazy(() => import('./TracePanel').then((module) => ({ default: module.TracePanel })))
 const ChatSummaryPanel = lazy(() => import('./ChatSummaryPanel').then((module) => ({ default: module.ChatSummaryPanel })))
@@ -66,7 +65,7 @@ const STATE_LABELS: Record<ConnectionState, string> = {
 /** Transient startup phases that collapse into the calm «Запуск» pill on a cold start. */
 const COLD_START_PHASES: readonly ConnectionState[] = ['connecting', 'reconnecting', 'replaying', 'resyncing']
 
-type ViewId = 'chat' | 'scheduled' | 'overview' | 'reviews' | 'operations' | 'hive' | 'listening'
+type ViewId = 'chat' | 'scheduled' | 'reviews' | 'operations' | 'hive' | 'listening'
 
 interface ViewDescriptor {
   readonly id: ViewId
@@ -79,7 +78,6 @@ interface ViewDescriptor {
  * scheduled work appear first in the persistent primary navigation.
  */
 const USER_VIEWS: readonly ViewDescriptor[] = [
-  { id: 'overview', label: 'Обзор', icon: 'compass' },
   { id: 'reviews', label: 'Ревью планов', icon: 'check-circle' },
   { id: 'hive', label: 'Улей', icon: 'workflow' },
   { id: 'operations', label: 'Память и Pulse', icon: 'pulse' },
@@ -496,7 +494,6 @@ function AppContent(): React.JSX.Element {
               </div>
             ) : (
               <div className="main__scroll">
-                {translate(view === 'overview' ? <OverviewPanel connection={connection} events={events} workspace={workspace} /> : null)}
                 {translate(view === 'reviews' ? <PlanReviewPanel connection={connection} events={events} /> : null)}
                 {translate(view === 'operations' ? <OperationsPanel connection={connection} events={events} repair={repair} /> : null)}
                 {translate(view === 'hive' ? (
