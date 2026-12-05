@@ -1230,6 +1230,9 @@ impl ModelGateway {
             .await
             .map_err(|error| match error {
                 ProviderError::ImageCapabilityStale => ProviderError::ImageCapabilityStale,
+                ProviderError::Config(code) if code == "image_output_unsupported" => {
+                    ProviderError::Config(code)
+                }
                 _ => ProviderError::ImagePreflightRejected,
             })?;
         provider.generate_image(request).await
