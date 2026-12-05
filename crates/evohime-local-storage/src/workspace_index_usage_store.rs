@@ -131,9 +131,10 @@ impl LocalDatabase {
                    )
                  ORDER BY usage.last_used_at_ms, usage.workspace_key",
             )?;
-            statement
+            let rows = statement
                 .query_map([cutoff_ms], |row| row.get::<_, String>(0))?
-                .collect::<Result<Vec<_>, _>>()?
+                .collect::<Result<Vec<_>, _>>()?;
+            rows
         };
 
         let mut summary = WorkspaceIndexPurgeSummary::default();
