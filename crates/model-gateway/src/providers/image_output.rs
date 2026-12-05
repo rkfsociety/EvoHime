@@ -132,7 +132,7 @@ fn parse_shared_image_models(body: &[u8]) -> Result<Vec<ImageOutputModel>, Provi
             if id.is_empty() || id.len() > crate::MAX_MODEL_ID_CHARS {
                 return None;
             }
-            let modalities = entry
+            let mut modalities = entry
                 .architecture
                 .iter()
                 .flat_map(|architecture| architecture.output_modalities.iter().map(String::as_str))
