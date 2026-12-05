@@ -1,5 +1,21 @@
 use super::*;
 
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ImageGenerationSettingsInput {
+    route_id: String,
+    model_id: String,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ImageGenerationArtifactReadInput {
+    task_id: String,
+    job_id: String,
+    artifact_index: usize,
+    offset: u64,
+}
+
 impl IpcBridge {
     pub(super) async fn dispatch_ambient_workflow<W: AsyncWrite + Unpin>(
         &self,
@@ -301,6 +317,146 @@ impl IpcBridge {
 }
 
 impl IpcBridge {
+    async fn image_generation_catalog_projection(&self) -> serde_json::Value {
+        let Some(config) = self.gateway_config_snapshot() else {
+            return serde_json::json!({"status":"unavailable","error_code":"model_gateway_unavailable","models":[]});
+        };
+        if config.routes.len() > 64 {
+            return serde_json::json!({"status":"unavailable","error_code":"route_limit","models":[]});
+        }
+        let mut models = Vec::new();
+        let mut unavailable = Vec::new();
+        for (route_id, route_config) in config.routes {
+            let provider_id = route_config
+                .provider_profile_id
+                .map(|profile| profile.as_str().to_owned())
+                .unwrap_or_else(|| route_config.provider.as_str().to_owned());
+            let route_config_single = evohime_model_gateway::ModelGatewayConfig {
+                default_route: route_id.clone(),
+                routes: std::collections::HashMap::from([(route_id.clone(), route_config)]),
+            };
+            let gateway = match evohime_model_gateway::ModelGateway::from_config(&route_config_single) {
+                Ok(gateway) => gateway,
+                Err(_) => {
+                    unavailable.push(serde_json::json!({
+                        "route_id": route_id,
+                        "provider_id": provider_id,
+                        "reason_code": "route_unavailable"
+                    }));
+                    continue;
+                }
+            };
+            match gateway.image_output_models_for_route(&route_id).await {
+                Ok(entries) => {
+                    models.extend(entries.into_iter().filter(|model| {
+                        model
+                            .capability
+                            .operations
+                            .contains(&evohime_model_gateway::ImageOutputOperation::Generate)
+                    }).map(|model| {
+                        serde_json::json!({
+                            "route_id": route_id,
+                            "provider_id": provider_id,
+                            "model_id": model.id,
+                            "name": model.name,
+                            "supported_parameters": model.supported_parameters
+                        })
+                    }));
+                }
+                Err(_) => unavailable.push(serde_json::json!({
+                    "route_id": route_id,
+                    "provider_id": provider_id,
+                    "reason_code": "catalog_unavailable"
+                })),
+            }
+        }
+        models.sort_by(|left, right| {
+            left.get("provider_id")
+                .and_then(serde_json::Value::as_str)
+                .cmp(&right.get("provider_id").and_then(serde_json::Value::as_str))
+                .then_with(|| {
+                    left.get("model_id")
+                        .and_then(serde_json::Value::as_str)
+                        .cmp(&right.get("model_id").and_then(serde_json::Value::as_str))
+                })
+        });
+        serde_json::json!({"status":"ok","models":models,"unavailable_routes":unavailable})
+    }
+
+    async fn image_generation_settings_projection(&self) -> serde_json::Value {
+        let database = self.journal.database().lock().await;
+        match evohime_local_storage::image_generation_store::ImageGenerationStore::new(
+            database.connection(),
+        )
+        .get_settings()
+        {
+            Ok(settings) => serde_json::json!({"status":"ok","settings":settings}),
+            Err(_) => serde_json::json!({"status":"failed","error_code":"storage_error"}),
+        }
+    }
+
+    async fn save_image_generation_settings(
+        &self,
+        input: ImageGenerationSettingsInput,
+    ) -> serde_json::Value {
+        if input.route_id.trim().is_empty()
+            || input.route_id.len() > 256
+            || input.model_id.trim().is_empty()
+            || input.model_id.len() > 256
+        {
+            return serde_json::json!({"status":"rejected","error_code":"invalid_settings"});
+        }
+        let Some(config) = self.gateway_config_snapshot() else {
+            return serde_json::json!({"status":"unavailable","error_code":"model_gateway_unavailable"});
+        };
+        let Some(route_config) = config.routes.get(&input.route_id).cloned() else {
+            return serde_json::json!({"status":"rejected","error_code":"route_not_found"});
+        };
+        let route_config_single = evohime_model_gateway::ModelGatewayConfig {
+            default_route: input.route_id.clone(),
+            routes: std::collections::HashMap::from([(
+                input.route_id.clone(),
+                route_config,
+            )]),
+        };
+        let gateway = match evohime_model_gateway::ModelGateway::from_config(&route_config_single) {
+            Ok(gateway) => gateway,
+            Err(_) => {
+                return serde_json::json!({"status":"unavailable","error_code":"route_unavailable"})
+            }
+        };
+        let models = match gateway.image_output_models_for_route(&input.route_id).await {
+            Ok(models) => models,
+            Err(_) => {
+                return serde_json::json!({"status":"unavailable","error_code":"catalog_unavailable"})
+            }
+        };
+        let supported = models.iter().any(|model| {
+            model.id == input.model_id
+                && model
+                    .capability
+                    .operations
+                    .contains(&evohime_model_gateway::ImageOutputOperation::Generate)
+        });
+        if !supported {
+            return serde_json::json!({"status":"rejected","error_code":"image_model_unsupported"});
+        }
+        let settings = evohime_local_storage::image_generation_store::ImageGenerationSettings {
+            route_id: input.route_id,
+            model_id: input.model_id,
+            updated_at_ms: chrono::Utc::now().timestamp_millis(),
+        };
+        let database = self.journal.database().lock().await;
+        match evohime_local_storage::image_generation_store::ImageGenerationStore::new(
+            database.connection(),
+        )
+        .save_settings(&settings)
+        {
+            Ok(()) => serde_json::json!({"status":"saved","settings":settings}),
+            Err(_) => serde_json::json!({"status":"failed","error_code":"storage_error"}),
+        }
+    }
+
     async fn dispatch_image_generation(
         &self,
         client_id: &str,
@@ -308,6 +464,18 @@ impl IpcBridge {
     ) -> serde_json::Value {
         if request.schema_version != 1 || request.payload.len() > 16 * 1024 {
             return serde_json::json!({"status":"rejected","error_code":"invalid_request"});
+        }
+        match request.operation.as_str() {
+            "catalog" => return self.image_generation_catalog_projection().await,
+            "settings.get" => return self.image_generation_settings_projection().await,
+            "settings.save" => {
+                let Ok(input) = serde_json::from_slice::<ImageGenerationSettingsInput>(&request.payload)
+                else {
+                    return serde_json::json!({"status":"rejected","error_code":"invalid_settings"});
+                };
+                return self.save_image_generation_settings(input).await;
+            }
+            _ => {}
         }
         let Some(runtime) = self.image_generation_runtime() else {
             if request.operation == "capability" {
@@ -333,6 +501,37 @@ impl IpcBridge {
                 Ok(None) => serde_json::json!({"status":"not_found","error_code":"unknown_job"}),
                 Err(_) => serde_json::json!({"status":"failed","error_code":"storage_error"}),
             },
+            "artifact.read" => {
+                let Ok(input) = serde_json::from_slice::<ImageGenerationArtifactReadInput>(
+                    &request.payload,
+                ) else {
+                    return serde_json::json!({"status":"rejected","error_code":"invalid_request"});
+                };
+                if input.task_id.trim().is_empty()
+                    || input.task_id.len() > 128
+                    || input.job_id.trim().is_empty()
+                    || input.job_id.len() > 128
+                    || input.job_id != request.job_id
+                    || !input.job_id.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+                    || input.artifact_index >= crate::image_generation::MAX_OUTPUT_COUNT as usize
+                    || input.offset > crate::image_generation::MAX_OUTPUT_BYTES as u64
+                {
+                    return serde_json::json!({"status":"rejected","error_code":"invalid_request"});
+                }
+                match runtime
+                    .read_artifact_chunk(
+                        &input.task_id,
+                        &input.job_id,
+                        input.artifact_index,
+                        input.offset,
+                    )
+                    .await
+                {
+                    Ok(Some(chunk)) => chunk,
+                    Ok(None) => serde_json::json!({"status":"not_found","error_code":"unknown_job"}),
+                    Err(error) => serde_json::json!({"status":"failed","error_code":error.code()}),
+                }
+            }
             "cancel" => match runtime.cancel_job(client_id, &request.job_id).await {
                 Ok(cancelled) => {
                     serde_json::json!({"status":if cancelled {"cancelled"} else {"not_cancellable"},"job_id":request.job_id})
@@ -355,7 +554,27 @@ impl IpcBridge {
                 }
                 image_request.idempotency_key = request.idempotency_key.clone();
                 image_request.job_id = request.job_id.clone();
-                if let Err(error) = runtime.preflight_request(&image_request) {
+                let selected = match self.image_generation_settings_projection().await {
+                    value if value.get("status").and_then(serde_json::Value::as_str) == Some("ok") => {
+                        value.get("settings").cloned().unwrap_or(serde_json::Value::Null)
+                    }
+                    _ => return serde_json::json!({"status":"failed","error_code":"storage_error"}),
+                };
+                let Some(selected) = selected.as_object() else {
+                    return serde_json::json!({"status":"rejected","error_code":"image_model_not_configured"});
+                };
+                image_request.route_id = selected
+                    .get("route_id")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned();
+                image_request.model_id = selected
+                    .get("model_id")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned();
+                image_request.allow_cloud = false;
+                if let Err(error) = runtime.preflight_request(&image_request).await {
                     return serde_json::json!({"status":"rejected","error_code":error.code()});
                 }
                 let background_permit = match self.background_tasks.try_acquire() {

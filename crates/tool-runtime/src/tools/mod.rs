@@ -23,6 +23,8 @@ pub mod git_worktree;
 /// Core goal criterion verification registry adapter.
 pub mod goal;
 pub mod http;
+/// Explicit chat-requested image generation; execution is owned by Core.
+pub mod image_generation;
 pub mod list;
 /// Structured tool and execution log access.
 pub mod logs;

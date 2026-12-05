@@ -2601,6 +2601,36 @@ function dispatch(
     case 'imageGeneration.capability':
       return accepted(client.send({ imageGeneration: { schemaVersion: 1, requestId: randomUUID(), operation: 'capability', jobId: '', payload: Buffer.alloc(0), idempotencyKey: '' } }))
 
+    case 'imageGeneration.catalog':
+      return accepted(client.send({ imageGeneration: { schemaVersion: 1, requestId: randomUUID(), operation: 'catalog', jobId: '', payload: Buffer.alloc(0), idempotencyKey: '' } }))
+
+    case 'imageGeneration.settings.get':
+      return accepted(client.send({ imageGeneration: { schemaVersion: 1, requestId: randomUUID(), operation: 'settings.get', jobId: '', payload: Buffer.alloc(0), idempotencyKey: '' } }))
+
+    case 'imageGeneration.settings.save': {
+      const value = asRecord(payload)
+      const routeId = asBoundedString(value['routeId'])
+      const modelId = asBoundedString(value['modelId'])
+      if (routeId === null || routeId.length > 256 || modelId === null || modelId.length > 256) {
+        return failure('invalid-payload', 'Некорректный выбор провайдера или модели изображений.')
+      }
+      const body = Buffer.from(JSON.stringify({ route_id: routeId, model_id: modelId }), 'utf8')
+      return accepted(client.send({ imageGeneration: { schemaVersion: 1, requestId: randomUUID(), operation: 'settings.save', jobId: '', payload: body, idempotencyKey: '' } }))
+    }
+
+    case 'imageGeneration.read': {
+      const value = asRecord(payload)
+      const taskId = asBoundedString(value['taskId'])
+      const jobId = asBoundedString(value['jobId'])
+      const artifactIndex = asNonNegativeInteger(value['artifactIndex'])
+      const offset = asNonNegativeInteger(value['offset'])
+      if (taskId === null || taskId.length > 128 || jobId === null || jobId.length > 128 || !/^[A-Za-z0-9-]+$/.test(jobId) || artifactIndex === null || artifactIndex > 3 || offset === null || offset > 8 * 1024 * 1024) {
+        return failure('invalid-payload', 'Некорректный запрос чтения изображения.')
+      }
+      const body = Buffer.from(JSON.stringify({ task_id: taskId, job_id: jobId, artifact_index: artifactIndex, offset }), 'utf8')
+      return accepted(client.send({ imageGeneration: { schemaVersion: 1, requestId: randomUUID(), operation: 'artifact.read', jobId, payload: body, idempotencyKey: '' } }))
+    }
+
     case 'imageGeneration.start': {
       const value = asRecord(payload)
       const operation = value['operation']

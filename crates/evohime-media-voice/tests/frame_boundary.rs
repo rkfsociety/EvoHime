@@ -138,6 +138,8 @@ fn edit_request_with_a_large_input_stays_framable() {
         ServiceImageInput::from_blob("image/png", blob_for(&dir, "input-0.image", &input_bytes));
     let request = ImageGenerationServiceRequest {
         route: "test-route".to_owned(),
+        model: "test-image".to_owned(),
+        allow_cloud: false,
         operation: ImageOutputOperation::Edit,
         prompt: "make it blue".to_owned(),
         width: 64,
@@ -155,6 +157,8 @@ fn edit_request_with_a_large_input_stays_framable() {
         payload: serde_json::json!({
             "spool_dir": dir.to_string_lossy(),
             "route": request.route,
+            "model": request.model,
+            "allow_cloud": request.allow_cloud,
             "operation": request.operation,
             "prompt": request.prompt,
             "width": request.width,

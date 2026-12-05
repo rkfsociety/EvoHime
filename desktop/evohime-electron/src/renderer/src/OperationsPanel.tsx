@@ -13,7 +13,6 @@ import { LimitResetScheduleFields, formatResetTime, parseResetTime } from './Mod
 import { useShellApi } from './shell-api'
 import { useProviderState } from './provider-state'
 import { ModelPicker } from './ModelPicker'
-import { ImageGenerationPanel } from './ImageGenerationPanel'
 import { AnalysisKernelPanel } from './AnalysisKernelPanel'
 import { UiIcon } from './UiIcon'
 import type { UiIconName } from './UiIcon'
@@ -5447,10 +5446,11 @@ export function OperationsPanel({ connection, events, repair }: Props): React.JS
         </div>
         <span className={`status-pill status-pill--${connection}`}>{translate(connection)}</span>
       </div>
-      <div className="operations-grid operations-grid--featured">
-        {repair ? <RepairCard status={repair} connection={connection} events={events} /> : null}
-        <ImageGenerationPanel connection={connection} events={events} />
-      </div>
+      {repair ? (
+        <div className="operations-grid operations-grid--featured">
+          <RepairCard status={repair} connection={connection} events={events} />
+        </div>
+      ) : null}
       <div className="operations-grid operations-grid--metrics">
         <article className={`operations-card ${projectionReady && pending.length ? 'operations-card--warning' : ''}`}>
           <div className="operations-card__topline">

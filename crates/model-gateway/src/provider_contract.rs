@@ -104,6 +104,42 @@ pub struct ImageOutputCapability {
     pub max_outputs: u8,
 }
 
+/// A provider-confirmed model that can generate image output.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImageOutputModel {
+    /// Exact model identifier accepted by the provider image endpoint.
+    pub id: String,
+    /// Provider-advertised display name, when available.
+    pub name: Option<String>,
+    /// Bounded parameter names advertised for this image model.
+    pub supported_parameters: Vec<String>,
+    /// Validated image-output limits and operation support for this model.
+    pub capability: ImageOutputCapability,
+}
+
+impl ImageOutputModel {
+    /// Validates the bounded model metadata before Core exposes it to settings.
+    pub fn validate(&self) -> bool {
+        !self.id.trim().is_empty()
+            && self.id.len() <= 256
+            && self.id == self.id.trim()
+            && !self.id.chars().any(char::is_control)
+            && self.name.as_ref().map_or(true, |name| {
+                name.len() <= 256 && !name.chars().any(char::is_control)
+            })
+            && self.supported_parameters.len() <= 64
+            && self.supported_parameters.iter().all(|parameter| {
+                !parameter.trim().is_empty()
+                    && parameter.len() <= 64
+                    && parameter == parameter.trim()
+                    && parameter
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+            })
+            && self.capability.validate()
+    }
+}
+
 impl ImageOutputCapability {
     /// Validates the versioned output capability and its resource bounds.
     pub fn validate(&self) -> bool {
@@ -143,6 +179,8 @@ pub enum ImageOutputOperation {
 ///
 /// Prompt text and input bytes must not be serialized or logged by the gateway.
 pub struct ImageProviderRequest {
+    /// Exact provider-confirmed image model selected by Core settings.
+    pub model: String,
     /// Requested image operation.
     pub operation: ImageOutputOperation,
     /// User prompt; retained only for the duration of the provider call.

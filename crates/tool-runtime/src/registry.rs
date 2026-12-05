@@ -156,6 +156,7 @@ impl ToolDefinition {
         // authority: it is local computation scoped to the task, and its
         // object writes stay inside the Core-owned kernel session.
         let is_analysis_kernel = self.name == crate::tools::analysis::NAME;
+        let is_image_generation = self.name == crate::tools::image_generation::NAME;
         let is_workflow_mutation = matches!(
             self.name,
             crate::tools::workflow::START_NAME | crate::tools::workflow::CANCEL_NAME
@@ -170,7 +171,9 @@ impl ToolDefinition {
             description: self.description.into(),
             input_schema: crate::builtin_input_schema(self.name),
             output_schema: serde_json::json!({"type":"object"}),
-            capability_class: if is_self_development {
+            capability_class: if is_image_generation {
+                "image_generation".into()
+            } else if is_self_development {
                 tools::self_development::CAPABILITY_CLASS.into()
             } else if is_local_computation {
                 "local_computation".into()
@@ -180,7 +183,9 @@ impl ToolDefinition {
                     .map(|p| format!("{p:?}"))
                     .unwrap_or_else(|| "none".into())
             },
-            side_effect: if is_self_development
+            side_effect: if is_image_generation {
+                crate::SideEffectClass::Network
+            } else if is_self_development
                 && self.name == tools::self_development::TOOL_READ_FILE
             {
                 crate::SideEffectClass::ReadOnly
@@ -206,7 +211,9 @@ impl ToolDefinition {
             } else {
                 crate::ApprovalMode::OnPermission
             },
-            workspace_scope: if is_analysis_kernel || crate::tool_namespace(self.name) == "workflow"
+            workspace_scope: if is_analysis_kernel
+                || is_image_generation
+                || crate::tool_namespace(self.name) == "workflow"
             {
                 "task".into()
             } else {
@@ -263,7 +270,7 @@ pub enum ToolPreflightDecision {
 /// the expected declared surface. A test asserts equality with the actual
 /// bootstrap result, so updating `bootstrap` without this constant fails the
 /// test suite.
-pub const BUILTIN_TOOL_COUNT: usize = 102;
+pub const BUILTIN_TOOL_COUNT: usize = 103;
 
 const DRY_RUN_TOOLS: &[&str] = &[
     "write",
@@ -904,6 +911,12 @@ impl ToolRegistry {
             permissions: tools::analysis::PERMISSIONS,
             timeout: tools::analysis::TIMEOUT,
         });
+        registry.register(ToolDefinition {
+            name: tools::image_generation::NAME,
+            description: tools::image_generation::DESCRIPTION,
+            permissions: tools::image_generation::PERMISSIONS,
+            timeout: tools::image_generation::TIMEOUT,
+        });
         for name in [
             tools::workflow::CATALOG_NAME,
             tools::workflow::START_NAME,
@@ -1279,6 +1292,7 @@ impl ToolRegistry {
             tools::analysis::NAME => {
                 tools::analysis::execute(ctx, input, self.kernel_host.as_ref()).await
             }
+            tools::image_generation::NAME => tools::image_generation::execute(ctx, input).await,
             tools::workflow::CATALOG_NAME
             | tools::workflow::START_NAME
             | tools::workflow::STATUS_NAME

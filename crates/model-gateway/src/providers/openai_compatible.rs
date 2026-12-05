@@ -89,6 +89,39 @@ impl ModelProvider for OpenAICompatibleProvider {
         self.inner.base_url()
     }
 
+    fn image_output_capability(
+        &self,
+    ) -> Option<crate::provider_contract::ImageOutputCapability> {
+        if crate::providers::image_output::is_official_openai_endpoint(self.base_url()) {
+            Some(crate::providers::image_output::openai_image_capability())
+        } else {
+            self.inner.image_output_capability()
+        }
+    }
+
+    fn image_output_models(&self) -> crate::providers::ImageOutputCatalogFuture<'_> {
+        if crate::providers::image_output::is_official_openai_endpoint(self.base_url()) {
+            Box::pin(async { Ok(crate::providers::image_output::openai_image_models()) })
+        } else {
+            self.inner.image_output_models()
+        }
+    }
+
+    fn generate_image<'a>(
+        &'a self,
+        request: crate::provider_contract::ImageProviderRequest,
+    ) -> crate::providers::ImageOutputFuture<'a> {
+        if crate::providers::image_output::is_official_openai_endpoint(self.base_url()) {
+            Box::pin(crate::providers::image_output::generate_openai_image(
+                self.inner.image_http_client(),
+                self.inner.config(),
+                request,
+            ))
+        } else {
+            self.inner.generate_image(request)
+        }
+    }
+
     fn supports_tool_calls(&self) -> bool {
         self.inner.supports_tool_calls()
     }

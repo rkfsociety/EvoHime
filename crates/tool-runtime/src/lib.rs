@@ -103,6 +103,8 @@ pub use tools::goal;
 pub use tools::logs;
 /// Model Context Protocol tool adapter.
 pub use tools::mcp;
+/// Core-owned chat image-generation tool contract.
+pub use tools::image_generation;
 /// Project memory tool adapter.
 pub use tools::memory;
 /// Queen self-development tools and their safety gates.

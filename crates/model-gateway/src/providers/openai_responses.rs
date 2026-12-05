@@ -251,6 +251,32 @@ impl ModelProvider for OpenAIResponsesProvider {
         &self.config.base_url
     }
 
+    fn image_output_capability(
+        &self,
+    ) -> Option<crate::provider_contract::ImageOutputCapability> {
+        crate::providers::image_output::is_official_openai_endpoint(&self.config.base_url)
+            .then(crate::providers::image_output::openai_image_capability)
+    }
+
+    fn image_output_models(&self) -> crate::providers::ImageOutputCatalogFuture<'_> {
+        if crate::providers::image_output::is_official_openai_endpoint(&self.config.base_url) {
+            Box::pin(async { Ok(crate::providers::image_output::openai_image_models()) })
+        } else {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+    }
+
+    fn generate_image<'a>(
+        &'a self,
+        request: crate::provider_contract::ImageProviderRequest,
+    ) -> crate::providers::ImageOutputFuture<'a> {
+        Box::pin(crate::providers::image_output::generate_openai_image(
+            &self.client,
+            &self.config,
+            request,
+        ))
+    }
+
     fn supports_structured_output(&self) -> bool {
         true
     }

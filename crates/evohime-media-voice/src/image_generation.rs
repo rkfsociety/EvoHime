@@ -77,6 +77,12 @@ impl ServiceImageInput {
 pub struct ImageGenerationServiceRequest {
     /// Provider route selected by Core's gateway.
     pub route: String,
+    /// Exact provider-confirmed image model selected by Core settings.
+    #[serde(default)]
+    pub model: String,
+    /// Core-authorized cloud dispatch for this explicitly requested image call.
+    #[serde(default)]
+    pub allow_cloud: bool,
     /// Image generation, edit, or mask-edit operation.
     pub operation: ImageOutputOperation,
     /// User prompt retained only for this provider dispatch.
@@ -206,16 +212,21 @@ pub fn run_image_generation(
     };
     let gateway = ModelGateway::from_config(&single)
         .map_err(|error| ServiceContractError::unavailable(error.to_string()))?;
-    let capability = gateway
-        .image_output_capability_for_route(&request.route)
-        .map_err(|_| invalid(REASON_CAPABILITY_STALE))?
-        .ok_or_else(|| invalid(REASON_CAPABILITY_STALE))?;
+    let model = if request.model.trim().is_empty() {
+        gateway
+            .route_model_name(&request.route)
+            .map_err(|_| invalid(REASON_CAPABILITY_STALE))?
+            .to_owned()
+    } else {
+        request.model.clone()
+    };
     let deadline_ms = request
         .deadline_ms
         .unwrap_or(MAX_PROVIDER_DEADLINE_MS)
         .clamp(1, MAX_PROVIDER_DEADLINE_MS);
     let (input_images, mask_image) = operation_inputs(spool_dir, request.operation, &request)?;
     let provider_request = ImageProviderRequest {
+        model: model.clone(),
         operation: request.operation,
         prompt: request.prompt,
         width: request.width,
@@ -223,7 +234,7 @@ pub fn run_image_generation(
         count: request.count,
         mime_type: request.mime_type.clone(),
         required_privacy: PrivacyClass::Restricted,
-        allow_cloud: false,
+        allow_cloud: request.allow_cloud,
         input_images,
         mask_image,
     };
@@ -234,24 +245,12 @@ pub fn run_image_generation(
             ServiceContractError::unavailable(format!("failed to build runtime: {error}"))
         })?;
     let dispatch = async {
-        gateway
-            .preflight_image_output_for_route(
-                &request.route,
-                request.capability_epoch,
-                &provider_request,
-            )
-            .map_err(|error| {
-                if matches!(
-                    error,
-                    evohime_model_gateway::providers::ProviderError::ImageCapabilityStale
-                        | evohime_model_gateway::providers::ProviderError::ImagePreflightRejected
-                ) {
-                    invalid(REASON_CAPABILITY_STALE)
-                } else {
-                    invalid(REASON_OUTCOME_UNKNOWN)
-                }
-            })?;
-        match tokio::time::timeout(
+        let capability = gateway
+            .image_output_capability_for_model(&request.route, &model)
+            .await
+            .map_err(|_| invalid(REASON_CAPABILITY_STALE))?
+            .ok_or_else(|| invalid(REASON_CAPABILITY_STALE))?;
+        let outputs = match tokio::time::timeout(
             std::time::Duration::from_millis(deadline_ms),
             gateway.generate_image_for_route_at_epoch(
                 &request.route,
@@ -261,15 +260,16 @@ pub fn run_image_generation(
         )
         .await
         {
-            Ok(Ok(outputs)) => Ok(outputs),
+            Ok(Ok(outputs)) => outputs,
             Ok(Err(
                 evohime_model_gateway::providers::ProviderError::ImageCapabilityStale
                 | evohime_model_gateway::providers::ProviderError::ImagePreflightRejected,
-            )) => Err(invalid(REASON_CAPABILITY_STALE)),
-            Ok(Err(_)) | Err(_) => Err(invalid(REASON_OUTCOME_UNKNOWN)),
-        }
+            )) => return Err(invalid(REASON_CAPABILITY_STALE)),
+            Ok(Err(_)) | Err(_) => return Err(invalid(REASON_OUTCOME_UNKNOWN)),
+        };
+        Ok((outputs, capability))
     };
-    let outputs = runtime.block_on(dispatch)?;
+    let (outputs, capability) = runtime.block_on(dispatch)?;
     if outputs.len() != usize::from(request.count) {
         return Err(invalid(REASON_OUTPUT_COUNT_MISMATCH));
     }
@@ -287,9 +287,16 @@ pub fn run_image_generation(
         }
         let image = crate::image_validation::validate_output(&output.mime_type, output.bytes)
             .map_err(|_| invalid(REASON_OUTPUT_DECODE_FAILED))?;
-        if image.mime_type.as_str() != request.mime_type
-            || image.width != request.width
-            || image.height != request.height
+        if !capability
+            .mime_types
+            .iter()
+            .any(|mime_type| mime_type == image.mime_type.as_str())
+            || (request.width > 0 && image.width != request.width)
+            || (request.height > 0 && image.height != request.height)
+            || image.width > capability.max_width
+            || image.height > capability.max_height
+            || u64::from(image.width).saturating_mul(u64::from(image.height))
+                > capability.max_pixels
         {
             return Err(invalid(REASON_OUTPUT_VALIDATION_FAILED));
         }
@@ -351,6 +358,8 @@ mod tests {
     fn base_request() -> ImageGenerationServiceRequest {
         ImageGenerationServiceRequest {
             route: "test-route".to_owned(),
+            model: "test-image".to_owned(),
+            allow_cloud: false,
             operation: ImageOutputOperation::Generate,
             prompt: "a single pixel".to_owned(),
             width: 1,
@@ -443,6 +452,9 @@ mod tests {
     fn legacy_inline_payload_is_still_accepted() {
         use base64::Engine;
         let request = ImageGenerationServiceRequest {
+            route: "test-route".to_owned(),
+            model: "test-image".to_owned(),
+            allow_cloud: false,
             operation: ImageOutputOperation::Edit,
             input_images: vec![ServiceImageInput {
                 mime_type: "image/png".to_owned(),

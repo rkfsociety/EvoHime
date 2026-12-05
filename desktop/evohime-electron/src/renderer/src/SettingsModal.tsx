@@ -13,12 +13,13 @@ import { ExternalCodingAgentAdapterPanel } from './ExternalCodingAgentAdapterPan
 import { MultiReviewerEnsemblePanel } from './MultiReviewerEnsemblePanel'
 import { LanguageIntelligencePanel } from './LanguageIntelligencePanel'
 import { PromptStrategyPanel } from './PromptStrategyPanel'
+import { ImageGenerationSettingsPanel } from './ImageGenerationSettingsPanel'
 
 import type { ConnectionState, CoreEvent } from '@shared/api'
 import { DEFAULT_APPEARANCE, type AppearanceSettings } from './appearance'
 import { translate, useT } from './i18n'
 
-export type SettingsTab = 'provider' | 'agents' | 'integrations' | 'triggers' | 'speech' | 'skills' | 'tools' | 'diagnostics' | 'appearance' | 'security'
+export type SettingsTab = 'provider' | 'image_generation' | 'agents' | 'integrations' | 'triggers' | 'speech' | 'skills' | 'tools' | 'diagnostics' | 'appearance' | 'security'
 
 interface SettingsModalProps {
   readonly workspace: string | null
@@ -32,6 +33,7 @@ interface SettingsModalProps {
 
 const TABS: readonly { readonly id: SettingsTab; readonly label: string }[] = [
   { id: 'provider', label: 'Провайдер и модели' },
+  { id: 'image_generation', label: 'Генерация изображений' },
   { id: 'agents', label: 'Внешние агенты' },
   { id: 'integrations', label: 'Интеграции' },
   { id: 'triggers', label: 'Триггеры событий' },
@@ -118,6 +120,7 @@ export function SettingsModal({ workspace, connection, events, appearance, onApp
                 {translate(providerSurface === 'api' ? <ProviderForm connection={connection} events={events} /> : <CodexPanel />)}
               </section>
             ) : null}
+            {tab === 'image_generation' ? <ImageGenerationSettingsPanel connection={connection} /> : null}
             {tab === 'agents' ? <><ExternalCodingAgentAdapterPanel /><MultiReviewerEnsemblePanel connection={connection} /><LanguageIntelligencePanel connection={connection} /><PromptStrategyPanel events={events} /></> : null}
             {translate(tab === 'integrations' ? <IntegrationProviderPanel /> : null)}
             {translate(tab === 'triggers' ? <EventTriggerRuntimePanel workspace={workspace} /> : null)}

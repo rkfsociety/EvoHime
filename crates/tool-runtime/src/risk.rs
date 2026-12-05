@@ -71,6 +71,7 @@ pub fn classify_call_risk(tool_name: &str, input: &Value) -> ToolRiskLevel {
         | "browser_session_click"
         | "browser_session_type"
         | "run_agent"
+        | "image_generate"
         // Запуск приложения меняет состояние рабочего стола, но не трогает
         // ни файлы, ни сеть от имени пользователя: это `Medium`, а не `High`
         // уровень `bash`, у которого произвольная командная строка.

@@ -45,9 +45,23 @@ impl ServiceHandler for MediaVoiceService {
                     description: "Generates an image from a validated prompt.".to_owned(),
                     input_schema: serde_json::json!({
                         "type": "object",
-                        "required": ["prompt"],
+                        "required": [
+                            "route", "operation", "prompt", "width", "height", "count", "mime_type"
+                        ],
                         "properties": {
-                            "prompt": { "type": "string" },
+                            "route": { "type": "string", "minLength": 1, "maxLength": 256 },
+                            "model": { "type": "string", "minLength": 1, "maxLength": 256 },
+                            "operation": { "type": "string", "enum": ["generate", "edit", "mask_edit"] },
+                            "prompt": { "type": "string", "minLength": 1, "maxLength": 8192 },
+                            "width": { "type": "integer", "minimum": 0, "maximum": 4096 },
+                            "height": { "type": "integer", "minimum": 0, "maximum": 4096 },
+                            "count": { "type": "integer", "minimum": 1, "maximum": 4 },
+                            "mime_type": { "type": "string", "enum": ["image/png", "image/jpeg"] },
+                            "deadline_ms": { "type": "integer", "minimum": 1, "maximum": 120000 },
+                            "capability_epoch": { "type": "integer", "minimum": 1 },
+                            "allow_cloud": { "type": "boolean" },
+                            "input_images": { "type": "array", "maxItems": 4, "items": { "type": "object" } },
+                            "mask_image": { "anyOf": [{ "type": "object" }, { "type": "null" }] },
                             "spool_dir": { "type": "string" }
                         }
                     }),

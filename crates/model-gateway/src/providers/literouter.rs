@@ -140,6 +140,10 @@ impl LiteRouterProvider {
         &self.config
     }
 
+    pub(crate) fn image_http_client(&self) -> &Client {
+        &self.client
+    }
+
     /// Returns the configured retry policy.
     pub fn retry_policy(&self) -> &RetryPolicy {
         &self.retry
@@ -610,6 +614,32 @@ impl ModelProvider for LiteRouterProvider {
 
     fn base_url(&self) -> &str {
         &self.config.base_url
+    }
+
+    fn image_output_capability(
+        &self,
+    ) -> Option<crate::provider_contract::ImageOutputCapability> {
+        crate::providers::image_output::is_openrouter_endpoint(&self.config.base_url).then(|| {
+            crate::providers::image_output::shared_image_capability("openrouter-image-api/v1")
+        })
+    }
+
+    fn image_output_models(&self) -> crate::providers::ImageOutputCatalogFuture<'_> {
+        Box::pin(crate::providers::image_output::fetch_shared_image_models(
+            &self.client,
+            &self.config,
+        ))
+    }
+
+    fn generate_image<'a>(
+        &'a self,
+        request: crate::provider_contract::ImageProviderRequest,
+    ) -> crate::providers::ImageOutputFuture<'a> {
+        Box::pin(crate::providers::image_output::generate_shared_image(
+            &self.client,
+            &self.config,
+            request,
+        ))
     }
 
     fn supports_tool_calls(&self) -> bool {

@@ -98,6 +98,17 @@ pub struct ImageJobRecord {
     pub updated_at_ms: i64,
 }
 
+/// Durable provider-route and model choice for image generation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImageGenerationSettings {
+    /// Configured Core model route selected by the user.
+    pub route_id: String,
+    /// Provider-confirmed image model selected by the user.
+    pub model_id: String,
+    /// Last update time in Unix epoch milliseconds.
+    pub updated_at_ms: i64,
+}
+
 /// Outcome of an idempotent image-job insertion.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InsertImageJobOutcome {
@@ -121,6 +132,50 @@ impl<'a> ImageGenerationStore<'a> {
     /// Creates the additive image-generation metadata schema inside a migration transaction.
     pub fn install_schema(transaction: &rusqlite::Transaction<'_>) -> rusqlite::Result<()> {
         crate::migrations::v177::apply(transaction, 176)
+    }
+
+    /// Reads the single user-selected image provider route and model.
+    pub fn get_settings(&self) -> Result<Option<ImageGenerationSettings>, StorageError> {
+        self.connection
+            .query_row(
+                "SELECT route_id,model_id,updated_at_ms
+                 FROM image_generation_settings WHERE singleton_id=1",
+                [],
+                |row| {
+                    Ok(ImageGenerationSettings {
+                        route_id: row.get(0)?,
+                        model_id: row.get(1)?,
+                        updated_at_ms: row.get(2)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(StorageError::from)
+    }
+
+    /// Persists the user-selected image provider route and model.
+    pub fn save_settings(
+        &self,
+        settings: &ImageGenerationSettings,
+    ) -> Result<(), StorageError> {
+        if !valid_image_setting_id(&settings.route_id)
+            || !valid_image_setting_id(&settings.model_id)
+            || settings.updated_at_ms <= 0
+        {
+            return Err(StorageError::InvalidInput(
+                "invalid image generation settings".into(),
+            ));
+        }
+        self.connection.execute(
+            "INSERT INTO image_generation_settings(singleton_id,route_id,model_id,updated_at_ms)
+             VALUES (1,?1,?2,?3)
+             ON CONFLICT(singleton_id) DO UPDATE SET
+               route_id=excluded.route_id,
+               model_id=excluded.model_id,
+               updated_at_ms=excluded.updated_at_ms",
+            params![settings.route_id, settings.model_id, settings.updated_at_ms],
+        )?;
+        Ok(())
     }
 
     /// Inserts a preflight job, returning a matching idempotent replay when present.
@@ -255,6 +310,13 @@ impl<'a> ImageGenerationStore<'a> {
         )?;
         Ok(cancelled.saturating_add(unknown))
     }
+}
+
+fn valid_image_setting_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 256
+        && value == value.trim()
+        && !value.chars().any(char::is_control)
 }
 
 fn validate_record(record: &ImageJobRecord) -> Result<(), StorageError> {

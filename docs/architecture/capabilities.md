@@ -980,31 +980,38 @@ projection не расширяют filesystem grants или authority renderer.
 
 ## Core-owned image generation and editing v1
 
-Image generation and editing use the existing ModelGateway route, provider
-profile, privacy policy, Core execution and ArtifactStore. Gateway advertises an
-additive `image_output` capability with provenance, supported operations, epoch
-and bounded MIME/byte/dimension/pixel/count limits; missing or stale capability
-fails closed. Core stores only bounded job metadata, request/result hashes,
-artifact refs and typed lifecycle reasons in schema v177. Prompt and image
-bytes are not persisted in job metadata or projected over IPC.
+Image generation and editing use the existing ModelGateway, Core image runtime
+and ArtifactStore. Provider adapters advertise exact image-capable model IDs,
+supported operations and bounded MIME/byte/dimension/pixel/count limits. The
+Settings tab `Генерация изображений` lets the user choose a configured provider
+route and model. Core builds the list from provider-confirmed catalogs and
+includes only models whose capability supports `Generate`; saving rechecks that
+the exact route/model still supports generation. The selected route and model
+are stored in Core's SQLite schema v187. OpenAI's official image adapter exposes
+its supported image models, while OpenRouter and compatible image APIs use the
+provider's `/images/models` catalog and require an advertised image output
+modality. Unsupported, missing or stale capability fails closed.
 
-Generate, edit and mask-edit jobs validate caller-owned inputs and decode PNG or
-JPEG through Windows Imaging Component under byte and pixel bounds. Provider
-output is checked against declared MIME, container signature, decoded geometry,
-aggregate limits and SHA-256 before a single quota-checked ArtifactStore batch
-publishes the references. URLs are never fetched implicitly. Authenticated IPC
-projects job status and artifact metadata; Electron's Operations panel invokes
-Core and does not call providers or write workspace files. A dispatched job
-whose outcome cannot be reconciled recovers as `unknown_outcome` without blind
-retry; completed artifact refs are revalidated when read. Export remains an
-explicit existing user-authorized action.
+The chat tool `image_generate` is included only for image-generation intent and
+uses the saved route/model. Prompts stay ephemeral. Generated PNG/JPEG output is
+validated through Windows Imaging Component under byte and pixel bounds, then
+checked against MIME, dimensions and SHA-256 before quota-checked publication
+into ArtifactStore. The transcript receives metadata only; the renderer reads
+the completed artifact back in bounded, task-owned IPC chunks and displays it
+inline. Renderer code does not call providers or access SQLite/workspace data.
+The Operations panel no longer exposes its former image-generation card.
+
+Core stores only bounded job metadata, request/result hashes, artifact refs and
+typed lifecycle reasons in schema v177. A dispatched job whose outcome cannot
+be reconciled recovers as `unknown_outcome` without blind retry; completed
+artifact refs are revalidated when read. URLs are never fetched implicitly.
 
 
 ## Tool surface hardening, adaptive catalog и versioned prompt profile (план 191)
 
 - **Единая поверхность builtin-инструментов (`crates/tool-runtime`):**
-  `ToolRegistry::bootstrap` и `BUILTIN_TOOL_COUNT` (97 инструментов, включая
-  `skill_load`) задают каноническую поверхность; `EXPECTED_TOOL_COUNT` в Core
+  `ToolRegistry::bootstrap` и `BUILTIN_TOOL_COUNT` (103 инструмента, включая
+  `skill_load` и `image_generate`) задают каноническую поверхность; `EXPECTED_TOOL_COUNT` в Core
   выводится напрямую из `BUILTIN_TOOL_COUNT`. `dispatch_builtin` един для
   обычного и post-approval путей. Все зарегистрированные схемы проходят
   `ToolManifest::validate`, запрещают `additionalProperties`, не используют

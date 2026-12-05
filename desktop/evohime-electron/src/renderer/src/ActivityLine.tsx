@@ -1,9 +1,10 @@
 import { translate } from './i18n'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 
 import type { ToolCall } from './transcript'
 import { toolLabel } from './tool-names'
 import { UiIcon } from './UiIcon'
+import { useShellApi } from './shell-api'
 
 /**
  * One stretch of tool work as a stable summary line.
@@ -24,6 +25,11 @@ export function ActivityLine({ calls, running, active = false }: ActivityLinePro
   const [open, setOpen] = useState(false)
   const [expandedCalls, setExpandedCalls] = useState<ReadonlySet<number>>(() => new Set())
   const inProgress = running || active
+  const hasImageGeneration = calls.some((call) => call.tool === 'image_generate')
+
+  useEffect(() => {
+    if (hasImageGeneration) setOpen(true)
+  }, [hasImageGeneration])
 
   function toggleCall(index: number): void {
     setExpandedCalls((prev) => {
@@ -59,7 +65,7 @@ export function ActivityLine({ calls, running, active = false }: ActivityLinePro
       {open ? (
         <ol className="activity__calls" aria-label={translate("Шаги работы модели")}>
           {calls.map((call, index) => {
-            const isExpanded = expandedCalls.has(index)
+            const isExpanded = expandedCalls.has(index) || call.tool === 'image_generate'
             const detail = callDetail(call.output)
             return (
               <li key={`${call.tool}-${index}`} className="activity__call">
@@ -82,7 +88,9 @@ export function ActivityLine({ calls, running, active = false }: ActivityLinePro
                   </span>
                 </button>
                 {isExpanded ? (
-                  <pre className="activity__output">{call.output || translate("без вывода")}</pre>
+                  call.tool === 'image_generate'
+                    ? <ImageGenerationToolOutput output={call.output} />
+                    : <pre className="activity__output">{call.output || translate("без вывода")}</pre>
                 ) : null}
               </li>
             )
@@ -90,6 +98,182 @@ export function ActivityLine({ calls, running, active = false }: ActivityLinePro
         </ol>
       ) : null}
     </div>
+  )
+}
+
+interface GeneratedImageArtifact {
+  readonly index: number
+  readonly mime_type: string
+  readonly width: number
+  readonly height: number
+}
+
+interface GeneratedImageResult {
+  readonly task_id: string
+  readonly job_id: string
+  readonly artifacts: readonly GeneratedImageArtifact[]
+}
+
+function parseGeneratedImageResult(output: string | null): GeneratedImageResult | null {
+  if (!output) return null
+  try {
+    const value: unknown = JSON.parse(output)
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) return null
+    const row = value as Record<string, unknown>
+    if (row['status'] !== 'completed' || typeof row['task_id'] !== 'string' || typeof row['job_id'] !== 'string' || !Array.isArray(row['artifacts'])) return null
+    const artifacts = row['artifacts'].flatMap((entry): GeneratedImageArtifact[] => {
+      if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) return []
+      const artifact = entry as Record<string, unknown>
+      if (typeof artifact['index'] !== 'number' || !Number.isInteger(artifact['index']) || artifact['index'] < 0) return []
+      if (artifact['mime_type'] !== 'image/png' && artifact['mime_type'] !== 'image/jpeg') return []
+      return [{
+        index: artifact['index'],
+        mime_type: artifact['mime_type'],
+        width: typeof artifact['width'] === 'number' ? artifact['width'] : 0,
+        height: typeof artifact['height'] === 'number' ? artifact['height'] : 0
+      }]
+    })
+    return artifacts.length > 0 && artifacts.length <= 4
+      ? { task_id: row['task_id'], job_id: row['job_id'], artifacts }
+      : null
+  } catch {
+    return null
+  }
+}
+
+function ImageGenerationToolOutput({ output }: { readonly output: string | null }): React.JSX.Element {
+  const result = parseGeneratedImageResult(output)
+  if (!result) return <pre className="activity__output">{output || translate("без вывода")}</pre>
+  return (
+    <div className="image-generation-result">
+      {result.artifacts.map((artifact) => (
+        <GeneratedImagePreview
+          key={artifact.index}
+          taskId={result.task_id}
+          jobId={result.job_id}
+          artifact={artifact}
+        />
+      ))}
+    </div>
+  )
+}
+
+function GeneratedImagePreview({
+  taskId,
+  jobId,
+  artifact
+}: {
+  readonly taskId: string
+  readonly jobId: string
+  readonly artifact: GeneratedImageArtifact
+}): React.JSX.Element {
+  const api = useShellApi()
+  const [src, setSrc] = useState<string | null>(null)
+  const [error, setError] = useState('')
+
+  useEffect(() => {
+    if (!api) {
+      setError(translate('Изображение сейчас недоступно.'))
+      return
+    }
+    let disposed = false
+    let expectedOffset = 0
+    let totalBytes: number | null = null
+    let timer: ReturnType<typeof window.setTimeout> | null = null
+    const chunks: Uint8Array[] = []
+    const requestChunk = async (offset: number): Promise<void> => {
+      if (disposed) return
+      timer = window.setTimeout(() => {
+        if (!disposed) setError(translate('Не удалось прочитать созданное изображение.'))
+      }, 30_000)
+      try {
+        const outcome = await api.invoke('imageGeneration.read', {
+          taskId,
+          jobId,
+          artifactIndex: artifact.index,
+          offset
+        })
+        if (!outcome.ok && !disposed) {
+          if (timer !== null) window.clearTimeout(timer)
+          setError(outcome.message)
+        }
+      } catch {
+        if (!disposed) {
+          if (timer !== null) window.clearTimeout(timer)
+          setError(translate('Не удалось прочитать созданное изображение.'))
+        }
+      }
+    }
+    const unsubscribe = api.subscribe((event) => {
+      if (disposed) return
+      if (event.kind !== 'core-event' || event.event.eventType !== 'image_generation.result') return
+      let projection: Record<string, unknown>
+      try {
+        const parsed: unknown = JSON.parse(event.event.imageGeneration ?? event.event.payload)
+        if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return
+        projection = parsed as Record<string, unknown>
+      } catch {
+        return
+      }
+      if (projection['operation'] !== 'artifact.read'
+          || projection['job_id'] !== jobId
+          || projection['task_id'] !== taskId
+          || projection['artifact_index'] !== artifact.index
+          || projection['offset'] !== expectedOffset) return
+      if (timer !== null) window.clearTimeout(timer)
+      const status = projection['status']
+      if (status !== 'chunk' || typeof projection['chunk_base64'] !== 'string'
+          || typeof projection['total_bytes'] !== 'number' || projection['total_bytes'] < 1
+          || projection['total_bytes'] > 8 * 1024 * 1024
+          || projection['mime_type'] !== artifact.mime_type
+          || typeof projection['next_offset'] !== 'number'
+          || typeof projection['complete'] !== 'boolean') {
+        setError(translate('Не удалось прочитать созданное изображение.'))
+        return
+      }
+      try {
+        const decoded = window.atob(projection['chunk_base64'])
+        if (totalBytes !== null && totalBytes !== projection['total_bytes']) throw new Error('inconsistent image length')
+        totalBytes = projection['total_bytes']
+        if (decoded.length === 0 || decoded.length > 128 * 1024
+            || expectedOffset + decoded.length !== projection['next_offset']
+            || projection['next_offset'] > totalBytes
+            || projection['complete'] !== (projection['next_offset'] === totalBytes)) {
+          throw new Error('invalid image chunk bounds')
+        }
+        chunks.push(Uint8Array.from(decoded, (character) => character.charCodeAt(0)))
+        expectedOffset = projection['next_offset']
+        if (projection['complete']) {
+          if (expectedOffset !== projection['total_bytes']) throw new Error('incomplete image bytes')
+          const blob = new Blob(chunks, { type: artifact.mime_type })
+          const url = URL.createObjectURL(blob)
+          setSrc(url)
+          return
+        }
+        void requestChunk(expectedOffset)
+      } catch {
+        setError(translate('Не удалось прочитать созданное изображение.'))
+      }
+    })
+
+    void requestChunk(0)
+    return () => {
+      disposed = true
+      if (timer !== null) window.clearTimeout(timer)
+      unsubscribe()
+    }
+  }, [api, artifact.index, artifact.mime_type, jobId, taskId])
+
+  useEffect(() => () => {
+    if (src) URL.revokeObjectURL(src)
+  }, [src])
+
+  return (
+    <figure className="image-generation-result__artifact">
+      {src ? <img src={src} alt={translate('Созданное изображение')} /> : <div className="image-generation-result__status" role="status">{error || translate('Загружаю изображение…')}</div>}
+      {error ? <figcaption>{error}</figcaption> : null}
+      {src ? <figcaption>{artifact.width} × {artifact.height}</figcaption> : null}
+    </figure>
   )
 }
 

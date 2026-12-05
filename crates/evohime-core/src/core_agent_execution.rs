@@ -1550,6 +1550,14 @@ impl ToolAgent {
         let has_active_goal = prompt.contains("<active_goal ");
         let mut appended_tool_ids = Vec::new();
         let mut required_ids = delivery_required_tool_ids(delivery_requirements);
+        let task_intent = evohime_context_budget::route_intent(
+            &crate::context_budget::default_intent_rules(),
+            &prompt,
+            &[],
+        );
+        if task_intent.intent == "image_generation" {
+            required_ids.push(evohime_tool_runtime::image_generation::NAME);
+        }
         if request_mentions_workflow(&prompt) {
             required_ids.extend_from_slice(&WORKFLOW_TOOL_IDS);
         }

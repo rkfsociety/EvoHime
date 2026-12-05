@@ -434,6 +434,11 @@ impl ToolAgent {
         input: serde_json::Value,
         cancellation: CancellationToken,
     ) -> Result<evohime_tool_runtime::ToolResult, evohime_tool_runtime::ToolError> {
+        if name == evohime_tool_runtime::image_generation::NAME {
+            return self
+                .execute_image_generation_tool(context, input, cancellation)
+                .await;
+        }
         if matches!(
             name,
             evohime_tool_runtime::sqlite_inspect::NAME
@@ -455,6 +460,11 @@ impl ToolAgent {
         input: serde_json::Value,
         cancellation: CancellationToken,
     ) -> Result<evohime_tool_runtime::ToolResult, evohime_tool_runtime::ToolError> {
+        if name == evohime_tool_runtime::image_generation::NAME {
+            return self
+                .execute_image_generation_tool(context, input, cancellation)
+                .await;
+        }
         if matches!(
             name,
             evohime_tool_runtime::sqlite_inspect::NAME
@@ -467,6 +477,98 @@ impl ToolAgent {
                 .execute_after_durable_approval(context, name, input, cancellation)
                 .await
         }
+    }
+
+    async fn execute_image_generation_tool(
+        &self,
+        context: &ToolContext,
+        input: serde_json::Value,
+        cancellation: CancellationToken,
+    ) -> Result<evohime_tool_runtime::ToolResult, evohime_tool_runtime::ToolError> {
+        use evohime_tool_runtime::ToolError;
+
+        let prompt = evohime_tool_runtime::image_generation::parse_prompt(&input)?.to_owned();
+        let journal = self.journal.as_ref().ok_or_else(|| {
+            ToolError::Execution("image_generation_storage_unavailable".into())
+        })?;
+        let settings = {
+            let database = journal.database().lock().await;
+            evohime_local_storage::image_generation_store::ImageGenerationStore::new(
+                database.connection(),
+            )
+            .get_settings()
+            .map_err(|_| ToolError::Execution("image_generation_storage_unavailable".into()))?
+        }
+        .ok_or_else(|| ToolError::Execution("image_model_not_configured".into()))?;
+        let Some(module_registry) = self.module_registry.clone() else {
+            return Err(ToolError::Execution("image_generation_service_unavailable".into()));
+        };
+
+        let job_id = Uuid::now_v7().to_string();
+        let request = crate::image_generation::ImageGenerationRequest {
+            job_id: job_id.clone(),
+            idempotency_key: job_id,
+            route_id: settings.route_id,
+            model_id: settings.model_id,
+            allow_cloud: true,
+            operation: evohime_model_gateway::ImageOutputOperation::Generate,
+            prompt,
+            width: 0,
+            height: 0,
+            count: 1,
+            mime_type: "image/png".into(),
+            deadline_ms: None,
+            input_images: Vec::new(),
+            mask_image: None,
+        };
+        let runtime = crate::image_generation::ImageGenerationRuntime::new(
+            journal.clone(),
+            Arc::clone(&self.gateway),
+        )
+        .with_module_registry(module_registry);
+        let run = runtime.start(&context.task_id.to_string(), request);
+        let projection = tokio::select! {
+            _ = cancellation.cancelled() => return Err(ToolError::Execution("tool cancelled".into())),
+            result = tokio::time::timeout(evohime_tool_runtime::image_generation::TIMEOUT, run) => {
+                result
+                    .map_err(|_| ToolError::TimedOut(evohime_tool_runtime::image_generation::TIMEOUT))?
+                    .map_err(|error| ToolError::Execution(error.code().into()))?
+            }
+        };
+        if projection.state != "completed" {
+            return Err(ToolError::Execution(
+                projection.error_code.unwrap_or_else(|| "image_generation_failed".into()),
+            ));
+        }
+        let artifacts = projection
+            .result_json
+            .as_ref()
+            .and_then(|result| result.get("artifacts"))
+            .and_then(serde_json::Value::as_array)
+            .filter(|artifacts| !artifacts.is_empty() && artifacts.len() <= 4)
+            .ok_or_else(|| ToolError::Execution("image_artifact_missing".into()))?;
+        let artifact_metadata = artifacts
+            .iter()
+            .enumerate()
+            .map(|(index, artifact)| {
+                serde_json::json!({
+                    "index": index,
+                    "mime_type": artifact.get("mime_type").and_then(serde_json::Value::as_str).unwrap_or("image/png"),
+                    "width": artifact.get("width").and_then(serde_json::Value::as_u64).unwrap_or(0),
+                    "height": artifact.get("height").and_then(serde_json::Value::as_u64).unwrap_or(0)
+                })
+            })
+            .collect::<Vec<_>>();
+        let result = serde_json::json!({
+            "status": "completed",
+            "task_id": context.task_id.to_string(),
+            "job_id": projection.job_id,
+            "artifacts": artifact_metadata
+        });
+        Ok(evohime_tool_runtime::ToolResult {
+            output: result.to_string(),
+            structured: result,
+        })
     }
 
     pub(super) async fn receipt_complete(

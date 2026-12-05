@@ -1,4 +1,6 @@
-use crate::provider_contract::{ImageOutputCapability, ImageProviderRequest, ProviderImageOutput};
+use crate::provider_contract::{
+    ImageOutputCapability, ImageOutputModel, ImageProviderRequest, ProviderImageOutput,
+};
 use crate::tools::{ChatResult, ChatStreamItem, ToolSpec};
 use futures_util::Stream;
 use std::future::Future;
@@ -6,6 +8,8 @@ use std::pin::Pin;
 
 /// Cloudflare Workers AI catalog discovery for its OpenAI-compatible transport.
 pub mod cloudflare_workers_ai;
+/// Shared image-output API discovery and response validation helpers.
+pub mod image_output;
 /// LiteRouter provider adapter.
 pub mod literouter;
 /// Supervisor-authenticated local model adapter.
@@ -533,6 +537,11 @@ pub trait ModelProvider: Send + Sync {
         None
     }
 
+    /// Returns only image models confirmed by this provider adapter.
+    fn image_output_models(&self) -> ImageOutputCatalogFuture<'_> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
     /// Performs an image request for adapters that advertise the operation.
     ///
     /// Implementations must return encoded bytes only; Core validates the
@@ -609,6 +618,10 @@ pub trait ModelProvider: Send + Sync {
 /// Future returned by an image-output provider call.
 pub type ImageOutputFuture<'a> =
     Pin<Box<dyn Future<Output = Result<Vec<ProviderImageOutput>, ProviderError>> + Send + 'a>>;
+
+/// Future returned by a provider-confirmed image-model catalogue query.
+pub type ImageOutputCatalogFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<Vec<ImageOutputModel>, ProviderError>> + Send + 'a>>;
 
 pub(crate) fn current_unix_ms() -> i64 {
     i64::try_from(

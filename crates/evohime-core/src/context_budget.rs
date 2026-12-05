@@ -189,6 +189,45 @@ pub fn default_intent_rules() -> IntentRules {
         version: INTENT_RULES_VERSION.to_string(),
         rules: vec![
             IntentRule {
+                id: "image_generation".to_string(),
+                intent: "image_generation".to_string(),
+                keywords: vec![
+                    "создай".to_string(),
+                    "создай изображен".to_string(),
+                    "создай картин".to_string(),
+                    "создай иллюстрац".to_string(),
+                    "создай рисунок".to_string(),
+                    "сделай".to_string(),
+                    "сделай изображен".to_string(),
+                    "сделай картин".to_string(),
+                    "сделай иллюстрац".to_string(),
+                    "сделай рисунок".to_string(),
+                    "сгенер".to_string(),
+                    "сгенер изображен".to_string(),
+                    "сгенер картин".to_string(),
+                    "сгенер иллюстрац".to_string(),
+                    "сгенер рисунок".to_string(),
+                    "нарисуй".to_string(),
+                    "нарисова картин".to_string(),
+                    "нарисова изображен".to_string(),
+                    "нарисова иллюстрац".to_string(),
+                    "generate image".to_string(),
+                    "generate an image".to_string(),
+                    "create image".to_string(),
+                    "create an image".to_string(),
+                    "make an image".to_string(),
+                    "draw an image".to_string(),
+                    "draw a picture".to_string(),
+                    "paint an image".to_string(),
+                    "paint a picture".to_string(),
+                    "generate a picture".to_string(),
+                    "create a picture".to_string(),
+                    "make a picture".to_string(),
+                ],
+                allows_mutation: true,
+                capabilities: vec!["image_generation".to_string()],
+            },
+            IntentRule {
                 id: "inspect".to_string(),
                 intent: "inspect".to_string(),
                 keywords: vec![
@@ -390,7 +429,13 @@ impl ContextRuntime {
         if mutation_authorized {
             decision.allows_mutation = true;
         }
-        let registry = registry_from_specs(specs, decision.allows_mutation);
+        let registry = registry_from_specs(specs, decision.allows_mutation)
+            .into_iter()
+            .filter(|tool| {
+                tool.id != evohime_tool_runtime::image_generation::NAME
+                    || decision.intent == "image_generation"
+            })
+            .collect::<Vec<_>>();
         let schema_estimator = |schema: &str| (schema.len() as u32).div_ceil(3) + 16;
         let provider_window = self.model_window(model);
         let model_override = self.model_context_overrides.get(model);
@@ -833,7 +878,9 @@ fn registry_from_specs(specs: &[ToolSpec], mutation_allowed: bool) -> Vec<ToolRe
                 approval_required: mutation,
                 // Permission/approval semantics выбранного инструмента остаются
                 // видимыми и не скрываются от модели.
-                permission_label: if mutation {
+                permission_label: if name == "image_generate" {
+                    "внешняя генерация у выбранного пользователем провайдера".into()
+                } else if mutation {
                     format!("{name}: изменяет состояние, требуется approval")
                 } else {
                     format!("{name}: только чтение")
@@ -859,7 +906,7 @@ fn is_mutation_tool(name: &str) -> bool {
     // marker list below still covers action-named ids (`git_commit`,
     // `cargo_build`, `run_script`) and any catalog tool that keeps an effect
     // word.
-    const MUTATION_TOOL_IDS: [&str; 8] = [
+    const MUTATION_TOOL_IDS: [&str; 9] = [
         "write",
         "edit",
         "file_delete",
@@ -868,6 +915,7 @@ fn is_mutation_tool(name: &str) -> bool {
         "mkdir",
         "bash",
         "run_script",
+        "image_generate",
     ];
     if MUTATION_TOOL_IDS.contains(&name) {
         return true;

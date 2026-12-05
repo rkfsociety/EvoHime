@@ -1723,6 +1723,10 @@ export const RENDERER_COMMANDS = [
   'capabilityRecipe.getRun',
   'capabilityRecipe.forkRun',
   'imageGeneration.capability',
+  'imageGeneration.catalog',
+  'imageGeneration.settings.get',
+  'imageGeneration.settings.save',
+  'imageGeneration.read',
   'imageGeneration.start',
   'imageGeneration.get',
   'imageGeneration.cancel',
@@ -2314,6 +2318,10 @@ export interface CommandPayloads {
   'capabilityRecipe.getRun': { runId: string }
   'capabilityRecipe.forkRun': { runId: string; idempotencyKey: string }
   'imageGeneration.capability': Record<string, never>
+  'imageGeneration.catalog': Record<string, never>
+  'imageGeneration.settings.get': Record<string, never>
+  'imageGeneration.settings.save': { routeId: string; modelId: string }
+  'imageGeneration.read': { taskId: string; jobId: string; artifactIndex: number; offset: number }
   'imageGeneration.start': {
     operation: 'generate' | 'edit' | 'mask_edit'
     prompt: string
@@ -2786,6 +2794,10 @@ export interface CommandResults {
   'capabilityRecipe.getRun': { accepted: boolean }
   'capabilityRecipe.forkRun': { accepted: boolean }
   'imageGeneration.capability': { accepted: boolean }
+  'imageGeneration.catalog': { accepted: boolean }
+  'imageGeneration.settings.get': { accepted: boolean }
+  'imageGeneration.settings.save': { accepted: boolean }
+  'imageGeneration.read': { accepted: boolean }
   'imageGeneration.start': { accepted: boolean }
   'imageGeneration.get': { accepted: boolean }
   'imageGeneration.cancel': { accepted: boolean }

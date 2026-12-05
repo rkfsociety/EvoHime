@@ -25,6 +25,12 @@ pub const MAX_INPUT_IMAGES: usize = 4;
 pub const MAX_INPUT_BYTES: usize = 16 * 1024 * 1024;
 /// Maximum encoded provider response per image.
 pub const MAX_OUTPUT_BYTES: usize = 8 * 1024 * 1024;
+/// Maximum image bytes returned to the renderer per authenticated IPC response.
+pub const ARTIFACT_READ_CHUNK_BYTES: usize = 128 * 1024;
+/// Maximum image bytes retained briefly while the renderer reads chunks.
+const MAX_ARTIFACT_READ_CACHE_BYTES: usize = 16 * 1024 * 1024;
+/// Maximum lifetime of an incomplete renderer read cache entry.
+const ARTIFACT_READ_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(5 * 60);
 /// Maximum aggregate encoded provider response per request.
 pub const MAX_TOTAL_OUTPUT_BYTES: usize = MAX_OUTPUT_BYTES * 4;
 /// Maximum provider execution deadline accepted by Core.
@@ -296,13 +302,13 @@ pub fn request_hash(input: ImageRequestHashInput<'_>) -> Result<String, ImageVal
         mask_hash,
         workspace_hash,
     } = input;
+    let auto_size = width == 0 && height == 0;
     if prompt.trim().is_empty()
         || prompt.len() > MAX_PROMPT_BYTES
-        || width == 0
+        || ((width == 0) != (height == 0))
         || width > MAX_DIMENSION
-        || height == 0
         || height > MAX_DIMENSION
-        || u64::from(width).saturating_mul(u64::from(height)) > MAX_PIXELS
+        || (!auto_size && u64::from(width).saturating_mul(u64::from(height)) > MAX_PIXELS)
         || count == 0
         || count > MAX_OUTPUT_COUNT
         || !(1..=MAX_PROVIDER_DEADLINE_MS).contains(&deadline_ms)
@@ -400,6 +406,32 @@ mod tests {
                     max_outputs: 1,
                 },
             )
+        }
+
+        fn image_output_models(
+            &self,
+        ) -> evohime_model_gateway::providers::ImageOutputCatalogFuture<'_> {
+            Box::pin(async {
+                Ok(vec![evohime_model_gateway::ImageOutputModel {
+                    id: "test-image-provider".into(),
+                    name: Some("Test image model".into()),
+                    supported_parameters: vec![],
+                    capability: evohime_model_gateway::provider_contract::ImageOutputCapability {
+                        schema_version: "image-output-capability/v1".into(),
+                        provenance: "core-image-generation-test".into(),
+                        capability_epoch: 1,
+                        operations: vec![ImageOutputOperation::Generate, ImageOutputOperation::Edit],
+                        mime_types: vec!["image/png".into()],
+                        privacy_boundary: evohime_model_gateway::PrivacyClass::Restricted,
+                        execution_class: evohime_model_gateway::provider_contract::ExecutionClass::Local,
+                        max_bytes: 1024,
+                        max_width: 1,
+                        max_height: 1,
+                        max_pixels: 1,
+                        max_outputs: 1,
+                    },
+                }])
+            })
         }
 
         fn generate_image<'a>(
@@ -675,6 +707,9 @@ mod tests {
                 ImageGenerationRequest {
                     job_id: "image-job-success".into(),
                     idempotency_key: "image-job-success".into(),
+                    route_id: String::new(),
+                    model_id: "test-image-provider".into(),
+                    allow_cloud: false,
                     operation: ImageOutputOperation::Generate,
                     prompt: "a single pixel".into(),
                     width: 1,
@@ -723,6 +758,9 @@ mod tests {
                 ImageGenerationRequest {
                     job_id: "image-job-edit".into(),
                     idempotency_key: "image-job-edit".into(),
+                    route_id: String::new(),
+                    model_id: "test-image-provider".into(),
+                    allow_cloud: false,
                     operation: ImageOutputOperation::Edit,
                     prompt: "make the pixel blue".into(),
                     width: 1,
@@ -811,6 +849,9 @@ mod tests {
                 ImageGenerationRequest {
                     job_id: "image-job-cancel".into(),
                     idempotency_key: "image-job-cancel".into(),
+                    route_id: String::new(),
+                    model_id: "test-image-provider".into(),
+                    allow_cloud: false,
                     operation: ImageOutputOperation::Generate,
                     prompt: "cancel this request".into(),
                     width: 1,
@@ -900,6 +941,9 @@ mod tests {
                 ImageGenerationRequest {
                     job_id: "image-job-spool".into(),
                     idempotency_key: "image-job-spool".into(),
+                    route_id: String::new(),
+                    model_id: "test-image-provider".into(),
+                    allow_cloud: false,
                     operation: ImageOutputOperation::Edit,
                     prompt: "make it blue".into(),
                     width: 1,
@@ -960,6 +1004,9 @@ mod tests {
                 ImageGenerationRequest {
                     job_id: "image-job-legacy".into(),
                     idempotency_key: "image-job-legacy".into(),
+                    route_id: String::new(),
+                    model_id: "test-image-provider".into(),
+                    allow_cloud: false,
                     operation: ImageOutputOperation::Generate,
                     prompt: "a single pixel".into(),
                     width: 1,
@@ -1127,6 +1174,15 @@ pub struct ImageGenerationRequest {
     pub job_id: String,
     /// Task-scoped idempotency key.
     pub idempotency_key: String,
+    /// Core-selected provider route; renderer-supplied values are overwritten at the IPC boundary.
+    #[serde(default)]
+    pub route_id: String,
+    /// Core-validated image model selected in settings.
+    #[serde(default)]
+    pub model_id: String,
+    /// Whether this explicitly requested image call may use a cloud provider.
+    #[serde(default)]
+    pub allow_cloud: bool,
     /// Image generation, edit, or mask-edit operation.
     pub operation: ImageOutputOperation,
     /// User prompt retained only for this provider dispatch.
@@ -1237,9 +1293,13 @@ pub enum ImageGenerationError {
 pub struct ImageGenerationRuntime {
     journal: crate::EventJournal,
     gateway: std::sync::Arc<evohime_model_gateway::ModelGateway>,
+    gateway_slot: Option<crate::core_agent::SharedModelGateway>,
     route_id: String,
     active: std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, ActiveImageJob>>>,
     verified_artifacts: std::sync::Arc<std::sync::Mutex<std::collections::HashSet<(String, u64)>>>,
+    artifact_read_cache: std::sync::Arc<
+        std::sync::Mutex<std::collections::HashMap<ImageArtifactCacheKey, CachedImageArtifact>>,
+    >,
     slots: std::sync::Arc<tokio::sync::Semaphore>,
     module_registry: Option<crate::module_registry::ModuleRegistry>,
     spool_root: std::path::PathBuf,
@@ -1267,9 +1327,13 @@ impl ImageGenerationRuntime {
             journal,
             route_id: gateway.default_route_id().to_owned(),
             gateway,
+            gateway_slot: None,
             active: std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
             verified_artifacts: std::sync::Arc::new(std::sync::Mutex::new(
                 std::collections::HashSet::new(),
+            )),
+            artifact_read_cache: std::sync::Arc::new(std::sync::Mutex::new(
+                std::collections::HashMap::new(),
             )),
             slots: std::sync::Arc::new(tokio::sync::Semaphore::new(4)),
             module_registry: None,
@@ -1277,6 +1341,19 @@ impl ImageGenerationRuntime {
                 .join("runtime")
                 .join("media-spool"),
         }
+    }
+
+    /// Uses the process-wide gateway slot so new image jobs observe live provider updates.
+    pub fn with_shared_gateway(mut self, slot: crate::core_agent::SharedModelGateway) -> Self {
+        self.gateway_slot = Some(slot);
+        self
+    }
+
+    fn gateway_snapshot(&self) -> std::sync::Arc<evohime_model_gateway::ModelGateway> {
+        self.gateway_slot
+            .as_ref()
+            .and_then(|slot| slot.read().ok().map(std::sync::Arc::clone))
+            .unwrap_or_else(|| std::sync::Arc::clone(&self.gateway))
     }
 
     /// Переопределяет корень каталогов обмена (тесты и диагностика).
@@ -1440,7 +1517,7 @@ impl ImageGenerationRuntime {
     }
 
     /// Rejects requests that cannot be admitted before IPC reports them accepted.
-    pub fn preflight_request(
+    pub async fn preflight_request(
         &self,
         request: &ImageGenerationRequest,
     ) -> Result<(), ImageGenerationError> {
@@ -1449,19 +1526,32 @@ impl ImageGenerationRuntime {
                 "image_decoder_unavailable",
             ));
         }
-        let capability = self
-            .gateway
-            .image_output_capability_for_route(&self.route_id)
+        let gateway = self.gateway_snapshot();
+        let route_id = if request.route_id.trim().is_empty() {
+            self.route_id.as_str()
+        } else {
+            request.route_id.as_str()
+        };
+        let model_id = if request.model_id.trim().is_empty() {
+            gateway
+                .route_model_name(route_id)
+                .map_err(|_| ImageGenerationError::Unsupported("route_unavailable"))?
+        } else {
+            request.model_id.as_str()
+        };
+        let capability = gateway
+            .image_output_capability_for_model(route_id, model_id)
+            .await
             .map_err(|_| ImageGenerationError::Unsupported("route_unavailable"))?
             .ok_or(ImageGenerationError::Unsupported("no_image_output_adapter"))?;
         if !capability.operations.contains(&request.operation)
             || !capability.mime_types.contains(&request.mime_type)
-            || request.width == 0
-            || request.height == 0
+            || (request.width == 0) != (request.height == 0)
             || request.width > capability.max_width.min(MAX_DIMENSION)
             || request.height > capability.max_height.min(MAX_DIMENSION)
-            || u64::from(request.width).saturating_mul(u64::from(request.height))
-                > capability.max_pixels.min(MAX_PIXELS)
+            || (request.width > 0
+                && u64::from(request.width).saturating_mul(u64::from(request.height))
+                    > capability.max_pixels.min(MAX_PIXELS))
             || request.count == 0
             || request.count > capability.max_outputs.min(MAX_OUTPUT_COUNT)
         {
@@ -1469,6 +1559,23 @@ impl ImageGenerationRuntime {
                 "operation_or_bounds_unavailable",
             ));
         }
+        let provider_request = evohime_model_gateway::ImageProviderRequest {
+            model: model_id.to_owned(),
+            operation: request.operation,
+            prompt: String::new(),
+            width: request.width,
+            height: request.height,
+            count: request.count,
+            mime_type: request.mime_type.clone(),
+            required_privacy: evohime_model_gateway::PrivacyClass::Restricted,
+            allow_cloud: request.allow_cloud,
+            input_images: Vec::new(),
+            mask_image: None,
+        };
+        gateway
+            .preflight_image_output_for_model(route_id, Some(capability.capability_epoch), &provider_request)
+            .await
+            .map_err(|_| ImageGenerationError::Unsupported("image_route_preflight_rejected"))?;
         if request.idempotency_key != request.job_id
             || request.job_id.is_empty()
             || request.job_id.len() > 128
@@ -1557,6 +1664,145 @@ impl ImageGenerationRuntime {
             }
         }
         Ok(Some(project_record(record)))
+    }
+
+    /// Reads one bounded artifact chunk only for the task that owns a completed image job.
+    pub async fn read_artifact_chunk(
+        &self,
+        owner_task_id: &str,
+        job_id: &str,
+        artifact_index: usize,
+        offset: u64,
+    ) -> Result<Option<serde_json::Value>, ImageGenerationError> {
+        let Some(job) = self.get_job(owner_task_id, job_id).await? else {
+            return Ok(None);
+        };
+        if job.state != "completed" {
+            return Ok(Some(serde_json::json!({
+                "status": "not_ready",
+                "job_id": job_id,
+                "artifact_index": artifact_index
+            })));
+        }
+        let artifacts = job
+            .result_json
+            .as_ref()
+            .and_then(|result| result.get("artifacts"))
+            .and_then(serde_json::Value::as_array)
+            .filter(|artifacts| !artifacts.is_empty() && artifacts.len() <= MAX_OUTPUT_COUNT as usize)
+            .ok_or(ImageGenerationError::InvalidRequest("image_artifact_missing"))?;
+        let artifact = artifacts
+            .get(artifact_index)
+            .ok_or(ImageGenerationError::InvalidRequest("image_artifact_index_invalid"))?;
+        let locator = artifact
+            .get("locator")
+            .and_then(serde_json::Value::as_str)
+            .filter(|locator| locator.starts_with("artifact://") && locator.len() <= 512)
+            .ok_or(ImageGenerationError::InvalidRequest("image_artifact_locator_invalid"))?;
+        let mime_type = artifact
+            .get("mime_type")
+            .and_then(serde_json::Value::as_str)
+            .filter(|mime| ImageMimeType::parse(mime).is_some())
+            .ok_or(ImageGenerationError::InvalidRequest("image_artifact_mime_invalid"))?;
+        let width = artifact.get("width").and_then(serde_json::Value::as_u64).unwrap_or(0);
+        let height = artifact.get("height").and_then(serde_json::Value::as_u64).unwrap_or(0);
+        let cache_key = (
+            owner_task_id.to_owned(),
+            job_id.to_owned(),
+            job.revision,
+            artifact_index,
+        );
+        let now = std::time::Instant::now();
+        let cached = {
+            let mut cache = self
+                .artifact_read_cache
+                .lock()
+                .map_err(|_| ImageGenerationError::Persistence)?;
+            cache.retain(|_, entry| now.duration_since(entry.accessed_at) <= ARTIFACT_READ_CACHE_TTL);
+            cache.get_mut(&cache_key).map(|entry| {
+                entry.accessed_at = now;
+                std::sync::Arc::clone(&entry.bytes)
+            })
+        };
+        let bytes = if let Some(bytes) = cached {
+            bytes
+        } else {
+            let bytes = {
+                let database = self.journal.database().lock().await;
+                let store = evohime_local_storage::domains::workflow::ArtifactStore::new(
+                    database.connection(),
+                );
+                store
+                    .read_bytes_bounded(
+                        locator,
+                        owner_task_id,
+                        &[],
+                        ARTIFACT_KIND,
+                        image_now_ms(),
+                        MAX_OUTPUT_BYTES as u64,
+                    )
+                    .map_err(|_| {
+                        ImageGenerationError::InvalidRequest("image_artifact_unreadable")
+                    })?
+            };
+            let bytes = std::sync::Arc::new(bytes);
+            if bytes.len() <= MAX_ARTIFACT_READ_CACHE_BYTES {
+                let mut cache = self
+                    .artifact_read_cache
+                    .lock()
+                    .map_err(|_| ImageGenerationError::Persistence)?;
+                let mut cached_bytes = cache.values().map(|entry| entry.bytes.len()).sum::<usize>();
+                while cached_bytes.saturating_add(bytes.len()) > MAX_ARTIFACT_READ_CACHE_BYTES
+                    || cache.len() >= 16
+                {
+                    let oldest = cache
+                        .iter()
+                        .min_by_key(|(_, entry)| entry.accessed_at)
+                        .map(|(key, _)| key.clone());
+                    let Some(oldest) = oldest else { break };
+                    if let Some(removed) = cache.remove(&oldest) {
+                        cached_bytes = cached_bytes.saturating_sub(removed.bytes.len());
+                    }
+                }
+                cache.insert(
+                    cache_key.clone(),
+                    CachedImageArtifact {
+                        bytes: std::sync::Arc::clone(&bytes),
+                        accessed_at: now,
+                    },
+                );
+            }
+            bytes
+        };
+        let offset = usize::try_from(offset)
+            .map_err(|_| ImageGenerationError::InvalidRequest("image_artifact_offset_invalid"))?;
+        if offset > bytes.len() {
+            return Err(ImageGenerationError::InvalidRequest(
+                "image_artifact_offset_invalid",
+            ));
+        }
+        let end = offset.saturating_add(ARTIFACT_READ_CHUNK_BYTES).min(bytes.len());
+        use base64::Engine;
+        let result = serde_json::json!({
+            "status": "chunk",
+            "job_id": job_id,
+            "task_id": owner_task_id,
+            "artifact_index": artifact_index,
+            "mime_type": mime_type,
+            "width": width,
+            "height": height,
+            "offset": offset,
+            "total_bytes": bytes.len(),
+            "next_offset": end,
+            "complete": end == bytes.len(),
+            "chunk_base64": base64::engine::general_purpose::STANDARD.encode(&bytes[offset..end])
+        });
+        if end == bytes.len() {
+            if let Ok(mut cache) = self.artifact_read_cache.lock() {
+                cache.remove(&cache_key);
+            }
+        }
+        Ok(Some(result))
     }
 
     /// Cancels a job only before its provider dispatch marker is durable.
@@ -1695,6 +1941,9 @@ impl ImageGenerationRuntime {
     /// base64 внутри кадра; такой обмен остаётся ограничен размером кадра.
     async fn generate_via_service(
         &self,
+        route_id: &str,
+        model_id: &str,
+        allow_cloud: bool,
         request: &ImageGenerationRequest,
         capability_epoch: u64,
         inputs: &[(String, Vec<u8>)],
@@ -1745,7 +1994,8 @@ impl ImageGenerationRuntime {
             .map(|(mime, bytes)| write_input(mime, bytes))
             .transpose()?;
         let mut payload = serde_json::json!({
-            "route": self.route_id,
+            "route": route_id,
+            "model": model_id,
             "operation": request.operation,
             "prompt": request.prompt,
             "width": request.width,
@@ -1754,6 +2004,7 @@ impl ImageGenerationRuntime {
             "mime_type": request.mime_type,
             "deadline_ms": request.deadline_ms.unwrap_or(MAX_PROVIDER_DEADLINE_MS),
             "capability_epoch": capability_epoch,
+            "allow_cloud": allow_cloud,
             "input_images": input_images,
             "mask_image": mask_image,
         });
@@ -1972,15 +2223,33 @@ impl ImageGenerationRuntime {
             active: self.active.clone(),
             job_id: job_id.clone(),
         };
-        let capability = self
-            .gateway
-            .image_output_capability_for_route(&self.route_id)
+        let gateway = self.gateway_snapshot();
+        let route_id = if request.route_id.trim().is_empty() {
+            self.route_id.clone()
+        } else {
+            request.route_id.clone()
+        };
+        let model_id = if request.model_id.trim().is_empty() {
+            gateway
+                .route_model_name(&route_id)
+                .map_err(|_| ImageGenerationError::Unsupported("route_unavailable"))?
+                .to_owned()
+        } else {
+            request.model_id.clone()
+        };
+        let capability = gateway
+            .image_output_capability_for_model(&route_id, &model_id)
+            .await
             .map_err(|_| ImageGenerationError::Unsupported("route_unavailable"))?
             .ok_or(ImageGenerationError::Unsupported("no_image_output_adapter"))?;
         if !capability.operations.contains(&request.operation)
             || !capability.mime_types.contains(&request.mime_type)
+            || (request.width == 0) != (request.height == 0)
             || request.width > capability.max_width
             || request.height > capability.max_height
+            || (request.width > 0
+                && u64::from(request.width).saturating_mul(u64::from(request.height))
+                    > capability.max_pixels)
             || request.count > capability.max_outputs
         {
             return Err(ImageGenerationError::Unsupported(
@@ -2018,12 +2287,16 @@ impl ImageGenerationRuntime {
             workspace_hash: None,
         })
         .map_err(|_| ImageGenerationError::InvalidRequest("request_bounds"))?;
+        let request_hash = crate::sha256_hex(
+            format!("{route_id}\0{model_id}\0{request_hash}").as_bytes(),
+        );
         let now_ms = image_now_ms();
         let snapshot_json = serde_json::to_vec(&serde_json::json!({
             "contract_version": CONTRACT_VERSION,
             "operation": request.operation,
             "request_hash": request_hash,
-            "route_id": self.route_id,
+            "route_id": route_id,
+            "model_id": model_id,
             "capability_epoch": capability.capability_epoch,
             "capability_snapshot": {
                 "provenance": capability.provenance,
@@ -2037,14 +2310,14 @@ impl ImageGenerationRuntime {
                 "privacy_boundary": capability.privacy_boundary,
                 "execution_class": capability.execution_class,
             },
-            "policy_hash": hex::encode(Sha256::digest(b"core-image-policy/v1|restricted|cloud=false|artifact-export=explicit")),
+            "policy_hash": hex::encode(Sha256::digest(format!("core-image-policy/v1|restricted|cloud={}|artifact-export=explicit", request.allow_cloud).as_bytes())),
             "width": request.width,
             "height": request.height,
             "count": request.count,
             "mime_type": request.mime_type,
             "deadline_ms": request.deadline_ms.unwrap_or(MAX_PROVIDER_DEADLINE_MS),
             "input_hashes": input_hashes,
-            "allow_cloud": false,
+            "allow_cloud": request.allow_cloud,
             "privacy": "restricted"
         }))
         .map_err(|_| ImageGenerationError::Persistence)?;
@@ -2135,6 +2408,7 @@ impl ImageGenerationRuntime {
             }
         };
         let provider_request = evohime_model_gateway::ImageProviderRequest {
+            model: model_id.clone(),
             operation: request.operation,
             prompt: String::new(),
             width: request.width,
@@ -2142,17 +2416,17 @@ impl ImageGenerationRuntime {
             count: request.count,
             mime_type: request.mime_type.clone(),
             required_privacy: evohime_model_gateway::PrivacyClass::Restricted,
-            allow_cloud: false,
+            allow_cloud: request.allow_cloud,
             input_images: Vec::new(),
             mask_image: None,
         };
-        if self
-            .gateway
-            .preflight_image_output_for_route(
-                &self.route_id,
+        if gateway
+            .preflight_image_output_for_model(
+                &route_id,
                 Some(capability.capability_epoch),
                 &provider_request,
             )
+            .await
             .is_err()
         {
             let reason = "image_route_preflight_rejected";
@@ -2187,6 +2461,9 @@ impl ImageGenerationRuntime {
         }
         let validated = match self
             .generate_via_service(
+                &route_id,
+                &model_id,
+                request.allow_cloud,
                 &request,
                 capability.capability_epoch,
                 &input_bytes,
@@ -2297,10 +2574,14 @@ impl ImageGenerationRuntime {
                     "provider_output_bytes_limit",
                 ));
             }
-            if output.mime_type != request.mime_type
+            if !capability.mime_types.contains(&output.mime_type)
                 || ImageMimeType::parse(&output.mime_type).is_none()
-                || output.width != request.width
-                || output.height != request.height
+                || (request.width > 0 && output.width != request.width)
+                || (request.height > 0 && output.height != request.height)
+                || output.width > capability.max_width.min(MAX_DIMENSION)
+                || output.height > capability.max_height.min(MAX_DIMENSION)
+                || u64::from(output.width).saturating_mul(u64::from(output.height))
+                    > capability.max_pixels.min(MAX_PIXELS)
             {
                 let _ = transition_job(
                     &self.journal,
@@ -2470,11 +2751,11 @@ fn collect_input_specs(
         || request.idempotency_key.len() > 128
         || request.prompt.trim().is_empty()
         || request.prompt.len() > MAX_PROMPT_BYTES
-        || request.width == 0
-        || request.height == 0
+        || ((request.width == 0) != (request.height == 0))
         || request.width > MAX_DIMENSION
         || request.height > MAX_DIMENSION
-        || u64::from(request.width).saturating_mul(u64::from(request.height)) > MAX_PIXELS
+        || (request.width > 0
+            && u64::from(request.width).saturating_mul(u64::from(request.height)) > MAX_PIXELS)
         || request.count == 0
         || request.count > MAX_OUTPUT_COUNT
         || ImageMimeType::parse(&request.mime_type).is_none()
@@ -2524,6 +2805,13 @@ fn artifact_locator_hash(locator: &str) -> Result<String, ImageGenerationError> 
         ));
     }
     Ok(hash.to_ascii_lowercase())
+}
+
+type ImageArtifactCacheKey = (String, String, u64, usize);
+
+struct CachedImageArtifact {
+    bytes: std::sync::Arc<Vec<u8>>,
+    accessed_at: std::time::Instant,
 }
 
 struct ActiveImageJobGuard {

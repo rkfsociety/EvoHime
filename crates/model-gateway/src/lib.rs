@@ -56,7 +56,8 @@ pub use crate::model_ranker::{
 pub use crate::provider_contract::{
     classify_provider_error, excluded_candidates_summary, select_route_snapshot,
     select_route_snapshot_cached, AttemptTrace, CandidateEntry, CapabilityMetadata, CircuitState,
-    ExecutionClass, FailureCategory, HealthStatus, ImageOutputCapability, ImageOutputOperation,
+    ExecutionClass, FailureCategory, HealthStatus, ImageOutputCapability, ImageOutputModel,
+    ImageOutputOperation,
     ImageProviderRequest, PolicyHashes, ProbeConfig, ProbeFailure, ProbeResult,
     ProviderImageOutput, RetryConfig, RoutePolicySnapshot, RunHealthOverlay, RunResult, RunTrace,
     SnapshotCandidateDecision, SnapshotError, SnapshotRouteDecision,
@@ -1076,6 +1077,87 @@ impl ModelGateway {
         Ok(Some(capability))
     }
 
+    /// Returns provider-confirmed image models for one configured route.
+    pub async fn image_output_models_for_route(
+        &self,
+        route: &str,
+    ) -> Result<Vec<crate::provider_contract::ImageOutputModel>, ProviderError> {
+        let provider = self.provider_for_route(route)?;
+        let mut models = provider.image_output_models().await?;
+        if models.len() > MAX_MODEL_CATALOG_ENTRIES || models.iter().any(|model| !model.validate())
+        {
+            return Err(ProviderError::Config(
+                "invalid_image_output_model_catalog".into(),
+            ));
+        }
+        models.sort_unstable_by(|left, right| left.id.cmp(&right.id));
+        models.dedup_by(|left, right| left.id == right.id);
+        Ok(models)
+    }
+
+    /// Returns capability only when this exact model is in the provider's image catalogue.
+    pub async fn image_output_capability_for_model(
+        &self,
+        route: &str,
+        model: &str,
+    ) -> Result<Option<crate::provider_contract::ImageOutputCapability>, ProviderError> {
+        Ok(self
+            .image_output_models_for_route(route)
+            .await?
+            .into_iter()
+            .find(|candidate| candidate.id == model)
+            .map(|candidate| candidate.capability))
+    }
+
+    /// Validates one exact image model, request limits, privacy and route eligibility.
+    pub async fn preflight_image_output_for_model(
+        &self,
+        route: &str,
+        expected_epoch: Option<u64>,
+        request: &crate::provider_contract::ImageProviderRequest,
+    ) -> Result<crate::provider_contract::ImageOutputCapability, ProviderError> {
+        let provider = self.provider_for_route(route)?;
+        let capability = self
+            .image_output_capability_for_model(route, &request.model)
+            .await?
+            .ok_or(if expected_epoch.is_some() {
+                ProviderError::ImageCapabilityStale
+            } else {
+                ProviderError::Config("image_output_unsupported".into())
+            })?;
+        let route_is_cloud = provider.kind() != ProviderKind::Local
+            && provider.kind() != ProviderKind::Ollama
+            && provider.kind() != ProviderKind::Mock;
+        let size_is_auto = request.width == 0 && request.height == 0;
+        if !capability.validate()
+            || expected_epoch.is_some_and(|epoch| capability.capability_epoch != epoch)
+            || !capability.operations.contains(&request.operation)
+            || !capability.mime_types.contains(&request.mime_type)
+            || request.count == 0
+            || request.count > capability.max_outputs
+            || (!size_is_auto
+                && (request.width == 0
+                    || request.height == 0
+                    || request.width > capability.max_width
+                    || request.height > capability.max_height
+                    || u64::from(request.width).saturating_mul(u64::from(request.height))
+                        > capability.max_pixels))
+            || request.required_privacy > capability.privacy_boundary
+            || (route_is_cloud && !request.allow_cloud)
+            || (capability.execution_class == ExecutionClass::Local && route_is_cloud)
+            || (capability.execution_class == ExecutionClass::Cloud && !route_is_cloud)
+        {
+            if expected_epoch.is_some_and(|epoch| capability.capability_epoch != epoch) {
+                return Err(ProviderError::ImageCapabilityStale);
+            }
+            return Err(ProviderError::ImagePreflightRejected);
+        }
+        if let Some(preflight) = &self.route_preflight {
+            preflight.check(route, None, current_time_ms())?;
+        }
+        Ok(capability)
+    }
+
     /// Validates route capability, privacy and live route eligibility before Core records dispatch.
     pub fn preflight_image_output_for_route(
         &self,
@@ -1100,16 +1182,16 @@ impl ModelGateway {
             || !capability.mime_types.contains(&request.mime_type)
             || request.count == 0
             || request.count > capability.max_outputs
-            || request.width == 0
+            || (request.width == 0) != (request.height == 0)
             || request.width > capability.max_width
-            || request.height == 0
             || request.height > capability.max_height
             || request.required_privacy > capability.privacy_boundary
             || (route_is_cloud && !request.allow_cloud)
             || (capability.execution_class == ExecutionClass::Local && route_is_cloud)
             || (capability.execution_class == ExecutionClass::Cloud && !route_is_cloud)
-            || u64::from(request.width).saturating_mul(u64::from(request.height))
-                > capability.max_pixels
+            || (request.width > 0
+                && u64::from(request.width).saturating_mul(u64::from(request.height))
+                    > capability.max_pixels)
         {
             if expected_epoch.is_some_and(|epoch| capability.capability_epoch != epoch) {
                 return Err(ProviderError::ImageCapabilityStale);
@@ -1145,10 +1227,8 @@ impl ModelGateway {
         request: crate::provider_contract::ImageProviderRequest,
     ) -> Result<Vec<crate::provider_contract::ProviderImageOutput>, ProviderError> {
         let provider = self.provider_for_route(route)?;
-        if self.image_output_capability_for_route(route)?.is_none() {
-            return Err(ProviderError::Config("image_output_unsupported".into()));
-        }
-        self.preflight_image_output_for_route(route, expected_epoch, &request)
+        self.preflight_image_output_for_model(route, expected_epoch, &request)
+            .await
             .map_err(|error| match error {
                 ProviderError::ImageCapabilityStale => ProviderError::ImageCapabilityStale,
                 _ => ProviderError::ImagePreflightRejected,
@@ -1989,6 +2069,7 @@ mod tests {
             .expect("valid route")
             .is_none());
         let request = ImageProviderRequest {
+            model: "mock-image".into(),
             operation: ImageOutputOperation::Generate,
             prompt: "a blue square".into(),
             width: 64,

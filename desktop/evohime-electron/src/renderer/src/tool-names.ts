@@ -26,6 +26,7 @@ const TOOL_LABELS: Record<string, string> = {
   browser_session_screenshot: 'Делаю снимок страницы',
   browser_session_type: 'Ввожу текст на странице',
   edit: 'Правлю файл',
+  image_generate: 'Создаю изображение',
   eva_workspace_git_commit: 'Фиксирую изменения в проекте',
   eva_workspace_git_diff: 'Смотрю изменения в проекте',
   eva_workspace_git_push: 'Отправляю изменения проекта',
