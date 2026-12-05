@@ -2134,39 +2134,44 @@ impl HoneycombRuntime {
         guard.sync_pause_clock(now_ms);
         guard.sweep_arrived_trips(now_ms);
 
+        // Build city modules from registered checkouts even while the
+        // background observer sleeps. File-access trips need these modules,
+        // and foreground child work does not have to overlap with a Survey.
+        // `remodel_city_from_checkout` applies its own five-minute cooldown.
+        let mut project_paths: Vec<(String, PathBuf)> = Vec::new();
+        let mut seen_paths: Vec<String> = Vec::new();
+        for repo in &settings.watched_repositories {
+            let trimmed = repo.trim();
+            if trimmed.is_empty()
+                || seen_paths.iter().any(|existing| {
+                    evohime_hive::settings::paths_refer_to_same_repo(existing, trimmed)
+                })
+            {
+                continue;
+            }
+            seen_paths.push(trimmed.to_string());
+            project_paths.push((
+                format!("city-repo-{}", project_paths.len()),
+                PathBuf::from(trimmed),
+            ));
+        }
+        let mut project_id_to_city: std::collections::HashMap<String, String> =
+            std::collections::HashMap::new();
+        for project in settings.projects() {
+            if let Some((city_id, _)) = project_paths.iter().find(|(_, path)| {
+                evohime_hive::settings::paths_refer_to_same_repo(
+                    &path.to_string_lossy(),
+                    &project.path,
+                )
+            }) {
+                project_id_to_city.insert(project.project_id.clone(), city_id.clone());
+            }
+        }
+        for (city_id, path) in &project_paths {
+            let _ = guard.remodel_city_from_checkout(city_id, path, now_ms);
+        }
+
         if hive_active && !waiting_for_limits {
-            // Сканирование и перестройка модулей проектов (с кулдауном 5 мин внутри движка).
-            // Все зарегистрированные проекты равнозначны: идентификаторы городов
-            // должны совпадать с теми, что назначает `sync_projects`.
-            let mut project_paths: Vec<(String, PathBuf)> = Vec::new();
-            let mut seen_paths: Vec<String> = Vec::new();
-            for repo in &settings.watched_repositories {
-                let trimmed = repo.trim();
-                if trimmed.is_empty()
-                    || seen_paths.iter().any(|existing| {
-                        evohime_hive::settings::paths_refer_to_same_repo(existing, trimmed)
-                    })
-                {
-                    continue;
-                }
-                seen_paths.push(trimmed.to_string());
-                project_paths.push((
-                    format!("city-repo-{}", project_paths.len()),
-                    PathBuf::from(trimmed),
-                ));
-            }
-            let mut project_id_to_city: std::collections::HashMap<String, String> =
-                std::collections::HashMap::new();
-            for project in settings.projects() {
-                if let Some((city_id, _)) = project_paths.iter().find(|(_, path)| {
-                    evohime_hive::settings::paths_refer_to_same_repo(
-                        &path.to_string_lossy(),
-                        &project.path,
-                    )
-                }) {
-                    project_id_to_city.insert(project.project_id.clone(), city_id.clone());
-                }
-            }
             let active_city_ids: std::collections::BTreeSet<String> = state
                 .projects
                 .iter()
@@ -2178,10 +2183,6 @@ impl HoneycombRuntime {
                 .collect();
             if !state.projects.is_empty() {
                 let _ = guard.set_cities_queen_working(&active_city_ids);
-            }
-
-            for (city_id, path) in project_paths {
-                let _ = guard.remodel_city_from_checkout(&city_id, &path, now_ms);
             }
 
             if !state.active_agents.is_empty() {
@@ -2270,6 +2271,7 @@ impl ProjectSurveyStore for HoneycombRuntime {
 /// Resolves `(hive_active, waiting_for_limits, queen_working)` for the Honeycomb engine.
 /// When the Hive is turned off (`!proactive_evolution_enabled`), it stays paused with zero
 /// vehicles on the roads regardless of leftover/background agent projections.
+/// A sleeping observer does not park foreground work; a provider-limit wait still does.
 fn resolve_honeycomb_mode(state: &HiveStateSnapshot) -> (bool, bool, bool) {
     let obs_status = state.observation_status.as_str();
     let waiting_for_limits = obs_status == evohime_hive::state::HIVE_OBSERVATION_WAITING_FOR_LIMITS;
@@ -2277,7 +2279,8 @@ fn resolve_honeycomb_mode(state: &HiveStateSnapshot) -> (bool, bool, bool) {
         && obs_status != evohime_hive::state::HIVE_OBSERVATION_SLEEPING;
     let has_active_work = state.queen.status == evohime_hive::state::HIVE_QUEEN_ACTIVE
         || !state.active_agents.is_empty();
-    let hive_active = observation_alive && !waiting_for_limits && state.proactive_evolution_enabled;
+    let hive_enabled = !waiting_for_limits && state.proactive_evolution_enabled;
+    let hive_active = hive_enabled && (observation_alive || has_active_work);
     let queen_working = hive_active && has_active_work;
     (hive_active, waiting_for_limits, queen_working)
 }

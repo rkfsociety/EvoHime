@@ -1182,7 +1182,14 @@ impl HoneycombEngine {
             Some(std::time::Instant::now() + MAX_REPO_SCAN_DURATION),
         ) {
             Ok(island) => island,
-            Err(_) => return Ok(false),
+            Err(reason) => {
+                tracing::warn!(
+                    city_id = %city_id,
+                    reason = ?reason,
+                    "Honeycomb project city scan unavailable"
+                );
+                return Ok(false);
+            }
         };
 
         if self.last_structure_hashes.get(city_id) == Some(&island.structure_hash) {
