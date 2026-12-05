@@ -251,9 +251,7 @@ impl ModelProvider for OpenAIResponsesProvider {
         &self.config.base_url
     }
 
-    fn image_output_capability(
-        &self,
-    ) -> Option<crate::provider_contract::ImageOutputCapability> {
+    fn image_output_capability(&self) -> Option<crate::provider_contract::ImageOutputCapability> {
         crate::providers::image_output::is_official_openai_endpoint(&self.config.base_url)
             .then(crate::providers::image_output::openai_image_capability)
     }

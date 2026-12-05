@@ -488,9 +488,10 @@ impl ToolAgent {
         use evohime_tool_runtime::ToolError;
 
         let prompt = evohime_tool_runtime::image_generation::parse_prompt(&input)?.to_owned();
-        let journal = self.journal.as_ref().ok_or_else(|| {
-            ToolError::Execution("image_generation_storage_unavailable".into())
-        })?;
+        let journal = self
+            .journal
+            .as_ref()
+            .ok_or_else(|| ToolError::Execution("image_generation_storage_unavailable".into()))?;
         let settings = {
             let database = journal.database().lock().await;
             evohime_local_storage::image_generation_store::ImageGenerationStore::new(
@@ -501,7 +502,9 @@ impl ToolAgent {
         }
         .ok_or_else(|| ToolError::Execution("image_model_not_configured".into()))?;
         let Some(module_registry) = self.module_registry.clone() else {
-            return Err(ToolError::Execution("image_generation_service_unavailable".into()));
+            return Err(ToolError::Execution(
+                "image_generation_service_unavailable".into(),
+            ));
         };
 
         let job_id = Uuid::now_v7().to_string();
@@ -537,7 +540,9 @@ impl ToolAgent {
         };
         if projection.state != "completed" {
             return Err(ToolError::Execution(
-                projection.error_code.unwrap_or_else(|| "image_generation_failed".into()),
+                projection
+                    .error_code
+                    .unwrap_or_else(|| "image_generation_failed".into()),
             ));
         }
         let artifacts = projection

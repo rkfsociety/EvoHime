@@ -420,10 +420,14 @@ mod tests {
                         schema_version: "image-output-capability/v1".into(),
                         provenance: "core-image-generation-test".into(),
                         capability_epoch: 1,
-                        operations: vec![ImageOutputOperation::Generate, ImageOutputOperation::Edit],
+                        operations: vec![
+                            ImageOutputOperation::Generate,
+                            ImageOutputOperation::Edit,
+                        ],
                         mime_types: vec!["image/png".into()],
                         privacy_boundary: evohime_model_gateway::PrivacyClass::Restricted,
-                        execution_class: evohime_model_gateway::provider_contract::ExecutionClass::Local,
+                        execution_class:
+                            evohime_model_gateway::provider_contract::ExecutionClass::Local,
                         max_bytes: 1024,
                         max_width: 1,
                         max_height: 1,
@@ -1573,7 +1577,11 @@ impl ImageGenerationRuntime {
             mask_image: None,
         };
         gateway
-            .preflight_image_output_for_model(route_id, Some(capability.capability_epoch), &provider_request)
+            .preflight_image_output_for_model(
+                route_id,
+                Some(capability.capability_epoch),
+                &provider_request,
+            )
             .await
             .map_err(|_| ImageGenerationError::Unsupported("image_route_preflight_rejected"))?;
         if request.idempotency_key != request.job_id
@@ -1689,23 +1697,40 @@ impl ImageGenerationRuntime {
             .as_ref()
             .and_then(|result| result.get("artifacts"))
             .and_then(serde_json::Value::as_array)
-            .filter(|artifacts| !artifacts.is_empty() && artifacts.len() <= MAX_OUTPUT_COUNT as usize)
-            .ok_or(ImageGenerationError::InvalidRequest("image_artifact_missing"))?;
-        let artifact = artifacts
-            .get(artifact_index)
-            .ok_or(ImageGenerationError::InvalidRequest("image_artifact_index_invalid"))?;
+            .filter(|artifacts| {
+                !artifacts.is_empty() && artifacts.len() <= MAX_OUTPUT_COUNT as usize
+            })
+            .ok_or(ImageGenerationError::InvalidRequest(
+                "image_artifact_missing",
+            ))?;
+        let artifact =
+            artifacts
+                .get(artifact_index)
+                .ok_or(ImageGenerationError::InvalidRequest(
+                    "image_artifact_index_invalid",
+                ))?;
         let locator = artifact
             .get("locator")
             .and_then(serde_json::Value::as_str)
             .filter(|locator| locator.starts_with("artifact://") && locator.len() <= 512)
-            .ok_or(ImageGenerationError::InvalidRequest("image_artifact_locator_invalid"))?;
+            .ok_or(ImageGenerationError::InvalidRequest(
+                "image_artifact_locator_invalid",
+            ))?;
         let mime_type = artifact
             .get("mime_type")
             .and_then(serde_json::Value::as_str)
             .filter(|mime| ImageMimeType::parse(mime).is_some())
-            .ok_or(ImageGenerationError::InvalidRequest("image_artifact_mime_invalid"))?;
-        let width = artifact.get("width").and_then(serde_json::Value::as_u64).unwrap_or(0);
-        let height = artifact.get("height").and_then(serde_json::Value::as_u64).unwrap_or(0);
+            .ok_or(ImageGenerationError::InvalidRequest(
+                "image_artifact_mime_invalid",
+            ))?;
+        let width = artifact
+            .get("width")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0);
+        let height = artifact
+            .get("height")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0);
         let cache_key = (
             owner_task_id.to_owned(),
             job_id.to_owned(),
@@ -1718,7 +1743,9 @@ impl ImageGenerationRuntime {
                 .artifact_read_cache
                 .lock()
                 .map_err(|_| ImageGenerationError::Persistence)?;
-            cache.retain(|_, entry| now.duration_since(entry.accessed_at) <= ARTIFACT_READ_CACHE_TTL);
+            cache.retain(|_, entry| {
+                now.duration_since(entry.accessed_at) <= ARTIFACT_READ_CACHE_TTL
+            });
             cache.get_mut(&cache_key).map(|entry| {
                 entry.accessed_at = now;
                 std::sync::Arc::clone(&entry.bytes)
@@ -1781,7 +1808,9 @@ impl ImageGenerationRuntime {
                 "image_artifact_offset_invalid",
             ));
         }
-        let end = offset.saturating_add(ARTIFACT_READ_CHUNK_BYTES).min(bytes.len());
+        let end = offset
+            .saturating_add(ARTIFACT_READ_CHUNK_BYTES)
+            .min(bytes.len());
         use base64::Engine;
         let result = serde_json::json!({
             "status": "chunk",
@@ -2287,9 +2316,8 @@ impl ImageGenerationRuntime {
             workspace_hash: None,
         })
         .map_err(|_| ImageGenerationError::InvalidRequest("request_bounds"))?;
-        let request_hash = crate::sha256_hex(
-            format!("{route_id}\0{model_id}\0{request_hash}").as_bytes(),
-        );
+        let request_hash =
+            crate::sha256_hex(format!("{route_id}\0{model_id}\0{request_hash}").as_bytes());
         let now_ms = image_now_ms();
         let snapshot_json = serde_json::to_vec(&serde_json::json!({
             "contract_version": CONTRACT_VERSION,

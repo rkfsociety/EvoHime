@@ -185,9 +185,7 @@ impl ToolDefinition {
             },
             side_effect: if is_image_generation {
                 crate::SideEffectClass::Network
-            } else if is_self_development
-                && self.name == tools::self_development::TOOL_READ_FILE
-            {
+            } else if is_self_development && self.name == tools::self_development::TOOL_READ_FILE {
                 crate::SideEffectClass::ReadOnly
             } else if is_workflow_mutation
                 || self.permissions.iter().any(|p| {

@@ -154,10 +154,7 @@ impl<'a> ImageGenerationStore<'a> {
     }
 
     /// Persists the user-selected image provider route and model.
-    pub fn save_settings(
-        &self,
-        settings: &ImageGenerationSettings,
-    ) -> Result<(), StorageError> {
+    pub fn save_settings(&self, settings: &ImageGenerationSettings) -> Result<(), StorageError> {
         if !valid_image_setting_id(&settings.route_id)
             || !valid_image_setting_id(&settings.model_id)
             || settings.updated_at_ms <= 0

@@ -89,9 +89,7 @@ impl ModelProvider for OpenAICompatibleProvider {
         self.inner.base_url()
     }
 
-    fn image_output_capability(
-        &self,
-    ) -> Option<crate::provider_contract::ImageOutputCapability> {
+    fn image_output_capability(&self) -> Option<crate::provider_contract::ImageOutputCapability> {
         if crate::providers::image_output::is_official_openai_endpoint(self.base_url()) {
             Some(crate::providers::image_output::openai_image_capability())
         } else {

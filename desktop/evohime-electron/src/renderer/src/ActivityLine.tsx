@@ -245,7 +245,15 @@ function GeneratedImagePreview({
         expectedOffset = projection['next_offset']
         if (projection['complete']) {
           if (expectedOffset !== projection['total_bytes']) throw new Error('incomplete image bytes')
-          const blob = new Blob(chunks, { type: artifact.mime_type })
+          const imageBuffer = new ArrayBuffer(expectedOffset)
+          const imageView = new Uint8Array(imageBuffer)
+          let imageOffset = 0
+          for (const chunk of chunks) {
+            imageView.set(chunk, imageOffset)
+            imageOffset += chunk.byteLength
+          }
+          if (imageOffset !== expectedOffset) throw new Error('incomplete image bytes')
+          const blob = new Blob([imageBuffer], { type: artifact.mime_type })
           const url = URL.createObjectURL(blob)
           setSrc(url)
           return

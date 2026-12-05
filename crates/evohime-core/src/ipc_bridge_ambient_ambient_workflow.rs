@@ -335,33 +335,38 @@ impl IpcBridge {
                 default_route: route_id.clone(),
                 routes: std::collections::HashMap::from([(route_id.clone(), route_config)]),
             };
-            let gateway = match evohime_model_gateway::ModelGateway::from_config(&route_config_single) {
-                Ok(gateway) => gateway,
-                Err(_) => {
-                    unavailable.push(serde_json::json!({
-                        "route_id": route_id,
-                        "provider_id": provider_id,
-                        "reason_code": "route_unavailable"
-                    }));
-                    continue;
-                }
-            };
-            match gateway.image_output_models_for_route(&route_id).await {
-                Ok(entries) => {
-                    models.extend(entries.into_iter().filter(|model| {
-                        model
-                            .capability
-                            .operations
-                            .contains(&evohime_model_gateway::ImageOutputOperation::Generate)
-                    }).map(|model| {
-                        serde_json::json!({
+            let gateway =
+                match evohime_model_gateway::ModelGateway::from_config(&route_config_single) {
+                    Ok(gateway) => gateway,
+                    Err(_) => {
+                        unavailable.push(serde_json::json!({
                             "route_id": route_id,
                             "provider_id": provider_id,
-                            "model_id": model.id,
-                            "name": model.name,
-                            "supported_parameters": model.supported_parameters
-                        })
-                    }));
+                            "reason_code": "route_unavailable"
+                        }));
+                        continue;
+                    }
+                };
+            match gateway.image_output_models_for_route(&route_id).await {
+                Ok(entries) => {
+                    models.extend(
+                        entries
+                            .into_iter()
+                            .filter(|model| {
+                                model.capability.operations.contains(
+                                    &evohime_model_gateway::ImageOutputOperation::Generate,
+                                )
+                            })
+                            .map(|model| {
+                                serde_json::json!({
+                                    "route_id": route_id,
+                                    "provider_id": provider_id,
+                                    "model_id": model.id,
+                                    "name": model.name,
+                                    "supported_parameters": model.supported_parameters
+                                })
+                            }),
+                    );
                 }
                 Err(_) => unavailable.push(serde_json::json!({
                     "route_id": route_id,
@@ -414,10 +419,7 @@ impl IpcBridge {
         };
         let route_config_single = evohime_model_gateway::ModelGatewayConfig {
             default_route: input.route_id.clone(),
-            routes: std::collections::HashMap::from([(
-                input.route_id.clone(),
-                route_config,
-            )]),
+            routes: std::collections::HashMap::from([(input.route_id.clone(), route_config)]),
         };
         let gateway = match evohime_model_gateway::ModelGateway::from_config(&route_config_single) {
             Ok(gateway) => gateway,
@@ -469,7 +471,8 @@ impl IpcBridge {
             "catalog" => return self.image_generation_catalog_projection().await,
             "settings.get" => return self.image_generation_settings_projection().await,
             "settings.save" => {
-                let Ok(input) = serde_json::from_slice::<ImageGenerationSettingsInput>(&request.payload)
+                let Ok(input) =
+                    serde_json::from_slice::<ImageGenerationSettingsInput>(&request.payload)
                 else {
                     return serde_json::json!({"status":"rejected","error_code":"invalid_settings"});
                 };
@@ -502,9 +505,9 @@ impl IpcBridge {
                 Err(_) => serde_json::json!({"status":"failed","error_code":"storage_error"}),
             },
             "artifact.read" => {
-                let Ok(input) = serde_json::from_slice::<ImageGenerationArtifactReadInput>(
-                    &request.payload,
-                ) else {
+                let Ok(input) =
+                    serde_json::from_slice::<ImageGenerationArtifactReadInput>(&request.payload)
+                else {
                     return serde_json::json!({"status":"rejected","error_code":"invalid_request"});
                 };
                 if input.task_id.trim().is_empty()
@@ -512,7 +515,10 @@ impl IpcBridge {
                     || input.job_id.trim().is_empty()
                     || input.job_id.len() > 128
                     || input.job_id != request.job_id
-                    || !input.job_id.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+                    || !input
+                        .job_id
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
                     || input.artifact_index >= crate::image_generation::MAX_OUTPUT_COUNT as usize
                     || input.offset > crate::image_generation::MAX_OUTPUT_BYTES as u64
                 {
@@ -528,7 +534,9 @@ impl IpcBridge {
                     .await
                 {
                     Ok(Some(chunk)) => chunk,
-                    Ok(None) => serde_json::json!({"status":"not_found","error_code":"unknown_job"}),
+                    Ok(None) => {
+                        serde_json::json!({"status":"not_found","error_code":"unknown_job"})
+                    }
                     Err(error) => serde_json::json!({"status":"failed","error_code":error.code()}),
                 }
             }
@@ -555,8 +563,14 @@ impl IpcBridge {
                 image_request.idempotency_key = request.idempotency_key.clone();
                 image_request.job_id = request.job_id.clone();
                 let selected = match self.image_generation_settings_projection().await {
-                    value if value.get("status").and_then(serde_json::Value::as_str) == Some("ok") => {
-                        value.get("settings").cloned().unwrap_or(serde_json::Value::Null)
+                    value
+                        if value.get("status").and_then(serde_json::Value::as_str)
+                            == Some("ok") =>
+                    {
+                        value
+                            .get("settings")
+                            .cloned()
+                            .unwrap_or(serde_json::Value::Null)
                     }
                     _ => return serde_json::json!({"status":"failed","error_code":"storage_error"}),
                 };

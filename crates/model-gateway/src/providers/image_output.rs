@@ -134,12 +134,15 @@ fn parse_shared_image_models(body: &[u8]) -> Result<Vec<ImageOutputModel>, Provi
             }
             let modalities = entry
                 .architecture
-                .as_ref()
-                .map(|architecture| architecture.output_modalities.iter())
-                .into_iter()
-                .flatten()
-                .chain(entry.output_modalities.iter().flat_map(OutputModalities::kinds));
-            if !modalities.into_iter().any(|modality| modality == "image") {
+                .iter()
+                .flat_map(|architecture| architecture.output_modalities.iter().map(String::as_str))
+                .chain(
+                    entry
+                        .output_modalities
+                        .iter()
+                        .flat_map(OutputModalities::kinds),
+                );
+            if !modalities.any(|modality| modality == "image") {
                 return None;
             }
             Some(ImageOutputModel {
@@ -202,9 +205,11 @@ impl OutputModalities {
     fn kinds(&self) -> Box<dyn Iterator<Item = &str> + '_> {
         match self {
             Self::Names(names) => Box::new(names.iter().map(String::as_str)),
-            Self::Descriptors(descriptors) => {
-                Box::new(descriptors.iter().map(|descriptor| descriptor.kind.as_str()))
-            }
+            Self::Descriptors(descriptors) => Box::new(
+                descriptors
+                    .iter()
+                    .map(|descriptor| descriptor.kind.as_str()),
+            ),
         }
     }
 
@@ -254,7 +259,10 @@ pub async fn generate_shared_image(
         "model": request.model,
         "prompt": request.prompt,
     });
-    if model.supported_parameters.iter().any(|parameter| parameter == "size")
+    if model
+        .supported_parameters
+        .iter()
+        .any(|parameter| parameter == "size")
         && request.width > 0
         && request.height > 0
     {
@@ -312,7 +320,10 @@ pub async fn generate_openai_image(
     if request.width > 0 && request.height > 0 {
         body["size"] = json!(format!("{}x{}", request.width, request.height));
     }
-    let url = format!("{}/images/generations", config.base_url.trim_end_matches('/'));
+    let url = format!(
+        "{}/images/generations",
+        config.base_url.trim_end_matches('/')
+    );
     let response = client
         .post(url)
         .bearer_auth(&config.api_key)
@@ -350,7 +361,9 @@ fn decode_image_response(
                 .ok_or_else(|| ProviderError::Api("image output did not include bytes".into()))?;
             let bytes = decode_base64(&encoded)?;
             Ok(ProviderImageOutput {
-                mime_type: image.media_type.unwrap_or_else(|| default_mime_type.to_owned()),
+                mime_type: image
+                    .media_type
+                    .unwrap_or_else(|| default_mime_type.to_owned()),
                 bytes,
             })
         })
@@ -358,11 +371,10 @@ fn decode_image_response(
 }
 
 fn decode_base64(encoded: &str) -> Result<Vec<u8>, ProviderError> {
-    if encoded.is_empty()
-        || encoded.len() > MAX_ENCODED_IMAGE_BYTES
-        || encoded.len() % 4 != 0
-    {
-        return Err(ProviderError::Api("image output encoding is invalid".into()));
+    if encoded.is_empty() || encoded.len() > MAX_ENCODED_IMAGE_BYTES || encoded.len() % 4 != 0 {
+        return Err(ProviderError::Api(
+            "image output encoding is invalid".into(),
+        ));
     }
     let mut output = Vec::with_capacity(encoded.len().saturating_mul(3) / 4);
     let chunks = encoded.as_bytes().chunks_exact(4);
@@ -373,14 +385,22 @@ fn decode_base64(encoded: &str) -> Result<Vec<u8>, ProviderError> {
         let c_padding = chunk[2] == b'=';
         let d_padding = chunk[3] == b'=';
         if c_padding && !d_padding || (!last && (c_padding || d_padding)) {
-            return Err(ProviderError::Api("image output encoding is invalid".into()));
+            return Err(ProviderError::Api(
+                "image output encoding is invalid".into(),
+            ));
         }
-        let c = if c_padding { 0 } else { base64_value(chunk[2])? };
-        let d = if d_padding { 0 } else { base64_value(chunk[3])? };
-        let value = (u32::from(a) << 18)
-            | (u32::from(b) << 12)
-            | (u32::from(c) << 6)
-            | u32::from(d);
+        let c = if c_padding {
+            0
+        } else {
+            base64_value(chunk[2])?
+        };
+        let d = if d_padding {
+            0
+        } else {
+            base64_value(chunk[3])?
+        };
+        let value =
+            (u32::from(a) << 18) | (u32::from(b) << 12) | (u32::from(c) << 6) | u32::from(d);
         output.push(((value >> 16) & 0xff) as u8);
         if !c_padding {
             output.push(((value >> 8) & 0xff) as u8);
@@ -389,7 +409,9 @@ fn decode_base64(encoded: &str) -> Result<Vec<u8>, ProviderError> {
             output.push((value & 0xff) as u8);
         }
         if output.len() > MAX_DECODED_IMAGE_BYTES {
-            return Err(ProviderError::Api("image output exceeds the size limit".into()));
+            return Err(ProviderError::Api(
+                "image output exceeds the size limit".into(),
+            ));
         }
     }
     Ok(output)
@@ -402,7 +424,9 @@ fn base64_value(byte: u8) -> Result<u8, ProviderError> {
         b'0'..=b'9' => Ok(byte - b'0' + 52),
         b'+' => Ok(62),
         b'/' => Ok(63),
-        _ => Err(ProviderError::Api("image output encoding is invalid".into())),
+        _ => Err(ProviderError::Api(
+            "image output encoding is invalid".into(),
+        )),
     }
 }
 

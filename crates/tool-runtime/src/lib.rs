@@ -99,12 +99,12 @@ pub use tools::git::{with_evohime_co_author, EVOHIME_CO_AUTHOR_TRAILER};
 pub use tools::git_advanced;
 /// Core goal verification tool adapter.
 pub use tools::goal;
+/// Core-owned chat image-generation tool contract.
+pub use tools::image_generation;
 /// Log inspection tool adapter.
 pub use tools::logs;
 /// Model Context Protocol tool adapter.
 pub use tools::mcp;
-/// Core-owned chat image-generation tool contract.
-pub use tools::image_generation;
 /// Project memory tool adapter.
 pub use tools::memory;
 /// Queen self-development tools and their safety gates.

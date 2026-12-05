@@ -616,9 +616,7 @@ impl ModelProvider for LiteRouterProvider {
         &self.config.base_url
     }
 
-    fn image_output_capability(
-        &self,
-    ) -> Option<crate::provider_contract::ImageOutputCapability> {
+    fn image_output_capability(&self) -> Option<crate::provider_contract::ImageOutputCapability> {
         crate::providers::image_output::is_openrouter_endpoint(&self.config.base_url).then(|| {
             crate::providers::image_output::shared_image_capability("openrouter-image-api/v1")
         })

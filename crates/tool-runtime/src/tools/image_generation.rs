@@ -34,13 +34,14 @@ pub fn input_schema() -> Value {
 
 /// Validates the bounded prompt before Core dispatches the provider call.
 pub fn parse_prompt(input: &Value) -> Result<&str, ToolError> {
-    let prompt = input
-        .get("prompt")
-        .and_then(Value::as_str)
-        .ok_or_else(|| ToolError::InvalidInput {
-            tool: NAME.to_owned(),
-            message: "prompt is required".into(),
-        })?;
+    let prompt =
+        input
+            .get("prompt")
+            .and_then(Value::as_str)
+            .ok_or_else(|| ToolError::InvalidInput {
+                tool: NAME.to_owned(),
+                message: "prompt is required".into(),
+            })?;
     if prompt.trim().is_empty() || prompt.len() > MAX_PROMPT_BYTES {
         return Err(ToolError::InvalidInput {
             tool: NAME.to_owned(),

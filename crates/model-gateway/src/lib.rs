@@ -57,10 +57,9 @@ pub use crate::provider_contract::{
     classify_provider_error, excluded_candidates_summary, select_route_snapshot,
     select_route_snapshot_cached, AttemptTrace, CandidateEntry, CapabilityMetadata, CircuitState,
     ExecutionClass, FailureCategory, HealthStatus, ImageOutputCapability, ImageOutputModel,
-    ImageOutputOperation,
-    ImageProviderRequest, PolicyHashes, ProbeConfig, ProbeFailure, ProbeResult,
-    ProviderImageOutput, RetryConfig, RoutePolicySnapshot, RunHealthOverlay, RunResult, RunTrace,
-    SnapshotCandidateDecision, SnapshotError, SnapshotRouteDecision,
+    ImageOutputOperation, ImageProviderRequest, PolicyHashes, ProbeConfig, ProbeFailure,
+    ProbeResult, ProviderImageOutput, RetryConfig, RoutePolicySnapshot, RunHealthOverlay,
+    RunResult, RunTrace, SnapshotCandidateDecision, SnapshotError, SnapshotRouteDecision,
 };
 pub use crate::providers::ImageOutputFuture;
 use crate::providers::{
