@@ -1265,6 +1265,20 @@ struct CoreReadiness {
     ready: bool,
 }
 
+struct CoreReadinessPublisher<'a> {
+    generation: u64,
+    sender: &'a watch::Sender<CoreReadiness>,
+}
+
+impl CoreReadinessPublisher<'_> {
+    fn mark_ready(&self) {
+        self.sender.send_replace(CoreReadiness {
+            generation: self.generation,
+            ready: true,
+        });
+    }
+}
+
 fn core_readiness_matches(readiness: CoreReadiness, generation: u64) -> bool {
     readiness.ready && readiness.generation == generation
 }
@@ -1502,6 +1516,10 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         let mut child = command.spawn()?;
         job.assign(&child)?;
+        let readiness_publisher = CoreReadinessPublisher {
+            generation: core_generation,
+            sender: &core_readiness_tx,
+        };
         let status = wait_for_core(
             &mut child,
             &heartbeat_path,
@@ -1509,8 +1527,7 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
             &mut runtime,
             install_dir.as_deref(),
             &mut service_pool,
-            core_generation,
-            &core_readiness_tx,
+            &readiness_publisher,
         )
         .await?;
         core_readiness_tx.send_replace(CoreReadiness {
@@ -1859,8 +1876,7 @@ async fn wait_for_core(
     runtime: &mut SupervisorRuntime,
     install_dir: Option<&Path>,
     service_pool: &mut ServicePool,
-    core_generation: u64,
-    core_readiness: &watch::Sender<CoreReadiness>,
+    readiness_publisher: &CoreReadinessPublisher<'_>,
 ) -> io::Result<std::process::ExitStatus> {
     let mut heartbeat_seen = false;
     let started = tokio::time::Instant::now();
@@ -1878,11 +1894,7 @@ async fn wait_for_core(
         let first_heartbeat = heartbeat_fresh && !heartbeat_seen;
         heartbeat_seen |= heartbeat_fresh;
         if first_heartbeat {
-            let readiness = CoreReadiness {
-                generation: core_generation,
-                ready: true,
-            };
-            core_readiness.send_replace(readiness);
+            readiness_publisher.mark_ready();
         }
         match runtime.observe_tick(now_ms(), heartbeat_fresh) {
             Ok(events) => log_runtime_events(logger, &events),
