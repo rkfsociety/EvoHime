@@ -209,6 +209,72 @@ function drawLine(
   ctx.setLineDash([])
 }
 
+function roundedRectPath(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  radius: number
+): void {
+  const corner = Math.min(radius, width / 2, height / 2)
+  ctx.beginPath()
+  ctx.moveTo(x + corner, y)
+  ctx.arcTo(x + width, y, x + width, y + height, corner)
+  ctx.arcTo(x + width, y + height, x, y + height, corner)
+  ctx.arcTo(x, y + height, x, y, corner)
+  ctx.arcTo(x, y, x + width, y, corner)
+  ctx.closePath()
+}
+
+function drawAgentLabel(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  value: string,
+  zoom: number,
+  color: string,
+  kind: 'name' | 'role'
+): void {
+  const scale = Math.max(0.05, zoom)
+  const hasRoleDot = kind === 'role'
+  const fontSize = hasRoleDot ? 10 : 11
+  const height = (hasRoleDot ? 17 : 19) / scale
+  const paddingX = 8 / scale
+  const dotSpace = hasRoleDot ? 8 / scale : 0
+  const maxWidth = 176 / scale
+  const maxTextWidth = maxWidth - paddingX * 2 - dotSpace
+
+  ctx.save()
+  ctx.font = screenFont(fontSize, scale, kind === 'name' ? 600 : 400)
+  let text = value.trim()
+  while (ctx.measureText(text).width > maxTextWidth && text.length > 1) {
+    text = `${text.slice(0, -2).trimEnd()}…`
+  }
+
+  const textWidth = Math.min(ctx.measureText(text).width, maxTextWidth)
+  const width = Math.min(maxWidth, textWidth + paddingX * 2 + dotSpace)
+  roundedRectPath(ctx, x - width / 2, y - height / 2, width, height, height / 2)
+  ctx.fillStyle = 'rgba(7, 12, 24, 0.94)'
+  ctx.fill()
+  ctx.lineWidth = 1 / scale
+  ctx.strokeStyle = `${color}${hasRoleDot ? '99' : '66'}`
+  ctx.stroke()
+
+  ctx.textAlign = 'center'
+  ctx.textBaseline = 'middle'
+  ctx.fillStyle = kind === 'name' ? '#f1f5f9' : '#cbd5e1'
+  ctx.fillText(text, x + dotSpace / 2, y + 0.5 / scale, maxTextWidth)
+
+  if (hasRoleDot) {
+    ctx.beginPath()
+    ctx.arc(x - width / 2 + paddingX + 2.5 / scale, y, 2.2 / scale, 0, Math.PI * 2)
+    ctx.fillStyle = color
+    ctx.fill()
+  }
+  ctx.restore()
+}
+
 function drawPulseDot(
   ctx: CanvasRenderingContext2D,
   x: number,
@@ -647,13 +713,8 @@ export function HivePulseScene({
             (hoveredRef.current?.kind === 'agent' && hoveredRef.current.id === agent.id) ||
             (selectedRef.current?.kind === 'agent' && selectedRef.current.id === agent.id)
           if (showLabels) {
-            ctx.font = screenFont(12, cam.zoom, 600)
-            ctx.textAlign = 'center'
-            ctx.fillStyle = '#e2e8f0'
-            ctx.fillText(agent.name, agent.x, agent.y - 14 / cam.zoom)
-            ctx.font = screenFont(10, cam.zoom)
-            ctx.fillStyle = '#aab7ca'
-            ctx.fillText(agent.sectorLabel, agent.x, agent.y + 21 / cam.zoom)
+            drawAgentLabel(ctx, agent.x, agent.y - 25 / cam.zoom, agent.name, cam.zoom, color, 'name')
+            drawAgentLabel(ctx, agent.x, agent.y + 25 / cam.zoom, agent.sectorLabel, cam.zoom, color, 'role')
           }
           ctx.globalAlpha = dim
         }
