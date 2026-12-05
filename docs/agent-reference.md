@@ -103,8 +103,11 @@ Test-NetConnection index.crates.io -Port 443
 ## Данные и диагностика
 
 - SQLite и backup: `%LOCALAPPDATA%\EvoHime` или `EVOHIME_DATA_DIR`;
-- core log: `%LOCALAPPDATA%\EvoHime\logs\core.jsonl`;
-- supervisor log: `%LOCALAPPDATA%\EvoHime\logs\supervisor.jsonl`;
+- структурированные логи Core, supervisor, моделей и аудита: `%LOCALAPPDATA%\EvoHime\logs\<UTC-дата>\` — `core.jsonl`, `supervisor.jsonl`, `model-trace.jsonl`, `audit.jsonl`. При ротации добавляется номер сегмента, например `core.1.jsonl`. Датированные каталоги хранятся 14 дней; плоские `logs\core.jsonl` и `logs\supervisor.jsonl` относятся к прежней раскладке;
+- журнал демона Улья: `%LOCALAPPDATA%\EvoHime\logs\hive.jsonl`; журналы оболочки Electron: `shell-main.jsonl` и `shell-updater.jsonl` в корне того же каталога `logs`;
+- экспорт «Копировать логи Улья» сохраняет исходные UTC-времена событий в ISO 8601 и ставит новые записи первыми; для событий без исходной метки используется время получения оболочкой;
+- отказы задач и безопасные коды причин ищи в датированных `audit.jsonl` и `model-trace.jsonl`; `core.jsonl` описывает запуск Core и IPC, `supervisor.jsonl` — процессы и жизненный цикл;
+- listener пишет `%LOCALAPPDATA%\EvoHime\logs\listener.jsonl`;
 - локальное состояние оболочки: `%LOCALAPPDATA%\EvoHime\shell\` — `workspaces.json`, `chats.json`, `provider.json`, `window-state.json` (положение, размер и развёрнутое состояние окна);
 - обновление: `%LOCALAPPDATA%\EvoHime\update.json` (пишет установщик), `source\` — git checkout, `update-staging\` — собранный пакет, `update-state\` — журнал транзакции. В dev-запуске обновление выключено; для отладки есть `EVOHIME_UPDATE_ENABLED`, `EVOHIME_UPDATE_BRANCH`, `EVOHIME_UPDATE_SOURCE_DIR`, `EVOHIME_UPDATE_INSTALL_DIR`;
 - экспорт событий — JSONL через `LocalDatabase::export_events_jsonl`.

@@ -12,6 +12,10 @@ fn provider_error_reason(error: &ProviderError) -> &'static str {
     let ProviderError::Config(message) = error else {
         return "provider_error";
     };
+    let lower = message.to_ascii_lowercase();
+    if lower.contains("prompt strategy selection snapshot") && lower.contains("unavailable") {
+        return "prompt_strategy_snapshot_unavailable";
+    }
     match message.as_str() {
         "provider_route_not_configured" => "provider_route_not_configured",
         "provider_credential_not_configured" => "provider_credential_not_configured",
@@ -27,8 +31,7 @@ fn provider_error_reason(error: &ProviderError) -> &'static str {
         "free_access_not_verified" => "free_access_not_verified",
         "free_access_fallback_not_allowed" => "free_access_fallback_not_allowed",
         "sensitive_data_blocked" => "sensitive_data_blocked",
-        other => {
-            let lower = other.to_ascii_lowercase();
+        _ => {
             if lower.contains("locked") || lower.contains("busy") {
                 "storage_busy"
             } else if lower.contains("storage") || lower.contains("database") {
@@ -1844,6 +1847,10 @@ mod prompt_strategy_fanout_tests {
             (
                 ProviderError::Config("structured output contract unavailable".into()),
                 "structured_output_contract",
+            ),
+            (
+                ProviderError::Config("prompt strategy selection snapshot is unavailable".into()),
+                "prompt_strategy_snapshot_unavailable",
             ),
             (
                 ProviderError::Config("https://provider.test?token=secret".into()),

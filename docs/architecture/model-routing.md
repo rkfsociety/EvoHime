@@ -106,6 +106,11 @@ guardrail сохраняет стабильный код в `task.failed`: `sens
 для найденного секрета, `egress_payload_too_large` для строки больше
 chunk-лимита и `egress_guardrail_unavailable` для иной ошибки; причина также
 пишется в model-trace событием `model.egress_blocked` без тела сообщения.
+Сбой восстановления зафиксированного снимка prompt strategy классифицируется
+как `prompt_strategy_snapshot_unavailable` в `task.failed` и `audit.jsonl`.
+В `model-trace.jsonl` он остаётся конфигурационной ошибкой провайдера с точной
+причиной `prompt_strategy_snapshot_unavailable`; исходный текст ошибки туда не
+попадает.
 Промпт, arguments и tool output при этом
 по-прежнему не пересекают projection boundary живого потока и остаются доступны
 только через conversation log; shell-граница `asTraceContent` маскирует URL и

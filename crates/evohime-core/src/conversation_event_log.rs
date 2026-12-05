@@ -530,6 +530,9 @@ fn classify_failure_error(error: &str) -> &'static str {
         "egress_payload_too_large"
     } else if lower.contains("egress_guardrail_unavailable") {
         "egress_guardrail_unavailable"
+    } else if lower.contains("prompt strategy selection snapshot") && lower.contains("unavailable")
+    {
+        "prompt_strategy_snapshot_unavailable"
     } else if let Some(code) = classify_provider_failure(&lower) {
         code
     } else if lower.contains("err_blocked_by_client") {
@@ -958,6 +961,21 @@ mod tests {
         assert_eq!(projected["error_code"], "timeout");
         assert_eq!(projected["source"], "core");
         assert_eq!(projected["operation"], "task.execute");
+    }
+
+    #[test]
+    fn failed_projection_preserves_prompt_strategy_snapshot_reason() {
+        let projected = failure_projection(&serde_json::json!({
+            "error": "model request failed: configuration error: prompt strategy selection snapshot is unavailable"
+        }));
+
+        assert_eq!(
+            projected["error_code"],
+            "prompt_strategy_snapshot_unavailable"
+        );
+        assert_eq!(projected["source"], "core");
+        assert_eq!(projected["operation"], "task.execute");
+        assert!(projected.get("error").is_none());
     }
 
     #[tokio::test]

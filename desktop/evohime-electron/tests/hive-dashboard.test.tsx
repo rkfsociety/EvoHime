@@ -37,13 +37,17 @@ function event(eventType: string, payload: Record<string, unknown>, taskId = '')
   return { sequenceId: nextSequence++, taskId, eventType, payload: JSON.stringify(payload) }
 }
 
-function hiveConversationPage(operation: 'history' | 'live', entries: readonly { kind: string; taskId: string; payload: Record<string, unknown> }[], firstSequence = 1): CoreEvent {
+function hiveConversationPage(
+  operation: 'history' | 'live',
+  entries: readonly { kind: string; taskId: string; payload: Record<string, unknown>; timestampMs?: number }[],
+  firstSequence = 1
+): CoreEvent {
   const events: ConversationEventProjection[] = entries.map((entry, index) => ({
     schemaVersion: 1,
     conversationId: 'hive-system-chat',
     eventId: `hive-${operation}-${nextSequence}-${index}`,
     sequence: firstSequence + index,
-    timestampMs: firstSequence + index,
+    timestampMs: entry.timestampMs ?? Date.UTC(2026, 0, 1) + (firstSequence + index) * 1_000,
     kind: entry.kind,
     category: 'message',
     payload: entry.payload,
@@ -2122,8 +2126,21 @@ describe('hive dashboard', () => {
 
     try {
       const user = userEvent.setup()
+      const olderFailureAt = Date.UTC(2026, 11, 5, 18, 30)
+      const newerFailureAt = olderFailureAt + 60_000
       const failedEvent = hiveConversationPage('history', [
-        { kind: 'task_failed', taskId: 'task-hive-42', payload: { error_code: 'provider_rate_limit' } }
+        {
+          kind: 'task_failed',
+          taskId: 'task-hive-41',
+          payload: { error_code: 'provider_rate_limit' },
+          timestampMs: olderFailureAt
+        },
+        {
+          kind: 'task_failed',
+          taskId: 'task-hive-42',
+          payload: { error_code: 'prompt_strategy_snapshot_unavailable' },
+          timestampMs: newerFailureAt
+        }
       ])
       render(
         <HiveDashboard
@@ -2156,7 +2173,15 @@ describe('hive dashboard', () => {
       })
       expect(copied[0]).toContain('=== Логи Улья (EvoHime) ===')
       expect(copied[0]).toContain('Провайдер: literouter | Модель: llama-3.3-70b-instruct-turbo-free | Резерв: rout (650000 токенов)')
-      expect(copied[0]).toContain('[WARNING] task.failed (seq=1, task=task-hive-42)')
+      const newerLine = `[${new Date(newerFailureAt).toISOString()}] [WARNING] task.failed (seq=2, task=task-hive-42)`
+      const olderLine = `[${new Date(olderFailureAt).toISOString()}] [WARNING] task.failed (seq=1, task=task-hive-41)`
+      expect(copied[0]).toContain(newerLine)
+      expect(copied[0]).toContain(olderLine)
+      expect(copied[0].indexOf(newerLine)).toBeLessThan(copied[0].indexOf(olderLine))
+      expect(copied[0]).toContain(
+        'Задача остановлена с ошибкой: Не удалось восстановить сохранённый снимок стратегии запроса.'
+      )
+      expect(copied[0]).toContain('prompt_strategy_snapshot_unavailable')
       expect(copied[0]).toContain('provider_rate_limit')
     } finally {
       Object.defineProperty(window, 'evohime', {

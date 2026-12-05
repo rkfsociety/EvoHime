@@ -1480,6 +1480,41 @@ function queenCurrentActivity(
   return `${actor} думает над следующим шагом`
 }
 
+function hiveEventTimestampMs(
+  event: CoreEvent,
+  observedAtMs: ReadonlyMap<string, number>
+): number | undefined {
+  const timestamp = event.timestampMs ?? observedAtMs.get(coreEventKey(event))
+  return typeof timestamp === 'number'
+    && Number.isSafeInteger(timestamp)
+    && timestamp > 0
+    && timestamp <= 8_640_000_000_000_000
+    ? timestamp
+    : undefined
+}
+
+function formatHiveEventClock(
+  event: CoreEvent,
+  observedAt: ReadonlyMap<string, string>,
+  observedAtMs: ReadonlyMap<string, number>
+): string {
+  const timestamp = hiveEventTimestampMs(event, observedAtMs)
+  return timestamp === undefined
+    ? observedAt.get(coreEventKey(event)) ?? '—'
+    : new Date(timestamp).toLocaleTimeString('ru-RU', { hour12: false })
+}
+
+function formatHiveEventTimestamp(
+  event: CoreEvent,
+  observedAt: ReadonlyMap<string, string>,
+  observedAtMs: ReadonlyMap<string, number>
+): string {
+  const timestamp = hiveEventTimestampMs(event, observedAtMs)
+  return timestamp === undefined
+    ? observedAt.get(coreEventKey(event)) ?? '—'
+    : new Date(timestamp).toISOString()
+}
+
 function hiveLogEntries(
   events: readonly CoreEvent[],
   observedAt: ReadonlyMap<string, string>,
@@ -1487,7 +1522,6 @@ function hiveLogEntries(
   limit: number,
   includeNoise = true,
   chatTaskIds: ReadonlySet<string> = new Set(),
-  observedAtFor: (event: CoreEvent) => string = (event) => observedAt.get(coreEventKey(event)) ?? '—',
   activeAgents: HiveStateView['activeAgents'] = []
 ): readonly HiveLogEntry[] {
   return events
@@ -1495,8 +1529,8 @@ function hiveLogEntries(
     .filter((event) => !event.taskId || chatTaskIds.has(event.taskId) || event.taskId.startsWith('eva-pulse-'))
     .filter((event) => includeNoise || !HIVE_LOG_NOISE_EVENTS.has(event.eventType))
     .sort((left, right) => {
-      const leftAt = observedAtMs.get(coreEventKey(left)) ?? 0
-      const rightAt = observedAtMs.get(coreEventKey(right)) ?? 0
+      const leftAt = hiveEventTimestampMs(left, observedAtMs) ?? 0
+      const rightAt = hiveEventTimestampMs(right, observedAtMs) ?? 0
       return rightAt - leftAt || right.sequenceId - left.sequenceId
     })
     .slice(0, limit)
@@ -1504,7 +1538,7 @@ function hiveLogEntries(
       const key = coreEventKey(event)
       return {
         id: key,
-        at: observedAtFor(event),
+        at: formatHiveEventClock(event, observedAt, observedAtMs),
         level: hiveLogLevel(event.eventType),
         text: describeHiveEvent(event, activeAgents),
         reason: describeHiveFailure(event)
@@ -1517,8 +1551,7 @@ function formatHiveLogsForClipboard(
   observedAt: ReadonlyMap<string, string>,
   observedAtMs: ReadonlyMap<string, number>,
   budget: HiveStateView['budget'],
-  chatTaskIds: ReadonlySet<string> = new Set(),
-  observedAtFor: (event: CoreEvent) => string = (event) => observedAt.get(coreEventKey(event)) ?? '—'
+  chatTaskIds: ReadonlySet<string> = new Set()
 ): string {
   const headerParts: string[] = [
     `Провайдер: ${budget.provider || 'не выбран'}`,
@@ -1538,20 +1571,22 @@ function formatHiveLogsForClipboard(
     .filter((event) => event.eventType !== 'hive_state.snapshot' && event.eventType !== 'hive.observation_status' && event.eventType !== 'hive.project.detail')
     .filter((event) => !event.taskId || chatTaskIds.has(event.taskId) || event.taskId.startsWith('eva-pulse-'))
     .sort((left, right) => {
-      const leftAt = observedAtMs.get(coreEventKey(left)) ?? 0
-      const rightAt = observedAtMs.get(coreEventKey(right)) ?? 0
+      const leftAt = hiveEventTimestampMs(left, observedAtMs) ?? 0
+      const rightAt = hiveEventTimestampMs(right, observedAtMs) ?? 0
       return rightAt - leftAt || right.sequenceId - left.sequenceId
     })
     .slice(0, HIVE_LOGS_CLIPBOARD_LIMIT)
   for (const event of relevant) {
-    const at = observedAtFor(event)
+    const at = formatHiveEventTimestamp(event, observedAt, observedAtMs)
     const level = hiveLogLevel(event.eventType).toUpperCase()
     const label = HIVE_LOG_LABELS[event.eventType]
+    const failureReason = describeHiveFailure(event)
+    const description = [label, failureReason].filter(Boolean).join(': ')
     const meta = [
       `seq=${event.sequenceId}`,
       event.taskId ? `task=${event.taskId}` : ''
     ].filter(Boolean).join(', ')
-    lines.push(`[${at}] [${level}] ${event.eventType} (${meta})${label ? ` — ${label}` : ''}`)
+    lines.push(`[${at}] [${level}] ${event.eventType} (${meta})${description ? ` — ${description}` : ''}`)
     const rawPayload = typeof event.payload === 'string' ? event.payload.trim() : ''
     if (rawPayload.length > 0 && rawPayload !== '{}') {
       const singleLine = rawPayload.replace(/\s+/g, ' ')
@@ -1778,6 +1813,7 @@ function transcriptEventPayload(event: ConversationEventProjection): string {
 function projectHiveChatEvents(events: readonly ConversationEventProjection[]): readonly CoreEvent[] {
   return events.map((event) => ({
     sequenceId: event.sequence,
+    timestampMs: event.timestampMs,
     taskId: event.taskId,
     eventType: event.kind === 'assistant_message_started' ? 'task.started'
       : event.kind === 'task_started' ? 'task.started'
@@ -2214,35 +2250,6 @@ export function HiveDashboard({
       .filter(Boolean)),
     [hiveConversationLogEvents, localPrompts]
   )
-  const hiveConversationObservedAt = useMemo(() => {
-    const received = new Map<string, string>()
-    for (const event of events) {
-      const page = event.conversationEventLog
-      if (page?.conversationId !== HIVE_SYSTEM_CHAT_ID) continue
-      const at = observedAt.get(coreEventKey(event))
-      if (!at) continue
-      for (const item of page.events) received.set(item.eventId, at)
-    }
-    return received
-  }, [events, observedAt])
-  const observedAtForHiveEvent = useCallback((event: CoreEvent): string => {
-    const direct = observedAt.get(coreEventKey(event))
-    if (direct) return direct
-    const kind = event.eventType === 'agent.message.finalized' ? 'assistant_message_finalized'
-      : event.eventType === 'agent.message.failed' ? 'assistant_message_failed'
-        : event.eventType === 'task.started' ? 'task_started'
-          : event.eventType === 'agent.message.delta' ? 'assistant_message_delta'
-            : event.eventType === 'task.completed' ? 'task_completed'
-              : event.eventType === 'task.failed' ? 'task_failed'
-                : event.eventType === 'task.stopped' ? 'task_stopped'
-                  : event.eventType === 'approval.required' ? 'approval_required'
-                    : event.eventType === 'tool.started' ? 'tool_started'
-                      : event.eventType === 'tool.output' ? 'tool_output'
-                        : event.eventType.replaceAll('.', '_')
-    const conversationEventId = hiveConversationLogEvents.find((item) => item.sequence === event.sequenceId
-      && item.taskId === event.taskId && item.kind === kind)?.eventId
-    return conversationEventId ? hiveConversationObservedAt.get(conversationEventId) ?? '—' : '—'
-  }, [hiveConversationLogEvents, hiveConversationObservedAt, observedAt])
   const watchedReposKey = hive ? hive.watchedRepositories.map((repository) => repository.path).join('\n') : ''
   useEffect(() => {
     if (!hive) return
@@ -3694,7 +3701,15 @@ export function HiveDashboard({
     () => new Set(preference.clearedChatMessageIds ?? []),
     [preference.clearedChatMessageIds]
   )
-  const realLogs = hiveLogEntries(hiveEvents, observedAt, observedAtMs, allLogs ? 40 : 6, allLogs, hiveChatTaskIds, observedAtForHiveEvent, hive?.activeAgents)
+  const realLogs = hiveLogEntries(
+    hiveEvents,
+    observedAt,
+    observedAtMs,
+    allLogs ? 40 : 6,
+    allLogs,
+    hiveChatTaskIds,
+    hive?.activeAgents
+  )
   const logs = useMemo(
     () => realLogs.filter((entry) => !clearedLogIdSet.has(entry.id)),
     [clearedLogIdSet, realLogs]
@@ -3711,7 +3726,7 @@ export function HiveDashboard({
       || (event.eventType === 'tool.output'
         && /^(resource not found|tool execution failed|permission denied)/i.test(String(eventBody(event)['output'] ?? '')))
     )),
-    observedAt, observedAtMs, 40, true, hiveChatTaskIds, observedAtForHiveEvent, hive?.activeAgents
+    observedAt, observedAtMs, 40, true, hiveChatTaskIds, hive?.activeAgents
   ).map((entry) => ({ ...entry, text: entry.text.replace(/ · (?:eva-pulse-[\w-]+|task-[\w-]+)$/, '') }))
 
   const activity = useMemo(
@@ -3732,7 +3747,7 @@ export function HiveDashboard({
     }
   }, [])
   const copyHiveLogs = useCallback(async (): Promise<void> => {
-    const formatted = formatHiveLogsForClipboard(hiveEvents, observedAt, observedAtMs, budget, hiveChatTaskIds, observedAtForHiveEvent)
+    const formatted = formatHiveLogsForClipboard(hiveEvents, observedAt, observedAtMs, budget, hiveChatTaskIds)
     if (formatted.length === 0) return
     let copied = false
     try {
@@ -3753,7 +3768,7 @@ export function HiveDashboard({
       setLogsCopyState('idle')
       logsCopyTimerRef.current = null
     }, 2000)
-  }, [api, budget, hiveChatTaskIds, hiveEvents, observedAt, observedAtMs, observedAtForHiveEvent])
+  }, [api, budget, hiveChatTaskIds, hiveEvents, observedAt, observedAtMs])
   const combinedPrompts = useMemo(() => {
     const byTask = new Map<string, HiveUserPrompt>()
     for (const item of historyPrompts) {

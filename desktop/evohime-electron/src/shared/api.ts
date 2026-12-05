@@ -394,6 +394,8 @@ export interface WorkspaceStateCheckpointProjection {
 
 export interface CoreEvent {
   readonly sequenceId: number
+  /** Original time for events projected from the durable conversation log. */
+  readonly timestampMs?: number
   readonly coreInstanceId?: string
   readonly sessionEpoch?: number
   readonly taskId: string
