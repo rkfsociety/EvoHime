@@ -48,7 +48,7 @@ pub fn parse_prompt(input: &Value) -> Result<&str, ToolError> {
             message: "prompt is empty or exceeds the size limit".into(),
         });
     }
-    if input.as_object().map_or(true, |object| object.len() != 1) {
+    if input.as_object().is_none_or(|object| object.len() != 1) {
         return Err(ToolError::InvalidInput {
             tool: NAME.to_owned(),
             message: "unexpected input field".into(),
