@@ -701,17 +701,18 @@ describe('hive dashboard', () => {
     })
   })
 
-  it('shows queen actions without technical noise or unrelated tasks', async () => {
+  it('shows high-level queen activity without technical noise or unrelated tasks', async () => {
     render(<HiveDashboard connection="connected" events={[
       event('hive_state.snapshot', snapshot()),
+      event('task.started', { prompt: 'Исследовать проект' }, 'eva-pulse-test'),
       event('tool.started', { tool_name: 'read', arguments: '{"path":"README.md"}' }, 'eva-pulse-test'),
       event('tool.started', { tool_name: 'hive_delegate_agent', arguments: '{"role":"researcher","agent_name":"Исследователь"}' }, 'eva-pulse-test'),
       event('model.trace', { model: 'noise-model' }, 'eva-pulse-test'),
       event('tool.started', { tool_name: 'read', arguments: '{"path":"other.txt"}' }, 'unrelated-task')
     ]} />)
     const activity = await screen.findByLabelText('Ход работы Королевы')
-    expect(within(activity).getByText('Королева Ева координирует агентов')).toBeTruthy()
-    expect(within(activity).getByText('Королева Ева поручает задачу агенту: Исследователь')).toBeTruthy()
+    expect(within(activity).getByText('Задача запущена')).toBeTruthy()
+    expect(activity.textContent).not.toContain('поручает задачу агенту')
     expect(activity.textContent).not.toContain('Королева Ева читает файл')
     expect(activity.textContent).not.toContain('noise-model')
     expect(activity.textContent).not.toContain('other.txt')
