@@ -10,7 +10,7 @@ use std::{
 use rusqlite::{backup::Backup, backup::StepResult, Connection};
 
 use crate::{
-    image_generation_store::{ImageGenerationSettings, ImageGenerationStore},
+    image_generation_store::ImageGenerationStore,
     schema_driven_agent_configuration_store as configurations, LocalDatabase, StorageError,
 };
 
@@ -223,6 +223,8 @@ fn backup_database(source: &Connection, destination: &Path) -> Result<(), Storag
 
 #[cfg(test)]
 mod tests {
+    use crate::image_generation_store::ImageGenerationSettings;
+
     use super::*;
 
     #[test]

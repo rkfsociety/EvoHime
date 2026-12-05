@@ -1673,7 +1673,7 @@ mod timeout_tests {
         use std::sync::Arc;
 
         struct FailOnSecondAttemptExecutor {
-            attempts: AtomicU32,
+            attempts: Arc<AtomicU32>,
         }
 
         impl crate::TaskExecutor for FailOnSecondAttemptExecutor {
@@ -1766,8 +1766,9 @@ mod timeout_tests {
         }
 
         let executor = Arc::new(FailOnSecondAttemptExecutor {
-            attempts: AtomicU32::new(0),
+            attempts: Arc::new(AtomicU32::new(0)),
         });
+        let attempts = Arc::clone(&executor.attempts);
         let (coordinator, mut events) =
             TaskCoordinator::new_with_journal(8, Some(executor), journal);
         coordinator
@@ -1809,6 +1810,11 @@ mod timeout_tests {
             observed.push(event);
         }
 
+        assert_eq!(
+            attempts.load(Ordering::SeqCst),
+            2,
+            "executor attempts did not complete as expected; events={observed:?}"
+        );
         assert_eq!(
             observed
                 .iter()
