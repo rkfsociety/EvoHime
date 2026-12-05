@@ -1291,7 +1291,7 @@ const HIVE_LOG_NOISE_EVENTS: ReadonlySet<string> = new Set([
 
 const QUEEN_ACTIVITY_EVENTS: ReadonlySet<string> = new Set([
   'task.started', 'task.completed', 'task.failed', 'task.stopped',
-  'approval.required', 'tool.started', 'tool.output', 'agent.message.delta'
+  'approval.required'
 ])
 
 const TOOL_ACTION_LABELS: Record<string, string> = {
@@ -3706,8 +3706,11 @@ export function HiveDashboard({
         && projected.sequenceId === event.sequenceId && projected.eventType === event.eventType))
   ]
   const rawActivity = hiveLogEntries(
-    activityEvents.filter((event) => Boolean(event.taskId) && QUEEN_ACTIVITY_EVENTS.has(event.eventType)
-      && (event.eventType !== 'tool.output' || /^(resource not found|tool execution failed|permission denied)/i.test(String(eventBody(event)['output'] ?? '')))),
+    activityEvents.filter((event) => Boolean(event.taskId) && (
+      QUEEN_ACTIVITY_EVENTS.has(event.eventType)
+      || (event.eventType === 'tool.output'
+        && /^(resource not found|tool execution failed|permission denied)/i.test(String(eventBody(event)['output'] ?? '')))
+    )),
     observedAt, observedAtMs, 40, true, hiveChatTaskIds, observedAtForHiveEvent, hive?.activeAgents
   ).map((entry) => ({ ...entry, text: entry.text.replace(/ · (?:eva-pulse-[\w-]+|task-[\w-]+)$/, '') }))
 

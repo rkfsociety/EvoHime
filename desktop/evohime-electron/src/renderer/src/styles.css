@@ -7526,7 +7526,7 @@ body {
   --border-strong: rgb(141 130 232 / 50%);
   position: relative;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(290px, 334px);
+  grid-template-columns: minmax(0, 1fr) minmax(330px, 382px);
   grid-template-rows: minmax(0, 1fr) auto;
   flex: 1 1 auto;
   min-height: 0;
@@ -10114,7 +10114,7 @@ body {
 @container (max-width: 1180px) {
   .hive-stage {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) 296px;
+    grid-template-columns: minmax(0, 1fr) 340px;
     grid-template-rows: minmax(0, 1fr) auto;
     min-height: 0;
     overflow: hidden;
