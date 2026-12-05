@@ -730,7 +730,7 @@ describe('hive dashboard', () => {
     expect(activity.textContent).not.toContain('Ева отвечает')
   })
 
-  it('attributes delegated hive agent events to the agent rather than Eva', async () => {
+  it('attributes delegated hive tool logs to the agent rather than Eva', async () => {
     const parentTaskId = 'task-queen-1'
     const activeChildTaskId = `${parentTaskId}:role-researcher-11111111-2222-3333-4444-555555555555`
     const finishedChildTaskId = `${parentTaskId}:role-implementer-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee`
@@ -754,13 +754,15 @@ describe('hive dashboard', () => {
         ]}
       />
     )
-    const activity = await screen.findByLabelText('Ход работы Королевы')
-    const activityList = activity.querySelector('.hive-activity-list') as HTMLElement
-    expect(within(activityList).getByText('Королева Ева поручает задачу агенту')).toBeTruthy()
-    expect(within(activityList).getByText('Исследователь ядра читает файл: AGENTS.md')).toBeTruthy()
-    expect(within(activityList).getByText('Разработчик читает файл: docs/architecture.md')).toBeTruthy()
-    expect(activityList.textContent).not.toContain('Королева Ева читает файл: AGENTS.md')
-    expect(activityList.textContent).not.toContain('Королева Ева читает файл: docs/architecture.md')
+    const details = screen.getByText('Подробные логи').closest('details') as HTMLDetailsElement
+    await userEvent.click(screen.getByText('Подробные логи'))
+    const logSection = within(details).getByLabelText('Логи улья')
+    const logList = within(logSection).getByRole('list')
+    expect(within(logList).getByText('Королева Ева поручает задачу агенту')).toBeTruthy()
+    expect(within(logList).getByText('Исследователь ядра читает файл: AGENTS.md')).toBeTruthy()
+    expect(within(logList).getByText('Разработчик читает файл: docs/architecture.md')).toBeTruthy()
+    expect(logList.textContent).not.toContain('Королева Ева читает файл: AGENTS.md')
+    expect(logList.textContent).not.toContain('Королева Ева читает файл: docs/architecture.md')
   })
 
   it('читает опубликованную проекцию старой версии', async () => {
