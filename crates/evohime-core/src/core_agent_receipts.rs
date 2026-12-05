@@ -493,12 +493,10 @@ impl ToolAgent {
             .as_ref()
             .ok_or_else(|| ToolError::Execution("image_generation_storage_unavailable".into()))?;
         let settings = {
-            let database = journal.database().lock().await;
-            evohime_local_storage::image_generation_store::ImageGenerationStore::new(
-                database.connection(),
-            )
-            .get_settings()
-            .map_err(|_| ToolError::Execution("image_generation_storage_unavailable".into()))?
+            journal
+                .image_generation_settings()
+                .await
+                .map_err(|_| ToolError::Execution("image_generation_storage_unavailable".into()))?
         }
         .ok_or_else(|| ToolError::Execution("image_model_not_configured".into()))?;
         let Some(module_registry) = self.module_registry.clone() else {

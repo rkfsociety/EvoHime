@@ -389,12 +389,7 @@ impl IpcBridge {
     }
 
     async fn image_generation_settings_projection(&self) -> serde_json::Value {
-        let database = self.journal.database().lock().await;
-        match evohime_local_storage::image_generation_store::ImageGenerationStore::new(
-            database.connection(),
-        )
-        .get_settings()
-        {
+        match self.journal.image_generation_settings().await {
             Ok(settings) => serde_json::json!({"status":"ok","settings":settings}),
             Err(_) => serde_json::json!({"status":"failed","error_code":"storage_error"}),
         }
@@ -448,12 +443,7 @@ impl IpcBridge {
             model_id: input.model_id,
             updated_at_ms: chrono::Utc::now().timestamp_millis(),
         };
-        let database = self.journal.database().lock().await;
-        match evohime_local_storage::image_generation_store::ImageGenerationStore::new(
-            database.connection(),
-        )
-        .save_settings(&settings)
-        {
+        match self.journal.save_image_generation_settings(&settings).await {
             Ok(()) => serde_json::json!({"status":"saved","settings":settings}),
             Err(_) => serde_json::json!({"status":"failed","error_code":"storage_error"}),
         }

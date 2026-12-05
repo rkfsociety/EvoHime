@@ -10,6 +10,8 @@ pub(crate) const EVENT_JOURNAL_DATABASE_POOL_SIZE: usize = 4;
 #[derive(Clone)]
 pub struct EventJournal {
     pub(crate) database: Arc<Mutex<LocalDatabase>>,
+    pub(crate) settings_database:
+        Arc<Mutex<evohime_local_storage::settings_database::SettingsDatabase>>,
     pub(crate) database_path: Arc<std::path::PathBuf>,
     pub(crate) database_pool: Arc<PreparedDatabasePool>,
     pub(crate) workspace_index_bootstrap: Arc<tokio::sync::Mutex<()>>,
@@ -176,5 +178,7 @@ mod ledger;
 mod memory;
 #[path = "core_journal_provenance.rs"]
 mod provenance;
+#[path = "core_journal_settings.rs"]
+mod settings;
 #[path = "core_journal_tasks.rs"]
 mod tasks;

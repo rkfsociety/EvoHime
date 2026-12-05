@@ -386,14 +386,13 @@ pub(super) async fn handle(state: Arc<Mutex<CoordinatorState>>, command: CoreCom
             let event_scope = scope.clone();
             let result = async {
                     let journal = state.lock().await.journal.clone().ok_or_else(|| "storage journal is not configured".to_string())?;
-                    let database = journal.database().lock().await;
                     let scope_kind = match scope.as_str() { "application" => crate::schema_driven_agent_configuration::ConfigurationScope::ApplicationDefaults, "workspace" => crate::schema_driven_agent_configuration::ConfigurationScope::WorkspaceDefaults, "agent" => crate::schema_driven_agent_configuration::ConfigurationScope::AgentProfile, "conversation" => crate::schema_driven_agent_configuration::ConfigurationScope::ConversationDefaults, "run" => crate::schema_driven_agent_configuration::ConfigurationScope::RunOverride, _ => return Err("invalid_configuration_scope".into()) };
                     let schema = crate::schema_driven_agent_configuration::builtin_schema(scope_kind)
                         .map_err(|error| error.to_string())?;
                     match operation.as_str() {
                         "get_schema" => serde_json::to_vec(&schema).map_err(|e| e.to_string()),
                         "get_snapshot" => {
-                            let Some((_, snapshot, _)) = evohime_local_storage::schema_driven_agent_configuration_store::load(database.connection(), &scope).map_err(|e| e.to_string())? else { return serde_json::to_vec(&serde_json::json!({"status":"not_configured","scope":scope,"schema":schema})).map_err(|e| e.to_string()); };
+                            let Some((_, snapshot, _)) = journal.schema_configuration(&scope).await? else { return serde_json::to_vec(&serde_json::json!({"status":"not_configured","scope":scope,"schema":schema})).map_err(|e| e.to_string()); };
                             Ok(snapshot)
                         }
                         "apply" => {
@@ -406,12 +405,12 @@ pub(super) async fn handle(state: Arc<Mutex<CoordinatorState>>, command: CoreCom
                             } else { values.iter().map(|(field, value)| crate::schema_driven_agent_configuration::ConfigurationPatch { kind: crate::schema_driven_agent_configuration::PatchKind::SetField, field: field.clone(), value_json: Some(value.clone()) }).collect::<Vec<_>>() };
                             crate::schema_driven_agent_configuration::validate_patches(&schema, &patches).map_err(|e| e.to_string())?;
                             let layers = [("requested", &values)];
-                            let current = evohime_local_storage::schema_driven_agent_configuration_store::load(database.connection(), &scope).map_err(|e| e.to_string())?;
+                            let current = journal.schema_configuration(&scope).await?;
                             let revision = current.as_ref().map(|(_, _, revision)| *revision).unwrap_or(0);
                             if current.is_some() && revision != expected_revision { return Err("configuration_revision_conflict".into()); }
                             let snapshot = crate::schema_driven_agent_configuration::effective_snapshot(scope_kind, &schema, revision + 1, &layers).map_err(|e| e.to_string())?;
                             let schema_json = serde_json::to_vec(&schema).map_err(|e| e.to_string())?; let snapshot_json = serde_json::to_vec(&snapshot).map_err(|e| e.to_string())?;
-                            if !evohime_local_storage::schema_driven_agent_configuration_store::save(database.connection(), &scope, &schema_json, &snapshot_json, revision + 1, crate::task_memory::now_millis() as i64, expected_revision).map_err(|e| e.to_string())? { return Err("configuration_revision_conflict".into()); }
+                            if !journal.save_schema_configuration(&scope, &schema_json, &snapshot_json, revision + 1, crate::task_memory::now_millis() as i64, expected_revision).await? { return Err("configuration_revision_conflict".into()); }
                             Ok(snapshot_json)
                         }
                         _ => Err("unsupported_configuration_operation".into()),

@@ -258,6 +258,8 @@ pub mod runtime_service_graph_store;
 pub mod safe_ui_extension_framework_store;
 /// Persistence for schema-driven agent configuration.
 pub mod schema_driven_agent_configuration_store;
+/// Separate Core-owned database for user and agent configuration settings.
+pub mod settings_database;
 /// Persistence for task scratchpad state.
 pub mod scratchpad_store;
 /// Persistence for semantic activity motion system state.

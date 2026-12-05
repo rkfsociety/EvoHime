@@ -263,12 +263,9 @@ impl EventJournal {
     ///
     /// Returns a storage or validation error string.
     pub async fn hive_settings(&self) -> Result<crate::hive_settings::HiveSettings, String> {
-        let database = self.database.lock().await;
-        let stored = evohime_local_storage::schema_driven_agent_configuration_store::load(
-            database.connection(),
-            crate::hive_settings::HIVE_SETTINGS_SCOPE,
-        )
-        .map_err(|error| error.to_string())?;
+        let stored = self
+            .schema_configuration(crate::hive_settings::HIVE_SETTINGS_SCOPE)
+            .await?;
         match stored {
             Some((_schema, snapshot, revision)) => {
                 let source_version = serde_json::from_slice::<serde_json::Value>(&snapshot)
@@ -280,36 +277,31 @@ impl EventJournal {
                     .map_err(|error| error.to_string())?;
                 if source_version < crate::hive_settings::HIVE_SETTINGS_SCHEMA_VERSION {
                     let backup_scope = format!("hive_v{source_version}_backup");
-                    let existing_backup =
-                        evohime_local_storage::schema_driven_agent_configuration_store::load(
-                            database.connection(),
-                            &backup_scope,
-                        )
-                        .map_err(|error| error.to_string())?;
+                    let existing_backup = self.schema_configuration(&backup_scope).await?;
                     let now = crate::task_memory::now_millis() as i64;
                     if existing_backup.is_none() {
-                        let _ =
-                            evohime_local_storage::schema_driven_agent_configuration_store::save(
-                                database.connection(),
+                        let _ = self
+                            .save_schema_configuration(
                                 &backup_scope,
                                 &crate::hive_settings::HiveSettings::schema_json(),
                                 &snapshot,
                                 1,
                                 now,
                                 0,
-                            );
+                            )
+                            .await;
                     }
                     if let Ok(migrated_bytes) = settings.to_json() {
-                        let _ =
-                            evohime_local_storage::schema_driven_agent_configuration_store::save(
-                                database.connection(),
+                        let _ = self
+                            .save_schema_configuration(
                                 crate::hive_settings::HIVE_SETTINGS_SCOPE,
                                 &crate::hive_settings::HiveSettings::schema_json(),
                                 &migrated_bytes,
                                 revision.saturating_add(1),
                                 now,
                                 revision,
-                            );
+                            )
+                            .await;
                     }
                 }
                 Ok(settings)
@@ -334,25 +326,22 @@ impl EventJournal {
         let schema = crate::hive_settings::HiveSettings::schema_json();
         let snapshot = settings.to_json().map_err(|error| error.to_string())?;
         let now = crate::task_memory::now_millis() as i64;
-        let database = self.database.lock().await;
-        let current = evohime_local_storage::schema_driven_agent_configuration_store::load(
-            database.connection(),
-            crate::hive_settings::HIVE_SETTINGS_SCOPE,
-        )
-        .map_err(|error| error.to_string())?
-        .map(|(_, _, revision)| revision)
-        .unwrap_or(0);
+        let current = self
+            .schema_configuration(crate::hive_settings::HIVE_SETTINGS_SCOPE)
+            .await?
+            .map(|(_, _, revision)| revision)
+            .unwrap_or(0);
         let next = current.saturating_add(1);
-        let saved = evohime_local_storage::schema_driven_agent_configuration_store::save(
-            database.connection(),
-            crate::hive_settings::HIVE_SETTINGS_SCOPE,
-            &schema,
-            &snapshot,
-            next,
-            now,
-            current,
-        )
-        .map_err(|error| error.to_string())?;
+        let saved = self
+            .save_schema_configuration(
+                crate::hive_settings::HIVE_SETTINGS_SCOPE,
+                &schema,
+                &snapshot,
+                next,
+                now,
+                current,
+            )
+            .await?;
         if !saved {
             return Err("hive settings revision conflict".to_string());
         }

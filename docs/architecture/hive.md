@@ -143,8 +143,8 @@ queen-side `lazy_delegation::extend_delegation` и только в предел�
 собственным отчётом и возвращает агрегированный отчёт королеве через тот же
 `child_workflow` writer.
 
-`HiveSettings` (`hive_settings.rs`, scope `hive` в существующем
-`schema_agent_configurations`) — жёсткий страховочный потолок, а не план
+`HiveSettings` (`hive_settings.rs`, scope `hive` в отдельном `settings.db`,
+таблица `schema_agent_configurations`) — жёсткий страховочный потолок, а не план
 порождения: per-worker 16, parallel 4, workflow-wide 64. Превышение
 отклоняется (`DelegationCeilingAboveHiveLimit`,
 `DelegationWorkflowGuardExceeded`), но дефолт никогда не означает «породи

@@ -16,18 +16,25 @@ impl EventJournal {
         self.database_pool.checkout()
     }
 
-    /// Opens the Core event journal, applying migrations and starting its writer.
+    /// Opens the Core event journal and separate settings database.
     ///
     /// The journal creates an independent prepared-database pool for concurrent
-    /// reads while writes are serialized through a bounded queue.
+    /// reads while writes are serialized through a bounded queue. Legacy settings
+    /// are synchronized before Core accepts work.
     ///
     /// # Errors
     ///
-    /// Returns [`StorageError`] if database migration, pool setup, or writer
-    /// startup fails.
+    /// Returns [`StorageError`] if database migration, settings synchronization,
+    /// pool setup, or writer startup fails.
     pub fn open(path: impl AsRef<std::path::Path>) -> Result<Self, StorageError> {
         let path = path.as_ref().to_path_buf();
-        let database = Arc::new(Mutex::new(LocalDatabase::open_with_migrations(&path)?));
+        let database = LocalDatabase::open_with_migrations(&path)?;
+        let settings_path = Self::settings_database_path(&path);
+        let settings_database =
+            evohime_local_storage::settings_database::SettingsDatabase::open(settings_path)?;
+        settings_database.synchronize_legacy(&database)?;
+        let database = Arc::new(Mutex::new(database));
+        let settings_database = Arc::new(Mutex::new(settings_database));
         let database_pool = PreparedDatabasePool::new(&path)?;
         let worker_database = database.clone();
         let (sender, receiver) = std::sync::mpsc::sync_channel::<JournalWrite>(256);
@@ -49,6 +56,7 @@ impl EventJournal {
             })?;
         Ok(Self {
             database,
+            settings_database,
             database_path: Arc::new(path),
             database_pool,
             workspace_index_bootstrap: Arc::new(Mutex::new(())),
@@ -56,6 +64,22 @@ impl EventJournal {
             #[cfg(test)]
             test_fail_after_primary: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         })
+    }
+
+    fn settings_database_path(event_database_path: &std::path::Path) -> std::path::PathBuf {
+        if event_database_path == std::path::Path::new(":memory:") {
+            return std::path::PathBuf::from(":memory:");
+        }
+        let stem = event_database_path
+            .file_stem()
+            .and_then(std::ffi::OsStr::to_str)
+            .unwrap_or("events");
+        let file_name = if stem == "events" {
+            "settings.db".to_owned()
+        } else {
+            format!("{stem}.settings.db")
+        };
+        event_database_path.with_file_name(file_name)
     }
 
     #[cfg(test)]
@@ -102,6 +126,13 @@ impl EventJournal {
     /// artifact store работают против той же мигрированной базы.
     pub fn database(&self) -> &Arc<Mutex<LocalDatabase>> {
         &self.database
+    }
+
+    /// Returns the separate Core-owned settings database.
+    pub fn settings_database(
+        &self,
+    ) -> &Arc<Mutex<evohime_local_storage::settings_database::SettingsDatabase>> {
+        &self.settings_database
     }
 
     /// Returns the filesystem path used to open this journal's database.
