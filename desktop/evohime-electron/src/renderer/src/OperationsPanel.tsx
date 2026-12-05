@@ -2014,7 +2014,6 @@ export function HiveDashboard({
   const [watchedRepositories, setWatchedRepositories] = useState<readonly string[]>([])
   const [selectedHiveProjectId, setSelectedHiveProjectId] = useState<string | null>(null)
   const [projectPermissions, setProjectPermissions] = useState<Readonly<Record<string, HiveProjectPermissionsView>>>({})
-  const [newRepoDraft, setNewRepoDraft] = useState('')
   const [watchedReposBusy, setWatchedReposBusy] = useState(false)
   const [watchedReposError, setWatchedReposError] = useState<string | null>(null)
   const [hiveProviderProfile, setHiveProviderProfile] = useState('')
@@ -3242,19 +3241,25 @@ export function HiveDashboard({
 
   const addWatchedRepository = useCallback(async (): Promise<void> => {
     if (!api) return
-    const trimmed = newRepoDraft.trim()
-    if (trimmed.length === 0) {
-      setWatchedReposError('Укажи путь к папке проекта.')
-      return
-    }
-    if (watchedRepositories.some((repo) => sameRepositoryPath(repo, trimmed))) {
-      setWatchedReposError('Этот проект уже добавлен в список.')
-      return
-    }
     setWatchedReposBusy(true)
     setWatchedReposError(null)
     try {
-      const nextRepos = [...watchedRepositories, trimmed]
+      const selected = await api.invoke('shell.pickHiveProjectFolder', {})
+      if (!selected.ok) {
+        setWatchedReposError(selected.message)
+        return
+      }
+      if (selected.value.cancelled) return
+      const path = selected.value.path.trim()
+      if (path.length === 0) {
+        setWatchedReposError('Не удалось определить выбранную папку.')
+        return
+      }
+      if (watchedRepositories.some((repo) => sameRepositoryPath(repo, path))) {
+        setWatchedReposError('Этот проект уже добавлен в список.')
+        return
+      }
+      const nextRepos = [...watchedRepositories, path]
       const outcome = await api.invoke('core.setHiveSetting', {
         key: 'watched_repositories',
         value: JSON.stringify(nextRepos)
@@ -3264,15 +3269,14 @@ export function HiveDashboard({
         return
       }
       setWatchedRepositories(nextRepos)
-      setNewRepoDraft('')
       requestSnapshot()
       startCityMapBurst()
     } catch {
-      setWatchedReposError('Не удалось добавить проект: Core не ответил.')
+      setWatchedReposError('Не удалось выбрать или добавить проект.')
     } finally {
       setWatchedReposBusy(false)
     }
-  }, [api, newRepoDraft, requestSnapshot, startCityMapBurst, watchedRepositories])
+  }, [api, requestSnapshot, startCityMapBurst, watchedRepositories])
 
   const removeWatchedRepository = useCallback(async (targetPath: string): Promise<void> => {
     if (!api) return
@@ -4649,17 +4653,6 @@ export function HiveDashboard({
                     <small className="hive-settings-hint">{translate('Список сторонних проектов пуст.')}</small>
                   )}
                   <div className="hive-settings-modal__row">
-                    <input
-                      id="watched-repo-input"
-                      type="text"
-                      aria-label={translate('Путь к проекту')}
-                      value={newRepoDraft}
-                      onChange={(changeEvent) => {
-                        setNewRepoDraft(changeEvent.target.value)
-                        setWatchedReposError(null)
-                      }}
-                      placeholder="C:\\Projects\\my-repo"
-                    />
                     <button
                       type="button"
                       disabled={!connected || watchedReposBusy}

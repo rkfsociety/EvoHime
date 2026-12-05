@@ -192,6 +192,26 @@ function dispatch(
         ? submitDiagnostics().then((value) => ({ ok: true, value })).catch((error) => failure('protocol-error', error instanceof Error ? error.message : 'Не удалось отправить диагностический bundle.'))
         : failure('protocol-error', 'Отправка диагностического bundle недоступна в этой сборке.')
 
+    case 'shell.pickHiveProjectFolder': {
+      const window = BrowserWindow.getFocusedWindow()
+      const dialogOptions: Electron.OpenDialogOptions = {
+        title: 'Выбери папку проекта',
+        properties: ['openDirectory', 'createDirectory']
+      }
+      const open = window
+        ? dialog.showOpenDialog(window, dialogOptions)
+        : dialog.showOpenDialog(dialogOptions)
+      return open
+        .then((selected) => ({
+          ok: true,
+          value: {
+            cancelled: selected.canceled || selected.filePaths[0] === undefined,
+            path: selected.filePaths[0] ?? ''
+          }
+        }))
+        .catch(() => failure('protocol-error', 'Не удалось открыть окно выбора папки проекта.'))
+    }
+
     case 'trace.export': {
       const content = asTraceContent(asRecord(payload)['content'])
       if (content === null) return failure('invalid-payload', 'Трейс пуст, слишком большой или содержит небезопасные данные.')

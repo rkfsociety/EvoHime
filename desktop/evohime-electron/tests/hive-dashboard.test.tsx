@@ -27,6 +27,7 @@ const calls: Array<{ command: string; payload: unknown }> = []
 let nextSequence = 1
 let providerOverrides: Record<string, unknown> = {}
 let honeycombWorldResponse: HoneycombWorldOutcome | null = null
+let pickedHiveProjectFolder = 'D:/repo-two'
 
 function ok<C extends RendererCommand>(value: unknown): CommandOutcome<C> {
   return { ok: true, value } as CommandOutcome<C>
@@ -187,11 +188,13 @@ beforeEach(() => {
   nextSequence = 1
   providerOverrides = {}
   honeycombWorldResponse = null
+  pickedHiveProjectFolder = 'D:/repo-two'
   window.localStorage.clear()
   const api: EvoHimeApiV1 = {
     apiVersion: 1,
     invoke: (async (command: RendererCommand, payload: unknown) => {
       calls.push({ command, payload })
+      if (command === 'shell.pickHiveProjectFolder') return ok({ cancelled: false, path: pickedHiveProjectFolder })
       if (command === 'core.setHiveSetting') return ok({ accepted: true })
       if (command === 'hive.getHoneycombWorld' && honeycombWorldResponse) return ok(honeycombWorldResponse)
       if (command === 'chat.open') return ok(null)
@@ -503,11 +506,10 @@ describe('hive dashboard', () => {
     render(<HiveDashboard connection="connected" events={[event('hive_state.snapshot', snapshot())]} />)
     await userEvent.click(await screen.findByRole('button', { name: 'Настройки улья' }))
     expect(await screen.findByRole('dialog', { name: 'Настройки улья' })).toBeTruthy()
-    const input = await screen.findByRole('textbox', { name: 'Путь к проекту' })
-    await userEvent.type(input, 'D:/repo-two')
-
+    pickedHiveProjectFolder = 'D:/repo-two'
     await userEvent.click(await screen.findByRole('button', { name: 'Добавить проект' }))
     await waitFor(() => {
+      expect(calls).toContainEqual({ command: 'shell.pickHiveProjectFolder', payload: {} })
       expect(calls.find((call) => call.command === 'core.setHiveSetting')?.payload).toEqual({
         key: 'watched_repositories',
         value: JSON.stringify(['D:/repo-two'])
@@ -1545,19 +1547,19 @@ describe('hive dashboard', () => {
     const watchedSection = within(dialog).getByTestId('watched-repositories-section')
     expect(within(watchedSection).getByText('C:\\github\\EvoHime')).toBeTruthy()
     expect(within(watchedSection).getByText('D:/repo-one')).toBeTruthy()
+    expect(within(watchedSection).queryByRole('textbox', { name: 'Путь к проекту' })).toBeNull()
 
-    const repoInput = screen.getByRole('textbox', { name: 'Путь к проекту' })
-    await userEvent.type(repoInput, 'c:/github/evohime/')
+    pickedHiveProjectFolder = 'c:/github/evohime/'
     await userEvent.click(screen.getByRole('button', { name: 'Добавить проект' }))
     expect(
       within(watchedSection).getByText('Этот проект уже добавлен в список.')
     ).toBeTruthy()
 
-    await userEvent.clear(repoInput)
-    await userEvent.type(repoInput, 'D:/repo-two')
+    pickedHiveProjectFolder = 'D:/repo-two'
     await userEvent.click(screen.getByRole('button', { name: 'Добавить проект' }))
 
     await waitFor(() => {
+      expect(calls).toContainEqual({ command: 'shell.pickHiveProjectFolder', payload: {} })
       expect(calls).toContainEqual({
         command: 'core.setHiveSetting',
         payload: {
@@ -1566,6 +1568,7 @@ describe('hive dashboard', () => {
         }
       })
     })
+    expect(calls.filter(({ command }) => command === 'shell.pickHiveProjectFolder')).toHaveLength(2)
 
     await userEvent.click(screen.getByRole('button', { name: 'Удалить проект D:/repo-one' }))
     await waitFor(() => {

@@ -31,6 +31,7 @@ type Handler = (event: unknown, ...args: unknown[]) => unknown
 const handlers = new Map<string, Handler>()
 const clipboardWrites: string[] = []
 const openedUrls: string[] = []
+let openDialogResult = { canceled: true, filePaths: [] as string[] }
 
 vi.mock('electron', () => ({
   ipcMain: {
@@ -50,9 +51,9 @@ vi.mock('electron', () => ({
     getFocusedWindow: () => null
   },
   dialog: {
-    showOpenDialog: async (options: { defaultPath?: string }) => {
+    showOpenDialog: async (options: { defaultPath?: string; title?: string; properties?: string[] }) => {
       dialogOptions.push(options)
-      return { canceled: true, filePaths: [] }
+      return openDialogResult
     },
     showSaveDialog: async () => ({ canceled: false, filePath: 'G:/evohime-trace.md' })
   }
@@ -60,7 +61,7 @@ vi.mock('electron', () => ({
 
 /** Папки, существующие в тесте: остальные `stat` считает отсутствующими. */
 const existingDirectories = new Set<string>()
-const dialogOptions: { defaultPath?: string }[] = []
+const dialogOptions: { defaultPath?: string; title?: string; properties?: string[] }[] = []
 
 vi.mock('node:fs/promises', () => ({
   readFile: async () => '',
@@ -313,6 +314,8 @@ beforeEach(() => {
   sent.length = 0
   clipboardWrites.length = 0
   openedUrls.length = 0
+  openDialogResult = { canceled: true, filePaths: [] }
+  dialogOptions.length = 0
   enqueueResult = 'queued'
   workspacePermissionMode = 'ask'
   providerSummary = {
@@ -388,6 +391,26 @@ describe('renderer command surface', () => {
 
   it('returns the shell state without touching Core', () => {
     expect(invoke('shell.getState', {})).toEqual({ ok: true, value: fakeState })
+    expect(sent).toHaveLength(0)
+  })
+
+  it('opens a native project-folder picker without changing the selected workspace', async () => {
+    openDialogResult = { canceled: false, filePaths: ['D:\\Projects\\Hive'] }
+
+    await expect(invoke('shell.pickHiveProjectFolder', {})).resolves.toEqual({
+      ok: true,
+      value: { cancelled: false, path: 'D:\\Projects\\Hive' }
+    })
+    expect(dialogOptions.at(-1)).toMatchObject({
+      title: 'Выбери папку проекта',
+      properties: ['openDirectory', 'createDirectory']
+    })
+
+    openDialogResult = { canceled: true, filePaths: [] }
+    await expect(invoke('shell.pickHiveProjectFolder', {})).resolves.toEqual({
+      ok: true,
+      value: { cancelled: true, path: '' }
+    })
     expect(sent).toHaveLength(0)
   })
 

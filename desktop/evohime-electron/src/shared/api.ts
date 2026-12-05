@@ -1480,6 +1480,7 @@ export const RENDERER_COMMANDS = [
   'shell.exportDiagnostics',
   'shell.submitDiagnostics',
   'trace.export',
+  'shell.pickHiveProjectFolder',
   'workspace.list',
   'workspace.pick',
   'workspace.select',
@@ -1883,6 +1884,7 @@ export interface CommandPayloads {
   'shell.exportDiagnostics': Record<string, never>
   'shell.submitDiagnostics': Record<string, never>
   'trace.export': { content: string }
+  'shell.pickHiveProjectFolder': Record<string, never>
   'workspace.list': Record<string, never>
   'workspace.pick': Record<string, never>
   'workspace.select': { path: string }
@@ -2534,6 +2536,8 @@ export interface CommandResults {
   'shell.exportDiagnostics': { cancelled: boolean; path: string }
   'shell.submitDiagnostics': { url: string }
   'trace.export': { cancelled: boolean; path: string }
+  /** Opens a native folder dialog without changing the selected workspace. */
+  'shell.pickHiveProjectFolder': { cancelled: boolean; path: string }
   'workspace.list': WorkspaceSelection
   /** `cancelled` when the user closed the native folder dialog. */
   'workspace.pick': { cancelled: boolean; selection: WorkspaceSelection }
