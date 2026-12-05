@@ -4,8 +4,8 @@ use evohime_hive_contract::settings::{HiveSettings, HIVE_SETTINGS_SCOPE};
 #[tokio::test]
 async fn hive_settings_are_read_from_the_separate_settings_database() {
     let directory = tempfile::tempdir().expect("temporary settings directory");
-    let journal = EventJournal::open(directory.path().join("events.db"))
-        .expect("Core journal opens");
+    let journal =
+        EventJournal::open(directory.path().join("events.db")).expect("Core journal opens");
     let mut settings = HiveSettings::default();
     settings.proactive_evolution_enabled = true;
     journal

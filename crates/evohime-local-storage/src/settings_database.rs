@@ -45,9 +45,8 @@ impl SettingsDatabase {
         let mut connection = Connection::open(&path)?;
         connection.pragma_update(None, "foreign_keys", true)?;
         connection.busy_timeout(Duration::from_secs(5))?;
-        let current_version = connection.query_row("PRAGMA user_version", [], |row| {
-            row.get::<_, u32>(0)
-        })?;
+        let current_version =
+            connection.query_row("PRAGMA user_version", [], |row| row.get::<_, u32>(0))?;
         if current_version > SETTINGS_DATABASE_SCHEMA_VERSION {
             return Err(StorageError::UnsupportedSchema(current_version));
         }
@@ -178,7 +177,9 @@ impl SettingsDatabase {
 
         match (settings_value, legacy_value) {
             (None, Some(value)) => settings_store.save_settings(&value)?,
-            (Some(value), Some(legacy_value)) if legacy_value.updated_at_ms > value.updated_at_ms => {
+            (Some(value), Some(legacy_value))
+                if legacy_value.updated_at_ms > value.updated_at_ms =>
+            {
                 settings_store.save_settings(&legacy_value)?;
             }
             (Some(value), Some(legacy_value)) if value != legacy_value => {
@@ -232,18 +233,16 @@ mod tests {
         let legacy = LocalDatabase::open(&event_path).expect("legacy event database");
         let legacy_settings = legacy.connection();
         let hive_snapshot = br#"{"schema_version":3,"proactive_evolution_enabled":true}"#;
-        assert!(
-            configurations::save(
-                legacy_settings,
-                "hive",
-                br#"{"type":"object"}"#,
-                hive_snapshot,
-                7,
-                100,
-                0,
-            )
-            .expect("legacy Hive settings")
-        );
+        assert!(configurations::save(
+            legacy_settings,
+            "hive",
+            br#"{"type":"object"}"#,
+            hive_snapshot,
+            7,
+            100,
+            0,
+        )
+        .expect("legacy Hive settings"));
         let image_settings = ImageGenerationSettings {
             route_id: "rout".to_owned(),
             model_id: "image-model".to_owned(),
@@ -274,11 +273,9 @@ mod tests {
             .connection()
             .execute("DELETE FROM events", [])
             .expect("clear event history");
-        assert!(
-            configurations::load(settings.connection(), "hive")
-                .expect("settings survive log cleanup")
-                .is_some()
-        );
+        assert!(configurations::load(settings.connection(), "hive")
+            .expect("settings survive log cleanup")
+            .is_some());
         assert_eq!(
             settings
                 .connection()

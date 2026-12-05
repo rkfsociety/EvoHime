@@ -42,13 +42,7 @@ impl EventJournal {
         };
         if saved {
             if let Err(error) = self
-                .mirror_schema_configuration(
-                    scope,
-                    schema,
-                    snapshot,
-                    revision,
-                    updated_at_ms,
-                )
+                .mirror_schema_configuration(scope, schema, snapshot, revision, updated_at_ms)
                 .await
             {
                 tracing::warn!(
@@ -76,7 +70,10 @@ impl EventJournal {
             scope,
         )
         .map_err(|error| error.to_string())?;
-        let expected = current.as_ref().map(|(_, _, revision)| *revision).unwrap_or(0);
+        let expected = current
+            .as_ref()
+            .map(|(_, _, revision)| *revision)
+            .unwrap_or(0);
         if let Some((current_schema, current_snapshot, current_revision)) = current {
             if current_revision > revision {
                 return Ok(());
@@ -140,7 +137,9 @@ impl EventJournal {
                 Err(error) => Err(error.to_string()),
                 Ok(Some(current)) if current.updated_at_ms > settings.updated_at_ms => Ok(()),
                 Ok(Some(current)) if current == *settings => Ok(()),
-                Ok(_) => store.save_settings(settings).map_err(|error| error.to_string()),
+                Ok(_) => store
+                    .save_settings(settings)
+                    .map_err(|error| error.to_string()),
             }
         };
         if let Err(error) = legacy_result {

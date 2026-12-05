@@ -27,9 +27,8 @@ pub fn save(
 
 /// Loads the schema bytes, snapshot bytes, and revision for a scope.
 pub fn load(c: &Connection, scope: &str) -> rusqlite::Result<Option<ConfigurationStorageRow>> {
-    Ok(load_record(c, scope)?.map(|(_, schema, snapshot, revision, _)| {
-        (schema, snapshot, revision)
-    }))
+    Ok(load_record(c, scope)?
+        .map(|(_, schema, snapshot, revision, _)| (schema, snapshot, revision)))
 }
 
 /// Loads a configuration snapshot together with its scope and update time.
