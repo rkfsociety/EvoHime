@@ -16,11 +16,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use evohime_desktop_ipc::{generated, session, transport};
 use evohime_hive::city_map::{
     assemble_snapshot, canonical_path_string, embedded_capital_island, offline_snapshot,
-    parse_hive_city_blueprint, HiveCityBlueprint,
-    repository_fingerprint, resolve_repo_root, satellite_id_for, scan_island, unavailable_island,
-    CityIsland, CityIslandRole, CityIslandSource, CityIslandUnavailableReason, HiveCityMapSnapshot,
-    RepoFingerprint, CAPITAL_ISLAND_ID, MAX_REPO_SCAN_DURATION, MAX_SATELLITES,
-    MAX_TOTAL_SCAN_DURATION,
+    parse_hive_city_blueprint, repository_fingerprint, resolve_repo_root, satellite_id_for,
+    scan_island, unavailable_island, CityIsland, CityIslandRole, CityIslandSource,
+    CityIslandUnavailableReason, HiveCityBlueprint, HiveCityMapSnapshot, RepoFingerprint,
+    CAPITAL_ISLAND_ID, MAX_REPO_SCAN_DURATION, MAX_SATELLITES, MAX_TOTAL_SCAN_DURATION,
 };
 use evohime_hive::honeycomb_db::ProjectSurveyRecord;
 #[cfg(unix)]

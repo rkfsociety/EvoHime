@@ -539,14 +539,14 @@ pub fn apply_hive_city_blueprint(
         buildings.push(building);
     }
     let mut edges = Vec::with_capacity(blueprint.edges.len());
-    let mut edge_keys = BTreeSet::new();
+    let mut edge_keys: BTreeSet<(String, String, String)> = BTreeSet::new();
     for edge in &blueprint.edges {
         let from = canonical_path_string(&edge.from);
         let to = canonical_path_string(&edge.to);
         if from == to || !selected.contains(&from) || !selected.contains(&to) {
             return None;
         }
-        if !edge_keys.insert((from.as_str(), to.as_str(), edge.kind.as_str())) {
+        if !edge_keys.insert((from.clone(), to.clone(), edge.kind.clone())) {
             return None;
         }
         let kind = match edge.kind.as_str() {
@@ -569,7 +569,9 @@ pub fn apply_hive_city_blueprint(
         return None;
     };
     island.structure_hash = fnv_hex(fnv1a_128(
-        [island.structure_hash.as_bytes(), blueprint_bytes.as_slice()].concat().as_slice(),
+        [island.structure_hash.as_bytes(), blueprint_bytes.as_slice()]
+            .concat()
+            .as_slice(),
     ));
     island.revision_hash = compute_revision_hash(&island);
     if validate_island(&island).is_err() {
@@ -1929,13 +1931,10 @@ pub fn scan_island(
         node: manifest_exists(&root_entries, &canonical, "package.json"),
         python: manifest_exists(&root_entries, &canonical, "pyproject.toml"),
         go: manifest_exists(&root_entries, &canonical, "go.mod"),
-        dotnet: root_entries
-            .0
-            .iter()
-            .any(|(name, _)| {
-                let lower = name.to_ascii_lowercase();
-                lower.ends_with(".sln") || lower.ends_with(".csproj")
-            }),
+        dotnet: root_entries.0.iter().any(|(name, _)| {
+            let lower = name.to_ascii_lowercase();
+            lower.ends_with(".sln") || lower.ends_with(".csproj")
+        }),
     };
 
     // 2. Building candidates: explicit manifests first, generic fallback last.
@@ -2685,13 +2684,10 @@ fn walk_source_files(
         return Ok(());
     }
     let entries = bounded_sorted_entries(dir, budget)?;
-    let dotnet_here = entries
-        .0
-        .iter()
-        .any(|(name, _)| {
-            let lower = name.to_ascii_lowercase();
-            lower.ends_with(".sln") || lower.ends_with(".csproj")
-        });
+    let dotnet_here = entries.0.iter().any(|(name, _)| {
+        let lower = name.to_ascii_lowercase();
+        lower.ends_with(".sln") || lower.ends_with(".csproj")
+    });
     let within_src = relative.split('/').any(|part| part == "src");
     for (name, path) in entries.0 {
         let Ok(meta) = fs::symlink_metadata(&path) else {
@@ -3559,7 +3555,10 @@ desktop-bridge = { path = "crates/desktop-bridge" }
             &root.join("BluetoothBatteryTray.csproj"),
             "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>\n",
         );
-        write_file(&root.join("Program.cs"), "internal static class Program {}\n");
+        write_file(
+            &root.join("Program.cs"),
+            "internal static class Program {}\n",
+        );
         write_file(&root.join("bin/Debug/generated.cs"), "generated\n");
         write_file(&root.join("obj/project.assets.cs"), "generated\n");
 

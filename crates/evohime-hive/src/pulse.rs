@@ -2739,9 +2739,9 @@ fn bounded_survey_summary(text: &str) -> String {
 
 /// Computes the durable fingerprint used to decide whether a project survey is stale.
 ///
-    /// The fingerprint tracks `HEAD` so uncommitted user drafts in the base checkout
-    /// do not force a full re-survey before Hive can resume evolution in an isolated
-    /// worktree.
+/// The fingerprint tracks `HEAD` so uncommitted user drafts in the base checkout
+/// do not force a full re-survey before Hive can resume evolution in an isolated
+/// worktree.
 fn compute_project_fingerprint(root: &Path) -> Option<String> {
     if let Some(commit) = git_output(root, &["rev-parse", "HEAD"]) {
         let trimmed = commit.trim();
@@ -2754,10 +2754,7 @@ fn compute_project_fingerprint(root: &Path) -> Option<String> {
     }
     let fingerprint = crate::city_map::repository_fingerprint(root).ok()?;
     let bytes = serde_json::to_vec(&fingerprint).ok()?;
-    Some(format!(
-        "{:032x}",
-        crate::city_map::fnv1a_128(&bytes)
-    ))
+    Some(format!("{:032x}", crate::city_map::fnv1a_128(&bytes)))
 }
 
 fn git_output(root: &Path, args: &[&str]) -> Option<String> {
