@@ -414,7 +414,7 @@ interface HiveActivitySummaryView {
 }
 
 function readHiveActivitySummary(event: CoreEvent | undefined, projectId: string): HiveActivitySummaryView | null {
-  if (!event || event.eventType !== 'hive.project.detail') return null
+  if (!event || event.eventType !== 'hive_project.detail') return null
   const detail = eventBody(event)
   if (detail['project_id'] !== projectId || typeof detail['history'] !== 'object' || detail['history'] === null) return null
   const history = detail['history'] as Record<string, unknown>
@@ -1579,7 +1579,7 @@ function hiveLogEntries(
   activeAgents: HiveStateView['activeAgents'] = []
 ): readonly HiveLogEntry[] {
   return events
-    .filter((event) => event.eventType !== 'hive_state.snapshot' && event.eventType !== 'hive.observation_status' && event.eventType !== 'hive.project.detail')
+    .filter((event) => event.eventType !== 'hive_state.snapshot' && event.eventType !== 'hive.observation_status' && event.eventType !== 'hive_project.detail')
     .filter((event) => !event.taskId || chatTaskIds.has(event.taskId) || event.taskId.startsWith('eva-pulse-')
       || [...chatTaskIds].some((id) => event.taskId.startsWith(`${id}:role-`)))
     .filter((event) => includeNoise || !HIVE_LOG_NOISE_EVENTS.has(event.eventType))
@@ -1645,7 +1645,7 @@ function formatHiveLogsForClipboard(
     ''
   ]
   const relevant = events
-    .filter((event) => event.eventType !== 'hive_state.snapshot' && event.eventType !== 'hive.observation_status' && event.eventType !== 'hive.project.detail')
+    .filter((event) => event.eventType !== 'hive_state.snapshot' && event.eventType !== 'hive.observation_status' && event.eventType !== 'hive_project.detail')
     .filter((event) => !event.taskId || chatTaskIds.has(event.taskId) || event.taskId.startsWith('eva-pulse-'))
     .sort((left, right) => {
       const leftAt = hiveEventTimestampMs(left, observedAtMs) ?? 0
@@ -3991,13 +3991,12 @@ export function HiveDashboard({
     ? selectedHoneycombCity ? 'available' : 'project-not-found'
     : cityMapRequestAvailability
   const selectedProjectIdForDetail = selectedHiveProject?.projectId ?? null
-  const lastLoadedProjectDetailIdRef = useRef<string | null>(null)
   const latestHiveTerminalKey = events.reduce((latest, event) => {
     if (!event.taskId.startsWith('eva-pulse-') || !['task.completed', 'task.failed', 'task.stopped'].includes(event.eventType)) return latest
     return event.sequenceId > latest.sequenceId ? { sequenceId: event.sequenceId, taskId: event.taskId } : latest
   }, { sequenceId: 0, taskId: '' })
   const hiveDetailEvent = events.find((event) => {
-    if (event.eventType !== 'hive.project.detail') return false
+    if (event.eventType !== 'hive_project.detail') return false
     return eventBody(event)['project_id'] === selectedProjectIdForDetail
   })
   const hiveActivitySummary = selectedProjectIdForDetail
@@ -4007,18 +4006,19 @@ export function HiveDashboard({
 
   useEffect(() => {
     if (!api || !connected || !selectedProjectIdForDetail) {
-      lastLoadedProjectDetailIdRef.current = null
       return
     }
-    const requestKey = `${selectedProjectIdForDetail}:${latestHiveTerminalKey.sequenceId}:${latestHiveTerminalKey.taskId}`
-    if (lastLoadedProjectDetailIdRef.current === requestKey) return
-    lastLoadedProjectDetailIdRef.current = requestKey
-    void api.invoke('core.hiveProjectDetail', {
-      projectId: selectedProjectIdForDetail,
-      includeAgents: true,
-      includeChat: true,
-      chatLimit: 50
-    }).catch(() => undefined)
+    const refresh = (): void => {
+      void api.invoke('core.hiveProjectDetail', {
+        projectId: selectedProjectIdForDetail,
+        includeAgents: true,
+        includeChat: true,
+        chatLimit: 50
+      }).catch(() => undefined)
+    }
+    refresh()
+    const timer = window.setInterval(refresh, 30_000)
+    return () => window.clearInterval(timer)
   }, [api, connected, selectedProjectIdForDetail, latestHiveTerminalKey.sequenceId, latestHiveTerminalKey.taskId])
 
   const sceneWorld = useMemo<import('@shared/hive-city-map').HoneycombWorldState | undefined>(() => {
@@ -4207,6 +4207,9 @@ export function HiveDashboard({
             </div>
             {periodSummary ? (
               <div className="hive-summary-card__metrics">
+                <div><strong>{periodSummary.tasks_started}</strong><span>{translate('Задач начато')}</span></div>
+                <div><strong>{periodSummary.read_calls}</strong><span>{translate('Чтений и поисков')}</span></div>
+                <div><strong>{periodSummary.file_write_calls}</strong><span>{translate('Попыток записи')}</span></div>
                 <div><strong>{periodSummary.tasks_completed}</strong><span>{translate('Задач завершено')}</span></div>
                 <div><strong>{periodSummary.tasks_failed}</strong><span>{translate('С ошибкой')}</span></div>
                 <div><strong>{periodSummary.files_targeted}</strong><span>{translate('Целей записи')}</span></div>

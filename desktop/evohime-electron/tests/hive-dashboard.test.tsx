@@ -308,6 +308,31 @@ describe('hive dashboard', () => {
     await waitFor(() => expect(scene.getAttribute('data-city-id')).toBe(secondaryCity?.id))
   })
 
+  it('displays the latest Core project summary and changes the period', async () => {
+    const project = { project_id: 'project-a', path: 'C:/project-a', name: 'Проект А', permissions: {}, queen: { status: 'active' } }
+    const counts = (reads: number, writes: number) => ({
+      tasks_started: 1, tasks_completed: 0, tasks_failed: 0, tasks_stopped: 0,
+      delegated_agents: 1, files_targeted: writes, file_write_calls: writes,
+      successful_file_writes: 0, command_calls: 0, read_calls: reads, tool_calls: reads + writes
+    })
+    const detail = (reads: number) => event('hive_project.detail', {
+      project_id: 'project-a', found: true,
+      history: { project_id: 'project-a', truncated: false, periods: {
+        day: counts(reads, 2), week: counts(9, 3), month: counts(12, 4)
+      } }
+    })
+    render(<HiveDashboard connection="connected" events={[
+      detail(4), detail(1), event('hive_state.snapshot', snapshot({ projects: [project] }))
+    ]} />)
+    const summary = await screen.findByRole('region', { name: 'Сводка работы Улья' })
+    expect(within(summary).getByText('Чтений и поисков').parentElement?.textContent).toContain('4')
+    expect(within(summary).getByText('Попыток записи').parentElement?.textContent).toContain('2')
+    await userEvent.click(within(summary).getByRole('button', { name: 'Неделя' }))
+    expect(within(summary).getByText('Чтений и поисков').parentElement?.textContent).toContain('9')
+    expect(calls.some((call) => call.command === 'core.hiveProjectDetail'
+      && (call.payload as { projectId: string }).projectId === 'project-a')).toBe(true)
+  })
+
   it('does not render watched repositories panel in the hive dock', async () => {
     render(
       <HiveDashboard

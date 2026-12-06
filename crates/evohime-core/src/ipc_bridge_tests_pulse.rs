@@ -420,6 +420,40 @@ async fn two_projects_snapshot_counters_isolation_and_removal_drain() {
     assert!(!snap_b.permissions.allow_self_tools);
     assert!(!snap_b.permissions.allow_autonomous_pulse);
 
+    // Count only this project's work, including a one-field scope and workspace reads.
+    for (task, kind, payload) in [
+        (
+            "task-a-1",
+            "hive.task.scope",
+            serde_json::json!({"project_id": id_a}),
+        ),
+        (
+            "child-a-1",
+            "tool.started",
+            serde_json::json!({"tool_name": "eva_workspace_read_file", "arguments": "{\"path\":\"src/lib.rs\"}"}),
+        ),
+        (
+            "child-a-1",
+            "tool.started",
+            serde_json::json!({"tool_name": "edit", "arguments": "{\"path\":\"src/lib.rs\"}"}),
+        ),
+        (
+            "child-b-1",
+            "tool.started",
+            serde_json::json!({"tool_name": "read", "arguments": "{\"path\":\"other.rs\"}"}),
+        ),
+        (
+            "task-a-1",
+            "task.started",
+            serde_json::json!({"prompt": "[redacted message content]"}),
+        ),
+    ] {
+        journal
+            .record_audit(task, kind, &serde_json::to_vec(&payload).expect("activity payload"))
+            .await
+            .expect("record activity");
+    }
+
     // Lazy detail only returns agents for the requested project.
     let detail_a = bridge
         .hive_project_detail(&generated::HiveProjectDetailCommand {
@@ -439,6 +473,10 @@ async fn two_projects_snapshot_counters_isolation_and_removal_drain() {
         Some(1)
     );
     assert_eq!(detail_a_json["active_agents"][0]["id"], "child-a-1");
+    assert_eq!(detail_a_json["history"]["periods"]["day"]["tasks_started"], 1);
+    assert_eq!(detail_a_json["history"]["periods"]["day"]["read_calls"], 1);
+    assert_eq!(detail_a_json["history"]["periods"]["day"]["file_write_calls"], 1);
+    assert_eq!(detail_a_json["history"]["periods"]["day"]["files_targeted"], 1);
 
     // Removing project A drains its active tasks without touching project B.
     let removed = bridge

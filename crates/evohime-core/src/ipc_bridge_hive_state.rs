@@ -1736,8 +1736,10 @@ impl IpcBridge {
 fn hive_event_body(payload: &[u8]) -> Option<serde_json::Value> {
     let value = serde_json::from_slice::<serde_json::Value>(payload).ok()?;
     if let Some(object) = value.as_object() {
-        if object.len() == 1 {
-            return object.values().next().cloned();
+        if let Some(inner @ serde_json::Value::Object(_)) =
+            object.values().next().filter(|_| object.len() == 1)
+        {
+            return Some(inner.clone());
         }
     }
     Some(value)
@@ -1797,6 +1799,7 @@ fn is_hive_command_tool(tool: &str) -> bool {
 
 fn is_hive_read_tool(tool: &str) -> bool {
     tool == "read"
+        || tool == "eva_workspace_read_file"
         || tool == "list_dir"
         || tool == "glob"
         || tool == "grep"
