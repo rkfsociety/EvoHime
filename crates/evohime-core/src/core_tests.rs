@@ -857,6 +857,27 @@ mod tests {
         );
         assert_eq!(
             super::classify_shell_verification(
+                r#"{"program":"dotnet","args":["run","--project","tests/RadioBatteryParser.Tests/RadioBatteryParser.Tests.csproj"]}"#,
+                &success,
+            ),
+            (Some(true), None)
+        );
+        assert_eq!(
+            super::classify_shell_verification(
+                r#"{"program":"dotnet","args":["run","--project=src/TrayCharge.csproj"]}"#,
+                &success,
+            ),
+            (None, None)
+        );
+        assert_eq!(
+            super::classify_shell_verification(
+                r#"{"program":"dotnet","args":["run","--project=src/TrayCharge.Tests.csproj"]}"#,
+                &failed,
+            ),
+            (Some(false), None)
+        );
+        assert_eq!(
+            super::classify_shell_verification(
                 r#"{"program":"python3","args":["-m","pytest","-q"]}"#,
                 &failed,
             ),
@@ -893,6 +914,66 @@ mod tests {
                 &success,
             ),
             (Some(true), None)
+        );
+    }
+
+    #[test]
+    fn workspace_rag_query_uses_hive_task_body_and_stays_bounded() {
+        let prompt = [
+            "[Hive Role: implementer]",
+            "Выполни строго свою часть задачи.",
+            "",
+            "Проверь парсер батареи и добавь тесты.",
+        ]
+        .join("\n");
+        assert_eq!(
+            super::bounded_workspace_rag_query(prompt, Some("implementer")),
+            "Проверь парсер батареи и добавь тесты."
+        );
+
+        let long_body = "исследуй модуль ".repeat(80);
+        let long_prompt = format!("[Hive Role: researcher]\nИнструкция роли.\n\n{long_body}");
+        let query = super::bounded_workspace_rag_query(&long_prompt, Some("researcher"));
+        assert!(query.chars().count() <= 512);
+        assert!(query
+            .chars()
+            .last()
+            .is_some_and(|character| !character.is_whitespace()));
+        assert!(query.starts_with("исследуй модуль"));
+    }
+
+    #[test]
+    fn workspace_rag_query_preserves_short_non_hive_prompt() {
+        assert_eq!(
+            super::bounded_workspace_rag_query("Найди функцию чтения батареи", None),
+            "Найди функцию чтения батареи"
+        );
+
+        let long_prompt = "найди функцию ".repeat(80);
+        let query = super::bounded_workspace_rag_query(&long_prompt, None);
+        assert!(query.chars().count() <= 512);
+        assert!(query.starts_with("найди функцию"));
+        assert!(query
+            .chars()
+            .last()
+            .is_some_and(|character| !character.is_whitespace()));
+    }
+
+    #[test]
+    fn workspace_rag_error_trace_codes_are_bounded() {
+        use crate::workspace_rag::RagError;
+
+        assert_eq!(
+            super::workspace_rag_error_reason_code(&RagError::InvalidConfig(
+                "query must contain 1..512 characters".into()
+            )),
+            "query_too_long"
+        );
+        assert_eq!(
+            super::workspace_rag_error_reason_code(&RagError::InvalidConfig(
+                "planner.query".into()
+            )),
+            "invalid_query_plan"
         );
     }
 

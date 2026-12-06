@@ -1331,6 +1331,97 @@ pub(crate) fn strict_delivery_gate_enabled() -> bool {
         .unwrap_or(true)
 }
 
+const WORKSPACE_RAG_QUERY_CHAR_LIMIT: usize = 512;
+
+/// Builds a bounded workspace-search query from an agent prompt.
+///
+/// Hive child prompts contain a fixed role preamble before the delegated task.
+/// Removing that preamble keeps retrieval focused on the task itself. Other
+/// prompts are retained up to the query planner's documented character limit.
+pub(crate) fn bounded_workspace_rag_query(prompt: &str, child_role: Option<&str>) -> String {
+    let task_prompt = child_role
+        .and_then(|role| {
+            let header = format!("[Hive Role: {role}]");
+            prompt
+                .strip_prefix(&header)
+                .and_then(|remainder| remainder.split_once("\n\n").map(|(_, body)| body))
+        })
+        .unwrap_or(prompt)
+        .trim();
+
+    let mut chars = task_prompt.chars();
+    let mut bounded = chars
+        .by_ref()
+        .take(WORKSPACE_RAG_QUERY_CHAR_LIMIT)
+        .collect::<String>();
+    if chars.next().is_some() {
+        if let Some(boundary) = bounded
+            .char_indices()
+            .rev()
+            .find_map(|(index, character)| character.is_whitespace().then_some(index))
+        {
+            bounded.truncate(boundary);
+        } else {
+            bounded = bounded.chars().take(64).collect();
+        }
+    }
+    bounded.trim().to_owned()
+}
+
+/// Maps workspace-RAG errors to bounded diagnostic codes without exposing
+/// query text, database paths, or underlying error messages in model traces.
+pub(crate) fn workspace_rag_error_reason_code(
+    error: &crate::workspace_rag::RagError,
+) -> &'static str {
+    use crate::workspace_rag::RagError;
+
+    match error {
+        RagError::InvalidConfig(message) if message.starts_with("query must contain") => {
+            "query_too_long"
+        }
+        RagError::InvalidConfig(message) if message.starts_with("planner.") => "invalid_query_plan",
+        RagError::InvalidConfig(message) if message.contains("database lease") => "database_lease",
+        RagError::InvalidConfig(_) => "invalid_config",
+        RagError::InvalidWorkspace(_) => "invalid_workspace",
+        RagError::Sandbox(_) => "sandbox_rejected",
+        RagError::IndexUnavailable => "index_unavailable",
+        RagError::Cancelled => "cancelled",
+        RagError::Timeout => "timeout",
+        RagError::Io(_) => "io_error",
+        RagError::Sqlite(_) => "sqlite_error",
+    }
+}
+
+fn dotnet_run_targets_test_project(args: &[String]) -> bool {
+    if args.first().map(String::as_str) != Some("run") {
+        return false;
+    }
+
+    let project = args.iter().enumerate().find_map(|(index, arg)| {
+        if arg == "--project" {
+            args.get(index + 1).map(String::as_str)
+        } else {
+            arg.strip_prefix("--project=")
+        }
+    });
+    let Some(project) = project else {
+        return false;
+    };
+    if !project.ends_with(".csproj") {
+        return false;
+    }
+
+    let path_segments = project.replace('\\', "/");
+    let filename = path_segments
+        .rsplit('/')
+        .next()
+        .unwrap_or(path_segments.as_str());
+    let test_named_project = filename
+        .strip_suffix(".csproj")
+        .is_some_and(|stem| stem.ends_with(".test") || stem.ends_with(".tests"));
+    test_named_project || path_segments.split('/').any(|segment| segment == "tests")
+}
+
 /// Returns `(verification_check, diff_check)` where `None` means that the
 /// direct invocation is unrelated to that gate. The result is based on the
 /// actual resolved program/arguments and the structured exit status.
@@ -1367,9 +1458,11 @@ pub(crate) fn classify_shell_verification(
         "cargo" => args
             .first()
             .is_some_and(|arg| matches!(arg.as_str(), "test" | "check" | "build" | "clippy")),
-        "dotnet" => args
-            .first()
-            .is_some_and(|arg| matches!(arg.as_str(), "test" | "build")),
+        "dotnet" => {
+            args.first()
+                .is_some_and(|arg| matches!(arg.as_str(), "test" | "build"))
+                || dotnet_run_targets_test_project(&args)
+        }
         "ctest" | "pytest" => true,
         "npm" | "pnpm" | "yarn" => match args.first().map(String::as_str) {
             Some("test") => true,

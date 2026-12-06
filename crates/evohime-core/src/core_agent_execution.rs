@@ -1883,6 +1883,9 @@ impl ToolAgent {
             crate::workspace_rag::SearchResult,
             crate::workspace_rag::ContextBuildResult,
         )> = None;
+        let rag_query = bounded_workspace_rag_query(&user_prompt, context.child_role.as_deref());
+        let rag_prompt_chars = user_prompt.chars().count();
+        let rag_query_chars = rag_query.chars().count();
         if let Some(journal) = &self.journal {
             // Local Agentic RAG is best-effort and offline. A failed or stale
             // index never blocks the task and never weakens tool permissions;
@@ -1939,7 +1942,7 @@ impl ToolAgent {
                     match journal
                         .search_workspace_knowledge(
                             &context.workspace_root,
-                            &user_prompt,
+                            &rag_query,
                             crate::workspace_rag::QueryFilters {
                                 path: None,
                                 language: None,
@@ -2032,7 +2035,11 @@ impl ToolAgent {
                             serde_json::json!({
                                 "task_id": task_id,
                                 "reason_code": "retrieval_error",
-                                "error_class": error.to_string().split(':').next().unwrap_or("rag")
+                                "error_class": error.to_string().split(':').next().unwrap_or("rag"),
+                                "reason_detail_code": workspace_rag_error_reason_code(&error),
+                                "prompt_chars": rag_prompt_chars,
+                                "query_chars": rag_query_chars,
+                                "query_bounded": rag_query_chars < rag_prompt_chars
                             }),
                         ),
                     }
