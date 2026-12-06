@@ -37,6 +37,20 @@ jobs:
         with:
           shared-key: rust-windows-${{ runner.arch }}
           cache-on-failure: true
+      - name: Add Windows SDK resource compiler to PATH
+        if: inputs.module == 'supervisor'
+        shell: pwsh
+        run: |
+          if (Get-Command rc.exe -ErrorAction SilentlyContinue) { return }
+          $sdkBin = Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'Windows Kits\10\bin'
+          $rcPath = Get-ChildItem -LiteralPath $sdkBin -Directory -ErrorAction Stop |
+            Where-Object { $_.Name -match '^\d+(\.\d+)+$' } |
+            Sort-Object { [version]$_.Name } -Descending |
+            ForEach-Object { Join-Path $_.FullName 'x64\rc.exe' } |
+            Where-Object { Test-Path -LiteralPath $_ } |
+            Select-Object -First 1
+          if (-not $rcPath) { throw "Windows SDK resource compiler rc.exe was not found under $sdkBin" }
+          Add-Content -LiteralPath $env:GITHUB_PATH -Value (Split-Path -Parent $rcPath) -Encoding utf8
       - run: cargo fmt --all -- --check
       - run: cargo test --locked -p ${{ inputs.package }}
       - run: cargo clippy --locked -p ${{ inputs.package }} --all-targets -- -D warnings
