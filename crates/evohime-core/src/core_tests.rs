@@ -927,7 +927,7 @@ mod tests {
         ]
         .join("\n");
         assert_eq!(
-            super::bounded_workspace_rag_query(prompt, Some("implementer")),
+            super::bounded_workspace_rag_query(&prompt, Some("implementer")),
             "Проверь парсер батареи и добавь тесты."
         );
 

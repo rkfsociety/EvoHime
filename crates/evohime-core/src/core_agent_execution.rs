@@ -1883,7 +1883,7 @@ impl ToolAgent {
             crate::workspace_rag::SearchResult,
             crate::workspace_rag::ContextBuildResult,
         )> = None;
-        let rag_query = bounded_workspace_rag_query(&user_prompt, context.child_role.as_deref());
+        let rag_query = bounded_workspace_rag_query(&user_prompt, child_role.as_deref());
         let rag_prompt_chars = user_prompt.chars().count();
         let rag_query_chars = rag_query.chars().count();
         if let Some(journal) = &self.journal {
