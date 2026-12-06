@@ -618,7 +618,21 @@ fn install_replacement_without_overwrite(
     destination: &Path,
 ) -> Result<(), StorageError> {
     #[cfg(windows)]
-    fs::rename(source, destination)?;
+    {
+        use std::os::windows::ffi::OsStrExt;
+        let source: Vec<u16> = source.as_os_str().encode_wide().chain(Some(0)).collect();
+        let destination: Vec<u16> = destination
+            .as_os_str()
+            .encode_wide()
+            .chain(Some(0))
+            .collect();
+        // MoveFileW fails when the destination already exists. Both paths are
+        // siblings, so this is a same-volume, atomic publication.
+        // SAFETY: both buffers are NUL-terminated and live through the call.
+        if unsafe { MoveFileW(source.as_ptr(), destination.as_ptr()) } == 0 {
+            return Err(std::io::Error::last_os_error().into());
+        }
+    }
     #[cfg(not(windows))]
     fs::hard_link(source, destination)?;
     Ok(())
@@ -1009,6 +1023,7 @@ extern "system" {
 #[link(name = "kernel32")]
 extern "system" {
     fn LocalFree(memory: *mut core::ffi::c_void) -> *mut core::ffi::c_void;
+    fn MoveFileW(existing: *const u16, destination: *const u16) -> i32;
 }
 
 #[cfg(windows)]
