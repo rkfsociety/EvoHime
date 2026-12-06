@@ -938,6 +938,42 @@ impl HiveSettings {
         self.schema_version = HIVE_SETTINGS_SCHEMA_VERSION;
     }
 
+    fn reconcile_current_projects(&mut self) {
+        let repos = self.watched_repositories.clone();
+        for raw_path in repos {
+            let trimmed = raw_path.trim();
+            if trimmed.is_empty()
+                || self.projects.iter().any(|project| {
+                    paths_refer_to_same_repo(&project.path, trimmed)
+                })
+                || self.projects.len() >= MAX_HIVE_PROJECTS_HARD_LIMIT
+            {
+                continue;
+            }
+            let canonical = canonicalize_project_path(trimmed);
+            let permissions = self
+                .project_permissions
+                .iter()
+                .find(|(path, _)| {
+                    paths_refer_to_same_repo(path, trimmed)
+                        || paths_refer_to_same_repo(path, &canonical)
+                })
+                .map(|(_, value)| *value)
+                .unwrap_or_default();
+            let path = if canonical.is_empty() {
+                trimmed.to_owned()
+            } else {
+                canonical
+            };
+            self.projects.push(HiveProject {
+                project_id: uuid::Uuid::new_v4().to_string(),
+                name: default_project_name(&path),
+                path,
+                permissions,
+            });
+        }
+    }
+
     /// Returns the effective per-worker ceiling.
     ///
     /// `0` means "no separate per-worker ceiling", so the workflow guard is
@@ -1088,11 +1124,18 @@ impl HiveSettings {
         }
         let mut settings: Self = serde_json::from_value(value)
             .map_err(|error| HiveSettingsError::Serialization(error.to_string()))?;
-        // Keep the registered project worlds and their legacy path list in
-        // sync even when a record already carries the current schema version.
-        // Older builds could persist the two fields independently, leaving
-        // projects visible in settings but absent from the world selector.
-        settings.migrate_legacy_projects(source_schema_version);
+        let has_legacy_eva_path = settings
+            .unknown_fields
+            .get("eva_workspace_path")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|path| !path.trim().is_empty());
+        if source_schema_version < HIVE_SETTINGS_SCHEMA_VERSION || has_legacy_eva_path {
+            settings.migrate_legacy_projects(source_schema_version);
+        } else {
+            // Current-schema settings may still come from builds that saved
+            // watched paths without their corresponding project worlds.
+            settings.reconcile_current_projects();
+        }
         // The legacy "Eva sources" setting has been consumed into `projects`;
         // drop it so it does not round-trip in persisted settings forever.
         settings.unknown_fields.remove("eva_workspace_path");
