@@ -9,10 +9,14 @@
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::io::{Read, Write};
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex, RwLock};
+#[cfg(windows)]
+use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
 use evohime_service_contract::{
     compute_service_proof, decode_frame, encode_frame, generate_handshake_nonce,
@@ -196,7 +200,10 @@ impl StdioProcessTransport {
                 err.message
             ))
         })?;
-        let mut child = Command::new(&self.executable)
+        let mut command = Command::new(&self.executable);
+        #[cfg(windows)]
+        command.creation_flags(CREATE_NO_WINDOW);
+        let mut child = command
             .args(&self.launch_args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

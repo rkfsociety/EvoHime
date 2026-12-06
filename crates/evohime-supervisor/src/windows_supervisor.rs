@@ -35,7 +35,7 @@ use windows_sys::Win32::{
         JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP, JOB_OBJECT_LIMIT_BREAKAWAY_OK,
         JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JOB_OBJECT_LIMIT_PROCESS_MEMORY,
     },
-    System::Threading::{CreateEventW, CreateMutexW},
+    System::Threading::{CreateEventW, CreateMutexW, CREATE_NO_WINDOW},
 };
 
 #[allow(dead_code)]
@@ -1092,6 +1092,7 @@ async fn run_listener_supervision(
         };
         let mut command = Command::new(&listener_exe);
         command
+            .creation_flags(CREATE_NO_WINDOW)
             .kill_on_drop(true)
             .env("EVOHIME_LISTENER_PIPE", &pipe_name)
             .env("EVOHIME_LAUNCH_CONTEXT", &context_path);
@@ -1182,6 +1183,7 @@ async fn run_hive_supervision(
         };
         let mut command = Command::new(&hive_exe);
         command
+            .creation_flags(CREATE_NO_WINDOW)
             .kill_on_drop(true)
             .env("EVOHIME_LAUNCH_CONTEXT", &context_path);
         for var in [
@@ -1506,7 +1508,7 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         let job = JobObject::create()?;
         let mut command = Command::new(&core_exe);
-        command.kill_on_drop(true);
+        command.creation_flags(CREATE_NO_WINDOW).kill_on_drop(true);
         let browser_backend = core_exe.parent().map(|parent| parent.join("EvoHime.exe"));
         if let Some(browser_backend) = browser_backend.filter(|path| path.is_file()) {
             command.env("EVOHIME_BROWSER_BACKEND_EXE", browser_backend);

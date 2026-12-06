@@ -21,6 +21,8 @@ use std::{
 use std::process::Stdio;
 #[cfg(windows)]
 use tokio::process::{Child, Command};
+#[cfg(windows)]
+use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
 #[cfg(windows)]
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -481,6 +483,7 @@ pub async fn spawn_pinned_inference(
     let job = JobObject::create_with_limits(Some(memory_limit_bytes), Some(cpu_limit_percent))
         .map_err(|_| LocalError::ResourceLimitExceeded)?;
     let mut child = Command::new(adapter_dir.join("llama-server.exe"))
+        .creation_flags(CREATE_NO_WINDOW)
         .arg("--model")
         .arg(&model_path)
         .arg("--host")
@@ -687,6 +690,7 @@ pub async fn spawn_pinned_quantizer(
     let job = JobObject::create_with_limits(Some(memory_limit_bytes), Some(cpu_limit_percent))
         .map_err(|_| LocalError::ResourceLimitExceeded)?;
     let mut child = Command::new(executable)
+        .creation_flags(CREATE_NO_WINDOW)
         .arg(&source_path)
         .arg(&output_path)
         .arg(target)
@@ -874,6 +878,7 @@ impl ExternalAgentProcess {
         let job = JobObject::create_with_limits(Some(1024 * 1024 * 1024), Some(50))
             .map_err(|_| LocalError::ResourceLimitExceeded)?;
         let mut child = Command::new(executable)
+            .creation_flags(CREATE_NO_WINDOW)
             .arg("--evohime-protocol")
             .arg("evohime.external-agent/v1")
             .arg("--run-id")
@@ -916,6 +921,7 @@ impl LocalAdapterProcess {
         )
         .map_err(|_| LocalError::ResourceLimitExceeded)?;
         let mut child = Command::new(executable)
+            .creation_flags(CREATE_NO_WINDOW)
             .arg("--model-id")
             .arg(model_id)
             .arg("--port")
