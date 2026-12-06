@@ -155,7 +155,7 @@ impl LocalDatabase {
         &mut self,
         cancelled: Arc<AtomicBool>,
     ) -> Result<(), StorageError> {
-        self.separate_workspace_index_with_progress(cancelled, |_| {})
+        self.separate_workspace_index_with_progress(cancelled, |_, _| {})
     }
 
     /// Separates the index and reports elapsed time for its major phases.
