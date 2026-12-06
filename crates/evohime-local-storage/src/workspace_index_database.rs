@@ -155,12 +155,25 @@ impl LocalDatabase {
         &mut self,
         cancelled: Arc<AtomicBool>,
     ) -> Result<(), StorageError> {
+        self.separate_workspace_index_with_progress(cancelled, |_| {})
+    }
+
+    /// Separates the index and reports elapsed time for its major phases.
+    ///
+    /// # Errors
+    /// Returns an error on cancellation or when copy, validation, or switching fails.
+    pub fn separate_workspace_index_with_progress(
+        &mut self,
+        cancelled: Arc<AtomicBool>,
+        mut progress: impl FnMut(&'static str, std::time::Duration),
+    ) -> Result<(), StorageError> {
         if self.path == Path::new(":memory:") {
             return Ok(());
         }
         if location(&self.connection)?.is_some() {
             return self.attach_workspace_index();
         }
+        let migration_started = std::time::Instant::now();
         let parent = self.path.parent().unwrap_or_else(|| Path::new("."));
         let name = format!("workspace-index-{}.db", uuid::Uuid::now_v7());
         let destination = parent.join(&name);
@@ -184,6 +197,7 @@ impl LocalDatabase {
         target.pragma_update(None, "foreign_keys", true)?;
         target.execute("ATTACH DATABASE ?1 AS legacy", [path_text(&self.path)?])?;
         {
+            let copy_started = std::time::Instant::now();
             let copy = target.transaction()?;
             crate::migrations::v019::apply(&copy, 0)?;
             crate::workspace_index_usage_store::install_schema(&copy)?;
@@ -225,7 +239,9 @@ impl LocalDatabase {
                 ));
             }
             copy.commit()?;
+            progress("copy", copy_started.elapsed());
         }
+        let validation_started = std::time::Instant::now();
         let integrity: String =
             target.query_row("PRAGMA main.quick_check", [], |row| row.get(0))?;
         if integrity != "ok" {
@@ -234,6 +250,7 @@ impl LocalDatabase {
             ));
         }
         target.pragma_update(None, "journal_mode", "WAL")?;
+        progress("validate", validation_started.elapsed());
         drop(target);
         if cancelled.load(Ordering::Relaxed) {
             return Err(StorageError::InvalidInput(
@@ -256,6 +273,7 @@ impl LocalDatabase {
         )?;
         transaction.commit()?;
         pending.committed = true;
+        progress("switch", migration_started.elapsed());
         self.attach_workspace_index()
     }
 }

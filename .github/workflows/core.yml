@@ -114,6 +114,8 @@ jobs:
           -p evohime-model-gateway
           -p evohime-permissions
           -p evohime-tool-runtime
+      - name: Measure workspace storage on synthetic data
+        run: cargo test --locked -p evohime-core --test workspace_storage_measurement -- --nocapture
       - name: Core lint
         run: cargo clippy --locked -p evohime-core --all-targets -- -D warnings
 

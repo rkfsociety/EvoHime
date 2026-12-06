@@ -168,7 +168,16 @@ pub fn spawn_workspace_index_maintenance(
                     let _pool_maintenance = pool_maintenance;
                     let mut database = database;
                     let started = std::time::Instant::now();
-                    let result = database.separate_workspace_index_with_cancel(worker_cancelled);
+                    let result = database.separate_workspace_index_with_progress(
+                        worker_cancelled,
+                        |phase, elapsed| {
+                            tracing::info!(
+                                phase,
+                                elapsed_ms = elapsed.as_millis() as u64,
+                                "workspace index separation phase"
+                            )
+                        },
+                    );
                     pool.invalidate();
                     tracing::info!(
                         elapsed_ms = started.elapsed().as_millis() as u64,
