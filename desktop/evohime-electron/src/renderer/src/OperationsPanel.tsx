@@ -1307,6 +1307,8 @@ const TOOL_ACTION_LABELS: Record<string, string> = {
   read: 'читает файл',
   eva_workspace_read_file: 'читает файл',
   edit: 'правит файл',
+  write: 'пишет файл',
+  grep: 'ищет по файлам',
   eva_workspace_write_file: 'пишет файл',
   eva_workspace_run_command: 'запускает команду',
   eva_workspace_git: 'работает с git',
@@ -1326,6 +1328,13 @@ const TOOL_ACTION_LABELS: Record<string, string> = {
   workflow_cancel: 'отменяет workflow',
   workflow_get_catalog: 'смотрит каталог workflow'
 }
+
+// Only user-facing actions with known argument shapes belong in the activity feed.
+const HIVE_ACTIVITY_TOOLS: ReadonlySet<string> = new Set([
+  'hive_delegate_agent', 'read', 'eva_workspace_read_file', 'edit', 'write', 'grep',
+  'eva_workspace_write_file', 'glob', 'list_dir', 'browser_open_page',
+  'run_analysis', 'goal_create', 'goal_verify'
+])
 
 const QUEEN_ORCHESTRATION_TOOLS: ReadonlySet<string> = new Set([
   'hive_delegate_agent',
@@ -1488,6 +1497,43 @@ function queenCurrentActivity(
   return `${actor} думает над следующим шагом`
 }
 
+/** Describes only details actually supplied by Core or the Hive conversation. */
+function hiveActivityDescription(
+  event: CoreEvent,
+  events: readonly CoreEvent[],
+  prompts: readonly HiveUserPrompt[],
+  activeAgents: HiveStateView['activeAgents'] = []
+): string {
+  const body = eventBody(event)
+  const actor = resolveEventActorLabel(event.taskId, activeAgents)
+  if (event.eventType === 'tool.started') {
+    const tool = canonicalTool(typeof body['tool_name'] === 'string' ? body['tool_name'] : '')
+    let args: Record<string, unknown> = {}
+    try {
+      const parsed: unknown = typeof body['arguments'] === 'string' ? JSON.parse(body['arguments']) : body['arguments']
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) args = parsed as Record<string, unknown>
+    } catch { /* Older events may not carry parseable arguments. */ }
+    const detail = (key: string): string => typeof args[key] === 'string' ? shortText(args[key] as string, 240) : ''
+    if (tool === 'hive_delegate_agent') {
+      const name = detail('agent_name') || detail('role')
+      const goal = detail('prompt')
+      const plan = detail('plan_summary')
+      return [`Королева поручает задачу${name ? `: ${name}` : ''}`,
+        goal ? `Цель: ${goal}` : '', plan ? `План: ${plan}` : ''].filter(Boolean).join(' · ')
+    }
+    const action = TOOL_ACTION_LABELS[tool] ?? 'выполняет действие'
+    const target = detail('path') || detail('file') || detail('query') || detail('pattern') || detail('url')
+    return `${actor} ${action}${target ? `: ${target}` : ''}`
+  }
+  const prompt = prompts.find((item) => item.taskId === event.taskId)?.text
+    ?? events.filter((item) => item.taskId === event.taskId && item.eventType === 'task.started')
+      .map((item) => eventBody(item)['prompt']).find((value): value is string => typeof value === 'string' && value.trim().length > 0)
+  const goal = prompt && !/^\[redacted/i.test(prompt.trim()) ? shortText(prompt, 240) : ''
+  const label = HIVE_LOG_LABELS[event.eventType] ?? event.eventType
+  const subject = actor !== 'Королева Ева' ? ` · ${actor}` : ''
+  return `${label}${subject}${goal ? ` · ${goal}` : event.eventType === 'task.started' ? ' · цель не передана' : ''}`
+}
+
 function hiveEventTimestampMs(
   event: CoreEvent,
   observedAtMs: ReadonlyMap<string, number>
@@ -1534,7 +1580,8 @@ function hiveLogEntries(
 ): readonly HiveLogEntry[] {
   return events
     .filter((event) => event.eventType !== 'hive_state.snapshot' && event.eventType !== 'hive.observation_status' && event.eventType !== 'hive.project.detail')
-    .filter((event) => !event.taskId || chatTaskIds.has(event.taskId) || event.taskId.startsWith('eva-pulse-'))
+    .filter((event) => !event.taskId || chatTaskIds.has(event.taskId) || event.taskId.startsWith('eva-pulse-')
+      || [...chatTaskIds].some((id) => event.taskId.startsWith(`${id}:role-`)))
     .filter((event) => includeNoise || !HIVE_LOG_NOISE_EVENTS.has(event.eventType))
     .sort((left, right) => {
       const leftAt = hiveEventTimestampMs(left, observedAtMs) ?? 0
@@ -1564,6 +1611,7 @@ function groupHiveActivity(entries: readonly HiveLogEntry[]): readonly (HiveLogE
     const previous = groups[groups.length - 1]
     const lifecycle = entry.eventType === 'task.started' || entry.eventType === 'task.completed'
     if (lifecycle && previous && previous.eventType === entry.eventType
+      && previous.taskId === entry.taskId && previous.text === entry.text
       && entry.timestampMs !== undefined && previous.timestampMs !== undefined
       && previous.timestampMs - entry.timestampMs <= 10_000) {
       previous.taskIds.add(entry.taskId)
@@ -3745,22 +3793,28 @@ export function HiveDashboard({
   )
   const activityEvents = [
     ...hiveEvents,
-    ...events.filter((event) => event.taskId.startsWith('eva-pulse-')
+    ...events.filter((event) => (event.taskId.startsWith('eva-pulse-')
+      || [...hiveChatTaskIds].some((id) => event.taskId.startsWith(`${id}:role-`)))
       && !hiveEvents.some((projected) => projected.taskId === event.taskId
         && projected.sequenceId === event.sequenceId && projected.eventType === event.eventType))
   ]
   const rawActivity = hiveLogEntries(
     activityEvents.filter((event) => Boolean(event.taskId) && (
       QUEEN_ACTIVITY_EVENTS.has(event.eventType)
+      || (event.eventType === 'tool.started' && HIVE_ACTIVITY_TOOLS.has(
+        canonicalTool(String(eventBody(event)['tool_name'] ?? ''))))
       || (event.eventType === 'tool.output'
         && /^(resource not found|tool execution failed|permission denied)/i.test(String(eventBody(event)['output'] ?? '')))
     )),
     observedAt, observedAtMs, 40, true, hiveChatTaskIds, hive?.activeAgents
   ).map((entry) => ({
     ...entry,
-    text: entry.eventType === 'task.started' ? 'Задача запущена'
-      : entry.eventType === 'task.completed' ? 'Задача завершена'
+    text: (() => {
+      const source = activityEvents.find((event) => coreEventKey(event) === entry.id)
+      return source && (QUEEN_ACTIVITY_EVENTS.has(entry.eventType) || entry.eventType === 'tool.started')
+        ? hiveActivityDescription(source, activityEvents, [...localPrompts, ...historyPrompts], hive?.activeAgents)
         : entry.text.replace(/ · (?:eva-pulse-[\w-]+|task-[\w-]+)$/, '')
+    })()
   }))
 
   const activity = useMemo(
