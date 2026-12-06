@@ -1780,7 +1780,10 @@ pub fn scan_island(
         dotnet: root_entries
             .0
             .iter()
-            .any(|(name, _)| name.to_ascii_lowercase().ends_with(".sln")),
+            .any(|(name, _)| {
+                let lower = name.to_ascii_lowercase();
+                lower.ends_with(".sln") || lower.ends_with(".csproj")
+            }),
     };
 
     // 2. Building candidates: explicit manifests first, generic fallback last.
@@ -2403,13 +2406,6 @@ fn dotnet_module_candidates(
     root_entries: &SortedEntries,
     budget: ScanBudget,
 ) -> Result<Vec<ModuleCandidate>, CityIslandUnavailableReason> {
-    let has_solution = root_entries
-        .0
-        .iter()
-        .any(|(name, _)| name.to_ascii_lowercase().ends_with(".sln"));
-    if !has_solution {
-        return Ok(Vec::new());
-    }
     if budget.expired() {
         return Err(CityIslandUnavailableReason::ScanTimeout);
     }
@@ -3398,6 +3394,32 @@ desktop-bridge = { path = "crates/desktop-bridge" }
         assert_eq!(island.total_files, 3);
         assert_eq!(island.buildings[0].file_count, 3);
         validate_island(&island).expect("island valid");
+    }
+
+    #[test]
+    fn standalone_dotnet_project_without_solution_builds_a_city_module() {
+        let tmp = tempfile::TempDir::new().expect("tempdir");
+        let root = tmp.path();
+        write_file(
+            &root.join("BluetoothBatteryTray.csproj"),
+            "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>\n",
+        );
+        write_file(&root.join("Program.cs"), "internal static class Program {}\n");
+
+        let island = scan_island(
+            root,
+            "sat-dotnet".to_owned(),
+            "dotnet-project",
+            CityIslandRole::Satellite,
+            Some(Instant::now() + MAX_REPO_SCAN_DURATION),
+        )
+        .expect("scan succeeds");
+
+        assert_eq!(island.ecosystem, CityEcosystem::Dotnet);
+        assert!(island
+            .buildings
+            .iter()
+            .any(|building| building.name == "BluetoothBatteryTray"));
     }
 
     #[test]
