@@ -598,10 +598,7 @@ fn safe_provider_http_status(error: &str) -> Option<u16> {
     error.split("HTTP ").skip(1).find_map(|suffix| {
         let digits = suffix.get(..3)?;
         if !digits.bytes().all(|byte| byte.is_ascii_digit())
-            || suffix
-                .as_bytes()
-                .get(3)
-                .is_some_and(u8::is_ascii_digit)
+            || suffix.as_bytes().get(3).is_some_and(u8::is_ascii_digit)
         {
             return None;
         }

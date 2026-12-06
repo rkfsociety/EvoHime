@@ -38,6 +38,7 @@ jobs:
     timeout-minutes: 30
     env:
       RUSTDOCFLAGS: -D rustdoc::broken_intra_doc_links -D rustdoc::invalid_html_tags
+      EVOHIME_SKIP_WINDOWS_RESOURCE_EMBEDDING: '1'
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable

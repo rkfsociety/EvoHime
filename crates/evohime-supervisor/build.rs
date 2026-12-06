@@ -6,6 +6,11 @@ use std::process::Command;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("cargo:rerun-if-changed=../../desktop/evohime-electron/resources/evohime-agent.ico");
+    println!("cargo:rerun-if-env-changed=EVOHIME_SKIP_WINDOWS_RESOURCE_EMBEDDING");
+
+    if env::var("EVOHIME_SKIP_WINDOWS_RESOURCE_EMBEDDING").as_deref() == Ok("1") {
+        return Ok(());
+    }
 
     if env::var("CARGO_CFG_TARGET_OS")? != "windows" {
         return Ok(());
@@ -16,7 +21,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
 
-    let manifest_dir = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").ok_or("Cargo did not set CARGO_MANIFEST_DIR")?);
+    let manifest_dir = PathBuf::from(
+        env::var_os("CARGO_MANIFEST_DIR").ok_or("Cargo did not set CARGO_MANIFEST_DIR")?,
+    );
     let icon_path = manifest_dir.join("../../desktop/evohime-electron/resources/evohime-agent.ico");
     let out_dir = PathBuf::from(env::var_os("OUT_DIR").ok_or("Cargo did not set OUT_DIR")?);
     let resource_script = out_dir.join("evohime-icon.rc");
@@ -31,7 +38,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .arg(&resource_script)
         .status()?;
     if !status.success() {
-        return Err(io::Error::new(io::ErrorKind::Other, "rc.exe failed to compile the EvoHime icon").into());
+        return Err(io::Error::new(
+            io::ErrorKind::Other,
+            "rc.exe failed to compile the EvoHime icon",
+        )
+        .into());
     }
 
     println!("cargo:rustc-link-arg-bins={}", resource_file.display());
