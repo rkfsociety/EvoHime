@@ -625,7 +625,8 @@ impl<'a> ModelProvenanceRepository<'a> {
                 return Err(ProvenanceError::SourceMissing.into());
             }
             tx.execute("INSERT INTO model_request_blocks(content_hash,byte_len,bytes,refcount,last_referenced_at) VALUES (?1,?2,?3,1,?4) ON CONFLICT(content_hash) DO UPDATE SET bytes=COALESCE(model_request_blocks.bytes,excluded.bytes),refcount=model_request_blocks.refcount+1,last_referenced_at=excluded.last_referenced_at", params![hash, bytes.len() as i64, bytes, now_ms()])?;
-            tx.execute("INSERT INTO model_request_block_refs(request_id,ordinal,role,block_ref_id,content_hash) SELECT ?1,COALESCE(MAX(ordinal),-1)+1,'evidence',?2,?3 FROM model_request_block_refs WHERE request_id=?1", params![request_id, source_ref_id, hash])?;
+            let block_ref_id = format!("evidence:{}", Uuid::now_v7());
+            tx.execute("INSERT INTO model_request_block_refs(request_id,ordinal,role,block_ref_id,content_hash) SELECT ?1,COALESCE(MAX(ordinal),-1)+1,'evidence',?2,?3 FROM model_request_block_refs WHERE request_id=?1", params![request_id, block_ref_id, hash])?;
             tx.commit()?;
             return Ok(hash);
         }

@@ -898,9 +898,20 @@ export interface HoneycombPulseDispatch {
 
 /** Minimal live Hive projection used to cap active pulses to active agents. */
 export interface ActiveHiveAgentReference {
+  readonly id?: string
   readonly displayName?: string
   readonly role: string
   readonly currentAction?: string
+}
+
+/** Selects agents for a project without assigning ambiguous legacy agents to it. */
+export function activeAgentsForProject<T extends { readonly projectId?: string }>(
+  agents: readonly T[], projectId: string | undefined, projectCount: number
+): readonly T[] {
+  return agents.filter((agent) =>
+    (projectId !== undefined && agent.projectId === projectId) ||
+    (!agent.projectId && projectCount <= 1)
+  )
 }
 
 function relayRoleForSlug(role: string): HoneycombAgentRole {
@@ -1022,7 +1033,8 @@ export function syncLiveHiveWorld(
   }
 
   const matchedAgentIds = new Set<string>()
-  for (const liveAgent of workingAgents) {
+  const unmatchedAgents: { agent: ActiveHiveAgentReference; index: number }[] = []
+  for (const [index, liveAgent] of workingAgents.entries()) {
     const label = (liveAgent.displayName ?? '').trim().toLowerCase()
     let match = label
       ? allNodes.find(
@@ -1042,13 +1054,15 @@ export function syncLiveHiveWorld(
     }
     if (match) {
       matchedAgentIds.add(match.agent.id)
+    } else {
+      unmatchedAgents.push({ agent: liveAgent, index })
     }
   }
 
-  const nextQueenWorking = options.queenWorking || matchedAgentIds.size > 0
+  const nextQueenWorking = options.queenWorking || workingAgents.length > 0
   const nextCities = world.cities.map((city) => {
     let cityHasBusyAgent = false
-    const nextSectors = city.sectors.map((sector) => ({
+    const nextSectors: HoneycombSector[] = city.sectors.map((sector) => ({
       ...sector,
       agents: sector.agents.map((agent) => {
         const busy = matchedAgentIds.has(agent.id)
@@ -1059,6 +1073,23 @@ export function syncLiveHiveWorld(
           : { ...agent, busy, activeTripId: nextActiveTripId }
       })
     }))
+    if (city.id === world.primaryCityId && unmatchedAgents.length > 0) {
+      const sectorId = `live-agents:${city.id}`
+      const agents = unmatchedAgents.map(({ agent, index }): HoneycombAgent => ({
+        id: `live-agent:${agent.id || index}`,
+        name: agent.displayName?.trim() || agent.role,
+        role: relayRoleForSlug(agent.role),
+        sectorId,
+        topic: agent.displayName?.trim() || agent.role,
+        busy: true,
+        activeTripId: null
+      }))
+      nextSectors.push({
+        id: sectorId, cityId: city.id, coord: { q: 0, r: 0 }, ring: 1,
+        label: 'Активные агенты', role: 'executor', capacity: HONEYCOMB_SECTOR_CAPACITY, agents
+      })
+      cityHasBusyAgent = true
+    }
     const cityQueenWorking =
       nextQueenWorking &&
       city.hasQueenCitadel &&

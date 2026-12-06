@@ -4,6 +4,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { HIVE_SYSTEM_CHAT_ID } from '@shared/api'
 import type { AmbientProposal, AmbientProposalList, ChatProviderMode, ConnectionState, ConversationEventProjection, CoreEvent, LimitResetSchedule, ModelTier, ProviderLimits, RepairStatus } from '@shared/api'
 import {
+  activeAgentsForProject,
   findHoneycombProjectCity,
   selectHoneycombCityWorld,
   syncLiveHiveWorld
@@ -302,6 +303,7 @@ interface HiveStateView {
   readonly activeAgents: readonly {
     readonly id: string
     readonly displayName?: string
+    readonly projectId?: string
     readonly role: string
     readonly currentAction: string
     readonly depth: number
@@ -664,9 +666,11 @@ function parseHiveState(event: { readonly payload: string } | undefined): HiveSt
     })),
     activeAgents: list(root['active_agents'], 64).map((item) => {
       const displayName = text(item['display_name'], 64)
+      const projectId = text(item['project_id'], 128)
       return {
         id: text(item['id']),
         ...(displayName ? { displayName } : {}),
+        ...(projectId ? { projectId } : {}),
         role: text(item['role']),
         currentAction: text(item['current_action'], 64),
         depth: count(item['depth'], 255),
@@ -3936,19 +3940,23 @@ export function HiveDashboard({
 
   const sceneWorld = useMemo<import('@shared/hive-city-map').HoneycombWorldState | undefined>(() => {
     if (!honeycombWorld || !selectedHoneycombCity) return undefined
-    const activeAgents = hive?.activeAgents ?? EMPTY_ACTIVE_AGENTS
+    const activeAgents = activeAgentsForProject(
+      hive?.activeAgents ?? EMPTY_ACTIVE_AGENTS, selectedHiveProject?.projectId, hive?.projects.length ?? 0
+    )
     const hasActiveAgentWork = activeAgents.some(
       (agent) => (agent.currentAction ?? '').trim().toLowerCase() !== 'completed'
     )
     const queenHasForegroundWork = queenTyping && !waitingApproval
     const hasForegroundWork = hasActiveAgentWork || queenHasForegroundWork
     const effectivePaused = (!proactiveEvolutionEnabled || paused || honeycombWorld.paused) && !hasForegroundWork
-    const syncedWorld = syncLiveHiveWorld(honeycombWorld, activeAgents, {
+    const selectedWorld = selectHoneycombCityWorld(honeycombWorld, selectedHoneycombCity.id)
+    if (!selectedWorld) return undefined
+    const syncedWorld = syncLiveHiveWorld(selectedWorld, activeAgents, {
       paused: effectivePaused,
       queenWorking: hasForegroundWork
     })
-    return selectHoneycombCityWorld(syncedWorld, selectedHoneycombCity.id) ?? undefined
-  }, [honeycombWorld, selectedHoneycombCity, hive?.activeAgents, paused, proactiveEvolutionEnabled, queenTyping, waitingApproval])
+    return syncedWorld
+  }, [honeycombWorld, selectedHoneycombCity, selectedHiveProject, hive?.activeAgents, hive?.projects.length, paused, proactiveEvolutionEnabled, queenTyping, waitingApproval])
 
   return (
     <section className="hive-console" aria-label={translate('Улей (Hive)')}>

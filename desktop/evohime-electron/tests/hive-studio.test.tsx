@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import {
+  activeAgentsForProject,
   activeHoneycombDispatches,
   applyHoneycombDelta,
   findHoneycombProjectCity,
@@ -460,7 +461,10 @@ describe('buildHoneycombStudioWorld (пульсы)', () => {
     )
     const agentsAfterMismatch = noWrongHighlight.cities[0]?.sectors[0]?.agents ?? []
     expect(agentsAfterMismatch.every((agent) => !agent.busy && agent.activeTripId === null)).toBe(true)
-    expect(noWrongHighlight.activeDispatches).toHaveLength(0)
+    const liveAgent = noWrongHighlight.cities[0]?.sectors.flatMap((sector) => sector.agents)
+      .find((agent) => agent.name === 'Разработчик безопасности')
+    expect(liveAgent?.busy).toBe(true)
+    expect(noWrongHighlight.activeDispatches.map((dispatch) => dispatch.agentId)).toEqual([liveAgent?.id])
 
     const withSecurityDev = {
       ...mismatchedWorld,
@@ -495,6 +499,16 @@ describe('buildHoneycombStudioWorld (пульсы)', () => {
 })
 
 describe('карта выбранного проекта', () => {
+  it('only assigns legacy agents when there is a single project', () => {
+    const agents = [
+      { id: 'a', projectId: 'project-a' },
+      { id: 'b', projectId: 'project-b' },
+      { id: 'legacy' }
+    ]
+    expect(activeAgentsForProject(agents, 'project-a', 2).map((agent) => agent.id)).toEqual(['a'])
+    expect(activeAgentsForProject(agents, 'project-a', 1).map((agent) => agent.id)).toEqual(['a', 'legacy'])
+  })
+
   it('matches a registered project by its normalized checkout path', () => {
     const world = buildHoneycombStudioWorld({
       stage: 'pipeline',

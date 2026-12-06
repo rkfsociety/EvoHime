@@ -171,6 +171,52 @@ fn full_commit_accepts_nested_provenance_source_refs() {
 }
 
 #[test]
+fn workspace_evidence_allows_the_same_source_in_different_requests() {
+    let db = db();
+    db.execute(
+        "INSERT INTO context_ledger VALUES('l',?1)",
+        ["a".repeat(64)],
+    )
+    .unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("evidence.txt");
+    std::fs::write(&path, "shared evidence").unwrap();
+    let mut first = envelope();
+    first.context_projection.entries[0]
+        .source_refs
+        .push(SourceRef {
+            source_ref_id: "workspace:shared".into(),
+            source_kind: "workspace_file".into(),
+            source_id: "evidence.txt".into(),
+            source_version: Some("workspace-v1".into()),
+            classification: "internal".into(),
+        });
+    first.context_projection.context_projection_hash =
+        first.context_projection.compute_hash().unwrap();
+    let mut second = first.clone();
+    second.request_id = Uuid::now_v7().to_string();
+    second.logical_request_id = "second".into();
+    let repo = ModelProvenanceRepository::new(&db);
+    for request in [&first, &second] {
+        repo.commit_envelope(request, CommitMode::FullForDispatch)
+            .unwrap();
+        repo.capture_workspace_evidence(
+            &request.request_id,
+            "workspace:shared",
+            &path,
+            "workspace-v1",
+        )
+        .unwrap();
+    }
+    let (references, distinct_ids, refcount): (i64, i64, i64) = db.query_row(
+        "SELECT COUNT(*), COUNT(DISTINCT block_ref_id), (SELECT refcount FROM model_request_blocks WHERE content_hash=?1) FROM model_request_block_refs WHERE role='evidence'",
+        [hash_bytes_bytes(b"shared evidence")],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    ).unwrap();
+    assert_eq!((references, distinct_ids, refcount), (2, 2, 2));
+}
+
+#[test]
 fn repeated_source_refs_are_scoped_to_each_request() {
     let db = db();
     db.execute(
