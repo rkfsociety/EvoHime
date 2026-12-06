@@ -722,6 +722,29 @@ describe('hive dashboard', () => {
     expect(activity.textContent).not.toContain('other.txt')
   })
 
+  it('groups nearby task events without hiding errors or counting duplicate task events', async () => {
+    const time = Date.UTC(2026, 0, 1)
+    const timed = (kind: string, taskId: string, offset: number, payload: Record<string, unknown> = {}): CoreEvent =>
+      ({ ...event(kind, payload, taskId), timestampMs: time + offset })
+    render(<HiveDashboard connection="connected" events={[
+      event('hive_state.snapshot', snapshot()),
+      timed('task.started', 'eva-pulse-one:role-researcher-1', 0),
+      timed('task.started', 'eva-pulse-one:role-researcher-1', 100),
+      timed('task.started', 'eva-pulse-one:role-planner-2', 200),
+      timed('tool.output', 'eva-pulse-one:role-planner-2', 300, { tool_name: 'read', output: 'resource not found: missing' }),
+      timed('task.completed', 'eva-pulse-one:role-researcher-1', 400),
+      timed('task.completed', 'eva-pulse-one:role-planner-2', 500)
+    ]} />)
+
+    const activity = await screen.findByLabelText('Ход работы Королевы')
+    expect(within(activity).getByText('Задача запущена ×2')).toBeTruthy()
+    expect(within(activity).getByText('Задача завершена ×2')).toBeTruthy()
+    expect(within(activity).getByText(/Ошибка инструмента read/)).toBeTruthy()
+    await userEvent.click(within(activity).getByRole('button', { name: 'Очистить' }))
+    expect(within(activity).queryByText(/Задача запущена/)).toBeNull()
+    expect(within(activity).queryByText(/Задача завершена/)).toBeNull()
+  })
+
   it('keeps empty queen message deltas out of high-level activity', async () => {
     render(<HiveDashboard connection="connected" events={[
       event('hive_state.snapshot', snapshot()),

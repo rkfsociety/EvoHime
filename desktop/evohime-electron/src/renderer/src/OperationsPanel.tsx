@@ -1242,6 +1242,9 @@ interface HiveLogEntry {
   readonly level: HiveLogLevel
   readonly text: string
   readonly reason: string
+  readonly taskId: string
+  readonly eventType: string
+  readonly timestampMs: number | undefined
 }
 
 function localizedHiveLogDescription(entry: HiveLogEntry): string {
@@ -1546,9 +1549,30 @@ function hiveLogEntries(
         at: formatHiveEventClock(event, observedAt, observedAtMs),
         level: hiveLogLevel(event.eventType),
         text: describeHiveEvent(event, activeAgents),
-        reason: describeHiveFailure(event)
+        reason: describeHiveFailure(event),
+        taskId: event.taskId,
+        eventType: event.eventType,
+        timestampMs: hiveEventTimestampMs(event, observedAtMs)
       }
     })
+}
+
+/** Groups consecutive lifecycle events in the compact activity feed only. */
+function groupHiveActivity(entries: readonly HiveLogEntry[]): readonly (HiveLogEntry & { readonly count: number })[] {
+  const groups: Array<HiveLogEntry & { count: number; taskIds: Set<string> }> = []
+  for (const entry of entries) {
+    const previous = groups[groups.length - 1]
+    const lifecycle = entry.eventType === 'task.started' || entry.eventType === 'task.completed'
+    if (lifecycle && previous && previous.eventType === entry.eventType
+      && entry.timestampMs !== undefined && previous.timestampMs !== undefined
+      && previous.timestampMs - entry.timestampMs <= 10_000) {
+      previous.taskIds.add(entry.taskId)
+      previous.count = previous.taskIds.size
+    } else {
+      groups.push({ ...entry, count: 1, taskIds: new Set([entry.taskId]) })
+    }
+  }
+  return groups
 }
 
 function formatHiveLogsForClipboard(
@@ -3732,10 +3756,15 @@ export function HiveDashboard({
         && /^(resource not found|tool execution failed|permission denied)/i.test(String(eventBody(event)['output'] ?? '')))
     )),
     observedAt, observedAtMs, 40, true, hiveChatTaskIds, hive?.activeAgents
-  ).map((entry) => ({ ...entry, text: entry.text.replace(/ · (?:eva-pulse-[\w-]+|task-[\w-]+)$/, '') }))
+  ).map((entry) => ({
+    ...entry,
+    text: entry.eventType === 'task.started' ? 'Задача запущена'
+      : entry.eventType === 'task.completed' ? 'Задача завершена'
+        : entry.text.replace(/ · (?:eva-pulse-[\w-]+|task-[\w-]+)$/, '')
+  }))
 
   const activity = useMemo(
-    () => rawActivity.filter((entry) => !clearedLogIdSet.has(entry.id)),
+    () => groupHiveActivity(rawActivity.filter((entry) => !clearedLogIdSet.has(entry.id))),
     [clearedLogIdSet, rawActivity]
   )
   const latestLogId = logs[0]?.id ?? null
@@ -3795,7 +3824,7 @@ export function HiveDashboard({
     [clearedChatMessageIdSet, rawHiveChatMessages]
   )
   const clearHiveLogs = useCallback((): void => {
-    const idsToClear = [...logs.map((entry) => entry.id), ...activity.map((entry) => entry.id)]
+    const idsToClear = [...logs.map((entry) => entry.id), ...rawActivity.filter((entry) => !clearedLogIdSet.has(entry.id)).map((entry) => entry.id)]
     if (idsToClear.length === 0) return
     setPreference((current) => {
       const merged = [...new Set([...(current.clearedLogIds ?? []), ...idsToClear])].slice(-MAX_CLEARED_UI_IDS)
@@ -3803,7 +3832,7 @@ export function HiveDashboard({
       saveHivePreference(next)
       return next
     })
-  }, [activity, logs])
+  }, [rawActivity, logs, clearedLogIdSet])
   const clearHiveChat = useCallback((): void => {
     const idsToClear = hiveChatMessages.map((message) => message.id)
     if (idsToClear.length === 0) return
@@ -4401,7 +4430,7 @@ export function HiveDashboard({
               <ol className="hive-activity-list">
                 {activity.map((entry) => (
                   <li key={entry.id} className={`hive-activity-row hive-activity-row--${entry.level}`}>
-                    <time>{entry.at}</time><span>{localizedHiveLogDescription(entry)}</span>
+                    <time>{entry.at}</time><span>{localizedHiveLogDescription(entry)}{entry.count > 1 ? ` ×${entry.count}` : ''}</span>
                   </li>
                 ))}
               </ol>
