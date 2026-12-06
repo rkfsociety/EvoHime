@@ -1088,14 +1088,11 @@ impl HiveSettings {
         }
         let mut settings: Self = serde_json::from_value(value)
             .map_err(|error| HiveSettingsError::Serialization(error.to_string()))?;
-        let has_legacy_eva_path = settings
-            .unknown_fields
-            .get("eva_workspace_path")
-            .and_then(serde_json::Value::as_str)
-            .is_some_and(|path| !path.trim().is_empty());
-        if source_schema_version < HIVE_SETTINGS_SCHEMA_VERSION || has_legacy_eva_path {
-            settings.migrate_legacy_projects(source_schema_version);
-        }
+        // Keep the registered project worlds and their legacy path list in
+        // sync even when a record already carries the current schema version.
+        // Older builds could persist the two fields independently, leaving
+        // projects visible in settings but absent from the world selector.
+        settings.migrate_legacy_projects(source_schema_version);
         // The legacy "Eva sources" setting has been consumed into `projects`;
         // drop it so it does not round-trip in persisted settings forever.
         settings.unknown_fields.remove("eva_workspace_path");
