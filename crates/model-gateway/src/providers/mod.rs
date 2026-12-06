@@ -245,7 +245,7 @@ pub enum ProviderError {
     #[error("api error: {0}")]
     Api(String),
     /// Provider rejected a request and supplied bounded structured diagnostics.
-    #[error("{message}")]
+    #[error("{message} (HTTP {status})")]
     ApiWithDiagnostics {
         /// Fixed safe status summary, without provider-controlled message text.
         message: String,
@@ -404,7 +404,7 @@ impl ProviderError {
             "provider_timeout" => "provider request timed out",
             "provider_rate_limited" => "provider rate limit exceeded",
             "provider_unavailable" => "provider unavailable",
-            "provider_request_rejected_http_400" => "provider request rejected (HTTP 400)",
+            "provider_request_rejected_http_400" => "provider request rejected",
             _ => "provider request rejected",
         };
         Self::ApiWithDiagnostics {
@@ -793,7 +793,10 @@ mod failure_code_tests {
         let error = ProviderError::api_with_diagnostics(400, &diagnostics);
         assert_eq!(error.http_status(), Some(400));
         assert_eq!(error.failure_code(), "provider_context_length_exceeded");
-        assert_eq!(error.to_string(), "provider context length exceeded");
+        assert_eq!(
+            error.to_string(),
+            "provider context length exceeded (HTTP 400)"
+        );
         assert_eq!(error.diagnostics(), Some(diagnostics));
         assert!(format!("{error:?}").contains("provider_context_length_exceeded"));
         assert!(!error.to_string().contains("context_length_exceeded"));
@@ -815,7 +818,7 @@ mod failure_code_tests {
         };
         let error = ProviderError::api_with_diagnostics(400, &diagnostics);
         assert_eq!(error.failure_code(), "provider_model_not_found");
-        assert_eq!(error.to_string(), "provider model not found");
+        assert_eq!(error.to_string(), "provider model not found (HTTP 400)");
         assert_eq!(
             ProviderError::api_with_diagnostics(404, &diagnostics).failure_code(),
             "provider_model_not_found"

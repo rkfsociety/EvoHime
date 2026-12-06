@@ -1458,7 +1458,8 @@ function describeHiveFailure(event: CoreEvent): string {
   if (event.eventType !== 'task.failed') return ''
   const errorCode = eventBody(event)['error_code']
   if (typeof errorCode !== 'string' || !SAFE_HIVE_FAILURE_CODE_PATTERN.test(errorCode)) return ''
-  return failureReasonText(errorCode)
+  const httpStatus = eventBody(event)['http_status']
+  return failureReasonText(errorCode, typeof httpStatus === 'number' ? httpStatus : null)
 }
 
 /** Что Королева или делегированный агент делает прямо сейчас: по последнему событию незавершённой задачи. */

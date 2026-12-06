@@ -467,6 +467,15 @@ pub(crate) fn failure_projection(value: &serde_json::Value) -> serde_json::Value
             .unwrap_or_else(|| classify_failure_operation(error)),
     });
     if let Some(object) = projection.as_object_mut() {
+        if object
+            .get("error_code")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|code| code.starts_with("provider_"))
+        {
+            if let Some(status) = safe_provider_http_status(error) {
+                object.insert("http_status".into(), serde_json::json!(status));
+            }
+        }
         for key in ["path_form", "path_scope", "path_boundary_reason"] {
             let token = safe_failure_token(value, &[key])
                 .map(str::to_owned)
@@ -577,6 +586,28 @@ fn classify_provider_failure(error: &str) -> Option<&'static str> {
         .iter()
         .copied()
         .find(|code| error.contains(code))
+        .or_else(|| {
+            error
+                .to_ascii_lowercase()
+                .contains("provider unavailable")
+                .then_some("provider_unavailable")
+        })
+}
+
+fn safe_provider_http_status(error: &str) -> Option<u16> {
+    error.split("HTTP ").skip(1).find_map(|suffix| {
+        let digits = suffix.get(..3)?;
+        if !digits.bytes().all(|byte| byte.is_ascii_digit())
+            || suffix
+                .as_bytes()
+                .get(3)
+                .is_some_and(u8::is_ascii_digit)
+        {
+            return None;
+        }
+        let status = digits.parse::<u16>().ok()?;
+        (100..=599).contains(&status).then_some(status)
+    })
 }
 
 fn classify_failure_source(error: &str) -> &'static str {

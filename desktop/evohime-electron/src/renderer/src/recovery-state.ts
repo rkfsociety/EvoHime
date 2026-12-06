@@ -93,7 +93,7 @@ export function latestRecoveryNotice(events: readonly CoreEvent[]): RecoveryNoti
       return {
         ...common,
         state: 'FAILED',
-        reason: failureReasonText(errorCode),
+        reason: failureReasonText(errorCode, numberField(payload, 'http_status')),
         correlationId: stringField(payload, 'request_id') ?? event.taskId
       }
     }
@@ -101,7 +101,7 @@ export function latestRecoveryNotice(events: readonly CoreEvent[]): RecoveryNoti
   return null
 }
 
-const SAFE_DETAIL_KEYS = new Set(['operation_id', 'run_id', 'request_id', 'reason_code', 'phase', 'can_cancel', 'status'])
+const SAFE_DETAIL_KEYS = new Set(['operation_id', 'run_id', 'request_id', 'reason_code', 'phase', 'can_cancel', 'status', 'http_status'])
 const MAX_DETAIL_CHARS = 512
 
 /**
@@ -138,9 +138,17 @@ const FAILURE_REASON_TEXT: Readonly<Record<string, string>> = {
  * Returns the localized reason for a stable failure code, or the code itself
  * for a class this renderer does not know yet.
  */
-export function failureReasonText(code: string | null): string {
+export function failureReasonText(code: string | null, httpStatus: number | null = null): string {
   if (!code) return 'Операция завершилась ошибкой.'
-  return FAILURE_REASON_TEXT[code] ?? code
+  const reason = FAILURE_REASON_TEXT[code] ?? code
+  if (!code.startsWith('provider_') || httpStatus === null || !Number.isInteger(httpStatus) || httpStatus < 100 || httpStatus > 599) {
+    return reason
+  }
+  const firstSentenceEnd = reason.indexOf('.')
+  if (firstSentenceEnd >= 0) {
+    return `${reason.slice(0, firstSentenceEnd)} (HTTP ${httpStatus})${reason.slice(firstSentenceEnd)}`
+  }
+  return `${reason} (HTTP ${httpStatus})`
 }
 
 function projectDetails(payload: Record<string, unknown>): Record<string, unknown> {
@@ -174,6 +182,11 @@ function parsePayload(payload: string): Record<string, unknown> {
 function stringField(payload: Record<string, unknown>, key: string): string | null {
   const value = payload[key]
   return typeof value === 'string' && value.length > 0 ? value : null
+}
+
+function numberField(payload: Record<string, unknown>, key: string): number | null {
+  const value = payload[key]
+  return typeof value === 'number' && Number.isFinite(value) ? value : null
 }
 
 function payloadBoolean(payload: Record<string, unknown>, key: string): boolean {

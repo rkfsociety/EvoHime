@@ -675,7 +675,7 @@ describe('hive dashboard', () => {
           hiveConversationPage('history', [
             { kind: 'task_completed', taskId: 'task-9', payload: { status: 'completed' } },
             { kind: 'task_failed', taskId: 'task-10', payload: { error_code: 'task_failed' } },
-            { kind: 'task_failed', taskId: 'task-11', payload: { error_code: 'provider_unavailable' } }
+            { kind: 'task_failed', taskId: 'task-11', payload: { error_code: 'provider_unavailable', http_status: 502 } }
           ]),
           event('hive_state.snapshot', snapshot())
         ]}
@@ -685,7 +685,7 @@ describe('hive dashboard', () => {
     const activity = await screen.findByLabelText('Ход работы Королевы')
     expect(within(activity).getByText('Задача завершена')).toBeTruthy()
     expect(within(activity).getByText('Задача остановлена с ошибкой: Операция завершилась ошибкой.')).toBeTruthy()
-    expect(within(activity).getByText('Задача остановлена с ошибкой: Провайдер временно недоступен. Повтори позже или выбери другой маршрут модели.')).toBeTruthy()
+    expect(within(activity).getByText('Задача остановлена с ошибкой: Провайдер временно недоступен (HTTP 502). Повтори позже или выбери другой маршрут модели.')).toBeTruthy()
     expect((screen.getByText('Подробные логи').closest('details') as HTMLDetailsElement).open).toBe(false)
   })
 
