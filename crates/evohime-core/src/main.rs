@@ -55,6 +55,7 @@ fn main() -> ExitCode {
 
 #[cfg(any(windows, target_os = "linux"))]
 async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let startup_started = std::time::Instant::now();
     // Console commands never create a pipe. Validate server launches before
     // opening storage or starting background work.
     #[cfg(windows)]
@@ -80,10 +81,16 @@ async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let data_dir = evohime_core::get_data_directory();
     #[cfg(target_os = "linux")]
     prepare_linux_data_directory(&data_dir)?;
+    let storage_started = std::time::Instant::now();
     let journal = match evohime_core::EventJournal::open(data_dir.join("events.db")) {
         Ok(journal) => journal,
         Err(error) => return Err(format!("storage failed: {error}").into()),
     };
+    tracing::info!(
+        elapsed_ms = storage_started.elapsed().as_millis() as u64,
+        "core storage opened"
+    );
+    let recovery_started = std::time::Instant::now();
     let receipt_keys = std::sync::Arc::new(
         evohime_receipts::key_lifecycle::ReceiptKeyManager::new(&data_dir),
     );
@@ -620,6 +627,11 @@ async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     if let Err(error) = bridge.journal().reconcile_ledger_on_startup().await {
         tracing::error!("evohime-core ledger reconciliation failed: {error}");
     }
+    tracing::info!(
+        elapsed_ms = recovery_started.elapsed().as_millis() as u64,
+        total_ms = startup_started.elapsed().as_millis() as u64,
+        "core initialization completed before IPC startup"
+    );
     #[cfg(windows)]
     let pipe_config = pipe_config.ok_or("pipe configuration missing for a server launch")?;
     #[cfg(windows)]

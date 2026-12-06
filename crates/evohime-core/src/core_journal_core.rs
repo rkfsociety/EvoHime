@@ -28,14 +28,29 @@ impl EventJournal {
     /// pool setup, or writer startup fails.
     pub fn open(path: impl AsRef<std::path::Path>) -> Result<Self, StorageError> {
         let path = path.as_ref().to_path_buf();
+        let started = std::time::Instant::now();
         let database = LocalDatabase::open_with_migrations(&path)?;
+        tracing::info!(
+            elapsed_ms = started.elapsed().as_millis() as u64,
+            "core journal database prepared"
+        );
+        let started = std::time::Instant::now();
         let settings_path = Self::settings_database_path(&path);
         let settings_database =
             evohime_local_storage::settings_database::SettingsDatabase::open(settings_path)?;
         settings_database.synchronize_legacy(&database)?;
+        tracing::info!(
+            elapsed_ms = started.elapsed().as_millis() as u64,
+            "core settings synchronized"
+        );
         let database = Arc::new(Mutex::new(database));
         let settings_database = Arc::new(Mutex::new(settings_database));
+        let started = std::time::Instant::now();
         let database_pool = PreparedDatabasePool::new(&path)?;
+        tracing::info!(
+            elapsed_ms = started.elapsed().as_millis() as u64,
+            "core database read pool prepared"
+        );
         let worker_database = database.clone();
         let (sender, receiver) = std::sync::mpsc::sync_channel::<JournalWrite>(256);
         std::thread::Builder::new()

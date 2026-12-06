@@ -249,7 +249,7 @@ impl LocalDatabase {
                     "committing backup container",
                 ),
             )?;
-            fs::rename(&container_path, destination)?;
+            publish_container(&container_path, destination)?;
             let container_size = fs::metadata(destination)?.len();
             report_progress(
                 &mut progress,
@@ -756,6 +756,13 @@ fn read_manifest(path: &Path) -> Result<(BackupManifest, u64), StorageError> {
     file.read_exact(&mut bytes)?;
     let manifest = serde_json::from_slice(&bytes)?;
     Ok((manifest, container_size))
+}
+
+fn publish_container(path: &Path, destination: &Path) -> Result<(), StorageError> {
+    let (manifest, _) = read_manifest(path)?;
+    validate_manifest(&manifest)?;
+    fs::rename(path, destination)?;
+    Ok(())
 }
 
 fn skip_container_header(file: &mut impl Read) -> Result<(), StorageError> {

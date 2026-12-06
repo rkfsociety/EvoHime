@@ -22,6 +22,32 @@ fn cleanup(paths: &(PathBuf, PathBuf, PathBuf)) {
 }
 
 #[test]
+fn oversized_backup_is_not_published() {
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let payload = directory.path().join("payload");
+    let staged = directory.path().join("staged");
+    let destination = directory.path().join("backup.evohime");
+    fs::write(&payload, b"payload").expect("payload writes");
+    let manifest = BackupManifest {
+        format_version: BACKUP_FORMAT_VERSION,
+        app_version: "test".into(),
+        schema_version: crate::SCHEMA_VERSION,
+        created_at_unix_ms: 0,
+        database_size_bytes: MAX_BACKUP_BYTES + 1,
+        checksum_sha256: "0".repeat(64),
+        objects: Vec::new(),
+        source_name: "events.db".into(),
+    };
+    write_container(&staged, &payload, &manifest).expect("staged container writes");
+    assert!(matches!(
+        publish_container(&staged, &destination),
+        Err(StorageError::BackupTooLarge(_))
+    ));
+    assert!(!destination.exists());
+    assert!(staged.exists());
+}
+
+#[test]
 fn backup_rotation_drops_only_expired_evohime_containers() {
     let paths = paths("retention");
     let database = LocalDatabase::open(&paths.0).expect("database opens");
