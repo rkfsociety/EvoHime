@@ -1,6 +1,5 @@
 use std::env;
 use std::fs;
-use std::io;
 use std::path::PathBuf;
 use std::process::Command;
 
@@ -43,11 +42,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .arg(&resource_script)
         .status()?;
     if !status.success() {
-        return Err(io::Error::new(
-            io::ErrorKind::Other,
-            "rc.exe failed to compile the EvoHime icon",
-        )
-        .into());
+        return Err(std::io::Error::other("rc.exe failed to compile the EvoHime icon").into());
     }
 
     println!("cargo:rustc-link-arg-bins={}", resource_file.display());
