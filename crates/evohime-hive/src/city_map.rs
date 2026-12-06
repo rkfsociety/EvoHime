@@ -426,6 +426,158 @@ pub struct CityEdge {
     pub weight: u16,
 }
 
+/// Queen-approved, architect-authored presentation plan for one project's city.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HiveCityBlueprint {
+    /// Blueprint schema version.
+    pub schema_version: u32,
+    /// Modules to show and how to classify them, in desired visual order.
+    pub modules: Vec<HiveCityBlueprintModule>,
+    /// Architectural relations between modules.
+    #[serde(default)]
+    pub edges: Vec<HiveCityBlueprintEdge>,
+}
+
+/// One architect-selected project module and its visual identity.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HiveCityBlueprintModule {
+    /// Exact relative path of a module discovered by the bounded scanner.
+    pub path: String,
+    /// Human-readable name chosen by the architect.
+    pub name: String,
+    /// One of the supported city building kinds.
+    pub kind: String,
+}
+
+/// One architect-identified relation between two displayed modules.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HiveCityBlueprintEdge {
+    /// Exact relative path of the source module.
+    pub from: String,
+    /// Exact relative path of the target module.
+    pub to: String,
+    /// One of `dependency`, `ipc`, or `runtime`.
+    pub kind: String,
+}
+
+/// Extracts and validates the explicit blueprint block in a completed Survey.
+pub fn parse_hive_city_blueprint(summary: &str) -> Option<HiveCityBlueprint> {
+    const OPEN: &str = "<hive_city_blueprint>";
+    const CLOSE: &str = "</hive_city_blueprint>";
+    let start = summary.find(OPEN)?.saturating_add(OPEN.len());
+    let end = summary[start..].find(CLOSE)?.saturating_add(start);
+    let encoded = summary[start..end].trim();
+    let unfenced = encoded
+        .strip_prefix("```json")
+        .or_else(|| encoded.strip_prefix("```JSON"))
+        .or_else(|| encoded.strip_prefix("```"))
+        .unwrap_or(encoded)
+        .trim();
+    let json = unfenced.strip_suffix("```").unwrap_or(unfenced).trim();
+    let blueprint: HiveCityBlueprint = serde_json::from_str(json).ok()?;
+    (blueprint.schema_version == 1
+        && !blueprint.modules.is_empty()
+        && blueprint.modules.len() <= MAX_BUILDINGS_PER_ISLAND
+        && blueprint.edges.len() <= MAX_EDGES_PER_ISLAND)
+        .then_some(blueprint)
+}
+
+/// Applies an architect's plan to scanner evidence. Any stale or unsafe plan is
+/// ignored as a whole so the deterministic scan remains available as fallback.
+pub fn apply_hive_city_blueprint(
+    mut island: CityIsland,
+    blueprint: &HiveCityBlueprint,
+) -> Option<CityIsland> {
+    if blueprint.schema_version != 1
+        || blueprint.modules.is_empty()
+        || blueprint.modules.len() > MAX_BUILDINGS_PER_ISLAND
+        || blueprint.edges.len() > MAX_EDGES_PER_ISLAND
+    {
+        return None;
+    }
+    let mut selected = BTreeSet::new();
+    let mut buildings = Vec::with_capacity(blueprint.modules.len());
+    for choice in &blueprint.modules {
+        let path = choice.path.trim();
+        let normalized_path = canonical_path_string(path);
+        let name = choice.name.trim();
+        let kind = match choice.kind.as_str() {
+            "citadel" => CityBuildingKind::Citadel,
+            "service" => CityBuildingKind::Service,
+            "library" => CityBuildingKind::Library,
+            "ui" => CityBuildingKind::Ui,
+            "storage" => CityBuildingKind::Storage,
+            "gateway" => CityBuildingKind::Gateway,
+            "worker" => CityBuildingKind::Worker,
+            "docs" => CityBuildingKind::Docs,
+            "module" => CityBuildingKind::Module,
+            _ => return None,
+        };
+        if path.is_empty()
+            || path.starts_with('/')
+            || path.contains('\\')
+            || path.split('/').any(|part| part == ".." || part.is_empty())
+            || name.is_empty()
+            || name.chars().count() > MAX_SCHEMA_STRING_CHARS
+            || !selected.insert(normalized_path.clone())
+        {
+            return None;
+        }
+        let Some(mut building) = island
+            .buildings
+            .iter()
+            .find(|building| building.relative_path == normalized_path)
+            .cloned()
+        else {
+            return None;
+        };
+        building.name = sanitize_schema_string(name);
+        building.kind = kind;
+        buildings.push(building);
+    }
+    let mut edges = Vec::with_capacity(blueprint.edges.len());
+    let mut edge_keys = BTreeSet::new();
+    for edge in &blueprint.edges {
+        let from = canonical_path_string(&edge.from);
+        let to = canonical_path_string(&edge.to);
+        if from == to || !selected.contains(&from) || !selected.contains(&to) {
+            return None;
+        }
+        if !edge_keys.insert((from.as_str(), to.as_str(), edge.kind.as_str())) {
+            return None;
+        }
+        let kind = match edge.kind.as_str() {
+            "dependency" => CityEdgeKind::Dependency,
+            "ipc" => CityEdgeKind::Ipc,
+            "runtime" => CityEdgeKind::Runtime,
+            _ => return None,
+        };
+        edges.push(CityEdge {
+            from_id: from,
+            to_id: to,
+            kind,
+            weight: if kind == CityEdgeKind::Ipc { 60 } else { 30 },
+        });
+    }
+    island.buildings = buildings;
+    island.edges = edges;
+    finalize_island(&mut island);
+    let Ok(blueprint_bytes) = serde_json::to_vec(blueprint) else {
+        return None;
+    };
+    island.structure_hash = fnv_hex(fnv1a_128(
+        [island.structure_hash.as_bytes(), blueprint_bytes.as_slice()].concat().as_slice(),
+    ));
+    island.revision_hash = compute_revision_hash(&island);
+    if validate_island(&island).is_err() {
+        return None;
+    }
+    Some(island)
+}
+
 /// One island: the capital or a satellite city of the archipelago.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -2414,7 +2566,7 @@ fn dotnet_module_candidates(
         let lower = name.to_ascii_lowercase();
         if lower.ends_with(".csproj") {
             candidates.push(ModuleCandidate {
-                relative_path: canonical_path_string(name.trim_end_matches(".csproj")),
+                relative_path: String::new(),
                 name: name.trim_end_matches(".csproj").to_owned(),
                 kind: CityBuildingKind::Library,
                 district: CityDistrictKind::App,
@@ -2536,7 +2688,10 @@ fn walk_source_files(
     let dotnet_here = entries
         .0
         .iter()
-        .any(|(name, _)| name.to_ascii_lowercase().ends_with(".sln"));
+        .any(|(name, _)| {
+            let lower = name.to_ascii_lowercase();
+            lower.ends_with(".sln") || lower.ends_with(".csproj")
+        });
     let within_src = relative.split('/').any(|part| part == "src");
     for (name, path) in entries.0 {
         let Ok(meta) = fs::symlink_metadata(&path) else {
@@ -3405,6 +3560,8 @@ desktop-bridge = { path = "crates/desktop-bridge" }
             "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net8.0</TargetFramework></PropertyGroup></Project>\n",
         );
         write_file(&root.join("Program.cs"), "internal static class Program {}\n");
+        write_file(&root.join("bin/Debug/generated.cs"), "generated\n");
+        write_file(&root.join("obj/project.assets.cs"), "generated\n");
 
         let island = scan_island(
             root,
@@ -3416,10 +3573,51 @@ desktop-bridge = { path = "crates/desktop-bridge" }
         .expect("scan succeeds");
 
         assert_eq!(island.ecosystem, CityEcosystem::Dotnet);
-        assert!(island
-            .buildings
-            .iter()
-            .any(|building| building.name == "BluetoothBatteryTray"));
+        assert!(island.buildings.iter().any(|building| {
+            building.name == "BluetoothBatteryTray" && building.relative_path == "."
+        }));
+        assert_eq!(island.total_files, 2);
+    }
+
+    #[test]
+    fn architect_blueprint_changes_city_labels_and_relations() {
+        let tmp = tempfile::TempDir::new().expect("tempdir");
+        let root = tmp.path();
+        write_file(
+            &root.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"crates/api\", \"crates/app\"]\n",
+        );
+        write_file(
+            &root.join("crates/api/Cargo.toml"),
+            "[package]\nname = \"api\"\nversion = \"0.1.0\"\n",
+        );
+        write_file(
+            &root.join("crates/app/Cargo.toml"),
+            "[package]\nname = \"app\"\nversion = \"0.1.0\"\n",
+        );
+        let island = scan_island(
+            root,
+            "sat-blueprint".to_owned(),
+            "sample",
+            CityIslandRole::Satellite,
+            Some(Instant::now() + MAX_REPO_SCAN_DURATION),
+        )
+        .expect("scan succeeds");
+        let summary = r#"Report <hive_city_blueprint>{"schema_version":1,"modules":[{"path":"crates/api","name":"Контракт","kind":"gateway"},{"path":"crates/app","name":"Приложение","kind":"ui"}],"edges":[{"from":"crates/app","to":"crates/api","kind":"dependency"}]}</hive_city_blueprint>"#;
+        let blueprint = parse_hive_city_blueprint(summary).expect("blueprint parses");
+
+        let designed =
+            apply_hive_city_blueprint(island.clone(), &blueprint).expect("blueprint applies");
+
+        assert!(designed.buildings.iter().any(|building| {
+            building.name == "Контракт" && building.kind == CityBuildingKind::Gateway
+        }));
+        assert_eq!(designed.edges.len(), 1);
+        assert_eq!(designed.edges[0].from_id, "crates/app");
+
+        let mut forged = blueprint;
+        forged.modules[0].path = "../../outside".to_owned();
+        assert!(apply_hive_city_blueprint(island, &forged).is_none());
     }
 
     #[test]

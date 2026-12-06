@@ -746,7 +746,7 @@ impl HiveDatabase {
             "SELECT id, ring, q, r, name, kind, relative_path, file_count, line_count, language
              FROM hive_modules
              WHERE city_id = ?1
-             ORDER BY ring ASC, id ASC",
+             ORDER BY ring ASC, q ASC, id ASC",
         )?;
         let rows = stmt.query_map([city_id], |row| {
             Ok(HoneycombModuleNode {

@@ -140,6 +140,8 @@ pub struct ObservationCycleReport {
     pub project_fingerprint: Option<String>,
     /// Whether the project changed since the last durable survey.
     pub initial_survey_required: bool,
+    /// Whether the approved Survey city is present in the Honeycomb world.
+    pub city_built: bool,
     /// Durable summary of the last completed project survey, when available.
     pub survey_summary: Option<String>,
     /// Uncompleted `[ ]` roadmap items eligible for proactive evolution.
@@ -195,13 +197,15 @@ pub(crate) enum ObservationDecision {
     },
     /// Nothing needs attention.
     AllGood,
+    /// A valid Survey exists, but the Hive daemon has not applied its city map yet.
+    WaitingForCityBuild,
 }
 
 /// Durable storage for the Queen's project survey.
 ///
-/// The observation daemon owns the lifecycle: it loads the previous summary to
-/// avoid re-studying an unchanged checkout and saves a new record after a
-/// successful survey task.
+/// The observation daemon owns the lifecycle: it reuses an unchanged summary,
+/// saves a new one only after the matching city plan has been applied, and does
+/// not dispatch work while the Honeycomb city is incomplete.
 pub trait ProjectSurveyStore: Send + Sync {
     /// Loads the survey record for one canonical workspace path.
     fn load(&self, workspace_path: &str) -> Result<Option<ProjectSurveyRecord>, String>;
@@ -211,8 +215,13 @@ pub trait ProjectSurveyStore: Send + Sync {
         self.load(project_id)
     }
 
-    /// Persists a completed survey record.
+    /// Builds and persists the approved city plan before accepting the survey.
     fn save(&self, record: &ProjectSurveyRecord) -> Result<(), String>;
+
+    /// Whether the persisted Honeycomb city reflects this approved Survey plan.
+    fn city_is_built(&self, _record: &ProjectSurveyRecord) -> Result<bool, String> {
+        Ok(false)
+    }
 }
 
 /// Source of one bounded Level 1 local observation.
@@ -920,6 +929,14 @@ impl Inner {
                 self.publish(HIVE_OBSERVATION_OBSERVING, next_wake_at(local_interval), "");
                 local_interval
             }
+            ObservationDecision::WaitingForCityBuild => {
+                self.publish(
+                    HIVE_OBSERVATION_OBSERVING,
+                    next_wake_at(local_interval),
+                    "survey_city_pending",
+                );
+                local_interval
+            }
             ObservationDecision::AllGood => {
                 tracing::debug!("Hive observation cycle: all good");
                 self.log(
@@ -1137,6 +1154,9 @@ pub(crate) fn decide(report: &ObservationCycleReport, now_ms: i64) -> Observatio
     {
         if report.initial_survey_required {
             return ObservationDecision::Survey;
+        }
+        if !report.city_built {
+            return ObservationDecision::WaitingForCityBuild;
         }
         return ObservationDecision::Evolve {
             items: report.roadmap_items.clone(),
@@ -1914,9 +1934,24 @@ impl ObservationProbe for JournalObservationProbe {
             let initial_survey_required = self.survey_store.is_some()
                 && settings.proactive_evolution_enabled
                 && project_root.is_some()
-                && survey_record
-                    .as_ref()
-                    .is_none_or(|record| !is_valid_survey_summary(&record.summary));
+                && survey_record.as_ref().is_none_or(|record| {
+                    !is_valid_survey_summary(&record.summary)
+                        || crate::city_map::parse_hive_city_blueprint(&record.summary).is_none()
+                        || project_fingerprint
+                            .as_ref()
+                            .is_some_and(|fingerprint| fingerprint != &record.fingerprint)
+                });
+            let city_built = match (self.survey_store.as_ref(), survey_record.as_ref()) {
+                (Some(store), Some(record)) => match store.city_is_built(record) {
+                    Ok(built) => built,
+                    Err(error) => {
+                        tracing::warn!(error = %error, "failed to verify Survey city build");
+                        false
+                    }
+                },
+                (Some(_), None) => false,
+                (None, _) => true,
+            };
             let survey_summary = survey_record.map(|record| record.summary);
             let rate_limit_model = observation.model.as_str();
             let rate_limited_until_ms = if rate_limit_model.is_empty() {
@@ -1982,6 +2017,7 @@ impl ObservationProbe for JournalObservationProbe {
                 proactive_evolution_enabled: settings.proactive_evolution_enabled,
                 project_fingerprint,
                 initial_survey_required,
+                city_built,
                 survey_summary,
                 roadmap_items,
                 selected_provider,
@@ -2591,10 +2627,11 @@ fn initial_survey_prompt(previous_summary: Option<&str>) -> String {
     format!(
         "Ты — Королева Ева. Это первичное изучение проекта перед автономной работой.\n\n\
          Полностью изучи проект и построй город Улья:\n\
-         1. Делегируй `researcher` глубокое изучение структуры проекта, модулей, ключевых файлов, планов, текущего состояния, истории и правил проекта. Для независимых областей запускай отдельных исследователей.\n\
-         2. Определи, какие специализированные роли и сектора нужны проекту, и зарегистрируй недостающие через `hive_register_role` с понятными русскими именами. Не дублируй уже существующие роли и не регистрируй встроенные `researcher`, `planner`, `implementer`, `tester`, `reviewer` и `releaser`.\n\
-         3. Не вноси изменений в код, не запускай опасные команды и не делай коммитов. Это только изучение и построение карты.\n\
-         4. Верни структурированный отчёт: что за проект, основные модули и связи, текущее состояние, риски, где искать планы и что стоит улучшить. Отчёт будет сохранён и использован в следующих циклах.\n\n\
+         1. Делегируй `researcher` изучение структуры, ключевых файлов, планов, истории и правил проекта. После получения отчётов передай встроенному `architect` отдельную задачу на проектирование карты города по найденным фактам. Архитектор выбирает реальные границы модулей, имена и типы зданий, порядок и подтверждённые связи; не копирует список каталогов без анализа.\n\
+         2. Попроси архитектора указать точные корни модулей из манифестов проекта и вернуть проект карты с понятными именами, типами зданий, порядком и подтверждёнными связями. Сама оцени его предложение по данным исследователей и утверди итоговую карту. В конце отчёта выведи ровно один блок `<hive_city_blueprint>...</hive_city_blueprint>` с JSON без Markdown-ограждений: `schema_version: 1`, `modules: [{path, name, kind}]`, `edges: [{from, to, kind}]`. Путь — точный относительный POSIX-путь корня модуля из проекта; для корневого модуля используй `.`. Включай только реально обнаруженные модульные корни. Допустимые `kind`: `citadel`, `service`, `library`, `ui`, `storage`, `gateway`, `worker`, `docs`, `module`. Допустимые типы связей: `dependency`, `ipc`, `runtime`. Связи формируют кластеры города и определяют, какие модули в них объединяются. Не выдумывай пути и связи. Если надёжных модулей определить нельзя, не создавай блок.\n\
+         3. Определи, какие дополнительные специализированные роли и сектора нужны проекту, и зарегистрируй недостающие через `hive_register_role`. Не дублируй встроенные `researcher`, `planner`, `architect`, `implementer`, `tester`, `reviewer` и `releaser`.\n\
+         4. Не меняй файлы, не запускай опасные команды и не делай коммитов. Это только изучение и проектирование города.\n\
+         5. Верни отчёт о проекте, текущем состоянии и рисках. Город строится по утверждённому JSON-блоку, а статистика и привязка файлов проверяются локальным сканером. Отчёт сохранится и будет использоваться дальше.\n\n\
          {previous}"
     )
 }
@@ -2677,23 +2714,49 @@ fn survey_summary_for_task(records: &[HiveEventRecord], task_id: &str) -> String
 }
 
 fn bounded_survey_summary(text: &str) -> String {
-    text.trim().chars().take(MAX_SURVEY_SUMMARY_CHARS).collect()
+    let trimmed = text.trim();
+    if trimmed.chars().count() <= MAX_SURVEY_SUMMARY_CHARS {
+        return trimmed.to_owned();
+    }
+    const OPEN: &str = "<hive_city_blueprint>";
+    const CLOSE: &str = "</hive_city_blueprint>";
+    let Some(start) = trimmed.rfind(OPEN) else {
+        return trimmed.chars().take(MAX_SURVEY_SUMMARY_CHARS).collect();
+    };
+    let Some(relative_end) = trimmed[start..].find(CLOSE) else {
+        return trimmed.chars().take(MAX_SURVEY_SUMMARY_CHARS).collect();
+    };
+    let end = start + relative_end + CLOSE.len();
+    let blueprint = &trimmed[start..end];
+    let blueprint_len = blueprint.chars().count();
+    if blueprint_len >= MAX_SURVEY_SUMMARY_CHARS {
+        return trimmed.chars().take(MAX_SURVEY_SUMMARY_CHARS).collect();
+    }
+    let prefix_len = MAX_SURVEY_SUMMARY_CHARS.saturating_sub(blueprint_len + 1);
+    let prefix: String = trimmed[..start].chars().take(prefix_len).collect();
+    format!("{prefix}\n{blueprint}")
 }
 
 /// Computes the durable fingerprint used to decide whether a project survey is stale.
 ///
-/// The fingerprint tracks `HEAD` so uncommitted user drafts in the base checkout
-/// do not force a full re-survey before Hive can resume evolution in an isolated
-/// worktree.
+    /// The fingerprint tracks `HEAD` so uncommitted user drafts in the base checkout
+    /// do not force a full re-survey before Hive can resume evolution in an isolated
+    /// worktree.
 fn compute_project_fingerprint(root: &Path) -> Option<String> {
-    let commit = git_output(root, &["rev-parse", "HEAD"])?;
-    let trimmed = commit.trim();
-    if trimmed.is_empty() {
-        return None;
+    if let Some(commit) = git_output(root, &["rev-parse", "HEAD"]) {
+        let trimmed = commit.trim();
+        if !trimmed.is_empty() {
+            return Some(format!(
+                "{:032x}",
+                crate::city_map::fnv1a_128(trimmed.as_bytes())
+            ));
+        }
     }
+    let fingerprint = crate::city_map::repository_fingerprint(root).ok()?;
+    let bytes = serde_json::to_vec(&fingerprint).ok()?;
     Some(format!(
         "{:032x}",
-        crate::city_map::fnv1a_128(trimmed.as_bytes())
+        crate::city_map::fnv1a_128(&bytes)
     ))
 }
 
@@ -2878,6 +2941,10 @@ mod tests {
             records.insert(key, record.clone());
             Ok(())
         }
+
+        fn city_is_built(&self, record: &ProjectSurveyRecord) -> Result<bool, String> {
+            Ok(crate::city_map::parse_hive_city_blueprint(&record.summary).is_some())
+        }
     }
 
     struct FakeProbe {
@@ -2957,6 +3024,7 @@ mod tests {
             proactive_evolution_enabled: false,
             project_fingerprint: None,
             initial_survey_required: false,
+            city_built: true,
             survey_summary: None,
             roadmap_items: Vec::new(),
             selected_provider: Some("literouter".to_owned()),
@@ -3309,6 +3377,13 @@ mod tests {
         );
 
         report.initial_survey_required = false;
+        report.city_built = false;
+        assert_eq!(
+            decide(&report, 1_700_000_000_000),
+            ObservationDecision::WaitingForCityBuild
+        );
+
+        report.city_built = true;
         assert_eq!(
             decide(&report, 1_700_000_000_000),
             ObservationDecision::Evolve { items: Vec::new() }
@@ -3862,6 +3937,7 @@ mod tests {
             .project_fingerprint
             .clone()
             .expect("project fingerprint");
+        let survey_summary = "Карта проекта\n<hive_city_blueprint>{\"schema_version\":1,\"modules\":[{\"path\":\".\",\"name\":\"Приложение\",\"kind\":\"service\"}],\"edges\":[]}</hive_city_blueprint>";
 
         probe.mark_initial_survey_dispatched("survey-task", Some(&repo_path), Some(&fingerprint));
         journal.record_event(
@@ -3871,34 +3947,33 @@ mod tests {
                 "task_id": "survey-task",
                 "TaskCompleted": {
                     "task_id": "survey-task",
-                    "final_message": "Карта проекта",
+                    "final_message": survey_summary,
                 },
             }),
         );
 
         let report = probe.observe().await.expect("observe after survey");
         assert!(!report.initial_survey_required);
-        assert_eq!(report.survey_summary.as_deref(), Some("Карта проекта"));
+        assert_eq!(report.survey_summary.as_deref(), Some(survey_summary));
         let stored = store
             .load(&repo_path)
             .expect("load survey")
             .expect("stored survey");
-        assert_eq!(stored.summary, "Карта проекта");
+        assert_eq!(stored.summary, survey_summary);
         assert_eq!(stored.fingerprint, fingerprint);
 
         // A second unchanged cycle reuses the durable record instead of re-studying.
         let report = probe.observe().await.expect("observe unchanged project");
         assert!(!report.initial_survey_required);
-        assert_eq!(report.survey_summary.as_deref(), Some("Карта проекта"));
+        assert_eq!(report.survey_summary.as_deref(), Some(survey_summary));
 
         // Uncommitted drafts in the base checkout must not force a re-survey.
         std::fs::write(repo_dir.join("draft.txt"), "local draft\n").expect("write draft");
         let report = probe.observe().await.expect("observe dirty project");
         assert!(!report.initial_survey_required);
-        assert_eq!(report.survey_summary.as_deref(), Some("Карта проекта"));
+        assert_eq!(report.survey_summary.as_deref(), Some(survey_summary));
 
-        // A new commit on main must not reset Hive back into read-only survey mode
-        // when a valid survey already exists.
+        // A new project revision needs an updated architecture and city plan.
         assert!(std::process::Command::new("git")
             .args(["-C", &repo_path, "add", "draft.txt"])
             .status()
@@ -3910,8 +3985,8 @@ mod tests {
             .expect("git commit")
             .success());
         let report = probe.observe().await.expect("observe after new commit");
-        assert!(!report.initial_survey_required);
-        assert_eq!(report.survey_summary.as_deref(), Some("Карта проекта"));
+        assert!(report.initial_survey_required);
+        assert_eq!(report.survey_summary.as_deref(), Some(survey_summary));
     }
 
     #[tokio::test]
@@ -4255,11 +4330,42 @@ mod tests {
         assert!(prompt.contains("Полностью изучи проект и построй город Улья"));
         assert!(prompt.contains("hive_register_role"));
         assert!(prompt.contains("hive_delegate_agent") || prompt.contains("researcher"));
-        assert!(prompt.contains("Отчёт будет сохранён"));
+        assert!(prompt.contains("встроенному `architect`"));
+        assert!(prompt.contains("<hive_city_blueprint>"));
+        assert!(prompt.contains("Город строится по утверждённому JSON-блоку"));
 
         let updated = initial_survey_prompt(Some("Предыдущая карта"));
         assert!(updated.contains("Предыдущая карта"));
         assert!(updated.contains("не изучая всё заново"));
+    }
+
+    #[test]
+    fn bounded_survey_summary_preserves_the_city_blueprint_block() {
+        let summary = format!(
+            "{}\n<hive_city_blueprint>{{\"schema_version\":1,\"modules\":[{{\"path\":\".\",\"name\":\"App\",\"kind\":\"service\"}}],\"edges\":[]}}</hive_city_blueprint>",
+            "описание ".repeat(MAX_SURVEY_SUMMARY_CHARS)
+        );
+
+        let bounded = bounded_survey_summary(&summary);
+
+        assert!(bounded.chars().count() <= MAX_SURVEY_SUMMARY_CHARS);
+        assert!(crate::city_map::parse_hive_city_blueprint(&bounded).is_some());
+    }
+
+    #[test]
+    fn non_git_workspace_fingerprint_tracks_project_structure() {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let root = directory.path();
+        std::fs::write(root.join("README.md"), "first\n").expect("write readme");
+
+        let first = compute_project_fingerprint(root).expect("fingerprint non-git project");
+        let unchanged = compute_project_fingerprint(root).expect("fingerprint unchanged project");
+        assert_eq!(first, unchanged);
+
+        std::fs::create_dir_all(root.join("src")).expect("create source directory");
+        std::fs::write(root.join("src/main.rs"), "fn main() {}\n").expect("write source");
+        let changed = compute_project_fingerprint(root).expect("fingerprint changed project");
+        assert_ne!(first, changed);
     }
 
     #[tokio::test]

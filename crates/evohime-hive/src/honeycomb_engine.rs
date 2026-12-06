@@ -11,7 +11,10 @@ use evohime_hive_contract::honeycomb::{
     HONEYCOMB_MIN_CITADEL_EXITS, HONEYCOMB_SECTOR_CAPACITY, HONEYCOMB_WORLD_SCHEMA_VERSION,
 };
 
-use crate::city_map::{scan_island, CityIslandRole, MAX_REPO_SCAN_DURATION};
+use crate::city_map::{
+    apply_hive_city_blueprint, fnv1a_128, scan_island, CityIslandRole, HiveCityBlueprint,
+    MAX_REPO_SCAN_DURATION,
+};
 use crate::honeycomb_db::{HiveDatabase, HiveDbError};
 
 /// Minimum cooldown between full project city remodel passes (5 minutes).
@@ -120,6 +123,7 @@ pub struct HoneycombEngine {
     world: HoneycombWorldState,
     last_remodel_at_ms: HashMap<String, i64>,
     last_structure_hashes: HashMap<String, String>,
+    last_blueprint_hashes: HashMap<String, String>,
     trip_arrivals_ms: HashMap<String, i64>,
     return_trip_ids: BTreeSet<String>,
     agent_last_active_ms: HashMap<String, i64>,
@@ -140,6 +144,7 @@ impl HoneycombEngine {
             world,
             last_remodel_at_ms: HashMap::new(),
             last_structure_hashes: HashMap::new(),
+            last_blueprint_hashes: HashMap::new(),
             trip_arrivals_ms: HashMap::new(),
             return_trip_ids: BTreeSet::new(),
             agent_last_active_ms: HashMap::new(),
@@ -1160,9 +1165,34 @@ impl HoneycombEngine {
         checkout_path: &Path,
         now_ms: i64,
     ) -> Result<bool, HiveDbError> {
-        if let Some(&last_ms) = self.last_remodel_at_ms.get(city_id) {
-            if now_ms.saturating_sub(last_ms) < REMODEL_COOLDOWN_MS {
-                return Ok(false);
+        self.remodel_city_from_checkout_with_blueprint(city_id, checkout_path, now_ms, None)
+    }
+
+    /// Scans a checkout and, when supplied, applies the validated Survey
+    /// blueprint authored by the Queen and architect role.
+    pub fn remodel_city_from_checkout_with_blueprint(
+        &mut self,
+        city_id: &str,
+        checkout_path: &Path,
+        now_ms: i64,
+        blueprint: Option<&HiveCityBlueprint>,
+    ) -> Result<bool, HiveDbError> {
+        let blueprint_fingerprint = match blueprint {
+            Some(design) => {
+                let bytes = serde_json::to_vec(design)?;
+                format!("{:032x}", fnv1a_128(&bytes))
+            }
+            None => "scanner".to_owned(),
+        };
+        let blueprint_changed = self
+            .last_blueprint_hashes
+            .get(city_id)
+            .is_some_and(|previous| previous != &blueprint_fingerprint);
+        if !blueprint_changed {
+            if let Some(&last_ms) = self.last_remodel_at_ms.get(city_id) {
+                if now_ms.saturating_sub(last_ms) < REMODEL_COOLDOWN_MS {
+                    return Ok(false);
+                }
             }
         }
 
@@ -1174,7 +1204,7 @@ impl HoneycombEngine {
         } else {
             CityIslandRole::Satellite
         };
-        let island = match scan_island(
+        let scanned_island = match scan_island(
             checkout_path,
             city_id.to_string(),
             &city.project_name,
@@ -1191,13 +1221,39 @@ impl HoneycombEngine {
                 return Ok(false);
             }
         };
+        let island = match blueprint {
+            Some(design) => match apply_hive_city_blueprint(scanned_island.clone(), design) {
+                Some(island) => island,
+                None => {
+                    tracing::warn!(city_id = %city_id, "invalid Survey city blueprint; using scanner map");
+                    scanned_island
+                }
+            },
+            None => scanned_island,
+        };
 
         if self.last_structure_hashes.get(city_id) == Some(&island.structure_hash) {
+            self.last_remodel_at_ms.insert(city_id.to_owned(), now_ms);
+            self.last_blueprint_hashes
+                .insert(city_id.to_owned(), blueprint_fingerprint);
             return Ok(false);
         }
 
         let mut modules = Vec::new();
-        for (idx, b) in island.buildings.iter().enumerate() {
+        let mut building_order: Vec<_> = island.buildings.iter().collect();
+        if let Some(design) = blueprint {
+            building_order.sort_by_key(|building| {
+                design
+                    .modules
+                    .iter()
+                    .position(|choice| {
+                        crate::city_map::canonical_path_string(&choice.path)
+                            == building.relative_path
+                    })
+                    .unwrap_or(usize::MAX)
+            });
+        }
+        for (idx, b) in building_order.into_iter().enumerate() {
             // Город растёт наружу без потолка колец: первые 6 модулей на кольце 2,
             // далее по 10 модулей на каждом следующем кольце.
             let ring: u16 = if idx < 6 {
@@ -1247,6 +1303,8 @@ impl HoneycombEngine {
         self.last_remodel_at_ms.insert(city_id.to_string(), now_ms);
         self.last_structure_hashes
             .insert(city_id.to_string(), island.structure_hash);
+        self.last_blueprint_hashes
+            .insert(city_id.to_string(), blueprint_fingerprint);
         self.recompute_intercity_layout();
         self.world.revision = self.world.revision.saturating_add(1);
         self.db.save_world_state(&self.world)?;

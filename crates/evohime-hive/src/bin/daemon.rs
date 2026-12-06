@@ -16,6 +16,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use evohime_desktop_ipc::{generated, session, transport};
 use evohime_hive::city_map::{
     assemble_snapshot, canonical_path_string, embedded_capital_island, offline_snapshot,
+    parse_hive_city_blueprint, HiveCityBlueprint,
     repository_fingerprint, resolve_repo_root, satellite_id_for, scan_island, unavailable_island,
     CityIsland, CityIslandRole, CityIslandSource, CityIslandUnavailableReason, HiveCityMapSnapshot,
     RepoFingerprint, CAPITAL_ISLAND_ID, MAX_REPO_SCAN_DURATION, MAX_SATELLITES,
@@ -2168,7 +2169,27 @@ impl HoneycombRuntime {
             }
         }
         for (city_id, path) in &project_paths {
-            let _ = guard.remodel_city_from_checkout(city_id, path, now_ms);
+            let project_id = settings.projects().iter().find(|project| {
+                evohime_hive::settings::paths_refer_to_same_repo(
+                    &path.to_string_lossy(),
+                    &project.path,
+                )
+            });
+            let blueprint = project_id
+                .and_then(|project| {
+                    guard
+                        .database()
+                        .load_project_survey_by_id(&project.project_id)
+                        .ok()
+                        .flatten()
+                })
+                .and_then(|record| parse_hive_city_blueprint(&record.summary));
+            let _ = guard.remodel_city_from_checkout_with_blueprint(
+                city_id,
+                path,
+                now_ms,
+                blueprint.as_ref(),
+            );
         }
 
         if hive_active && !waiting_for_limits {
@@ -2257,14 +2278,118 @@ impl ProjectSurveyStore for HoneycombRuntime {
     }
 
     fn save(&self, record: &ProjectSurveyRecord) -> Result<(), String> {
-        let guard = self
+        let mut guard = self
             .engine
             .lock()
             .map_err(|_| "hive_survey_store_lock_poisoned".to_owned())?;
+        let blueprint = parse_hive_city_blueprint(&record.summary)
+            .ok_or_else(|| "survey city blueprint is missing or invalid".to_owned())?;
+        let city_id = guard
+            .world()
+            .cities
+            .iter()
+            .find(|city| {
+                evohime_hive::settings::paths_refer_to_same_repo(
+                    &city.project_path,
+                    &record.workspace_path,
+                )
+            })
+            .map(|city| city.id.clone())
+            .ok_or_else(|| "survey project has no registered Honeycomb city".to_owned())?;
+        let _ = guard
+            .remodel_city_from_checkout_with_blueprint(
+                &city_id,
+                Path::new(&record.workspace_path),
+                record.updated_at_ms,
+                Some(&blueprint),
+            )
+            .map_err(|error| error.to_string())?;
+        let city = guard
+            .world()
+            .cities
+            .iter()
+            .find(|city| city.id == city_id)
+            .ok_or_else(|| "survey project city disappeared during build".to_owned())?;
+        if !city_matches_survey_blueprint(city, &blueprint) {
+            return Err("survey city blueprint has not been applied".to_owned());
+        }
         guard
             .database()
             .save_project_survey(record)
             .map_err(|error| error.to_string())
+    }
+
+    fn city_is_built(&self, record: &ProjectSurveyRecord) -> Result<bool, String> {
+        let Some(blueprint) = parse_hive_city_blueprint(&record.summary) else {
+            return Ok(false);
+        };
+        let guard = self
+            .engine
+            .lock()
+            .map_err(|_| "hive_survey_store_lock_poisoned".to_owned())?;
+        Ok(guard
+            .world()
+            .cities
+            .iter()
+            .find(|city| {
+                evohime_hive::settings::paths_refer_to_same_repo(
+                    &city.project_path,
+                    &record.workspace_path,
+                )
+            })
+            .is_some_and(|city| city_matches_survey_blueprint(city, &blueprint)))
+    }
+}
+
+fn city_matches_survey_blueprint(
+    city: &evohime_hive_contract::honeycomb::HoneycombCity,
+    blueprint: &HiveCityBlueprint,
+) -> bool {
+    if city.modules.len() != blueprint.modules.len() || city.edges.len() != blueprint.edges.len() {
+        return false;
+    }
+    let modules_match = city
+        .modules
+        .iter()
+        .zip(&blueprint.modules)
+        .all(|(module, choice)| {
+            module.relative_path == canonical_path_string(&choice.path)
+                && module.name == sanitize_blueprint_display_name(&choice.name)
+                && module.kind == choice.kind
+        });
+    if !modules_match {
+        return false;
+    }
+    let expected_edges: BTreeSet<(String, String, String)> = blueprint
+        .edges
+        .iter()
+        .map(|edge| {
+            (
+                format!("{}:mod:{}", city.id, canonical_path_string(&edge.from)),
+                format!("{}:mod:{}", city.id, canonical_path_string(&edge.to)),
+                edge.kind.clone(),
+            )
+        })
+        .collect();
+    let actual_edges: BTreeSet<(String, String, String)> = city
+        .edges
+        .iter()
+        .map(|edge| (edge.from_id.clone(), edge.to_id.clone(), edge.kind.clone()))
+        .collect();
+    actual_edges == expected_edges
+}
+
+fn sanitize_blueprint_display_name(raw: &str) -> String {
+    let value: String = raw
+        .chars()
+        .map(|ch| if ch.is_control() { ' ' } else { ch })
+        .take(128)
+        .collect();
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        "unnamed".to_owned()
+    } else {
+        trimmed.to_owned()
     }
 }
 
@@ -2667,6 +2792,45 @@ async fn run_observation_control_server(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn survey_city_gate_requires_the_approved_modules_to_be_present() {
+        let blueprint = parse_hive_city_blueprint(
+            r#"<hive_city_blueprint>{"schema_version":1,"modules":[{"path":".","name":"App","kind":"service"}],"edges":[]}</hive_city_blueprint>"#,
+        )
+        .expect("valid blueprint");
+        let mut city = evohime_hive_contract::honeycomb::HoneycombCity {
+            id: "city-repo-0".to_owned(),
+            project_path: "D:\\projects\\demo".to_owned(),
+            project_name: "demo".to_owned(),
+            is_primary: true,
+            has_queen_citadel: true,
+            queen_working: false,
+            citadel_exits_count: 1,
+            world_center_x: 0.0,
+            world_center_y: 0.0,
+            max_ring: 2,
+            sectors: Vec::new(),
+            modules: vec![evohime_hive_contract::honeycomb::HoneycombModuleNode {
+                id: "city-repo-0:mod:.".to_owned(),
+                city_id: "city-repo-0".to_owned(),
+                coord: evohime_hive_contract::honeycomb::HoneycombHexCoord { q: 0, r: 2 },
+                ring: 2,
+                name: "App".to_owned(),
+                kind: "service".to_owned(),
+                relative_path: ".".to_owned(),
+                file_count: 1,
+                line_count: 1,
+                language: "rust".to_owned(),
+                file_houses: Vec::new(),
+            }],
+            edges: Vec::new(),
+        };
+
+        assert!(city_matches_survey_blueprint(&city, &blueprint));
+        city.modules.clear();
+        assert!(!city_matches_survey_blueprint(&city, &blueprint));
+    }
 
     #[test]
     fn sync_rate_limits_from_payload_records_and_clears() {
