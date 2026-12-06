@@ -740,7 +740,7 @@ describe('hive dashboard', () => {
     expect(within(activity).getByText('Задача запущена ×2')).toBeTruthy()
     expect(within(activity).getByText('Задача завершена ×2')).toBeTruthy()
     expect(within(activity).getByText(/Ошибка инструмента read/)).toBeTruthy()
-    await userEvent.click(within(activity).getByRole('button', { name: 'Очистить' }))
+    await userEvent.click(within(activity).getAllByRole('button', { name: 'Очистить' })[0]!)
     expect(within(activity).queryByText(/Задача запущена/)).toBeNull()
     expect(within(activity).queryByText(/Задача завершена/)).toBeNull()
   })
