@@ -4,6 +4,8 @@
 //! starts it with fixed arguments inside a separate Job Object; the protocol
 //! below is intentionally pure and line-bounded for the first runtime slice.
 
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 use std::io::{self, BufRead, Write};
 
 use serde::{Deserialize, Serialize};
