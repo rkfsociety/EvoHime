@@ -449,7 +449,11 @@ async fn two_projects_snapshot_counters_isolation_and_removal_drain() {
         ),
     ] {
         journal
-            .record_audit(task, kind, &serde_json::to_vec(&payload).expect("activity payload"))
+            .record_audit(
+                task,
+                kind,
+                &serde_json::to_vec(&payload).expect("activity payload"),
+            )
             .await
             .expect("record activity");
     }
@@ -473,10 +477,19 @@ async fn two_projects_snapshot_counters_isolation_and_removal_drain() {
         Some(1)
     );
     assert_eq!(detail_a_json["active_agents"][0]["id"], "child-a-1");
-    assert_eq!(detail_a_json["history"]["periods"]["day"]["tasks_started"], 1);
+    assert_eq!(
+        detail_a_json["history"]["periods"]["day"]["tasks_started"],
+        1
+    );
     assert_eq!(detail_a_json["history"]["periods"]["day"]["read_calls"], 1);
-    assert_eq!(detail_a_json["history"]["periods"]["day"]["file_write_calls"], 1);
-    assert_eq!(detail_a_json["history"]["periods"]["day"]["files_targeted"], 1);
+    assert_eq!(
+        detail_a_json["history"]["periods"]["day"]["file_write_calls"],
+        1
+    );
+    assert_eq!(
+        detail_a_json["history"]["periods"]["day"]["files_targeted"],
+        1
+    );
 
     // Removing project A drains its active tasks without touching project B.
     let removed = bridge
