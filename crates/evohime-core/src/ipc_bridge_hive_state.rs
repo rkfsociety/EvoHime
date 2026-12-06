@@ -111,10 +111,13 @@ impl IpcBridge {
             .map_err(|serialization_error| serialization_error.to_string());
         }
         self.journal.save_hive_settings(&settings).await?;
+        self.notify_observation_settings_changed();
+        let hive_state_snapshot = self.hive_state_snapshot_with_options(true).await;
         serde_json::to_vec(&serde_json::json!({
             "accepted": true,
             "setting_key": "watched_repositories",
             "watched_repositories": settings.external_watched_repositories(),
+            "hive_state_snapshot": hive_state_snapshot,
             "error_code": "",
         }))
         .map_err(|error| error.to_string())

@@ -2545,6 +2545,7 @@ export function HiveDashboard({
         accepted?: boolean
         setting_key?: string
         watched_repositories?: readonly string[]
+        hive_state_snapshot?: Record<string, unknown>
         hive_provider_profile?: string | null
         hive_model?: string | null
         hive_fallback_provider_profile?: string | null
@@ -2565,6 +2566,9 @@ export function HiveDashboard({
       if (result.setting_key === 'watched_repositories') {
         if (Array.isArray(result.watched_repositories)) {
           setWatchedRepositories(result.watched_repositories)
+        }
+        if (result.accepted && result.hive_state_snapshot) {
+          setDirectHiveStateEvent({ payload: JSON.stringify(result.hive_state_snapshot) })
         }
         setWatchedReposError(result.accepted ? null : (result.error_code || 'Не удалось обновить список проектов.'))
         return
