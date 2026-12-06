@@ -144,6 +144,7 @@ export interface HiveCitySceneProps {
   readonly projectActiveAgentsCount?: number | undefined
   readonly onDispatchArrived?: ((dispatchId: string) => void) | undefined
   readonly oneShotDispatches?: boolean | undefined
+  readonly activeAgentsOnly?: boolean | undefined
 }
 
 type SelectedTarget =
@@ -311,7 +312,8 @@ export function HivePulseScene({
   activeAgents,
   projectActiveAgentsCount,
   onDispatchArrived,
-  oneShotDispatches = false
+  oneShotDispatches = false,
+  activeAgentsOnly = false
 }: HiveCitySceneProps): React.JSX.Element {
   const normalizedStatus = status.trim() || 'idle'
   const requestedMapAvailability = mapAvailabilityProp ?? (worldProp ? 'available' : 'loading')
@@ -328,7 +330,7 @@ export function HivePulseScene({
     [worldProp]
   )
 
-  const layout = useMemo<PulseLayout>(() => buildPulseLayout(world), [world])
+  const layout = useMemo<PulseLayout>(() => buildPulseLayout(world, activeAgentsOnly), [world, activeAgentsOnly])
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const containerRef = useRef<HTMLDivElement | null>(null)
@@ -714,7 +716,6 @@ export function HivePulseScene({
             (selectedRef.current?.kind === 'agent' && selectedRef.current.id === agent.id)
           if (showLabels) {
             drawAgentLabel(ctx, agent.x, agent.y - 25 / cam.zoom, agent.name, cam.zoom, color, 'name')
-            drawAgentLabel(ctx, agent.x, agent.y + 25 / cam.zoom, agent.sectorLabel, cam.zoom, color, 'role')
           }
           ctx.globalAlpha = dim
         }

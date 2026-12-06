@@ -3993,6 +3993,7 @@ export function HiveDashboard({
         <section className="hive-stage__departments" aria-label={translate('Департаменты улья')}>
           <HivePulseScene
             status={observationStatus}
+            activeAgentsOnly
             world={sceneWorld}
             mapAvailability={cityMapAvailability}
             queenWorking={queenWorking}

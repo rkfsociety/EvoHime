@@ -290,9 +290,9 @@ function fileDispatchesOf(world: HoneycombWorldState): readonly HoneycombPulseDi
  * у них активные файловые поездки; кластеры — в промежутках посередине
  * дуги своей группы. Гарантирует непересечение линий (см. шапку файла).
  */
-export function buildPrimaryPulseLayout(city: HoneycombCity, world: HoneycombWorldState): PulseCityLayout {
+export function buildPrimaryPulseLayout(city: HoneycombCity, world: HoneycombWorldState, activeAgentsOnly = false): PulseCityLayout {
   const flatAgents = city.sectors.flatMap((sector) =>
-    sector.agents.map((agent) => ({ agent, sectorLabel: sector.label }))
+    sector.agents.filter((agent) => !activeAgentsOnly || agent.busy).map((agent) => ({ agent, sectorLabel: sector.label }))
   )
 
   const groups = groupModulesIntoClusters(city)
@@ -304,6 +304,7 @@ export function buildPrimaryPulseLayout(city: HoneycombCity, world: HoneycombWor
   const moduleIndexByAgent = new Map<string, number>()
   for (const dispatch of fileDispatchesOf(world)) {
     if (dispatch.cityId !== city.id) continue
+    if (!flatAgents.some(({ agent }) => agent.id === dispatch.agentId)) continue
     if (accessByAgent.has(dispatch.agentId)) continue
     const module = resolveDispatchModule(city, dispatch)
     if (!module) continue
@@ -544,7 +545,7 @@ function shiftCityLayout(
  * Полная раскладка сцены: каждый проект — независимая песочница
  * со своей Королевой, агентами и кластерами, без связей между проектами.
  */
-export function buildPulseLayout(world: HoneycombWorldState): PulseLayout {
+export function buildPulseLayout(world: HoneycombWorldState, activeAgentsOnly = false): PulseLayout {
   if (world.cities.length === 0) {
     return {
       primary: {
@@ -577,7 +578,7 @@ export function buildPulseLayout(world: HoneycombWorldState): PulseLayout {
     return 0
   })
 
-  const localLayouts = orderedCities.map((city) => buildPrimaryPulseLayout(city, world))
+  const localLayouts = orderedCities.map((city) => buildPrimaryPulseLayout(city, world, activeAgentsOnly))
   if (localLayouts.length === 1) {
     return {
       primary: localLayouts[0]!,

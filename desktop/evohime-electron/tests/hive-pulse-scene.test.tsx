@@ -168,6 +168,37 @@ describe('HivePulseScene (2D Canvas, пульсы)', () => {
 })
 
 describe('pulse layout (кластеры без пересечений)', () => {
+  it('shows only working agents in the live layout and removes them after completion', () => {
+    const world = buildHoneycombStudioWorld({
+      stage: 'pipeline', paused: false, primaryProjectConfigured: true,
+      projectCount: 1, agentCount: 3, remodelSeed: 0
+    })
+    const city = world.cities[0]!
+    const agentIds = city.sectors.flatMap((sector) => sector.agents.map((agent) => agent.id))
+    const withOneActive = {
+      ...world,
+      cities: world.cities.map((item) => ({
+        ...item,
+        sectors: item.sectors.map((sector) => ({
+          ...sector,
+          agents: sector.agents.map((agent) => ({ ...agent, busy: agent.id === agentIds[0] }))
+        }))
+      }))
+    }
+    expect(buildPulseLayout(withOneActive, true).primary.agents.map((agent) => agent.id)).toEqual([agentIds[0]])
+    const completed = {
+      ...withOneActive,
+      cities: withOneActive.cities.map((item) => ({
+        ...item,
+        sectors: item.sectors.map((sector) => ({
+          ...sector, agents: sector.agents.map((agent) => ({ ...agent, busy: false }))
+        }))
+      }))
+    }
+    expect(buildPulseLayout(completed, true).primary.agents).toHaveLength(0)
+    expect(buildPulseLayout(withOneActive).primary.agents).toHaveLength(3)
+  })
+
   it('groups modules connected by dependency edges into one cluster', () => {
     const world = buildHoneycombStudioWorld({
       stage: 'pipeline',
