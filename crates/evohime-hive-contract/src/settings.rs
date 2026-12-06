@@ -943,9 +943,10 @@ impl HiveSettings {
         for raw_path in repos {
             let trimmed = raw_path.trim();
             if trimmed.is_empty()
-                || self.projects.iter().any(|project| {
-                    paths_refer_to_same_repo(&project.path, trimmed)
-                })
+                || self
+                    .projects
+                    .iter()
+                    .any(|project| paths_refer_to_same_repo(&project.path, trimmed))
                 || self.projects.len() >= MAX_HIVE_PROJECTS_HARD_LIMIT
             {
                 continue;
