@@ -133,12 +133,20 @@ pub fn spawn_workspace_index_maintenance(
     const RETENTION_MS: i64 = 90 * 24 * 60 * 60 * 1000;
     const MINIMUM_FREE_BYTES: u64 = 64 * 1024 * 1024;
     const CHECK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+    const INITIAL_INDEX_CHECK: std::time::Duration = std::time::Duration::from_secs(30);
 
     tokio::spawn(async move {
         let mut compaction_failures = 0u8;
         let mut compaction_suppressed = false;
+        let mut index_separation_finished = false;
+        let mut separation_failures = 0u8;
         loop {
-            tokio::time::sleep(CHECK_INTERVAL).await;
+            tokio::time::sleep(if index_separation_finished {
+                CHECK_INTERVAL
+            } else {
+                INITIAL_INDEX_CHECK
+            })
+            .await;
             if coordinator.has_active_tasks().await {
                 continue;
             }
@@ -149,6 +157,56 @@ pub fn spawn_workspace_index_maintenance(
                 continue;
             };
             if coordinator.has_active_tasks().await {
+                continue;
+            }
+
+            if !index_separation_finished {
+                let pool = Arc::clone(&journal.database_pool);
+                let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                let worker_cancelled = Arc::clone(&cancelled);
+                let mut worker = tokio::task::spawn_blocking(move || {
+                    let _pool_maintenance = pool_maintenance;
+                    let mut database = database;
+                    let started = std::time::Instant::now();
+                    let result = database.separate_workspace_index_with_cancel(worker_cancelled);
+                    pool.invalidate();
+                    tracing::info!(
+                        elapsed_ms = started.elapsed().as_millis() as u64,
+                        "workspace index separation attempt completed"
+                    );
+                    result
+                });
+                let result = loop {
+                    tokio::select! {
+                        result = &mut worker => break result,
+                        () = tokio::time::sleep(std::time::Duration::from_secs(1)) => {
+                            if coordinator.has_active_tasks().await {
+                                cancelled.store(true, std::sync::atomic::Ordering::Relaxed);
+                            }
+                        }
+                    }
+                };
+                match result {
+                    Ok(Ok(())) => index_separation_finished = true,
+                    Ok(Err(error))
+                        if cancelled.load(std::sync::atomic::Ordering::Relaxed)
+                            && workspace_separation_was_cancelled(&error) =>
+                    {
+                        tracing::info!("workspace index separation deferred for active work");
+                    }
+                    Ok(Err(error)) => {
+                        separation_failures = separation_failures.saturating_add(1);
+                        tracing::warn!(%error, "workspace index separation failed");
+                    }
+                    Err(error) => {
+                        separation_failures = separation_failures.saturating_add(1);
+                        tracing::warn!(%error, "workspace index separation worker failed");
+                    }
+                }
+                if separation_failures >= 3 {
+                    index_separation_finished = true;
+                    tracing::warn!("workspace index separation paused after three failed attempts");
+                }
                 continue;
             }
 
@@ -240,4 +298,16 @@ pub fn spawn_workspace_index_maintenance(
             }
         }
     })
+}
+
+fn workspace_separation_was_cancelled(error: &evohime_local_storage::StorageError) -> bool {
+    match error {
+        evohime_local_storage::StorageError::InvalidInput(message) => {
+            message == "workspace index separation cancelled"
+        }
+        evohime_local_storage::StorageError::Sqlite(rusqlite::Error::SqliteFailure(error, _)) => {
+            error.code == rusqlite::ErrorCode::OperationInterrupted
+        }
+        _ => false,
+    }
 }

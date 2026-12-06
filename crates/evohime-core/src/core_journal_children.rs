@@ -529,7 +529,7 @@ impl evohime_hive_contract::HiveJournalProvider for EventJournal {
             else {
                 return (0, 0);
             };
-            let Ok(lease) = self.checkout_read_database() else {
+            let Ok(lease) = self.checkout_read_database().await else {
                 return (0, 0);
             };
             let Some(database) = lease.database() else {

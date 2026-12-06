@@ -10,10 +10,15 @@ fn record_workspace_index_usage(
 }
 
 impl EventJournal {
-    pub(crate) fn checkout_read_database(
+    pub(crate) async fn checkout_read_database(
         &self,
     ) -> Result<crate::core_journal::PreparedDatabaseLease, StorageError> {
-        self.database_pool.checkout()
+        let pool = Arc::clone(&self.database_pool);
+        tokio::task::spawn_blocking(move || pool.checkout())
+            .await
+            .map_err(|error| {
+                StorageError::InvalidInput(format!("database checkout worker failed: {error}"))
+            })?
     }
 
     /// Opens the Core event journal and separate settings database.
@@ -305,6 +310,7 @@ impl EventJournal {
     ) -> Result<crate::workspace_rag::IndexStatus, crate::workspace_rag::RagError> {
         let lease = self
             .checkout_read_database()
+            .await
             .map_err(|error| crate::workspace_rag::RagError::InvalidConfig(error.to_string()))?;
         let database = lease.database().ok_or_else(|| {
             crate::workspace_rag::RagError::InvalidConfig("journal read lease is empty".into())
@@ -503,6 +509,7 @@ impl EventJournal {
     ) -> Result<bool, crate::workspace_rag::RagError> {
         let lease = self
             .checkout_read_database()
+            .await
             .map_err(|error| crate::workspace_rag::RagError::InvalidConfig(error.to_string()))?;
         let database = lease.database().ok_or_else(|| {
             crate::workspace_rag::RagError::InvalidConfig("journal read lease is empty".into())
@@ -617,6 +624,58 @@ impl EventJournal {
 #[cfg(test)]
 mod workspace_index_bootstrap_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn separated_index_is_visible_to_new_pool_connections() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let journal = EventJournal::open(directory.path().join("journal.db")).expect("journal");
+        let guard = journal
+            .database_pool
+            .try_begin_maintenance()
+            .expect("pool idle");
+        {
+            let mut database = journal.database.lock().await;
+            database
+                .separate_workspace_index()
+                .expect("index separates");
+            journal.database_pool.invalidate();
+        }
+        drop(guard);
+        let lease = journal.checkout_read_database().await.expect("new reader");
+        let database = lease.database().expect("reader exists");
+        let attached: bool = database
+            .connection()
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_database_list WHERE name='workspace_index')",
+                [],
+                |row| row.get(0),
+            )
+            .expect("attached databases queried");
+        assert!(attached);
+    }
+
+    #[tokio::test]
+    async fn restore_refuses_to_swap_while_a_reader_is_active() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let journal = EventJournal::open(directory.path().join("journal.db")).expect("journal");
+        let lease = journal
+            .checkout_read_database()
+            .await
+            .expect("active reader");
+        let safety = directory.path().join("safety.evohime");
+        let error = journal
+            .restore_database(
+                directory.path().join("unused.evohime"),
+                &safety,
+                "test",
+                |_| {},
+            )
+            .await
+            .expect_err("restore must wait for readers");
+        assert!(error.to_string().contains("idle readers"));
+        assert!(!safety.exists());
+        drop(lease);
+    }
 
     #[tokio::test]
     async fn first_workspace_use_publishes_one_index_and_reuses_it() {

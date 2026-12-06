@@ -313,6 +313,8 @@ pub mod workflow_package_store;
 pub mod workflow_store;
 /// Persistence for workspace bootstrap manifests.
 pub mod workspace_bootstrap_manifest_store;
+/// Separate database for workspace search indexes.
+pub mod workspace_index_database;
 /// Retention and usage tracking for rebuildable workspace search indexes.
 pub mod workspace_index_usage_store;
 /// Persistence for workspace sets.

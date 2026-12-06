@@ -12,7 +12,7 @@ impl EventJournal {
         event_types: &[&str],
         limit: usize,
     ) -> Result<Vec<EventRecord>, StorageError> {
-        let lease = self.checkout_read_database()?;
+        let lease = self.checkout_read_database().await?;
         let database = lease
             .database()
             .ok_or_else(|| StorageError::InvalidInput("journal read lease is empty".into()))?;
@@ -486,7 +486,7 @@ impl EventJournal {
         after_sequence: i64,
         limit: usize,
     ) -> Result<Vec<EventRecord>, StorageError> {
-        let lease = self.checkout_read_database()?;
+        let lease = self.checkout_read_database().await?;
         let database = lease
             .database()
             .ok_or_else(|| StorageError::InvalidInput("journal read lease is empty".into()))?;
@@ -500,7 +500,7 @@ impl EventJournal {
         event_types: &[&str],
         limit: usize,
     ) -> Result<Vec<EventRecord>, StorageError> {
-        let lease = self.checkout_read_database()?;
+        let lease = self.checkout_read_database().await?;
         let database = lease
             .database()
             .ok_or_else(|| StorageError::InvalidInput("journal read lease is empty".into()))?;
@@ -509,7 +509,7 @@ impl EventJournal {
 
     /// Highest recorded sequence; zero when nothing has been journalled yet.
     pub async fn latest_sequence(&self) -> i64 {
-        let Ok(lease) = self.checkout_read_database() else {
+        let Ok(lease) = self.checkout_read_database().await else {
             return 0;
         };
         lease
@@ -540,7 +540,7 @@ impl EventJournal {
     ) -> Result<DurableReplayBatch, StorageError> {
         const MAX_DURABLE_REPLAY_EVENTS: usize = 512;
         let (records, earliest_retained) = {
-            let lease = self.checkout_read_database()?;
+            let lease = self.checkout_read_database().await?;
             let database = lease
                 .database()
                 .ok_or_else(|| StorageError::InvalidInput("journal read lease is empty".into()))?;
@@ -570,7 +570,7 @@ impl EventJournal {
     ///
     /// Returns [`StorageError`] if a read lease or query fails.
     pub async fn review_history(&self, limit: usize) -> Result<Vec<EventRecord>, StorageError> {
-        let lease = self.checkout_read_database()?;
+        let lease = self.checkout_read_database().await?;
         let database = lease
             .database()
             .ok_or_else(|| StorageError::InvalidInput("journal read lease is empty".into()))?;
@@ -667,6 +667,11 @@ impl EventJournal {
         let safety_path = safety_path.as_ref().to_owned();
         let app_version = app_version.to_owned();
         let mut database = Arc::clone(&self.database).lock_owned().await;
+        let _pool_maintenance = self.database_pool.try_begin_maintenance().ok_or_else(|| {
+            StorageError::InvalidInput(
+                "database restore requires idle readers and index workers".into(),
+            )
+        })?;
         let result = tokio::task::spawn_blocking(move || {
             database.restore_backup(backup_path, safety_path, &app_version, progress)
         })
@@ -697,6 +702,11 @@ impl EventJournal {
         let safety_path = safety_path.as_ref().to_owned();
         let app_version = app_version.to_owned();
         let mut database = Arc::clone(&self.database).lock_owned().await;
+        let _pool_maintenance = self.database_pool.try_begin_maintenance().ok_or_else(|| {
+            StorageError::InvalidInput(
+                "database restore requires idle readers and index workers".into(),
+            )
+        })?;
         let result = tokio::task::spawn_blocking(move || {
             database.restore_backup_with_cancel(
                 backup_path,

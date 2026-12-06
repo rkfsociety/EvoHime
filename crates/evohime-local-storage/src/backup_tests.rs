@@ -37,14 +37,140 @@ fn oversized_backup_is_not_published() {
         checksum_sha256: "0".repeat(64),
         objects: Vec::new(),
         source_name: "events.db".into(),
+        backup_id: None,
+        index_size_bytes: None,
+        index_checksum_sha256: None,
     };
-    write_container(&staged, &payload, &manifest).expect("staged container writes");
+    write_container(&staged, &payload, None, &manifest, &mut || false)
+        .expect("staged container writes");
     assert!(matches!(
         publish_container(&staged, &destination),
         Err(StorageError::BackupTooLarge(_))
     ));
     assert!(!destination.exists());
     assert!(staged.exists());
+}
+
+#[test]
+fn publishing_never_overwrites_a_newly_existing_destination() {
+    let paths = paths("publish-race");
+    let database = LocalDatabase::open(&paths.0).expect("database opens");
+    database
+        .create_backup(&paths.1, "test", |_| {})
+        .expect("backup created");
+    fs::write(&paths.2, b"existing data").expect("destination created");
+    assert!(publish_container(&paths.1, &paths.2).is_err());
+    assert_eq!(
+        fs::read(&paths.2).expect("destination reads"),
+        b"existing data"
+    );
+    cleanup(&paths);
+}
+
+#[test]
+fn chunked_backup_rejects_wrong_identity_and_reordered_chunks() {
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let source = directory.path().join("source");
+    let protected = directory.path().join("protected");
+    let restored = directory.path().join("restored");
+    fs::write(&source, vec![7_u8; PROTECTION_CHUNK_BYTES + 32]).expect("source writes");
+    let id = uuid::Uuid::now_v7();
+    protect_file_chunked(&source, &protected, id, 0, &mut || false).expect("protection succeeds");
+    assert!(
+        unprotect_file_chunked(&protected, &restored, uuid::Uuid::now_v7(), 0, &mut || {
+            false
+        })
+        .is_err()
+    );
+    let bytes = fs::read(&protected).expect("protected payload reads");
+    let first_len = u32::from_le_bytes(bytes[..4].try_into().expect("length")) as usize + 4;
+    let mut reordered = bytes[first_len..].to_vec();
+    reordered.extend_from_slice(&bytes[..first_len]);
+    fs::write(&protected, reordered).expect("reordered payload writes");
+    assert!(unprotect_file_chunked(&protected, &restored, id, 0, &mut || false).is_err());
+}
+
+#[test]
+fn corrupt_separate_index_backup_does_not_replace_journal() {
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let path = directory.path().join("events.db");
+    let backup = directory.path().join("backup.evohime");
+    let safety = directory.path().join("safety.evohime");
+    let mut database = LocalDatabase::open(&path).expect("database opens");
+    database
+        .append_event("task", "example", b"kept")
+        .expect("event stored");
+    database
+        .separate_workspace_index()
+        .expect("index separates");
+    database
+        .create_backup(&backup, "test", |_| {})
+        .expect("backup created");
+    let mut bytes = fs::read(&backup).expect("backup reads");
+    let last = bytes.len() - 1;
+    bytes[last] ^= 1;
+    fs::write(&backup, bytes).expect("backup damaged");
+    assert!(database
+        .restore_backup(&backup, &safety, "test", |_| {})
+        .is_err());
+    assert!(!safety.exists());
+    assert_eq!(
+        database.latest_event_sequence().expect("journal readable"),
+        1
+    );
+}
+
+#[test]
+fn startup_recovers_journal_interrupted_between_swap_renames() {
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let path = directory.path().join("events.db");
+    let database = LocalDatabase::open(&path).expect("database opens");
+    database
+        .append_event("task", "example", b"kept")
+        .expect("event stored");
+    drop(database);
+    fs::write(restore_marker_path(&path), b"EVOHIME_RESTORE_SWAP_V1\n").expect("marker writes");
+    fs::rename(&path, restore_swap_path(&path)).expect("simulate interrupted rename");
+    let recovered = LocalDatabase::open(&path).expect("journal recovers");
+    assert_eq!(
+        recovered.latest_event_sequence().expect("events readable"),
+        1
+    );
+    assert!(!restore_marker_path(&path).exists());
+}
+
+#[test]
+fn startup_preserves_old_journal_after_interrupted_cleanup() {
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let path = directory.path().join("events.db");
+    drop(LocalDatabase::open(&path).expect("database opens"));
+    fs::copy(&path, restore_swap_path(&path)).expect("old journal retained");
+    fs::write(restore_marker_path(&path), b"EVOHIME_RESTORE_SWAP_V1\n").expect("marker writes");
+    let _database = LocalDatabase::open(&path).expect("journal recovers");
+    assert!(!restore_marker_path(&path).exists());
+    assert!(fs::read_dir(directory.path())
+        .expect("directory reads")
+        .filter_map(Result::ok)
+        .any(|entry| entry.file_name().to_string_lossy().contains(".recovered-")));
+}
+
+#[test]
+fn startup_does_not_interfere_with_active_restore() {
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let path = directory.path().join("events.db");
+    drop(LocalDatabase::open(&path).expect("database opens"));
+    let marker_path = restore_marker_path(&path);
+    fs::write(&marker_path, b"EVOHIME_RESTORE_SWAP_V1\n").expect("marker writes");
+    let marker = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&marker_path)
+        .expect("marker opens");
+    marker.try_lock().expect("restore owns marker");
+    assert!(LocalDatabase::open(&path).is_err());
+    assert!(marker_path.exists());
+    drop(marker);
+    LocalDatabase::open(&path).expect("startup resumes after restore");
 }
 
 #[test]

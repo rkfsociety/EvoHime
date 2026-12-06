@@ -36,6 +36,14 @@ pub enum DatabaseCompactionResult {
 /// the usage table is reconstructible, and a versioned migration would copy the full journal
 /// before updating a large local database.
 pub(crate) fn install_schema(connection: &Connection) -> Result<(), StorageError> {
+    let separated: bool = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM main.sqlite_master WHERE type='table' AND name='workspace_index_location')",
+        [],
+        |row| row.get(0),
+    )?;
+    if separated {
+        return Ok(());
+    }
     connection.execute_batch(
         "CREATE TABLE IF NOT EXISTS workspace_index_usage (
              workspace_key TEXT PRIMARY KEY NOT NULL,
@@ -195,7 +203,7 @@ impl LocalDatabase {
         Ok(summary)
     }
 
-    /// Rewrites the database when enough free pages are available, shrinking the on-disk file.
+    /// Rewrites each database with enough free pages, shrinking its on-disk file.
     ///
     /// Call only while the Core database and read pool are exclusively idle. `VACUUM` rebuilds
     /// the whole SQLite file, so callers should run it on a blocking worker.
@@ -207,23 +215,49 @@ impl LocalDatabase {
         &mut self,
         minimum_free_bytes: u64,
     ) -> Result<DatabaseCompactionResult, StorageError> {
-        let page_size: u64 = self
-            .connection
-            .pragma_query_value(None, "page_size", |row| row.get(0))?;
-        let free_pages: u64 =
-            self.connection
-                .pragma_query_value(None, "freelist_count", |row| row.get(0))?;
-        if page_size.saturating_mul(free_pages) < minimum_free_bytes {
-            return Ok(DatabaseCompactionResult::NotNeeded);
+        let attached: bool = self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_database_list WHERE name='workspace_index')",
+            [],
+            |row| row.get(0),
+        )?;
+        let mut result = DatabaseCompactionResult::NotNeeded;
+        for (page_sql, free_sql, checkpoint_sql, vacuum_sql) in [
+            (
+                "PRAGMA main.page_size",
+                "PRAGMA main.freelist_count",
+                "PRAGMA main.wal_checkpoint(TRUNCATE)",
+                "VACUUM main",
+            ),
+            (
+                "PRAGMA workspace_index.page_size",
+                "PRAGMA workspace_index.freelist_count",
+                "PRAGMA workspace_index.wal_checkpoint(TRUNCATE)",
+                "VACUUM workspace_index",
+            ),
+        ]
+        .into_iter()
+        .take(if attached { 2 } else { 1 })
+        {
+            let page_size: u64 = self.connection.query_row(page_sql, [], |row| row.get(0))?;
+            let free_pages: u64 = self.connection.query_row(free_sql, [], |row| row.get(0))?;
+            if free_pages == 0 || page_size.saturating_mul(free_pages) < minimum_free_bytes {
+                continue;
+            }
+            let busy: i64 = self
+                .connection
+                .query_row(checkpoint_sql, [], |row| row.get(0))?;
+            if busy != 0 {
+                if result == DatabaseCompactionResult::NotNeeded {
+                    result = DatabaseCompactionResult::Busy;
+                }
+                continue;
+            }
+            self.connection.execute_batch(vacuum_sql)?;
+            if result != DatabaseCompactionResult::Busy {
+                result = DatabaseCompactionResult::Compacted;
+            }
         }
-        let checkpoint_busy: i64 =
-            self.connection
-                .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))?;
-        if checkpoint_busy != 0 {
-            return Ok(DatabaseCompactionResult::Busy);
-        }
-        self.connection.execute_batch("VACUUM")?;
-        Ok(DatabaseCompactionResult::Compacted)
+        Ok(result)
     }
 }
 

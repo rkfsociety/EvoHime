@@ -22,8 +22,13 @@ use std::ptr;
 
 /// Version of the serialized SQLite backup container format.
 pub const BACKUP_FORMAT_VERSION: u32 = 1;
+/// Backup format carrying both the journal and the separate workspace index.
+pub const MULTI_DATABASE_BACKUP_FORMAT_VERSION: u32 = 2;
 /// Maximum accepted size of a complete backup container.
 pub const MAX_BACKUP_BYTES: u64 = 512 * 1024 * 1024;
+const MAX_MULTI_DATABASE_BACKUP_BYTES: u64 = 64 * 1024 * 1024 * 1024;
+const PROTECTION_CHUNK_BYTES: usize = 1024 * 1024;
+const MAX_PROTECTED_CHUNK_BYTES: usize = 2 * 1024 * 1024;
 const MAGIC: &[u8] = b"EVOHIME_SQLITE_BACKUP_V1\n";
 const MAX_MANIFEST_BYTES: u32 = 64 * 1024;
 const COPY_BUFFER_BYTES: usize = 64 * 1024;
@@ -119,6 +124,12 @@ struct BackupManifest {
     checksum_sha256: String,
     objects: Vec<BackupObjectSummary>,
     source_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    backup_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    index_size_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    index_checksum_sha256: Option<String>,
 }
 
 impl BackupManifest {
@@ -139,13 +150,27 @@ impl BackupManifest {
 
 struct ExtractedDatabase {
     path: PathBuf,
+    index_path: Option<PathBuf>,
     preview: BackupPreview,
+}
+
+struct StagedJournal(PathBuf);
+
+impl Drop for StagedJournal {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+        remove_sqlite_sidecars(&self.0);
+    }
 }
 
 impl Drop for ExtractedDatabase {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.path);
         remove_sqlite_sidecars(&self.path);
+        if let Some(path) = &self.index_path {
+            let _ = fs::remove_file(path);
+            remove_sqlite_sidecars(path);
+        }
     }
 }
 
@@ -193,15 +218,29 @@ impl LocalDatabase {
         checkpoint(&self.connection)?;
         let sqlite_path = temporary_sibling(destination, "sqlite");
         let protected_path = temporary_sibling(destination, "protected");
+        let index_path = temporary_sibling(destination, "index-sqlite");
+        let protected_index_path = temporary_sibling(destination, "index-protected");
         let container_path = temporary_sibling(destination, "container");
         let result = (|| {
             let objects = object_summary(&self.connection)?;
-            let _sqlite_size = online_backup(
+            let has_index: bool = self.connection.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_database_list WHERE name='workspace_index')",
+                [],
+                |row| row.get(0),
+            )?;
+            let sqlite_size = online_backup(
                 &self.connection,
+                "main",
                 &sqlite_path,
                 &mut progress,
                 &mut cancelled,
             )?;
+            if !has_index && sqlite_size > MAX_BACKUP_BYTES {
+                return Err(StorageError::BackupTooLarge(sqlite_size));
+            }
+            if has_index && sqlite_size >= MAX_MULTI_DATABASE_BACKUP_BYTES {
+                return Err(StorageError::BackupTooLarge(sqlite_size));
+            }
             report_progress(
                 &mut progress,
                 &mut cancelled,
@@ -213,13 +252,51 @@ impl LocalDatabase {
                 ),
             )?;
             validate_sqlite(&sqlite_path, self.schema_version()?)?;
+            if has_index {
+                let index_size = online_backup(
+                    &self.connection,
+                    "workspace_index",
+                    &index_path,
+                    &mut progress,
+                    &mut cancelled,
+                )?;
+                let combined_size = sqlite_size.saturating_add(index_size);
+                if combined_size >= MAX_MULTI_DATABASE_BACKUP_BYTES {
+                    return Err(StorageError::BackupTooLarge(combined_size));
+                }
+                validate_index_snapshot(&sqlite_path, &index_path)?;
+            }
             if cancelled() {
                 return Err(StorageError::BackupCancelled);
             }
-            let protected_size = protect_file(&sqlite_path, &protected_path)?;
-            let checksum = sha256_file(&protected_path)?;
+            let backup_id = has_index.then(uuid::Uuid::now_v7);
+            let protected_size = if let Some(id) = backup_id {
+                protect_file_chunked(&sqlite_path, &protected_path, id, 0, &mut cancelled)?
+            } else {
+                protect_file(&sqlite_path, &protected_path)?
+            };
+            let checksum = sha256_file(&protected_path, &mut cancelled)?;
+            let (index_size_bytes, index_checksum_sha256) = if let Some(id) = backup_id {
+                let size = protect_file_chunked(
+                    &index_path,
+                    &protected_index_path,
+                    id,
+                    1,
+                    &mut cancelled,
+                )?;
+                (
+                    Some(size),
+                    Some(sha256_file(&protected_index_path, &mut cancelled)?),
+                )
+            } else {
+                (None, None)
+            };
             let manifest = BackupManifest {
-                format_version: BACKUP_FORMAT_VERSION,
+                format_version: if has_index {
+                    MULTI_DATABASE_BACKUP_FORMAT_VERSION
+                } else {
+                    BACKUP_FORMAT_VERSION
+                },
                 app_version: bounded_text(app_version),
                 schema_version: self.schema_version()?,
                 created_at_unix_ms: now_unix_ms(),
@@ -227,6 +304,9 @@ impl LocalDatabase {
                 checksum_sha256: checksum,
                 objects,
                 source_name: file_name(self.path()),
+                backup_id: backup_id.map(|id| id.to_string()),
+                index_size_bytes,
+                index_checksum_sha256,
             };
             report_progress(
                 &mut progress,
@@ -238,7 +318,13 @@ impl LocalDatabase {
                     "writing backup container",
                 ),
             )?;
-            write_container(&container_path, &protected_path, &manifest)?;
+            write_container(
+                &container_path,
+                &protected_path,
+                has_index.then_some(protected_index_path.as_path()),
+                &manifest,
+                &mut cancelled,
+            )?;
             report_progress(
                 &mut progress,
                 &mut cancelled,
@@ -263,6 +349,9 @@ impl LocalDatabase {
         })();
         let _ = fs::remove_file(&sqlite_path);
         let _ = fs::remove_file(&protected_path);
+        let _ = fs::remove_file(&index_path);
+        let _ = fs::remove_file(&protected_index_path);
+        remove_sqlite_sidecars(&index_path);
         let _ = fs::remove_file(&container_path);
         result
     }
@@ -371,6 +460,7 @@ impl LocalDatabase {
         )?;
         self.create_backup_with_cancel(safety_backup_path, app_version, |_| {}, &mut cancelled)?;
 
+        let mut swapped = false;
         let restore_result = (|| {
             report_progress(
                 &mut progress,
@@ -385,7 +475,15 @@ impl LocalDatabase {
             if cancelled() {
                 return Err(StorageError::BackupCancelled);
             }
-            atomic_swap_database(self, &extracted.path, expected_schema)?;
+            materialize_restored_index(&extracted, self.path(), &mut cancelled)?;
+            let staged = stage_restored_journal(
+                &extracted.path,
+                self.path(),
+                expected_schema,
+                &mut cancelled,
+            )?;
+            atomic_swap_database(self, &staged.0, expected_schema)?;
+            swapped = true;
             report_progress(
                 &mut progress,
                 &mut cancelled,
@@ -413,7 +511,7 @@ impl LocalDatabase {
             })
         })();
 
-        if restore_result.is_err() {
+        if restore_result.is_err() && swapped {
             let rollback = rollback_from_safety(self, safety_backup_path);
             if let Err(error) = rollback {
                 return Err(StorageError::Backup(format!(
@@ -434,12 +532,30 @@ fn atomic_swap_database(
     expected_schema: u32,
 ) -> Result<(), StorageError> {
     let database_path = database.path().to_path_buf();
-    let old_path = database_path.with_file_name(format!(
-        ".{}.pre-swap-{}.db",
-        file_name(&database_path),
-        std::process::id()
-    ));
+    let old_path = restore_swap_path(&database_path);
+    let marker_path = restore_marker_path(&database_path);
     reject_existing_destination(&old_path)?;
+    checkpoint(&database.connection)?;
+    let marker_stage = temporary_sibling(&marker_path, "marker");
+    let mut marker = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&marker_stage)?;
+    let marker_result = (|| {
+        marker.try_lock().map_err(|error| {
+            StorageError::Backup(format!("cannot lock restore marker: {error}"))
+        })?;
+        marker.write_all(b"EVOHIME_RESTORE_SWAP_V1\n")?;
+        marker.sync_all()?;
+        install_replacement_without_overwrite(&marker_stage, &marker_path)?;
+        Ok::<(), StorageError>(())
+    })();
+    if let Err(error) = marker_result {
+        drop(marker);
+        let _ = fs::remove_file(&marker_stage);
+        return Err(error);
+    }
+    let _ = fs::remove_file(&marker_stage);
 
     let placeholder = Connection::open_in_memory()?;
     let current = std::mem::replace(&mut database.connection, placeholder);
@@ -448,15 +564,25 @@ fn atomic_swap_database(
 
     if let Err(error) = fs::rename(&database_path, &old_path) {
         database.connection = reopen_connection(&database_path)?;
+        database.attach_workspace_index()?;
+        drop(marker);
+        let _ = fs::remove_file(&marker_path);
         return Err(error.into());
     }
 
+    let mut replacement_installed = false;
     let swap_result = (|| {
-        fs::rename(replacement, &database_path)?;
+        install_replacement_without_overwrite(replacement, &database_path)?;
+        replacement_installed = true;
         let reopened = reopen_connection(&database_path)?;
         validate_sqlite_connection(&reopened, expected_schema)?;
         crate::workspace_index_usage_store::install_schema(&reopened)?;
-        database.connection = reopened;
+        let mut restored = LocalDatabase {
+            path: database_path.clone(),
+            connection: reopened,
+        };
+        restored.prepare_workspace_index_after_restore()?;
+        database.connection = restored.connection;
         // Cleanup is deliberately best-effort after the new connection has
         // been validated. A cleanup failure must not roll back a valid swap
         // and must never turn into data loss.
@@ -465,12 +591,96 @@ fn atomic_swap_database(
     })();
 
     if let Err(error) = swap_result {
-        let _ = fs::remove_file(&database_path);
-        remove_sqlite_sidecars(&database_path);
-        let _ = fs::rename(&old_path, &database_path);
+        if replacement_installed {
+            fs::remove_file(&database_path)?;
+            remove_sqlite_sidecars(&database_path);
+        } else if database_path.try_exists()? {
+            return Err(StorageError::Backup(
+                "restore destination appeared during swap; prior journal was preserved".into(),
+            ));
+        }
+        fs::rename(&old_path, &database_path)?;
         database.connection = reopen_connection(&database_path)?;
+        database.attach_workspace_index()?;
+        drop(marker);
+        let _ = fs::remove_file(&marker_path);
         return Err(error);
     }
+    drop(marker);
+    if matches!(old_path.try_exists(), Ok(false)) {
+        let _ = fs::remove_file(&marker_path);
+    }
+    Ok(())
+}
+
+fn install_replacement_without_overwrite(
+    source: &Path,
+    destination: &Path,
+) -> Result<(), StorageError> {
+    #[cfg(windows)]
+    fs::rename(source, destination)?;
+    #[cfg(not(windows))]
+    fs::hard_link(source, destination)?;
+    Ok(())
+}
+
+fn restore_swap_path(path: &Path) -> PathBuf {
+    path.with_file_name(format!(".{}.pre-swap.db", file_name(path)))
+}
+
+fn restore_marker_path(path: &Path) -> PathBuf {
+    path.with_file_name(format!(".{}.restore-in-progress", file_name(path)))
+}
+
+/// Recovers the old journal when a process stopped during a database swap.
+pub(crate) fn recover_interrupted_swap(path: &Path) -> Result<(), StorageError> {
+    let marker = restore_marker_path(path);
+    if !marker.try_exists()? {
+        return Ok(());
+    }
+    let mut marker_file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&marker)?;
+    marker_file
+        .try_lock()
+        .map_err(|error| StorageError::Backup(format!("restore is active: {error}")))?;
+    let mut marker_contents = Vec::new();
+    std::io::Read::take(&mut marker_file, 64).read_to_end(&mut marker_contents)?;
+    if marker_contents != b"EVOHIME_RESTORE_SWAP_V1\n" {
+        return Err(StorageError::Backup(
+            "invalid restore recovery marker".into(),
+        ));
+    }
+    let old = restore_swap_path(path);
+    let old_exists = old.try_exists()?;
+    let journal_exists = path.try_exists()?;
+    if old_exists && !journal_exists {
+        fs::rename(&old, path)?;
+    } else if old_exists {
+        let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let version: u32 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        let integrity: String = connection.query_row("PRAGMA quick_check", [], |row| row.get(0))?;
+        if version != crate::SCHEMA_VERSION || integrity != "ok" {
+            return Err(StorageError::Backup(
+                "interrupted restore requires recovery from the preserved journal".into(),
+            ));
+        }
+        let database = LocalDatabase {
+            path: path.to_path_buf(),
+            connection,
+        };
+        database.attach_workspace_index()?;
+        drop(database);
+        let archived = path.with_file_name(format!(
+            ".{}.recovered-{}.db",
+            file_name(path),
+            uuid::Uuid::now_v7()
+        ));
+        fs::rename(&old, archived)?;
+    }
+    drop(marker_file);
+    fs::remove_file(marker)?;
     Ok(())
 }
 
@@ -483,12 +693,13 @@ fn reopen_connection(path: &Path) -> Result<Connection, StorageError> {
 
 fn online_backup(
     source: &Connection,
+    source_name: &str,
     destination: &Path,
     progress: &mut impl FnMut(BackupProgress),
     cancelled: &mut impl FnMut() -> bool,
 ) -> Result<u64, StorageError> {
     let mut destination_connection = Connection::open(destination)?;
-    let backup = Backup::new(source, &mut destination_connection)?;
+    let backup = Backup::new_with_names(source, source_name, &mut destination_connection, "main")?;
     loop {
         let step = backup.step(16)?;
         let current = backup.progress();
@@ -544,54 +755,104 @@ fn extract_database(
     )?;
     let extracted_path = temporary_sibling(backup_path, "restore");
     let encrypted_path = temporary_sibling(backup_path, "encrypted");
+    let extracted_index_path = temporary_sibling(backup_path, "restore-index");
+    let encrypted_index_path = temporary_sibling(backup_path, "encrypted-index");
     let result = (|| {
         let mut file = BufReader::new(File::open(backup_path)?);
         skip_container_header(&mut file)?;
-        let mut output = BufWriter::new(File::create(&encrypted_path)?);
-        let mut remaining = manifest.database_size_bytes;
-        let mut hasher = Sha256::new();
-        let mut buffer = vec![0_u8; COPY_BUFFER_BYTES];
-        while remaining > 0 {
-            if cancelled() {
-                return Err(StorageError::BackupCancelled);
-            }
-            let wanted = remaining.min(buffer.len() as u64) as usize;
-            let read = file.read(&mut buffer[..wanted])?;
-            if read == 0 {
-                return Err(StorageError::BackupFormat(
-                    "backup ended before database payload".into(),
-                ));
-            }
-            output.write_all(&buffer[..read])?;
-            hasher.update(&buffer[..read]);
-            remaining -= read as u64;
+        copy_protected_segment(
+            &mut file,
+            &encrypted_path,
+            manifest.database_size_bytes,
+            &manifest.checksum_sha256,
+            cancelled,
+        )?;
+        if let (Some(size), Some(checksum)) = (
+            manifest.index_size_bytes,
+            manifest.index_checksum_sha256.as_deref(),
+        ) {
+            copy_protected_segment(&mut file, &encrypted_index_path, size, checksum, cancelled)?;
         }
         if file.read(&mut [0_u8; 1])? != 0 {
             return Err(StorageError::BackupFormat(
                 "backup contains trailing bytes".into(),
             ));
         }
-        output.flush()?;
-        let observed = hex_digest(hasher.finalize());
-        if observed != manifest.checksum_sha256 {
-            return Err(StorageError::BackupChecksumMismatch {
-                expected: manifest.checksum_sha256.clone(),
-                actual: observed,
-            });
-        }
-        unprotect_file(&encrypted_path, &extracted_path)?;
+        let extracted_index =
+            if manifest.format_version == MULTI_DATABASE_BACKUP_FORMAT_VERSION {
+                let id =
+                    uuid::Uuid::parse_str(manifest.backup_id.as_deref().ok_or_else(|| {
+                        StorageError::BackupFormat("missing backup identity".into())
+                    })?)
+                    .map_err(|_| StorageError::BackupFormat("invalid backup identity".into()))?;
+                unprotect_file_chunked(&encrypted_path, &extracted_path, id, 0, cancelled)?;
+                unprotect_file_chunked(
+                    &encrypted_index_path,
+                    &extracted_index_path,
+                    id,
+                    1,
+                    cancelled,
+                )?;
+                Some(extracted_index_path.clone())
+            } else {
+                unprotect_file(&encrypted_path, &extracted_path)?;
+                None
+            };
         let _ = fs::remove_file(&encrypted_path);
+        let _ = fs::remove_file(&encrypted_index_path);
         validate_sqlite(&extracted_path, expected_schema)?;
+        if let Some(index) = &extracted_index {
+            validate_index_snapshot(&extracted_path, index)?;
+        }
         Ok(ExtractedDatabase {
             path: extracted_path.clone(),
+            index_path: extracted_index,
             preview: manifest.preview(container_size),
         })
     })();
     if result.is_err() {
         let _ = fs::remove_file(&extracted_path);
         let _ = fs::remove_file(&encrypted_path);
+        let _ = fs::remove_file(&extracted_index_path);
+        let _ = fs::remove_file(&encrypted_index_path);
     }
     result
+}
+
+fn copy_protected_segment(
+    input: &mut impl Read,
+    destination: &Path,
+    mut remaining: u64,
+    expected: &str,
+    cancelled: &mut impl FnMut() -> bool,
+) -> Result<(), StorageError> {
+    let mut output = BufWriter::new(File::create(destination)?);
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0_u8; COPY_BUFFER_BYTES];
+    while remaining > 0 {
+        if cancelled() {
+            return Err(StorageError::BackupCancelled);
+        }
+        let wanted = remaining.min(buffer.len() as u64) as usize;
+        let count = input.read(&mut buffer[..wanted])?;
+        if count == 0 {
+            return Err(StorageError::BackupFormat(
+                "backup ended before database payload".into(),
+            ));
+        }
+        output.write_all(&buffer[..count])?;
+        hasher.update(&buffer[..count]);
+        remaining -= count as u64;
+    }
+    output.flush()?;
+    let actual = hex_digest(hasher.finalize());
+    if actual != expected {
+        return Err(StorageError::BackupChecksumMismatch {
+            expected: expected.to_owned(),
+            actual,
+        });
+    }
+    Ok(())
 }
 
 fn protect_file(source: &Path, destination: &Path) -> Result<u64, StorageError> {
@@ -605,6 +866,100 @@ fn unprotect_file(source: &Path, destination: &Path) -> Result<(), StorageError>
     let input = fs::read(source)?;
     let plaintext = unprotect_bytes(&input)?;
     fs::write(destination, plaintext)?;
+    Ok(())
+}
+
+fn protect_file_chunked(
+    source: &Path,
+    destination: &Path,
+    backup_id: uuid::Uuid,
+    kind: u8,
+    cancelled: &mut impl FnMut() -> bool,
+) -> Result<u64, StorageError> {
+    let mut input = BufReader::new(File::open(source)?);
+    let mut output = BufWriter::new(File::create(destination)?);
+    let mut buffer = vec![0_u8; PROTECTION_CHUNK_BYTES];
+    let mut sequence = 0_u64;
+    loop {
+        if cancelled() {
+            return Err(StorageError::BackupCancelled);
+        }
+        let count = input.read(&mut buffer)?;
+        if count == 0 {
+            break;
+        }
+        let mut block = Vec::with_capacity(25 + count);
+        block.extend_from_slice(backup_id.as_bytes());
+        block.push(kind);
+        block.extend_from_slice(&sequence.to_le_bytes());
+        block.extend_from_slice(&buffer[..count]);
+        let protected = protect_bytes(&block)?;
+        if protected.is_empty() || protected.len() > MAX_PROTECTED_CHUNK_BYTES {
+            return Err(StorageError::BackupFormat(
+                "protected backup chunk is too large".into(),
+            ));
+        }
+        output.write_all(&(protected.len() as u32).to_le_bytes())?;
+        output.write_all(&protected)?;
+        sequence = sequence
+            .checked_add(1)
+            .ok_or_else(|| StorageError::BackupFormat("too many backup chunks".into()))?;
+    }
+    output.flush()?;
+    output.get_ref().sync_all()?;
+    Ok(fs::metadata(destination)?.len())
+}
+
+fn unprotect_file_chunked(
+    source: &Path,
+    destination: &Path,
+    backup_id: uuid::Uuid,
+    kind: u8,
+    cancelled: &mut impl FnMut() -> bool,
+) -> Result<(), StorageError> {
+    let mut input = BufReader::new(File::open(source)?);
+    let mut output = BufWriter::new(File::create(destination)?);
+    let mut sequence = 0_u64;
+    loop {
+        if cancelled() {
+            return Err(StorageError::BackupCancelled);
+        }
+        let mut length = [0_u8; 4];
+        if input.read(&mut length[..1])? == 0 {
+            break;
+        }
+        input.read_exact(&mut length[1..])?;
+        let size = u32::from_le_bytes(length) as usize;
+        if size == 0 || size > MAX_PROTECTED_CHUNK_BYTES {
+            return Err(StorageError::BackupFormat(
+                "invalid protected backup chunk size".into(),
+            ));
+        }
+        let mut protected = vec![0_u8; size];
+        input.read_exact(&mut protected)?;
+        let block = unprotect_bytes(&protected)?;
+        if block.len() <= 25
+            || block.len() > 25 + PROTECTION_CHUNK_BYTES
+            || &block[..16] != backup_id.as_bytes()
+            || block[16] != kind
+            || block[17..25] != sequence.to_le_bytes()
+        {
+            return Err(StorageError::BackupFormat(
+                "invalid protected backup chunk identity".into(),
+            ));
+        }
+        output.write_all(&block[25..])?;
+        sequence = sequence
+            .checked_add(1)
+            .ok_or_else(|| StorageError::BackupFormat("too many backup chunks".into()))?;
+    }
+    if sequence == 0 {
+        return Err(StorageError::BackupFormat(
+            "empty protected backup payload".into(),
+        ));
+    }
+    output.flush()?;
+    output.get_ref().sync_all()?;
     Ok(())
 }
 
@@ -717,7 +1072,100 @@ fn rollback_from_safety(
 ) -> Result<(), StorageError> {
     let schema = database.schema_version()?;
     let extracted = extract_database(safety_path, schema, &mut |_| {}, &mut || false)?;
-    atomic_swap_database(database, &extracted.path, schema)
+    materialize_restored_index(&extracted, database.path(), &mut || false)?;
+    let staged = stage_restored_journal(&extracted.path, database.path(), schema, &mut || false)?;
+    atomic_swap_database(database, &staged.0, schema)
+}
+
+fn stage_restored_journal(
+    source: &Path,
+    journal_path: &Path,
+    expected_schema: u32,
+    cancelled: &mut impl FnMut() -> bool,
+) -> Result<StagedJournal, StorageError> {
+    let path = temporary_sibling(journal_path, "restore-stage");
+    let file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)?;
+    let staged = StagedJournal(path);
+    let mut output = BufWriter::new(file);
+    let mut input = BufReader::new(File::open(source)?);
+    copy_with_cancel(&mut input, &mut output, cancelled)?;
+    output.flush()?;
+    output.get_ref().sync_all()?;
+    drop(output);
+    validate_sqlite(&staged.0, expected_schema)?;
+    Ok(staged)
+}
+
+fn materialize_restored_index(
+    extracted: &ExtractedDatabase,
+    journal_path: &Path,
+    cancelled: &mut impl FnMut() -> bool,
+) -> Result<(), StorageError> {
+    let Some(index_path) = extracted.index_path.as_ref() else {
+        return Ok(());
+    };
+    let file_name = format!("workspace-index-{}.db", uuid::Uuid::now_v7());
+    let destination = journal_path.with_file_name(&file_name);
+    {
+        let index = Connection::open(index_path)?;
+        if index.execute(
+            "UPDATE workspace_index_metadata SET file_name=?1 WHERE version=1",
+            [&file_name],
+        )? != 1
+        {
+            return Err(StorageError::BackupFormat(
+                "invalid workspace index identity".into(),
+            ));
+        }
+    }
+    {
+        let journal = Connection::open(&extracted.path)?;
+        if journal.execute(
+            "UPDATE workspace_index_location SET file_name=?1 WHERE id=1",
+            [&file_name],
+        )? != 1
+        {
+            return Err(StorageError::BackupFormat(
+                "invalid workspace index location".into(),
+            ));
+        }
+    }
+    validate_index_snapshot(&extracted.path, index_path)?;
+    let mut created = false;
+    let result = (|| {
+        let mut input = BufReader::new(File::open(index_path)?);
+        let file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&destination)?;
+        created = true;
+        let mut output = BufWriter::new(file);
+        let mut buffer = vec![0_u8; COPY_BUFFER_BYTES];
+        loop {
+            if cancelled() {
+                return Err(StorageError::BackupCancelled);
+            }
+            let count = input.read(&mut buffer)?;
+            if count == 0 {
+                break;
+            }
+            output.write_all(&buffer[..count])?;
+        }
+        output.flush()?;
+        output.get_ref().sync_all()?;
+        drop(output);
+        let connection = Connection::open(&destination)?;
+        connection.pragma_update(None, "journal_mode", "WAL")?;
+        Ok::<(), StorageError>(())
+    })();
+    if result.is_err() && created {
+        let _ = fs::remove_file(&destination);
+        remove_sqlite_sidecars(&destination);
+    }
+    result
 }
 
 fn report_progress(
@@ -737,7 +1185,7 @@ fn report_progress(
 
 fn read_manifest(path: &Path) -> Result<(BackupManifest, u64), StorageError> {
     let container_size = fs::metadata(path)?.len();
-    if container_size > MAX_BACKUP_BYTES {
+    if container_size > MAX_MULTI_DATABASE_BACKUP_BYTES {
         return Err(StorageError::BackupTooLarge(container_size));
     }
     let mut file = BufReader::new(File::open(path)?);
@@ -754,14 +1202,27 @@ fn read_manifest(path: &Path) -> Result<(BackupManifest, u64), StorageError> {
     }
     let mut bytes = vec![0_u8; manifest_len as usize];
     file.read_exact(&mut bytes)?;
-    let manifest = serde_json::from_slice(&bytes)?;
+    let manifest: BackupManifest = serde_json::from_slice(&bytes)?;
+    if manifest.format_version == BACKUP_FORMAT_VERSION && container_size > MAX_BACKUP_BYTES {
+        return Err(StorageError::BackupTooLarge(container_size));
+    }
+    validate_manifest(&manifest)?;
+    let expected_size = (MAGIC.len() as u64 + 4 + u64::from(manifest_len))
+        .checked_add(manifest.database_size_bytes)
+        .and_then(|size| size.checked_add(manifest.index_size_bytes.unwrap_or(0)))
+        .ok_or_else(|| StorageError::BackupFormat("backup size overflow".into()))?;
+    if expected_size != container_size {
+        return Err(StorageError::BackupFormat(
+            "backup size does not match manifest".into(),
+        ));
+    }
     Ok((manifest, container_size))
 }
 
 fn publish_container(path: &Path, destination: &Path) -> Result<(), StorageError> {
     let (manifest, _) = read_manifest(path)?;
     validate_manifest(&manifest)?;
-    fs::rename(path, destination)?;
+    install_replacement_without_overwrite(path, destination)?;
     Ok(())
 }
 
@@ -784,7 +1245,9 @@ fn skip_container_header(file: &mut impl Read) -> Result<(), StorageError> {
 fn write_container(
     destination: &Path,
     sqlite_path: &Path,
+    index_path: Option<&Path>,
     manifest: &BackupManifest,
+    cancelled: &mut impl FnMut() -> bool,
 ) -> Result<(), StorageError> {
     let manifest_bytes = serde_json::to_vec(manifest)?;
     if manifest_bytes.len() > MAX_MANIFEST_BYTES as usize {
@@ -795,15 +1258,75 @@ fn write_container(
     output.write_all(&(manifest_bytes.len() as u32).to_le_bytes())?;
     output.write_all(&manifest_bytes)?;
     let mut input = BufReader::new(File::open(sqlite_path)?);
-    io::copy(&mut input, &mut output)?;
+    copy_with_cancel(&mut input, &mut output, cancelled)?;
+    if let Some(path) = index_path {
+        let mut input = BufReader::new(File::open(path)?);
+        copy_with_cancel(&mut input, &mut output, cancelled)?;
+    }
     output.flush()?;
     output.get_ref().sync_all()?;
     Ok(())
 }
 
+fn copy_with_cancel(
+    input: &mut impl Read,
+    output: &mut impl Write,
+    cancelled: &mut impl FnMut() -> bool,
+) -> Result<(), StorageError> {
+    let mut buffer = vec![0_u8; COPY_BUFFER_BYTES];
+    loop {
+        if cancelled() {
+            return Err(StorageError::BackupCancelled);
+        }
+        let count = input.read(&mut buffer)?;
+        if count == 0 {
+            return Ok(());
+        }
+        output.write_all(&buffer[..count])?;
+    }
+}
+
 fn validate_sqlite(path: &Path, expected_schema: u32) -> Result<(), StorageError> {
     let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     validate_sqlite_connection(&connection, expected_schema)
+}
+
+fn validate_index_snapshot(journal_path: &Path, index_path: &Path) -> Result<(), StorageError> {
+    let journal = Connection::open_with_flags(journal_path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let expected: String = journal.query_row(
+        "SELECT file_name FROM workspace_index_location WHERE id=1",
+        [],
+        |row| row.get(0),
+    )?;
+    // Both arguments are private snapshots: FTS5 validates its own shadow
+    // structures through a control command that requires a writable connection.
+    let index = Connection::open(index_path)?;
+    let integrity: String = index.query_row("PRAGMA integrity_check", [], |row| row.get(0))?;
+    let valid: bool = index.query_row(
+        "SELECT EXISTS(SELECT 1 FROM workspace_index_metadata WHERE version=1 AND file_name=?1)",
+        [&expected],
+        |row| row.get(0),
+    )?;
+    if integrity != "ok" || !valid {
+        return Err(StorageError::BackupFormat(
+            "workspace index snapshot is invalid".into(),
+        ));
+    }
+    index.execute(
+        "INSERT INTO workspace_chunks_fts(workspace_chunks_fts) VALUES('integrity-check')",
+        [],
+    )?;
+    let broken_fk: bool = index.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pragma_foreign_key_check)",
+        [],
+        |row| row.get(0),
+    )?;
+    if broken_fk {
+        return Err(StorageError::BackupFormat(
+            "workspace index has invalid references".into(),
+        ));
+    }
+    Ok(())
 }
 
 fn validate_sqlite_connection(
@@ -827,14 +1350,55 @@ fn validate_sqlite_connection(
 }
 
 fn validate_manifest(manifest: &BackupManifest) -> Result<(), StorageError> {
-    if manifest.format_version != BACKUP_FORMAT_VERSION {
+    if manifest.format_version != BACKUP_FORMAT_VERSION
+        && manifest.format_version != MULTI_DATABASE_BACKUP_FORMAT_VERSION
+    {
         return Err(StorageError::BackupFormat(format!(
             "unsupported backup format version {}",
             manifest.format_version
         )));
     }
-    if manifest.database_size_bytes == 0 || manifest.database_size_bytes > MAX_BACKUP_BYTES {
+    let limit = if manifest.format_version == BACKUP_FORMAT_VERSION {
+        MAX_BACKUP_BYTES
+    } else {
+        MAX_MULTI_DATABASE_BACKUP_BYTES
+    };
+    if manifest.database_size_bytes == 0 || manifest.database_size_bytes > limit {
         return Err(StorageError::BackupTooLarge(manifest.database_size_bytes));
+    }
+    if manifest.format_version == MULTI_DATABASE_BACKUP_FORMAT_VERSION {
+        let id = manifest
+            .backup_id
+            .as_deref()
+            .ok_or_else(|| StorageError::BackupFormat("missing backup identity".into()))?;
+        uuid::Uuid::parse_str(id)
+            .map_err(|_| StorageError::BackupFormat("invalid backup identity".into()))?;
+        let size = manifest
+            .index_size_bytes
+            .ok_or_else(|| StorageError::BackupFormat("missing workspace index payload".into()))?;
+        let checksum = manifest
+            .index_checksum_sha256
+            .as_deref()
+            .ok_or_else(|| StorageError::BackupFormat("missing workspace index checksum".into()))?;
+        if size == 0
+            || manifest
+                .database_size_bytes
+                .checked_add(size)
+                .is_none_or(|total| total > limit)
+            || checksum.len() != 64
+            || !checksum.bytes().all(|byte| byte.is_ascii_hexdigit())
+        {
+            return Err(StorageError::BackupFormat(
+                "invalid workspace index metadata".into(),
+            ));
+        }
+    } else if manifest.backup_id.is_some()
+        || manifest.index_size_bytes.is_some()
+        || manifest.index_checksum_sha256.is_some()
+    {
+        return Err(StorageError::BackupFormat(
+            "unexpected index metadata in legacy backup".into(),
+        ));
     }
     if manifest.checksum_sha256.len() != 64
         || !manifest
@@ -863,18 +1427,24 @@ fn object_summary(connection: &Connection) -> Result<Vec<BackupObjectSummary>, S
 }
 
 fn checkpoint(connection: &Connection) -> Result<(), StorageError> {
-    let _: (i64, i64, i64) =
-        connection.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
+    let (busy, _, _): (i64, i64, i64) =
+        connection.query_row("PRAGMA main.wal_checkpoint(TRUNCATE)", [], |row| {
             Ok((row.get(0)?, row.get(1)?, row.get(2)?))
         })?;
+    if busy != 0 {
+        return Err(StorageError::Backup("database checkpoint is busy".into()));
+    }
     Ok(())
 }
 
-fn sha256_file(path: &Path) -> Result<String, StorageError> {
+fn sha256_file(path: &Path, cancelled: &mut impl FnMut() -> bool) -> Result<String, StorageError> {
     let mut input = BufReader::new(File::open(path)?);
     let mut hasher = Sha256::new();
     let mut buffer = vec![0_u8; COPY_BUFFER_BYTES];
     loop {
+        if cancelled() {
+            return Err(StorageError::BackupCancelled);
+        }
         let read = input.read(&mut buffer)?;
         if read == 0 {
             break;
@@ -924,13 +1494,7 @@ fn ensure_parent(path: &Path) -> Result<(), StorageError> {
 }
 
 fn temporary_sibling(path: &Path, suffix: &str) -> PathBuf {
-    let stamp = now_unix_ms();
-    let name = format!(
-        ".{}.{}.{}.partial",
-        file_name(path),
-        std::process::id(),
-        stamp
-    );
+    let name = format!(".{}.{}.partial", file_name(path), uuid::Uuid::now_v7());
     path.with_file_name(format!("{name}.{suffix}"))
 }
 

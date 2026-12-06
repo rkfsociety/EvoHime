@@ -69,7 +69,9 @@ impl LocalDatabase {
                 SCHEMA_VERSION
             )));
         }
-        Ok(Self { path, connection })
+        let database = Self { path, connection };
+        database.attach_workspace_index()?;
+        Ok(database)
     }
 
     pub(crate) fn open_internal(path: &Path, fail_migration: bool) -> Result<Self, StorageError> {
@@ -80,6 +82,7 @@ impl LocalDatabase {
         {
             fs::create_dir_all(parent)?;
         }
+        crate::backup::recover_interrupted_swap(&path)?;
         let existed = path.exists();
         let connection = Connection::open(&path)?;
         connection.pragma_update(None, "foreign_keys", true)?;
@@ -179,6 +182,8 @@ impl LocalDatabase {
             )?;
         }
         connection.pragma_update(None, "user_version", SCHEMA_VERSION)?;
-        Ok(Self { path, connection })
+        let database = Self { path, connection };
+        database.attach_workspace_index()?;
+        Ok(database)
     }
 }

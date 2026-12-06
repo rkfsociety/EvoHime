@@ -84,7 +84,7 @@ impl EventJournal {
         after_sequence: u64,
         limit: usize,
     ) -> Result<evohime_local_storage::domains::audit::ConversationEventPage, StorageError> {
-        let lease = self.checkout_read_database()?;
+        let lease = self.checkout_read_database().await?;
         let database = lease
             .database()
             .ok_or_else(|| StorageError::InvalidInput("journal read lease is empty".into()))?;
@@ -106,7 +106,7 @@ impl EventJournal {
         conversation_id: &str,
         before_sequence: u64,
     ) -> Result<Vec<evohime_model_gateway::providers::ChatMessage>, StorageError> {
-        let lease = self.checkout_read_database()?;
+        let lease = self.checkout_read_database().await?;
         let database = lease
             .database()
             .ok_or_else(|| StorageError::InvalidInput("journal read lease is empty".into()))?;
@@ -265,7 +265,7 @@ impl EventJournal {
         before_sequence: u64,
         limit: usize,
     ) -> Result<evohime_local_storage::domains::audit::ConversationEventPage, StorageError> {
-        let lease = self.checkout_read_database()?;
+        let lease = self.checkout_read_database().await?;
         let database = lease
             .database()
             .ok_or_else(|| StorageError::InvalidInput("journal read lease is empty".into()))?;
