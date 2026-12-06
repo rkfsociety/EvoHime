@@ -29,7 +29,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let resource_script = out_dir.join("evohime-icon.rc");
     let resource_file = out_dir.join("evohime-icon.res");
     let icon_path = icon_path.canonicalize()?;
-    let resource_source = format!("IDI_ICON1 ICON \"{}\"\n", icon_path.display());
+    let icon_path = icon_path.to_string_lossy();
+    let icon_path = icon_path
+        .strip_prefix("\\\\?\\")
+        .unwrap_or(icon_path.as_ref());
+    let escaped_icon_path = icon_path.replace('\\', "\\\\");
+    let resource_source = format!("IDI_ICON1 ICON \"{escaped_icon_path}\"\n");
     fs::write(&resource_script, resource_source)?;
 
     let status = Command::new("rc.exe")
