@@ -526,14 +526,11 @@ pub fn apply_hive_city_blueprint(
         {
             return None;
         }
-        let Some(mut building) = island
+        let mut building = island
             .buildings
             .iter()
             .find(|building| building.relative_path == normalized_path)
-            .cloned()
-        else {
-            return None;
-        };
+            .cloned()?;
         building.name = sanitize_schema_string(name);
         building.kind = kind;
         buildings.push(building);
