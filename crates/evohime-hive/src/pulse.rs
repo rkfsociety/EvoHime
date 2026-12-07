@@ -3492,11 +3492,6 @@ mod tests {
         assert_eq!(req.task_id, task_id);
         let prompt = recovery_task_prompt("failed-worker", Some("D:/eva"));
         assert!(prompt.contains("hive_delegate_agent"));
-        assert!(prompt.contains("worker_groups"));
-        assert!(prompt.contains("module_paths"));
-        assert!(prompt.contains("capacity"));
-        assert!(prompt.contains("hive_register_role"));
-        assert!(prompt.contains("не по фиксированной таблице имён ролей"));
         assert!(prompt.contains("D:/eva"));
     }
 

@@ -137,12 +137,15 @@ export function clusterAccessPath(
   const dx = target.x - cluster.x
   const dy = target.y - cluster.y
   const offsetLength = Math.hypot(dx, dy)
-  if (offsetLength > 1e-6) {
-    // Радиальный заход: к границе кластера на луче «центр кластера → модуль»,
-    // затем по этому лучу к кружку модуля.
+  const approachAngle = offsetLength > 1e-6 ? Math.atan2(dy, dx) : cluster.angle
+  const approachCount = 24
+  for (let index = 0; index < approachCount; index += 1) {
+    const angle = approachAngle + (index / approachCount) * Math.PI * 2
+    // Проверяем входы со всех сторон: у целевого модуля может быть свободен
+    // только один проход между соседними кружками внутри его кластера.
     const gate = pointOf(
-      cluster.x + (dx / offsetLength) * (cluster.radius + 12),
-      cluster.y + (dy / offsetLength) * (cluster.radius + 12)
+      cluster.x + Math.cos(angle) * (cluster.radius + 12),
+      cluster.y + Math.sin(angle) * (cluster.radius + 12)
     )
     candidates.push([pointOf(agent.x, agent.y), gate, pointOf(target.x, target.y)])
   }

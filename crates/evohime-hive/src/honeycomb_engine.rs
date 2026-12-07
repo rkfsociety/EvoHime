@@ -2023,7 +2023,7 @@ mod tests {
         assert!(!outbound.arrived);
         assert_eq!(engine.world().active_dispatches.len(), 1);
         let out_dispatch = &engine.world().active_dispatches[0];
-        assert_eq!(out_dispatch.role, "executor");
+        assert_eq!(out_dispatch.role, "researcher");
         assert_eq!(out_dispatch.pulse_kind, HoneycombPulseKind::Task);
         assert_eq!(out_dispatch.from_node_id, "city-0:citadel");
         let sector_id = out_dispatch.to_node_id.clone();
@@ -2038,7 +2038,7 @@ mod tests {
         assert!(!ret.arrived);
         assert_eq!(engine.world().active_dispatches.len(), 1);
         let ret_dispatch = &engine.world().active_dispatches[0];
-        assert_eq!(ret_dispatch.role, "executor");
+        assert_eq!(ret_dispatch.role, "researcher");
         assert_eq!(ret_dispatch.pulse_kind, HoneycombPulseKind::Report);
         assert_eq!(ret_dispatch.from_node_id, sector_id);
         assert_eq!(ret_dispatch.to_node_id, "city-0:citadel");
