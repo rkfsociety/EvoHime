@@ -280,6 +280,7 @@ describe('hive dashboard', () => {
     const [primaryCity, secondaryCity] = generatedWorld.cities
     expect(primaryCity).toBeDefined()
     expect(secondaryCity).toBeDefined()
+    expect(primaryCity?.modules.length).toBeGreaterThan(1)
     honeycombWorldResponse = {
       available: true,
       world: {
@@ -346,11 +347,11 @@ describe('hive dashboard', () => {
 
     const scene = await screen.findByTestId('hive-city-scene')
     await waitFor(() => expect(scene.getAttribute('data-city-id')).toBe(primaryCity?.id))
-    await waitFor(() => expect(scene.getAttribute('data-project-building-count')).toBe('1'))
+    await waitFor(() => expect(scene.getAttribute('data-project-building-count')).toBe(String(primaryCity?.modules.length)))
 
     await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Выбор проекта Улья' }), 'project-codexgui')
     await waitFor(() => expect(scene.getAttribute('data-city-id')).toBe(secondaryCity?.id))
-    expect(scene.getAttribute('data-project-building-count')).toBe('1')
+    expect(scene.getAttribute('data-project-building-count')).toBe(String(secondaryCity?.modules.length))
   })
 
   it('displays the latest Core project summary and changes the period', async () => {

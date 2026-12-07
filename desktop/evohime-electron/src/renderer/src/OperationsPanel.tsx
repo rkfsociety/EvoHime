@@ -4083,6 +4083,10 @@ export function HiveDashboard({
     })
     return syncedWorld
   }, [honeycombWorld, selectedHoneycombCity, selectedHiveActiveAgents, paused, proactiveEvolutionEnabled, queenTyping, waitingApproval])
+  const liveProjectMap = selectedProjectMap?.source === 'live_workspace'
+    && (selectedHoneycombCity?.modules.length ?? 0) === 0
+    ? selectedProjectMap
+    : null
 
   return (
     <section className="hive-console" aria-label={translate('Улей (Hive)')}>
@@ -4092,7 +4096,7 @@ export function HiveDashboard({
             status={observationStatus}
             activeAgentsOnly
             world={sceneWorld}
-            projectMap={selectedProjectMap?.source === 'live_workspace' ? selectedProjectMap : null}
+            projectMap={liveProjectMap}
             projectName={selectedHiveProject?.name}
             mapUnavailableReason={selectedProjectMap?.source === 'live_workspace' ? selectedProjectMap.reason : null}
             oneShotDispatches
