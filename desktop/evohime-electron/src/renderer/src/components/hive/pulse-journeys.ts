@@ -217,6 +217,10 @@ export function clusterAccessPath(
       best = candidate
     }
   }
+  if (!isClearAccessPenalty(bestPenalty) && targetModuleId) {
+    const clearPath = findClearAccessPath(layout, agent, cluster, target, targetModuleId, routed)
+    if (clearPath) return clearPath
+  }
   // Линия заканчивается на краю кружка модуля, а не в его центре.
   return targetModuleId ? trimPathEnd(best, PULSE_MODULE_RADIUS + 3) : best
 }
@@ -335,6 +339,191 @@ function accessPenalty(
     }
   }
   return { modules, clusters, queenRays, routedPaths }
+}
+
+/** Finds a polyline through visible points when the direct route candidates collide. */
+function findClearAccessPath(
+  layout: PulseCityLayout,
+  agent: { id: string; x: number; y: number },
+  cluster: { id: string; radius: number },
+  target: { x: number; y: number },
+  targetModuleId: string,
+  routed: readonly (readonly { x: number; y: number }[])[]
+): { x: number; y: number }[] | null {
+  type Point = { x: number; y: number }
+  const obstacles: {
+    center: Point
+    radius: number
+    clusterId: string
+    kind: 'cluster' | 'module'
+  }[] = []
+  for (const otherCluster of layout.clusters) {
+    if (otherCluster.id !== cluster.id) {
+      obstacles.push({
+        center: pointOf(otherCluster.x, otherCluster.y),
+        radius: otherCluster.radius + 12,
+        clusterId: otherCluster.id,
+        kind: 'cluster'
+      })
+    }
+    for (let index = 0; index < otherCluster.modules.length; index += 1) {
+      const module = otherCluster.modules[index]!
+      if (module.id === targetModuleId) continue
+      const offset = clusterModuleOffset(otherCluster, index)
+      obstacles.push({
+        center: pointOf(otherCluster.x + offset.x, otherCluster.y + offset.y),
+        radius: PULSE_MODULE_RADIUS + 6,
+        clusterId: otherCluster.id,
+        kind: 'module'
+      })
+    }
+  }
+
+  const lineObstacles: { from: Point; to: Point }[] = []
+  const queen = pointOf(layout.centerX, layout.centerY)
+  for (const other of layout.agents) {
+    if (other.id !== agent.id) {
+      lineObstacles.push({ from: queen, to: pointOf(other.x, other.y) })
+    }
+  }
+  for (const path of routed) {
+    for (let index = 1; index < path.length; index += 1) {
+      lineObstacles.push({ from: path[index - 1]!, to: path[index]! })
+    }
+  }
+
+  const pointIsClear = (point: Point): boolean =>
+    obstacles.every(
+      (obstacle) =>
+        pointSegmentDistance(obstacle.center, point, point) >= obstacle.radius - 1e-6
+    )
+  const segmentIsClear = (from: Point, to: Point): boolean => {
+    for (const obstacle of obstacles) {
+      if (
+        pointSegmentDistance(obstacle.center, from, to) <
+        obstacle.radius - 1e-6
+      ) {
+        return false
+      }
+    }
+    return lineObstacles.every((line) => !segmentsCross(from, to, line.from, line.to))
+  }
+
+  const start = pointOf(agent.x, agent.y)
+  const directTarget = pointOf(target.x, target.y)
+  const nearbyObstacles = obstacles.filter(
+    (obstacle) =>
+      (obstacle.kind === 'module' && obstacle.clusterId === cluster.id) ||
+      pointSegmentDistance(obstacle.center, start, directTarget) <=
+        obstacle.radius + cluster.radius + 96
+  )
+  const nodes: Point[] = [start]
+  const addObstacleNode = (point: Point): void => {
+    if (
+      pointIsClear(point) &&
+      !nodes.some((existing) => Math.hypot(existing.x - point.x, existing.y - point.y) < 1e-3)
+    ) {
+      nodes.push(point)
+    }
+  }
+  for (const obstacle of nearbyObstacles) {
+    const radius = obstacle.radius + 6
+    for (let index = 0; index < 8; index += 1) {
+      const angle = (index / 8) * Math.PI * 2
+      addObstacleNode(pointOf(
+        obstacle.center.x + Math.cos(angle) * radius,
+        obstacle.center.y + Math.sin(angle) * radius
+      ))
+    }
+  }
+  for (let firstIndex = 0; firstIndex < nearbyObstacles.length; firstIndex += 1) {
+    const first = nearbyObstacles[firstIndex]!
+    for (let secondIndex = firstIndex + 1; secondIndex < nearbyObstacles.length; secondIndex += 1) {
+      const second = nearbyObstacles[secondIndex]!
+      const dx = second.center.x - first.center.x
+      const dy = second.center.y - first.center.y
+      const distance = Math.hypot(dx, dy)
+      if (distance > first.radius + second.radius + 24 || distance < 1e-6) continue
+      const angle = Math.atan2(dy, dx)
+      addObstacleNode(
+        pointOf(
+          first.center.x + Math.cos(angle) * (first.radius + 6),
+          first.center.y + Math.sin(angle) * (first.radius + 6)
+        )
+      )
+      addObstacleNode(
+        pointOf(
+          second.center.x - Math.cos(angle) * (second.radius + 6),
+          second.center.y - Math.sin(angle) * (second.radius + 6)
+        )
+      )
+    }
+  }
+
+  const goalIndices = new Set<number>()
+  const goalRadius = PULSE_MODULE_RADIUS + 3
+  for (let index = 0; index < 24; index += 1) {
+    const angle = (index / 24) * Math.PI * 2
+    const point = pointOf(
+      target.x + Math.cos(angle) * goalRadius,
+      target.y + Math.sin(angle) * goalRadius
+    )
+    if (pointIsClear(point)) {
+      goalIndices.add(nodes.length)
+      nodes.push(point)
+    }
+  }
+  if (goalIndices.size === 0) return null
+
+  const edges: { node: number; cost: number }[][] = nodes.map(() => [])
+  for (let fromIndex = 0; fromIndex < nodes.length; fromIndex += 1) {
+    for (let toIndex = fromIndex + 1; toIndex < nodes.length; toIndex += 1) {
+      const from = nodes[fromIndex]!
+      const to = nodes[toIndex]!
+      if (!segmentIsClear(from, to)) continue
+      const cost = Math.hypot(to.x - from.x, to.y - from.y)
+      edges[fromIndex]!.push({ node: toIndex, cost })
+      edges[toIndex]!.push({ node: fromIndex, cost })
+    }
+  }
+
+  const distances = nodes.map(() => Number.POSITIVE_INFINITY)
+  const previous = nodes.map(() => -1)
+  const visited = nodes.map(() => false)
+  distances[0] = 0
+  let reachedGoal = -1
+  for (let step = 0; step < nodes.length; step += 1) {
+    let current = -1
+    for (let index = 0; index < nodes.length; index += 1) {
+      if (
+        !visited[index] &&
+        (current < 0 || distances[index]! < distances[current]!)
+      ) {
+        current = index
+      }
+    }
+    if (current < 0 || !Number.isFinite(distances[current])) break
+    if (goalIndices.has(current)) {
+      reachedGoal = current
+      break
+    }
+    visited[current] = true
+    for (const edge of edges[current]!) {
+      const distance = distances[current]! + edge.cost
+      if (distance < distances[edge.node]!) {
+        distances[edge.node] = distance
+        previous[edge.node] = current
+      }
+    }
+  }
+  if (reachedGoal < 0) return null
+
+  const path: Point[] = []
+  for (let index = reachedGoal; index >= 0; index = previous[index]!) {
+    path.push(nodes[index]!)
+    if (index === 0) break
+  }
+  return path.length > 1 ? path.reverse() : null
 }
 
 /** Строгое пересечение отрезков (касания в концах не считаются). */
