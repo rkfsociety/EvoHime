@@ -109,7 +109,7 @@ export interface ClusterGroup {
 
 /** Радиус кружка модуля внутри кластера. */
 export const PULSE_MODULE_RADIUS = 12
-const MODULE_GRID_GAP = 8
+const MODULE_GRID_GAP = 18
 
 /** Базовый поворот сетки модулей без активных агентов. */
 const DEFAULT_MODULE_ROTATION = Math.PI / 6
