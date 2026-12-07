@@ -2370,7 +2370,7 @@ fn city_matches_survey_blueprint(
     let modules_by_path: BTreeMap<_, _> = city
         .modules
         .iter()
-        .map(|module| (module.relative_path.as_str(), module))
+        .map(|module| (canonical_path_string(&module.relative_path), module))
         .collect();
     let sectors_by_id: BTreeMap<_, _> = blueprint
         .sectors
@@ -2379,7 +2379,7 @@ fn city_matches_survey_blueprint(
         .collect();
     let modules_match = blueprint.modules.iter().all(|choice| {
         let expected_path = canonical_path_string(&choice.path);
-        let Some(module) = modules_by_path.get(expected_path.as_str()) else {
+        let Some(module) = modules_by_path.get(&expected_path) else {
             return false;
         };
         let Some(sector) = sectors_by_id.get(choice.sector_id.as_str()) else {
@@ -2841,7 +2841,7 @@ mod tests {
     #[test]
     fn survey_city_gate_requires_the_approved_modules_to_be_present() {
         let blueprint = parse_hive_city_blueprint(
-            r#"<hive_city_blueprint>{"schema_version":2,"modules":[{"path":".","name":"App","kind":"service","sector_id":"app","language":"rust"}],"sectors":[{"id":"app","label":"App","accent_hue":210}],"worker_groups":[{"role_id":"app_builder","label":"App Builder","objective":"Build the app","module_paths":["."],"capacity":1}],"edges":[]}</hive_city_blueprint>"#,
+            r#"<hive_city_blueprint>{"schema_version":2,"modules":[{"path":".","name":"App","kind":"service","sector_id":"app","language":"rust"},{"path":"Assets","name":"Resources","kind":"assets","sector_id":"app","language":"assets"}],"sectors":[{"id":"app","label":"App","accent_hue":210}],"worker_groups":[{"role_id":"app_builder","label":"App Builder","objective":"Build the app","module_paths":[".","Assets"],"capacity":1}],"edges":[]}</hive_city_blueprint>"#,
         )
         .expect("valid blueprint");
         let mut city = evohime_hive_contract::honeycomb::HoneycombCity {
@@ -2865,22 +2865,40 @@ mod tests {
                 capacity: 1,
                 agents: Vec::new(),
             }],
-            modules: vec![evohime_hive_contract::honeycomb::HoneycombModuleNode {
-                id: "city-repo-0:mod:.".to_owned(),
-                city_id: "city-repo-0".to_owned(),
-                coord: evohime_hive_contract::honeycomb::HoneycombHexCoord { q: 0, r: 2 },
-                ring: 2,
-                name: "App".to_owned(),
-                kind: "service".to_owned(),
-                sector_id: "app".to_owned(),
-                sector_label: "App".to_owned(),
-                sector_hue: 210,
-                relative_path: ".".to_owned(),
-                file_count: 1,
-                line_count: 1,
-                language: "rust".to_owned(),
-                file_houses: Vec::new(),
-            }],
+            modules: vec![
+                evohime_hive_contract::honeycomb::HoneycombModuleNode {
+                    id: "city-repo-0:mod:.".to_owned(),
+                    city_id: "city-repo-0".to_owned(),
+                    coord: evohime_hive_contract::honeycomb::HoneycombHexCoord { q: 0, r: 2 },
+                    ring: 2,
+                    name: "App".to_owned(),
+                    kind: "service".to_owned(),
+                    sector_id: "app".to_owned(),
+                    sector_label: "App".to_owned(),
+                    sector_hue: 210,
+                    relative_path: ".".to_owned(),
+                    file_count: 1,
+                    line_count: 1,
+                    language: "rust".to_owned(),
+                    file_houses: Vec::new(),
+                },
+                evohime_hive_contract::honeycomb::HoneycombModuleNode {
+                    id: "city-repo-0:mod:Assets".to_owned(),
+                    city_id: "city-repo-0".to_owned(),
+                    coord: evohime_hive_contract::honeycomb::HoneycombHexCoord { q: 1, r: 2 },
+                    ring: 2,
+                    name: "Resources".to_owned(),
+                    kind: "assets".to_owned(),
+                    sector_id: "app".to_owned(),
+                    sector_label: "App".to_owned(),
+                    sector_hue: 210,
+                    relative_path: "Assets".to_owned(),
+                    file_count: 2,
+                    line_count: 0,
+                    language: "assets".to_owned(),
+                    file_houses: Vec::new(),
+                },
+            ],
             edges: Vec::new(),
         };
 
