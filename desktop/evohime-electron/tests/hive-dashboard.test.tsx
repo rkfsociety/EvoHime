@@ -448,7 +448,7 @@ describe('hive dashboard', () => {
     })
   })
 
-  it('показывает недоступность карты отдельно от работы и ожидания EvaPulse', async () => {
+  it('показывает недоступность карты вместе с работой агентов и ожиданием EvaPulse', async () => {
     render(
       <HiveDashboard
         connection="connected"
@@ -459,7 +459,7 @@ describe('hive dashboard', () => {
     expect((await screen.findAllByText('Улей ожидает (лимиты)')).length).toBeGreaterThan(0)
     expect(await screen.findByTestId('hive-map-unavailable')).toBeTruthy()
     expect(screen.getByTestId('hive-observation-waiting-status')).toBeTruthy()
-    expect(screen.queryByTestId('hive-active-work-status')).toBeNull()
+    expect(screen.getByTestId('hive-active-work-status')).toBeTruthy()
     expect(screen.queryByTestId('hive-pulse-paused')).toBeNull()
   })
 
