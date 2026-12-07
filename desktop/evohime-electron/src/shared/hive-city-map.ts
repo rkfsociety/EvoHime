@@ -926,7 +926,9 @@ export function applyCityIslandToHoneycombCity(
   city: HoneycombCity
 ): HoneycombCity {
   const districtById = new Map(island.districts.map((district) => [district.id, district] as const))
-  const liveByPath = new Map(city.modules.map((module) => [module.relativePath.replace(/\\/g, '/'), module] as const))
+  const liveByPath = new Map(
+    city.modules.map((module) => [module.relativePath.replace(/\\/g, '/'), module] as const)
+  )
   const scannedModules = island.buildings.map((building, index): HoneycombModuleNode => {
     const district = districtById.get(building.district_id)
     const liveModule = liveByPath.get(building.relative_path.replace(/\\/g, '/'))
@@ -947,24 +949,19 @@ export function applyCityIslandToHoneycombCity(
       ...(liveModule?.fileHouses ? { fileHouses: liveModule.fileHouses } : {})
     }
   })
-  const scannedPaths = new Set(scannedModules.map((module) => module.relativePath.replace(/\\/g, '/')))
-  const modules = [
-    ...scannedModules,
-    ...city.modules.filter((module) => !scannedPaths.has(module.relativePath.replace(/\\/g, '/')))
-  ]
-  const moduleIdByScanId = new Map(island.buildings.map((building, index) => [building.id, scannedModules[index]!.id] as const))
-  const edges = city.edges.length > 0
-    ? city.edges
-    : island.edges.map((edge, index) => ({
-      id: `city-map-edge-${index}`,
-      cityId: city.id,
-      fromId: moduleIdByScanId.get(edge.from_id) ?? edge.from_id,
-      toId: moduleIdByScanId.get(edge.to_id) ?? edge.to_id,
-      kind: edge.kind,
-      active: false
-    }))
+  const moduleIdByScanId = new Map(
+    island.buildings.map((building, index) => [building.id, scannedModules[index]!.id] as const)
+  )
+  const edges = island.edges.map((edge, index) => ({
+    id: `city-map-edge-${index}`,
+    cityId: city.id,
+    fromId: moduleIdByScanId.get(edge.from_id) ?? edge.from_id,
+    toId: moduleIdByScanId.get(edge.to_id) ?? edge.to_id,
+    kind: edge.kind,
+    active: false
+  }))
 
-  return { ...city, modules, edges }
+  return { ...city, modules: scannedModules, edges }
 }
 
 /** Selects the city-map island for an ordered Hive project. */
