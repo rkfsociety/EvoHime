@@ -4334,7 +4334,7 @@ mod tests {
         assert!(prompt.contains("Делегируй только `researcher` и `architect`"));
         assert!(prompt.contains("max_steps: 8"));
         assert!(prompt.contains("Не завершай Survey без блока карты"));
-        assert!(prompt.contains("не проси уточнить, что менять"));
+        assert!(prompt.contains("Не проси уточнить, что менять"));
         assert!(prompt.contains("не вызывай инструмент `goal_create`"));
         assert!(prompt.contains("не заменяй результат отчётом о тестировании"));
 
