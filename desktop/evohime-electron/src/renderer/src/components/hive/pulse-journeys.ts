@@ -205,10 +205,14 @@ export function clusterAccessPath(
 
   let best = candidates[0]!
   let bestPenalty = accessPenalty(layout, agent, cluster, targetModuleId, best, routed)
-  for (let index = 1; index < candidates.length && bestPenalty > 0; index += 1) {
+  for (
+    let index = 1;
+    index < candidates.length && !isClearAccessPenalty(bestPenalty);
+    index += 1
+  ) {
     const candidate = candidates[index]!
     const penalty = accessPenalty(layout, agent, cluster, targetModuleId, candidate, routed)
-    if (penalty < bestPenalty) {
+    if (compareAccessPenalty(penalty, bestPenalty) < 0) {
       bestPenalty = penalty
       best = candidate
     }
@@ -257,11 +261,33 @@ function orbitArcCandidate(
   return points
 }
 
-/**
- * Штраф пути: пересечения с лучами «королева ↔ агент» (1000), с уже
- * проведёнными линиями (10000), глубина захода в чужие кластеры и в чужие
- * кружки-модули (10 за пиксель). 0 — путь чистый.
- */
+interface AccessPenalty {
+  readonly modules: number
+  readonly clusters: number
+  readonly queenRays: number
+  readonly routedPaths: number
+}
+
+/** Сравнивает безопасность геометрии до учёта пересечений линий. */
+function compareAccessPenalty(a: AccessPenalty, b: AccessPenalty): number {
+  return (
+    a.modules - b.modules ||
+    a.clusters - b.clusters ||
+    a.queenRays - b.queenRays ||
+    a.routedPaths - b.routedPaths
+  )
+}
+
+function isClearAccessPenalty(penalty: AccessPenalty): boolean {
+  return (
+    penalty.modules === 0 &&
+    penalty.clusters === 0 &&
+    penalty.queenRays === 0 &&
+    penalty.routedPaths === 0
+  )
+}
+
+/** Measures module and cluster clearance before line crossings. */
 function accessPenalty(
   layout: PulseCityLayout,
   agent: { id: string },
@@ -269,20 +295,23 @@ function accessPenalty(
   targetModuleId: string | null,
   points: readonly { x: number; y: number }[],
   routed: readonly (readonly { x: number; y: number }[])[]
-): number {
-  let penalty = 0
+): AccessPenalty {
+  let modules = 0
+  let clusters = 0
+  let queenRays = 0
+  let routedPaths = 0
   const queen = pointOf(layout.centerX, layout.centerY)
   for (let i = 1; i < points.length; i += 1) {
     const from = points[i - 1]!
     const to = points[i]!
     for (const other of layout.agents) {
       if (other.id === agent.id) continue
-      if (segmentsCross(from, to, queen, pointOf(other.x, other.y))) penalty += 1000
+      if (segmentsCross(from, to, queen, pointOf(other.x, other.y))) queenRays += 1
     }
     for (const otherCluster of layout.clusters) {
       if (otherCluster.id === cluster.id) continue
       const distance = pointSegmentDistance(pointOf(otherCluster.x, otherCluster.y), from, to)
-      penalty += Math.max(0, otherCluster.radius + 12 - distance) * 10
+      clusters += Math.max(0, otherCluster.radius + 12 - distance)
     }
     for (const otherCluster of layout.clusters) {
       for (let index = 0; index < otherCluster.modules.length; index += 1) {
@@ -294,18 +323,18 @@ function accessPenalty(
           from,
           to
         )
-        penalty += Math.max(0, PULSE_MODULE_RADIUS + 6 - distance) * 10
+        modules += Math.max(0, PULSE_MODULE_RADIUS + 6 - distance)
       }
     }
     for (const otherPath of routed) {
       for (let j = 1; j < otherPath.length; j += 1) {
         if (segmentsCross(from, to, otherPath[j - 1]!, otherPath[j]!)) {
-          penalty += 10000
+          routedPaths += 1
         }
       }
     }
   }
-  return penalty
+  return { modules, clusters, queenRays, routedPaths }
 }
 
 /** Строгое пересечение отрезков (касания в концах не считаются). */
