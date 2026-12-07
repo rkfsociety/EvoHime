@@ -33,6 +33,16 @@ pub(crate) const HIVE_FILE_GATE_TOOLS: &[&str] = &[
 
 const HIVE_CHILD_OUTPUT_BYTES: usize = 24 * 1024;
 const HIVE_CHILD_DEFAULT_STEPS: usize = 16;
+const HIVE_ARCHITECT_MIN_STEPS: usize = 8;
+
+fn effective_hive_child_max_steps(role: &str, requested: Option<usize>) -> usize {
+    let requested = requested.unwrap_or(HIVE_CHILD_DEFAULT_STEPS).max(1);
+    if role == "architect" {
+        requested.max(HIVE_ARCHITECT_MIN_STEPS)
+    } else {
+        requested
+    }
+}
 
 /// Returns `true` when `tool_name` is a direct tool that the Hive Queen must
 /// not call herself; the Queen only orchestrates and delegates to child agents.
@@ -506,7 +516,7 @@ impl ToolAgent {
         let read_only = !role_requires_mutation_session(&role, &allowed_tools);
         let _plan_summary = parsed.plan_summary.as_deref();
 
-        let max_steps = parsed.max_steps.unwrap_or(HIVE_CHILD_DEFAULT_STEPS).max(1);
+        let max_steps = effective_hive_child_max_steps(&role, parsed.max_steps);
         let child_task_id = format!("{parent_task_id}:role-{role}-{}", uuid::Uuid::new_v4());
         let display_name =
             resolve_agent_display_name(parsed.agent_name.as_deref(), &role, &child_task_id);
@@ -836,6 +846,14 @@ fn build_registered_role_agent(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn architect_child_gets_enough_steps_to_synthesize_a_map() {
+        assert_eq!(effective_hive_child_max_steps("architect", Some(2)), 8);
+        assert_eq!(effective_hive_child_max_steps("architect", Some(12)), 12);
+        assert_eq!(effective_hive_child_max_steps("researcher", Some(2)), 2);
+        assert_eq!(effective_hive_child_max_steps("architect", None), 16);
+    }
 
     #[test]
     fn registered_role_agent_passes_registry_validation() {
