@@ -132,7 +132,7 @@ impl HoneycombEngine {
             for sector in &mut city.sectors {
                 for agent in &mut sector.agents {
                     if is_technical_agent_name(&agent.name) {
-                        agent.name = human_agent_name(agent.role, &agent.topic);
+                        agent.name = human_agent_name(&agent.role, &agent.topic);
                         renamed_agents = true;
                     }
                 }
@@ -181,11 +181,10 @@ impl HoneycombEngine {
 
     /// Applies the configured Hive concurrency ceiling to newly created worker sectors.
     pub fn set_worker_sector_capacity_limit(&mut self, capacity: u32) {
-        self.worker_sector_capacity_limit = u16::try_from(
-            capacity.min(u32::from(MAX_AI_WORKER_GROUP_CAPACITY)),
-        )
-        .unwrap_or(MAX_AI_WORKER_GROUP_CAPACITY)
-        .max(1);
+        self.worker_sector_capacity_limit =
+            u16::try_from(capacity.min(u32::from(MAX_AI_WORKER_GROUP_CAPACITY)))
+                .unwrap_or(MAX_AI_WORKER_GROUP_CAPACITY)
+                .max(1);
     }
 
     /// Returns the configured capacity limit for AI-designed worker groups.
@@ -699,7 +698,7 @@ impl HoneycombEngine {
             .map(|city| {
                 city.sectors
                     .iter()
-                        .filter(|s| s.role == role)
+                    .filter(|s| s.role == role)
                     .any(|s| s.agents.iter().any(|a| a.topic == topic))
             })
             .unwrap_or(false)
@@ -1209,7 +1208,8 @@ impl HoneycombEngine {
             let Some(city) = self.world.cities.iter_mut().find(|city| city.id == city_id) else {
                 return Ok(false);
             };
-            let changed = !city.modules.is_empty() || !city.edges.is_empty() || !city.sectors.is_empty();
+            let changed =
+                !city.modules.is_empty() || !city.edges.is_empty() || !city.sectors.is_empty();
             city.modules.clear();
             city.edges.clear();
             city.sectors.clear();
@@ -1228,8 +1228,7 @@ impl HoneycombEngine {
             tracing::warn!(city_id = %city_id, "AI city blueprint is invalid or references an unsafe project path");
             return Ok(false);
         };
-        let bytes =
-            serde_json::to_vec(&(design, &inventory, self.worker_sector_capacity_limit))?;
+        let bytes = serde_json::to_vec(&(design, &inventory, self.worker_sector_capacity_limit))?;
         let blueprint_fingerprint = format!("{:032x}", fnv1a_128(&serde_json::to_vec(design)?));
         let structure_hash = format!("{:032x}", fnv1a_128(&bytes));
         let blueprint_changed = self
@@ -1291,7 +1290,10 @@ impl HoneycombEngine {
             modules.push(HoneycombModuleNode {
                 id: format!("{city_id}:mod:{}", module.path),
                 city_id: city_id.to_string(),
-                coord: HoneycombHexCoord { q: *q, r: i32::from(ring) },
+                coord: HoneycombHexCoord {
+                    q: *q,
+                    r: i32::from(ring),
+                },
                 ring,
                 name: module.name.trim().to_owned(),
                 kind: module.kind.trim().to_owned(),
@@ -1335,7 +1337,10 @@ impl HoneycombEngine {
             let mut sector = existing.unwrap_or_else(|| HoneycombSector {
                 id: self.alloc_id("sector"),
                 city_id: city_id.to_string(),
-                coord: HoneycombHexCoord { q: index as i32, r: 1 },
+                coord: HoneycombHexCoord {
+                    q: index as i32,
+                    r: 1,
+                },
                 ring: 1,
                 label: group.label.trim().to_owned(),
                 role: group.role_id.clone(),
@@ -1343,7 +1348,10 @@ impl HoneycombEngine {
                 agents: Vec::new(),
             });
             sector.city_id = city_id.to_string();
-            sector.coord = HoneycombHexCoord { q: index as i32, r: 1 };
+            sector.coord = HoneycombHexCoord {
+                q: index as i32,
+                r: 1,
+            };
             sector.label = group.label.trim().to_owned();
             sector.role = group.role_id.clone();
             sector.capacity = capacity;
@@ -1353,8 +1361,14 @@ impl HoneycombEngine {
         let mut used_sector_labels: BTreeSet<String> =
             sectors.iter().map(|sector| sector.label.clone()).collect();
         for mut old in old_sectors {
-            if !design.worker_groups.iter().any(|group| group.role_id == old.role)
-                && old.agents.iter().any(|agent| agent.busy || agent.active_trip_id.is_some())
+            if !design
+                .worker_groups
+                .iter()
+                .any(|group| group.role_id == old.role)
+                && old
+                    .agents
+                    .iter()
+                    .any(|agent| agent.busy || agent.active_trip_id.is_some())
             {
                 if !used_sector_labels.insert(old.label.clone()) {
                     old.label = pick_unique_sector_label(&old.role, &used_sector_labels);
@@ -1397,9 +1411,7 @@ impl HoneycombEngine {
                 .and_then(|city| {
                     city.sectors
                         .iter()
-                        .find(|s| {
-                            s.role == role && s.agents.len() < usize::from(s.capacity)
-                        })
+                        .find(|s| s.role == role && s.agents.len() < usize::from(s.capacity))
                         .map(|s| s.id.clone())
                 });
 

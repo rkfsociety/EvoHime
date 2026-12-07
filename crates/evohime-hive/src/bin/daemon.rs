@@ -2310,11 +2310,7 @@ impl ProjectSurveyStore for HoneycombRuntime {
             .iter()
             .find(|city| city.id == city_id)
             .ok_or_else(|| "survey project city disappeared during build".to_owned())?;
-        if !city_matches_survey_blueprint(
-            city,
-            &blueprint,
-            guard.worker_sector_capacity_limit(),
-        ) {
+        if !city_matches_survey_blueprint(city, &blueprint, guard.worker_sector_capacity_limit()) {
             return Err("survey city blueprint has not been applied".to_owned());
         }
         guard

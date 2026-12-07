@@ -12,7 +12,6 @@
 import {
   HONEYCOMB_SECTOR_CAPACITY,
   type HoneycombAgent,
-  type HoneycombAgentRole,
   type HoneycombCity,
   type HoneycombEdge,
   type HoneycombIntercityLink,
@@ -34,7 +33,9 @@ export interface HoneycombStudioOptions {
   readonly remodelSeed: number
 }
 
-const ROLE_SEQUENCE: readonly HoneycombAgentRole[] = [
+type StudioAgentRole = 'executor' | 'analyst' | 'strategist' | 'decision_coordinator'
+
+const ROLE_SEQUENCE: readonly StudioAgentRole[] = [
   'executor',
   'analyst',
   'strategist',
@@ -50,7 +51,7 @@ const AGENT_TOPICS: readonly string[] = [
   'Хранилище SQLite'
 ]
 
-const PULSE_KIND_BY_ROLE: Record<HoneycombAgentRole, HoneycombPulseKind> = {
+const PULSE_KIND_BY_ROLE: Record<StudioAgentRole, HoneycombPulseKind> = {
   executor: 'task',
   analyst: 'report',
   strategist: 'analysis',
@@ -59,14 +60,14 @@ const PULSE_KIND_BY_ROLE: Record<HoneycombAgentRole, HoneycombPulseKind> = {
 
 const EXTRA_PROJECT_NAMES: readonly string[] = ['CodexGUI', 'MemPulse', 'PCPulse']
 
-const SECTOR_LABEL_BY_ROLE: Record<HoneycombAgentRole, string> = {
+const SECTOR_LABEL_BY_ROLE: Record<StudioAgentRole, string> = {
   executor: 'Исполнители',
   analyst: 'Аналитики',
   strategist: 'Стратеги',
   decision_coordinator: 'Координаторы'
 }
 
-const EXTRA_UNIQUE_SECTOR_SPECS: readonly { readonly label: string; readonly role: HoneycombAgentRole }[] = [
+const EXTRA_UNIQUE_SECTOR_SPECS: readonly { readonly label: string; readonly role: StudioAgentRole }[] = [
   { label: 'Разведчики', role: 'executor' },
   { label: 'Ревизоры', role: 'analyst' },
   { label: 'Архитекторы', role: 'strategist' },
@@ -289,7 +290,7 @@ export function buildHoneycombStudioWorld(options: HoneycombStudioOptions): Hone
   const primaryCityId = 'city-primary'
 
   // Создаём сектора с лимитом 3 агента на сектор, одной ролью и уникальным названием (без #1/#2).
-  const sectorSlots: { label: string; role: HoneycombAgentRole; indices: number[] }[] = [
+  const sectorSlots: { label: string; role: StudioAgentRole; indices: number[] }[] = [
     ...ROLE_SEQUENCE.map((role) => ({ label: SECTOR_LABEL_BY_ROLE[role], role, indices: [] as number[] })),
     ...EXTRA_UNIQUE_SECTOR_SPECS.map((spec) => ({ label: spec.label, role: spec.role, indices: [] as number[] }))
   ]
@@ -429,7 +430,7 @@ export function buildHoneycombStudioWorld(options: HoneycombStudioOptions): Hone
           startedAtMs: 1_000 + idx
         })
       } else {
-        const pulseKind = PULSE_KIND_BY_ROLE[agent.role]
+        const pulseKind = PULSE_KIND_BY_ROLE[agent.role as StudioAgentRole]
         const isTaskDispatch = pulseKind === 'task'
         activeDispatches.push({
           id: `trip-${idx + 1}`,
