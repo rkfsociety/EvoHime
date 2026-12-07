@@ -4323,8 +4323,8 @@ mod tests {
     #[test]
     fn initial_survey_prompt_asks_for_full_study_and_city() {
         let prompt = initial_survey_prompt(None);
-        assert!(prompt.contains("Полностью изучи проект и построй город Улья"));
-        assert!(prompt.contains("hive_register_role"));
+        assert!(prompt.contains("Изучи проект и построй город Улья"));
+        assert!(!prompt.contains("hive_register_role"));
         assert!(prompt.contains("hive_delegate_agent") || prompt.contains("researcher"));
         assert!(prompt.contains("встроенному `architect`"));
         assert!(prompt.contains("<hive_city_blueprint>"));
