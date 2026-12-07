@@ -157,6 +157,22 @@ export function clusterAccessPath(
     )
     candidates.push([pointOf(agent.x, agent.y), gate, pointOf(target.x, target.y)])
   }
+  const detourCount = 12
+  for (let entryIndex = 0; entryIndex < detourCount; entryIndex += 1) {
+    const entryAngle = approachAngle + (entryIndex / detourCount) * Math.PI * 2
+    const entry = pointOf(
+      cluster.x + Math.cos(entryAngle) * (cluster.radius + 12),
+      cluster.y + Math.sin(entryAngle) * (cluster.radius + 12)
+    )
+    for (let targetIndex = 0; targetIndex < detourCount; targetIndex += 1) {
+      const targetAngle = approachAngle + (targetIndex / detourCount) * Math.PI * 2
+      const targetGate = pointOf(
+        target.x + Math.cos(targetAngle) * (PULSE_MODULE_RADIUS * 2),
+        target.y + Math.sin(targetAngle) * (PULSE_MODULE_RADIUS * 2)
+      )
+      candidates.push([pointOf(agent.x, agent.y), entry, targetGate, pointOf(target.x, target.y)])
+    }
+  }
 
   // Мягкие дуги-обходы вбок: скользят между препятствиями, когда прямая
   // задевает чужой кружок или чужой кластер, а полная орбитальная дуга
