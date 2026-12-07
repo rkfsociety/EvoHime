@@ -4340,9 +4340,9 @@ mod tests {
         assert!(prompt.contains("module_paths"));
         assert!(!prompt.contains("Допустимые `kind`"));
         assert!(prompt.contains("Не завершай Survey без блока карты"));
-        assert!(prompt.contains(
-            "Каждый `modules[].path` обязан указывать на существующий каталог проекта"
-        ));
+        let directory_path_rule =
+            "Каждый `modules[].path` обязан указывать на существующий каталог проекта";
+        assert!(prompt.contains(directory_path_rule));
         assert!(prompt.contains("для исходников, лежащих прямо в корне, используй каталог `.`"));
         assert!(prompt.contains("Не проси уточнить, что менять"));
         assert!(prompt.contains("не вызывай инструмент `goal_create`"));
