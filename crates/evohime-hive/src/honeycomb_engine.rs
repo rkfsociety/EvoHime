@@ -476,7 +476,6 @@ impl HoneycombEngine {
             self.set_active_mode(true, false, true)?;
         }
         self.sync_pause_clock(now_ms);
-        let stage = relay_stage_for_role_slug(role);
         let target_role = role.trim().to_ascii_lowercase();
 
         // Find the agent's cell across any project city; fall back to primary city.
