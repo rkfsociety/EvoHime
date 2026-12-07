@@ -2242,8 +2242,6 @@ impl HoneycombRuntime {
                 .active_agents
                 .iter()
                 .map(|agent| {
-                    let stage =
-                        evohime_hive::honeycomb_engine::relay_stage_for_role_slug(&agent.role);
                     let topic = agent
                         .display_name
                         .as_deref()
