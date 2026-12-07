@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import type { CityIsland, CityIslandUnavailableReason, HoneycombModuleNode, HoneycombWorldState } from '@shared/hive-city-map'
+import { applyCityIslandToHoneycombCity } from '@shared/hive-city-map'
 import {
-  applyCityIslandToHoneycombCity,
   buildPulseLayout,
   clusterModuleOffset,
   PULSE_MODULE_RADIUS,

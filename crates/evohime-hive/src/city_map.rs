@@ -3478,7 +3478,10 @@ desktop-bridge = { path = "crates/desktop-bridge" }
         assert_eq!(snapshot.capital.source, CityIslandSource::LiveWorkspace);
         assert_eq!(snapshot.capital.name, "capital");
         assert_eq!(snapshot.capital.status, CityIslandStatus::Unavailable);
-        assert_eq!(snapshot.capital.reason, Some(CityIslandUnavailableReason::RepoNotFound));
+        assert_eq!(
+            snapshot.capital.reason,
+            Some(CityIslandUnavailableReason::RepoNotFound)
+        );
         assert!(snapshot.satellites.is_empty());
         assert_eq!(snapshot.generated_at_ms, 42);
     }
