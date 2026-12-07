@@ -83,7 +83,7 @@ fn human_agent_name(role: &str, topic: &str) -> String {
     if !trimmed.is_empty() {
         return trimmed.to_owned();
     }
-    role.replace('_', " ").replace('-', " ")
+    role.replace(['_', '-'], " ")
 }
 
 fn is_technical_agent_name(name: &str) -> bool {
@@ -361,7 +361,6 @@ impl HoneycombEngine {
             });
         }
         self.sync_pause_clock(now_ms);
-        let stage = relay_stage_for_role_slug(role);
         let target_role = role.trim().to_ascii_lowercase();
         let matched = self
             .world
@@ -1636,7 +1635,7 @@ pub fn relay_stage_for_role_slug(role: &str) -> RelayStage {
 }
 
 fn pick_unique_sector_label(role: &str, used: &BTreeSet<String>) -> String {
-    let primary = role.replace('_', " ").replace('-', " ");
+    let primary = role.replace(['_', '-'], " ");
     if !used.contains(&primary) {
         return primary;
     }
