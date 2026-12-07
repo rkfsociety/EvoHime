@@ -222,7 +222,21 @@ describe('маршруты линий «агент → модуль» без п�
                   from,
                   to
                 )
-                expect(distance).toBeGreaterThanOrEqual(PULSE_MODULE_RADIUS + 6 - 1e-6)
+                const obstacleCenter = { x: cluster.x + offset.x, y: cluster.y + offset.y }
+                const context = [
+                  `agentCount=${agentCount}`,
+                  `remodelSeed=${remodelSeed}`,
+                  `dispatch=${dispatch.id}`,
+                  `target=${dispatch.toNodeId}`,
+                  `obstacle=${module.id}`,
+                  `segment=${i}`,
+                  `from=${JSON.stringify(from)}`,
+                  `to=${JSON.stringify(to)}`,
+                  `obstacleCenter=${JSON.stringify(obstacleCenter)}`
+                ].join(', ')
+                expect(distance, context).toBeGreaterThanOrEqual(
+                  PULSE_MODULE_RADIUS + 6 - 1e-6
+                )
               })
             }
             for (const other of primary.agents) {

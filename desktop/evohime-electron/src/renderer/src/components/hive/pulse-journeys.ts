@@ -149,6 +149,14 @@ export function clusterAccessPath(
     )
     candidates.push([pointOf(agent.x, agent.y), gate, pointOf(target.x, target.y)])
   }
+  for (let index = 0; index < approachCount; index += 1) {
+    const angle = approachAngle + (index / approachCount) * Math.PI * 2
+    const gate = pointOf(
+      target.x + Math.cos(angle) * (cluster.radius + 12),
+      target.y + Math.sin(angle) * (cluster.radius + 12)
+    )
+    candidates.push([pointOf(agent.x, agent.y), gate, pointOf(target.x, target.y)])
+  }
 
   // Мягкие дуги-обходы вбок: скользят между препятствиями, когда прямая
   // задевает чужой кружок или чужой кластер, а полная орбитальная дуга
@@ -259,7 +267,7 @@ function accessPenalty(
     for (const otherCluster of layout.clusters) {
       for (let index = 0; index < otherCluster.modules.length; index += 1) {
         const module = otherCluster.modules[index]!
-        if (module.id === targetModuleId) continue
+        if (module.id === targetModuleId && i === points.length - 1) continue
         const offset = clusterModuleOffset(otherCluster, index)
         const distance = pointSegmentDistance(
           pointOf(otherCluster.x + offset.x, otherCluster.y + offset.y),
