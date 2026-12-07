@@ -4053,6 +4053,7 @@ export function HiveDashboard({
             status={observationStatus}
             activeAgentsOnly
             world={sceneWorld}
+            oneShotDispatches
             mapAvailability={cityMapAvailability}
             queenWorking={queenWorking}
             activeAgents={hive?.activeAgents ?? EMPTY_ACTIVE_AGENTS}

@@ -426,14 +426,16 @@ export function buildHoneycombStudioWorld(options: HoneycombStudioOptions): Hone
           startedAtMs: 1_000 + idx
         })
       } else {
+        const pulseKind = PULSE_KIND_BY_ROLE[agent.role]
+        const isTaskDispatch = pulseKind === 'task'
         activeDispatches.push({
           id: `trip-${idx + 1}`,
           cityId: primaryCityId,
           agentId: agent.id,
           role: agent.role,
-          pulseKind: PULSE_KIND_BY_ROLE[agent.role],
-          fromNodeId: queenHubId,
-          toNodeId: moduleTarget ? moduleTarget.id : agent.sectorId,
+          pulseKind,
+          fromNodeId: isTaskDispatch ? queenHubId : agent.sectorId,
+          toNodeId: isTaskDispatch ? agent.sectorId : queenHubId,
           startedAtMs: 1_000 + idx
         })
       }

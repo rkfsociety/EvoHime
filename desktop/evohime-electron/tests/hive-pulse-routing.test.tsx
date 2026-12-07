@@ -39,6 +39,130 @@ function segmentsCross(a1, a2, b1, b2): boolean {
   )
 }
 
+describe('направление пульса соответствует реальному dispatch', () => {
+  it('показывает вызов Королевы к агенту и отдельный ответ агента', () => {
+    const world = buildHoneycombStudioWorld({
+      stage: 'pipeline',
+      paused: false,
+      primaryProjectConfigured: true,
+      projectCount: 1,
+      agentCount: 2,
+      remodelSeed: 0
+    })
+    const layout = buildPulseLayout(world).primary
+    const agent = layout.agents[0]!
+    const queen = { x: layout.centerX, y: layout.centerY }
+    const citadelId = `${layout.city.id}:citadel`
+    const taskDispatch = {
+      id: 'real-task-dispatch',
+      cityId: layout.city.id,
+      agentId: agent.id,
+      role: 'executor' as const,
+      pulseKind: 'task' as const,
+      fromNodeId: citadelId,
+      toNodeId: agent.sectorId,
+      startedAtMs: 1_700_000_001_000
+    }
+
+    const taskJourney = buildJourney(taskDispatch, layout)
+    expect(taskJourney?.legs).toHaveLength(1)
+    expect(taskJourney?.legs[0]).toMatchObject({
+      kind: 'queen_to_agent',
+      from: queen,
+      to: { x: agent.x, y: agent.y }
+    })
+
+    const reportJourney = buildJourney({
+      ...taskDispatch,
+      id: 'real-report-dispatch',
+      pulseKind: 'report',
+      fromNodeId: agent.sectorId,
+      toNodeId: citadelId
+    }, layout)
+    expect(reportJourney?.legs).toHaveLength(1)
+    expect(reportJourney?.legs[0]).toMatchObject({
+      kind: 'agent_to_queen',
+      from: { x: agent.x, y: agent.y },
+      to: queen
+    })
+  })
+
+  it('не выдумывает маршрут, если узлы dispatch противоречат его типу', () => {
+    const world = buildHoneycombStudioWorld({
+      stage: 'pipeline',
+      paused: false,
+      primaryProjectConfigured: true,
+      projectCount: 1,
+      agentCount: 2,
+      remodelSeed: 0
+    })
+    const layout = buildPulseLayout(world).primary
+    const agent = layout.agents[0]!
+
+    expect(buildJourney({
+      id: 'contradictory-dispatch',
+      cityId: layout.city.id,
+      agentId: agent.id,
+      role: 'executor',
+      pulseKind: 'task',
+      fromNodeId: agent.sectorId,
+      toNodeId: agent.sectorId,
+      startedAtMs: 1_700_000_001_000
+    }, layout)).toBeNull()
+  })
+
+  it('показывает чтение корня проекта через Цитадель', () => {
+    const world = buildHoneycombStudioWorld({
+      stage: 'pipeline',
+      paused: false,
+      primaryProjectConfigured: true,
+      projectCount: 1,
+      agentCount: 2,
+      remodelSeed: 0
+    })
+    const layout = buildPulseLayout(world).primary
+    const agent = layout.agents[0]!
+    const queen = { x: layout.centerX, y: layout.centerY }
+    const citadelId = `${layout.city.id}:citadel`
+    const journey = buildJourney({
+      id: 'real-workspace-read',
+      cityId: layout.city.id,
+      agentId: agent.id,
+      role: 'executor',
+      pulseKind: 'file_access',
+      fromNodeId: agent.sectorId,
+      toNodeId: citadelId,
+      filePath: 'workspace',
+      accessKind: 'read',
+      startedAtMs: 1_700_000_001_000
+    }, layout)
+
+    expect(journey?.legs.map((leg) => leg.kind)).toEqual(['agent_to_queen', 'queen_to_agent'])
+    expect(journey?.legs[0]?.from).toEqual({ x: agent.x, y: agent.y })
+    expect(journey?.legs[0]?.to).toEqual(queen)
+  })
+
+  it('studio-конвейер задаёт endpoints по направлению реальных типов dispatch', () => {
+    const world = buildHoneycombStudioWorld({
+      stage: 'pipeline',
+      paused: false,
+      primaryProjectConfigured: true,
+      projectCount: 1,
+      agentCount: 8,
+      remodelSeed: 1
+    })
+    const sceneLayout = buildPulseLayout(world)
+    const layouts = [sceneLayout.primary, ...sceneLayout.secondary]
+    const byCity = new Map(layouts.map((layout) => [layout.city.id, layout] as const))
+
+    for (const dispatch of world.activeDispatches) {
+      const layout = byCity.get(dispatch.cityId)
+      expect(layout).toBeDefined()
+      expect(buildJourney(dispatch, layout!)).not.toBeNull()
+    }
+  })
+})
+
 /**
  * Главный инвариант сцены: линии не пересекаются ни при каком числе агентов.
  * Проверяет для всех количеств агентов и зёрен перестройки:

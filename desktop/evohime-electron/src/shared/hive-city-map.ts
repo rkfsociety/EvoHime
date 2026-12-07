@@ -968,9 +968,9 @@ export function activeHoneycombDispatches(
 }
 
 /**
- * Synchronizes Honeycomb world state with live Hive agents and Queen activity so
- * active workers stay highlighted and linked to the Queen even after short
- * backend trips expire.
+ * Synchronizes live Hive activity into Honeycomb agent highlights. Pulse
+ * dispatches remain sourced from the backend, so an active agent without an
+ * in-flight call stays highlighted without inventing a route.
  */
 export function syncLiveHiveWorld(
   world: HoneycombWorldState,
@@ -1108,30 +1108,9 @@ export function syncLiveHiveWorld(
     cities: nextCities
   }
   const realDispatches = activeHoneycombDispatches(syncedWorld, workingAgents)
-  const dispatchedAgents = new Set(realDispatches.map((dispatch) => dispatch.agentId))
-  const syntheticDispatches: HoneycombPulseDispatch[] = []
-  for (const city of nextCities) {
-    for (const sector of city.sectors) {
-      for (const agent of sector.agents) {
-        if (!agent.busy || dispatchedAgents.has(agent.id)) continue
-        dispatchedAgents.add(agent.id)
-        syntheticDispatches.push({
-          id: `live-queen-${agent.id}`,
-          cityId: city.id,
-          agentId: agent.id,
-          role: agent.role,
-          pulseKind: 'task',
-          fromNodeId: city.id,
-          toNodeId: agent.id,
-          startedAtMs: 0
-        })
-      }
-    }
-  }
-
   return {
     ...syncedWorld,
-    activeDispatches: [...realDispatches, ...syntheticDispatches]
+    activeDispatches: realDispatches
   }
 }
 

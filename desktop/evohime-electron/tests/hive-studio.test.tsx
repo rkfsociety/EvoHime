@@ -346,6 +346,13 @@ describe('buildHoneycombStudioWorld (пульсы)', () => {
     expect(visibleDispatches[0]?.id).toBe('file-32')
     expect(visibleDispatches[0]?.pulseKind).toBe('file_access')
 
+    const liveReading = syncLiveHiveWorld(
+      reading,
+      [{ displayName: 'Исследователь архитектуры', role: 'executor', currentAction: 'reading' }],
+      { paused: false, queenWorking: true }
+    )
+    expect(liveReading.activeDispatches.map((dispatch) => dispatch.id)).toEqual(['file-32'])
+
     const arrivedDelta = parseHoneycombWorldDelta({
       schemaVersion: 2,
       fromRevision: reading.revision,
@@ -367,9 +374,7 @@ describe('buildHoneycombStudioWorld (пульсы)', () => {
     expect(liveSynced.queenWorking).toBe(true)
     expect(liveSynced.cities[0]?.queenWorking).toBe(true)
     expect(liveSynced.cities[0]?.sectors[0]?.agents[0]?.busy).toBe(true)
-    expect(liveSynced.activeDispatches).toHaveLength(1)
-    expect(liveSynced.activeDispatches[0]?.pulseKind).toBe('task')
-    expect(liveSynced.activeDispatches[0]?.toNodeId).toBe('agent-30')
+    expect(liveSynced.activeDispatches).toHaveLength(0)
 
     const pausedSynced = syncLiveHiveWorld(
       liveSynced,
@@ -464,7 +469,7 @@ describe('buildHoneycombStudioWorld (пульсы)', () => {
     const liveAgent = noWrongHighlight.cities[0]?.sectors.flatMap((sector) => sector.agents)
       .find((agent) => agent.name === 'Разработчик безопасности')
     expect(liveAgent?.busy).toBe(true)
-    expect(noWrongHighlight.activeDispatches.map((dispatch) => dispatch.agentId)).toEqual([liveAgent?.id])
+    expect(noWrongHighlight.activeDispatches).toHaveLength(0)
 
     const withSecurityDev = {
       ...mismatchedWorld,
@@ -494,7 +499,7 @@ describe('buildHoneycombStudioWorld (пульсы)', () => {
     )
     const agentsAfterExact = exactHighlight.cities[0]?.sectors[0]?.agents ?? []
     expect(agentsAfterExact.filter((agent) => agent.busy).map((agent) => agent.id)).toEqual(['agent-sec'])
-    expect(exactHighlight.activeDispatches.map((dispatch) => dispatch.agentId)).toEqual(['agent-sec'])
+    expect(exactHighlight.activeDispatches).toHaveLength(0)
   })
 })
 

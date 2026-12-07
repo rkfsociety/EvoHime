@@ -420,7 +420,7 @@ describe('pulse journeys (тайминги 1с / 1с)', () => {
     expect(survived.legIndex).toBeLessThan(survived.legs.length)
   })
 
-  it('completes a one-shot round trip in exactly 2 seconds and fires arrival once', () => {
+  it('completes each one-shot route once and fires arrival once', () => {
     const world = buildHoneycombStudioWorld({
       stage: 'pipeline',
       paused: false,
@@ -439,7 +439,7 @@ describe('pulse journeys (тайминги 1с / 1с)', () => {
     let partial = stepForSec(state, world, PULSE_LEG_SECONDS - 0.2)
     expect(partial).toHaveLength(0)
 
-    // Полное «туда-обратно»: 2 секунды.
+    // Маршрут вызова занимает 1 секунду, файловая поездка — 2 секунды.
     const layout = buildPulseLayout(world)
     let elapsed = PULSE_LEG_SECONDS - 0.2
     while (elapsed < PULSE_LEG_SECONDS * 2 + 0.05) {
@@ -461,7 +461,7 @@ describe('pulse journeys (тайминги 1с / 1с)', () => {
     expect(arrivedCallbacks).toBe(arrivals.length)
   })
 
-  it('routes delegation pulses queen→agent→queen and file pulses agent→cluster→agent', () => {
+  it('routes task, reply and file pulses according to their dispatch endpoints', () => {
     const world = buildHoneycombStudioWorld({
       stage: 'pipeline',
       paused: false,
@@ -481,6 +481,14 @@ describe('pulse journeys (тайминги 1с / 1с)', () => {
         )
         expect(cluster).toBeDefined()
         expect(cluster!.accessAgentIds).toContain(dispatch.agentId)
+      } else if (dispatch.pulseKind === 'task') {
+        expect(buildJourney(dispatch, layout.primary)?.legs.map((leg) => leg.kind)).toEqual([
+          'queen_to_agent'
+        ])
+      } else {
+        expect(buildJourney(dispatch, layout.primary)?.legs.map((leg) => leg.kind)).toEqual([
+          'agent_to_queen'
+        ])
       }
       // Линия королева→агент существует для каждого активного агента.
       expect(agent!.busy).toBe(true)

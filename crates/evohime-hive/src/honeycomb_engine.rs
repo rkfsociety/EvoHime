@@ -466,10 +466,9 @@ impl HoneycombEngine {
         Ok(self.build_trip_status(&trip_id, &agent_id, now_ms))
     }
 
-    /// Dispatches the agent's file-access pulse from its cell to the project module
-    /// cluster that owns `file_path` (or the nearest outer module as fallback) and
-    /// back. The round-trip is one dispatch: the renderer animates the pulse to the
-    /// module and the engine only reports arrival after both legs complete.
+    /// Dispatches the agent's file-access pulse to the project module that owns
+    /// `file_path` and back. Unmapped paths do not target an unrelated module. The
+    /// round-trip is one dispatch: the renderer animates both legs before arrival.
     pub fn dispatch_file_access(
         &mut self,
         role: &str,
@@ -541,8 +540,9 @@ impl HoneycombEngine {
             });
         };
 
-        // Pick the module building whose relative path is the closest prefix of
-        // the accessed file path; fall back to the largest module.
+        // Pick only the module building whose relative path owns the accessed
+        // file. Falling back to an unrelated large module would misrepresent the
+        // real tool call on the live city map.
         let target_module = self
             .world
             .cities
@@ -555,13 +555,8 @@ impl HoneycombEngine {
                 }
                 city.modules
                     .iter()
-                    .filter(|m| {
-                        normalized
-                            .starts_with(&format!("{}/", m.relative_path.trim_end_matches('/')))
-                            || normalized.starts_with(m.relative_path.as_str())
-                    })
+                    .filter(|module| module_path_owns_file(&normalized, &module.relative_path))
                     .max_by_key(|m| m.relative_path.len())
-                    .or_else(|| city.modules.iter().max_by_key(|m| m.line_count))
                     .map(|m| m.id.clone())
             })
             .unwrap_or(None);
@@ -1614,6 +1609,18 @@ fn project_name_from_path(raw: &str, fallback: &str) -> String {
         .to_string()
 }
 
+fn module_path_owns_file(file_path: &str, module_path: &str) -> bool {
+    let normalized_module = module_path.replace('\\', "/");
+    let module_root = normalized_module.trim_matches('/');
+    if module_root.is_empty() || module_root == "." {
+        return true;
+    }
+    file_path == module_root
+        || file_path
+            .strip_prefix(module_root)
+            .is_some_and(|suffix| suffix.starts_with('/'))
+}
+
 fn init_zero_world(watched_repositories: &[String]) -> HoneycombWorldState {
     let projects = collect_desired_projects(watched_repositories);
     let mut cities = Vec::new();
@@ -1656,6 +1663,14 @@ fn init_zero_world(watched_repositories: &[String]) -> HoneycombWorldState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn module_file_ownership_uses_path_segment_boundaries() {
+        assert!(module_path_owns_file("docs/README.md", "docs"));
+        assert!(module_path_owns_file("docs", "docs/"));
+        assert!(!module_path_owns_file("docs-old/README.md", "docs"));
+        assert!(module_path_owns_file("app/src/Main.kt", "."));
+    }
 
     #[test]
     fn zero_start_creates_only_single_queen_citadel_in_primary_city() {
@@ -2002,6 +2017,44 @@ mod tests {
 
         let done = engine.poll_trip_arrival(&trip.trip_id, 120_000);
         assert!(done.arrived);
+        assert!(engine.world().active_dispatches.is_empty());
+    }
+
+    #[test]
+    fn unmapped_file_access_does_not_dispatch_to_an_unrelated_module() {
+        let checkout = tempfile::tempdir().expect("temp checkout");
+        std::fs::create_dir_all(checkout.path().join("docs")).expect("create docs folder");
+        std::fs::write(checkout.path().join("docs/README.md"), "project docs\n")
+            .expect("write docs file");
+
+        let db = HiveDatabase::open_in_memory().expect("in-memory db");
+        let mut engine = HoneycombEngine::open(db, &[]).expect("open");
+        engine.set_active_mode(true, false, true).expect("active");
+        let outbound = engine
+            .dispatch_for_delegation("researcher", "Исследователь Марк", 1_000)
+            .expect("delegate agent");
+        assert!(engine.poll_trip_arrival(&outbound.trip_id, 60_000).arrived);
+        let city_id = engine.world().primary_city_id.clone();
+        engine
+            .remodel_city_from_checkout(&city_id, checkout.path(), 61_000)
+            .expect("remodel");
+        assert!(engine.world().cities[0]
+            .modules
+            .iter()
+            .any(|module| module.relative_path == "docs"));
+
+        let trip = engine
+            .dispatch_file_access(
+                "researcher",
+                "Исследователь Марк",
+                "app/src/Main.kt",
+                "read",
+                62_000,
+            )
+            .expect("unmapped file access");
+
+        assert!(trip.arrived);
+        assert!(trip.trip_id.is_empty());
         assert!(engine.world().active_dispatches.is_empty());
     }
 

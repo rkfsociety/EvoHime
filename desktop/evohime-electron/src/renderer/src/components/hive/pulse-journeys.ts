@@ -2,14 +2,13 @@
  * Движок пульсов — информация, визуально идущая по линиям сцены.
  *
  * Каждая активная операция Улья (dispatch) — это пульс, идущий по линии:
- * - делегирование: Королева → агент (1 c), затем агент → Королева (1 c);
- * - файловый доступ: агент → кластер (1 c), затем кластер → агент (1 c).
+ * - задача: Королева → агент;
+ * - ответ (`report`, `analysis`, `decision`): агент → Королева;
+ * - файловый доступ: агент → кластер или Цитадель, затем обратно к агенту.
  *
- * Минимальное время одного плеча — ровно 1 секунда, полный цикл
- * «туда-сюда» — 2 секунды. Пока dispatch активен в мире, пульс идёт
- * циклами; в одноразовом режиме (live-данные с `oneShotDispatches`)
- * после полного цикла «туда-обратно» пульс завершается и сообщает
- * о прибытии. При паузе пульсы замирают.
+ * Минимальное время одного плеча — ровно 1 секунда. Live-маршрут повторяет
+ * направление реального dispatch; файловый вызов содержит оба плеча, потому
+ * что Core ждёт возвращения результата. При паузе пульсы замирают.
  */
 
 import type { HoneycombPulseDispatch, HoneycombWorldState } from '@shared/hive-city-map'
@@ -28,7 +27,7 @@ export interface PulseJourney {
   readonly pulseKind: string
   /** Полный путь направления «туда» (для отрисовки статичной линии). */
   path: { x: number; y: number }[]
-  /** Индекс текущего плеча: 0 — «туда», 1 — «обратно». */
+  /** Индекс текущего плеча маршрута реального dispatch. */
   legIndex: number
   /** Прошедшее время текущего плеча, секунды. */
   legElapsedSec: number
@@ -411,6 +410,25 @@ export function buildJourney(
   const queen = pointOf(layout.centerX, layout.centerY)
 
   if (dispatch.pulseKind === 'file_access') {
+    const agentPoint = pointOf(agent.x, agent.y)
+    const citadelNodeId = `${dispatch.cityId}:citadel`
+    if (dispatch.toNodeId === dispatch.cityId || dispatch.toNodeId === citadelNodeId) {
+      return {
+        dispatchId: dispatch.id,
+        agentId: agent.id,
+        role: agent.role,
+        pulseKind: dispatch.pulseKind,
+        path: [agentPoint, queen],
+        legIndex: 0,
+        legElapsedSec: 0,
+        done: false,
+        legs: [
+          { kind: 'agent_to_queen', from: agentPoint, to: queen, durationSec: PULSE_LEG_SECONDS },
+          { kind: 'queen_to_agent', from: queen, to: agentPoint, durationSec: PULSE_LEG_SECONDS }
+        ]
+      }
+    }
+
     // Маршрут берётся из общего набора (построен с учётом непересечения
     // всех линий); без набора — строится одиночно.
     const routed = routes?.byDispatch.get(dispatch.id)
@@ -455,39 +473,53 @@ export function buildJourney(
     }
   }
 
+  const citadelNodeId = `${dispatch.cityId}:citadel`
+  const fromQueen = dispatch.fromNodeId === dispatch.cityId || dispatch.fromNodeId === citadelNodeId
+  const toQueen = dispatch.toNodeId === dispatch.cityId || dispatch.toNodeId === citadelNodeId
+  const fromAgent = dispatch.fromNodeId === agent.id || dispatch.fromNodeId === agent.sectorId
+  const toAgent = dispatch.toNodeId === agent.id || dispatch.toNodeId === agent.sectorId
+  const agentPoint = pointOf(agent.x, agent.y)
+
+  if (dispatch.pulseKind === 'task' && fromQueen && toAgent) {
+    return oneWayJourney(dispatch, agent, queen, agentPoint, 'queen_to_agent')
+  }
+  if (
+    (dispatch.pulseKind === 'report' || dispatch.pulseKind === 'analysis' || dispatch.pulseKind === 'decision') &&
+    fromAgent &&
+    toQueen
+  ) {
+    return oneWayJourney(dispatch, agent, agentPoint, queen, 'agent_to_queen')
+  }
+  return null
+}
+
+function oneWayJourney(
+  dispatch: HoneycombPulseDispatch,
+  agent: PulseCityLayout['agents'][number],
+  from: { x: number; y: number },
+  to: { x: number; y: number },
+  kind: 'queen_to_agent' | 'agent_to_queen'
+): PulseJourney {
   return {
     dispatchId: dispatch.id,
     agentId: agent.id,
     role: agent.role,
     pulseKind: dispatch.pulseKind,
-    path: [queen, pointOf(agent.x, agent.y)],
+    path: [from, to],
     legIndex: 0,
     legElapsedSec: 0,
     done: false,
-    legs: [
-      {
-        kind: 'queen_to_agent',
-        from: queen,
-        to: pointOf(agent.x, agent.y),
-        durationSec: PULSE_LEG_SECONDS
-      },
-      {
-        kind: 'agent_to_queen',
-        from: pointOf(agent.x, agent.y),
-        to: queen,
-        durationSec: PULSE_LEG_SECONDS
-      }
-    ]
+    legs: [{ kind, from, to, durationSec: PULSE_LEG_SECONDS }]
   }
 }
 
 /**
- * Шаг конечного автомата пульсов. Возвращает id завершившихся
- * dispatch'ей (полный цикл «туда-обратно» пройден).
+ * Шаг конечного автомата пульсов. Возвращает id завершившихся dispatch'ей.
  *
  * Инварианты:
  * - пульс существует только для активных dispatch мира;
  * - при паузе время не движется;
+ * - маршрут сохраняет направление backend dispatch;
  * - минимальная длительность плеча — PULSE_LEG_SECONDS (1 секунда);
  * - маршрут перестраивается, если кластер мигрировал.
  */
