@@ -3995,6 +3995,14 @@ export function HiveDashboard({
     ? selectedHoneycombCity ? 'available' : 'project-not-found'
     : cityMapRequestAvailability
   const selectedProjectIdForDetail = selectedHiveProject?.projectId ?? null
+  const selectedHiveActiveAgents = useMemo(
+    () => activeAgentsForProject(
+      hive?.activeAgents ?? EMPTY_ACTIVE_AGENTS,
+      selectedHiveProject?.projectId,
+      hive?.projects.length ?? 0
+    ),
+    [hive?.activeAgents, hive?.projects.length, selectedHiveProject?.projectId]
+  )
   const latestHiveTerminalKey = events.reduce((latest, event) => {
     if (!event.taskId.startsWith('eva-pulse-') || !['task.completed', 'task.failed', 'task.stopped'].includes(event.eventType)) return latest
     return event.sequenceId > latest.sequenceId ? { sequenceId: event.sequenceId, taskId: event.taskId } : latest
@@ -4027,9 +4035,7 @@ export function HiveDashboard({
 
   const sceneWorld = useMemo<import('@shared/hive-city-map').HoneycombWorldState | undefined>(() => {
     if (!honeycombWorld || !selectedHoneycombCity) return undefined
-    const activeAgents = activeAgentsForProject(
-      hive?.activeAgents ?? EMPTY_ACTIVE_AGENTS, selectedHiveProject?.projectId, hive?.projects.length ?? 0
-    )
+    const activeAgents = selectedHiveActiveAgents
     const hasActiveAgentWork = activeAgents.some(
       (agent) => (agent.currentAction ?? '').trim().toLowerCase() !== 'completed'
     )
@@ -4043,7 +4049,7 @@ export function HiveDashboard({
       queenWorking: hasForegroundWork
     })
     return syncedWorld
-  }, [honeycombWorld, selectedHoneycombCity, selectedHiveProject, hive?.activeAgents, hive?.projects.length, paused, proactiveEvolutionEnabled, queenTyping, waitingApproval])
+  }, [honeycombWorld, selectedHoneycombCity, selectedHiveActiveAgents, paused, proactiveEvolutionEnabled, queenTyping, waitingApproval])
 
   return (
     <section className="hive-console" aria-label={translate('Улей (Hive)')}>
@@ -4056,7 +4062,7 @@ export function HiveDashboard({
             oneShotDispatches
             mapAvailability={cityMapAvailability}
             queenWorking={queenWorking}
-            activeAgents={hive?.activeAgents ?? EMPTY_ACTIVE_AGENTS}
+            activeAgents={selectedHiveActiveAgents}
             projectActiveAgentsCount={selectedHiveProject?.activeAgentsCount}
           />
         </section>

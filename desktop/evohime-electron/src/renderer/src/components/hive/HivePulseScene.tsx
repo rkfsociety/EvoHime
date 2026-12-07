@@ -159,7 +159,13 @@ interface AnimatedPose {
   scale: number
 }
 
-function buildFallbackWorld(): HoneycombWorldState {
+function buildFallbackWorld(activeAgents: readonly HiveCityAgentHint[] = []): HoneycombWorldState {
+  const active = activeAgents.filter((agent) => agent.currentAction.trim().toLowerCase() !== 'completed')
+  const roles = [...new Set(active.map((agent) => agent.role))]
+  const ringCoords = [
+    { q: 1, r: 0 }, { q: 1, r: -1 }, { q: 0, r: -1 },
+    { q: -1, r: 0 }, { q: -1, r: 1 }, { q: 0, r: 1 }
+  ]
   return {
     schemaVersion: 3,
     paused: false,
@@ -175,7 +181,24 @@ function buildFallbackWorld(): HoneycombWorldState {
         worldCenterX: 0,
         worldCenterY: 0,
         maxRing: 0,
-        sectors: [],
+        sectors: roles.map((role, index) => ({
+          id: `fallback-sector-${index}`,
+          cityId: 'city-eva',
+          coord: ringCoords[index % ringCoords.length]!,
+          ring: 1 as const,
+          label: role,
+          role,
+          capacity: 3,
+          agents: active.filter((agent) => agent.role === role).map((agent) => ({
+            id: agent.id,
+            name: agent.displayName?.trim() || role,
+            role,
+            sectorId: `fallback-sector-${index}`,
+            topic: '',
+            busy: true,
+            activeTripId: null
+          }))
+        })),
         modules: [],
         edges: []
       }
@@ -402,8 +425,8 @@ export function HivePulseScene({
   ).length ?? 0
   const visibleActiveAgentCount = projectActiveAgentsCount ?? activeAgentCount
   const world = useMemo(
-    () => worldProp ?? buildFallbackWorld(),
-    [worldProp]
+    () => worldProp ?? buildFallbackWorld(activeAgents ?? []),
+    [worldProp, activeAgents]
   )
 
   const layout = useMemo<PulseLayout>(() => buildPulseLayout(world, activeAgentsOnly), [world, activeAgentsOnly])
@@ -1072,6 +1095,7 @@ export function HivePulseScene({
       data-testid="hive-city-scene"
       data-mode="2d-canvas"
       data-status={normalizedStatus}
+      data-visible-active-agents={layout.primary.agents.filter((agent) => agent.busy).length}
       data-map-availability={mapAvailability}
       data-city-id={hasAvailableWorld ? world.primaryCityId : undefined}
       data-paused={world.paused}
@@ -1135,7 +1159,7 @@ export function HivePulseScene({
         <span data-testid="hive-camera-zoom">{Math.round(zoomUi * 100)}%</span>
       </div>
 
-      {mapAvailability !== 'available' || (hasAvailableWorld && (world.paused || visibleActiveAgentCount > 0)) || normalizedStatus === 'waiting_for_limits' ? (
+      {mapAvailability !== 'available' || (world.paused && hasAvailableWorld) || visibleActiveAgentCount > 0 || normalizedStatus === 'waiting_for_limits' ? (
         <div className="hive-city-scene__status-badges" aria-live="polite">
           {mapAvailability === 'loading' ? (
             <span className="hive-city-scene__status-badge hive-city-scene__status-badge--loading" data-testid="hive-map-loading">
@@ -1157,7 +1181,7 @@ export function HivePulseScene({
               Пульсы остановлены
             </span>
           ) : null}
-          {hasAvailableWorld && visibleActiveAgentCount > 0 ? (
+          {visibleActiveAgentCount > 0 ? (
             <span className="hive-city-scene__status-badge hive-city-scene__status-badge--active" data-testid="hive-active-work-status">
               Агенты выполняют задачи · {visibleActiveAgentCount}
             </span>

@@ -134,7 +134,7 @@ describe('HivePulseScene (2D Canvas, пульсы)', () => {
     expect(screen.queryByTestId('hive-pulse-paused')).toBeNull()
   })
 
-  it('does not present active agents over a placeholder when map data is unavailable', () => {
+  it('visualizes active agents from the Hive snapshot while the project map is unavailable', () => {
     render(
       <HivePulseScene
         status="active"
@@ -144,7 +144,8 @@ describe('HivePulseScene (2D Canvas, пульсы)', () => {
     )
 
     expect(screen.getByTestId('hive-map-unavailable')).toBeTruthy()
-    expect(screen.queryByTestId('hive-active-work-status')).toBeNull()
+    expect(screen.getByTestId('hive-active-work-status').textContent).toContain('Агенты выполняют задачи')
+    expect(screen.getByTestId('hive-city-scene').getAttribute('data-visible-active-agents')).toBe('1')
     expect(screen.queryByTestId('hive-pulse-paused')).toBeNull()
   })
 
