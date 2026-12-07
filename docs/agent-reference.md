@@ -20,6 +20,11 @@ pwsh -File .\start-dev.ps1
 # Запуск уже собранного desktop-пакета
 pwsh -File .\start-dev.ps1 -SkipBuild
 
+# Сборка только выбранных модулей в Debug (результаты — в .evohime-native\local-modules)
+pwsh -NoProfile -File .\scripts\build-module.ps1 -Module hive
+pwsh -NoProfile -File .\scripts\build-module.ps1 -Module core,ui-bundle -Configuration Release
+pwsh -NoProfile -File .\scripts\build-module.ps1 -Module listener-runtime -ListenerRungs tiny
+
 # Сборка переносимого Windows-пакета
 .\scripts\build-windows-native.ps1
 

@@ -21,6 +21,7 @@ if ($PSVersionTable.PSVersion.Major -lt 7) {
 }
 
 . (Join-Path $PSScriptRoot 'native-package.ps1')
+. (Join-Path $PSScriptRoot 'ensure-electron-deps.ps1')
 
 $repoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $electronRoot = Join-Path $repoRoot 'desktop\evohime-electron'
@@ -49,8 +50,7 @@ if (-not $SkipBuild) {
         Invoke-NativeCommand -Executable 'cargo' -Arguments $cargoArguments
         Push-Location $electronRoot
         try {
-            Invoke-NativeCommand -Executable 'npm' -Arguments @('ci', '--ignore-scripts')
-            Invoke-NativeCommand -Executable 'node' -Arguments @('scripts/postinstall-allowlist.mjs')
+            Ensure-ElectronDependencies -ElectronRoot $electronRoot
             Invoke-NativeCommand -Executable 'npm' -Arguments @('run', 'build')
             Invoke-NativeCommand -Executable 'npx' -Arguments $electronBuilderArguments
             Invoke-NativeCommand -Executable 'npm' -Arguments @('run', 'build:updater')
