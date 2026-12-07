@@ -9,17 +9,16 @@
 use std::path::{Path, PathBuf};
 
 use evohime_hive_contract::honeycomb::{
-    HoneycombAgent, HoneycombAgentRole, HoneycombCity, HoneycombEdge, HoneycombHexCoord,
+    HoneycombAgent, HoneycombCity, HoneycombEdge, HoneycombHexCoord,
     HoneycombIntercityLink, HoneycombModuleNode, HoneycombMutationEvent, HoneycombPulseDispatch,
-    HoneycombSector, HoneycombWorldDelta, HoneycombWorldState, HONEYCOMB_SECTOR_CAPACITY,
-    HONEYCOMB_WORLD_SCHEMA_VERSION,
+    HoneycombSector, HoneycombWorldDelta, HoneycombWorldState, HONEYCOMB_WORLD_SCHEMA_VERSION,
 };
 use rusqlite::backup::Backup;
 use rusqlite::{params, Connection, OpenFlags};
 use thiserror::Error;
 
 /// Current SQLite schema version of the Hive database.
-pub const HIVE_DB_SCHEMA_VERSION: u32 = 4;
+pub const HIVE_DB_SCHEMA_VERSION: u32 = 5;
 
 /// Maximum number of delta events stored in the replay window.
 const MAX_STORED_EVENTS: i64 = 2_000;
@@ -420,15 +419,16 @@ impl HiveDatabase {
 
             for sector in &city.sectors {
                 tx.execute(
-                    "INSERT INTO hive_sectors (id, city_id, label, role, q, r)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    "INSERT INTO hive_sectors (id, city_id, label, role, q, r, capacity)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                     params![
                         sector.id,
                         city.id,
                         sector.label,
-                        role_to_str(sector.role),
+                        sector.role,
                         sector.coord.q,
                         sector.coord.r,
+                        sector.capacity,
                     ],
                 )?;
 
@@ -442,7 +442,7 @@ impl HiveDatabase {
                             city.id,
                             sector.id,
                             agent.name,
-                            role_to_str(agent.role),
+                            agent.role,
                             agent.topic,
                             i64::from(agent.busy),
                             agent.active_trip_id,
@@ -455,8 +455,8 @@ impl HiveDatabase {
                 tx.execute(
                     "INSERT INTO hive_modules (
                         id, city_id, ring, q, r, name, kind, relative_path,
-                        file_count, line_count, language
-                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                        file_count, line_count, language, sector_id, sector_label, sector_hue
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
                     params![
                         module.id,
                         city.id,
@@ -469,6 +469,9 @@ impl HiveDatabase {
                         module.file_count,
                         module.line_count as i64,
                         module.language,
+                        module.sector_id,
+                        module.sector_label,
+                        module.sector_hue,
                     ],
                 )?;
 
@@ -670,7 +673,7 @@ impl HiveDatabase {
 
     fn load_sectors_for_city(&self, city_id: &str) -> Result<Vec<HoneycombSector>, HiveDbError> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, label, role, q, r
+            "SELECT id, label, role, q, r, capacity
              FROM hive_sectors
              WHERE city_id = ?1
              ORDER BY id ASC",
@@ -682,13 +685,13 @@ impl HiveDatabase {
                 row.get::<_, String>(2)?,
                 row.get::<_, i32>(3)?,
                 row.get::<_, i32>(4)?,
+                row.get::<_, u16>(5)?,
             ))
         })?;
 
         let mut sectors = Vec::new();
         for row in rows {
-            let (id, label, role_raw, q, r) = row?;
-            let role = str_to_role(&role_raw)?;
+            let (id, label, role, q, r, capacity) = row?;
             let agents = self.load_agents_for_sector(&id)?;
             sectors.push(HoneycombSector {
                 id,
@@ -697,7 +700,7 @@ impl HiveDatabase {
                 ring: 1,
                 label,
                 role,
-                capacity: HONEYCOMB_SECTOR_CAPACITY,
+                capacity,
                 agents,
             });
         }
@@ -728,7 +731,7 @@ impl HiveDatabase {
             agents.push(HoneycombAgent {
                 id,
                 name,
-                role: str_to_role(&role_raw)?,
+                role: role_raw,
                 sector_id: sector_id.to_string(),
                 topic,
                 busy,
@@ -743,7 +746,8 @@ impl HiveDatabase {
         city_id: &str,
     ) -> Result<Vec<HoneycombModuleNode>, HiveDbError> {
         let mut stmt = self.conn.prepare(
-            "SELECT id, ring, q, r, name, kind, relative_path, file_count, line_count, language
+            "SELECT id, ring, q, r, name, kind, relative_path, file_count, line_count, language,
+                    sector_id, sector_label, sector_hue
              FROM hive_modules
              WHERE city_id = ?1
              ORDER BY ring ASC, q ASC, id ASC",
@@ -763,6 +767,9 @@ impl HiveDatabase {
                 file_count: row.get(7)?,
                 line_count: row.get::<_, i64>(8)?.max(0) as u64,
                 language: row.get(9)?,
+                sector_id: row.get(10)?,
+                sector_label: row.get(11)?,
+                sector_hue: row.get(12)?,
                 file_houses: Vec::new(),
             })
         })?;
@@ -804,25 +811,6 @@ impl HiveDatabase {
         })?;
         rows.collect::<Result<Vec<_>, _>>()
             .map_err(HiveDbError::from)
-    }
-}
-
-fn role_to_str(role: HoneycombAgentRole) -> &'static str {
-    match role {
-        HoneycombAgentRole::Executor => "executor",
-        HoneycombAgentRole::Analyst => "analyst",
-        HoneycombAgentRole::Strategist => "strategist",
-        HoneycombAgentRole::DecisionCoordinator => "decision_coordinator",
-    }
-}
-
-fn str_to_role(raw: &str) -> Result<HoneycombAgentRole, HiveDbError> {
-    match raw {
-        "executor" => Ok(HoneycombAgentRole::Executor),
-        "analyst" => Ok(HoneycombAgentRole::Analyst),
-        "strategist" => Ok(HoneycombAgentRole::Strategist),
-        "decision_coordinator" => Ok(HoneycombAgentRole::DecisionCoordinator),
-        other => Err(HiveDbError::Corrupt(format!("unknown agent role: {other}"))),
     }
 }
 
@@ -884,6 +872,7 @@ fn migrate_if_needed(conn: &mut Connection, db_path: Option<&Path>) -> Result<()
             role TEXT NOT NULL,
             q INTEGER NOT NULL,
             r INTEGER NOT NULL,
+            capacity INTEGER NOT NULL DEFAULT 3,
             UNIQUE(city_id, label)
         );
         CREATE TABLE IF NOT EXISTS hive_agents (
@@ -907,7 +896,10 @@ fn migrate_if_needed(conn: &mut Connection, db_path: Option<&Path>) -> Result<()
             relative_path TEXT NOT NULL,
             file_count INTEGER NOT NULL,
             line_count INTEGER NOT NULL,
-            language TEXT NOT NULL
+            language TEXT NOT NULL,
+            sector_id TEXT NOT NULL DEFAULT '',
+            sector_label TEXT NOT NULL DEFAULT '',
+            sector_hue INTEGER NOT NULL DEFAULT 0
         );
         CREATE TABLE IF NOT EXISTS hive_file_houses (
             module_id TEXT NOT NULL REFERENCES hive_modules(id) ON DELETE CASCADE,
@@ -974,6 +966,38 @@ fn migrate_if_needed(conn: &mut Connection, db_path: Option<&Path>) -> Result<()
             )?;
         }
     }
+    if current_ver > 0 && current_ver < 5 {
+        let sector_columns: std::collections::BTreeSet<String> = tx
+            .prepare("PRAGMA table_info(hive_sectors)")?
+            .query_map([], |row| row.get::<_, String>(1))?
+            .filter_map(Result::ok)
+            .collect();
+        if !sector_columns.contains("capacity") {
+            tx.execute_batch(
+                "ALTER TABLE hive_sectors ADD COLUMN capacity INTEGER NOT NULL DEFAULT 3;",
+            )?;
+        }
+        let module_columns: std::collections::BTreeSet<String> = tx
+            .prepare("PRAGMA table_info(hive_modules)")?
+            .query_map([], |row| row.get::<_, String>(1))?
+            .filter_map(Result::ok)
+            .collect();
+        if !module_columns.contains("sector_id") {
+            tx.execute_batch(
+                "ALTER TABLE hive_modules ADD COLUMN sector_id TEXT NOT NULL DEFAULT '';",
+            )?;
+        }
+        if !module_columns.contains("sector_label") {
+            tx.execute_batch(
+                "ALTER TABLE hive_modules ADD COLUMN sector_label TEXT NOT NULL DEFAULT '';",
+            )?;
+        }
+        if !module_columns.contains("sector_hue") {
+            tx.execute_batch(
+                "ALTER TABLE hive_modules ADD COLUMN sector_hue INTEGER NOT NULL DEFAULT 0;",
+            )?;
+        }
+    }
     tx.execute(
         "INSERT OR REPLACE INTO hive_schema_meta (key, value) VALUES ('schema_version', ?1)",
         params![HIVE_DB_SCHEMA_VERSION.to_string()],
@@ -985,6 +1009,50 @@ fn migrate_if_needed(conn: &mut Connection, db_path: Option<&Path>) -> Result<()
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn migration_preserves_legacy_sector_capacity() {
+        let mut conn = Connection::open_in_memory().expect("open in-memory database");
+        conn.execute_batch(
+            "CREATE TABLE hive_schema_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+             INSERT INTO hive_schema_meta (key, value) VALUES ('schema_version', '4');
+             CREATE TABLE hive_sectors (
+                 id TEXT PRIMARY KEY,
+                 city_id TEXT NOT NULL,
+                 label TEXT NOT NULL,
+                 role TEXT NOT NULL,
+                 q INTEGER NOT NULL,
+                 r INTEGER NOT NULL
+             );
+             INSERT INTO hive_sectors (id, city_id, label, role, q, r)
+                 VALUES ('sector-legacy', 'city-primary', 'Исполнители', 'executor', 0, 1);
+             CREATE TABLE hive_modules (
+                 id TEXT PRIMARY KEY,
+                 city_id TEXT NOT NULL,
+                 ring INTEGER NOT NULL,
+                 q INTEGER NOT NULL,
+                 r INTEGER NOT NULL,
+                 name TEXT NOT NULL,
+                 kind TEXT NOT NULL,
+                 relative_path TEXT NOT NULL,
+                 file_count INTEGER NOT NULL,
+                 line_count INTEGER NOT NULL,
+                 language TEXT NOT NULL
+             );",
+        )
+        .expect("create legacy schema");
+
+        migrate_if_needed(&mut conn, None).expect("migrate legacy schema");
+
+        let capacity = conn
+            .query_row(
+                "SELECT capacity FROM hive_sectors WHERE id = 'sector-legacy'",
+                [],
+                |row| row.get::<_, u16>(0),
+            )
+            .expect("read migrated sector capacity");
+        assert_eq!(capacity, 3);
+    }
 
     #[test]
     fn round_trips_world_state_and_enforces_read_only_for_core() {
@@ -1013,13 +1081,13 @@ mod tests {
                     city_id: "city-primary".to_string(),
                     coord: HoneycombHexCoord { q: 0, r: 1 },
                     ring: 1,
-                    label: "Исполнители".to_string(),
-                    role: HoneycombAgentRole::Executor,
-                    capacity: HONEYCOMB_SECTOR_CAPACITY,
+                    label: "Интеграция Android".to_string(),
+                    role: "android_integration".to_string(),
+                    capacity: 8,
                     agents: vec![HoneycombAgent {
                         id: "agent-1".to_string(),
                         name: "Агент #1".to_string(),
-                        role: HoneycombAgentRole::Executor,
+                        role: "android_integration".to_string(),
                         sector_id: "city-primary:sector:0".to_string(),
                         topic: "Индексация".to_string(),
                         busy: true,
@@ -1043,7 +1111,9 @@ mod tests {
         assert_eq!(loaded.revision, 7);
         assert!(loaded.paused);
         assert!(loaded.active_dispatches.is_empty());
-        assert_eq!(loaded.cities[0].sectors[0].label, "Исполнители");
+        assert_eq!(loaded.cities[0].sectors[0].label, "Интеграция Android");
+        assert_eq!(loaded.cities[0].sectors[0].role, "android_integration");
+        assert_eq!(loaded.cities[0].sectors[0].capacity, 8);
 
         // Writing on read-only connection must fail.
         let write_attempt = ro_db.conn.execute("DELETE FROM hive_cities", []);
@@ -1080,6 +1150,9 @@ mod tests {
                     ring: 2,
                     name: "evohime-hive".to_string(),
                     kind: "citadel".to_string(),
+                    sector_id: "runtime".to_string(),
+                    sector_label: "Runtime".to_string(),
+                    sector_hue: 190,
                     relative_path: "crates/evohime-hive".to_string(),
                     file_count: 3,
                     line_count: 1_500,
@@ -1108,6 +1181,9 @@ mod tests {
             module.file_houses[1],
             "crates/evohime-hive/src/honeycomb_engine.rs"
         );
+        assert_eq!(module.sector_id, "runtime");
+        assert_eq!(module.sector_label, "Runtime");
+        assert_eq!(module.sector_hue, 190);
     }
 
     #[test]
@@ -1214,7 +1290,7 @@ mod tests {
             agent: HoneycombAgent {
                 id: "agent-99".to_string(),
                 name: "Агент agent-99".to_string(),
-                role: HoneycombAgentRole::Executor,
+                role: "android_qa".to_string(),
                 sector_id: "sector-old".to_string(),
                 topic: "stale".to_string(),
                 busy: false,

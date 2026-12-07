@@ -30,7 +30,6 @@ use evohime_hive::pulse::{
 };
 use evohime_hive::settings::HiveSettings;
 use evohime_hive::state::{HiveStateSnapshot, HiveStateSnapshotExt as _};
-use evohime_hive_contract::honeycomb::HoneycombAgentRole;
 use evohime_hive_contract::{
     BoxFuture, HiveContractError, HiveCoordinator, HiveDispatchWindows, HiveEventRecord,
     HiveJournalProvider, HiveModelUsage, HiveTaskDispatchRequest, HiveTelemetrySink,
@@ -2131,6 +2130,7 @@ impl HoneycombRuntime {
         let _ = guard.sync_projects(&settings.watched_repositories);
         let (hive_active, waiting_for_limits, queen_working) = resolve_honeycomb_mode(state);
         let _ = guard.set_active_mode(hive_active, waiting_for_limits, queen_working);
+        guard.set_worker_sector_capacity_limit(settings.max_parallel_subagents);
         guard.sync_pause_clock(now_ms);
         guard.sweep_arrived_trips(now_ms);
 
@@ -2222,9 +2222,10 @@ impl HoneycombRuntime {
                         .map(String::as_str)
                         .unwrap_or(guard.world().primary_city_id.as_str())
                         .to_owned();
-                    if !guard.has_agent_in_city(&target_city, stage.role(), topic) {
-                        let _ = guard.dispatch_relay_step_in_city(
+                    if !guard.has_agent_in_city(&target_city, &agent.role, topic) {
+                        let _ = guard.dispatch_relay_step_for_role_in_city(
                             &target_city,
+                            &agent.role,
                             stage,
                             topic,
                             None,
@@ -2237,7 +2238,7 @@ impl HoneycombRuntime {
             // Удаляем только реально устаревших и неиспользуемых агентов,
             // чей контекст давно не обновлялся (по истечении TTL простоя).
             // Недавно работавшие агенты остаются на сцене для переиспользования.
-            let keep_pairs: Vec<(HoneycombAgentRole, String)> = state
+            let keep_pairs: Vec<(String, String)> = state
                 .active_agents
                 .iter()
                 .map(|agent| {
@@ -2250,7 +2251,7 @@ impl HoneycombRuntime {
                         .filter(|name| !name.is_empty())
                         .unwrap_or(agent.role.as_str())
                         .to_string();
-                    (stage.role(), topic)
+                    (agent.role.clone(), topic)
                 })
                 .collect();
             for agent_id in guard.stale_idle_agent_ids(
@@ -2309,7 +2310,11 @@ impl ProjectSurveyStore for HoneycombRuntime {
             .iter()
             .find(|city| city.id == city_id)
             .ok_or_else(|| "survey project city disappeared during build".to_owned())?;
-        if !city_matches_survey_blueprint(city, &blueprint) {
+        if !city_matches_survey_blueprint(
+            city,
+            &blueprint,
+            guard.worker_sector_capacity_limit(),
+        ) {
             return Err("survey city blueprint has not been applied".to_owned());
         }
         guard
@@ -2336,27 +2341,63 @@ impl ProjectSurveyStore for HoneycombRuntime {
                     &record.workspace_path,
                 )
             })
-            .is_some_and(|city| city_matches_survey_blueprint(city, &blueprint)))
+            .is_some_and(|city| {
+                city_matches_survey_blueprint(
+                    city,
+                    &blueprint,
+                    guard.worker_sector_capacity_limit(),
+                )
+            }))
     }
 }
 
 fn city_matches_survey_blueprint(
     city: &evohime_hive_contract::honeycomb::HoneycombCity,
     blueprint: &HiveCityBlueprint,
+    worker_capacity_limit: u16,
 ) -> bool {
-    if city.modules.len() != blueprint.modules.len() || city.edges.len() != blueprint.edges.len() {
+    if city.modules.len() != blueprint.modules.len()
+        || city.edges.len() != blueprint.edges.len()
+        || city.sectors.len() < blueprint.worker_groups.len()
+    {
         return false;
     }
-    let modules_match = city
+    let modules_by_path: BTreeMap<_, _> = city
         .modules
         .iter()
-        .zip(&blueprint.modules)
-        .all(|(module, choice)| {
-            module.relative_path == canonical_path_string(&choice.path)
-                && module.name == sanitize_blueprint_display_name(&choice.name)
-                && module.kind == choice.kind
-        });
+        .map(|module| (module.relative_path.as_str(), module))
+        .collect();
+    let sectors_by_id: BTreeMap<_, _> = blueprint
+        .sectors
+        .iter()
+        .map(|sector| (sector.id.as_str(), sector))
+        .collect();
+    let modules_match = blueprint.modules.iter().all(|choice| {
+        let expected_path = canonical_path_string(&choice.path);
+        let Some(module) = modules_by_path.get(expected_path.as_str()) else {
+            return false;
+        };
+        let Some(sector) = sectors_by_id.get(choice.sector_id.as_str()) else {
+            return false;
+        };
+        module.name == sanitize_blueprint_display_name(&choice.name)
+            && module.kind == choice.kind.trim()
+            && module.language == choice.language.trim()
+            && module.sector_id == choice.sector_id
+            && module.sector_label == sanitize_blueprint_display_name(&sector.label)
+            && module.sector_hue == sector.accent_hue
+    });
     if !modules_match {
+        return false;
+    }
+    let worker_groups_match = blueprint.worker_groups.iter().all(|group| {
+        city.sectors.iter().any(|sector| {
+            sector.role == group.role_id
+                && sector.label == sanitize_blueprint_display_name(&group.label)
+                && sector.capacity == group.capacity.min(worker_capacity_limit)
+        })
+    });
+    if !worker_groups_match {
         return false;
     }
     let expected_edges: BTreeSet<(String, String, String)> = blueprint
@@ -2795,7 +2836,7 @@ mod tests {
     #[test]
     fn survey_city_gate_requires_the_approved_modules_to_be_present() {
         let blueprint = parse_hive_city_blueprint(
-            r#"<hive_city_blueprint>{"schema_version":1,"modules":[{"path":".","name":"App","kind":"service"}],"edges":[]}</hive_city_blueprint>"#,
+            r#"<hive_city_blueprint>{"schema_version":2,"modules":[{"path":".","name":"App","kind":"service","sector_id":"app","language":"rust"}],"sectors":[{"id":"app","label":"App","accent_hue":210}],"worker_groups":[{"role_id":"app_builder","label":"App Builder","objective":"Build the app","module_paths":["."],"capacity":1}],"edges":[]}</hive_city_blueprint>"#,
         )
         .expect("valid blueprint");
         let mut city = evohime_hive_contract::honeycomb::HoneycombCity {
@@ -2809,7 +2850,16 @@ mod tests {
             world_center_x: 0.0,
             world_center_y: 0.0,
             max_ring: 2,
-            sectors: Vec::new(),
+            sectors: vec![evohime_hive_contract::honeycomb::HoneycombSector {
+                id: "city-repo-0:sector:app_builder".to_owned(),
+                city_id: "city-repo-0".to_owned(),
+                coord: evohime_hive_contract::honeycomb::HoneycombHexCoord { q: 0, r: 1 },
+                ring: 1,
+                label: "App Builder".to_owned(),
+                role: "app_builder".to_owned(),
+                capacity: 1,
+                agents: Vec::new(),
+            }],
             modules: vec![evohime_hive_contract::honeycomb::HoneycombModuleNode {
                 id: "city-repo-0:mod:.".to_owned(),
                 city_id: "city-repo-0".to_owned(),
@@ -2817,6 +2867,9 @@ mod tests {
                 ring: 2,
                 name: "App".to_owned(),
                 kind: "service".to_owned(),
+                sector_id: "app".to_owned(),
+                sector_label: "App".to_owned(),
+                sector_hue: 210,
                 relative_path: ".".to_owned(),
                 file_count: 1,
                 line_count: 1,
@@ -2826,9 +2879,9 @@ mod tests {
             edges: Vec::new(),
         };
 
-        assert!(city_matches_survey_blueprint(&city, &blueprint));
+        assert!(city_matches_survey_blueprint(&city, &blueprint, 1));
         city.modules.clear();
-        assert!(!city_matches_survey_blueprint(&city, &blueprint));
+        assert!(!city_matches_survey_blueprint(&city, &blueprint, 1));
     }
 
     #[test]

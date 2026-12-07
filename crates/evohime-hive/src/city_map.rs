@@ -50,6 +50,15 @@ pub const MAX_EDGES_PER_ISLAND: usize = 256;
 /// Maximum number of file houses (1 file = 1 house) rendered per module.
 pub const MAX_FILES_PER_MODULE: usize = 96;
 
+/// Maximum number of model-authored project sectors in one city.
+pub const MAX_AI_CITY_SECTORS: usize = 64;
+
+/// Maximum number of model-authored worker groups in one city.
+pub const MAX_AI_WORKER_GROUPS: usize = 64;
+
+/// Maximum requested group capacity before it is clamped to the Hive budget.
+pub const MAX_AI_WORKER_GROUP_CAPACITY: u16 = 256;
+
 /// Maximum directory traversal depth (relative to the repository root).
 pub const MAX_SCAN_DEPTH: usize = 6;
 
@@ -426,16 +435,19 @@ pub struct CityEdge {
     pub weight: u16,
 }
 
-/// Queen-approved, architect-authored presentation plan for one project's city.
+/// Queen-approved, architect-authored plan for one project's city and workers.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HiveCityBlueprint {
     /// Blueprint schema version.
     pub schema_version: u32,
-    /// Modules to show and how to classify them, in desired visual order.
+    /// Project modules selected from the actual checkout, in visual order.
     pub modules: Vec<HiveCityBlueprintModule>,
+    /// AI-designed visual districts. Module membership is declared by each module.
+    pub sectors: Vec<HiveCityBlueprintSector>,
+    /// AI-designed worker groups. Each role can be used by `hive_delegate_agent`.
+    pub worker_groups: Vec<HiveCityBlueprintWorkerGroup>,
     /// Architectural relations between modules.
-    #[serde(default)]
     pub edges: Vec<HiveCityBlueprintEdge>,
 }
 
@@ -443,12 +455,44 @@ pub struct HiveCityBlueprint {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HiveCityBlueprintModule {
-    /// Exact relative path of a module discovered by the bounded scanner.
+    /// Exact relative POSIX path of a real module directory in the project.
     pub path: String,
     /// Human-readable name chosen by the architect.
     pub name: String,
-    /// One of the supported city building kinds.
+    /// AI-selected visual kind; the renderer treats unknown kinds generically.
     pub kind: String,
+    /// Identifier of the AI-selected city sector.
+    pub sector_id: String,
+    /// Language or content type selected from the project's evidence.
+    pub language: String,
+}
+
+/// AI-designed visual sector grouping project modules on the city map.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HiveCityBlueprintSector {
+    /// Stable identifier within the project blueprint.
+    pub id: String,
+    /// Human-readable display label chosen by the architect.
+    pub label: String,
+    /// Accent hue in degrees (`0..=359`).
+    pub accent_hue: u16,
+}
+
+/// AI-designed worker group linked to the role registry and task router.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HiveCityBlueprintWorkerGroup {
+    /// Stable role slug accepted by `hive_register_role`.
+    pub role_id: String,
+    /// Human-readable display label for this worker sector.
+    pub label: String,
+    /// Purpose and task domain used by the Queen when routing work.
+    pub objective: String,
+    /// Project modules this group is responsible for.
+    pub module_paths: Vec<String>,
+    /// Preferred concurrency for this role, bounded by the Hive settings.
+    pub capacity: u16,
 }
 
 /// One architect-identified relation between two displayed modules.
@@ -459,7 +503,7 @@ pub struct HiveCityBlueprintEdge {
     pub from: String,
     /// Exact relative path of the target module.
     pub to: String,
-    /// One of `dependency`, `ipc`, or `runtime`.
+    /// AI-selected relationship label.
     pub kind: String,
 }
 
@@ -478,103 +522,279 @@ pub fn parse_hive_city_blueprint(summary: &str) -> Option<HiveCityBlueprint> {
         .trim();
     let json = unfenced.strip_suffix("```").unwrap_or(unfenced).trim();
     let blueprint: HiveCityBlueprint = serde_json::from_str(json).ok()?;
-    (blueprint.schema_version == 1
-        && !blueprint.modules.is_empty()
-        && blueprint.modules.len() <= MAX_BUILDINGS_PER_ISLAND
-        && blueprint.edges.len() <= MAX_EDGES_PER_ISLAND)
-        .then_some(blueprint)
+    validate_hive_city_blueprint_shape(&blueprint).then_some(blueprint)
 }
 
-/// Applies an architect's plan to scanner evidence. Any stale or unsafe plan is
-/// ignored as a whole so the deterministic scan remains available as fallback.
-pub fn apply_hive_city_blueprint(
-    mut island: CityIsland,
+/// File statistics for one module selected by the AI-authored city blueprint.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HiveCityBlueprintModuleStats {
+    /// AI-selected project module.
+    pub path: String,
+    /// Number of bounded source files attributed to this module.
+    pub file_count: u32,
+    /// Approximate source line count.
+    pub line_count: u64,
+    /// Bounded relative paths used for file-access routing.
+    pub file_houses: Vec<String>,
+}
+
+/// Bounded checkout inventory for an AI-authored city blueprint.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HiveCityBlueprintInventory {
+    /// Statistics in the same order as the model-selected modules.
+    pub modules: Vec<HiveCityBlueprintModuleStats>,
+    /// Bounded source file count for the checkout.
+    pub total_files: u32,
+    /// Approximate total source line count for the checkout.
+    pub total_lines: u64,
+}
+
+/// Validates an AI-authored city plan against the actual checkout and gathers
+/// bounded statistics without limiting the model to recognized manifest types.
+pub fn inspect_hive_city_blueprint(
+    checkout_root: &Path,
     blueprint: &HiveCityBlueprint,
-) -> Option<CityIsland> {
-    if blueprint.schema_version != 1
-        || blueprint.modules.is_empty()
-        || blueprint.modules.len() > MAX_BUILDINGS_PER_ISLAND
-        || blueprint.edges.len() > MAX_EDGES_PER_ISLAND
-    {
+) -> Option<HiveCityBlueprintInventory> {
+    if !validate_hive_city_blueprint_shape(blueprint) {
+        return None;
+    }
+    let root = fs::canonicalize(checkout_root).ok()?;
+    if !fs::metadata(&root).ok()?.is_dir() {
         return None;
     }
     let mut selected = BTreeSet::new();
-    let mut buildings = Vec::with_capacity(blueprint.modules.len());
-    for choice in &blueprint.modules {
-        let path = choice.path.trim();
-        let normalized_path = canonical_path_string(path);
-        let name = choice.name.trim();
-        let kind = match choice.kind.as_str() {
-            "citadel" => CityBuildingKind::Citadel,
-            "service" => CityBuildingKind::Service,
-            "library" => CityBuildingKind::Library,
-            "ui" => CityBuildingKind::Ui,
-            "storage" => CityBuildingKind::Storage,
-            "gateway" => CityBuildingKind::Gateway,
-            "worker" => CityBuildingKind::Worker,
-            "docs" => CityBuildingKind::Docs,
-            "module" => CityBuildingKind::Module,
-            _ => return None,
-        };
-        if path.is_empty()
-            || path.starts_with('/')
-            || path.contains('\\')
-            || path.split('/').any(|part| part == ".." || part.is_empty())
-            || name.is_empty()
-            || name.chars().count() > MAX_SCHEMA_STRING_CHARS
-            || !selected.insert(normalized_path.clone())
-        {
+    for module in &blueprint.modules {
+        let path = validate_blueprint_path(&root, &module.path)?;
+        if !selected.insert(path) {
             return None;
         }
-        let mut building = island
-            .buildings
+    }
+    for group in &blueprint.worker_groups {
+        for path in &group.module_paths {
+            let normalized = normalized_blueprint_path(path)?;
+            if !selected.contains(&normalized) {
+                return None;
+            }
+        }
+    }
+
+    let mut walked = Vec::new();
+    let deadline = Instant::now() + MAX_TOTAL_SCAN_DURATION;
+    // Statistics are advisory. A slow or unreadable subtree cannot veto the
+    // model's safe, existing module selection.
+    let _ = walk_source_files(
+        &root,
+        "",
+        0,
+        &mut walked,
+        ScanBudget {
+            deadline: Some(deadline),
+        },
+    );
+
+    let mut counts: BTreeMap<String, (u32, u64, Vec<String>)> = blueprint
+        .modules
+        .iter()
+        .map(|module| (module.path.clone(), (0, 0, Vec::new())))
+        .collect();
+    for file in &walked {
+        let owner = blueprint
+            .modules
             .iter()
-            .find(|building| building.relative_path == normalized_path)
-            .cloned()?;
-        building.name = sanitize_schema_string(name);
-        building.kind = kind;
-        buildings.push(building);
-    }
-    let mut edges = Vec::with_capacity(blueprint.edges.len());
-    let mut edge_keys: BTreeSet<(String, String, String)> = BTreeSet::new();
-    for edge in &blueprint.edges {
-        let from = canonical_path_string(&edge.from);
-        let to = canonical_path_string(&edge.to);
-        if from == to || !selected.contains(&from) || !selected.contains(&to) {
-            return None;
-        }
-        if !edge_keys.insert((from.clone(), to.clone(), edge.kind.clone())) {
-            return None;
-        }
-        let kind = match edge.kind.as_str() {
-            "dependency" => CityEdgeKind::Dependency,
-            "ipc" => CityEdgeKind::Ipc,
-            "runtime" => CityEdgeKind::Runtime,
-            _ => return None,
+            .filter(|module| module_path_owns_file(&file.relative_path, &module.path))
+            .max_by_key(|module| module.path.len());
+        let Some(owner) = owner else {
+            continue;
         };
-        edges.push(CityEdge {
-            from_id: from,
-            to_id: to,
-            kind,
-            weight: if kind == CityEdgeKind::Ipc { 60 } else { 30 },
-        });
+        let Some((file_count, line_count, houses)) = counts.get_mut(&owner.path) else {
+            continue;
+        };
+        *file_count = file_count.saturating_add(1);
+        *line_count = line_count.saturating_add(
+            count_file_lines(&file.absolute_path, &file.extension)
+                .ok()
+                .flatten()
+                .unwrap_or(0),
+        );
+        if houses.len() < MAX_FILES_PER_MODULE {
+            houses.push(file.relative_path.clone());
+        }
     }
-    island.buildings = buildings;
-    island.edges = edges;
-    finalize_island(&mut island);
-    let Ok(blueprint_bytes) = serde_json::to_vec(blueprint) else {
+
+    let mut total_lines = 0u64;
+    let modules = blueprint
+        .modules
+        .iter()
+        .map(|module| {
+            let (file_count, line_count, mut file_houses) =
+                counts.remove(&module.path).unwrap_or_default();
+            total_lines = total_lines.saturating_add(line_count);
+            file_houses.sort();
+            file_houses.dedup();
+            HiveCityBlueprintModuleStats {
+                path: module.path.clone(),
+                file_count,
+                line_count,
+                file_houses,
+            }
+        })
+        .collect();
+
+    Some(HiveCityBlueprintInventory {
+        modules,
+        total_files: u32::try_from(walked.len()).unwrap_or(u32::MAX),
+        total_lines,
+    })
+}
+
+fn validate_hive_city_blueprint_shape(blueprint: &HiveCityBlueprint) -> bool {
+    if blueprint.schema_version != 2
+        || blueprint.modules.is_empty()
+        || blueprint.modules.len() > MAX_BUILDINGS_PER_ISLAND
+        || blueprint.sectors.is_empty()
+        || blueprint.sectors.len() > MAX_AI_CITY_SECTORS
+        || blueprint.worker_groups.is_empty()
+        || blueprint.worker_groups.len() > MAX_AI_WORKER_GROUPS
+        || blueprint.edges.len() > MAX_EDGES_PER_ISLAND
+    {
+        return false;
+    }
+    let mut module_paths = BTreeSet::new();
+    let mut sector_ids = BTreeSet::new();
+    let mut used_sector_ids = BTreeSet::new();
+    let mut role_ids = BTreeSet::new();
+    let mut worker_group_labels = BTreeSet::new();
+    let mut edge_keys = BTreeSet::new();
+    for sector in &blueprint.sectors {
+        if !valid_blueprint_id(&sector.id)
+            || !valid_blueprint_label(&sector.label)
+            || sector.accent_hue > 359
+            || !sector_ids.insert(sector.id.as_str())
+        {
+            return false;
+        }
+    }
+    for module in &blueprint.modules {
+        let Some(path) = normalized_blueprint_path(&module.path) else {
+            return false;
+        };
+        if !valid_blueprint_label(&module.name)
+            || !valid_blueprint_label(&module.kind)
+            || !valid_blueprint_label(&module.language)
+            || !sector_ids.contains(module.sector_id.as_str())
+            || !module_paths.insert(path)
+        {
+            return false;
+        }
+        used_sector_ids.insert(module.sector_id.as_str());
+    }
+    if sector_ids.iter().any(|id| !used_sector_ids.contains(id)) {
+        return false;
+    }
+    for edge in &blueprint.edges {
+        let (Some(from), Some(to)) = (
+            normalized_blueprint_path(&edge.from),
+            normalized_blueprint_path(&edge.to),
+        ) else {
+            return false;
+        };
+        if from == to
+            || !module_paths.contains(&from)
+            || !module_paths.contains(&to)
+            || !valid_blueprint_label(&edge.kind)
+            || !edge_keys.insert((from, to, edge.kind.clone()))
+        {
+            return false;
+        }
+    }
+    for group in &blueprint.worker_groups {
+        if !valid_role_id(&group.role_id)
+            || !valid_blueprint_label(&group.label)
+            || !valid_blueprint_label(&group.objective)
+            || group.capacity == 0
+            || group.capacity > MAX_AI_WORKER_GROUP_CAPACITY
+            || group.module_paths.is_empty()
+            || !role_ids.insert(group.role_id.as_str())
+            || !worker_group_labels.insert(group.label.trim())
+            || group.module_paths.iter().any(|path| {
+                normalized_blueprint_path(path)
+                    .is_none_or(|normalized| !module_paths.contains(&normalized))
+            })
+        {
+            return false;
+        }
+    }
+    true
+}
+
+fn valid_blueprint_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 48
+        && value.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_' || byte == b'-'
+        })
+}
+
+fn valid_role_id(value: &str) -> bool {
+    value.len() >= 2 && valid_blueprint_id(value)
+}
+
+fn valid_blueprint_label(value: &str) -> bool {
+    !value.trim().is_empty()
+        && value.chars().count() <= MAX_SCHEMA_STRING_CHARS
+        && !value.chars().any(char::is_control)
+}
+
+fn normalized_blueprint_path(raw: &str) -> Option<String> {
+    let path = raw.trim();
+    if path != raw {
         return None;
+    }
+    if path == "." {
+        return Some(path.to_owned());
+    }
+    if path.is_empty()
+        || path.starts_with('/')
+        || path.contains('\\')
+        || path.split('/').any(|part| part.is_empty() || part == "." || part == "..")
+    {
+        return None;
+    }
+    Some(path.to_owned())
+}
+
+fn validate_blueprint_path(root: &Path, raw: &str) -> Option<String> {
+    let path = normalized_blueprint_path(raw)?;
+    let root = fs::canonicalize(root).ok()?;
+    let candidate = if path == "." {
+        root.clone()
+    } else {
+        let mut current = root.clone();
+        for component in path.split('/') {
+            current.push(component);
+            let metadata = fs::symlink_metadata(&current).ok()?;
+            if metadata.file_type().is_symlink() {
+                return None;
+            }
+        }
+        current
     };
-    island.structure_hash = fnv_hex(fnv1a_128(
-        [island.structure_hash.as_bytes(), blueprint_bytes.as_slice()]
-            .concat()
-            .as_slice(),
-    ));
-    island.revision_hash = compute_revision_hash(&island);
-    if validate_island(&island).is_err() {
+    let metadata = fs::symlink_metadata(&candidate).ok()?;
+    if !metadata.is_dir() || metadata.file_type().is_symlink() {
         return None;
     }
-    Some(island)
+    let canonical = fs::canonicalize(&candidate).ok()?;
+    canonical.starts_with(&root).then_some(path)
+}
+
+fn module_path_owns_file(file_path: &str, module_path: &str) -> bool {
+    if module_path == "." {
+        return true;
+    }
+    file_path == module_path
+        || file_path
+            .strip_prefix(module_path)
+            .is_some_and(|suffix| suffix.starts_with('/'))
 }
 
 /// One island: the capital or a satellite city of the archipelago.
@@ -3576,7 +3796,7 @@ desktop-bridge = { path = "crates/desktop-bridge" }
     }
 
     #[test]
-    fn architect_blueprint_changes_city_labels_and_relations() {
+    fn architect_blueprint_preserves_selected_sectors_roles_and_relations() {
         let tmp = tempfile::TempDir::new().expect("tempdir");
         let root = tmp.path();
         write_file(
@@ -3591,29 +3811,25 @@ desktop-bridge = { path = "crates/desktop-bridge" }
             &root.join("crates/app/Cargo.toml"),
             "[package]\nname = \"app\"\nversion = \"0.1.0\"\n",
         );
-        let island = scan_island(
-            root,
-            "sat-blueprint".to_owned(),
-            "sample",
-            CityIslandRole::Satellite,
-            Some(Instant::now() + MAX_REPO_SCAN_DURATION),
-        )
-        .expect("scan succeeds");
-        let summary = r#"Report <hive_city_blueprint>{"schema_version":1,"modules":[{"path":"crates/api","name":"Контракт","kind":"gateway"},{"path":"crates/app","name":"Приложение","kind":"ui"}],"edges":[{"from":"crates/app","to":"crates/api","kind":"dependency"}]}</hive_city_blueprint>"#;
+        let summary = r#"Report <hive_city_blueprint>{"schema_version":2,"modules":[{"path":"crates/api","name":"Контракт","kind":"protocol_core","sector_id":"platform","language":"rust"},{"path":"crates/app","name":"Приложение","kind":"android_surface","sector_id":"client","language":"typescript"}],"sectors":[{"id":"platform","label":"Платформа","accent_hue":210},{"id":"client","label":"Клиент","accent_hue":160}],"worker_groups":[{"role_id":"api_review","label":"Проверка API","objective":"Проверять контракты API","module_paths":["crates/api"],"capacity":4},{"role_id":"app_build","label":"Разработка приложения","objective":"Разрабатывать приложение","module_paths":["crates/app"],"capacity":2}],"edges":[{"from":"crates/app","to":"crates/api","kind":"renders"}]}</hive_city_blueprint>"#;
         let blueprint = parse_hive_city_blueprint(summary).expect("blueprint parses");
+        let inventory =
+            inspect_hive_city_blueprint(root, &blueprint).expect("blueprint matches checkout");
 
-        let designed =
-            apply_hive_city_blueprint(island.clone(), &blueprint).expect("blueprint applies");
-
-        assert!(designed.buildings.iter().any(|building| {
-            building.name == "Контракт" && building.kind == CityBuildingKind::Gateway
-        }));
-        assert_eq!(designed.edges.len(), 1);
-        assert_eq!(designed.edges[0].from_id, "crates/app");
+        assert_eq!(blueprint.modules[0].sector_id, "platform");
+        assert_eq!(blueprint.sectors[1].label, "Клиент");
+        assert_eq!(blueprint.worker_groups[0].role_id, "api_review");
+        assert_eq!(
+            blueprint.worker_groups[0].module_paths,
+            vec!["crates/api".to_owned()]
+        );
+        assert_eq!(blueprint.edges[0].kind, "renders");
+        assert_eq!(inventory.modules.len(), 2);
+        assert_eq!(inventory.modules[0].path, "crates/api");
 
         let mut forged = blueprint;
         forged.modules[0].path = "../../outside".to_owned();
-        assert!(apply_hive_city_blueprint(island, &forged).is_none());
+        assert!(inspect_hive_city_blueprint(root, &forged).is_none());
     }
 
     #[test]

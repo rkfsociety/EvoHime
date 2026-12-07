@@ -227,6 +227,9 @@ function buildModulesForProject(
       ring,
       name: spec.name,
       kind: spec.kind,
+      sectorId: `${cityId}:project-sector:${spec.kind}`,
+      sectorLabel: spec.kind.replace(/[_-]/g, ' '),
+      sectorHue: (i * 37 + 180) % 360,
       relativePath: spec.path,
       fileCount: spec.files,
       lineCount: spec.files * 220,
@@ -443,7 +446,7 @@ export function buildHoneycombStudioWorld(options: HoneycombStudioOptions): Hone
   }
 
   return {
-    schemaVersion: 2,
+    schemaVersion: 3,
     paused: options.paused,
     queenWorking: !options.paused && options.stage !== 'zero',
     primaryCityId,

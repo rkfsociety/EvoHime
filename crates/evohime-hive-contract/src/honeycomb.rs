@@ -6,10 +6,7 @@
 use serde::{Deserialize, Serialize};
 
 /// Schema version for [`HoneycombWorldState`].
-pub const HONEYCOMB_WORLD_SCHEMA_VERSION: u32 = 2;
-
-/// Fixed capacity of one ring-1 agent sector (exactly 3 agents).
-pub const HONEYCOMB_SECTOR_CAPACITY: u8 = 3;
+pub const HONEYCOMB_WORLD_SCHEMA_VERSION: u32 = 3;
 
 /// Minimum number of perpendicular exits from the Queen's Citadel.
 pub const HONEYCOMB_MIN_CITADEL_EXITS: u8 = 1;
@@ -17,31 +14,8 @@ pub const HONEYCOMB_MIN_CITADEL_EXITS: u8 = 1;
 /// Maximum number of perpendicular exits from the Queen's Citadel.
 pub const HONEYCOMB_MAX_CITADEL_EXITS: u8 = 6;
 
-/// Role of an agent in the Queen's relay pipeline.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum HoneycombAgentRole {
-    /// Executes tasks against project modules.
-    Executor,
-    /// Analyzes execution reports.
-    Analyst,
-    /// Plans next steps and strategic decisions.
-    Strategist,
-    /// Coordinates approved decisions across the hive.
-    DecisionCoordinator,
-}
-
-impl HoneycombAgentRole {
-    /// Returns the default Russian display name for a single-role sector.
-    pub const fn default_sector_label(self) -> &'static str {
-        match self {
-            Self::Executor => "Исполнители",
-            Self::Analyst => "Аналитики",
-            Self::Strategist => "Стратеги",
-            Self::DecisionCoordinator => "Координаторы",
-        }
-    }
-}
+/// AI-selected role identifier for a worker and its city sector.
+pub type HoneycombAgentRole = String;
 
 /// Pulse kind carried along the hive network lines.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -90,7 +64,7 @@ pub struct HoneycombAgent {
     pub active_trip_id: Option<String>,
 }
 
-/// Single-role ring-1 sector holding up to [`HONEYCOMB_SECTOR_CAPACITY`] agents.
+/// AI-designed ring-1 worker group and its chosen capacity.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HoneycombSector {
@@ -106,8 +80,8 @@ pub struct HoneycombSector {
     pub label: String,
     /// Homogeneous role shared by every agent in this sector.
     pub role: HoneycombAgentRole,
-    /// Sector capacity (always `3`).
-    pub capacity: u8,
+    /// Sector capacity selected by the city blueprint and bounded by Hive settings.
+    pub capacity: u16,
     /// Agents residing in this sector.
     pub agents: Vec<HoneycombAgent>,
 }
@@ -128,6 +102,15 @@ pub struct HoneycombModuleNode {
     pub name: String,
     /// Architectural building kind (`citadel`, `service`, `library`, `ui`, `storage`, `gateway`, `worker`, `module`).
     pub kind: String,
+    /// AI-selected project district identifier.
+    #[serde(default)]
+    pub sector_id: String,
+    /// AI-selected display label for the project district.
+    #[serde(default)]
+    pub sector_label: String,
+    /// AI-selected accent hue in degrees (`0..=359`).
+    #[serde(default)]
+    pub sector_hue: u16,
     /// Normalized relative POSIX path within the project.
     pub relative_path: String,
     /// Number of source files in this module.
@@ -339,7 +322,7 @@ pub struct HoneycombCity {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HoneycombWorldState {
-    /// Schema version (`2`).
+    /// Schema version (`3`).
     pub schema_version: u32,
     /// Whether the Hive is paused (zero pulses on lines when `true`).
     pub paused: bool,
@@ -421,8 +404,8 @@ mod tests {
                     coord: HoneycombHexCoord { q: 0, r: 1 },
                     ring: 1,
                     label: "Исполнители".to_string(),
-                    role: HoneycombAgentRole::Executor,
-                    capacity: HONEYCOMB_SECTOR_CAPACITY,
+                    role: "executor".to_string(),
+                    capacity: 2,
                     agents: vec![],
                 }],
                 modules: vec![],
@@ -434,7 +417,7 @@ mod tests {
         };
 
         let json = serde_json::to_value(&state).expect("serialize honeycomb world");
-        assert_eq!(json["schemaVersion"], 2);
+        assert_eq!(json["schemaVersion"], 3);
         assert_eq!(json["primaryCityId"], "city-primary");
         assert_eq!(json["cities"][0]["hasQueenCitadel"], true);
         assert_eq!(json["cities"][0]["projectPath"], "C:/Repos/EvoHime");
@@ -457,7 +440,7 @@ mod tests {
                 id: "pulse-1".to_string(),
                 city_id: "city-primary".to_string(),
                 agent_id: "agent-1".to_string(),
-                role: HoneycombAgentRole::Executor,
+                role: "reviewer".to_string(),
                 pulse_kind: HoneycombPulseKind::Task,
                 from_node_id: "city-primary:citadel".to_string(),
                 to_node_id: "city-primary:sector:0".to_string(),

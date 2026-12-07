@@ -801,16 +801,13 @@ export const CITY_MAP_MAX_SATELLITES = 12
 // План 200: Сотовая архитектура Улья, конвейер Королевы и 2D-симуляция
 // ---------------------------------------------------------------------------
 
-/** Фиксированная вместимость одного сектора 1-го кольца (ровно 3 агента). */
+/** Вместимость сектора агента в демонстрационной сцене. */
 export const HONEYCOMB_SECTOR_CAPACITY = 3 as const
 export const HONEYCOMB_MIN_CITADEL_EXITS = 1 as const
 export const HONEYCOMB_MAX_CITADEL_EXITS = 6 as const
 
 export type HoneycombAgentRole =
-  | 'executor'
-  | 'analyst'
-  | 'strategist'
-  | 'decision_coordinator'
+  string
 
 export type HoneycombPulseKind =
   | 'task'
@@ -843,7 +840,7 @@ export interface HoneycombSector {
   readonly label: string
   /** Специализация сектора: в одном секторе живут только агенты одинаковой роли. */
   readonly role: HoneycombAgentRole
-  readonly capacity: typeof HONEYCOMB_SECTOR_CAPACITY
+  readonly capacity: number
   readonly agents: readonly HoneycombAgent[]
 }
 
@@ -854,7 +851,10 @@ export interface HoneycombModuleNode {
   /** Кольцо >= 2: структура изучаемого проекта. */
   readonly ring: number
   readonly name: string
-  readonly kind: CityBuildingKind
+  readonly kind: string
+  readonly sectorId: string
+  readonly sectorLabel: string
+  readonly sectorHue: number
   readonly relativePath: string
   readonly fileCount: number
   readonly lineCount: number
@@ -915,32 +915,7 @@ export function activeAgentsForProject<T extends { readonly projectId?: string }
 }
 
 function relayRoleForSlug(role: string): HoneycombAgentRole {
-  const lower = role.trim().toLowerCase()
-  if (
-    lower.includes('analyst') ||
-    lower.includes('reviewer') ||
-    lower.includes('аналит') ||
-    lower.includes('ревиз')
-  ) {
-    return 'analyst'
-  }
-  if (
-    lower.includes('plan') ||
-    lower.includes('architect') ||
-    lower.includes('стратег') ||
-    lower.includes('архитект')
-  ) {
-    return 'strategist'
-  }
-  if (
-    lower.includes('release') ||
-    lower.includes('coord') ||
-    lower.includes('интегр') ||
-    lower.includes('релиз')
-  ) {
-    return 'decision_coordinator'
-  }
-  return 'executor'
+  return role.trim().toLowerCase() || 'agent'
 }
 
 /** Keeps at most one current Honeycomb pulse per active Hive agent. */
@@ -1074,20 +1049,35 @@ export function syncLiveHiveWorld(
       })
     }))
     if (city.id === world.primaryCityId && unmatchedAgents.length > 0) {
-      const sectorId = `live-agents:${city.id}`
-      const agents = unmatchedAgents.map(({ agent, index }): HoneycombAgent => ({
-        id: `live-agent:${agent.id || index}`,
-        name: agent.displayName?.trim() || agent.role,
-        role: relayRoleForSlug(agent.role),
-        sectorId,
-        topic: agent.displayName?.trim() || agent.role,
-        busy: true,
-        activeTripId: null
-      }))
-      nextSectors.push({
-        id: sectorId, cityId: city.id, coord: { q: 0, r: 0 }, ring: 1,
-        label: 'Активные агенты', role: 'executor', capacity: HONEYCOMB_SECTOR_CAPACITY, agents
-      })
+      const byRole = new Map<string, HoneycombAgent[]>()
+      for (const { agent, index } of unmatchedAgents) {
+        const role = relayRoleForSlug(agent.role)
+        const sectorId = `live-agents:${city.id}:${role}`
+        const list = byRole.get(role) ?? []
+        list.push({
+          id: `live-agent:${agent.id || index}`,
+          name: agent.displayName?.trim() || agent.role,
+          role,
+          sectorId,
+          topic: agent.displayName?.trim() || agent.role,
+          busy: true,
+          activeTripId: null
+        })
+        byRole.set(role, list)
+      }
+      for (const [role, agents] of byRole) {
+        const sectorId = `live-agents:${city.id}:${role}`
+        nextSectors.push({
+          id: sectorId,
+          cityId: city.id,
+          coord: { q: nextSectors.length, r: 1 },
+          ring: 1,
+          label: role.replace(/[_-]/g, ' '),
+          role,
+          capacity: agents.length,
+          agents
+        })
+      }
       cityHasBusyAgent = true
     }
     const cityQueenWorking =
@@ -1151,7 +1141,7 @@ export interface HoneycombCity {
 }
 
 export interface HoneycombWorldState {
-  readonly schemaVersion: 2
+  readonly schemaVersion: 3
   readonly paused: boolean
   readonly queenWorking: boolean
   readonly primaryCityId: string
@@ -1166,7 +1156,7 @@ export type HoneycombWorldOutcome =
   | { readonly available: false; readonly world: null }
 
 export interface HoneycombWorldDelta {
-  readonly schemaVersion: 2
+  readonly schemaVersion: 3
   readonly fromRevision: number
   readonly toRevision: number
   readonly events: readonly HoneycombMutationEvent[]
@@ -1182,7 +1172,7 @@ export type HoneycombWorldDeltaOutcome =
 export function parseHoneycombWorldState(raw: unknown): HoneycombWorldState | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
   const obj = raw as Record<string, unknown>
-  if (obj['schemaVersion'] !== 2) return null
+  if (obj['schemaVersion'] !== 3) return null
   if (typeof obj['paused'] !== 'boolean') return null
   if (typeof obj['queenWorking'] !== 'boolean') return null
   if (typeof obj['primaryCityId'] !== 'string') return null
@@ -1245,7 +1235,7 @@ export function selectHoneycombCityWorld(
 export function parseHoneycombWorldDelta(raw: unknown): HoneycombWorldDelta | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
   const obj = raw as Record<string, unknown>
-  if (obj['schemaVersion'] !== 2) return null
+  if (obj['schemaVersion'] !== 3) return null
   if (typeof obj['fromRevision'] !== 'number' || !Number.isFinite(obj['fromRevision'])) return null
   if (typeof obj['toRevision'] !== 'number' || !Number.isFinite(obj['toRevision'])) return null
   if (!Array.isArray(obj['events'])) return null

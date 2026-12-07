@@ -8,12 +8,11 @@ use evohime_hive_contract::honeycomb::{
     HoneycombAgent, HoneycombAgentRole, HoneycombCity, HoneycombEdge, HoneycombHexCoord,
     HoneycombModuleNode, HoneycombMutationEvent, HoneycombPulseDispatch, HoneycombPulseKind,
     HoneycombSector, HoneycombTripStatus, HoneycombWorldState, HONEYCOMB_MAX_CITADEL_EXITS,
-    HONEYCOMB_MIN_CITADEL_EXITS, HONEYCOMB_SECTOR_CAPACITY, HONEYCOMB_WORLD_SCHEMA_VERSION,
+    HONEYCOMB_MIN_CITADEL_EXITS, HONEYCOMB_WORLD_SCHEMA_VERSION,
 };
 
 use crate::city_map::{
-    apply_hive_city_blueprint, fnv1a_128, scan_island, CityIslandRole, HiveCityBlueprint,
-    MAX_REPO_SCAN_DURATION,
+    fnv1a_128, inspect_hive_city_blueprint, HiveCityBlueprint, MAX_AI_WORKER_GROUP_CAPACITY,
 };
 use crate::honeycomb_db::{HiveDatabase, HiveDbError};
 
@@ -34,13 +33,13 @@ pub enum RelayStage {
 }
 
 impl RelayStage {
-    /// Returns the agent role owning this stage.
-    pub const fn role(self) -> HoneycombAgentRole {
+    /// Returns the default worker-role slug for legacy callers.
+    pub const fn role(self) -> &'static str {
         match self {
-            Self::Execution => HoneycombAgentRole::Executor,
-            Self::Analysis => HoneycombAgentRole::Analyst,
-            Self::Strategy => HoneycombAgentRole::Strategist,
-            Self::DecisionCoordination => HoneycombAgentRole::DecisionCoordinator,
+            Self::Execution => "executor",
+            Self::Analysis => "analyst",
+            Self::Strategy => "strategist",
+            Self::DecisionCoordination => "decision_coordinator",
         }
     }
 
@@ -75,41 +74,16 @@ impl RelayStage {
     }
 }
 
-const EXTRA_SECTOR_LABELS: &[(HoneycombAgentRole, &str)] = &[
-    (HoneycombAgentRole::Executor, "Разведчики"),
-    (HoneycombAgentRole::Analyst, "Ревизоры"),
-    (HoneycombAgentRole::Strategist, "Архитекторы"),
-    (HoneycombAgentRole::DecisionCoordinator, "Интеграторы"),
-];
-
 /// Idle lifetime after which an unused Honeycomb agent with stale context
 /// is eligible for automatic retirement (30 minutes).
 pub const AGENT_IDLE_RETIRE_TTL_MS: i64 = 30 * 60 * 1_000;
 
-fn human_agent_name(role: HoneycombAgentRole, topic: &str) -> String {
+fn human_agent_name(role: &str, topic: &str) -> String {
     let trimmed = topic.trim();
     if !trimmed.is_empty() {
-        return match trimmed.to_ascii_lowercase().as_str() {
-            "researcher" => "Исследователь".to_string(),
-            "planner" => "Планировщик".to_string(),
-            "architect" => "Архитектор".to_string(),
-            "implementer" | "developer" | "coder" => "Разработчик".to_string(),
-            "tester" => "Тестировщик".to_string(),
-            "reviewer" => "Ревьюер".to_string(),
-            "releaser" => "Релизер".to_string(),
-            "executor" => "Исполнитель".to_string(),
-            "analyst" => "Аналитик".to_string(),
-            "strategist" => "Стратег".to_string(),
-            "decision_coordinator" => "Координатор".to_string(),
-            _ => trimmed.to_string(),
-        };
+        return trimmed.to_owned();
     }
-    match role {
-        HoneycombAgentRole::Executor => "Исполнитель".to_string(),
-        HoneycombAgentRole::Analyst => "Аналитик".to_string(),
-        HoneycombAgentRole::Strategist => "Стратег".to_string(),
-        HoneycombAgentRole::DecisionCoordinator => "Координатор".to_string(),
-    }
+    role.replace('_', " ").replace('-', " ")
 }
 
 fn is_technical_agent_name(name: &str) -> bool {
@@ -129,6 +103,7 @@ pub struct HoneycombEngine {
     agent_last_active_ms: HashMap<String, i64>,
     paused_since_ms: Option<i64>,
     next_id_seq: u64,
+    worker_sector_capacity_limit: u16,
 }
 
 impl HoneycombEngine {
@@ -150,6 +125,7 @@ impl HoneycombEngine {
             agent_last_active_ms: HashMap::new(),
             paused_since_ms: None,
             next_id_seq: 1,
+            worker_sector_capacity_limit: 1,
         };
         let mut renamed_agents = false;
         for city in &mut engine.world.cities {
@@ -201,6 +177,20 @@ impl HoneycombEngine {
     /// Returns a read-only reference to the underlying database handle.
     pub fn database(&self) -> &HiveDatabase {
         &self.db
+    }
+
+    /// Applies the configured Hive concurrency ceiling to newly created worker sectors.
+    pub fn set_worker_sector_capacity_limit(&mut self, capacity: u32) {
+        self.worker_sector_capacity_limit = u16::try_from(
+            capacity.min(u32::from(MAX_AI_WORKER_GROUP_CAPACITY)),
+        )
+        .unwrap_or(MAX_AI_WORKER_GROUP_CAPACITY)
+        .max(1);
+    }
+
+    /// Returns the configured capacity limit for AI-designed worker groups.
+    pub fn worker_sector_capacity_limit(&self) -> u16 {
+        self.worker_sector_capacity_limit
     }
 
     /// Updates pause / provider-limit state. When paused or limited, all vehicles
@@ -287,10 +277,17 @@ impl HoneycombEngine {
         }
         self.sync_pause_clock(now_ms);
         let stage = relay_stage_for_role_slug(role);
-        let _ = self.dispatch_relay_step(stage, topic, None, now_ms)?;
-
         let primary_id = self.world.primary_city_id.clone();
-        let target_role = stage.role();
+        let _ = self.dispatch_relay_step_for_role_in_city(
+            &primary_id,
+            role,
+            stage,
+            topic,
+            None,
+            now_ms,
+        )?;
+
+        let target_role = role.trim().to_ascii_lowercase();
         let matched = self
             .world
             .cities
@@ -366,7 +363,7 @@ impl HoneycombEngine {
         }
         self.sync_pause_clock(now_ms);
         let stage = relay_stage_for_role_slug(role);
-        let target_role = stage.role();
+        let target_role = role.trim().to_ascii_lowercase();
         let matched = self
             .world
             .cities
@@ -482,7 +479,7 @@ impl HoneycombEngine {
         }
         self.sync_pause_clock(now_ms);
         let stage = relay_stage_for_role_slug(role);
-        let target_role = stage.role();
+        let target_role = role.trim().to_ascii_lowercase();
 
         // Find the agent's cell across any project city; fall back to primary city.
         let matched = self
@@ -689,12 +686,12 @@ impl HoneycombEngine {
     }
 
     /// Returns `true` when the primary city already contains an agent with `(role, topic)`.
-    pub fn has_agent(&self, role: HoneycombAgentRole, topic: &str) -> bool {
+    pub fn has_agent(&self, role: &str, topic: &str) -> bool {
         self.has_agent_in_city(&self.world.primary_city_id, role, topic)
     }
 
     /// Returns `true` when `city_id` already contains an agent with `(role, topic)`.
-    pub fn has_agent_in_city(&self, city_id: &str, role: HoneycombAgentRole, topic: &str) -> bool {
+    pub fn has_agent_in_city(&self, city_id: &str, role: &str, topic: &str) -> bool {
         self.world
             .cities
             .iter()
@@ -702,7 +699,7 @@ impl HoneycombEngine {
             .map(|city| {
                 city.sectors
                     .iter()
-                    .filter(|s| s.role == role)
+                        .filter(|s| s.role == role)
                     .any(|s| s.agents.iter().any(|a| a.topic == topic))
             })
             .unwrap_or(false)
@@ -894,7 +891,14 @@ impl HoneycombEngine {
         now_ms: i64,
     ) -> Result<Vec<HoneycombMutationEvent>, HiveDbError> {
         let primary_id = self.world.primary_city_id.clone();
-        self.dispatch_relay_step_in_city(&primary_id, stage, topic, target_module_id, now_ms)
+        self.dispatch_relay_step_for_role_in_city(
+            &primary_id,
+            stage.role(),
+            stage,
+            topic,
+            target_module_id,
+            now_ms,
+        )
     }
 
     /// Runs one Queen relay step inside the specified project city (`city_id`):
@@ -908,7 +912,31 @@ impl HoneycombEngine {
         target_module_id: Option<&str>,
         now_ms: i64,
     ) -> Result<Vec<HoneycombMutationEvent>, HiveDbError> {
+        self.dispatch_relay_step_for_role_in_city(
+            city_id,
+            stage.role(),
+            stage,
+            topic,
+            target_module_id,
+            now_ms,
+        )
+    }
+
+    /// Runs one worker-selected relay step using the model-selected role slug.
+    pub fn dispatch_relay_step_for_role_in_city(
+        &mut self,
+        city_id: &str,
+        role_id: &str,
+        stage: RelayStage,
+        topic: &str,
+        target_module_id: Option<&str>,
+        now_ms: i64,
+    ) -> Result<Vec<HoneycombMutationEvent>, HiveDbError> {
         if self.world.paused {
+            return Ok(Vec::new());
+        }
+        let role = role_id.trim().to_ascii_lowercase();
+        if role.is_empty() {
             return Ok(Vec::new());
         }
 
@@ -917,7 +945,6 @@ impl HoneycombEngine {
         } else {
             self.world.primary_city_id.clone()
         };
-        let role = stage.role();
         let mut events = Vec::new();
 
         // 1. Try reusing an existing agent with matching `(role, topic)`.
@@ -937,14 +964,14 @@ impl HoneycombEngine {
             }
         }
 
-        // 2. Otherwise find a homogeneous sector with free capacity (< 3) or create one with a unique name.
+        // 2. Otherwise find a homogeneous sector with free capacity or create one with a unique name.
         if chosen_agent_id.is_none() {
             let new_agent_id = self.alloc_id("agent");
-            let sector_id = self.ensure_sector_for_role(&target_city_id, role, &mut events)?;
+            let sector_id = self.ensure_sector_for_role(&target_city_id, &role, &mut events)?;
             let agent = HoneycombAgent {
                 id: new_agent_id.clone(),
-                name: human_agent_name(role, topic),
-                role,
+                name: human_agent_name(&role, topic),
+                role: role.clone(),
                 sector_id: sector_id.clone(),
                 topic: topic.to_string(),
                 busy: true,
@@ -1106,7 +1133,7 @@ impl HoneycombEngine {
                 let is_active = agent.active_trip_id.is_some()
                     || active_keep
                         .iter()
-                        .any(|(role, topic)| *role == agent.role && topic == &agent.topic);
+                        .any(|(role, topic)| role == &agent.role && topic == &agent.topic);
                 if is_active {
                     self.agent_last_active_ms.insert(agent.id.clone(), now_ms);
                     continue;
@@ -1143,7 +1170,7 @@ impl HoneycombEngine {
             for agent in &sector.agents {
                 let kept = keep
                     .iter()
-                    .any(|(role, topic)| *role == agent.role && topic == &agent.topic);
+                    .any(|(role, topic)| role == &agent.role && topic == &agent.topic);
                 if !kept {
                     stale.push(agent.id.clone());
                 }
@@ -1152,8 +1179,7 @@ impl HoneycombEngine {
         stale
     }
 
-    /// Scans a project checkout and remodels ring `2+` modules if the structure
-    /// changed and the remodel cooldown has elapsed.
+    /// Leaves the city without project modules until an AI-authored blueprint exists.
     pub fn remodel_city_from_checkout(
         &mut self,
         city_id: &str,
@@ -1163,8 +1189,7 @@ impl HoneycombEngine {
         self.remodel_city_from_checkout_with_blueprint(city_id, checkout_path, now_ms, None)
     }
 
-    /// Scans a checkout and, when supplied, applies the validated Survey
-    /// blueprint authored by the Queen and architect role.
+    /// Applies a safe, AI-authored city and worker plan to the selected project.
     pub fn remodel_city_from_checkout_with_blueprint(
         &mut self,
         city_id: &str,
@@ -1172,13 +1197,41 @@ impl HoneycombEngine {
         now_ms: i64,
         blueprint: Option<&HiveCityBlueprint>,
     ) -> Result<bool, HiveDbError> {
-        let blueprint_fingerprint = match blueprint {
-            Some(design) => {
-                let bytes = serde_json::to_vec(design)?;
-                format!("{:032x}", fnv1a_128(&bytes))
+        const AWAITING_AI_BLUEPRINT: &str = "awaiting_ai_blueprint";
+        let Some(design) = blueprint else {
+            if self
+                .last_blueprint_hashes
+                .get(city_id)
+                .is_some_and(|hash| hash == AWAITING_AI_BLUEPRINT)
+            {
+                return Ok(false);
             }
-            None => "scanner".to_owned(),
+            let Some(city) = self.world.cities.iter_mut().find(|city| city.id == city_id) else {
+                return Ok(false);
+            };
+            let changed = !city.modules.is_empty() || !city.edges.is_empty() || !city.sectors.is_empty();
+            city.modules.clear();
+            city.edges.clear();
+            city.sectors.clear();
+            city.max_ring = 0;
+            self.last_blueprint_hashes
+                .insert(city_id.to_owned(), AWAITING_AI_BLUEPRINT.to_owned());
+            self.last_remodel_at_ms.insert(city_id.to_owned(), now_ms);
+            if changed {
+                self.world.revision = self.world.revision.saturating_add(1);
+                self.db.save_world_state(&self.world)?;
+            }
+            return Ok(changed);
         };
+
+        let Some(inventory) = inspect_hive_city_blueprint(checkout_path, design) else {
+            tracing::warn!(city_id = %city_id, "AI city blueprint is invalid or references an unsafe project path");
+            return Ok(false);
+        };
+        let bytes =
+            serde_json::to_vec(&(design, &inventory, self.worker_sector_capacity_limit))?;
+        let blueprint_fingerprint = format!("{:032x}", fnv1a_128(&serde_json::to_vec(design)?));
+        let structure_hash = format!("{:032x}", fnv1a_128(&bytes));
         let blueprint_changed = self
             .last_blueprint_hashes
             .get(city_id)
@@ -1191,115 +1244,139 @@ impl HoneycombEngine {
             }
         }
 
-        let Some(city) = self.world.cities.iter().find(|c| c.id == city_id) else {
+        let Some(existing_city) = self.world.cities.iter().find(|city| city.id == city_id) else {
             return Ok(false);
         };
-        let role = if city.is_primary {
-            CityIslandRole::Capital
-        } else {
-            CityIslandRole::Satellite
-        };
-        let scanned_island = match scan_island(
-            checkout_path,
-            city_id.to_string(),
-            &city.project_name,
-            role,
-            Some(std::time::Instant::now() + MAX_REPO_SCAN_DURATION),
-        ) {
-            Ok(island) => island,
-            Err(reason) => {
-                tracing::warn!(
-                    city_id = %city_id,
-                    reason = ?reason,
-                    "Honeycomb project city scan unavailable"
-                );
-                return Ok(false);
-            }
-        };
-        let island = match blueprint {
-            Some(design) => match apply_hive_city_blueprint(scanned_island.clone(), design) {
-                Some(island) => island,
-                None => {
-                    tracing::warn!(city_id = %city_id, "invalid Survey city blueprint; using scanner map");
-                    scanned_island
-                }
-            },
-            None => scanned_island,
-        };
-
-        if self.last_structure_hashes.get(city_id) == Some(&island.structure_hash) {
+        if self.last_structure_hashes.get(city_id) == Some(&structure_hash) {
             self.last_remodel_at_ms.insert(city_id.to_owned(), now_ms);
             self.last_blueprint_hashes
                 .insert(city_id.to_owned(), blueprint_fingerprint);
             return Ok(false);
         }
 
-        let mut modules = Vec::new();
-        let mut building_order: Vec<_> = island.buildings.iter().collect();
-        if let Some(design) = blueprint {
-            building_order.sort_by_key(|building| {
-                design
-                    .modules
-                    .iter()
-                    .position(|choice| {
-                        crate::city_map::canonical_path_string(&choice.path)
-                            == building.relative_path
-                    })
-                    .unwrap_or(usize::MAX)
-            });
-        }
-        for (idx, b) in building_order.into_iter().enumerate() {
-            // Город растёт наружу без потолка колец: первые 6 модулей на кольце 2,
-            // далее по 10 модулей на каждом следующем кольце.
-            let ring: u16 = if idx < 6 {
-                2
-            } else {
-                3 + ((idx - 6) / 10) as u16
+        let sector_by_id: HashMap<&str, &crate::city_map::HiveCityBlueprintSector> = design
+            .sectors
+            .iter()
+            .map(|sector| (sector.id.as_str(), sector))
+            .collect();
+        let stats_by_path: HashMap<_, _> = inventory
+            .modules
+            .iter()
+            .map(|module| (module.path.as_str(), module))
+            .collect();
+        let sector_order: HashMap<&str, usize> = design
+            .sectors
+            .iter()
+            .enumerate()
+            .map(|(index, sector)| (sector.id.as_str(), index))
+            .collect();
+        let mut module_offsets: HashMap<&str, i32> = HashMap::new();
+        let mut modules = Vec::with_capacity(design.modules.len());
+        for module in &design.modules {
+            let Some(stats) = stats_by_path.get(module.path.as_str()) else {
+                continue;
             };
+            let Some(sector) = sector_by_id.get(module.sector_id.as_str()) else {
+                continue;
+            };
+            let ring = u16::try_from(
+                sector_order
+                    .get(module.sector_id.as_str())
+                    .copied()
+                    .unwrap_or(0)
+                    .saturating_add(2),
+            )
+            .unwrap_or(u16::MAX);
+            let q = module_offsets.entry(sector.id.as_str()).or_insert(0);
             modules.push(HoneycombModuleNode {
-                id: format!("{city_id}:mod:{}", b.id),
+                id: format!("{city_id}:mod:{}", module.path),
                 city_id: city_id.to_string(),
-                coord: HoneycombHexCoord {
-                    q: idx as i32,
-                    r: i32::from(ring),
-                },
+                coord: HoneycombHexCoord { q: *q, r: i32::from(ring) },
                 ring,
-                name: b.name.clone(),
-                kind: format!("{:?}", b.kind).to_lowercase(),
-                relative_path: b.relative_path.clone(),
-                file_count: b.file_count,
-                line_count: b.line_count,
-                language: b.language.clone(),
-                file_houses: b.file_houses.clone(),
+                name: module.name.trim().to_owned(),
+                kind: module.kind.trim().to_owned(),
+                sector_id: sector.id.clone(),
+                sector_label: sector.label.trim().to_owned(),
+                sector_hue: sector.accent_hue,
+                relative_path: module.path.clone(),
+                file_count: stats.file_count,
+                line_count: stats.line_count,
+                language: module.language.trim().to_owned(),
+                file_houses: stats.file_houses.clone(),
             });
+            *q = q.saturating_add(1);
         }
 
-        let edges: Vec<HoneycombEdge> = island
+        let edges: Vec<HoneycombEdge> = design
             .edges
             .iter()
             .enumerate()
-            .map(|(idx, e)| HoneycombEdge {
+            .map(|(idx, edge)| HoneycombEdge {
                 id: format!("{city_id}:edge:{idx}"),
                 city_id: city_id.to_string(),
-                from_id: format!("{city_id}:mod:{}", e.from_id),
-                to_id: format!("{city_id}:mod:{}", e.to_id),
-                kind: format!("{:?}", e.kind).to_lowercase(),
+                from_id: format!("{city_id}:mod:{}", edge.from),
+                to_id: format!("{city_id}:mod:{}", edge.to),
+                kind: edge.kind.clone(),
                 active: !self.world.paused,
             })
             .collect();
 
+        let old_sectors = existing_city.sectors.clone();
+        let mut sectors = Vec::with_capacity(design.worker_groups.len());
+        for (index, group) in design.worker_groups.iter().enumerate() {
+            let capacity = group
+                .capacity
+                .min(self.worker_sector_capacity_limit)
+                .clamp(1, MAX_AI_WORKER_GROUP_CAPACITY);
+            let existing = old_sectors
+                .iter()
+                .find(|sector| sector.role == group.role_id)
+                .cloned();
+            let mut sector = existing.unwrap_or_else(|| HoneycombSector {
+                id: self.alloc_id("sector"),
+                city_id: city_id.to_string(),
+                coord: HoneycombHexCoord { q: index as i32, r: 1 },
+                ring: 1,
+                label: group.label.trim().to_owned(),
+                role: group.role_id.clone(),
+                capacity,
+                agents: Vec::new(),
+            });
+            sector.city_id = city_id.to_string();
+            sector.coord = HoneycombHexCoord { q: index as i32, r: 1 };
+            sector.label = group.label.trim().to_owned();
+            sector.role = group.role_id.clone();
+            sector.capacity = capacity;
+            sector.agents.retain(|agent| agent.role == group.role_id);
+            sectors.push(sector);
+        }
+        let mut used_sector_labels: BTreeSet<String> =
+            sectors.iter().map(|sector| sector.label.clone()).collect();
+        for mut old in old_sectors {
+            if !design.worker_groups.iter().any(|group| group.role_id == old.role)
+                && old.agents.iter().any(|agent| agent.busy || agent.active_trip_id.is_some())
+            {
+                if !used_sector_labels.insert(old.label.clone()) {
+                    old.label = pick_unique_sector_label(&old.role, &used_sector_labels);
+                    used_sector_labels.insert(old.label.clone());
+                }
+                sectors.push(old);
+            }
+        }
+
         if let Some(city_mut) = self.world.cities.iter_mut().find(|c| c.id == city_id) {
-            let max_mod_ring = modules.iter().map(|m| m.ring).max().unwrap_or(1);
-            city_mut.max_ring = max_mod_ring.max(if city_mut.sectors.is_empty() { 0 } else { 1 });
+            let max_mod_ring = modules.iter().map(|module| module.ring).max().unwrap_or(0);
+            city_mut.max_ring = max_mod_ring.max(if sectors.is_empty() { 0 } else { 1 });
+            city_mut.sectors = sectors;
             city_mut.modules = modules;
             city_mut.edges = edges;
         }
 
         self.last_remodel_at_ms.insert(city_id.to_string(), now_ms);
-        self.last_structure_hashes
-            .insert(city_id.to_string(), island.structure_hash);
         self.last_blueprint_hashes
             .insert(city_id.to_string(), blueprint_fingerprint);
+        self.last_structure_hashes
+            .insert(city_id.to_string(), structure_hash);
         self.recompute_intercity_layout();
         self.world.revision = self.world.revision.saturating_add(1);
         self.db.save_world_state(&self.world)?;
@@ -1309,7 +1386,7 @@ impl HoneycombEngine {
     fn ensure_sector_for_role(
         &mut self,
         city_id: &str,
-        role: HoneycombAgentRole,
+        role: &str,
         events: &mut Vec<HoneycombMutationEvent>,
     ) -> Result<String, HiveDbError> {
         let sector_id_existing =
@@ -1321,8 +1398,7 @@ impl HoneycombEngine {
                     city.sectors
                         .iter()
                         .find(|s| {
-                            s.role == role
-                                && s.agents.len() < usize::from(HONEYCOMB_SECTOR_CAPACITY)
+                            s.role == role && s.agents.len() < usize::from(s.capacity)
                         })
                         .map(|s| s.id.clone())
                 });
@@ -1348,8 +1424,8 @@ impl HoneycombEngine {
             coord: HoneycombHexCoord { q: coord_q, r: 1 },
             ring: 1,
             label,
-            role,
-            capacity: HONEYCOMB_SECTOR_CAPACITY,
+            role: role.to_owned(),
+            capacity: self.worker_sector_capacity_limit,
             agents: Vec::new(),
         };
 
@@ -1547,15 +1623,10 @@ pub fn relay_stage_for_role_slug(role: &str) -> RelayStage {
     }
 }
 
-fn pick_unique_sector_label(role: HoneycombAgentRole, used: &BTreeSet<String>) -> String {
-    let primary = role.default_sector_label();
-    if !used.contains(primary) {
-        return primary.to_string();
-    }
-    for (candidate_role, label) in EXTRA_SECTOR_LABELS {
-        if *candidate_role == role && !used.contains(*label) {
-            return (*label).to_string();
-        }
+fn pick_unique_sector_label(role: &str, used: &BTreeSet<String>) -> String {
+    let primary = role.replace('_', " ").replace('-', " ");
+    if !used.contains(&primary) {
+        return primary;
     }
     let mut index = 2usize;
     loop {
@@ -1937,7 +2008,7 @@ mod tests {
         assert!(!outbound.arrived);
         assert_eq!(engine.world().active_dispatches.len(), 1);
         let out_dispatch = &engine.world().active_dispatches[0];
-        assert_eq!(out_dispatch.role, HoneycombAgentRole::Executor);
+        assert_eq!(out_dispatch.role, "executor");
         assert_eq!(out_dispatch.pulse_kind, HoneycombPulseKind::Task);
         assert_eq!(out_dispatch.from_node_id, "city-0:citadel");
         let sector_id = out_dispatch.to_node_id.clone();
@@ -1952,7 +2023,7 @@ mod tests {
         assert!(!ret.arrived);
         assert_eq!(engine.world().active_dispatches.len(), 1);
         let ret_dispatch = &engine.world().active_dispatches[0];
-        assert_eq!(ret_dispatch.role, HoneycombAgentRole::Executor);
+        assert_eq!(ret_dispatch.role, "executor");
         assert_eq!(ret_dispatch.pulse_kind, HoneycombPulseKind::Report);
         assert_eq!(ret_dispatch.from_node_id, sector_id);
         assert_eq!(ret_dispatch.to_node_id, "city-0:citadel");
@@ -1977,12 +2048,21 @@ mod tests {
         let arrived = engine.poll_trip_arrival(&outbound.trip_id, 60_000);
         assert!(arrived.arrived);
 
-        // Модуль нужен, чтобы машина знала, куда ехать за файлом.
+        // Модуль для маршрута выбирает AI blueprint; одного сканирования недостаточно.
+        let checkout_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(std::path::Path::parent)
+            .expect("workspace root");
+        let blueprint = crate::city_map::parse_hive_city_blueprint(
+            r#"<hive_city_blueprint>{"schema_version":2,"modules":[{"path":"crates/evohime-hive","name":"Hive Runtime","kind":"runtime_service","sector_id":"runtime","language":"rust"}],"sectors":[{"id":"runtime","label":"Runtime","accent_hue":210}],"worker_groups":[{"role_id":"researcher","label":"Исследователи","objective":"Исследовать проект","module_paths":["crates/evohime-hive"],"capacity":4}],"edges":[]}</hive_city_blueprint>"#,
+        )
+        .expect("parse AI blueprint");
         engine
-            .remodel_city_from_checkout(
+            .remodel_city_from_checkout_with_blueprint(
                 "city-0",
-                std::path::Path::new(env!("CARGO_MANIFEST_DIR")),
+                checkout_root,
                 61_000,
+                Some(&blueprint),
             )
             .expect("remodel");
         assert!(!engine.world().cities[0].modules.is_empty());
@@ -2021,7 +2101,42 @@ mod tests {
     }
 
     #[test]
-    fn unmapped_file_access_does_not_dispatch_to_an_unrelated_module() {
+    fn ai_worker_group_capacity_tracks_the_current_hive_limit() {
+        let checkout = tempfile::tempdir().expect("temp checkout");
+        std::fs::create_dir_all(checkout.path().join("crates/demo"))
+            .expect("create module directory");
+        let blueprint = crate::city_map::parse_hive_city_blueprint(
+            r#"<hive_city_blueprint>{"schema_version":2,"modules":[{"path":"crates/demo","name":"Demo","kind":"workspace","sector_id":"source","language":"rust"}],"sectors":[{"id":"source","label":"Source","accent_hue":180}],"worker_groups":[{"role_id":"demo_builder","label":"Demo Builders","objective":"Build the demo module","module_paths":["crates/demo"],"capacity":8}],"edges":[]}</hive_city_blueprint>"#,
+        )
+        .expect("parse AI blueprint");
+
+        let db = HiveDatabase::open_in_memory().expect("in-memory db");
+        let mut engine = HoneycombEngine::open(db, &[]).expect("open");
+        engine.set_worker_sector_capacity_limit(8);
+        engine
+            .remodel_city_from_checkout_with_blueprint(
+                "city-0",
+                checkout.path(),
+                1_000,
+                Some(&blueprint),
+            )
+            .expect("build city");
+        assert_eq!(engine.world().cities[0].sectors[0].capacity, 8);
+
+        engine.set_worker_sector_capacity_limit(2);
+        engine
+            .remodel_city_from_checkout_with_blueprint(
+                "city-0",
+                checkout.path(),
+                REMODEL_COOLDOWN_MS + 1_000,
+                Some(&blueprint),
+            )
+            .expect("apply new concurrency limit");
+        assert_eq!(engine.world().cities[0].sectors[0].capacity, 2);
+    }
+
+    #[test]
+    fn city_stays_empty_without_an_ai_blueprint() {
         let checkout = tempfile::tempdir().expect("temp checkout");
         std::fs::create_dir_all(checkout.path().join("docs")).expect("create docs folder");
         std::fs::write(checkout.path().join("docs/README.md"), "project docs\n")
@@ -2038,10 +2153,7 @@ mod tests {
         engine
             .remodel_city_from_checkout(&city_id, checkout.path(), 61_000)
             .expect("remodel");
-        assert!(engine.world().cities[0]
-            .modules
-            .iter()
-            .any(|module| module.relative_path == "docs"));
+        assert!(engine.world().cities[0].modules.is_empty());
 
         let trip = engine
             .dispatch_file_access(
@@ -2059,18 +2171,17 @@ mod tests {
     }
 
     #[test]
-    fn extra_executor_sectors_never_borrow_other_roles_labels() {
+    fn dynamic_role_sector_labels_preserve_the_model_role() {
         let mut used = BTreeSet::new();
-        let first = pick_unique_sector_label(HoneycombAgentRole::Executor, &used);
-        assert_eq!(first, "Исполнители");
+        let first = pick_unique_sector_label("android_qa", &used);
+        assert_eq!(first, "android qa");
         used.insert(first);
 
-        let second = pick_unique_sector_label(HoneycombAgentRole::Executor, &used);
-        assert_eq!(second, "Разведчики");
+        let second = pick_unique_sector_label("android_qa", &used);
+        assert_eq!(second, "android qa 2");
         used.insert(second);
 
-        let third = pick_unique_sector_label(HoneycombAgentRole::Executor, &used);
-        assert_eq!(third, "Исполнители 2");
-        assert!(!["Ревизоры", "Архитекторы", "Интеграторы"].contains(&third.as_str()));
+        let third = pick_unique_sector_label("android_qa", &used);
+        assert_eq!(third, "android qa 3");
     }
 }

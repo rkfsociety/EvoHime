@@ -123,7 +123,7 @@ describe('buildHoneycombStudioWorld (пульсы)', () => {
       remodelSeed: 0
     })
     const delta = parseHoneycombWorldDelta({
-      schemaVersion: 2,
+      schemaVersion: 3,
       fromRevision: base.revision,
       toRevision: base.revision + 1,
       requiresFullResync: false,
@@ -177,7 +177,7 @@ describe('buildHoneycombStudioWorld (пульсы)', () => {
     expect(base.paused).toBe(true)
 
     const delta = parseHoneycombWorldDelta({
-      schemaVersion: 2,
+      schemaVersion: 3,
       fromRevision: base.revision,
       toRevision: base.revision + 1,
       requiresFullResync: false,
@@ -204,7 +204,7 @@ describe('buildHoneycombStudioWorld (пульсы)', () => {
     expect(next.activeDispatches).toHaveLength(1)
 
     const pausedAgain = applyHoneycombDelta(next, {
-      schemaVersion: 2,
+      schemaVersion: 3,
       fromRevision: next.revision,
       toRevision: next.revision + 1,
       requiresFullResync: false,
@@ -237,7 +237,7 @@ describe('buildHoneycombStudioWorld (пульсы)', () => {
       startedAtMs: 1_700_000_000_000
     }
     const dispatchDelta = parseHoneycombWorldDelta({
-      schemaVersion: 2,
+      schemaVersion: 3,
       fromRevision: base.revision,
       toRevision: base.revision + 1,
       requiresFullResync: false,
@@ -248,7 +248,7 @@ describe('buildHoneycombStudioWorld (пульсы)', () => {
     expect(withPulse.activeDispatches).toHaveLength(2)
 
     const arrivedDelta = parseHoneycombWorldDelta({
-      schemaVersion: 2,
+      schemaVersion: 3,
       fromRevision: withPulse.revision,
       toRevision: withPulse.revision + 1,
       requiresFullResync: false,
@@ -273,7 +273,7 @@ describe('buildHoneycombStudioWorld (пульсы)', () => {
     })
 
     const spawnDelta = parseHoneycombWorldDelta({
-      schemaVersion: 2,
+      schemaVersion: 3,
       fromRevision: base.revision,
       toRevision: base.revision + 1,
       requiresFullResync: false,
@@ -312,7 +312,7 @@ describe('buildHoneycombStudioWorld (пульсы)', () => {
     const spawned = applyHoneycombDelta(base, spawnDelta!)
 
     const fileDelta = parseHoneycombWorldDelta({
-      schemaVersion: 2,
+      schemaVersion: 3,
       fromRevision: spawned.revision,
       toRevision: spawned.revision + 1,
       requiresFullResync: false,
@@ -354,7 +354,7 @@ describe('buildHoneycombStudioWorld (пульсы)', () => {
     expect(liveReading.activeDispatches.map((dispatch) => dispatch.id)).toEqual(['file-32'])
 
     const arrivedDelta = parseHoneycombWorldDelta({
-      schemaVersion: 2,
+      schemaVersion: 3,
       fromRevision: reading.revision,
       toRevision: reading.revision + 1,
       requiresFullResync: false,

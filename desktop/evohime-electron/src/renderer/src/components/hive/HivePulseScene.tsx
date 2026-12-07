@@ -161,7 +161,7 @@ interface AnimatedPose {
 
 function buildFallbackWorld(): HoneycombWorldState {
   return {
-    schemaVersion: 2,
+    schemaVersion: 3,
     paused: false,
     queenWorking: false,
     primaryCityId: 'city-eva',
@@ -188,6 +188,82 @@ function buildFallbackWorld(): HoneycombWorldState {
 
 function agentColor(role: string): string {
   return ROLE_COLORS[role] ?? '#94a3b8'
+}
+
+function drawSectorConnections(
+  ctx: CanvasRenderingContext2D,
+  cityLayout: PulseCityLayout,
+  poses: ReadonlyMap<string, AnimatedPose>
+): void {
+  const clusterByModuleId = new Map<string, (typeof cityLayout.clusters)[number]>()
+  for (const cluster of cityLayout.clusters) {
+    for (const module of cluster.modules) clusterByModuleId.set(module.id, cluster)
+  }
+
+  const connections = new Map<string, Map<string, number>>()
+  for (const edge of cityLayout.city.edges) {
+    const from = clusterByModuleId.get(edge.fromId)
+    const to = clusterByModuleId.get(edge.toId)
+    if (!from || !to || from.id === to.id) continue
+    const targets = connections.get(from.id) ?? new Map<string, number>()
+    targets.set(to.id, (targets.get(to.id) ?? 0) + 1)
+    connections.set(from.id, targets)
+  }
+
+  ctx.save()
+  for (const [fromId, targets] of connections) {
+    const from = cityLayout.clusters.find((cluster) => cluster.id === fromId)
+    const fromPose = poses.get(fromId)
+    if (!from || !fromPose) continue
+    for (const [toId, count] of targets) {
+      const to = cityLayout.clusters.find((cluster) => cluster.id === toId)
+      const toPose = poses.get(toId)
+      if (!to || !toPose) continue
+
+      const dx = toPose.x - fromPose.x
+      const dy = toPose.y - fromPose.y
+      const distance = Math.hypot(dx, dy)
+      if (distance <= 0) continue
+      const unitX = dx / distance
+      const unitY = dy / distance
+      const fromRadius = from.radius * fromPose.scale
+      const toRadius = to.radius * toPose.scale
+      if (distance <= fromRadius + toRadius) continue
+
+      const startX = fromPose.x + unitX * fromRadius
+      const startY = fromPose.y + unitY * fromRadius
+      const endX = toPose.x - unitX * toRadius
+      const endY = toPose.y - unitY * toRadius
+      ctx.beginPath()
+      ctx.moveTo(startX, startY)
+      ctx.lineTo(endX, endY)
+      ctx.strokeStyle = `hsla(${from.accentHue}, 50%, 76%, 0.32)`
+      ctx.lineWidth = 1 + Math.min(count, 4) * 0.35
+      ctx.setLineDash([5, 6])
+      ctx.stroke()
+      ctx.setLineDash([])
+
+      const angle = Math.atan2(dy, dx)
+      const arrowLength = 8
+      const arrowHalfWidth = 4
+      const baseX = endX - Math.cos(angle) * arrowLength
+      const baseY = endY - Math.sin(angle) * arrowLength
+      ctx.beginPath()
+      ctx.moveTo(endX, endY)
+      ctx.lineTo(
+        baseX + Math.cos(angle + Math.PI / 2) * arrowHalfWidth,
+        baseY + Math.sin(angle + Math.PI / 2) * arrowHalfWidth
+      )
+      ctx.lineTo(
+        baseX + Math.cos(angle - Math.PI / 2) * arrowHalfWidth,
+        baseY + Math.sin(angle - Math.PI / 2) * arrowHalfWidth
+      )
+      ctx.closePath()
+      ctx.fillStyle = `hsla(${from.accentHue}, 50%, 76%, 0.48)`
+      ctx.fill()
+    }
+  }
+  ctx.restore()
 }
 
 function drawLine(
@@ -647,6 +723,8 @@ export function HivePulseScene({
         }
       }
 
+      for (const cityLayout of allCities) drawSectorConnections(ctx, cityLayout, poses)
+
       // Линии «королева ↔ агент».
       for (const cityLayout of allCities) {
         for (const agent of cityLayout.agents) {
@@ -785,10 +863,14 @@ export function HivePulseScene({
           ctx.scale(scale, scale)
           ctx.beginPath()
           ctx.arc(0, 0, cluster.radius, 0, Math.PI * 2)
-          ctx.fillStyle = anchored ? 'rgba(251, 146, 60, 0.08)' : 'rgba(30, 41, 59, 0.42)'
+          ctx.fillStyle = anchored
+            ? 'rgba(251, 146, 60, 0.08)'
+            : `hsla(${cluster.accentHue}, 55%, 30%, 0.2)`
           ctx.fill()
           ctx.lineWidth = anchored ? 2 : 1.2
-          ctx.strokeStyle = anchored ? 'rgba(251, 146, 60, 0.68)' : 'rgba(148, 163, 184, 0.56)'
+          ctx.strokeStyle = anchored
+            ? 'rgba(251, 146, 60, 0.68)'
+            : `hsl(${cluster.accentHue}, 72%, 62%)`
           ctx.stroke()
 
           // Модули кластера — соты-чипы внутри (позиции — clusterModuleOffset).
@@ -799,10 +881,10 @@ export function HivePulseScene({
             const my = offset.y
             ctx.beginPath()
             ctx.arc(mx, my, 12, 0, Math.PI * 2)
-            ctx.fillStyle = '#132039'
+            ctx.fillStyle = `hsl(${cluster.accentHue}, 48%, 20%)`
             ctx.fill()
             ctx.lineWidth = 2
-            ctx.strokeStyle = anchored ? '#fb923c' : '#3b82f6'
+            ctx.strokeStyle = anchored ? '#fb923c' : `hsl(${cluster.accentHue}, 76%, 66%)`
             ctx.stroke()
             if (cam.zoom > 1.15) {
               const text = String(module.fileCount)
@@ -816,7 +898,7 @@ export function HivePulseScene({
           const labelZoom = cam.zoom * scale
           ctx.font = screenFont(12, labelZoom, 600)
           ctx.textAlign = 'center'
-          ctx.fillStyle = anchored ? '#fed7aa' : '#dbeafe'
+          ctx.fillStyle = anchored ? '#fed7aa' : `hsl(${cluster.accentHue}, 76%, 86%)`
           ctx.fillText(cluster.label, 0, -cluster.radius - 8 / labelZoom)
           if (cam.zoom > 0.9) {
             ctx.font = screenFont(10, labelZoom)
@@ -964,9 +1046,10 @@ export function HivePulseScene({
           if (selected.kind === 'cluster' && cluster.id === selected.id) {
             return {
               title: cluster.label,
-              subtitle: `Кластер модулей · ${cluster.modules.length}`,
+              subtitle: `Район проекта · ${cluster.modules.length} модулей`,
               lines: [
                 `Файлов: ${cluster.fileCount}`,
+                `Цвет сектора: ${cluster.accentHue}°`,
                 cluster.accessAgentIds.length > 0
                   ? 'Соединён с агентом пульсом'
                   : 'Нет активных запросов'
@@ -1119,6 +1202,8 @@ function moduleDetails(module: HoneycombModuleNode): {
       `Файлов: ${module.fileCount}`,
       `Строк: ${module.lineCount}`,
       `Язык: ${module.language}`,
+      `Тип: ${module.kind}`,
+      `Район: ${module.sectorLabel}`,
       `Кольцо: ${module.ring}`
     ]
   }

@@ -199,7 +199,7 @@ describe('pulse layout (кластеры без пересечений)', () => 
     expect(buildPulseLayout(withOneActive).primary.agents).toHaveLength(3)
   })
 
-  it('groups modules connected by dependency edges into one cluster', () => {
+  it('uses the architect-selected district even when dependency edges connect all modules', () => {
     const world = buildHoneycombStudioWorld({
       stage: 'pipeline',
       paused: false,
@@ -209,16 +209,21 @@ describe('pulse layout (кластеры без пересечений)', () => 
       remodelSeed: 0
     })
     const city = world.cities[0]!
-    const groups = groupModulesIntoClusters(city)
-    // Пайплайн строит цепочку рёбер модуль→модуль; крупная компонента
-    // дробится на кластеры не больше шести модулей.
-    expect(groups.length).toBeGreaterThan(1)
-    for (const group of groups) {
-      expect(group.modules.length).toBeLessThanOrEqual(6)
+    const designedCity = {
+      ...city,
+      modules: city.modules.map((module) => ({
+        ...module,
+        sectorId: 'architecture',
+        sectorLabel: 'Архитектура',
+        sectorHue: 214
+      }))
     }
-    expect(groups.reduce((acc, group) => acc + group.modules.length, 0)).toBe(
-      city.modules.length
-    )
+    const groups = groupModulesIntoClusters(designedCity)
+
+    expect(groups).toHaveLength(1)
+    expect(groups[0]?.modules).toHaveLength(city.modules.length)
+    expect(groups[0]?.label).toBe('Архитектура')
+    expect(groups[0]?.accentHue).toBe(214)
   })
 
   it('groups accessing agents contiguously and places their cluster inside the group arc', () => {

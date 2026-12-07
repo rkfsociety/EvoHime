@@ -69,6 +69,7 @@ export interface PulseClusterNode {
   readonly id: string
   readonly cityId: string
   readonly label: string
+  readonly accentHue: number
   readonly modules: readonly HoneycombModuleNode[]
   readonly fileCount: number
   /** Плавающий угол: кластер мигрирует при смене активных агентов. */
@@ -80,10 +81,7 @@ export interface PulseClusterNode {
   orbitRadius: number
   /** Агенты, которые в данный момент читают этот кластер. */
   accessAgentIds: readonly string[]
-  /**
-   * Поворот кольца модулей внутри кластера: целевые модули разворачиваются
-   * навстречу своим агентам, чтобы прямые линии входили без задевания соседей.
-   */
+  /** Поворот сетки модулей к агентам с активными файловыми запросами. */
   moduleRotation: number
 }
 
@@ -104,26 +102,21 @@ export interface PulseLayout {
 export interface ClusterGroup {
   readonly id: string
   readonly cityId: string
+  readonly label: string
+  readonly accentHue: number
   readonly modules: readonly HoneycombModuleNode[]
 }
 
-/**
- * Группирует модули города в кластеры по рёбрам зависимостей:
- * связная компонента графа модулей = один кластер. Одиночные модули
- * образуют собственные кластеры.
- */
-/** Максимальное число модулей в одном кластере: крупные компоненты дробятся. */
-const MAX_CLUSTER_MODULES = 6
-
 /** Радиус кружка модуля внутри кластера. */
 export const PULSE_MODULE_RADIUS = 12
+const MODULE_GRID_GAP = 8
 
-/** Базовый поворот кольца модулей кластера без активных агентов. */
+/** Базовый поворот сетки модулей без активных агентов. */
 const DEFAULT_MODULE_ROTATION = Math.PI / 6
 
 /**
- * Локальное смещение модуля внутри кластера: кружки расположены по кругу от
- * центра кластера с поворотом `moduleRotation`. Единственный источник
+ * Локальное смещение модуля внутри кластера: компактная сетка поворачивается
+ * на `moduleRotation`. Единственный источник
  * формулы — сцена и маршруты пульсов используют её, чтобы линии заканчивались
  * точно на кружке модуля.
  */
@@ -135,18 +128,28 @@ export function clusterModuleOffset(
   },
   moduleIndex: number
 ): { x: number; y: number } {
-  const angle =
-    (moduleIndex / Math.max(1, cluster.modules.length)) * Math.PI * 2 +
-    (cluster.moduleRotation ?? DEFAULT_MODULE_ROTATION)
-  const distance = cluster.radius * 0.52
-  return { x: Math.cos(angle) * distance, y: Math.sin(angle) * distance }
+  const moduleCount = Math.max(1, cluster.modules.length)
+  const { x, y } = moduleGridPosition(moduleCount, moduleIndex)
+  const angle = cluster.moduleRotation ?? DEFAULT_MODULE_ROTATION
+  return {
+    x: x * Math.cos(angle) - y * Math.sin(angle),
+    y: x * Math.sin(angle) + y * Math.cos(angle)
+  }
+}
+
+function moduleGridPosition(moduleCount: number, moduleIndex: number): { x: number; y: number } {
+  const columns = Math.ceil(Math.sqrt(moduleCount))
+  const rows = Math.ceil(moduleCount / columns)
+  const spacing = PULSE_MODULE_RADIUS * 2 + MODULE_GRID_GAP
+  return {
+    x: (moduleIndex % columns - (columns - 1) / 2) * spacing,
+    y: (Math.floor(moduleIndex / columns) - (rows - 1) / 2) * spacing
+  }
 }
 
 /**
- * Поворот кольца модулей, разворачивающий целевые модули навстречу агентам.
- * Для каждого доступа желаемый угол модуля — направление от центра кластера
- * на его агента; выбирается один поворот, минимизирующий суммарное угловое
- * отклонение (круговое среднее).
+ * Поворачивает сетку так, чтобы запрошенные модули были обращены к своим
+ * агентам; выбирается ориентация с минимальным суммарным угловым отклонением.
  */
 export function chooseModuleRotation(
   moduleCount: number,
@@ -155,12 +158,17 @@ export function chooseModuleRotation(
   if (moduleCount === 0 || accesses.length === 0) return DEFAULT_MODULE_ROTATION
   let sumSin = 0
   let sumCos = 0
+  let usableAccesses = 0
   for (const access of accesses) {
-    const baseAngle = (access.moduleIndex / moduleCount) * Math.PI * 2
+    const position = moduleGridPosition(moduleCount, access.moduleIndex)
+    if (position.x === 0 && position.y === 0) continue
+    const baseAngle = Math.atan2(position.y, position.x)
     const diff = access.desiredAngle - baseAngle
     sumSin += Math.sin(diff)
     sumCos += Math.cos(diff)
+    usableAccesses += 1
   }
+  if (usableAccesses === 0) return DEFAULT_MODULE_ROTATION
   const mean = Math.atan2(sumSin, sumCos)
   // Возвращаем среднее, но без потери базового сдвига: базовый угол модуля
   // уже учтён в формуле выше, поэтому прибавлять DEFAULT не нужно — среднее
@@ -169,71 +177,56 @@ export function chooseModuleRotation(
 }
 
 /**
- * Группирует модули города в кластеры по рёбрам зависимостей. Связная
- * компонента — это модули, зависимые друг от друга (в том числе через
- * цепочки); крупная компонента дробится на кластеры не больше
- * `MAX_CLUSTER_MODULES` модулей в порядке близости по графу, чтобы сцена
- * показывала несколько читаемых кластеров, а не один гигантский.
+ * Группирует модули ровно по районам, выбранным архитектором в Survey.
+ * Связи отображаются отдельными соединителями районов и не переопределяют
+ * выбранные визуальные границы.
  */
 export function groupModulesIntoClusters(city: HoneycombCity): readonly ClusterGroup[] {
-  const modulesById = new Map(city.modules.map((m) => [m.id, m] as const))
-  const adjacency = new Map<string, Set<string>>()
+  const groups = new Map<
+    string,
+    { readonly label: string; readonly accentHue: number; readonly modules: HoneycombModuleNode[] }
+  >()
   for (const module of city.modules) {
-    adjacency.set(module.id, new Set())
-  }
-  for (const edge of city.edges) {
-    const from = edge.fromId
-    const to = edge.toId
-    if (!modulesById.has(from) || !modulesById.has(to) || from === to) continue
-    adjacency.get(from)?.add(to)
-    adjacency.get(to)?.add(from)
-  }
-
-  const visited = new Set<string>()
-  const groups: ClusterGroup[] = []
-  for (const module of city.modules) {
-    if (visited.has(module.id)) continue
-    const component: HoneycombModuleNode[] = []
-    const queue = [module.id]
-    visited.add(module.id)
-    while (queue.length > 0) {
-      const current = queue.shift()!
-      const currentModule = modulesById.get(current)
-      if (currentModule) component.push(currentModule)
-      for (const neighbor of adjacency.get(current) ?? []) {
-        if (!visited.has(neighbor)) {
-          visited.add(neighbor)
-          queue.push(neighbor)
-        }
-      }
-    }
-    // Порядок обхода BFS — это близость по графу зависимостей: зависимые
-    // модули остаются в одном куске. Дробим крупные компоненты.
-    for (let offset = 0; offset < component.length; offset += MAX_CLUSTER_MODULES) {
-      const chunk = component.slice(offset, offset + MAX_CLUSTER_MODULES)
-      const chunkIndex = offset / MAX_CLUSTER_MODULES
-      const suffix = component.length > MAX_CLUSTER_MODULES ? `:${chunkIndex + 1}` : ''
-      groups.push({
-        id: `${city.id}:cluster:${chunk[0]?.id ?? 'empty'}${suffix}`,
-        cityId: city.id,
-        modules: chunk
+    const rawSectorId = typeof module.sectorId === 'string' ? module.sectorId.trim() : ''
+    const sectorId = rawSectorId || `module:${module.id}`
+    const current = groups.get(sectorId)
+    if (current) {
+      current.modules.push(module)
+    } else {
+      const hue = Number.isFinite(module.sectorHue)
+        ? ((Math.trunc(module.sectorHue) % 360) + 360) % 360
+        : 0
+      const sectorLabel = typeof module.sectorLabel === 'string' ? module.sectorLabel.trim() : ''
+      groups.set(sectorId, {
+        label: sectorLabel || module.name,
+        accentHue: hue,
+        modules: [module]
       })
     }
   }
-  return groups
+  return [...groups].map(([sectorId, group]) => ({
+    id: `${city.id}:cluster:${sectorId}`,
+    cityId: city.id,
+    label: group.label,
+    accentHue: group.accentHue,
+    modules: group.modules
+  }))
 }
 
 function clusterLabel(group: ClusterGroup): string {
-  const first = group.modules[0]
-  if (group.modules.length === 1) return first?.name ?? 'Модуль'
-  return `${first?.name ?? 'Модуль'} +${group.modules.length - 1}`
+  return group.label
 }
 
 function clusterRadius(group: ClusterGroup): number {
-  const base = 46
-  const extra = Math.min(48, (group.modules.length - 1) * 12)
+  const moduleCount = Math.max(1, group.modules.length)
+  const columns = Math.ceil(Math.sqrt(moduleCount))
+  const rows = Math.ceil(moduleCount / columns)
+  const spacing = PULSE_MODULE_RADIUS * 2 + MODULE_GRID_GAP
+  const halfWidth = ((columns - 1) * spacing) / 2 + PULSE_MODULE_RADIUS + 14
+  const halfHeight = ((rows - 1) * spacing) / 2 + PULSE_MODULE_RADIUS + 14
+  const gridRadius = Math.hypot(halfWidth, halfHeight)
   const fileBoost = Math.min(20, Math.floor(Math.sqrt(group.modules[0]?.fileCount ?? 0)) * 2)
-  return base + extra + fileBoost
+  return Math.max(46 + fileBoost, gridRadius)
 }
 
 function toClusterNode(
@@ -247,6 +240,7 @@ function toClusterNode(
     id: group.id,
     cityId: group.cityId,
     label: clusterLabel(group),
+    accentHue: group.accentHue,
     modules: group.modules,
     fileCount: group.modules.reduce((acc, m) => acc + m.fileCount, 0),
     angle,

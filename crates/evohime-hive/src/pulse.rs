@@ -2627,7 +2627,7 @@ fn initial_survey_prompt(previous_summary: Option<&str>) -> String {
         "Ты — Королева Ева. Это одноразовая задача первичного Survey только для чтения, без внесения изменений и не задача автономного улучшения.\n\n\
          Изучи проект и построй город Улья, не выполняя работу по улучшению продукта:\n\
          1. Делегируй `researcher` изучение структуры, ключевых файлов, планов, истории и правил проекта. После получения отчётов передай встроенному `architect` отдельную задачу на проектирование карты города по найденным фактам. В вызове `hive_delegate_agent` для архитектора укажи `max_steps: 8`, чтобы он успел свести отчёты и проверить корни модулей. Архитектор выбирает реальные границы модулей, имена и типы зданий, порядок и подтверждённые связи; не копирует список каталогов без анализа.\n\
-         2. Передай архитектору точный контракт результата: один блок `<hive_city_blueprint>...</hive_city_blueprint>` с JSON без Markdown-ограждений: `schema_version: 1`, `modules: [{{path, name, kind}}]`, `edges: [{{from, to, kind}}]`. Попроси указать точные корни из манифестов, относительные POSIX-пути и только подтверждённые связи. Допустимые `kind`: `citadel`, `service`, `library`, `ui`, `storage`, `gateway`, `worker`, `docs`, `module`; типы связей: `dependency`, `ipc`, `runtime`. Связи формируют кластеры города. Не выдумывай пути и связи. Если надёжных границ модулей определить нельзя, не создавай блок.\n\
+         2. Передай архитектору контракт результата: один блок `<hive_city_blueprint>...</hive_city_blueprint>` с JSON без Markdown-ограждений: `schema_version: 2`, `modules: [{{path, name, kind, sector_id, language}}]`, `sectors: [{{id, label, accent_hue}}]`, `worker_groups: [{{role_id, label, objective, module_paths, capacity}}]`, `edges: [{{from, to, kind}}]`. Архитектор сам выбирает полезные для этого проекта виды модулей, визуальные районы, связи и специализации рабочих; не ограничивай его заранее заданным каталогом типов или ролей. `role_id` — короткий slug из строчных латинских букв, цифр, `_` и `-`; `accent_hue` — число от 0 до 359; `capacity` — желаемое число параллельных работников. В `sector_id` укажи район каждого модуля; в `module_paths` каждой рабочей группы перечисли точные пути модулей, за которые она отвечает. Попроси использовать только существующие корни и подтверждённые связи. Не выдумывай пути и связи. Если надёжные границы модулей определить нельзя, не создавай блок.\n\
          3. Сама оцени предложение архитектора по отчётам исследователей и утверди итоговую карту. Не завершай Survey без блока карты, если исследовательские отчёты и манифесты содержат подтверждённые корни модулей.\n\
          4. Делегируй только `researcher` и `architect`. Не запускай `planner`, `implementer`, `tester`, `reviewer` или `releaser`, не вызывай инструмент `goal_create` и не продолжай в автономное улучшение проекта. Не меняй файлы, не запускай команды и тесты, не создавай коммиты и не используй инструменты изменения состояния.\n\
          5. Верни краткий отчёт о проекте, текущем состоянии и рисках. Это конкретное исследование с результатом в виде карты, а не задача на изменение кода; отсутствие изменений и коммита ожидаемо. Не проси уточнить, что менять, и не завершай ответ сообщением об отсутствии коммита. Город строится по утверждённому JSON-блоку, а статистика и привязка файлов проверяются локальным сканером. Если достоверные границы модулей определить нельзя, объясни это в отчёте; не заменяй результат отчётом о тестировании, коммите или релизе.\n\n\
@@ -2662,6 +2662,7 @@ fn proactive_evolution_prompt_with_pending(
         "Ты — Королева Ева. Ты работаешь в автономном режиме 24/7 как оркестратор Улья.\n\n\
          Сохранённое изучение проекта (может быть неполным; сверяйся с актуальными файлами):\n\
          {survey}{pending_section}\n\n\
+         Рабочие группы в сохранённой карте проекта задают роли, цели и обслуживаемые модули. Для каждой задачи сопоставь её содержимое с `objective` и `module_paths`, используй `role_id` выбранной группы при делегировании, не превышай указанную для группы `capacity` при параллельной работе и зарегистрируй роль через `hive_register_role`, если она ещё недоступна. Выбирай по смыслу задачи, а не по фиксированной таблице имён ролей.\n\
          Изучи актуальное состояние проекта и определи, что делать:\n\
          1. Если в проекте есть нереализованные планы — выбери один наиболее полезный и безопасный и реализуй его.\n\
          2. Если незавершённых планов нет — найди места для улучшения или оптимизации проекта, не ухудшая качество кода и работу продукта.\n\
@@ -3491,6 +3492,11 @@ mod tests {
         assert_eq!(req.task_id, task_id);
         let prompt = recovery_task_prompt("failed-worker", Some("D:/eva"));
         assert!(prompt.contains("hive_delegate_agent"));
+        assert!(prompt.contains("worker_groups"));
+        assert!(prompt.contains("module_paths"));
+        assert!(prompt.contains("capacity"));
+        assert!(prompt.contains("hive_register_role"));
+        assert!(prompt.contains("не по фиксированной таблице имён ролей"));
         assert!(prompt.contains("D:/eva"));
     }
 
@@ -3934,7 +3940,7 @@ mod tests {
             .project_fingerprint
             .clone()
             .expect("project fingerprint");
-        let survey_summary = "Карта проекта\n<hive_city_blueprint>{\"schema_version\":1,\"modules\":[{\"path\":\".\",\"name\":\"Приложение\",\"kind\":\"service\"}],\"edges\":[]}</hive_city_blueprint>";
+        let survey_summary = "Карта проекта\n<hive_city_blueprint>{\"schema_version\":2,\"modules\":[{\"path\":\".\",\"name\":\"Приложение\",\"kind\":\"service\",\"sector_id\":\"app\",\"language\":\"rust\"}],\"sectors\":[{\"id\":\"app\",\"label\":\"Приложение\",\"accent_hue\":210}],\"worker_groups\":[{\"role_id\":\"app_builder\",\"label\":\"Разработка приложения\",\"objective\":\"Разрабатывать приложение\",\"module_paths\":[\".\"],\"capacity\":1}],\"edges\":[]}</hive_city_blueprint>";
 
         probe.mark_initial_survey_dispatched("survey-task", Some(&repo_path), Some(&fingerprint));
         journal.record_event(
@@ -4334,6 +4340,10 @@ mod tests {
         assert!(prompt.contains("без внесения изменений"));
         assert!(prompt.contains("Делегируй только `researcher` и `architect`"));
         assert!(prompt.contains("max_steps: 8"));
+        assert!(prompt.contains("schema_version: 2"));
+        assert!(prompt.contains("worker_groups"));
+        assert!(prompt.contains("module_paths"));
+        assert!(!prompt.contains("Допустимые `kind`"));
         assert!(prompt.contains("Не завершай Survey без блока карты"));
         assert!(prompt.contains("Не проси уточнить, что менять"));
         assert!(prompt.contains("не вызывай инструмент `goal_create`"));
@@ -4346,7 +4356,7 @@ mod tests {
 
     #[test]
     fn survey_summary_requires_a_valid_city_blueprint() {
-        let valid = "Обзор проекта.\n<hive_city_blueprint>{\"schema_version\":1,\"modules\":[{\"path\":\".\",\"name\":\"Приложение\",\"kind\":\"service\"}],\"edges\":[]}</hive_city_blueprint>";
+        let valid = "Обзор проекта.\n<hive_city_blueprint>{\"schema_version\":2,\"modules\":[{\"path\":\".\",\"name\":\"Приложение\",\"kind\":\"service\",\"sector_id\":\"app\",\"language\":\"rust\"}],\"sectors\":[{\"id\":\"app\",\"label\":\"Приложение\",\"accent_hue\":210}],\"worker_groups\":[{\"role_id\":\"app_builder\",\"label\":\"Разработка приложения\",\"objective\":\"Разрабатывать приложение\",\"module_paths\":[\".\"],\"capacity\":1}],\"edges\":[]}</hive_city_blueprint>";
         assert!(is_valid_survey_summary(valid));
         assert!(!is_valid_survey_summary(
             "Коммит не создан: рабочее дерево чистое, изменений для коммита нет."
@@ -4359,7 +4369,7 @@ mod tests {
     #[test]
     fn bounded_survey_summary_preserves_the_city_blueprint_block() {
         let summary = format!(
-            "{}\n<hive_city_blueprint>{{\"schema_version\":1,\"modules\":[{{\"path\":\".\",\"name\":\"App\",\"kind\":\"service\"}}],\"edges\":[]}}</hive_city_blueprint>",
+            "{}\n<hive_city_blueprint>{{\"schema_version\":2,\"modules\":[{{\"path\":\".\",\"name\":\"App\",\"kind\":\"service\",\"sector_id\":\"app\",\"language\":\"rust\"}}],\"sectors\":[{{\"id\":\"app\",\"label\":\"App\",\"accent_hue\":210}}],\"worker_groups\":[{{\"role_id\":\"app_builder\",\"label\":\"App Builder\",\"objective\":\"Build the app\",\"module_paths\":[\".\"],\"capacity\":1}}],\"edges\":[]}}</hive_city_blueprint>",
             "описание ".repeat(MAX_SURVEY_SUMMARY_CHARS)
         );
 
