@@ -1791,7 +1791,10 @@ mod tests {
             .expect("second spawn");
 
         // Активен только агент с темой «индексация» — второй устарел.
-        let keep = vec![(RelayStage::Execution.role(), "индексация".to_string())];
+        let keep = vec![(
+            RelayStage::Execution.role().to_string(),
+            "индексация".to_string(),
+        )];
         let stale = engine.stale_agent_ids(&keep);
         assert_eq!(stale.len(), 1);
 

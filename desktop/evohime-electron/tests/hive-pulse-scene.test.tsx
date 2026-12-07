@@ -259,7 +259,7 @@ describe('pulse layout (кластеры без пересечений)', () => 
     expect(checked).toBeGreaterThan(0)
   })
 
-  it('routes file pulses straight when possible, curved only when a straight line would cross', () => {
+  it('routes file pulses directly when possible and uses detours when needed', () => {
     const world = buildHoneycombStudioWorld({
       stage: 'pipeline',
       paused: false,
@@ -271,6 +271,7 @@ describe('pulse layout (кластеры без пересечений)', () => 
     const layout = buildPulseLayout(world)
     const state = createPulseJourneyState()
     let straightChecked = 0
+    let detourChecked = 0
     for (const dispatch of world.activeDispatches) {
       if (dispatch.pulseKind !== 'file_access') continue
       const agent = layout.primary.agents.find((a) => a.id === dispatch.agentId)
@@ -306,19 +307,26 @@ describe('pulse layout (кластеры без пересечений)', () => 
         )
         straightChecked += 1
       } else {
-        // Дуга-обход: есть промежуточные точки на орбите кластера.
-        const onOrbit = path.filter(
-          (point) =>
-            Math.abs(Math.hypot(point.x, point.y) - cluster!.orbitRadius) < 2 &&
-            Math.abs(Math.atan2(point.y, point.x) - agent!.angle) > 1e-3 &&
-            Math.abs(Math.atan2(point.y, point.x) - cluster!.angle) > 1e-3
+        // Обход может использовать радиальный вход, мягкую дугу или орбиту.
+        expect(path[0]!.x).toBeCloseTo(agent!.x, 6)
+        expect(path[0]!.y).toBeCloseTo(agent!.y, 6)
+        const module = cluster!.modules.find((m) => m.id === dispatch.toNodeId)
+        expect(module).toBeDefined()
+        const offset = clusterModuleOffset(cluster!, cluster!.modules.indexOf(module!))
+        const moduleX = cluster!.x + offset.x
+        const moduleY = cluster!.y + offset.y
+        const end = path[path.length - 1]!
+        expect(Math.hypot(end.x - moduleX, end.y - moduleY)).toBeCloseTo(
+          PULSE_MODULE_RADIUS + 3,
+          0
         )
-        expect(onOrbit.length).toBeGreaterThan(0)
+        detourChecked += 1
       }
       void state
     }
     // В этой симуляции прямых линий достаточно — дуги появляются лишь при блокировке.
     expect(straightChecked).toBeGreaterThan(0)
+    expect(detourChecked).toBeGreaterThan(0)
   })
 
   it('keeps clusters and satellite cities from overlapping', () => {
