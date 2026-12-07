@@ -1936,7 +1936,6 @@ impl ObservationProbe for JournalObservationProbe {
                 && project_root.is_some()
                 && survey_record.as_ref().is_none_or(|record| {
                     !is_valid_survey_summary(&record.summary)
-                        || crate::city_map::parse_hive_city_blueprint(&record.summary).is_none()
                         || project_fingerprint
                             .as_ref()
                             .is_some_and(|fingerprint| fingerprint != &record.fingerprint)
@@ -2625,13 +2624,12 @@ fn initial_survey_prompt(previous_summary: Option<&str>) -> String {
         })
         .unwrap_or_default();
     format!(
-        "Ты — Королева Ева. Это первичное изучение проекта перед автономной работой.\n\n\
-         Полностью изучи проект и построй город Улья:\n\
+        "Ты — Королева Ева. Это одноразовая задача первичного Survey только для чтения, а не задача автономного улучшения.\n\n\
+         Изучи проект и построй город Улья, не выполняя работу по улучшению продукта:\n\
          1. Делегируй `researcher` изучение структуры, ключевых файлов, планов, истории и правил проекта. После получения отчётов передай встроенному `architect` отдельную задачу на проектирование карты города по найденным фактам. Архитектор выбирает реальные границы модулей, имена и типы зданий, порядок и подтверждённые связи; не копирует список каталогов без анализа.\n\
          2. Попроси архитектора указать точные корни модулей из манифестов проекта и вернуть проект карты с понятными именами, типами зданий, порядком и подтверждёнными связями. Сама оцени его предложение по данным исследователей и утверди итоговую карту. В конце отчёта выведи ровно один блок `<hive_city_blueprint>...</hive_city_blueprint>` с JSON без Markdown-ограждений: `schema_version: 1`, `modules: [{{path, name, kind}}]`, `edges: [{{from, to, kind}}]`. Путь — точный относительный POSIX-путь корня модуля из проекта; для корневого модуля используй `.`. Включай только реально обнаруженные модульные корни. Допустимые `kind`: `citadel`, `service`, `library`, `ui`, `storage`, `gateway`, `worker`, `docs`, `module`. Допустимые типы связей: `dependency`, `ipc`, `runtime`. Связи формируют кластеры города и определяют, какие модули в них объединяются. Не выдумывай пути и связи. Если надёжных модулей определить нельзя, не создавай блок.\n\
-         3. Определи, какие дополнительные специализированные роли и сектора нужны проекту, и зарегистрируй недостающие через `hive_register_role`. Не дублируй встроенные `researcher`, `planner`, `architect`, `implementer`, `tester`, `reviewer` и `releaser`.\n\
-         4. Не меняй файлы, не запускай опасные команды и не делай коммитов. Это только изучение и проектирование города.\n\
-         5. Верни отчёт о проекте, текущем состоянии и рисках. Город строится по утверждённому JSON-блоку, а статистика и привязка файлов проверяются локальным сканером. Отчёт сохранится и будет использоваться дальше.\n\n\
+         3. Делегируй только `researcher` и `architect`. Не запускай `planner`, `implementer`, `tester`, `reviewer` или `releaser`, не вызывай инструмент `goal_create` и не продолжай в автономное улучшение проекта. Не меняй файлы, не запускай команды и тесты, не создавай коммиты и не используй инструменты изменения состояния.\n\
+         4. Верни краткий отчёт о проекте, текущем состоянии и рисках. Город строится по утверждённому JSON-блоку, а статистика и привязка файлов проверяются локальным сканером. Если достоверные границы модулей определить нельзя, объясни это в отчёте; не заменяй результат отчётом о тестировании, коммите или релизе.\n\n\
          {previous}"
     )
 }
@@ -2694,6 +2692,7 @@ fn is_valid_survey_summary(summary: &str) -> bool {
         || lower.contains("исходная задача прямо запрещала изменения и коммиты")
         || lower.contains("конкретную правку ты не указал")
         || lower.contains("подтверди, что теперь нужно отступить от read-only"))
+        && crate::city_map::parse_hive_city_blueprint(trimmed).is_some()
 }
 
 fn survey_summary_for_task(records: &[HiveEventRecord], task_id: &str) -> String {
@@ -4330,10 +4329,26 @@ mod tests {
         assert!(prompt.contains("встроенному `architect`"));
         assert!(prompt.contains("<hive_city_blueprint>"));
         assert!(prompt.contains("Город строится по утверждённому JSON-блоку"));
+        assert!(prompt.contains("Это одноразовая задача первичного Survey только для чтения"));
+        assert!(prompt.contains("Делегируй только `researcher` и `architect`"));
+        assert!(prompt.contains("не вызывай инструмент `goal_create`"));
+        assert!(prompt.contains("не заменяй результат отчётом о тестировании"));
 
         let updated = initial_survey_prompt(Some("Предыдущая карта"));
         assert!(updated.contains("Предыдущая карта"));
         assert!(updated.contains("не изучая всё заново"));
+    }
+
+    #[test]
+    fn survey_summary_requires_a_valid_city_blueprint() {
+        let valid = "Обзор проекта.\n<hive_city_blueprint>{\"schema_version\":1,\"modules\":[{\"path\":\".\",\"name\":\"Приложение\",\"kind\":\"service\"}],\"edges\":[]}</hive_city_blueprint>";
+        assert!(is_valid_survey_summary(valid));
+        assert!(!is_valid_survey_summary(
+            "Коммит не создан: рабочее дерево чистое, изменений для коммита нет."
+        ));
+        assert!(!is_valid_survey_summary(
+            "<hive_city_blueprint>{}</hive_city_blueprint>"
+        ));
     }
 
     #[test]
