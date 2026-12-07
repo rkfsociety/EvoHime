@@ -361,6 +361,7 @@ impl HoneycombEngine {
             });
         }
         self.sync_pause_clock(now_ms);
+        let stage = relay_stage_for_role_slug(role);
         let target_role = role.trim().to_ascii_lowercase();
         let matched = self
             .world
