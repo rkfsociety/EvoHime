@@ -157,21 +157,25 @@ export function clusterAccessPath(
     )
     candidates.push([pointOf(agent.x, agent.y), gate, pointOf(target.x, target.y)])
   }
-  const detourCount = 12
-  for (let entryIndex = 0; entryIndex < detourCount; entryIndex += 1) {
-    const entryAngle = approachAngle + (entryIndex / detourCount) * Math.PI * 2
-    const entry = pointOf(
-      cluster.x + Math.cos(entryAngle) * (cluster.radius + 12),
-      cluster.y + Math.sin(entryAngle) * (cluster.radius + 12)
+  const clusterRadius = cluster.radius + 12
+  const targetOffsetSq = dx * dx + dy * dy
+  for (let index = 0; index < approachCount; index += 1) {
+    const angle = approachAngle + (index / approachCount) * Math.PI * 2
+    const dirX = Math.cos(angle)
+    const dirY = Math.sin(angle)
+    const projection = dx * dirX + dy * dirY
+    const distanceToBoundary =
+      -projection +
+      Math.sqrt(Math.max(0, projection * projection - (targetOffsetSq - clusterRadius * clusterRadius)))
+    const outerGate = pointOf(
+      target.x + dirX * distanceToBoundary,
+      target.y + dirY * distanceToBoundary
     )
-    for (let targetIndex = 0; targetIndex < detourCount; targetIndex += 1) {
-      const targetAngle = approachAngle + (targetIndex / detourCount) * Math.PI * 2
-      const targetGate = pointOf(
-        target.x + Math.cos(targetAngle) * (PULSE_MODULE_RADIUS * 2),
-        target.y + Math.sin(targetAngle) * (PULSE_MODULE_RADIUS * 2)
-      )
-      candidates.push([pointOf(agent.x, agent.y), entry, targetGate, pointOf(target.x, target.y)])
-    }
+    const targetGate = pointOf(
+      target.x + dirX * (PULSE_MODULE_RADIUS * 2),
+      target.y + dirY * (PULSE_MODULE_RADIUS * 2)
+    )
+    candidates.push([pointOf(agent.x, agent.y), outerGate, targetGate, pointOf(target.x, target.y)])
   }
 
   // Мягкие дуги-обходы вбок: скользят между препятствиями, когда прямая
