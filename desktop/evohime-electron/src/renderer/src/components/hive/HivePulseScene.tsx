@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
-import type { HoneycombModuleNode, HoneycombWorldState } from '@shared/hive-city-map'
+import type { CityIsland, CityIslandUnavailableReason, HoneycombModuleNode, HoneycombWorldState } from '@shared/hive-city-map'
 import {
+  applyCityIslandToHoneycombCity,
   buildPulseLayout,
   clusterModuleOffset,
   PULSE_MODULE_RADIUS,
@@ -136,6 +137,9 @@ export type HiveMapAvailability = 'loading' | 'unavailable' | 'available' | 'pro
 export interface HiveCitySceneProps {
   readonly status: string
   readonly world?: HoneycombWorldState | undefined
+  readonly projectMap?: CityIsland | null | undefined
+  readonly projectName?: string | undefined
+  readonly mapUnavailableReason?: CityIslandUnavailableReason | null | undefined
   readonly mapAvailability?: HiveMapAvailability | undefined
   readonly queenWorking?: boolean | undefined
   readonly queenOverlay?: React.ReactNode | undefined
@@ -159,7 +163,7 @@ interface AnimatedPose {
   scale: number
 }
 
-function buildFallbackWorld(activeAgents: readonly HiveCityAgentHint[] = []): HoneycombWorldState {
+function buildFallbackWorld(projectName = 'Проект', activeAgents: readonly HiveCityAgentHint[] = []): HoneycombWorldState {
   const active = activeAgents.filter((agent) => agent.currentAction.trim().toLowerCase() !== 'completed')
   const roles = [...new Set(active.map((agent) => agent.role))]
   const ringCoords = [
@@ -174,7 +178,7 @@ function buildFallbackWorld(activeAgents: readonly HiveCityAgentHint[] = []): Ho
     cities: [
       {
         id: 'city-eva',
-        projectName: 'EvoHime',
+        projectName,
         isPrimary: true,
         hasQueenCitadel: true,
         citadelExitsCount: 1,
@@ -206,6 +210,65 @@ function buildFallbackWorld(activeAgents: readonly HiveCityAgentHint[] = []): Ho
     intercityLinks: [],
     activeDispatches: [],
     revision: 1
+  }
+}
+
+function addActiveAgentHints(
+  world: HoneycombWorldState,
+  activeAgents: readonly HiveCityAgentHint[] | undefined
+): HoneycombWorldState {
+  if (!activeAgents?.length) return world
+  const activeById = new Map(activeAgents.map((agent) => [agent.id, agent] as const))
+  const cityIndex = world.cities.findIndex((city) => city.id === world.primaryCityId)
+  if (cityIndex < 0) return world
+  const city = world.cities[cityIndex]!
+  const existingIds = new Set(city.sectors.flatMap((sector) => sector.agents.map((agent) => agent.id)))
+  const missing = activeAgents.filter((agent) =>
+    agent.currentAction.trim().toLowerCase() !== 'completed' && !existingIds.has(agent.id)
+  )
+  const roles = [...new Set(missing.map((agent) => agent.role))]
+  const ringCoords = [
+    { q: 1, r: 0 }, { q: 1, r: -1 }, { q: 0, r: -1 },
+    { q: -1, r: 0 }, { q: -1, r: 1 }, { q: 0, r: 1 }
+  ]
+  const addedSectors = roles.map((role, index) => ({
+    id: `snapshot-sector-${index}`,
+    cityId: city.id,
+    coord: ringCoords[index % ringCoords.length]!,
+    ring: 1 as const,
+    label: role,
+    role,
+    capacity: 3,
+    agents: missing.filter((agent) => agent.role === role).map((agent) => ({
+      id: agent.id,
+      name: agent.displayName?.trim() || role,
+      role,
+      sectorId: `snapshot-sector-${index}`,
+      topic: '',
+      busy: true,
+      activeTripId: null
+    }))
+  }))
+  const sectors = city.sectors.map((sector) => ({
+    ...sector,
+    agents: sector.agents.map((agent) => {
+      const hint = activeById.get(agent.id)
+      return hint ? { ...agent, busy: hint.currentAction.trim().toLowerCase() !== 'completed' } : agent
+    })
+  }))
+  const cities = [...world.cities]
+  cities[cityIndex] = { ...city, sectors: [...sectors, ...addedSectors] }
+  return { ...world, cities }
+}
+
+function mapUnavailableText(reason: CityIslandUnavailableReason | null | undefined): string {
+  switch (reason) {
+    case 'repo_not_found': return 'Папка проекта не найдена'
+    case 'repo_unreadable': return 'Не удалось прочитать папку проекта'
+    case 'permission_denied': return 'Нет доступа к папке проекта'
+    case 'invalid_manifest': return 'Не удалось разобрать структуру проекта'
+    case 'scan_timeout': return 'Сканирование проекта превысило лимит времени'
+    default: return 'Карта проекта недоступна'
   }
 }
 
@@ -405,6 +468,9 @@ function screenFont(sizePx: number, worldScale: number, weight: 400 | 600 = 400)
 export function HivePulseScene({
   status,
   world: worldProp,
+  projectMap,
+  projectName,
+  mapUnavailableReason,
   mapAvailability: mapAvailabilityProp,
   queenOverlay,
   timeScale = 1,
@@ -416,18 +482,24 @@ export function HivePulseScene({
 }: HiveCitySceneProps): React.JSX.Element {
   const normalizedStatus = status.trim() || 'idle'
   const requestedMapAvailability = mapAvailabilityProp ?? (worldProp ? 'available' : 'loading')
-  const mapAvailability = requestedMapAvailability === 'available' && worldProp === undefined
-    ? 'unavailable'
-    : requestedMapAvailability
-  const hasAvailableWorld = mapAvailability === 'available' && worldProp !== undefined
+  const mapAvailability = requestedMapAvailability
+  const hasAvailableWorld = mapAvailability === 'available' && (worldProp !== undefined || projectMap != null)
   const activeAgentCount = activeAgents?.filter(
     (agent) => agent.currentAction.trim().toLowerCase() !== 'completed'
   ).length ?? 0
   const visibleActiveAgentCount = projectActiveAgentsCount ?? activeAgentCount
-  const world = useMemo(
-    () => worldProp ?? buildFallbackWorld(activeAgents ?? []),
-    [worldProp, activeAgents]
-  )
+  const world = useMemo(() => {
+    let next = worldProp ?? buildFallbackWorld(projectName, activeAgents ?? [])
+    if (projectMap?.status === 'ready') {
+      const cityIndex = next.cities.findIndex((city) => city.id === next.primaryCityId)
+      if (cityIndex >= 0) {
+        const cities = [...next.cities]
+        cities[cityIndex] = applyCityIslandToHoneycombCity(projectMap, cities[cityIndex]!)
+        next = { ...next, cities }
+      }
+    }
+    return addActiveAgentHints(next, activeAgents)
+  }, [worldProp, projectMap, projectName, activeAgents])
 
   const layout = useMemo<PulseLayout>(() => buildPulseLayout(world, activeAgentsOnly), [world, activeAgentsOnly])
 
@@ -1097,6 +1169,7 @@ export function HivePulseScene({
       data-status={normalizedStatus}
       data-visible-active-agents={layout.primary.agents.filter((agent) => agent.busy).length}
       data-map-availability={mapAvailability}
+      data-project-building-count={layout.primary.city.modules.length}
       data-city-id={hasAvailableWorld ? world.primaryCityId : undefined}
       data-paused={world.paused}
       ref={containerRef}
@@ -1163,12 +1236,12 @@ export function HivePulseScene({
         <div className="hive-city-scene__status-badges" aria-live="polite">
           {mapAvailability === 'loading' ? (
             <span className="hive-city-scene__status-badge hive-city-scene__status-badge--loading" data-testid="hive-map-loading">
-              Загрузка карты проектов…
+              Сканирование карты проекта…
             </span>
           ) : null}
           {mapAvailability === 'unavailable' ? (
             <span className="hive-city-scene__status-badge hive-city-scene__status-badge--unavailable" data-testid="hive-map-unavailable">
-              Карта проекта недоступна
+              {mapUnavailableText(mapUnavailableReason)}
             </span>
           ) : null}
           {mapAvailability === 'project-not-found' ? (

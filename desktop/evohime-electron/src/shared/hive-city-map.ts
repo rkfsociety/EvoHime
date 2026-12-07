@@ -914,6 +914,71 @@ export function activeAgentsForProject<T extends { readonly projectId?: string }
   )
 }
 
+function districtHue(districtId: string, baseHue: number): number {
+  let hash = 0
+  for (const char of districtId) hash = (hash * 31 + char.charCodeAt(0)) % 360
+  return (baseHue + hash) % 360
+}
+
+/** Projects the daemon's read-only architecture scan into the live city layout. */
+export function applyCityIslandToHoneycombCity(
+  island: CityIsland,
+  city: HoneycombCity
+): HoneycombCity {
+  const districtById = new Map(island.districts.map((district) => [district.id, district] as const))
+  const liveByPath = new Map(city.modules.map((module) => [module.relativePath.replace(/\\/g, '/'), module] as const))
+  const scannedModules = island.buildings.map((building, index): HoneycombModuleNode => {
+    const district = districtById.get(building.district_id)
+    const liveModule = liveByPath.get(building.relative_path.replace(/\\/g, '/'))
+    return {
+      id: liveModule?.id ?? building.id,
+      cityId: city.id,
+      coord: { q: index, r: 0 },
+      ring: 2,
+      name: building.name,
+      kind: building.kind,
+      sectorId: liveModule?.sectorId ?? building.district_id,
+      sectorLabel: liveModule?.sectorLabel ?? district?.label ?? building.district_id,
+      sectorHue: liveModule?.sectorHue ?? districtHue(building.district_id, island.accent_hue),
+      relativePath: building.relative_path,
+      fileCount: building.file_count,
+      lineCount: building.line_count,
+      language: building.language,
+      ...(liveModule?.fileHouses ? { fileHouses: liveModule.fileHouses } : {})
+    }
+  })
+  const scannedPaths = new Set(scannedModules.map((module) => module.relativePath.replace(/\\/g, '/')))
+  const modules = [
+    ...scannedModules,
+    ...city.modules.filter((module) => !scannedPaths.has(module.relativePath.replace(/\\/g, '/')))
+  ]
+  const moduleIdByScanId = new Map(island.buildings.map((building, index) => [building.id, scannedModules[index]!.id] as const))
+  const edges = city.edges.length > 0
+    ? city.edges
+    : island.edges.map((edge, index) => ({
+      id: `city-map-edge-${index}`,
+      cityId: city.id,
+      fromId: moduleIdByScanId.get(edge.from_id) ?? edge.from_id,
+      toId: moduleIdByScanId.get(edge.to_id) ?? edge.to_id,
+      kind: edge.kind,
+      active: false
+    }))
+
+  return { ...city, modules, edges }
+}
+
+/** Selects the city-map island for an ordered Hive project. */
+export function findCityIslandForProject(
+  snapshot: HiveCityMapSnapshot,
+  projectName: string | undefined,
+  projectIndex: number
+): CityIsland | null {
+  if (projectIndex <= 0) return snapshot.capital
+  const normalizedName = projectName?.trim().toLowerCase()
+  if (!normalizedName) return null
+  return snapshot.satellites.find((island) => island.name.trim().toLowerCase() === normalizedName) ?? null
+}
+
 function relayRoleForSlug(role: string): HoneycombAgentRole {
   return role.trim().toLowerCase() || 'agent'
 }

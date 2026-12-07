@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { PROVIDER_PROFILE_IDS, type CommandOutcome, type ConversationEventProjection, type CoreEvent, type EvoHimeApiV1, type RendererCommand } from '../src/shared/api'
-import type { HoneycombWorldOutcome } from '../src/shared/hive-city-map'
+import type { CityIsland, HiveCityMapOutcome, HoneycombWorldOutcome } from '../src/shared/hive-city-map'
 import { HiveDashboard } from '../src/renderer/src/OperationsPanel'
 import { buildHoneycombStudioWorld } from '../src/renderer/src/hive-studio-simulation'
 import { ProviderStateProvider } from '../src/renderer/src/provider-state'
@@ -27,6 +27,7 @@ const calls: Array<{ command: string; payload: unknown }> = []
 let nextSequence = 1
 let providerOverrides: Record<string, unknown> = {}
 let honeycombWorldResponse: HoneycombWorldOutcome | null = null
+let cityMapResponse: HiveCityMapOutcome | null = null
 let pickedHiveProjectFolder = 'D:/repo-two'
 
 function ok<C extends RendererCommand>(value: unknown): CommandOutcome<C> {
@@ -35,6 +36,36 @@ function ok<C extends RendererCommand>(value: unknown): CommandOutcome<C> {
 
 function event(eventType: string, payload: Record<string, unknown>, taskId = ''): CoreEvent {
   return { sequenceId: nextSequence++, taskId, eventType, payload: JSON.stringify(payload) }
+}
+
+function cityIsland(id: string, name: string, buildingPath: string): CityIsland {
+  return {
+    id,
+    name,
+    role: id === 'capital-evohime' ? 'capital' : 'satellite',
+    source: 'live_workspace',
+    status: 'ready',
+    reason: null,
+    ecosystem: 'dotnet',
+    structure_hash: '1'.repeat(32),
+    revision_hash: '2'.repeat(32),
+    accent_hue: 210,
+    districts: [{ id: 'app', label: 'Приложение', kind: 'app' }],
+    buildings: [{
+      id: buildingPath,
+      name: name,
+      district_id: 'app',
+      kind: 'module',
+      relative_path: buildingPath,
+      file_count: 4,
+      line_count: 120,
+      height_weight_bp: 500,
+      language: 'C#'
+    }],
+    edges: [],
+    total_files: 4,
+    total_lines: 120
+  }
 }
 
 function hiveConversationPage(
@@ -192,6 +223,7 @@ beforeEach(() => {
   nextSequence = 1
   providerOverrides = {}
   honeycombWorldResponse = null
+  cityMapResponse = null
   pickedHiveProjectFolder = 'D:/repo-two'
   window.localStorage.clear()
   const api: EvoHimeApiV1 = {
@@ -201,6 +233,7 @@ beforeEach(() => {
       if (command === 'shell.pickHiveProjectFolder') return ok({ cancelled: false, path: pickedHiveProjectFolder })
       if (command === 'core.setHiveSetting') return ok({ accepted: true })
       if (command === 'hive.getHoneycombWorld' && honeycombWorldResponse) return ok(honeycombWorldResponse)
+      if (command === 'hive.getCityMap' && cityMapResponse) return ok(cityMapResponse)
       if (command === 'chat.open') return ok(null)
       if (command === 'core.getConversationEvents' || command === 'core.subscribeConversationEvents') return ok({ accepted: true })
       if (command === 'chat.create') {
@@ -257,6 +290,16 @@ describe('hive dashboard', () => {
         }))
       }
     }
+    cityMapResponse = {
+      available: true,
+      snapshot: {
+        schema_version: 1,
+        generated_at_ms: Date.now(),
+        revision_hash: '3'.repeat(32),
+        capital: cityIsland('capital-evohime', 'EvoHime', 'crates/evohime-core'),
+        satellites: [cityIsland('sat-0000000000000001', 'CodexGUI', 'src/CodexGUI')]
+      }
+    }
     const projectPermissions = {
       read: true,
       edit: false,
@@ -303,9 +346,11 @@ describe('hive dashboard', () => {
 
     const scene = await screen.findByTestId('hive-city-scene')
     await waitFor(() => expect(scene.getAttribute('data-city-id')).toBe(primaryCity?.id))
+    await waitFor(() => expect(scene.getAttribute('data-project-building-count')).toBe('1'))
 
     await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Выбор проекта Улья' }), 'project-codexgui')
     await waitFor(() => expect(scene.getAttribute('data-city-id')).toBe(secondaryCity?.id))
+    expect(scene.getAttribute('data-project-building-count')).toBe('1')
   })
 
   it('displays the latest Core project summary and changes the period', async () => {

@@ -1207,9 +1207,8 @@ pub fn satellite_id_for(canonical_path: &str) -> String {
     )
 }
 
-/// Builds the built-in canonical capital manifest of the EvoHime architecture
-/// (used whenever the first watched repository is missing, unreadable, or
-/// timed out, so no live capital can be rendered).
+/// Builds the built-in canonical capital manifest when no project checkout is
+/// configured for the city map.
 pub fn embedded_capital_island() -> CityIsland {
     let entries: &[(&str, CityBuildingKind, CityDistrictKind, &str)] = &[
         (
@@ -2974,8 +2973,8 @@ pub fn build_archipelago_with_budgets(
     total_budget: Duration,
 ) -> HiveCityMapSnapshot {
     let started = Instant::now();
-    // The capital is scanned first: its live scan is capped by the repo
-    // budget, and any failure or timeout falls back to the embedded manifest.
+    // The first configured project is scanned as the capital. The embedded
+    // EvoHime manifest is used only when no project checkout is configured.
     let capital_path = inputs
         .watched_repositories
         .first()
@@ -2987,12 +2986,17 @@ pub fn build_archipelago_with_budgets(
             match scan_island(
                 Path::new(path),
                 CAPITAL_ISLAND_ID.to_owned(),
-                "EvoHime",
+                &last_segment(&canonical_path_string(path)),
                 CityIslandRole::Capital,
                 Some(deadline),
             ) {
                 Ok(island) => island,
-                Err(_) => embedded_capital_island(),
+                Err(reason) => unavailable_island(
+                    CAPITAL_ISLAND_ID.to_owned(),
+                    last_segment(&canonical_path_string(path)),
+                    CityIslandRole::Capital,
+                    reason,
+                ),
             }
         }
         _ => embedded_capital_island(),
@@ -3465,14 +3469,16 @@ desktop-bridge = { path = "crates/desktop-bridge" }
     }
 
     #[test]
-    fn live_capital_falls_back_to_embedded_when_path_is_missing() {
+    fn missing_live_capital_is_reported_instead_of_showing_unrelated_embedded_map() {
         let inputs = CityMapInputs {
             watched_repositories: &["Z:\\definitely\\missing\\capital".to_owned()],
             cached_satellites: &BTreeMap::new(),
         };
         let snapshot = build_archipelago(&inputs, 42);
-        assert_eq!(snapshot.capital.source, CityIslandSource::EmbeddedManifest);
-        assert_eq!(snapshot.capital.status, CityIslandStatus::Ready);
+        assert_eq!(snapshot.capital.source, CityIslandSource::LiveWorkspace);
+        assert_eq!(snapshot.capital.name, "capital");
+        assert_eq!(snapshot.capital.status, CityIslandStatus::Unavailable);
+        assert_eq!(snapshot.capital.reason, Some(CityIslandUnavailableReason::RepoNotFound));
         assert!(snapshot.satellites.is_empty());
         assert_eq!(snapshot.generated_at_ms, 42);
     }
@@ -3566,8 +3572,8 @@ desktop-bridge = { path = "crates/desktop-bridge" }
         let cached_island = prepare_island(cached_island);
         let mut cached = BTreeMap::new();
         cached.insert(cached_id.clone(), cached_island);
-        // The first repository is the capital (missing on disk: the embedded
-        // manifest fallback renders it); the second is the satellite.
+        // The first repository is the capital (missing on disk), the second
+        // is the satellite.
         let watched = [
             "Z:\\definitely\\missing\\capital".to_owned(),
             repo.to_string_lossy().into_owned(),

@@ -5,10 +5,12 @@ import { HIVE_SYSTEM_CHAT_ID } from '@shared/api'
 import type { AmbientProposal, AmbientProposalList, ChatProviderMode, ConnectionState, ConversationEventProjection, CoreEvent, LimitResetSchedule, ModelTier, ProviderLimits, RepairStatus } from '@shared/api'
 import {
   activeAgentsForProject,
+  findCityIslandForProject,
   findHoneycombProjectCity,
   selectHoneycombCityWorld,
   syncLiveHiveWorld
 } from '@shared/hive-city-map'
+import type { HiveCityMapSnapshot } from '@shared/hive-city-map'
 import { LimitResetScheduleFields, formatResetTime, parseResetTime } from './ModelSettingsBlock'
 
 import { useShellApi } from './shell-api'
@@ -2746,12 +2748,36 @@ export function HiveDashboard({
   // любой сбой до available:false.
   const [honeycombWorld, setHoneycombWorld] = useState<import('@shared/hive-city-map').HoneycombWorldState | null>(null)
   const honeycombWorldRef = useRef<import('@shared/hive-city-map').HoneycombWorldState | null>(null)
-  const [cityMapUnavailable, setCityMapUnavailable] = useState(false)
-  const cityMapRequestAvailability = honeycombWorld !== null
-    ? 'available'
-    : !api || !connected || cityMapUnavailable
-      ? 'unavailable'
-      : 'loading'
+  const [projectCityMapSnapshot, setProjectCityMapSnapshot] = useState<HiveCityMapSnapshot | null>(null)
+  const projectCityMapSnapshotRef = useRef<HiveCityMapSnapshot | null>(null)
+  const [projectCityMapUnavailable, setProjectCityMapUnavailable] = useState(false)
+  const projectCityMapInFlightRef = useRef(false)
+  const requestProjectCityMap = useCallback((): void => {
+    if (!api || projectCityMapInFlightRef.current) return
+    projectCityMapInFlightRef.current = true
+    void api.invoke('hive.getCityMap', {}).then((outcome) => {
+      if (outcome.ok && outcome.value.available) {
+        const nextSnapshot = outcome.value.snapshot
+        if (projectCityMapSnapshotRef.current?.revision_hash !== nextSnapshot.revision_hash) {
+          projectCityMapSnapshotRef.current = nextSnapshot
+          setProjectCityMapSnapshot(nextSnapshot)
+        }
+        setProjectCityMapUnavailable(false)
+      } else if (projectCityMapSnapshotRef.current === null) {
+        setProjectCityMapUnavailable(true)
+      }
+    }).catch(() => {
+      if (projectCityMapSnapshotRef.current === null) setProjectCityMapUnavailable(true)
+    }).finally(() => {
+      projectCityMapInFlightRef.current = false
+    })
+  }, [api])
+  useEffect(() => {
+    if (!api || !connected) return
+    requestProjectCityMap()
+    const timer = window.setInterval(requestProjectCityMap, preference.intervalMs)
+    return () => window.clearInterval(timer)
+  }, [api, connected, preference.intervalMs, requestProjectCityMap])
   const cityMapInFlightRef = useRef(false)
   const requestCityMap = useCallback((): void => {
     if (!api || cityMapInFlightRef.current) return
@@ -2768,7 +2794,6 @@ export function HiveDashboard({
             if (full.ok && full.value.available) {
               honeycombWorldRef.current = full.value.world
               setHoneycombWorld(full.value.world)
-              setCityMapUnavailable(false)
             }
             return
           }
@@ -2790,12 +2815,9 @@ export function HiveDashboard({
           if (outcome.ok && outcome.value.available) {
             honeycombWorldRef.current = outcome.value.world
             setHoneycombWorld(outcome.value.world)
-            setCityMapUnavailable(false)
-          } else {
-            setCityMapUnavailable(true)
           }
         })
-        .catch(() => setCityMapUnavailable(true))
+        .catch(() => undefined)
         .finally(() => {
           cityMapInFlightRef.current = false
         })
@@ -3991,9 +4013,20 @@ export function HiveDashboard({
       ?? honeycombWorld.cities[0]
       ?? null
   }, [honeycombWorld, selectedHiveProject])
-  const cityMapAvailability = honeycombWorld !== null
-    ? selectedHoneycombCity ? 'available' : 'project-not-found'
-    : cityMapRequestAvailability
+  const selectedHiveProjectIndex = selectedHiveProject
+    ? hiveProjects.findIndex((project) => project.projectId === selectedHiveProject.projectId)
+    : 0
+  const selectedProjectMap = useMemo(() => projectCityMapSnapshot
+    ? findCityIslandForProject(projectCityMapSnapshot, selectedHiveProject?.name, selectedHiveProjectIndex)
+    : null,
+  [projectCityMapSnapshot, selectedHiveProject?.name, selectedHiveProjectIndex])
+  const cityMapAvailability = !projectCityMapSnapshot
+    ? !api || !connected || projectCityMapUnavailable ? 'unavailable' : 'loading'
+    : !selectedProjectMap
+      ? 'project-not-found'
+      : selectedProjectMap.status === 'unavailable'
+        ? 'unavailable'
+        : selectedProjectMap.source === 'embedded_manifest' ? 'loading' : 'available'
   const selectedProjectIdForDetail = selectedHiveProject?.projectId ?? null
   const selectedHiveActiveAgents = useMemo(
     () => activeAgentsForProject(
@@ -4059,6 +4092,9 @@ export function HiveDashboard({
             status={observationStatus}
             activeAgentsOnly
             world={sceneWorld}
+            projectMap={selectedProjectMap?.source === 'live_workspace' ? selectedProjectMap : null}
+            projectName={selectedHiveProject?.name}
+            mapUnavailableReason={selectedProjectMap?.source === 'live_workspace' ? selectedProjectMap.reason : null}
             oneShotDispatches
             mapAvailability={cityMapAvailability}
             queenWorking={queenWorking}

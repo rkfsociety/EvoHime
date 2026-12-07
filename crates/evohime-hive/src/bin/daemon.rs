@@ -1546,18 +1546,22 @@ fn last_path_segment(canonical: &str) -> String {
     canonical.rsplit('/').next().unwrap_or(canonical).to_owned()
 }
 
-/// Rescans the capital from the live workspace; any failure falls back to the
-/// embedded canonical manifest (mirrors `build_archipelago`).
+/// Rescans the first watched project and preserves scan failures as unavailable.
 fn rescan_capital(path: &str, total_deadline: Instant) -> CityIsland {
     let remaining = total_deadline.saturating_duration_since(Instant::now());
     if remaining.is_zero() {
-        return embedded_capital_island();
+        return unavailable_island(
+            CAPITAL_ISLAND_ID.to_owned(),
+            last_path_segment(&canonical_path_string(path)),
+            CityIslandRole::Capital,
+            CityIslandUnavailableReason::ScanTimeout,
+        );
     }
     let deadline = Instant::now() + remaining.min(MAX_REPO_SCAN_DURATION);
     match scan_island(
         Path::new(path),
         CAPITAL_ISLAND_ID.to_owned(),
-        "EvoHime",
+        &last_path_segment(&canonical_path_string(path)),
         CityIslandRole::Capital,
         Some(deadline),
     ) {
@@ -1565,9 +1569,14 @@ fn rescan_capital(path: &str, total_deadline: Instant) -> CityIsland {
         Err(reason) => {
             tracing::warn!(
                 reason = ?reason,
-                "city map: capital scan failed; using embedded manifest"
+                "city map: capital scan failed"
             );
-            embedded_capital_island()
+            unavailable_island(
+                CAPITAL_ISLAND_ID.to_owned(),
+                last_path_segment(&canonical_path_string(path)),
+                CityIslandRole::Capital,
+                reason,
+            )
         }
     }
 }
@@ -1765,6 +1774,8 @@ fn run_city_map_job(runtime: &CityMapRuntime, job: &CityMapJob) -> Result<(), St
     if let Ok(mut shared) = runtime.shared.lock() {
         shared.fingerprints = published_fingerprints;
         shared.satellites = satellite_cache;
+        shared.capital_island = Some(snapshot.capital.clone());
+        shared.capital_fingerprint = capital_fingerprint_entry;
     }
     tracing::info!(
         revision = %snapshot.revision_hash,
