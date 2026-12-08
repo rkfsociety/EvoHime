@@ -376,8 +376,16 @@ interface HiveProjectPermissionsView {
   readonly run_commands: boolean
   readonly commit: boolean
   readonly push: boolean
+  readonly git_push_policy: HiveGitPushPolicyView
   readonly allow_self_tools: boolean
   readonly allow_autonomous_pulse: boolean
+}
+
+type HiveGitPushPolicyView = 'manual' | 'after_each_commit' | 'after_goal_completion'
+type HiveProjectBooleanPermissionView = Exclude<keyof HiveProjectPermissionsView, 'git_push_policy'>
+
+function parseHiveGitPushPolicy(value: unknown): HiveGitPushPolicyView {
+  return value === 'after_each_commit' || value === 'after_goal_completion' ? value : 'manual'
 }
 
 interface HiveProjectSummaryView {
@@ -446,6 +454,7 @@ const DEFAULT_HIVE_PROJECT_PERMISSIONS: HiveProjectPermissionsView = {
   run_commands: false,
   commit: false,
   push: false,
+  git_push_policy: 'manual',
   allow_self_tools: false,
   allow_autonomous_pulse: false
 }
@@ -766,6 +775,7 @@ function parseHiveState(event: { readonly payload: string } | undefined): HiveSt
           run_commands: permissions['run_commands'] === true,
           commit: permissions['commit'] === true,
           push: permissions['push'] === true,
+          git_push_policy: parseHiveGitPushPolicy(permissions['git_push_policy']),
           allow_self_tools: permissions['allow_self_tools'] === true,
           allow_autonomous_pulse: permissions['allow_autonomous_pulse'] === true
         } satisfies HiveProjectPermissionsView]
@@ -790,6 +800,7 @@ function parseHiveState(event: { readonly payload: string } | undefined): HiveSt
               run_commands: perms['run_commands'] === true,
               commit: perms['commit'] === true,
               push: perms['push'] === true,
+              git_push_policy: parseHiveGitPushPolicy(perms['git_push_policy']),
               allow_self_tools: perms['allow_self_tools'] === true,
               allow_autonomous_pulse: perms['allow_autonomous_pulse'] === true
             },
@@ -3439,7 +3450,7 @@ export function HiveDashboard({
 
   const updateProjectPermission = useCallback(async (
     path: string,
-    permission: keyof HiveProjectPermissionsView,
+    permission: HiveProjectBooleanPermissionView,
     enabled: boolean
   ): Promise<void> => {
     if (!api) return
@@ -3449,7 +3460,10 @@ export function HiveDashboard({
       ...projectPermissions,
       [existingKey]: {
         ...(projectPermissions[existingKey] ?? DEFAULT_HIVE_PROJECT_PERMISSIONS),
-        [permission]: enabled
+        [permission]: enabled,
+        ...((permission === 'push' || permission === 'commit') && !enabled
+          ? { git_push_policy: 'manual' as const }
+          : {})
       }
     }
     setProjectPermissions(next)
@@ -3478,6 +3492,50 @@ export function HiveDashboard({
       setWatchedReposError('Не удалось сохранить разрешения проекта: Core не ответил.')
     }
   }, [api, projectPermissions, requestSnapshot])
+
+  const updateProjectPushPolicy = useCallback(async (
+    path: string,
+    policy: HiveGitPushPolicyView
+  ): Promise<void> => {
+    if (!api) return
+    const existingKey = Object.keys(projectPermissions).find((key) => sameRepositoryPath(key, path)) ?? path
+    const previous = projectPermissions
+    const current = projectPermissions[existingKey] ?? DEFAULT_HIVE_PROJECT_PERMISSIONS
+    const next = {
+      ...projectPermissions,
+      [existingKey]: {
+        ...current,
+        commit: policy === 'manual' ? current.commit : true,
+        push: policy === 'manual' ? current.push : true,
+        git_push_policy: policy
+      }
+    }
+    setProjectPermissions(next)
+    setWatchedReposError(null)
+    try {
+      const outcome = await api.invoke('core.setHiveSetting', {
+        key: 'project_permissions',
+        value: JSON.stringify(next)
+      })
+      if (!outcome.ok) {
+        setProjectPermissions(previous)
+        setWatchedReposError(outcome.message)
+        return
+      }
+      const matchedProject = hive?.projects.find((item) => sameRepositoryPath(item.path, path))
+      if (matchedProject) {
+        await api.invoke('core.hiveProjectLifecycle', {
+          operation: 'update',
+          projectId: matchedProject.projectId,
+          permissionsJson: JSON.stringify(next[existingKey])
+        }).catch(() => undefined)
+      }
+      requestSnapshot()
+    } catch {
+      setProjectPermissions(previous)
+      setWatchedReposError('Не удалось сохранить режим публикации проекта: Core не ответил.')
+    }
+  }, [api, hive?.projects, projectPermissions, requestSnapshot])
 
   const saveHiveProviderSettings = useCallback(async (): Promise<void> => {
     if (!api) return
@@ -4830,6 +4888,27 @@ export function HiveDashboard({
                               )
                             })}
                           </div>
+                          <label className="hive-project-push-policy">
+                            <span>{translate('Публикация изменений в Git')}</span>
+                            <select
+                              aria-label={`${translate('Режим Git push')} — ${repo}`}
+                              value={current.git_push_policy}
+                              disabled={!connected || watchedReposBusy}
+                              onChange={(event) => void updateProjectPushPolicy(repo, event.target.value as HiveGitPushPolicyView)}
+                            >
+                              <option value="manual">{translate('Только вручную')}</option>
+                              <option value="after_each_commit">{translate('После каждого коммита')}</option>
+                              <option value="after_goal_completion">{translate('После завершения цели')}</option>
+                            </select>
+                            {current.git_push_policy !== 'manual' ? (
+                              <small className="hive-settings-hint">
+                                {translate('Автоматический режим включает разрешения Commit и Push.')}
+                              </small>
+                            ) : null}
+                            <small className="hive-settings-hint">
+                              {translate('Настройка Улья задаёт приоритет публикации и переопределяет противоречащие ей правила проекта.')}
+                            </small>
+                          </label>
                           <button
                             type="button"
                             className="hive-watched-repos__remove"

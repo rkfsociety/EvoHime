@@ -35,6 +35,21 @@ const HIVE_CHILD_OUTPUT_BYTES: usize = 24 * 1024;
 const HIVE_CHILD_DEFAULT_STEPS: usize = 16;
 const HIVE_ARCHITECT_MIN_STEPS: usize = 8;
 
+fn git_head(workspace_root: &std::path::Path) -> Option<String> {
+    let output = std::process::Command::new("git")
+        .arg("-C")
+        .arg(workspace_root)
+        .args(["rev-parse", "HEAD"])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let head = String::from_utf8(output.stdout).ok()?;
+    let head = head.trim();
+    (!head.is_empty()).then(|| head.to_owned())
+}
+
 fn effective_hive_child_max_steps(role: &str, requested: Option<usize>) -> usize {
     let requested = requested.unwrap_or(HIVE_CHILD_DEFAULT_STEPS).max(1);
     if role == "architect" {
@@ -600,6 +615,12 @@ impl ToolAgent {
         // own gate so parallel delegations never overwrite each other's state.
         child_file_gate.bind(&role, &display_name);
 
+        let commit_head_before = if role == "releaser" {
+            git_head(&context.workspace_root)
+        } else {
+            None
+        };
+
         let result = Box::pin(agent.run_once_with_cancellation(
             child_task_id.clone(),
             child_prompt,
@@ -612,6 +633,15 @@ impl ToolAgent {
 
         match result {
             Ok(summary) => {
+                let commit_head_after = if role == "releaser" {
+                    git_head(&context.workspace_root)
+                } else {
+                    None
+                };
+                let committed = commit_head_before
+                    .as_ref()
+                    .zip(commit_head_after.as_ref())
+                    .is_some_and(|(before, after)| before != after);
                 wait_for_hive_vehicle_return(&role, &display_name, cancellation).await;
                 self.record_child_workflow_projection(
                     parent_task_id,
@@ -635,7 +665,6 @@ impl ToolAgent {
                 let mutated = role == "implementer";
                 let verified = role == "tester";
                 let diff_checked = role == "tester";
-                let committed = role == "releaser";
                 Ok(ToolResult {
                     output: format!(
                         "hive_delegate_agent ({display_name}, role={role}, status=accepted):\n{bounded}"
@@ -846,6 +875,32 @@ fn build_registered_role_agent(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn git_head_detects_actual_child_commit_changes() {
+        let repo = tempfile::tempdir().expect("temporary repo");
+        let run_git = |args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .arg("-C")
+                .arg(repo.path())
+                .args(args)
+                .output()
+                .expect("run git");
+            assert!(output.status.success(), "git command failed: {args:?}");
+        };
+        run_git(&["init", "-q"]);
+        run_git(&["config", "user.name", "Hive Test"]);
+        run_git(&["config", "user.email", "hive-test@example.invalid"]);
+        std::fs::write(repo.path().join("README.md"), "first\n").expect("write test file");
+        run_git(&["add", "README.md"]);
+        run_git(&["commit", "-m", "initial"]);
+        let initial = git_head(repo.path()).expect("initial head");
+
+        std::fs::write(repo.path().join("README.md"), "second\n").expect("update test file");
+        run_git(&["commit", "-am", "second"]);
+
+        assert_ne!(git_head(repo.path()).as_deref(), Some(initial.as_str()));
+    }
 
     #[test]
     fn architect_child_gets_enough_steps_to_synthesize_a_map() {

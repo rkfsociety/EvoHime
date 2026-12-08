@@ -325,6 +325,7 @@ describe('hive dashboard', () => {
       run_commands: false,
       commit: false,
       push: false,
+      git_push_policy: 'manual',
       allow_self_tools: false,
       allow_autonomous_pulse: false
     }
@@ -1823,6 +1824,43 @@ describe('hive dashboard', () => {
               run_commands: false,
               commit: false,
               push: false,
+              git_push_policy: 'manual',
+              allow_self_tools: false,
+              allow_autonomous_pulse: false
+            }
+          })
+        }
+      })
+    })
+  })
+
+  it('ui_can_set_per_project_git_push_policy_and_enables_push_for_automatic_modes', async () => {
+    render(
+      <HiveDashboard
+        connection="connected"
+        events={[event('hive_state.snapshot', snapshot({ watched_repositories: ['D:/repo-one'] }))]}
+      />
+    )
+    await userEvent.click(await screen.findByRole('button', { name: 'Настройки улья' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Настройки улья' })
+    await userEvent.selectOptions(
+      within(dialog).getByRole('combobox', { name: 'Режим Git push — D:/repo-one' }),
+      'after_each_commit'
+    )
+
+    await waitFor(() => {
+      expect(calls).toContainEqual({
+        command: 'core.setHiveSetting',
+        payload: {
+          key: 'project_permissions',
+          value: JSON.stringify({
+            'D:/repo-one': {
+              read: true,
+              edit: false,
+              run_commands: false,
+              commit: true,
+              push: true,
+              git_push_policy: 'after_each_commit',
               allow_self_tools: false,
               allow_autonomous_pulse: false
             }

@@ -42,6 +42,9 @@ pub struct HiveProjectPermissions {
     /// Allow agents to publish commits to a configured Git remote.
     #[serde(default)]
     pub push: bool,
+    /// When Hive should publish verified commits for this project.
+    #[serde(default)]
+    pub git_push_policy: HiveGitPushPolicy,
     /// Allow agents in this project to use the autonomous workspace tools
     /// (`eva_workspace_*`) on this project's own checkout.
     #[serde(default)]
@@ -63,10 +66,24 @@ impl Default for HiveProjectPermissions {
             run_commands: false,
             commit: false,
             push: false,
+            git_push_policy: HiveGitPushPolicy::Manual,
             allow_self_tools: false,
             allow_autonomous_pulse: false,
         }
     }
+}
+
+/// Project-level cadence for publishing Hive commits to Git.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HiveGitPushPolicy {
+    /// Publish only when the user explicitly requests a push.
+    #[default]
+    Manual,
+    /// Publish immediately after each successful Hive commit.
+    AfterEachCommit,
+    /// Publish after every success criterion in the active goal is verified.
+    AfterGoalCompletion,
 }
 
 /// Registered project world owned by its own Queen in the Hive.
@@ -88,7 +105,8 @@ pub struct HiveProject {
 pub const MAX_HIVE_PROJECTS_HARD_LIMIT: usize = 256;
 
 /// Version of the persisted [`HiveSettings`] contract.
-pub const HIVE_SETTINGS_SCHEMA_VERSION: u32 = 3;
+pub const HIVE_SETTINGS_SCHEMA_VERSION: u32 = 4;
+const HIVE_PROJECT_PERMISSIONS_SCHEMA_VERSION: u32 = 3;
 /// Default per-worker sub-agent ceiling.
 pub const DEFAULT_MAX_SUBAGENTS_PER_WORKER: u32 = 16;
 /// Default number of sub-agents a worker may keep in flight.
@@ -659,6 +677,17 @@ impl HiveSettings {
                 "project permission paths must be bounded absolute paths".into(),
             ));
         }
+        if self
+            .project_permissions
+            .values()
+            .chain(self.projects.iter().map(|project| &project.permissions))
+            .any(|permissions| {
+                permissions.git_push_policy != HiveGitPushPolicy::Manual
+                    && (!permissions.push || !permissions.commit)
+            })
+        {
+            return Err(HiveSettingsError::AutomaticPushRequiresCommitAndPush);
+        }
         if self.projects.len() > MAX_HIVE_PROJECTS_HARD_LIMIT {
             return Err(HiveSettingsError::InvalidProjectPath(format!(
                 "registered project count {} exceeds limit {MAX_HIVE_PROJECTS_HARD_LIMIT}",
@@ -911,7 +940,7 @@ impl HiveSettings {
             if is_eva_checkout {
                 perms.allow_self_tools = true;
                 perms.allow_autonomous_pulse = proactive_enabled;
-            } else if source_schema_version < HIVE_SETTINGS_SCHEMA_VERSION {
+            } else if source_schema_version < HIVE_PROJECT_PERMISSIONS_SCHEMA_VERSION {
                 perms.allow_self_tools = false;
                 perms.allow_autonomous_pulse = false;
             }
@@ -1151,6 +1180,7 @@ impl HiveSettings {
             "fields": [
                 {"name": "projects", "type": "list_of_registered_project_worlds", "default": []},
                 {"name": "project_permissions", "type": "map_of_project_path_to_explicit_permissions", "default": {}},
+                {"name": "project_permissions.git_push_policy", "type": "enum", "values": ["manual", "after_each_commit", "after_goal_completion"], "default": "manual"},
                 {"name": "max_subagents_per_worker", "type": "u32", "zero": "unbounded_up_to_total"},
                 {"name": "max_parallel_subagents", "type": "u32", "zero": "unbounded_up_to_worker_ceiling"},
                 {"name": "max_total_subagents_per_workflow", "type": "u32", "zero": "invalid"},
@@ -1268,6 +1298,8 @@ pub fn validate_project_directory(path: &str) -> Result<(), HiveSettingsError> {
 pub enum HiveSettingsError {
     /// A registered project path or permission entry is invalid.
     InvalidProjectPath(String),
+    /// Automatic publication needs both project commit and push permissions.
+    AutomaticPushRequiresCommitAndPush,
     /// The persisted contract version is not supported.
     UnsupportedVersion(u32),
     /// The per-worker ceiling exceeds the hard implementation limit.
@@ -1351,6 +1383,12 @@ impl std::fmt::Display for HiveSettingsError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::InvalidProjectPath(message) => write!(f, "invalid project path: {message}"),
+            Self::AutomaticPushRequiresCommitAndPush => {
+                write!(
+                    f,
+                    "automatic Git push requires the project's Commit and Push permissions"
+                )
+            }
             Self::UnsupportedVersion(version) => {
                 write!(f, "unsupported hive settings version: {version}")
             }
@@ -1417,6 +1455,48 @@ impl std::error::Error for HiveSettingsError {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_project_permissions_default_git_push_policy_to_manual() {
+        let permissions: HiveProjectPermissions =
+            serde_json::from_value(serde_json::json!({"push": true}))
+                .expect("deserialize legacy project permissions");
+        assert!(permissions.push);
+        assert_eq!(permissions.git_push_policy, HiveGitPushPolicy::Manual);
+    }
+
+    #[test]
+    fn automatic_git_push_policy_requires_commit_and_push_permissions() {
+        let mut settings = HiveSettings::default();
+        settings.project_permissions.insert(
+            std::env::temp_dir().to_string_lossy().into_owned(),
+            HiveProjectPermissions {
+                git_push_policy: HiveGitPushPolicy::AfterEachCommit,
+                ..HiveProjectPermissions::default()
+            },
+        );
+
+        assert!(matches!(
+            settings.validate(),
+            Err(HiveSettingsError::AutomaticPushRequiresCommitAndPush)
+        ));
+    }
+
+    #[test]
+    fn automatic_git_push_policy_accepts_explicit_commit_and_push_permissions() {
+        let mut settings = HiveSettings::default();
+        settings.project_permissions.insert(
+            std::env::temp_dir().to_string_lossy().into_owned(),
+            HiveProjectPermissions {
+                commit: true,
+                push: true,
+                git_push_policy: HiveGitPushPolicy::AfterGoalCompletion,
+                ..HiveProjectPermissions::default()
+            },
+        );
+
+        assert!(settings.validate().is_ok());
+    }
 
     fn temp_dir(name: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!(
@@ -1528,6 +1608,49 @@ mod tests {
         assert!(!eva_project.permissions.allow_autonomous_pulse);
 
         let _ = std::fs::remove_dir_all(&eva_dir);
+    }
+
+    #[test]
+    fn v3_project_permissions_survive_v4_git_push_policy_migration() {
+        let project_dir = temp_dir("v3_push_policy");
+        let path = project_dir.to_string_lossy().to_string();
+        let raw = serde_json::to_vec(&serde_json::json!({
+            "schema_version": 3,
+            "max_subagents_per_worker": 8,
+            "max_parallel_subagents": 2,
+            "max_total_subagents_per_workflow": 32,
+            "projects": [{
+                "project_id": "project-v3",
+                "path": path,
+                "name": "Existing project",
+                "permissions": {
+                    "read": true,
+                    "edit": true,
+                    "run_commands": true,
+                    "commit": true,
+                    "push": true,
+                    "allow_self_tools": true,
+                    "allow_autonomous_pulse": true
+                }
+            }]
+        }))
+        .expect("serialize v3 settings");
+
+        let settings = HiveSettings::from_json(&raw).expect("migrate v3 settings");
+        let project = settings
+            .project_by_id("project-v3")
+            .expect("existing project");
+        assert_eq!(settings.schema_version, HIVE_SETTINGS_SCHEMA_VERSION);
+        assert!(project.permissions.commit);
+        assert!(project.permissions.push);
+        assert!(project.permissions.allow_self_tools);
+        assert!(project.permissions.allow_autonomous_pulse);
+        assert_eq!(
+            project.permissions.git_push_policy,
+            HiveGitPushPolicy::Manual
+        );
+
+        let _ = std::fs::remove_dir_all(&project_dir);
     }
 
     #[test]

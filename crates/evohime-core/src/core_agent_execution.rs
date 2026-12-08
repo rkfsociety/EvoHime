@@ -342,6 +342,183 @@ fn inject_observed_expected_hash(
     true
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct HiveGitPushTarget {
+    remote: String,
+    branch: String,
+}
+
+fn configured_hive_git_push_target(project_root: &std::path::Path) -> Option<HiveGitPushTarget> {
+    fn git_config(project_root: &std::path::Path, args: &[&str]) -> Option<String> {
+        let output = std::process::Command::new("git")
+            .arg("-C")
+            .arg(project_root)
+            .args(args)
+            .output()
+            .ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        let value = String::from_utf8(output.stdout).ok()?;
+        let value = value.trim();
+        (!value.is_empty()).then(|| value.to_owned())
+    }
+
+    let current_branch = git_config(
+        project_root,
+        &["symbolic-ref", "--quiet", "--short", "HEAD"],
+    )?;
+    let remote_key = format!("branch.{current_branch}.remote");
+    let merge_key = format!("branch.{current_branch}.merge");
+    let remote = git_config(project_root, &["config", "--local", "--get", &remote_key])?;
+    let merge_ref = git_config(project_root, &["config", "--local", "--get", &merge_key])?;
+    let branch = merge_ref.strip_prefix("refs/heads/")?;
+    if remote == "."
+        || remote.starts_with('-')
+        || remote.len() > 128
+        || remote.chars().any(char::is_whitespace)
+        || remote
+            .chars()
+            .any(|character| matches!(character, '\n' | '\r' | '\0'))
+        || branch.len() > 1_024
+        || branch.is_empty()
+        || branch
+            .chars()
+            .any(|character| matches!(character, '\n' | '\r' | '\0'))
+    {
+        return None;
+    }
+    Some(HiveGitPushTarget {
+        remote,
+        branch: branch.to_owned(),
+    })
+}
+
+fn hive_auto_push_due(
+    policy: crate::hive_settings::HiveGitPushPolicy,
+    successful_commits: u32,
+    successful_pushes: u32,
+    goal_completed: bool,
+) -> bool {
+    match policy {
+        crate::hive_settings::HiveGitPushPolicy::Manual => false,
+        crate::hive_settings::HiveGitPushPolicy::AfterEachCommit => {
+            successful_commits > successful_pushes
+        }
+        crate::hive_settings::HiveGitPushPolicy::AfterGoalCompletion => {
+            goal_completed && successful_commits > 0 && successful_pushes == 0
+        }
+    }
+}
+
+fn hive_git_push_policy_name(policy: crate::hive_settings::HiveGitPushPolicy) -> &'static str {
+    match policy {
+        crate::hive_settings::HiveGitPushPolicy::Manual => "manual",
+        crate::hive_settings::HiveGitPushPolicy::AfterEachCommit => "after_each_commit",
+        crate::hive_settings::HiveGitPushPolicy::AfterGoalCompletion => "after_goal_completion",
+    }
+}
+
+fn prompt_explicitly_requests_git_push(prompt: &str) -> bool {
+    let prompt = prompt.to_lowercase();
+    let negated = [
+        "не делай git push",
+        "не выполняй git push",
+        "не делай push",
+        "не выполняй push",
+        "не запуш",
+        "не отправляй изменения",
+        "не отправляй коммит",
+        "не отправляй в github",
+        "не публикуй в github",
+        "не публикуй изменения",
+        "не отправлять изменения",
+        "не публиковать изменения",
+        "без push",
+        "без публикации",
+        "публикация только вручную",
+        "don't push",
+        "do not push",
+    ];
+    if negated.iter().any(|marker| prompt.contains(marker)) {
+        return false;
+    }
+    [
+        "сделай git push",
+        "выполни git push",
+        "сделай push",
+        "выполни push",
+        "запуш",
+        "отправь изменения",
+        "отправь коммит",
+        "отправь в github",
+        "отправь в git",
+        "опубликуй изменения",
+        "публикуй изменения",
+        "опубликовать изменения",
+        "run git push",
+        "push changes",
+        "push the commit",
+    ]
+    .iter()
+    .any(|marker| prompt.contains(marker))
+}
+
+fn prompt_explicitly_forbids_git_push(prompt: &str) -> bool {
+    let prompt = prompt.to_lowercase();
+    [
+        "не делай git push",
+        "не выполняй git push",
+        "не делай push",
+        "не выполняй push",
+        "не запуш",
+        "без push",
+        "don't push",
+        "do not push",
+    ]
+    .iter()
+    .any(|marker| prompt.contains(marker))
+}
+
+fn tool_call_is_git_push(tool_name: &str, input: &serde_json::Value) -> bool {
+    if matches!(tool_name, "git_push" | "eva_workspace_git_push") {
+        return true;
+    }
+    if tool_name != TOOL_BASH {
+        return false;
+    }
+    let program = input
+        .get("program")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default()
+        .rsplit(|character| character == '/' || character == '\\')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let args = input
+        .get("args")
+        .and_then(serde_json::Value::as_array)
+        .map(|args| {
+            args.iter()
+                .filter_map(serde_json::Value::as_str)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    if matches!(program.as_str(), "git" | "git.exe")
+        && args
+            .first()
+            .is_some_and(|arg| arg.eq_ignore_ascii_case("push"))
+    {
+        return true;
+    }
+    let command = input
+        .get("command")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    command.contains("git push") || command.contains("git.exe push")
+}
+
 fn update_observed_file_revision(
     tool_name: &str,
     arguments: &str,
@@ -1227,6 +1404,8 @@ impl ToolAgent {
         let is_hive_queen = hive_world && agent_depth == 0 && child_role.is_none();
         let task_id = task_id.into();
         let prompt = prompt.into();
+        let explicit_user_push_request = prompt_explicitly_requests_git_push(&prompt);
+        let explicit_user_forbids_push = prompt_explicitly_forbids_git_push(&prompt);
         let task_uuid = match crate::eva_pulse_boundary::parse_hive_task_uuid(&task_id) {
             Ok(value) => value,
             Err(error) => {
@@ -1269,6 +1448,42 @@ impl ToolAgent {
         } else {
             crate::hive_settings::HiveProjectPermissions::default()
         };
+        let hive_git_push_policy = effective_hive_permissions.git_push_policy;
+        let hive_git_push_target = if hive_world
+            && project_permission_session
+            && hive_git_push_policy != crate::hive_settings::HiveGitPushPolicy::Manual
+        {
+            hive_project_root
+                .as_deref()
+                .and_then(configured_hive_git_push_target)
+        } else {
+            None
+        };
+        let hive_project_push_policy_active = hive_world
+            && project_permission_session
+            && is_hive_queen
+            && !explicit_user_forbids_push;
+        let automatic_git_push_policy_selected = hive_project_push_policy_active
+            && hive_git_push_policy != crate::hive_settings::HiveGitPushPolicy::Manual;
+        let automatic_git_push_enabled = is_hive_queen
+            && !explicit_user_forbids_push
+            && effective_hive_permissions.commit
+            && effective_hive_permissions.push
+            && hive_git_push_policy != crate::hive_settings::HiveGitPushPolicy::Manual
+            && hive_git_push_target.is_some();
+        if hive_project_push_policy_active {
+            write_model_trace(
+                "task.git_push_policy",
+                serde_json::json!({
+                    "task_id": task_id,
+                    "policy": hive_git_push_policy_name(hive_git_push_policy),
+                    "automatic_enabled": automatic_git_push_enabled,
+                    "upstream_configured": hive_git_push_target.is_some(),
+                    "commit_permission": effective_hive_permissions.commit,
+                    "push_permission": effective_hive_permissions.push,
+                }),
+            );
+        }
         let other_project_roots: Vec<std::path::PathBuf> = if hive_world {
             let current_root_str = hive_project_root
                 .as_deref()
@@ -1482,6 +1697,10 @@ impl ToolAgent {
         let router_mutation_intent = request_allows_mutation(&prompt);
         let mutation_intent = router_mutation_intent || mutation_authorized;
         let mut delivery_requirements = DeliveryRequirements::from_prompt(&prompt);
+        if automatic_git_push_enabled && delivery_requirements.mutation {
+            delivery_requirements.commit = true;
+            delivery_requirements.verification = true;
+        }
         if self_development_intent
             || (context.workspace_root.as_os_str().is_empty() && eva_workspace_isolated)
         {
@@ -1550,6 +1769,9 @@ impl ToolAgent {
         let has_active_goal = prompt.contains("<active_goal ");
         let mut appended_tool_ids = Vec::new();
         let mut required_ids = delivery_required_tool_ids(delivery_requirements);
+        if automatic_git_push_enabled {
+            required_ids.push("git_push");
+        }
         let task_intent = evohime_context_budget::route_intent(
             &crate::context_budget::default_intent_rules(),
             &prompt,
@@ -1804,6 +2026,44 @@ impl ToolAgent {
                     capability_sentence
                 ));
             }
+        }
+        if hive_world && project_permission_session && is_hive_queen {
+            let policy_text = match hive_git_push_policy {
+                crate::hive_settings::HiveGitPushPolicy::Manual => {
+                    "Режим публикации: только вручную. Не выполняй `git_push` автоматически, даже если инструкции файлов проекта требуют push; жди прямого запроса пользователя."
+                }
+                crate::hive_settings::HiveGitPushPolicy::AfterEachCommit => match &hive_git_push_target {
+                    Some(_) => "Режим публикации: если задача изменила проект, проверь и создай commit, затем немедленно вызывай `git_push` для этого коммита. Настройка Улья имеет приоритет над противоречащими инструкциями проекта о коммите и сроке или необходимости push.",
+                    None => "Режим публикации: после каждого успешного `git_commit`. Автопубликация заблокирована: у основной ветки проекта не настроена upstream-ветка; не угадывай remote или ветку и сообщи о блокере.",
+                },
+                crate::hive_settings::HiveGitPushPolicy::AfterGoalCompletion => match &hive_git_push_target {
+                    Some(_) => "Режим публикации: если задача изменила проект, создай проверенный commit; после проверки всех критериев активной цели вызывай `git_push` до итогового ответа. Настройка Улья имеет приоритет над противоречащими инструкциями проекта о коммите и сроке или необходимости push.",
+                    None => "Режим публикации: после завершения и проверки цели. Автопубликация заблокирована: у основной ветки проекта не настроена upstream-ветка; не угадывай remote или ветку и сообщи о блокере.",
+                },
+            };
+            system_prompt.push_str("\n\nНастройка Git-публикации проекта в Улье — авторитетная настройка пользователя. Она переопределяет правила репозитория по коммитам и публикации этих изменений: нужно ли и когда создавать коммит, интегрировать и выполнять push. Правила проекта по проверкам и содержанию изменений остаются обязательными. Не выполняй force push. ");
+            system_prompt.push_str(policy_text);
+            if let Some(target) = hive_git_push_target.as_ref() {
+                system_prompt.push_str(&format!(
+                    " Цель публикации, взятая из upstream основной ветки проекта: remote `{}`; ветка `{}`. В Hive worktree передавай `git_push` remote `{}` и branch `HEAD:refs/heads/{}`.",
+                    target.remote, target.branch, target.remote, target.branch
+                ));
+            }
+            if hive_git_push_policy != crate::hive_settings::HiveGitPushPolicy::Manual
+                && !effective_hive_permissions.push
+            {
+                system_prompt.push_str(" Автопубликация не разрешена: включи разрешение Push в настройках этого проекта.");
+            }
+            if hive_git_push_policy != crate::hive_settings::HiveGitPushPolicy::Manual
+                && !effective_hive_permissions.commit
+            {
+                system_prompt.push_str(" Автопубликация не разрешена: включи разрешение Коммиты в настройках этого проекта.");
+            }
+        } else if hive_world
+            && project_permission_session
+            && hive_git_push_policy != crate::hive_settings::HiveGitPushPolicy::Manual
+        {
+            system_prompt.push_str("\n\nПолитикой Git-публикации проекта управляет Королева Улья. Не выполняй `git_push` из дочерней роли; верни проверенный результат Королеве для коммита и публикации согласно настройке Улья.");
         }
         let user_prompt = prompt.clone();
         let mut messages =
@@ -2280,7 +2540,11 @@ impl ToolAgent {
         let mut primary_request_id: Option<String> = None;
         let mut primary_response_id: Option<String> = None;
         let mut goal_verified_in_run = false;
+        let mut goal_completed_in_run = false;
         let mut created_goal_id_in_run: Option<String> = None;
+        let mut successful_hive_commits = 0_u32;
+        let mut successful_hive_pushes = 0_u32;
+        let mut auto_git_push_due_logged = false;
         let mut goal_verify_nudged = false;
         let mut empty_final_recovery_attempted = false;
         let max_reroutes = 1_u32;
@@ -2923,12 +3187,35 @@ impl ToolAgent {
                         && research_has_content
                         && (research_has_search || !has_grep_tool)
                         && !model_is_waiting_instead_of_reporting(&result.content));
-                let missing = delivery_requirements.missing(
+                let mut missing = delivery_requirements.missing(
                     research_done,
                     mutation_done,
                     verification_done,
                     commit_done,
                 );
+                let auto_git_push_due = automatic_git_push_enabled
+                    && hive_auto_push_due(
+                        hive_git_push_policy,
+                        successful_hive_commits,
+                        successful_hive_pushes,
+                        goal_completed_in_run,
+                    );
+                if auto_git_push_due {
+                    missing.push("опубликовать коммит по настройке Улья");
+                    if !auto_git_push_due_logged {
+                        write_model_trace(
+                            "task.git_push_policy_due",
+                            serde_json::json!({
+                                "task_id": task_id,
+                                "policy": hive_git_push_policy_name(hive_git_push_policy),
+                                "successful_commits": successful_hive_commits,
+                                "successful_pushes": successful_hive_pushes,
+                                "goal_completed": goal_completed_in_run,
+                            }),
+                        );
+                        auto_git_push_due_logged = true;
+                    }
+                }
                 let queen_explicit_terminal = is_hive_queen && {
                     let trimmed = result.content.trim();
                     trimmed == "SKIP"
@@ -2960,20 +3247,24 @@ impl ToolAgent {
                             }),
                         );
                     } else {
-                        let next_step = delivery_next_step_for_agent(
-                            delivery_requirements,
-                            DeliveryProgress {
-                                research_done,
-                                mutation_done,
-                                verification_done,
-                                commit_done,
-                                research_observations,
-                                research_has_overview,
-                                research_has_content,
-                                research_has_search,
-                            },
-                            is_hive_queen,
-                        );
+                        let next_step = if auto_git_push_due {
+                            "Немедленно вызови `git_push` для upstream-ветки, указанной в настройке Улья; не выполняй другие изменения до успешного push."
+                        } else {
+                            delivery_next_step_for_agent(
+                                delivery_requirements,
+                                DeliveryProgress {
+                                    research_done,
+                                    mutation_done,
+                                    verification_done,
+                                    commit_done,
+                                    research_observations,
+                                    research_has_overview,
+                                    research_has_content,
+                                    research_has_search,
+                                },
+                                is_hive_queen,
+                            )
+                        };
                         let continuation = format!(
                             "Задача ещё не завершена. Не выполнены: {}. {next_step}",
                             missing.join(", ")
@@ -3159,6 +3450,9 @@ impl ToolAgent {
             let delegate_allowed_for_batch = hive_world
                 && context.agent_depth == 0
                 && !read_only_subagent
+                && !(automatic_git_push_enabled
+                    && hive_git_push_policy
+                        == crate::hive_settings::HiveGitPushPolicy::AfterEachCommit)
                 && escalation_remaining
                     .get(delegate_name)
                     .copied()
@@ -3253,6 +3547,41 @@ impl ToolAgent {
                     }
                     Err(_) => true,
                 };
+                let git_push_attempt =
+                    !guardrail_blocked && tool_call_is_git_push(&call.name, &input);
+                let auto_git_push_due = automatic_git_push_enabled
+                    && hive_auto_push_due(
+                        hive_git_push_policy,
+                        successful_hive_commits,
+                        successful_hive_pushes,
+                        goal_completed_in_run,
+                    );
+                if auto_git_push_due && !auto_git_push_due_logged {
+                    write_model_trace(
+                        "task.git_push_policy_due",
+                        serde_json::json!({
+                            "task_id": task_id,
+                            "policy": hive_git_push_policy_name(hive_git_push_policy),
+                            "successful_commits": successful_hive_commits,
+                            "successful_pushes": successful_hive_pushes,
+                            "goal_completed": goal_completed_in_run,
+                        }),
+                    );
+                    auto_git_push_due_logged = true;
+                }
+                if !guardrail_blocked && automatic_git_push_enabled && call.name == "git_push" {
+                    if !auto_git_push_due {
+                        input = serde_json::json!({
+                            "__hive_push_not_due": true
+                        });
+                    } else if let Some(target) = hive_git_push_target.as_ref() {
+                        input = serde_json::json!({
+                            "remote": target.remote.clone(),
+                            "branch": format!("HEAD:refs/heads/{}", target.branch),
+                            "force": false
+                        });
+                    }
+                }
                 // The conversation trace explains what the model asked a tool to
                 // do, so `tool.started` carries the requested arguments. They
                 // pass the same guardrail as the call itself and are bounded so
@@ -3331,7 +3660,58 @@ impl ToolAgent {
                     None
                 };
                 let commit_blocked = commit_block_message.is_some();
-                let outcome = if let Some(session_miss) = session_miss {
+                let push_order_blocked = auto_git_push_due
+                    && !matches!(
+                        call.name.as_str(),
+                        "git_push" | "eva_workspace_git_push" | "git_status" | "git_remote_list"
+                    );
+                let manual_push_blocked = hive_project_push_policy_active
+                    && hive_git_push_policy == crate::hive_settings::HiveGitPushPolicy::Manual
+                    && git_push_attempt
+                    && !explicit_user_push_request;
+                let premature_auto_push = automatic_git_push_policy_selected
+                    && git_push_attempt
+                    && !auto_git_push_due
+                    && !explicit_user_push_request;
+                let untyped_git_push_blocked = git_push_attempt
+                    && !matches!(call.name.as_str(), "git_push" | "eva_workspace_git_push");
+                let outcome = if untyped_git_push_blocked {
+                    recovery::ToolOutcome {
+                        ok: false,
+                        kind: Some(recovery::ToolFailureKind::Denied(
+                            recovery::DenialSource::Policy,
+                        )),
+                        output: "Git publication must use the authorized git_push tool, not a shell command".into(),
+                        structured: serde_json::json!({}),
+                    }
+                } else if manual_push_blocked {
+                    recovery::ToolOutcome {
+                        ok: false,
+                        kind: Some(recovery::ToolFailureKind::Denied(
+                            recovery::DenialSource::Policy,
+                        )),
+                        output: "Hive project settings use manual publication; wait for an explicit user request before git_push".into(),
+                        structured: serde_json::json!({}),
+                    }
+                } else if premature_auto_push {
+                    recovery::ToolOutcome {
+                        ok: false,
+                        kind: Some(recovery::ToolFailureKind::Denied(
+                            recovery::DenialSource::Policy,
+                        )),
+                        output: "Hive project settings postpone publication until the configured commit or goal boundary".into(),
+                        structured: serde_json::json!({}),
+                    }
+                } else if push_order_blocked {
+                    recovery::ToolOutcome {
+                        ok: false,
+                        kind: Some(recovery::ToolFailureKind::Denied(
+                            recovery::DenialSource::Policy,
+                        )),
+                        output: "Hive project settings require publishing the committed changes now; only git_push and read-only Git diagnostics are available until it succeeds".into(),
+                        structured: serde_json::json!({}),
+                    }
+                } else if let Some(session_miss) = session_miss {
                     write_model_trace(
                         "tool.session_miss",
                         serde_json::json!({
@@ -3930,6 +4310,11 @@ impl ToolAgent {
                                 }
                             } else if call.name == "goal_verify" {
                                 goal_verified_in_run = true;
+                                goal_completed_in_run |= result
+                                    .structured
+                                    .get("goal_status")
+                                    .and_then(serde_json::Value::as_str)
+                                    == Some("completed");
                             }
                             recovery::ToolOutcome::success(result)
                         }
@@ -4194,6 +4579,7 @@ impl ToolAgent {
                         == Some(true)
                     {
                         commit_done = true;
+                        successful_hive_commits = successful_hive_commits.saturating_add(1);
                     }
                 }
                 write_model_trace(
@@ -4241,13 +4627,21 @@ impl ToolAgent {
                     lifetime_tool_calls.reset();
                     duplicate_guidance_cycles = 0;
                 }
-                commit_done |= outcome.ok
+                let commit_created = outcome.ok
                     && call.name == DELIVERY_COMMIT_TOOL
                     && outcome
                         .structured
                         .get("status")
                         .and_then(serde_json::Value::as_str)
                         != Some("nothing_to_commit");
+                commit_done |= commit_created;
+                if commit_created {
+                    successful_hive_commits = successful_hive_commits.saturating_add(1);
+                }
+                if outcome.ok && call.name == "git_push" && auto_git_push_due {
+                    successful_hive_pushes = successful_hive_pushes.saturating_add(1);
+                    auto_git_push_due_logged = false;
+                }
                 if call.name == TOOL_BASH {
                     let arguments = call.arguments.to_lowercase();
                     let legacy_diff = arguments.contains("diff") && arguments.contains("check");
@@ -4907,6 +5301,114 @@ mod tests {
             hive_project_tool_permission("eva_workspace_git_push", self_tools_enabled, true),
             None
         );
+    }
+
+    #[test]
+    fn hive_git_push_policy_enforces_configured_commit_and_goal_boundaries() {
+        use crate::hive_settings::HiveGitPushPolicy;
+
+        assert!(!hive_auto_push_due(HiveGitPushPolicy::Manual, 1, 0, true));
+        assert!(hive_auto_push_due(
+            HiveGitPushPolicy::AfterEachCommit,
+            1,
+            0,
+            false
+        ));
+        assert!(!hive_auto_push_due(
+            HiveGitPushPolicy::AfterEachCommit,
+            1,
+            1,
+            false
+        ));
+        assert!(!hive_auto_push_due(
+            HiveGitPushPolicy::AfterGoalCompletion,
+            1,
+            0,
+            false
+        ));
+        assert!(hive_auto_push_due(
+            HiveGitPushPolicy::AfterGoalCompletion,
+            2,
+            0,
+            true
+        ));
+        assert!(!hive_auto_push_due(
+            HiveGitPushPolicy::AfterGoalCompletion,
+            2,
+            1,
+            true
+        ));
+    }
+
+    #[test]
+    fn explicit_user_push_request_is_not_inferred_from_policy_discussion() {
+        assert!(prompt_explicitly_requests_git_push(
+            "Запушь изменения в main"
+        ));
+        assert!(prompt_explicitly_requests_git_push("Выполни git push"));
+        assert!(!prompt_explicitly_requests_git_push(
+            "Объясни, когда делать push"
+        ));
+        assert!(!prompt_explicitly_requests_git_push("Не делай git push"));
+        assert!(prompt_explicitly_forbids_git_push(
+            "Не выполняй git push после коммита"
+        ));
+    }
+
+    #[test]
+    fn git_push_policy_detects_direct_shell_bypasses() {
+        assert!(tool_call_is_git_push(
+            "bash",
+            &serde_json::json!({"program": "git.exe", "args": ["push", "origin"]})
+        ));
+        assert!(tool_call_is_git_push(
+            "bash",
+            &serde_json::json!({"command": "git push origin main"})
+        ));
+        assert!(!tool_call_is_git_push(
+            "bash",
+            &serde_json::json!({"program": "git", "args": ["status"]})
+        ));
+    }
+
+    #[test]
+    fn hive_git_push_target_comes_from_the_project_upstream() {
+        let project = tempfile::tempdir().expect("temporary project");
+        let run_git = |args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .arg("-C")
+                .arg(project.path())
+                .args(args)
+                .output()
+                .expect("run git");
+            assert!(output.status.success(), "git command failed: {args:?}");
+            String::from_utf8(output.stdout).expect("git output")
+        };
+        let init = std::process::Command::new("git")
+            .arg("init")
+            .arg("-q")
+            .arg(project.path())
+            .status()
+            .expect("run git init");
+        assert!(init.success(), "git init failed");
+        let current_branch = run_git(&["symbolic-ref", "--quiet", "--short", "HEAD"]);
+        let current_branch = current_branch.trim();
+        run_git(&[
+            "config",
+            "--local",
+            &format!("branch.{current_branch}.remote"),
+            "origin",
+        ]);
+        run_git(&[
+            "config",
+            "--local",
+            &format!("branch.{current_branch}.merge"),
+            "refs/heads/release-target",
+        ]);
+
+        let target = configured_hive_git_push_target(project.path()).expect("upstream target");
+        assert_eq!(target.remote, "origin");
+        assert_eq!(target.branch, "release-target");
     }
 
     #[test]

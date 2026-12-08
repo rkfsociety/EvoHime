@@ -10574,6 +10574,7 @@ body {
 
 .hive-watched-repos__item {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
@@ -10581,6 +10582,25 @@ body {
   border: 1px solid var(--border);
   border-radius: 8px;
   background: var(--bg-sunken);
+}
+
+.hive-project-push-policy {
+  display: flex;
+  flex: 1 1 100%;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  color: var(--fg);
+  font-size: 12px;
+}
+
+.hive-project-push-policy select {
+  min-width: 220px;
+  max-width: 100%;
+}
+
+.hive-project-push-policy .hive-settings-hint {
+  flex: 1 1 100%;
 }
 
 .hive-watched-repos__path {

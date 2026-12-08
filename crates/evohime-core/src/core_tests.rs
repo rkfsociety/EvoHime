@@ -357,7 +357,11 @@ mod tests {
         );
         assert!(prompt.contains("git_pull"));
         assert!(prompt.contains("git_push"));
-        assert!(prompt.contains("действуй по правилам проекта и настройкам разрешений Улья"));
+        assert!(prompt.contains("действуй по правилам проекта и настройкам разрешений"));
+
+        let hive_prompt = super::build_agent_system_prompt(&["git_push".into()], true);
+        assert!(hive_prompt.contains("настройку публикации проекта в Улье"));
+        assert!(hive_prompt.contains("имеет приоритет над конфликтующими правилами репозитория"));
 
         let pull = evohime_tool_runtime::builtin_input_schema("git_pull");
         assert_eq!(pull["properties"]["remote"]["type"], "string");
