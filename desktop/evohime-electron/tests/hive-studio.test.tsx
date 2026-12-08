@@ -500,6 +500,24 @@ describe('buildHoneycombStudioWorld (пульсы)', () => {
     const agentsAfterExact = exactHighlight.cities[0]?.sectors[0]?.agents ?? []
     expect(agentsAfterExact.filter((agent) => agent.busy).map((agent) => agent.id)).toEqual(['agent-sec'])
     expect(exactHighlight.activeDispatches).toHaveLength(0)
+
+    const duplicateIdWorld = {
+      ...mismatchedWorld,
+      cities: mismatchedWorld.cities.map((city) => ({
+        ...city,
+        sectors: city.sectors.map((sector) => ({
+          ...sector,
+          agents: sector.agents.map((agent) => ({ ...agent, id: 'duplicate-agent-id' }))
+        }))
+      }))
+    }
+    const oneActiveWithDuplicateMapIds = syncLiveHiveWorld(
+      duplicateIdWorld,
+      [{ displayName: 'Разведчик workspace', role: 'developer', currentAction: 'executing' }],
+      { paused: false, queenWorking: true }
+    )
+    const duplicateIdAgents = oneActiveWithDuplicateMapIds.cities[0]?.sectors.flatMap((sector) => sector.agents) ?? []
+    expect(duplicateIdAgents.filter((agent) => agent.busy)).toHaveLength(1)
   })
 })
 

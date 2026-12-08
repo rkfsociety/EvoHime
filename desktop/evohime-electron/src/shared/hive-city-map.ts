@@ -1060,23 +1060,30 @@ export function syncLiveHiveWorld(
     }
   }
 
-  const allNodes: { readonly cityId: string; readonly agent: HoneycombAgent }[] = []
+  const allNodes: {
+    readonly cityId: string
+    readonly sectorId: string
+    readonly index: number
+    readonly agent: HoneycombAgent
+  }[] = []
   for (const city of world.cities) {
     for (const sector of city.sectors) {
-      for (const agent of sector.agents) {
-        allNodes.push({ cityId: city.id, agent })
+      for (const [index, agent] of sector.agents.entries()) {
+        allNodes.push({ cityId: city.id, sectorId: sector.id, index, agent })
       }
     }
   }
 
-  const matchedAgentIds = new Set<string>()
+  const matchedNodeKeys = new Set<string>()
+  const nodeKey = (cityId: string, sectorId: string, index: number): string =>
+    JSON.stringify([cityId, sectorId, index])
   const unmatchedAgents: { agent: ActiveHiveAgentReference; index: number }[] = []
   for (const [index, liveAgent] of workingAgents.entries()) {
     const label = (liveAgent.displayName ?? '').trim().toLowerCase()
     let match = label
       ? allNodes.find(
-          ({ agent }) =>
-            !matchedAgentIds.has(agent.id) &&
+          ({ cityId, sectorId, index: agentIndex, agent }) =>
+            !matchedNodeKeys.has(nodeKey(cityId, sectorId, agentIndex)) &&
             (agent.topic.trim().toLowerCase() === label ||
               agent.name.trim().toLowerCase() === label)
         )
@@ -1086,11 +1093,12 @@ export function syncLiveHiveWorld(
     if (!match && !label) {
       const targetRole = relayRoleForSlug(liveAgent.role)
       match = allNodes.find(
-        ({ agent }) => !matchedAgentIds.has(agent.id) && agent.role === targetRole
+        ({ cityId, sectorId, index: agentIndex, agent }) =>
+          !matchedNodeKeys.has(nodeKey(cityId, sectorId, agentIndex)) && agent.role === targetRole
       )
     }
     if (match) {
-      matchedAgentIds.add(match.agent.id)
+      matchedNodeKeys.add(nodeKey(match.cityId, match.sectorId, match.index))
     } else {
       unmatchedAgents.push({ agent: liveAgent, index })
     }
@@ -1101,8 +1109,8 @@ export function syncLiveHiveWorld(
     let cityHasBusyAgent = false
     const nextSectors: HoneycombSector[] = city.sectors.map((sector) => ({
       ...sector,
-      agents: sector.agents.map((agent) => {
-        const busy = matchedAgentIds.has(agent.id)
+      agents: sector.agents.map((agent, index) => {
+        const busy = matchedNodeKeys.has(nodeKey(city.id, sector.id, index))
         const nextActiveTripId = busy ? agent.activeTripId : null
         if (busy) cityHasBusyAgent = true
         return busy === agent.busy && nextActiveTripId === agent.activeTripId
