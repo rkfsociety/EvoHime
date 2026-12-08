@@ -630,6 +630,27 @@ impl HiveDatabase {
             });
         }
 
+        let (stored_revision_count, stored_event_count): (i64, i64) = self.conn.query_row(
+            "SELECT COUNT(DISTINCT revision), COUNT(*) FROM hive_events
+             WHERE revision > ?1 AND revision <= ?2",
+            params![from_revision as i64, latest as i64],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        let expected_revision_count = latest.saturating_sub(from_revision);
+        if stored_revision_count as u64 != expected_revision_count
+            || stored_event_count as u64 > max_events as u64
+        {
+            return Ok(HoneycombWorldDelta {
+                schema_version: HONEYCOMB_WORLD_SCHEMA_VERSION,
+                from_revision,
+                to_revision: latest,
+                events: Vec::new(),
+                requires_full_resync: true,
+                paused: None,
+                queen_working: None,
+            });
+        }
+
         let mut stmt = self.conn.prepare(
             "SELECT event_json FROM hive_events
              WHERE revision > ?1 AND revision <= ?2
@@ -1337,5 +1358,29 @@ mod tests {
             )
             .expect("count");
         assert_eq!(remaining, 0);
+    }
+
+    #[test]
+    fn delta_requires_full_resync_when_an_interior_revision_has_no_events() {
+        let mut db = HiveDatabase::open_in_memory().expect("open");
+        let event = HoneycombMutationEvent::PulseArrived {
+            dispatch_id: "trip-1".to_string(),
+        };
+        db.append_mutation_events(109, std::slice::from_ref(&event), 1_000)
+            .expect("append first event");
+        db.append_mutation_events(111, &[event], 1_001)
+            .expect("append later event");
+        db.conn
+            .execute(
+                "INSERT OR REPLACE INTO hive_schema_meta (key, value) VALUES ('world_revision', '111')",
+                [],
+            )
+            .expect("set current revision");
+
+        let delta = db.read_delta_since(108, 256).expect("read delta");
+
+        assert!(delta.requires_full_resync);
+        assert!(delta.events.is_empty());
+        assert_eq!(delta.to_revision, 111);
     }
 }
