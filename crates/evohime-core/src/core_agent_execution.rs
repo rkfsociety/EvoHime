@@ -491,7 +491,7 @@ fn tool_call_is_git_push(tool_name: &str, input: &serde_json::Value) -> bool {
         .get("program")
         .and_then(serde_json::Value::as_str)
         .unwrap_or_default()
-        .rsplit(|character| character == '/' || character == '\\')
+        .rsplit(['/', '\\'])
         .next()
         .unwrap_or_default()
         .to_ascii_lowercase();
