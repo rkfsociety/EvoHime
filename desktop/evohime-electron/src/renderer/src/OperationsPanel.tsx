@@ -2784,17 +2784,25 @@ export function HiveDashboard({
     cityMapInFlightRef.current = true
     const currentWorld = honeycombWorldRef.current
     if (currentWorld !== null) {
+      const refreshFullWorld = (): Promise<void> => api
+        .invoke('hive.getHoneycombWorld', {})
+        .then((full) => {
+          if (full.ok && full.value.available) {
+            honeycombWorldRef.current = full.value.world
+            setHoneycombWorld(full.value.world)
+          }
+        })
+        .catch(() => undefined)
       void api
         .invoke('hive.getHoneycombDelta', { fromRevision: currentWorld.revision })
         .then(async (outcome) => {
-          if (!outcome.ok || !outcome.value.available) return
+          if (!outcome.ok || !outcome.value.available) {
+            await refreshFullWorld()
+            return
+          }
           const delta = outcome.value.delta
           if (delta.requiresFullResync) {
-            const full = await api.invoke('hive.getHoneycombWorld', {})
-            if (full.ok && full.value.available) {
-              honeycombWorldRef.current = full.value.world
-              setHoneycombWorld(full.value.world)
-            }
+            await refreshFullWorld()
             return
           }
           if (delta.events.length > 0 || delta.toRevision !== currentWorld.revision) {
@@ -2804,7 +2812,7 @@ export function HiveDashboard({
             setHoneycombWorld(updated)
           }
         })
-        .catch(() => undefined)
+        .catch(() => refreshFullWorld())
         .finally(() => {
           cityMapInFlightRef.current = false
         })

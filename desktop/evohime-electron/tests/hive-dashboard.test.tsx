@@ -4,7 +4,12 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { PROVIDER_PROFILE_IDS, type CommandOutcome, type ConversationEventProjection, type CoreEvent, type EvoHimeApiV1, type RendererCommand } from '../src/shared/api'
-import type { CityIsland, HiveCityMapOutcome, HoneycombWorldOutcome } from '../src/shared/hive-city-map'
+import type {
+  CityIsland,
+  HiveCityMapOutcome,
+  HoneycombWorldDeltaOutcome,
+  HoneycombWorldOutcome
+} from '../src/shared/hive-city-map'
 import { HiveDashboard } from '../src/renderer/src/OperationsPanel'
 import { buildHoneycombStudioWorld } from '../src/renderer/src/hive-studio-simulation'
 import { ProviderStateProvider } from '../src/renderer/src/provider-state'
@@ -27,6 +32,9 @@ const calls: Array<{ command: string; payload: unknown }> = []
 let nextSequence = 1
 let providerOverrides: Record<string, unknown> = {}
 let honeycombWorldResponse: HoneycombWorldOutcome | null = null
+let honeycombWorldResponseAfterFirst: HoneycombWorldOutcome | null = null
+let honeycombWorldRequestCount = 0
+let honeycombDeltaResponse: HoneycombWorldDeltaOutcome | null = null
 let cityMapResponse: HiveCityMapOutcome | null = null
 let pickedHiveProjectFolder = 'D:/repo-two'
 
@@ -223,6 +231,9 @@ beforeEach(() => {
   nextSequence = 1
   providerOverrides = {}
   honeycombWorldResponse = null
+  honeycombWorldResponseAfterFirst = null
+  honeycombWorldRequestCount = 0
+  honeycombDeltaResponse = null
   cityMapResponse = null
   pickedHiveProjectFolder = 'D:/repo-two'
   window.localStorage.clear()
@@ -232,7 +243,14 @@ beforeEach(() => {
       calls.push({ command, payload })
       if (command === 'shell.pickHiveProjectFolder') return ok({ cancelled: false, path: pickedHiveProjectFolder })
       if (command === 'core.setHiveSetting') return ok({ accepted: true })
-      if (command === 'hive.getHoneycombWorld' && honeycombWorldResponse) return ok(honeycombWorldResponse)
+      if (command === 'hive.getHoneycombWorld') {
+        const response = honeycombWorldRequestCount > 0 && honeycombWorldResponseAfterFirst
+          ? honeycombWorldResponseAfterFirst
+          : honeycombWorldResponse
+        honeycombWorldRequestCount += 1
+        if (response) return ok(response)
+      }
+      if (command === 'hive.getHoneycombDelta' && honeycombDeltaResponse) return ok(honeycombDeltaResponse)
       if (command === 'hive.getCityMap' && cityMapResponse) return ok(cityMapResponse)
       if (command === 'chat.open') return ok(null)
       if (command === 'core.getConversationEvents' || command === 'core.subscribeConversationEvents') return ok({ accepted: true })
@@ -352,6 +370,70 @@ describe('hive dashboard', () => {
     await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Выбор проекта Улья' }), 'project-codexgui')
     await waitFor(() => expect(scene.getAttribute('data-city-id')).toBe(secondaryCity?.id))
     expect(scene.getAttribute('data-project-building-count')).toBe(String(secondaryCity?.modules.length))
+  })
+
+  it('resyncs the full project map when the Honeycomb delta is unavailable', async () => {
+    vi.useFakeTimers()
+    const fullWorld = buildHoneycombStudioWorld({
+      stage: 'pipeline',
+      paused: false,
+      primaryProjectConfigured: true,
+      projectCount: 1,
+      agentCount: 0,
+      remodelSeed: 0
+    })
+    const projectPath = 'D:/github/TrayCharge'
+    const staleWorld = {
+      ...fullWorld,
+      cities: fullWorld.cities.map((city) => ({ ...city, projectPath, modules: [] }))
+    }
+    const recoveredWorld = {
+      ...fullWorld,
+      cities: fullWorld.cities.map((city) => ({ ...city, projectPath }))
+    }
+    honeycombWorldResponse = { available: true, world: staleWorld }
+    honeycombWorldResponseAfterFirst = { available: true, world: recoveredWorld }
+    honeycombDeltaResponse = { available: false, delta: null }
+    cityMapResponse = {
+      available: true,
+      snapshot: {
+        schema_version: 1,
+        generated_at_ms: Date.now(),
+        revision_hash: '4'.repeat(32),
+        capital: cityIsland('capital-traycharge', 'TrayCharge', '.'),
+        satellites: []
+      }
+    }
+
+    render(
+      <HiveDashboard
+        connection="connected"
+        events={[event('hive_state.snapshot', snapshot({ projects: [
+          {
+            project_id: 'project-traycharge',
+            path: projectPath,
+            name: 'TrayCharge',
+            permissions: { read: true },
+            queen: { status: 'idle' },
+            active_agents_count: 0,
+            attention_count: 0,
+            survey_stale: false
+          }
+        ] }))]}
+      />
+    )
+
+    const scene = screen.getByTestId('hive-city-scene')
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(scene.getAttribute('data-project-building-count')).toBe('1')
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2000)
+    })
+    expect(scene.getAttribute('data-project-building-count')).toBe(String(fullWorld.cities[0]?.modules.length))
+    expect(honeycombWorldRequestCount).toBeGreaterThanOrEqual(2)
   })
 
   it('displays the latest Core project summary and changes the period', async () => {
