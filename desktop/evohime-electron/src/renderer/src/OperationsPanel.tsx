@@ -4858,7 +4858,11 @@ export function HiveDashboard({
                   <span>{translate('Проекты Улья (watched_repositories)')}</span>
                   {watchedRepositories.length > 0 ? (
                     <ul className="hive-watched-repos">
-                      {watchedRepositories.map((repo) => (
+                      {watchedRepositories.map((repo) => {
+                        const current = Object.entries(projectPermissions)
+                          .find(([path]) => sameRepositoryPath(path, repo))?.[1]
+                          ?? DEFAULT_HIVE_PROJECT_PERMISSIONS
+                        return (
                         <li key={repo} className="hive-watched-repos__item">
                           <span className="hive-watched-repos__path" title={repo}>{repo}</span>
                           <div className="hive-project-permissions" aria-label={`${translate('Разрешения проекта')} ${repo}`}>
@@ -4870,11 +4874,7 @@ export function HiveDashboard({
                               ['push', 'Push'],
                               ['allow_self_tools', 'Self-Tools (eva_workspace_*)'],
                               ['allow_autonomous_pulse', 'Автономный Pulse']
-                            ] as const).map(([permission, label]) => {
-                              const current = Object.entries(projectPermissions)
-                                .find(([path]) => sameRepositoryPath(path, repo))?.[1]
-                                ?? DEFAULT_HIVE_PROJECT_PERMISSIONS
-                              return (
+                            ] as const).map(([permission, label]) => (
                                 <label key={permission}>
                                   <input
                                     type="checkbox"
@@ -4885,8 +4885,7 @@ export function HiveDashboard({
                                   />
                                   {translate(label)}
                                 </label>
-                              )
-                            })}
+                            ))}
                           </div>
                           <label className="hive-project-push-policy">
                             <span>{translate('Публикация изменений в Git')}</span>
@@ -4919,7 +4918,8 @@ export function HiveDashboard({
                             {translate('Удалить')}
                           </button>
                         </li>
-                      ))}
+                        )
+                      })}
                     </ul>
                   ) : (
                     <small className="hive-settings-hint">{translate('Список сторонних проектов пуст.')}</small>
