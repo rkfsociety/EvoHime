@@ -1752,7 +1752,7 @@ impl ProviderCatalogRoutePreflight {
                             target: "model.catalog",
                             route,
                             error_code = ?code,
-                            "expired provider catalog refresh failed"
+                            "provider catalog refresh before dispatch failed"
                         );
                         return;
                     }
@@ -1816,7 +1816,9 @@ impl RoutePreflight for ProviderCatalogRoutePreflight {
                 Err(ProviderError::Config(code))
                     if matches!(
                         code.as_str(),
-                        "provider_catalog_expired" | "provider_catalog_stale"
+                        "provider_catalog_expired"
+                            | "provider_catalog_stale"
+                            | "provider_catalog_unavailable"
                     ) =>
                 {
                     self.refresh_unusable_catalog(route, now_ms).await;

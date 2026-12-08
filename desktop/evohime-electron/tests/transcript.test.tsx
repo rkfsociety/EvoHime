@@ -39,6 +39,19 @@ function stream(...events: CoreEvent[]): CoreEvent[] {
 }
 
 describe('transcript', () => {
+  it('shows one failure per task when history repeats the terminal event', () => {
+    const failure = { error_code: 'task_failed' }
+    const { entries, finished } = buildTranscript(stream(
+      event('TaskFailed', failure),
+      event('TaskFailed', failure),
+      { ...event('TaskFailed', failure), taskId: 'task-2' }
+    ))
+
+    expect(finished).toBe(true)
+    expect(entries).toHaveLength(2)
+    expect(entries.every((entry) => entry.kind === 'result' && entry.failed)).toBe(true)
+  })
+
   it('merges answer deltas into one message', () => {
     const { entries } = buildTranscript(
       stream(

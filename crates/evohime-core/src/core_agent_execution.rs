@@ -2175,13 +2175,21 @@ impl ToolAgent {
                 Err(crate::workspace_rag::RagError::Cancelled) => {
                     return Err(AgentRunError::Cancelled);
                 }
-                Err(error) => write_model_trace(
-                    "workspace_rag.bootstrap_index_degraded",
-                    serde_json::json!({
-                        "task_id": task_id,
-                        "error_class": error.to_string().split(':').next().unwrap_or("rag")
-                    }),
-                ),
+                Err(error) => {
+                    // Capture the OS code without recording a filesystem path.
+                    let os_error_code = match &error {
+                        crate::workspace_rag::RagError::Io(error) => error.raw_os_error(),
+                        _ => None,
+                    };
+                    write_model_trace(
+                        "workspace_rag.bootstrap_index_degraded",
+                        serde_json::json!({
+                            "task_id": task_id,
+                            "error_class": error.to_string().split(':').next().unwrap_or("rag"),
+                            "os_error_code": os_error_code
+                        }),
+                    );
+                }
             }
             let rag_index = journal
                 .workspace_index_status(&context.workspace_root)

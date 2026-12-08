@@ -1080,6 +1080,15 @@ fn reliability_snapshot_rejects_unbounded_or_inconsistent_metadata() {
 
 #[tokio::test]
 async fn expired_catalog_refreshes_automatically_on_async_preflight() {
+    assert_catalog_refreshes_on_async_preflight(false).await;
+}
+
+#[tokio::test]
+async fn unavailable_catalog_refreshes_automatically_on_async_preflight() {
+    assert_catalog_refreshes_on_async_preflight(true).await;
+}
+
+async fn assert_catalog_refreshes_on_async_preflight(unavailable: bool) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
@@ -1107,26 +1116,56 @@ async fn expired_catalog_refreshes_automatically_on_async_preflight() {
     let route =
         ModelRouteConfig::openai_compatible("test-key", format!("http://{addr}/v1"), "model-a");
     let profile = ProviderProfile::from_route_config(&route).expect("profile");
-    let expired = ProviderCatalogSnapshot::fresh_from_catalog(
-        &profile,
-        &[ModelCatalogEntry {
-            id: "model-a".into(),
-            context_tokens: None,
-            max_output_tokens: None,
-        }],
-        1,
-        "a".repeat(64),
-        1_000,
-        5_000,
-    )
-    .expect("expired snapshot");
+    let entries = [ModelCatalogEntry {
+        id: "model-a".into(),
+        context_tokens: None,
+        max_output_tokens: None,
+    }];
+    let (snapshot, expected_error) = if unavailable {
+        (
+            ProviderCatalogSnapshot::failure(
+                &profile,
+                1,
+                catalog_content_hash(&[]).expect("empty catalog hash"),
+                ProviderCatalogState::Unavailable,
+                CatalogFailureCode::Network,
+                1_000,
+                5_000,
+            ),
+            "provider_catalog_unavailable",
+        )
+    } else {
+        (
+            ProviderCatalogSnapshot::fresh_from_catalog(
+                &profile,
+                &entries,
+                1,
+                catalog_content_hash(&entries).expect("catalog hash"),
+                1_000,
+                5_000,
+            ),
+            "provider_catalog_expired",
+        )
+    };
+    let snapshot = snapshot.expect("unusable snapshot");
+    {
+        let database = journal.database().lock().await;
+        let record = snapshot
+            .to_storage_record(&profile)
+            .expect("catalog record");
+        assert!(evohime_local_storage::provider_profile_catalog_store::put(
+            database.connection(),
+            &record,
+        )
+        .expect("seed stored catalog"));
+    }
 
     let cache = new_provider_catalog_cache();
     let scope_key = provider_catalog_scope_key(&profile);
     cache
         .write()
         .expect("cache write")
-        .insert(scope_key.clone(), expired);
+        .insert(scope_key.clone(), snapshot);
 
     let config = evohime_model_gateway::ModelGatewayConfig {
         default_route: "hive".into(),
@@ -1138,12 +1177,12 @@ async fn expired_catalog_refreshes_automatically_on_async_preflight() {
     let sync_err = preflight
         .check("hive", Some("model-a"), 10_000)
         .expect_err("sync check stays fail-closed");
-    assert!(matches!(sync_err, ProviderError::Config(code) if code == "provider_catalog_expired"));
+    assert!(matches!(sync_err, ProviderError::Config(code) if code == expected_error));
 
     preflight
         .check_for_request_async("hive", Some("model-a"), false, 10_000)
         .await
-        .expect("async preflight refreshes expired catalog");
+        .expect("async preflight refreshes unusable catalog");
 
     server.await.expect("server task");
     let refreshed = cache
@@ -1155,4 +1194,17 @@ async fn expired_catalog_refreshes_automatically_on_async_preflight() {
     assert_eq!(refreshed.state, ProviderCatalogState::Fresh);
     assert!(refreshed.expires_at_ms > 10_000);
     assert!(refreshed.route_eligible_at("model-a", 10_000));
+
+    let database = journal.database().lock().await;
+    let record = evohime_local_storage::provider_profile_catalog_store::get(
+        database.connection(),
+        &profile.provider_id,
+        &profile.credential_binding,
+        &profile.region,
+    )
+    .expect("read stored catalog")
+    .expect("stored catalog");
+    let stored = ProviderCatalogSnapshot::from_storage_record(&record).expect("stored snapshot");
+    assert_eq!(stored.state, ProviderCatalogState::Fresh);
+    assert_eq!(stored.revision, 2);
 }

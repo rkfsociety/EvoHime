@@ -69,7 +69,9 @@ export interface Transcript {
 }
 
 /** `events` is newest-first, the way the shell keeps them. */
-export function buildTranscript(events: readonly CoreEvent[]): Transcript {  const entries: TranscriptEntry[] = []
+export function buildTranscript(events: readonly CoreEvent[]): Transcript {
+  const entries: TranscriptEntry[] = []
+  const failedTasks = new Set<string>()
   let approval: Approval | null = null
   let finished = false
 
@@ -183,6 +185,9 @@ export function buildTranscript(events: readonly CoreEvent[]): Transcript {  con
       }
 
       case 'task.failed': {
+        // Conversation history projects both assistant and task failure events.
+        if (event.taskId && failedTasks.has(event.taskId)) break
+        if (event.taskId) failedTasks.add(event.taskId)
         finished = true
         finishActivities(entries)
         const errorCode = clamp(text_(payload, 'error_code'))
