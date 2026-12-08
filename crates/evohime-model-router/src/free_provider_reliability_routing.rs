@@ -1769,8 +1769,17 @@ impl ProviderCatalogRoutePreflight {
                 )
             }
         };
-        let Ok(snapshot) = snapshot else {
-            return;
+        let snapshot = match snapshot {
+            Ok(snapshot) => snapshot,
+            Err(_) => {
+                tracing::warn!(
+                    target: "model.catalog",
+                    route,
+                    error_code = "provider_catalog_snapshot_invalid",
+                    "refreshed provider catalog failed validation"
+                );
+                return;
+            }
         };
         if let Ok(mut cache) = self.cache.write() {
             cache.insert(scope_key, snapshot.clone());
@@ -2398,6 +2407,18 @@ fn valid_model_id(value: &str) -> bool {
 fn valid_provider_model_id(provider_id: &str, value: &str) -> bool {
     if provider_id == "cloudflare_workers_ai" {
         return value.strip_prefix("@cf/").is_some_and(valid_model_id);
+    }
+    // Rout publishes aliases such as openai/gpt-6.2-sol@0512 in /models.
+    if provider_id == "rout" {
+        let Some((model, variant)) = value.split_once('@') else {
+            return valid_model_id(value);
+        };
+        return value.len() <= MAX_PROVIDER_MODEL_ID_BYTES
+            && valid_model_id(model)
+            && !variant.is_empty()
+            && variant
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte));
     }
     valid_model_id(value)
 }

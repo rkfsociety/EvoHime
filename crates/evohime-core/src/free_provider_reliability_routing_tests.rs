@@ -657,6 +657,57 @@ fn cloudflare_model_identifiers_are_scoped_to_the_cloudflare_profile() {
 }
 
 #[test]
+fn rout_catalog_accepts_versioned_aliases_and_preserves_them_after_reload() {
+    let alias = "openai/gpt-6.2-sol@0512";
+    let route = ModelRouteConfig::openai_compatible("test-token", "https://api.rout.my/v1", alias)
+        .with_provider_profile(ProviderProfileId::Rout, None);
+    let profile = ProviderProfile::from_route_config(&route).expect("Rout profile");
+    let entries = ["openai/gpt-6.2-sol", alias].map(|id| ModelCatalogEntry {
+        id: id.into(),
+        context_tokens: None,
+        max_output_tokens: None,
+    });
+    let snapshot = ProviderCatalogSnapshot::fresh_from_catalog(
+        &profile,
+        &entries,
+        1,
+        catalog_content_hash(&entries).expect("catalog hash"),
+        1_000,
+        5_000,
+    )
+    .expect("Rout catalog");
+    let record = snapshot
+        .to_storage_record(&profile)
+        .expect("catalog record");
+    let snapshot = ProviderCatalogSnapshot::from_storage_record(&record).expect("reloaded catalog");
+    assert!(snapshot.route_eligible_at(alias, 2_000));
+    assert!(snapshot.route_eligible_at("openai/gpt-6.2-sol", 2_000));
+
+    for invalid in [
+        "@0512",
+        "openai/model@",
+        "openai/model@a@b",
+        "openai/model@a/b",
+    ] {
+        let entry = ModelCatalogEntry {
+            id: invalid.into(),
+            ..entries[1].clone()
+        };
+        assert!(
+            ProviderModelDescriptor::from_catalog_entry(&profile, &entry, 1, "a".repeat(64))
+                .is_err()
+        );
+    }
+    assert!(ProviderModelDescriptor::from_catalog_entry(
+        &self::profile(),
+        &entries[1],
+        1,
+        "a".repeat(64),
+    )
+    .is_err());
+}
+
+#[test]
 fn provider_profile_snapshot_round_trips_through_metadata_store() {
     let entry = ModelCatalogEntry {
         id: "provider/model".into(),
