@@ -1692,7 +1692,7 @@ impl ProviderCatalogRoutePreflight {
         self
     }
 
-    async fn refresh_expired_catalog(&self, route: &str, now_ms: u64) {
+    async fn refresh_unusable_catalog(&self, route: &str, now_ms: u64) {
         let Some(route_config) = self.config.routes.get(route) else {
             return;
         };
@@ -1813,8 +1813,13 @@ impl RoutePreflight for ProviderCatalogRoutePreflight {
         Box::pin(async move {
             match self.check_with_requirements(route, model, requires_tool_calls, now_ms) {
                 Ok(()) => {}
-                Err(ProviderError::Config(code)) if code == "provider_catalog_expired" => {
-                    self.refresh_expired_catalog(route, now_ms).await;
+                Err(ProviderError::Config(code))
+                    if matches!(
+                        code.as_str(),
+                        "provider_catalog_expired" | "provider_catalog_stale"
+                    ) =>
+                {
+                    self.refresh_unusable_catalog(route, now_ms).await;
                     self.check_with_requirements(route, model, requires_tool_calls, now_ms)?;
                 }
                 Err(error) => return Err(error),

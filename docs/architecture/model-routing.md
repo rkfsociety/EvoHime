@@ -272,7 +272,9 @@ bounded Model Search запрос с pagination, page/entry/body/time caps. Ка
 отсутствие выбранной модели. `DiscoveryUnsupported` остаётся видимым и не
 блокирует вручную выбранный model ID после проверки настроенного route и
 credential. Известный stale/expired/failed catalog и подтверждённое отсутствие
-модели блокируют dispatch по существующей route policy.
+модели блокируют dispatch по существующей route policy; при `stale` или
+`expired` Core сначала автоматически повторяет загрузку каталога и использует
+актуальный результат, если обновление прошло успешно.
 
 Core-owned route preflight проверяет модель непосредственно перед dispatch.
 Только capability `Unsupported` с provenance `ProviderDeclared` или `Observed`
