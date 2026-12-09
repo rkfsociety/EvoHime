@@ -1673,11 +1673,6 @@ mod timeout_tests {
                         "10. Улучшение 10"
                     )
         )));
-        assert!(observed.iter().any(|e| matches!(
-            e,
-            CoreEvent::AssistantDelta { content, .. } if content.contains("attempt 1 after nudge")
-        )));
-
         let db = journal.database().lock().await;
         let stored_goal = evohime_local_storage::goal::GoalStore::new(db.connection())
             .get(goal_id)

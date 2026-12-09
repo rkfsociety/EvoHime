@@ -254,6 +254,8 @@ mod tests {
                 "glob".into(),
                 "read".into(),
                 "grep".into(),
+                "goal_create".into(),
+                "goal_verify".into(),
             ],
             false,
         );
