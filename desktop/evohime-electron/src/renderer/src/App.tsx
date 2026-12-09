@@ -266,15 +266,6 @@ function AppContent(): React.JSX.Element {
     }
   }, [accountMenuOpen])
 
-  useEffect(() => {
-    if (!summaryVisible) return
-    const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape') setSummaryVisible(false)
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [summaryVisible])
-
   if (apiMissing) {
     return (
       <main className="shell shell--recovery">
@@ -485,11 +476,7 @@ function AppContent(): React.JSX.Element {
                   />
                   {showSummary ? (
                     <div className="summary-modal-layer">
-                      <div
-                        className="summary-modal__scrim"
-                        aria-hidden="true"
-                        onPointerDown={() => setSummaryVisible(false)}
-                      />
+                      <div className="summary-modal__scrim" aria-hidden="true" />
                       <div className="summary-modal" role="dialog" aria-label={t('Сводка текущего чата')}>
                         <ChatSummaryPanel
                           connection={connection}
@@ -497,7 +484,6 @@ function AppContent(): React.JSX.Element {
                           chatRevision={chatRevision}
                           events={events}
                           workspace={workspace}
-                          onClose={() => setSummaryVisible(false)}
                         />
                       </div>
                     </div>

@@ -21,7 +21,6 @@ export interface ChatSummaryPanelProps {
   readonly chatRevision?: number
   readonly events: readonly CoreEvent[]
   readonly workspace: string | null
-  readonly onClose?: () => void
 }
 
 const CONNECTED_STATES: readonly ConnectionState[] = ['connected', 'replaying', 'resyncing']
@@ -31,8 +30,7 @@ export function ChatSummaryPanel({
   chatId,
   chatRevision = 0,
   events,
-  workspace,
-  onClose
+  workspace
 }: ChatSummaryPanelProps): React.JSX.Element {
   const t = useT()
   const api = useShellApi()
@@ -159,18 +157,6 @@ export function ChatSummaryPanel({
         >
           <UiIcon name="repeat" size={13} />
         </button>
-        {onClose ? (
-          <button
-            type="button"
-            className="summary-widget__close"
-            onClick={onClose}
-            autoFocus
-            aria-label={t('Закрыть')}
-            title={t('Закрыть')}
-          >
-            <UiIcon name="x" size={14} />
-          </button>
-        ) : null}
       </header>
 
       <div className="summary-widget__rows">

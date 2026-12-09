@@ -7338,25 +7338,6 @@ body {
   color: var(--text);
 }
 
-.summary-widget__close {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 22px;
-  height: 22px;
-  padding: 0;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--fg-muted);
-  cursor: pointer;
-}
-
-.summary-widget__close:hover {
-  background: var(--bg-hover);
-  color: var(--fg);
-}
-
 .summary-modal-layer {
   position: absolute;
   inset: 0;
