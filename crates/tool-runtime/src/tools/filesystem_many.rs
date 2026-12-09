@@ -61,7 +61,11 @@ pub async fn execute(
             message: format!("files must contain between 1 and {MAX_FILES} entries"),
         });
     }
-    if let Some(file) = input.files.iter().find(|file| file.path.len() > MAX_PATH_BYTES) {
+    if let Some(file) = input
+        .files
+        .iter()
+        .find(|file| file.path.len() > MAX_PATH_BYTES)
+    {
         return Err(ToolError::InvalidInput {
             tool: NAME.to_string(),
             message: format!("path exceeds {MAX_PATH_BYTES} UTF-8 bytes"),
@@ -75,7 +79,8 @@ pub async fn execute(
         let sandbox = match ctx.sandbox() {
             Ok(sandbox) => sandbox,
             Err(error) => {
-                results.push(json!({"path": file.path, "error": bounded_error(&error.to_string())}));
+                results
+                    .push(json!({"path": file.path, "error": bounded_error(&error.to_string())}));
                 contents.push(None);
                 continue;
             }
@@ -104,9 +109,11 @@ pub async fn execute(
                     | evohime_permissions::PermissionDecision::NeedsApproval => {
                         crate::tools::filesystem::execute(ctx, file_input).await
                     }
-                    evohime_permissions::PermissionDecision::Denied => Err(
-                        ToolError::PermissionDenied(evohime_permissions::Permission::FilesystemRead),
-                    ),
+                    evohime_permissions::PermissionDecision::Denied => {
+                        Err(ToolError::PermissionDenied(
+                            evohime_permissions::Permission::FilesystemRead,
+                        ))
+                    }
                 }
             }
             Err(error) => Err(error),
@@ -190,7 +197,9 @@ fn encoded_response_size(results: &[Value]) -> usize {
 }
 
 fn results_truncated(results: &[Value]) -> bool {
-    results.iter().any(|result| result.get("truncated").and_then(Value::as_bool) == Some(true))
+    results
+        .iter()
+        .any(|result| result.get("truncated").and_then(Value::as_bool) == Some(true))
 }
 
 fn bounded_error(message: &str) -> String {
@@ -250,7 +259,10 @@ mod tests {
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0]["path"], "one.txt");
         assert_eq!(rows[0]["range"], json!({"start_line":2,"end_line":2}));
-        assert_eq!(rows[0]["content"], "2: beta\n... [lines 2-2 of 3; continue with offset=3]");
+        assert_eq!(
+            rows[0]["content"],
+            "2: beta\n... [lines 2-2 of 3; continue with offset=3]"
+        );
         assert!(rows[0]["content_hash"].as_str().is_some());
         assert_eq!(rows[1]["path"], "two.txt");
         assert!(rows[1]["content_hash"].as_str().is_some());
@@ -275,7 +287,10 @@ mod tests {
         let rows = result.structured["results"].as_array().expect("results");
         assert_eq!(rows.len(), 3);
         assert!(rows[0].get("content_hash").is_some());
-        assert!(rows[1]["error"].as_str().unwrap_or_default().contains("missing.txt"));
+        assert!(rows[1]["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("missing.txt"));
         assert!(rows[2].get("content_hash").is_some());
     }
 
@@ -316,7 +331,9 @@ mod tests {
         let encoded = serde_json::to_vec(&result.structured).expect("serialize response");
         assert!(encoded.len() <= MAX_RESPONSE_BYTES);
         assert_eq!(result.structured["results"][0]["truncated"], true);
-        assert!(result.structured["results"][0]["content_hash"].as_str().is_some());
+        assert!(result.structured["results"][0]["content_hash"]
+            .as_str()
+            .is_some());
         assert_eq!(result.structured["results"][1]["content"], "1: kept");
         assert_eq!(result.structured["truncated"], true);
     }

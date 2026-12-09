@@ -7297,7 +7297,11 @@ mod conversation_history_tests {
             super::pending_delivery_step(requirements, true, true, true, true),
             None
         );
-        assert!(!commit_is_blocked_by_delivery_gate(requirements, false, true));
+        assert!(!commit_is_blocked_by_delivery_gate(
+            requirements,
+            false,
+            true
+        ));
     }
 
     #[test]

@@ -975,11 +975,23 @@ mod tests {
         let schema = builtin_input_schema("read_many");
         assert_eq!(schema["required"], serde_json::json!(["files"]));
         assert_eq!(schema["properties"]["files"]["type"], "array");
-        assert_eq!(schema["properties"]["files"]["items"]["properties"]["path"]["type"], "string");
-        assert_eq!(schema["properties"]["files"]["items"]["properties"]["offset"]["minimum"], 1);
-        assert_eq!(schema["properties"]["files"]["items"]["properties"]["limit"]["maximum"], 2000);
+        assert_eq!(
+            schema["properties"]["files"]["items"]["properties"]["path"]["type"],
+            "string"
+        );
+        assert_eq!(
+            schema["properties"]["files"]["items"]["properties"]["offset"]["minimum"],
+            1
+        );
+        assert_eq!(
+            schema["properties"]["files"]["items"]["properties"]["limit"]["maximum"],
+            2000
+        );
         assert_eq!(schema["additionalProperties"], false);
-        assert_eq!(schema["properties"]["files"]["items"]["additionalProperties"], false);
+        assert_eq!(
+            schema["properties"]["files"]["items"]["additionalProperties"],
+            false
+        );
     }
 
     #[test]

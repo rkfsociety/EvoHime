@@ -13,10 +13,10 @@ pub mod browser_session;
 pub mod cargo;
 /// Revision-safe workspace text reading.
 pub mod filesystem;
-/// Bounded batch reads for multiple workspace files.
-pub mod filesystem_many;
 /// Advanced workspace operations such as structured file discovery.
 pub mod filesystem_advanced;
+/// Bounded batch reads for multiple workspace files.
+pub mod filesystem_many;
 /// Git status and repository inspection tools.
 pub mod git;
 /// Higher-risk Git operations with explicit policy checks.

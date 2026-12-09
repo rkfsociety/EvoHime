@@ -866,7 +866,10 @@ mod tests {
                 manifest("list_dir", "List entries of a workspace directory"),
                 manifest("glob", "Find workspace files by glob pattern"),
                 manifest("read", "Read UTF-8 files from the workspace"),
-                manifest("read_many", "Read multiple workspace files or line ranges in one call"),
+                manifest(
+                    "read_many",
+                    "Read multiple workspace files or line ranges in one call",
+                ),
                 manifest("grep", "Search workspace files by regex or substring"),
                 manifest("git_branch_list", "List local and remote git branches"),
                 manifest("git_branch_create", "Create a git branch"),

@@ -1307,9 +1307,7 @@ impl ToolRegistry {
             | tools::workflow::STATUS_NAME
             | tools::workflow::CANCEL_NAME => tools::workflow::execute(ctx, input).await,
             tools::filesystem::NAME => tools::filesystem::execute(ctx, input).await,
-            tools::filesystem_many::NAME => {
-                tools::filesystem_many::execute(ctx, input, self).await
-            }
+            tools::filesystem_many::NAME => tools::filesystem_many::execute(ctx, input, self).await,
             tools::sqlite_inspect::NAME
             | tools::sqlite_inspect::SCHEMA_NAME
             | tools::sqlite_inspect::QUERY_NAME => Err(ToolError::Execution(
@@ -1839,16 +1837,13 @@ fn approval_preview(
     let path = path.or_else(|| {
         (tool_name == tools::filesystem_many::NAME)
             .then(|| {
-                input
-                    .get("files")
-                    .and_then(Value::as_array)
-                    .map(|files| {
-                        files
-                            .iter()
-                            .filter_map(|file| file.get("path").and_then(Value::as_str))
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    })
+                input.get("files").and_then(Value::as_array).map(|files| {
+                    files
+                        .iter()
+                        .filter_map(|file| file.get("path").and_then(Value::as_str))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                })
             })
             .flatten()
     });
