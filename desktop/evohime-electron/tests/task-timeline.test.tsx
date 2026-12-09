@@ -837,6 +837,7 @@ describe('task timeline', () => {
     await waitFor(() => expect(calls.some((call) => call.command === 'core.startTask')).toBe(true))
     const startPayload = calls.find((call) => call.command === 'core.startTask')?.payload as { prompt: string }
     expect(startPayload.prompt).toContain('uploads/composer/upload-1/outside.pdf')
+    expect(calls.some((call) => call.command === 'workspace.readAttachmentPreview')).toBe(false)
   })
 
   it('makes composer actions affect the next task instead of leaving them decorative', async () => {

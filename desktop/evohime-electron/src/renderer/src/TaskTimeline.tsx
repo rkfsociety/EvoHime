@@ -729,6 +729,7 @@ export function TaskTimeline({
       const attachmentPaths = conversation
         .flatMap(({ message }) => attachmentCardsFromPrompt(message.prompt))
         .filter((attachment) => attachment.relativePath.startsWith('uploads/composer/'))
+        .filter((attachment) => isImageAttachmentPath(attachment.relativePath))
         .filter((attachment) => !attachmentPreviewCache.has(attachment.relativePath))
         .slice(0, 24)
       for (const attachment of attachmentPaths) {
@@ -1448,6 +1449,11 @@ async function imagePreviewUrl(file: File): Promise<string | undefined> {
   const extension = file.name.split('.').pop()?.toLowerCase()
   if (!['png', 'jpg', 'jpeg', 'webp'].includes(extension ?? '') || !['', 'image/png', 'image/jpeg', 'image/webp'].includes(file.type)) return undefined
   return createAttachmentThumbnail(file)
+}
+
+function isImageAttachmentPath(filePath: string): boolean {
+  const extension = filePath.split(/[\\/]/u).pop()?.split('.').pop()?.toLowerCase()
+  return ['png', 'jpg', 'jpeg', 'webp'].includes(extension ?? '')
 }
 
 async function createAttachmentThumbnail(blob: Blob): Promise<string | undefined> {
