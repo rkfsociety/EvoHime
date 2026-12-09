@@ -704,7 +704,7 @@ fn delivery_review_messages(
     final_answer: &str,
     goal: Option<&crate::goal::GoalV1>,
     evidence: &[evohime_context_budget::scratchpad::ScratchpadEntry],
-) -> Vec<evohime_model_gateway::ChatMessage> {
+) -> Vec<evohime_model_gateway::providers::ChatMessage> {
     use evohime_model_gateway::providers::{ChatMessage, ChatRole};
 
     let evidence = evidence
@@ -753,7 +753,7 @@ fn goal_criteria_review_messages(
     user_request: &str,
     objective: &str,
     criteria: &[String],
-) -> Vec<evohime_model_gateway::ChatMessage> {
+) -> Vec<evohime_model_gateway::providers::ChatMessage> {
     use evohime_model_gateway::providers::{ChatMessage, ChatRole};
 
     vec![
@@ -4693,7 +4693,7 @@ impl ToolAgent {
                                 .is_some_and(|entry| {
                                     is_tool_evidence_reference(
                                         &entry,
-                                        task_id,
+                                        &task_id,
                                         &parsed.evidence_ref,
                                     )
                                 });
