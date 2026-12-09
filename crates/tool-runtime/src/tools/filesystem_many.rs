@@ -61,10 +61,10 @@ pub async fn execute(
             message: format!("files must contain between 1 and {MAX_FILES} entries"),
         });
     }
-    if let Some(file) = input
+    if input
         .files
         .iter()
-        .find(|file| file.path.len() > MAX_PATH_BYTES)
+        .any(|file| file.path.len() > MAX_PATH_BYTES)
     {
         return Err(ToolError::InvalidInput {
             tool: NAME.to_string(),
@@ -157,7 +157,7 @@ pub async fn execute(
         let mut low = 0usize;
         let mut high = source.len();
         while low < high {
-            let target = low + (high - low + 1) / 2;
+            let target = low + (high - low).div_ceil(2);
             let prefix_end = utf8_prefix_end(source, target);
             results[index]["content"] = Value::String(source[..prefix_end].to_owned());
             results[index]["truncated"] = Value::Bool(*line_truncated || prefix_end < source.len());
@@ -205,7 +205,7 @@ fn results_truncated(results: &[Value]) -> bool {
 fn bounded_error(message: &str) -> String {
     let mut bounded = message.chars().take(MAX_ERROR_CHARS).collect::<String>();
     if message.chars().count() > MAX_ERROR_CHARS {
-        bounded.push_str("…");
+        bounded.push('…');
     }
     bounded
 }
