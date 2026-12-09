@@ -1524,7 +1524,7 @@ function relativeWorkspacePath(workspace: string, filePath: string): string | nu
   return relative.length > 0 && !relative.split('/').includes('..') ? relative : null
 }
 
-type ComposerIconName = 'box' | 'folder' | 'git-branch' | 'globe' | 'link' | 'lock' | 'plus' | 'send' | 'target'
+type ComposerIconName = 'box' | 'folder' | 'git-branch' | 'globe' | 'link' | 'lock' | 'plus' | 'send' | 'sparkles' | 'target'
 
 function ComposerIcon({ name, className = '' }: { readonly name: ComposerIconName; readonly className?: string }): React.JSX.Element {
   return <UiIcon name={name} size={16} className={`composer__icon${className.length > 0 ? ` ${className}` : ''}`} />

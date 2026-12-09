@@ -250,30 +250,38 @@ jobs:
             }
             throw $ErrorMessage
           }
-          $dispatchStarted = [DateTime]::UtcNow
           $dispatched = [System.Collections.Generic.List[object]]::new()
           foreach ($module in $selected.Keys) {
             if ($module -eq 'installer' -or $selected[$module] -ne 'true') { continue }
             $workflow = $workflowFiles[$module]
+            $item = [PSCustomObject]@{ Module = $module; Workflow = $workflow }
+            $baselineRunId = Get-LatestWorkflowRunId $item
             Invoke-GhRetry -ErrorMessage "Не удалось запустить workflow модуля $module." -Command {
               gh workflow run $workflow --repo $env:REPOSITORY --ref $env:REF
             } | Out-Null
             Write-Host "Запущен отдельный workflow: $module"
-            [void]$dispatched.Add([PSCustomObject]@{ Module = $module; Workflow = $workflow })
+            [void]$dispatched.Add((Resolve-DispatchedRun $item $baselineRunId))
           }
 
-          function Resolve-DispatchedRun([PSCustomObject]$item) {
-            $expectedPath = ".github/workflows/$($item.Workflow)"
+          function Get-LatestWorkflowRunId([PSCustomObject]$item) {
+            $runsJson = Invoke-GhRetry -ErrorMessage "Не удалось проверить прошлые запуски workflow $($item.Workflow)." -Command {
+              gh api "repos/$env:REPOSITORY/actions/workflows/$($item.Workflow)/runs?per_page=1"
+            }
+            $latestRun = (@(($runsJson | ConvertFrom-Json).workflow_runs) | Select-Object -First 1)
+            if ($null -eq $latestRun) { return [int64]0 }
+            return [int64]$latestRun.id
+          }
+
+          function Resolve-DispatchedRun([PSCustomObject]$item, [int64]$baselineRunId = 0) {
             for ($attempt = 1; $attempt -le 30; $attempt++) {
               $json = Invoke-GhRetry -ErrorMessage "Не удалось найти запуск workflow $($item.Workflow)." -Command {
-                gh api "repos/$env:REPOSITORY/actions/runs?per_page=50"
+                gh api "repos/$env:REPOSITORY/actions/workflows/$($item.Workflow)/runs?per_page=10"
               }
               $runs = @((($json | ConvertFrom-Json).workflow_runs) | Where-Object {
-                $_.path -eq $expectedPath -and
                 $_.event -eq 'workflow_dispatch' -and
                 $_.head_branch -eq $env:REF -and
                 $_.head_sha -eq $env:SHA -and
-                ([DateTime]$_.created_at).ToUniversalTime() -ge $dispatchStarted.AddSeconds(-10)
+                [int64]$_.id -gt $baselineRunId
               } | Sort-Object created_at -Descending)
               if ($runs.Count -gt 0) {
                 return [PSCustomObject]@{
@@ -287,7 +295,7 @@ jobs:
             throw "Не удалось определить запуск workflow модуля $($item.Module) после dispatch."
           }
 
-          $runs = @(foreach ($item in $dispatched) { Resolve-DispatchedRun $item })
+          $runs = @($dispatched)
           $workflowFailures = [System.Collections.Generic.List[string]]::new()
           foreach ($run in $runs) {
             Write-Host "Ожидание workflow $($run.Module), run $($run.RunId)"
@@ -311,12 +319,12 @@ jobs:
           # Поэтому его нельзя запускать параллельно с публикацией updater.
           if ($selected['installer'] -eq 'true' -and $workflowFailures.Count -eq 0) {
             $workflow = $workflowFiles['installer']
-            $dispatchStarted = [DateTime]::UtcNow
+            $installerItem = [PSCustomObject]@{ Module = 'installer'; Workflow = $workflow }
+            $installerBaselineRunId = Get-LatestWorkflowRunId $installerItem
             Invoke-GhRetry -ErrorMessage 'Не удалось запустить web installer workflow.' -Command {
               gh workflow run $workflow --repo $env:REPOSITORY --ref $env:REF
             } | Out-Null
-            $installerItem = [PSCustomObject]@{ Module = 'installer'; Workflow = $workflow }
-            $installerRun = Resolve-DispatchedRun $installerItem
+            $installerRun = Resolve-DispatchedRun $installerItem $installerBaselineRunId
             do {
               $stateJson = Invoke-GhRetry -ErrorMessage "Не удалось прочитать состояние workflow installer, run $($installerRun.RunId)." -Command {
                 gh run view $installerRun.RunId --repo $env:REPOSITORY --json status,conclusion
@@ -335,12 +343,13 @@ jobs:
             Write-Warning 'Installer workflow пропущен: один или несколько модульных workflow завершились ошибкой.'
           }
 
-          $dispatchStarted = [DateTime]::UtcNow
+          $manifestItem = [PSCustomObject]@{ Module = 'compatible-manifest'; Workflow = 'compatible-manifest.yml' }
+          $manifestBaselineRunId = Get-LatestWorkflowRunId $manifestItem
           Invoke-GhRetry -ErrorMessage 'Не удалось запустить публикацию compatibility-манифеста.' -Command {
             gh workflow run compatible-manifest.yml --repo $env:REPOSITORY --ref $env:REF
           } | Out-Null
           Write-Host 'Запущена финальная публикация compatibility-манифеста после проверки всех модулей.'
-          $manifestRun = Resolve-DispatchedRun ([PSCustomObject]@{ Module = 'compatible-manifest'; Workflow = 'compatible-manifest.yml' })
+          $manifestRun = Resolve-DispatchedRun $manifestItem $manifestBaselineRunId
           do {
             $stateJson = Invoke-GhRetry -ErrorMessage "Не удалось прочитать состояние compatibility workflow, run $($manifestRun.RunId)." -Command {
               gh run view $manifestRun.RunId --repo $env:REPOSITORY --json status,conclusion
