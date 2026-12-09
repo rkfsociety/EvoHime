@@ -1491,7 +1491,7 @@ function attachmentCardsFromPrompt(prompt: string): readonly ComposerAttachment[
 }
 
 function displayUserPrompt(prompt: string): string {
-  return prompt.split('\n\nПрикреплённые файлы:')[0].trim()
+  return (prompt.split('\n\nПрикреплённые файлы:')[0] ?? '').trim()
 }
 
 function AttachmentCards({ attachments }: { readonly attachments: readonly ComposerAttachment[] }): React.JSX.Element {
