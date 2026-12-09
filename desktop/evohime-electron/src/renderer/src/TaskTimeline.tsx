@@ -231,6 +231,7 @@ export function TaskTimeline({
   const promptRef = useRef<HTMLTextAreaElement | null>(null)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const scrollRef = useRef<HTMLDivElement | null>(null)
+  const loadingOlderHistoryRef = useRef(false)
   const [timelineWindowStart, setTimelineWindowStart] = useState(0)
   const followLiveRef = useRef(true)
   const previousTimelineRef = useRef<{ firstKey: string | null; length: number; scrollHeight: number }>({
@@ -568,15 +569,19 @@ export function TaskTimeline({
   }, [api, chatId, conversationLog])
 
   const loadOlderHistory = useCallback(() => {
-    if (!api || chatId === null || !conversationLog || loadingOlderHistory) return
+    if (!api || chatId === null || !conversationLog || loadingOlderHistory || loadingOlderHistoryRef.current) return
     const beforeSequence = conversationEvents(conversationLog)[0]?.sequence
     if (beforeSequence === undefined || beforeSequence <= 1) return
+    loadingOlderHistoryRef.current = true
     setLoadingOlderHistory(true)
     void api.invoke('core.getConversationEvents', {
       conversationId: chatId,
       beforeSequence,
       limit: 200
-    }).finally(() => setLoadingOlderHistory(false))
+    }).finally(() => {
+      loadingOlderHistoryRef.current = false
+      setLoadingOlderHistory(false)
+    })
   }, [api, chatId, conversationLog, loadingOlderHistory])
 
   useLayoutEffect(() => {
@@ -843,6 +848,7 @@ export function TaskTimeline({
 
   const handleTimelineScroll = useCallback((event: React.UIEvent<HTMLDivElement>) => {
     const element = event.currentTarget
+    if (element.scrollTop <= 96) loadOlderHistory()
     const maxStart = Math.max(0, timelineItems.length - MAX_RENDERED_ITEMS)
     const estimatedFirstVisible = Math.floor(element.scrollTop / TIMELINE_ITEM_HEIGHT_ESTIMATE_PX)
     setTimelineWindowStart(Math.min(
@@ -850,7 +856,7 @@ export function TaskTimeline({
       Math.max(0, estimatedFirstVisible - TIMELINE_WINDOW_OVERSCAN)
     ))
     followLiveRef.current = element.scrollHeight - element.scrollTop - element.clientHeight <= TIMELINE_BOTTOM_THRESHOLD_PX
-  }, [timelineItems.length])
+  }, [loadOlderHistory, timelineItems.length])
 
   useLayoutEffect(() => {
     const element = scrollRef.current
@@ -1161,13 +1167,6 @@ export function TaskTimeline({
           />
         ) : (
           <>
-            {conversationLog && projectedConversationEvents[0]?.sequence && projectedConversationEvents[0].sequence > 1 ? (
-              <div className="chat__history-controls">
-                <button type="button" onClick={loadOlderHistory} disabled={loadingOlderHistory}>
-                  {translate(loadingOlderHistory ? translate("Загружаю историю…") : translate("Загрузить более старую историю"))}
-                </button>
-              </div>
-            ) : null}
             <PinnedGoalBar
               connection={connection}
               events={events}

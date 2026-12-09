@@ -345,6 +345,36 @@ describe('task timeline', () => {
     })
   })
 
+  it('loads older conversation history automatically when scrolled to the top', async () => {
+    const history = conversationPage('history', conversationProjection(4, 'event-4', 'task_progress'))
+    render(
+      <TaskTimeline
+        connection="connected"
+        events={[history]}
+        workspace="C:\\work\\repo"
+        chatId="chat-1"
+        onChatTouched={() => {}}
+        onChatOpened={() => {}}
+        identityName={null}
+        chatRevision={0}
+      />
+    )
+
+    const scroll = await waitFor(() => {
+      const element = document.querySelector('.chat__scroll')
+      expect(element).not.toBeNull()
+      return element as HTMLDivElement
+    })
+    scroll.scrollTop = 0
+    fireEvent.scroll(scroll)
+
+    await waitFor(() => expect(calls).toContainEqual({
+      command: 'core.getConversationEvents',
+      payload: { conversationId: 'chat-1', beforeSequence: 4, limit: 200 }
+    }))
+    expect(screen.queryByText('Загрузить более старую историю')).toBeNull()
+  })
+
   it('moves the rendered timeline window when the user reads older messages', async () => {
     const atMs = 1
     const chat = {
