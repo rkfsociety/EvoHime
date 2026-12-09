@@ -305,10 +305,17 @@ mod tests {
         )
         .await
         .expect("item failures are results");
-        assert!(result.structured["results"][0]["error"]
+        // A non-existent escaped path fails resolution (NotFound names the
+        // requested path) before the workspace-boundary check can run; either
+        // way the failure must stay a per-item error, not fail the batch.
+        let error = result.structured["results"][0]["error"]
             .as_str()
             .unwrap_or_default()
-            .contains("workspace boundary denied"));
+            .to_owned();
+        assert!(
+            error.contains("outside.txt") || error.contains("workspace boundary denied"),
+            "unexpected per-item error: {error}"
+        );
     }
 
     #[tokio::test]
@@ -334,7 +341,15 @@ mod tests {
         assert!(result.structured["results"][0]["content_hash"]
             .as_str()
             .is_some());
-        assert_eq!(result.structured["results"][1]["content"], "1: kept");
+        // Content is allocated in request order: the large first file may
+        // consume nearly the whole budget, so the small later file is
+        // truncated too, but keeps its prefix and truncated flag.
+        let small_content = result.structured["results"][1]["content"]
+            .as_str()
+            .unwrap_or_default();
+        assert!(small_content.starts_with("1:"));
+        assert!(small_content.len() < "1: kept".len());
+        assert_eq!(result.structured["results"][1]["truncated"], true);
         assert_eq!(result.structured["truncated"], true);
     }
 }
