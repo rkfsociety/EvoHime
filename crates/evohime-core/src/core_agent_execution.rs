@@ -2772,7 +2772,7 @@ impl ToolAgent {
         let mut commit_done = false;
         let mut delivery_gate_repeats = 0u32;
         let mut last_delivery_missing: Option<Vec<&'static str>> = None;
-        let mut unmet_delivery_requirements: Vec<&'static str> = Vec::new();
+        let mut unmet_delivery_requirements: Option<Vec<&'static str>> = None;
         let mut verification_test_passed = false;
         let mut diff_check_passed = false;
         let mut research_observations = 0usize;
@@ -3466,7 +3466,7 @@ impl ToolAgent {
                         auto_git_push_due_logged = true;
                     }
                 }
-                unmet_delivery_requirements = missing.clone();
+                unmet_delivery_requirements = Some(missing.clone());
                 let queen_explicit_terminal = is_hive_queen && {
                     let trimmed = result.content.trim();
                     trimmed == "SKIP"
@@ -3776,7 +3776,10 @@ impl ToolAgent {
                     &delivery_review_missing,
                     delivery_review_unavailable,
                 );
-                append_incomplete_delivery_notice(&mut final_message, &unmet_delivery_requirements);
+                append_incomplete_delivery_notice(
+                    &mut final_message,
+                    unmet_delivery_requirements.as_deref().unwrap_or_default(),
+                );
                 let goal_id = created_goal_id_in_run
                     .as_deref()
                     .or(active_goal_id.as_deref());
@@ -5563,16 +5566,20 @@ fn counts_toward_consecutive_failure_stop(tool_name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        adaptive_catalog_query, apply_read_only_subagent_modes, apply_session_permission_mode,
-        bounded_tool_output, check_cross_project_path_isolation, configured_hive_git_push_target,
-        counts_toward_consecutive_failure_stop, exempt_from_repeated_failure_escalation,
-        file_gate_target, grant_session_plan_execution_permissions, hive_auto_push_due,
-        hive_project_read_allowed, hive_project_tool_permission, inject_observed_expected_hash,
-        model_tool_observation, prompt_explicitly_forbids_git_push,
-        prompt_explicitly_requests_git_push, request_allows_mutation, subagent_tool_allowed,
-        tool_call_arguments, tool_call_is_git_push, tool_preflight_can_be_offered,
-        update_observed_file_revision, SubagentRunScope, ToolAgent, MAX_TRACE_TOOL_OUTPUT_BYTES,
-        TOOL_OUTPUT_TRUNCATION_SUFFIX,
+        active_goal_id_from_prompt, adaptive_catalog_query, append_incomplete_delivery_notice,
+        append_incomplete_goal_notice, append_tool_evidence_reference,
+        apply_read_only_subagent_modes, apply_session_permission_mode,
+        bounded_delivery_review_gaps, bounded_tool_output, check_cross_project_path_isolation,
+        configured_hive_git_push_target, counts_toward_consecutive_failure_stop,
+        delivery_review_contract, delivery_review_messages,
+        exempt_from_repeated_failure_escalation, file_gate_target, goal_criteria_review_messages,
+        grant_session_plan_execution_permissions, hive_auto_push_due, hive_project_read_allowed,
+        hive_project_tool_permission, inject_observed_expected_hash, is_tool_evidence_reference,
+        model_tool_observation, parse_delivery_review, pending_goal_criteria,
+        prompt_explicitly_forbids_git_push, prompt_explicitly_requests_git_push,
+        request_allows_mutation, subagent_tool_allowed, tool_call_arguments, tool_call_is_git_push,
+        tool_preflight_can_be_offered, update_observed_file_revision, SubagentRunScope, ToolAgent,
+        MAX_TRACE_TOOL_OUTPUT_BYTES, TOOL_OUTPUT_TRUNCATION_SUFFIX,
     };
     use crate::logging::redact_boundary_text;
     use crate::sensitive_data_guardrails;
