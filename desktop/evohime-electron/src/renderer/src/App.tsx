@@ -127,6 +127,7 @@ function AppContent(): React.JSX.Element {
   const [workbenchVisible, setWorkbenchVisible] = useState(false)
   const [browserVisible, setBrowserVisible] = useState(false)
   const [summaryVisible, setSummaryVisible] = useState(false)
+  const summaryToggleRef = useRef<HTMLButtonElement>(null)
   // Пока Core ни разу не подключился и не завершил синхронизацию + загрузку
   // стартовых данных, холодный запуск показывается одной спокойной фазой «Запуск».
   const [everConnected, setEverConnected] = useState(false)
@@ -283,8 +284,7 @@ function AppContent(): React.JSX.Element {
       ? 'starting'
       : connection
   const title = view === 'chat' ? t('Диалог') : t(VIEWS.find((item) => item.id === view)?.label ?? 'Диалог')
-  const showSummary = summaryVisible
-  const showSidePanels = workbenchVisible || browserVisible || showSummary
+  const showSidePanels = workbenchVisible || browserVisible
 
   const showBootSplash = !everConnected && !bootBypassed
 
@@ -410,10 +410,12 @@ function AppContent(): React.JSX.Element {
           {view === 'chat' ? (
             <button
               type="button"
-              className={`topbar__panel-toggle${showSummary ? ' topbar__panel-toggle--active' : ''}`}
+              ref={summaryToggleRef}
+              className={`topbar__panel-toggle${summaryVisible ? ' topbar__panel-toggle--active' : ''}`}
               onClick={() => setSummaryVisible((visible) => !visible)}
               title={t('Сводка')}
-              aria-pressed={showSummary}
+              aria-expanded={summaryVisible}
+              aria-controls={summaryVisible ? 'chat-summary' : undefined}
             >
               <UiIcon name="list-checks" size={14} />{t('Сводка')}
             </button>
@@ -455,7 +457,7 @@ function AppContent(): React.JSX.Element {
             <Suspense fallback={<p role="status">{t('Загрузка')}</p>}>
             {view === 'chat' ? (
               <div
-                className={`conversation-layout${!showSidePanels ? ' conversation-layout--chat-only' : ''}${showSummary && !workbenchVisible && !browserVisible ? ' conversation-layout--summary-only' : ''}`}
+                className={`conversation-layout${!showSidePanels ? ' conversation-layout--chat-only' : ''}`}
               >
                 <div className="conversation-chat-column">
                   <TaskTimeline
@@ -474,23 +476,26 @@ function AppContent(): React.JSX.Element {
                     resolvedApprovalIds={resolvedApprovalIds}
                     onApprovalResolved={(id) => setResolvedApprovalIds((current) => current.includes(id) ? current : [...current, id])}
                   />
-                </div>
-                {showSidePanels ? (
-                  <aside
-                    className={`conversation-side-panels${showSummary && !workbenchVisible && !browserVisible ? ' conversation-side-panels--summary-only' : ''}`}
-                    aria-label={t('Дополнительные панели')}
-                  >
-                    {showSummary ? (
-                      <div className="conversation-side-panels__summary">
+                  {summaryVisible ? (
+                    <div className="conversation-summary-layer" id="chat-summary">
+                      <Suspense fallback={null}>
                         <ChatSummaryPanel
                           connection={connection}
                           chatId={chatId}
                           chatRevision={chatRevision}
                           events={events}
                           workspace={workspace}
+                          onClose={() => {
+                            setSummaryVisible(false)
+                            summaryToggleRef.current?.focus({ preventScroll: true })
+                          }}
                         />
-                      </div>
-                    ) : null}
+                      </Suspense>
+                    </div>
+                  ) : null}
+                </div>
+                {showSidePanels ? (
+                  <aside className="conversation-side-panels" aria-label={t('Дополнительные панели')}>
                     {translate(workbenchVisible ? (
                       <WorkbenchPanel
                         connection={connection}

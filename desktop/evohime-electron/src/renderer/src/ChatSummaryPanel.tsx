@@ -21,6 +21,7 @@ export interface ChatSummaryPanelProps {
   readonly chatRevision?: number
   readonly events: readonly CoreEvent[]
   readonly workspace: string | null
+  readonly onClose: () => void
 }
 
 const CONNECTED_STATES: readonly ConnectionState[] = ['connected', 'replaying', 'resyncing']
@@ -30,7 +31,8 @@ export function ChatSummaryPanel({
   chatId,
   chatRevision = 0,
   events,
-  workspace
+  workspace,
+  onClose
 }: ChatSummaryPanelProps): React.JSX.Element {
   const t = useT()
   const api = useShellApi()
@@ -142,21 +144,42 @@ export function ChatSummaryPanel({
   const shellBadgeCount = summary.activeShellCount > 0 ? summary.activeShellCount : summary.shells.length
 
   return (
-    <section className="summary-widget" aria-label={t('Сводка текущего чата')} aria-live="polite">
+    <section
+      className="summary-widget"
+      aria-label={t('Сводка текущего чата')}
+      aria-live="polite"
+      onKeyDown={(event) => {
+        if (event.key === 'Escape') {
+          event.stopPropagation()
+          onClose()
+        }
+      }}
+    >
       <header className="summary-widget__header">
         <span className="summary-widget__title" title={chat ? summary.chatTitle : undefined}>
           {t('Сводка')}
         </span>
-        <button
-          type="button"
-          className={`summary-widget__refresh${refreshing ? ' summary-widget__refresh--spinning' : ''}`}
-          onClick={() => void refreshLiveState()}
-          disabled={refreshing}
-          aria-label={t('Обновить данные сводки')}
-          title={t('Обновить данные сводки')}
-        >
-          <UiIcon name="repeat" size={13} />
-        </button>
+        <div className="summary-widget__actions">
+          <button
+            type="button"
+            className={`summary-widget__action${refreshing ? ' summary-widget__refresh--spinning' : ''}`}
+            onClick={() => void refreshLiveState()}
+            disabled={refreshing}
+            aria-label={t('Обновить данные сводки')}
+            title={t('Обновить данные сводки')}
+          >
+            <UiIcon name="repeat" size={13} />
+          </button>
+          <button
+            type="button"
+            className="summary-widget__action"
+            onClick={onClose}
+            aria-label={t('Закрыть сводку')}
+            title={t('Закрыть сводку')}
+          >
+            <UiIcon name="x" size={14} />
+          </button>
+        </div>
       </header>
 
       <div className="summary-widget__rows">

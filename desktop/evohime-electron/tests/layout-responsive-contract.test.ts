@@ -92,9 +92,13 @@ describe('responsive shell layout contract', () => {
     expect(stylesheet).toContain('grid-template-columns: minmax(0, 1fr);')
   })
 
-  it('stacks the summary above the chat at the minimum supported width', () => {
-    expect(stylesheet).toContain('.conversation-layout--summary-only {\n    grid-template-columns: minmax(0, 1fr);\n  }')
-    expect(stylesheet).toContain('.conversation-side-panels--summary-only {\n    position: static;')
+  it('opens the summary outside the conversation flow and leaves the chat interactive', () => {
+    expect(appSource).toContain('const showSidePanels = workbenchVisible || browserVisible\n')
+    expect(appSource).toMatch(/<TaskTimeline[\s\S]*?className="conversation-summary-layer"[\s\S]*?<ChatSummaryPanel[\s\S]*?<aside className="conversation-side-panels"/)
+    expect(stylesheet).toMatch(/\.conversation-summary-layer \{[^}]*position: absolute;[^}]*pointer-events: none;/)
+    expect(stylesheet).toMatch(/\.summary-widget \{[^}]*inset-inline-end: calc\(100% - var\(--summary-chat-edge\)[^}]*pointer-events: auto;/)
+    expect(stylesheet).toMatch(/@container \(min-width: 1400px\) \{\s*\.conversation-summary-layer \.summary-widget \{\s*inset-inline: auto 16px;/)
+    expect(stylesheet).not.toContain('conversation-layout--summary-only')
   })
 
   it('allows the top and status bars to wrap instead of overflowing', () => {

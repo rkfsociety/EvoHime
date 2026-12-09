@@ -5918,8 +5918,6 @@ body {
 }
 
 .chat {
-  --chat-column-max: 860px;
-  --chat-gutter: clamp(18px, 2.6vw, 28px);
   min-width: 0;
   background: transparent;
 }
@@ -6632,13 +6630,6 @@ body {
     min-height: 0;
   }
 
-  /* The summary-only desktop layout has a second column. At the minimum
-     supported window width the summary is stacked above the conversation;
-     otherwise the chat is placed in an invisible second column and clipped. */
-  .conversation-layout--summary-only {
-    grid-template-columns: minmax(0, 1fr);
-  }
-
   .conversation-side-panels {
     position: absolute;
     inset: 8px 8px 8px auto;
@@ -7281,32 +7272,54 @@ body {
   transition: width 150ms ease;
 }
 
-/* Compact always-open summary widget (top-right of conversation) */
-.conversation-layout--summary-only {
-  grid-template-columns: minmax(0, 1fr) 248px;
+/* Keep the card to the side of the centered transcript and composer. */
+.conversation-summary-layer {
+  --summary-sidebar-width: var(--sidebar-width);
+  --summary-chat-edge: max(var(--chat-gutter), (100% - var(--chat-column-max)) / 2);
+  position: absolute;
+  inset: 0;
+  z-index: 24;
+  container-type: inline-size;
+  pointer-events: none;
 }
 
-.conversation-side-panels--summary-only {
-  padding: 12px 12px 12px 0;
-  border-left: 0;
-  background: transparent;
-  align-items: stretch;
-  justify-content: flex-start;
-  overflow: visible;
+.shell--sidebar-collapsed .conversation-summary-layer {
+  --summary-sidebar-width: 68px;
 }
 
 .summary-widget {
+  position: absolute;
+  inset-block-start: 12px;
+  inset-inline-end: calc(100% - var(--summary-chat-edge) + 12px);
   display: flex;
   flex-direction: column;
-  width: 100%;
+  width: min(248px, calc(var(--summary-sidebar-width) + var(--summary-chat-edge) - 24px));
+  max-height: calc(100% - 24px);
   border: 1px solid var(--border-strong);
   border-radius: 14px;
   background: color-mix(in srgb, var(--bg-raised) 74%, transparent);
   backdrop-filter: blur(16px);
   -webkit-backdrop-filter: blur(14px);
   box-shadow: var(--surface-shadow);
-  overflow: hidden;
-  align-self: start;
+  overflow: auto;
+  overscroll-behavior: contain;
+  pointer-events: auto;
+}
+
+@media (min-width: 981px) {
+  /* The existing auxiliary column is wider than a collapsed navigation rail. */
+  .shell--sidebar-collapsed .conversation-layout:not(.conversation-layout--chat-only) .summary-widget {
+    inset-inline: calc(100% + 24px) auto;
+    width: 248px;
+  }
+}
+
+/* Use the right gutter once it fits the card and leaves the scrollbar clear. */
+@container (min-width: 1400px) {
+  .conversation-summary-layer .summary-widget {
+    inset-inline: auto 16px;
+    width: 248px;
+  }
 }
 
 .summary-widget__header {
@@ -7326,7 +7339,12 @@ body {
   text-overflow: ellipsis;
 }
 
-.summary-widget__refresh {
+.summary-widget__actions {
+  display: flex;
+  gap: 4px;
+}
+
+.summary-widget__action {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -7340,15 +7358,9 @@ body {
   cursor: pointer;
 }
 
-.summary-widget__refresh:hover:not(:disabled) {
+.summary-widget__action:hover:not(:disabled) {
   background: var(--bg-hover);
   color: var(--text);
-}
-
-.conversation-side-panels__summary {
-  min-width: 0;
-  max-height: 100%;
-  overflow: auto;
 }
 
 .summary-widget__refresh--spinning svg {
@@ -7440,19 +7452,6 @@ body {
   max-height: 280px;
   overflow-y: auto;
   background: var(--bg-sunken);
-}
-
-@media (max-width: 980px) {
-  .conversation-side-panels--summary-only {
-    position: static;
-    width: 100%;
-    padding: 8px 12px 0;
-    border: 0;
-    border-radius: 0;
-    box-shadow: none;
-    background: transparent;
-    order: -1;
-  }
 }
 
 .human-questions {
