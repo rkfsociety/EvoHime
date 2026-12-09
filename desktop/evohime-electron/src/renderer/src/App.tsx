@@ -284,7 +284,7 @@ function AppContent(): React.JSX.Element {
       : connection
   const title = view === 'chat' ? t('Диалог') : t(VIEWS.find((item) => item.id === view)?.label ?? 'Диалог')
   const showSummary = summaryVisible
-  const showSidePanels = workbenchVisible || browserVisible
+  const showSidePanels = workbenchVisible || browserVisible || showSummary
 
   const showBootSplash = !everConnected && !bootBypassed
 
@@ -455,7 +455,7 @@ function AppContent(): React.JSX.Element {
             <Suspense fallback={<p role="status">{t('Загрузка')}</p>}>
             {view === 'chat' ? (
               <div
-                className={`conversation-layout${!showSidePanels ? ' conversation-layout--chat-only' : ''}`}
+                className={`conversation-layout${!showSidePanels ? ' conversation-layout--chat-only' : ''}${showSummary && !workbenchVisible && !browserVisible ? ' conversation-layout--summary-only' : ''}`}
               >
                 <div className="conversation-chat-column">
                   <TaskTimeline
@@ -474,10 +474,14 @@ function AppContent(): React.JSX.Element {
                     resolvedApprovalIds={resolvedApprovalIds}
                     onApprovalResolved={(id) => setResolvedApprovalIds((current) => current.includes(id) ? current : [...current, id])}
                   />
-                  {showSummary ? (
-                    <div className="summary-modal-layer">
-                      <div className="summary-modal__scrim" aria-hidden="true" />
-                      <div className="summary-modal" role="dialog" aria-label={t('Сводка текущего чата')}>
+                </div>
+                {showSidePanels ? (
+                  <aside
+                    className={`conversation-side-panels${showSummary && !workbenchVisible && !browserVisible ? ' conversation-side-panels--summary-only' : ''}`}
+                    aria-label={t('Дополнительные панели')}
+                  >
+                    {showSummary ? (
+                      <div className="conversation-side-panels__summary">
                         <ChatSummaryPanel
                           connection={connection}
                           chatId={chatId}
@@ -486,14 +490,7 @@ function AppContent(): React.JSX.Element {
                           workspace={workspace}
                         />
                       </div>
-                    </div>
-                  ) : null}
-                </div>
-                {showSidePanels ? (
-                  <aside
-                    className="conversation-side-panels"
-                    aria-label={t('Дополнительные панели')}
-                  >
+                    ) : null}
                     {translate(workbenchVisible ? (
                       <WorkbenchPanel
                         connection={connection}
