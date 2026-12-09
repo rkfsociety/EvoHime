@@ -612,6 +612,28 @@ fn is_unbounded_step_mode(max_iterations: usize) -> bool {
     max_iterations >= crate::core_agent::DEFAULT_TOOL_ITERATIONS
 }
 
+fn pending_delivery_step(
+    requirements: DeliveryRequirements,
+    mutation_done: bool,
+    verification_done: bool,
+    diff_check_passed: bool,
+    commit_done: bool,
+) -> Option<&'static str> {
+    if !requirements.mutation || !mutation_done {
+        return None;
+    }
+    if requirements.diff_check && !diff_check_passed {
+        return Some("проверить diff через git diff --check");
+    }
+    if requirements.verification && !verification_done {
+        return Some("выполнить проверку, разрешённую правилами проекта");
+    }
+    if requirements.commit && !commit_done {
+        return Some("создать локальный коммит только с изменениями задачи");
+    }
+    None
+}
+
 fn commit_block_reason(
     requirements: DeliveryRequirements,
     verification_test_passed: bool,
@@ -2825,13 +2847,53 @@ impl ToolAgent {
         );
         let unbounded_steps = is_unbounded_step_mode(self.max_iterations);
         let mut next_iteration: usize = 0;
+        let mut previous_window_delivery_step = None;
         loop {
             let iteration = next_iteration;
             next_iteration = next_iteration.saturating_add(1);
             if !unbounded_steps && iteration > self.max_iterations {
                 break;
             }
-            if unbounded_steps && iteration > 0 && iteration.is_multiple_of(self.max_iterations) {
+            let step_window_elapsed =
+                unbounded_steps && iteration > 0 && iteration.is_multiple_of(self.max_iterations);
+            let check_delivery_window =
+                step_window_elapsed && !is_hive_queen && !force_final_answer_next;
+            let stalled_delivery_step = if check_delivery_window {
+                let pending = pending_delivery_step(
+                    delivery_requirements,
+                    mutation_done,
+                    verification_done,
+                    diff_check_passed,
+                    commit_done,
+                );
+                let repeated = pending.is_some() && pending == previous_window_delivery_step;
+                previous_window_delivery_step = pending;
+                if let Some(step) = pending {
+                    write_model_trace(
+                        "task.delivery_step_window",
+                        serde_json::json!({
+                            "task_id": task_id,
+                            "iteration": iteration,
+                            "pending_step": step,
+                            "stalled": repeated,
+                        }),
+                    );
+                    if !repeated {
+                        messages.push(ChatMessage::text(
+                            ChatRole::User,
+                            format!(
+                                "Правки уже внесены. Следующий подтверждаемый шаг: {step}. \
+                                 Перейди к нему по правилам проекта. Продолжай исследование или правки \
+                                 только для конкретного незакрытого критерия или ошибки проверки."
+                            ),
+                        ));
+                    }
+                }
+                pending.filter(|_| repeated)
+            } else {
+                None
+            };
+            if step_window_elapsed && stalled_delivery_step.is_none() && !force_final_answer_next {
                 write_model_trace(
                     "task.step_window_cooldown",
                     serde_json::json!({
@@ -2848,8 +2910,10 @@ impl ToolAgent {
             }
             let final_iteration = (!unbounded_steps
                 && iteration_limit_final_answer(iteration, self.max_iterations))
-                || force_final_answer_next;
-            let has_next_step = unbounded_steps || iteration + 1 < self.max_iterations;
+                || force_final_answer_next
+                || stalled_delivery_step.is_some();
+            let has_next_step =
+                !final_iteration && (unbounded_steps || iteration + 1 < self.max_iterations);
             if final_iteration {
                 // Дополнительный tool-free шаг сверх лимита: инструменты
                 // убираются из запроса, а модель обязана превратить уже
@@ -2882,6 +2946,7 @@ impl ToolAgent {
                         "mutation_done": mutation_done,
                         "verification_done": verification_done,
                         "commit_done": commit_done,
+                        "delivery_stalled": stalled_delivery_step.is_some(),
                     }),
                 );
             }
@@ -3776,6 +3841,11 @@ impl ToolAgent {
                     delivery_review_unavailable,
                 );
                 append_incomplete_delivery_notice(&mut final_message, &unmet_delivery_requirements);
+                if let Some(step) = stalled_delivery_step {
+                    final_message.push_str(&format!(
+                        "\n\nCore остановил повторяющиеся шаги. Осталось {step}."
+                    ));
+                }
                 let goal_id = created_goal_id_in_run
                     .as_deref()
                     .or(active_goal_id.as_deref());
@@ -7196,6 +7266,33 @@ mod conversation_history_tests {
             crate::core_agent::DEFAULT_TOOL_ITERATIONS
         ));
         assert!(is_unbounded_step_mode(64));
+    }
+
+    #[test]
+    fn delivery_window_tracks_verification_and_commit_after_an_edit() {
+        let requirements = super::DeliveryRequirements::from_prompt(
+            "Реализуй инструмент, покрой тестами, выполни допустимые статические проверки и создай коммит.",
+        );
+        assert!(requirements.verification);
+        assert!(!requirements.verification_command);
+        assert!(requirements.commit);
+        assert_eq!(
+            super::pending_delivery_step(requirements, false, false, false, false),
+            None
+        );
+        assert_eq!(
+            super::pending_delivery_step(requirements, true, false, false, false),
+            Some("выполнить проверку, разрешённую правилами проекта")
+        );
+        assert_eq!(
+            super::pending_delivery_step(requirements, true, true, true, false),
+            Some("создать локальный коммит только с изменениями задачи")
+        );
+        assert_eq!(
+            super::pending_delivery_step(requirements, true, true, true, true),
+            None
+        );
+        assert!(!commit_is_blocked_by_delivery_gate(requirements, false, true));
     }
 
     #[test]

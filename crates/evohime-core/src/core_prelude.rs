@@ -1158,6 +1158,15 @@ impl DeliveryRequirements {
         let read_only_survey = prompt.contains("без внесения изменений")
             || prompt.contains("без изменений кода")
             || prompt.contains("только чтение");
+        let static_checks_only = contains_unnegated_marker(
+            &prompt,
+            &[
+                "только статические проверки",
+                "допустимые статические проверки",
+                "only static checks",
+                "permitted static checks",
+            ],
+        );
         let verification_command = contains_unnegated_marker(
             &prompt,
             &[
@@ -1201,7 +1210,7 @@ impl DeliveryRequirements {
                     &prompt,
                     &["проверь", "провер", "тест", "test", "собери", "запусти"],
                 ),
-            verification_command: !read_only_survey && verification_command,
+            verification_command: !read_only_survey && !static_checks_only && verification_command,
             diff_check: !read_only_survey && prompt.contains("git diff --check"),
             commit: !read_only_survey && (prompt.contains("коммит") || prompt.contains("commit")),
         }
