@@ -44,6 +44,8 @@ describe('pinned goal in an empty chat', () => {
         apiVersion: 1,
         invoke: async (command: string) => command === 'chat.open'
           ? { ok: true, value: { id: 'chat-empty', workspacePath: 'D:/repo', title: '', createdMs: 1, updatedMs: 1, taskIds: [], messages: [] } }
+          : command === 'chat.list'
+            ? { ok: true, value: [] }
           : ({ ok: true, value: { accepted: true } }),
         subscribe: () => () => {},
         writeClipboardText: async () => true
