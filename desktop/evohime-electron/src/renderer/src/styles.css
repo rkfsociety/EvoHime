@@ -8026,11 +8026,10 @@ body {
   z-index: 7;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
   width: min(332px, calc(100% - 28px));
-  max-height: min(284px, 42vh);
   padding: 12px;
-  overflow: auto;
+  overflow: visible;
   pointer-events: auto;
   border: 1px solid color-mix(in srgb, var(--hive-blue) 38%, rgb(255 255 255 / 12%));
   border-radius: 14px;
@@ -8109,7 +8108,7 @@ body {
 .hive-summary-card__metrics {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 6px;
+  gap: 5px;
 }
 
 .hive-summary-card__metrics > div {
@@ -8117,8 +8116,8 @@ body {
   flex-direction: column;
   justify-content: center;
   min-width: 0;
-  min-height: 48px;
-  padding: 6px 7px;
+  min-height: 44px;
+  padding: 5px 7px;
   border: 1px solid rgb(255 255 255 / 9%);
   border-radius: 9px;
   background: rgb(16 21 40 / 54%);
@@ -8126,7 +8125,7 @@ body {
 
 .hive-summary-card__metrics strong {
   color: #f3f6ff;
-  font-size: 17px;
+  font-size: 16px;
   line-height: 1.15;
   font-variant-numeric: tabular-nums;
 }
