@@ -63,9 +63,15 @@ vi.mock('electron', () => ({
 const existingDirectories = new Set<string>()
 const dialogOptions: { defaultPath?: string; title?: string; properties?: string[] }[] = []
 
+/** Файлы, которые мост записал на диск через mock fs/promises. */
+const writtenFiles: { path: string; data: unknown }[] = []
+
 vi.mock('node:fs/promises', () => ({
   readFile: async () => '',
-  writeFile: async () => undefined,
+  writeFile: async (path: string, data: unknown) => {
+    writtenFiles.push({ path, data })
+  },
+  mkdir: async () => undefined,
   stat: async (path: string) => {
     if (!existingDirectories.has(path)) throw new Error('ENOENT')
     return { isDirectory: () => true }
@@ -314,6 +320,7 @@ beforeEach(() => {
   sent.length = 0
   clipboardWrites.length = 0
   openedUrls.length = 0
+  writtenFiles.length = 0
   openDialogResult = { canceled: true, filePaths: [] }
   dialogOptions.length = 0
   enqueueResult = 'queued'
@@ -412,6 +419,39 @@ describe('renderer command surface', () => {
       value: { cancelled: true, path: '' }
     })
     expect(sent).toHaveLength(0)
+  })
+
+  it('stages composer attachments under the uploads directory of a known workspace', async () => {
+    registerShellBridge(shellBridgeOptions({
+      workspaces: {
+        ...workspaces,
+        list: () => ({
+          selected: 'C:\\work\\repo',
+          options: [{ path: 'C:\\work\\repo', available: true, lastUsedMs: 1 }]
+        })
+      }
+    }) as unknown as ShellBridgeOptions)
+
+    const outcome = await invoke('workspace.stageAttachments', {
+      workspacePath: 'C:\\work\\repo',
+      files: [{ name: 'brief.md', data: new Uint8Array([1, 2, 3]) }]
+    })
+
+    expect(outcome).toMatchObject({ ok: true })
+    const value = (outcome as { value: { attachments: { name: string; relativePath: string; sizeBytes: number }[]; rejected: unknown[] } }).value
+    expect(value.rejected).toEqual([])
+    expect(value.attachments[0]).toMatchObject({ name: 'brief.md', sizeBytes: 3 })
+    expect(value.attachments[0]?.relativePath).toMatch(/^uploads\/composer\/[^/]+\/brief\.md$/)
+    expect(writtenFiles.at(-1)?.path).toContain('C:\\work\\repo\\.evohime\\uploads\\composer')
+    expect(sent).toHaveLength(0)
+  })
+
+  it('refuses to stage composer attachments for an unknown workspace', async () => {
+    await expect(invoke('workspace.stageAttachments', {
+      workspacePath: 'C:\\elsewhere',
+      files: [{ name: 'brief.md', data: new Uint8Array([1]) }]
+    })).resolves.toMatchObject({ ok: false, code: 'workspace-unavailable' })
+    expect(writtenFiles).toHaveLength(0)
   })
 
   it('exports bounded diagnostics through main without forwarding a Core mutation', async () => {

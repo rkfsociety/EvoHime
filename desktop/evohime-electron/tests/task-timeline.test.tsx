@@ -769,11 +769,44 @@ describe('task timeline', () => {
 
     await waitFor(() => expect(calls.some((call) => call.command === 'core.startTask')).toBe(true))
     expect((calls.find((call) => call.command === 'core.startTask')?.payload as { prompt: string }).prompt).toContain('docs/pasted.md')
+    expect(calls.some((call) => call.command === 'workspace.stageAttachments')).toBe(false)
 
     const plainPasteEvent = new Event('paste', { bubbles: true, cancelable: true })
     Object.defineProperty(plainPasteEvent, 'clipboardData', { value: { files: [] } })
     const plainPaste = fireEvent(prompt, plainPasteEvent)
     expect(plainPaste).toBe(true)
+  })
+
+  it('stages a file from outside the project under uploads before starting the task', async () => {
+    selectedFilePath = 'D:\\Downloads\\outside.pdf'
+    const fallback = respond
+    respond = (command) => command === 'workspace.stageAttachments'
+      ? ok({
+          attachments: [{ name: 'outside.pdf', relativePath: 'uploads/composer/upload-1/outside.pdf', sizeBytes: 7 }],
+          rejected: []
+        })
+      : fallback(command)
+    render(<TaskTimeline connection="connected" events={[]} workspace={String.raw`C:\work\repo`} chatId="chat-1" onChatTouched={() => {}} onChatOpened={() => {}} identityName={null} chatRevision={0} />)
+
+    const prompt = await screen.findByLabelText('Задача')
+    const file = new File(['outside'], 'outside.pdf', { type: 'application/pdf' })
+    const paste = new Event('paste', { bubbles: true, cancelable: true })
+    Object.defineProperty(paste, 'clipboardData', { value: { files: [file] } })
+    expect(fireEvent(prompt, paste)).toBe(false)
+
+    expect(await screen.findByText('outside.pdf')).toBeTruthy()
+    const staged = calls.find((call) => call.command === 'workspace.stageAttachments')
+    expect(staged?.payload).toMatchObject({ workspacePath: 'C:\\work\\repo' })
+    const upload = (staged?.payload as { files: { name: string; data: Uint8Array }[] }).files[0]
+    expect(upload?.name).toBe('outside.pdf')
+    expect(upload?.data).toBeInstanceOf(Uint8Array)
+
+    await userEvent.type(prompt, 'Изучи документ')
+    await userEvent.click(screen.getByRole('button', { name: 'Запустить задачу' }))
+
+    await waitFor(() => expect(calls.some((call) => call.command === 'core.startTask')).toBe(true))
+    const startPayload = calls.find((call) => call.command === 'core.startTask')?.payload as { prompt: string }
+    expect(startPayload.prompt).toContain('uploads/composer/upload-1/outside.pdf')
   })
 
   it('makes composer actions affect the next task instead of leaving them decorative', async () => {

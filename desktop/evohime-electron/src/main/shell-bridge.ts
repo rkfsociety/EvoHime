@@ -1,5 +1,5 @@
 import { BrowserWindow, clipboard, dialog, ipcMain, shell } from 'electron'
-import { readFile, stat, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { basename, dirname, extname, isAbsolute, join, win32 } from 'node:path'
 
@@ -17,8 +17,11 @@ import {
   type ProviderProfileId,
   type FreeAccessProbePolicy,
   type FreeAccessRoutingMode,
+  type RejectedComposerAttachment,
   type RendererCommand,
-  type ShellEvent
+  type ShellEvent,
+  type StagedComposerAttachment,
+  type StagedComposerAttachments
 } from '@shared/api'
 import type { HiveCityMapClient } from './hive-daemon-client'
 import {
@@ -68,6 +71,11 @@ const MAX_TEXT_FIELD_CHARS = 4_096
 const MAX_CLIPBOARD_CHARS = 64 * 1024
 const MAX_TRACE_EXPORT_BYTES = 16 * 1024 * 1024
 const MAX_REVIEW_PLAN_BYTES = 512 * 1024
+/** One composer attachment may not exceed the Core preview reader limit. */
+const MAX_COMPOSER_ATTACHMENT_BYTES = 64 * 1024 * 1024
+/** Keeps one staging request bounded regardless of how many files were dropped. */
+const MAX_COMPOSER_ATTACHMENTS = 32
+const RESERVED_WINDOWS_NAMES = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$/i
 const TRACE_URL_PATTERN = /\b(?:https?|wss?|file|ftp):\/\/[^\s"'<>]+/i
 const TRACE_SENSITIVE_ASSIGNMENT_PATTERN = /((?:["'](?:prompt|secret|token|password|api[_-]?key|authorization)["']|\b(?:prompt|secret|token|password|api[_-]?key|authorization))\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,}]+)/gi
 
@@ -283,6 +291,9 @@ function dispatch(
         return { ok: true, value: { opened: true } }
       })
     }
+
+    case 'workspace.stageAttachments':
+      return stageComposerAttachments(workspaces, payload)
 
     case 'core.startTask': {
       const value = asRecord(payload)
@@ -3558,6 +3569,79 @@ function asBoundedStringArray(value: unknown): string[] | null {
     result.push(stringValue)
   }
   return result
+}
+
+/**
+ * Copies renderer-provided bytes into `.evohime/uploads` of a known workspace.
+ *
+ * Core file tools only read inside the authorized workspace, so a file picked
+ * outside the project has to be staged first. The renderer already holds the
+ * bytes through the File API; the main process never reads an arbitrary path it
+ * was merely told about. Staged uploads are immutable and ignored by Git.
+ */
+async function stageComposerAttachments(
+  workspaces: WorkspaceService,
+  payload: unknown
+): Promise<{ ok: true; value: StagedComposerAttachments } | CommandFailure> {
+  const record = asRecord(payload)
+  const workspacePath = asBoundedString(record['workspacePath'])
+  const entries = Array.isArray(record['files']) ? record['files'] : null
+  if (
+    workspacePath === null
+    || entries === null
+    || entries.length === 0
+    || entries.length > MAX_COMPOSER_ATTACHMENTS
+  ) {
+    return failure('invalid-payload', 'Нужны файлы для вложения и выбранный проект.')
+  }
+  const workspace = workspaces
+    .list()
+    .options.find((option) => option.path.toLowerCase() === workspacePath.toLowerCase())
+  if (!workspace) {
+    return failure('workspace-unavailable', 'Проект не найден — выбери его заново.')
+  }
+
+  const attachments: StagedComposerAttachment[] = []
+  const rejected: RejectedComposerAttachment[] = []
+  for (const entry of entries) {
+    const file = asRecord(entry)
+    const requestedName = typeof file['name'] === 'string' ? file['name'] : 'file'
+    const data = file['data']
+    if (!(data instanceof Uint8Array) || data.byteLength === 0) {
+      rejected.push({ name: requestedName, reason: 'Файл пуст или повреждён.' })
+      continue
+    }
+    if (data.byteLength > MAX_COMPOSER_ATTACHMENT_BYTES) {
+      rejected.push({ name: requestedName, reason: 'Файл больше 64 МБ.' })
+      continue
+    }
+    const name = safeAttachmentName(requestedName)
+    const uploadId = randomUUID()
+    const directory = join(workspace.path, '.evohime', 'uploads', 'composer', uploadId)
+    try {
+      await mkdir(directory, { recursive: true })
+      await writeFile(join(directory, name), data)
+      attachments.push({
+        name,
+        relativePath: `uploads/composer/${uploadId}/${name}`,
+        sizeBytes: data.byteLength
+      })
+    } catch {
+      rejected.push({ name: requestedName, reason: 'Не удалось скопировать файл в проект.' })
+    }
+  }
+  return { ok: true, value: { attachments, rejected } }
+}
+
+/** Keeps a user-provided file name as a single safe path segment. */
+function safeAttachmentName(value: string): string {
+  const base = value.replace(/^.*[\\/]/u, '')
+  const cleaned = base
+    .replace(/[<>:"/\\|?*\u0000-\u001F]/gu, '_')
+    .replace(/[. ]+$/u, '')
+    .slice(0, 120)
+  if (cleaned.length === 0 || cleaned === '.' || cleaned === '..') return 'file'
+  return RESERVED_WINDOWS_NAMES.test(cleaned) ? `_${cleaned}` : cleaned
 }
 
 function isSafeSkillId(value: string): boolean {

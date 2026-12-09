@@ -1488,6 +1488,7 @@ export const RENDERER_COMMANDS = [
   'workspace.select',
   'workspace.forget',
   'workspace.openFolder',
+  'workspace.stageAttachments',
   'core.startTask',
   'core.getConversationEvents',
   'core.subscribeConversationEvents',
@@ -1880,6 +1881,32 @@ export interface WorkspaceSelection {
   readonly permissionMode?: PermissionMode
 }
 
+/** One file the shell copied into a workspace so Core tools can read it. */
+export interface StagedComposerAttachment {
+  readonly name: string
+  /** Workspace-relative logical path in the `uploads/` namespace. */
+  readonly relativePath: string
+  readonly sizeBytes: number
+}
+
+/** One attachment the shell refused to stage, with a UI-safe reason. */
+export interface RejectedComposerAttachment {
+  readonly name: string
+  readonly reason: string
+}
+
+/** Result of staging composer files under `.evohime/uploads` of a workspace. */
+export interface StagedComposerAttachments {
+  readonly attachments: readonly StagedComposerAttachment[]
+  readonly rejected: readonly RejectedComposerAttachment[]
+}
+
+/** Raw file bytes the renderer read from a picker, paste or drag-and-drop. */
+export interface ComposerAttachmentUpload {
+  readonly name: string
+  readonly data: Uint8Array
+}
+
 export interface CommandPayloads {
   'shell.getState': Record<string, never>
   'shell.requestResync': Record<string, never>
@@ -1892,6 +1919,7 @@ export interface CommandPayloads {
   'workspace.select': { path: string }
   'workspace.forget': { path: string }
   'workspace.openFolder': { path: string }
+  'workspace.stageAttachments': { workspacePath: string; files: readonly ComposerAttachmentUpload[] }
   'core.startTask': { taskId: string; prompt: string; workspacePath: string; conversationId?: string; clientMessageId?: string; preferredRouteHint?: 'local' | 'cloud' | 'codex_cli' | 'hive' | null; executionKind?: 'dialogue' | 'coding'; goalId?: string; provider?: ProviderKind; profileId?: ProviderProfileId; model?: string; permissionMode?: PermissionMode; isolationMode?: ChatIsolationMode; reasoningEffort?: ChatThinkingLevel }
   'core.getConversationEvents': { conversationId: string; beforeSequence?: number; afterSequence?: number; limit?: number; kindsFilter?: readonly string[] }
   'core.subscribeConversationEvents': { conversationId: string; afterSequence: number; limit?: number; kindsFilter?: readonly string[] }
@@ -2546,6 +2574,7 @@ export interface CommandResults {
   'workspace.select': WorkspaceSelection
   'workspace.forget': WorkspaceSelection
   'workspace.openFolder': { opened: boolean }
+  'workspace.stageAttachments': StagedComposerAttachments
   'core.startTask': { accepted: boolean }
   'core.getConversationEvents': { accepted: boolean }
   'core.subscribeConversationEvents': { accepted: boolean }

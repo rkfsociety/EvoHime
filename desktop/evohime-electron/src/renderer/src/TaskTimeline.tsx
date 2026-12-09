@@ -40,6 +40,8 @@ const TIMELINE_WINDOW_OVERSCAN = 16
 const TIMELINE_ITEM_HEIGHT_ESTIMATE_PX = 72
 const TIMELINE_BOTTOM_THRESHOLD_PX = 48
 const MAX_COMPOSER_HEIGHT_PX = 200
+/** Mirrors the shell/Core limit for one staged attachment. */
+const MAX_COMPOSER_ATTACHMENT_BYTES = 64 * 1024 * 1024
 const CHAT_PROVIDER_STORAGE_KEY = 'evohime.chat-provider-mode'
 
 /**
@@ -191,6 +193,7 @@ export function TaskTimeline({
   const [chat, setChat] = useState<ChatRecord | null>(null)
   const [prompt, setPrompt] = useState('')
   const [attachments, setAttachments] = useState<readonly ComposerAttachment[]>([])
+  const [stagingAttachments, setStagingAttachments] = useState(false)
   const [webSearchEnabled, setWebSearchEnabled] = useState(false)
   const [goalMode, setGoalMode] = useState(false)
   const [toolsMenuOpen, setToolsMenuOpen] = useState(false)
@@ -1020,33 +1023,74 @@ export function TaskTimeline({
 
   const selectFiles = useCallback((files: readonly File[]) => {
     if (files.length === 0) return
-    if (!workspace) {
+    const root = workspace
+    if (!root) {
       setComposerNotice('Сначала выбери проект, чтобы прикрепить файл.')
       return
     }
-    const selected: ComposerAttachment[] = []
-    let rejected = false
-    for (const file of files) {
-      const absolutePath = api?.pathForFile?.(file) ?? ''
-      const relativePath = absolutePath.length > 0 ? relativeWorkspacePath(workspace, absolutePath) : null
-      if (!relativePath) {
-        rejected = true
-        continue
-      }
-      if (!selected.some((item) => item.relativePath.toLowerCase() === relativePath.toLowerCase())) {
-        selected.push({ name: file.name, relativePath })
-      }
-    }
-    if (selected.length > 0) {
-      setAttachments((current) => {
-        const next = [...current]
-        for (const item of selected) {
-          if (!next.some((existing) => existing.relativePath.toLowerCase() === item.relativePath.toLowerCase())) next.push(item)
+    setStagingAttachments(true)
+    void (async () => {
+      try {
+        const selected: ComposerAttachment[] = []
+        const external: File[] = []
+        for (const file of files) {
+          const absolutePath = api?.pathForFile?.(file) ?? ''
+          const relativePath = absolutePath.length > 0 ? relativeWorkspacePath(root, absolutePath) : null
+          if (relativePath) {
+            if (!selected.some((item) => item.relativePath.toLowerCase() === relativePath.toLowerCase())) {
+              selected.push({ name: file.name, relativePath })
+            }
+          } else {
+            // A file outside the project cannot be read by Core tools, so its
+            // bytes are staged under `.evohime/uploads` and referenced from there.
+            external.push(file)
+          }
         }
-        return next
-      })
-    }
-    setComposerNotice(rejected ? 'Можно прикрепить только файлы из выбранного проекта.' : null)
+        const rejected: string[] = []
+        if (external.length > 0) {
+          if (!api) {
+            for (const file of external) rejected.push(file.name)
+          } else {
+            const uploads: { name: string; data: Uint8Array }[] = []
+            for (const file of external) {
+              if (file.size > MAX_COMPOSER_ATTACHMENT_BYTES) {
+                rejected.push(file.name)
+                continue
+              }
+              try {
+                uploads.push({ name: file.name, data: new Uint8Array(await file.arrayBuffer()) })
+              } catch {
+                rejected.push(file.name)
+              }
+            }
+            for (let offset = 0; offset < uploads.length; offset += 32) {
+              const chunk = uploads.slice(offset, offset + 32)
+              const outcome = await api.invoke('workspace.stageAttachments', { workspacePath: root, files: chunk })
+              if (outcome.ok) {
+                for (const attachment of outcome.value.attachments) {
+                  selected.push({ name: attachment.name, relativePath: attachment.relativePath })
+                }
+                for (const item of outcome.value.rejected) rejected.push(item.name)
+              } else {
+                for (const upload of chunk) rejected.push(upload.name)
+              }
+            }
+          }
+        }
+        if (selected.length > 0) {
+          setAttachments((current) => {
+            const next = [...current]
+            for (const item of selected) {
+              if (!next.some((existing) => existing.relativePath.toLowerCase() === item.relativePath.toLowerCase())) next.push(item)
+            }
+            return next
+          })
+        }
+        setComposerNotice(rejected.length > 0 ? `${translate('Не удалось прикрепить файлы:')} ${rejected.join(', ')}` : null)
+      } finally {
+        setStagingAttachments(false)
+      }
+    })()
   }, [api, workspace])
 
   const stop = useCallback(async () => {
@@ -1083,7 +1127,7 @@ export function TaskTimeline({
   )
 
   const connected = CONNECTED_STATES.includes(connection)
-  const canStart = connected && !busy && (prompt.trim().length > 0 || attachments.length > 0 && !goalMode)
+  const canStart = connected && !busy && !stagingAttachments && (prompt.trim().length > 0 || attachments.length > 0 && !goalMode)
   // Запрос разрешения может прийти раньше любой другой записи ленты.
   const empty =
     entries.length === 0 && sentPrompt === null && visibleApproval === null && conversation.length === 0
@@ -1199,7 +1243,7 @@ export function TaskTimeline({
                 className="composer__action composer__action--icon"
                 aria-label={translate("Прикрепить файлы")}
                 disabled={!connected || busy || !workspace}
-                title={!workspace ? translate("Сначала выбери проект") : translate("Прикрепить файлы из проекта")}
+                title={!workspace ? translate("Сначала выбери проект") : translate("Прикрепить любые файлы")}
                 onClick={() => fileInputRef.current?.click()}
               >
                 <ComposerIcon name="plus" />
@@ -1360,7 +1404,7 @@ export function parseGoalSlashCommand(
 function composeTaskPrompt(prompt: string, attachments: readonly ComposerAttachment[], webSearchEnabled: boolean): string {
   const sections = prompt.length > 0 ? [prompt] : []
   if (attachments.length > 0) {
-    sections.push(`Прикреплённые файлы из текущего проекта:\n${attachments.map((attachment) => `- ${attachment.relativePath}`).join('\n')}\nИспользуй их как дополнительный контекст задачи.`)
+    sections.push(`Прикреплённые файлы:\n${attachments.map((attachment) => `- ${attachment.relativePath}`).join('\n')}\nИспользуй их как дополнительный контекст задачи. Пути вида uploads/... доступны инструменту чтения файлов.`)
   }
   if (webSearchEnabled) {
     sections.push('Для этой задачи используй веб-поиск и актуальные внешние источники, если они доступны; укажи использованные источники в ответе.')
