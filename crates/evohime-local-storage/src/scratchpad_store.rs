@@ -171,6 +171,41 @@ impl<'a> ScratchpadStore<'a> {
         Ok(entries)
     }
 
+    /// Returns the newest task entries first, with the same bounded filters.
+    pub fn list_recent(
+        &self,
+        task_id: &str,
+        category: Option<ScratchpadCategory>,
+        status: Option<ScratchpadStatus>,
+        limit: usize,
+    ) -> Result<Vec<ScratchpadEntry>, StorageError> {
+        let mut statement = self.connection.prepare(
+            "SELECT id, task_id, session_id, category, status, trust, privacy, revision,
+                    parent_id, content, content_hash, created_at, updated_at, ttl_ms,
+                    confirmation, artifact_locator, recovered_at_step
+             FROM task_scratchpad
+             WHERE task_id = ?1
+               AND (?2 IS NULL OR category = ?2)
+               AND (?3 IS NULL OR status = ?3)
+             ORDER BY created_at DESC, id DESC
+             LIMIT ?4",
+        )?;
+        let rows = statement.query_map(
+            rusqlite::params![
+                task_id,
+                category.map(ScratchpadCategory::as_str),
+                status.map(ScratchpadStatus::as_str),
+                i64::try_from(limit.min(SCRATCHPAD_READ_LIMIT)).unwrap_or(i64::MAX),
+            ],
+            read_entry,
+        )?;
+        let mut entries = Vec::new();
+        for row in rows {
+            entries.push(row?);
+        }
+        Ok(entries)
+    }
+
     /// Bounded проекция для UI: без полного содержимого.
     pub fn projection(
         &self,

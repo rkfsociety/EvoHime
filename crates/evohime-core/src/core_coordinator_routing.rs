@@ -1301,7 +1301,7 @@ fn format_goal_iteration_prompt(
         ));
     }
     format!(
-        "<active_goal id=\"{}\" iteration=\"{}/{}\">\nЦель: {}\nКритерии выполнения:\n{}\nИнструкция: работай над целью до полного выполнения всех критериев. Проверяй результат реальными инструментами и вызывай инструмент `goal_verify` с `goal_id`, `criterion_id` и `evidence_summary` только после того, как критерий действительно выполнен и проверен.\n</active_goal>\n\n{}",
+        "<active_goal id=\"{}\" iteration=\"{}/{}\">\nЦель: {}\nКритерии выполнения:\n{}\nИнструкция: работай над целью до полного выполнения всех критериев. Проверяй результат реальными инструментами и вызывай инструмент `goal_verify` только со ссылкой evidence_ref из Core-confirmed результата этого же task и evidence_summary о том, как именно этот вывод доказывает критерий. В финальном ответе выполни исходную просьбу в её формате; не ограничивайся сообщением о проверке, а при готовом файле укажи его путь и краткое содержание результата.\n</active_goal>\n\n{}",
         goal.id,
         iteration.max(1),
         max_iterations.max(1),
@@ -1446,6 +1446,25 @@ mod timeout_tests {
         std::fs::create_dir_all(&workspace).expect("workspace creates");
         let journal = EventJournal::open(&db_path).expect("journal opens");
 
+        let task_id = "task-cont-success";
+        let evidence_ref = format!("{task_id}/read/test-evidence");
+        let mut evidence = evohime_context_budget::scratchpad::ScratchpadEntry::draft(
+            evidence_ref.clone(),
+            task_id,
+            "session-cont-success",
+            evohime_context_budget::scratchpad::ScratchpadCategory::ToolFindings,
+            "The draft audit contains ten findings and a prioritized Markdown list.",
+            1,
+        );
+        evidence.confirm(
+            evohime_context_budget::scratchpad::ConfirmationBasis::ToolProvenanceVerified,
+            2,
+        );
+        journal
+            .write_scratchpad_entry(&evidence)
+            .await
+            .expect("tool evidence is stored");
+
         let goal_id = "goal-cont-1";
         let owner_scope = crate::task_memory::project_scope_id(&workspace.to_string_lossy());
         let goal = evohime_local_storage::goal::GoalV1 {
@@ -1453,11 +1472,11 @@ mod timeout_tests {
             version: 1,
             workspace_id: owner_scope,
             chat_id: None,
-            objective: "Complete criterion c1".into(),
+            objective: "Deliver a top-ten audit in Markdown".into(),
             success_criteria: vec![evohime_local_storage::goal::GoalCriterionV1::new(
                 "c1",
                 evohime_local_storage::goal::GoalCriterionKind::Manual,
-                "Verify c1",
+                "Prepare ten prioritized improvements in a Markdown artifact",
             )],
             status: evohime_local_storage::goal::GoalStatus::Active,
             progress_summary: "Initial active goal".into(),
@@ -1513,15 +1532,54 @@ mod timeout_tests {
                         arguments: serde_json::json!({
                             "goal_id": goal_id,
                             "criterion_id": "c1",
+                            "evidence_ref": evidence_ref,
                             "evidence_summary": "verified on second attempt"
                         })
                         .to_string(),
                     }],
                     ..ChatResult::default()
                 },
-                // Attempt 2, iteration 1: model completes the task.
+                // First final answer reports process but omits the requested report.
                 ChatResult {
-                    content: "goal completed cleanly".into(),
+                    content: "Проверка выполнена.".into(),
+                    ..ChatResult::default()
+                },
+                // The structured review detects the omitted deliverable.
+                ChatResult {
+                    content: serde_json::json!({
+                        "complete": false,
+                        "reason": "The answer reports process but omits the report.",
+                        "missing_requirements": ["Return the top ten improvements in Markdown."]
+                    })
+                    .to_string(),
+                    ..ChatResult::default()
+                },
+                // The model supplies the requested report after the review nudge.
+                ChatResult {
+                    content: concat!(
+                        "## Топ-10 улучшений\n",
+                        "1. Улучшение 1\n",
+                        "2. Улучшение 2\n",
+                        "3. Улучшение 3\n",
+                        "4. Улучшение 4\n",
+                        "5. Улучшение 5\n",
+                        "6. Улучшение 6\n",
+                        "7. Улучшение 7\n",
+                        "8. Улучшение 8\n",
+                        "9. Улучшение 9\n",
+                        "10. Улучшение 10"
+                    )
+                    .into(),
+                    ..ChatResult::default()
+                },
+                // The second structured review accepts the repaired answer.
+                ChatResult {
+                    content: serde_json::json!({
+                        "complete": true,
+                        "reason": "The final answer includes the requested report summary.",
+                        "missing_requirements": []
+                    })
+                    .to_string(),
                     ..ChatResult::default()
                 },
             ],
@@ -1548,11 +1606,10 @@ mod timeout_tests {
 
         let (coordinator, mut events) =
             TaskCoordinator::new_with_journal(8, Some(Arc::new(agent)), journal.clone());
-        let task_id = "task-cont-success";
         coordinator
             .dispatch(CoreCommand::StartTask {
                 task_id: task_id.into(),
-                prompt: "Finish the active goal".into(),
+                prompt: "Return the top ten improvements in Markdown.".into(),
                 workspace_root: Some(workspace),
                 hive_project_root: None,
                 hive_project_id: None,
@@ -1600,7 +1657,21 @@ mod timeout_tests {
         assert_eq!(failed_count, 0, "events={observed:?}");
         assert!(observed.iter().any(|e| matches!(
             e,
-            CoreEvent::TaskCompleted { final_message, .. } if final_message == "goal completed cleanly"
+            CoreEvent::TaskCompleted { final_message, .. }
+                if final_message
+                    == concat!(
+                        "## Топ-10 улучшений\n",
+                        "1. Улучшение 1\n",
+                        "2. Улучшение 2\n",
+                        "3. Улучшение 3\n",
+                        "4. Улучшение 4\n",
+                        "5. Улучшение 5\n",
+                        "6. Улучшение 6\n",
+                        "7. Улучшение 7\n",
+                        "8. Улучшение 8\n",
+                        "9. Улучшение 9\n",
+                        "10. Улучшение 10"
+                    )
         )));
         assert!(observed.iter().any(|e| matches!(
             e,

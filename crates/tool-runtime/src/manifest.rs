@@ -230,7 +230,7 @@ pub fn builtin_input_schema(tool_id: &str) -> Value {
         "grep" => object(
             serde_json::json!({
                 "query": {
-                    "description": "Literal text or list of texts to match (any matches; treated as ripgrep regex when regex=true)",
+                    "description": "Literal substring or list of literal substrings to match (any matches). Searches are literal by default, so regex syntax such as |, parentheses, or . is matched as ordinary text. Set regex=true to interpret query as ripgrep regular expression.",
                     "anyOf": [
                         {"type": "string"},
                         {"type": "array", "items": {"type": "string"}, "minItems": 1}
@@ -252,7 +252,7 @@ pub fn builtin_input_schema(tool_id: &str) -> Value {
                 },
                 "regex": {
                     "type": "boolean",
-                    "description": "Treat query as a regular expression (requires ripgrep); default false"
+                    "description": "Set true whenever query contains regular-expression syntax or alternation such as |. Without this flag the query is a literal substring. Requires ripgrep; default false."
                 },
                 "ignore_case": {
                     "type": "boolean",
@@ -342,8 +342,13 @@ pub fn builtin_input_schema(tool_id: &str) -> Value {
             &["objective"],
         ),
         "goal_verify" => object(
-            serde_json::json!({"goal_id":string("Active Core Goal ID"),"criterion_id":string("Criterion ID to mark verified"),"evidence_summary":string("Concise summary of verified tool output")}),
-            &["goal_id", "criterion_id", "evidence_summary"],
+            serde_json::json!({"goal_id":string("Active Core Goal ID"),"criterion_id":string("Criterion ID to mark verified"),"evidence_ref":string("ID of a Core-confirmed tool observation from this task"),"evidence_summary":string("Concise summary of how the referenced tool output proves the criterion")}),
+            &[
+                "goal_id",
+                "criterion_id",
+                "evidence_ref",
+                "evidence_summary",
+            ],
         ),
         "git_commit" => object(
             serde_json::json!({
@@ -1068,6 +1073,17 @@ mod tests {
         let schema = builtin_input_schema("grep");
         let validator = jsonschema::validator_for(&schema).expect("grep schema compiles");
 
+        assert!(schema["properties"]["query"]["description"]
+            .as_str()
+            .is_some_and(
+                |description| description.contains("literal") && description.contains("regex=true")
+            ));
+        assert!(schema["properties"]["regex"]["description"]
+            .as_str()
+            .is_some_and(
+                |description| description.contains("Set true") && description.contains("|")
+            ));
+
         for valid in [
             serde_json::json!({"query": "needle"}),
             serde_json::json!({"query": ["one", "two"], "glob": ["*.rs", "*.toml"], "limit": 50}),
@@ -1091,6 +1107,28 @@ mod tests {
                 .is_err(),
             "limit above 1000 must be rejected by schema"
         );
+    }
+
+    #[test]
+    fn goal_verify_schema_requires_core_evidence_reference() {
+        let schema = builtin_input_schema("goal_verify");
+        let validator = jsonschema::validator_for(&schema).expect("goal schema compiles");
+
+        assert!(validator
+            .validate(&serde_json::json!({
+                "goal_id": "goal-1",
+                "criterion_id": "criterion-1",
+                "evidence_summary": "The tool output confirms the criterion"
+            }))
+            .is_err());
+        assert!(validator
+            .validate(&serde_json::json!({
+                "goal_id": "goal-1",
+                "criterion_id": "criterion-1",
+                "evidence_ref": "task-1/read/uuid",
+                "evidence_summary": "The tool output confirms the criterion"
+            }))
+            .is_ok());
     }
 
     #[test]

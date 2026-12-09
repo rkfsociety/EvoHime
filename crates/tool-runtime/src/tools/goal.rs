@@ -8,7 +8,7 @@ pub const NAME: &str = "goal_verify";
 /// Registry identifier for Core goal creation by the agent.
 pub const CREATE_NAME: &str = "goal_create";
 /// Input and output summary exposed in tool catalogs.
-pub const DESCRIPTION: &str = "Verify and mark a criterion of the active Core Goal as completed after checking its result with tools. Input: { goal_id, criterion_id, evidence_summary }.";
+pub const DESCRIPTION: &str = "Verify a criterion against a Core-confirmed tool observation from the current task. Input: { goal_id, criterion_id, evidence_ref, evidence_summary }.";
 /// Input and output summary for `goal_create`.
 pub const CREATE_DESCRIPTION: &str = "Create and pin a Core Goal for multi-step work in the current chat. The goal belongs only to that chat and is not a workspace-wide standing goal. Input: { objective, success_criteria?: string[], continuation_budget?: integer }.";
 /// Permissions required before requesting goal verification (none; Core validates ownership).
@@ -40,6 +40,8 @@ pub struct GoalVerifyInput {
     pub goal_id: String,
     /// Criterion identifier within the goal's `success_criteria`.
     pub criterion_id: String,
+    /// Reference to a Core-confirmed tool observation from the current task.
+    pub evidence_ref: String,
     /// Concise summary of observed verification evidence.
     pub evidence_summary: String,
 }
@@ -174,8 +176,9 @@ pub fn format_create_result(
 ///
 /// # Errors
 ///
-/// Returns [`ToolError::InvalidInput`] when `goal_id`, `criterion_id`, or
-/// `evidence_summary` is missing or blank.
+/// Returns [`ToolError::InvalidInput`] when a required field is missing or
+/// blank. The Core execution path separately checks `evidence_ref` against
+/// confirmed tool observations from the current task.
 pub fn parse_input(input: &Value) -> Result<GoalVerifyInput, ToolError> {
     let required_string = |field: &str| -> Result<String, ToolError> {
         input
@@ -193,6 +196,7 @@ pub fn parse_input(input: &Value) -> Result<GoalVerifyInput, ToolError> {
     Ok(GoalVerifyInput {
         goal_id: required_string("goal_id")?,
         criterion_id: required_string("criterion_id")?,
+        evidence_ref: required_string("evidence_ref")?,
         evidence_summary: required_string("evidence_summary")?,
     })
 }
@@ -238,11 +242,13 @@ mod tests {
         let parsed = parse_input(&json!({
             "goal_id": " goal-1 ",
             "criterion_id": " criterion-1 ",
+            "evidence_ref": " task-1/grep/123 ",
             "evidence_summary": "All targeted tests passed"
         }))
         .expect("valid input");
         assert_eq!(parsed.goal_id, "goal-1");
         assert_eq!(parsed.criterion_id, "criterion-1");
+        assert_eq!(parsed.evidence_ref, "task-1/grep/123");
         assert_eq!(parsed.evidence_summary, "All targeted tests passed");
     }
 
@@ -251,6 +257,7 @@ mod tests {
         assert!(parse_input(&json!({
             "goal_id": "",
             "criterion_id": "c1",
+            "evidence_ref": "task-1/read/1",
             "evidence_summary": "ok"
         }))
         .is_err());
@@ -262,7 +269,14 @@ mod tests {
         assert!(parse_input(&json!({
             "goal_id": "g1",
             "criterion_id": "c1",
+            "evidence_ref": "   ",
             "evidence_summary": "   "
+        }))
+        .is_err());
+        assert!(parse_input(&json!({
+            "goal_id": "g1",
+            "criterion_id": "c1",
+            "evidence_summary": "A verified tool result"
         }))
         .is_err());
     }

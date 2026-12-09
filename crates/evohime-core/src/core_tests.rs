@@ -260,6 +260,16 @@ mod tests {
         assert!(research.contains("сначала вызови list_dir"));
         assert!(research.contains("glob — {\"pattern\":\"**/*.rs\"}"));
         assert!(research.contains("grep — {\"query\":\"pattern\",\"path\":\".\"}"));
+        assert!(research.contains("не заменяй требуемый deliverable перечнем дальнейших проверок"));
+        assert!(research.contains("передай Core-confirmed evidence_ref из вывода инструмента"));
+        assert!(
+            research.contains("После подтверждения цели ответь по исходной просьбе и в её формате")
+        );
+        assert!(
+            research.contains("само наличие файла или собственное утверждение модели недостаточно")
+        );
+        assert!(research.contains("обязательно передай regex: true"));
+        assert!(research.contains("Ответ count: 0 означает лишь отсутствие совпадений"));
 
         let workflow = super::build_agent_system_prompt(
             &[

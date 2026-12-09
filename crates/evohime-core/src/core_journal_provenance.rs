@@ -404,6 +404,16 @@ impl EventJournal {
             .upsert(entry)
     }
 
+    /// Loads one scratchpad entry by its exact identifier.
+    pub async fn get_scratchpad_entry(
+        &self,
+        entry_id: &str,
+    ) -> Result<Option<evohime_context_budget::scratchpad::ScratchpadEntry>, StorageError> {
+        let database = self.database.lock().await;
+        evohime_local_storage::scratchpad_store::ScratchpadStore::new(database.connection())
+            .get(entry_id)
+    }
+
     /// Подтверждённые записи scratchpad задачи: только они возвращаются в
     /// рабочий контекст после restart.
     pub async fn confirmed_scratchpad(
@@ -419,6 +429,18 @@ impl EventJournal {
             Some(ScratchpadStatus::Confirmed),
             limit,
         )
+    }
+
+    /// Loads the newest confirmed scratchpad entries first.
+    pub async fn recent_confirmed_scratchpad(
+        &self,
+        task_id: &str,
+        limit: usize,
+    ) -> Result<Vec<evohime_context_budget::scratchpad::ScratchpadEntry>, StorageError> {
+        use evohime_context_budget::item::ScratchpadStatus;
+        let database = self.database.lock().await;
+        evohime_local_storage::scratchpad_store::ScratchpadStore::new(database.connection())
+            .list_recent(task_id, None, Some(ScratchpadStatus::Confirmed), limit)
     }
 
     /// Восстановление scratchpad после restart: `confirmed` возвращаются в

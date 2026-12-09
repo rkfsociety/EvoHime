@@ -168,6 +168,24 @@ fn listing_filters_by_category_and_status() {
 }
 
 #[test]
+fn recent_listing_returns_newest_entries_before_older_entries() {
+    let database = database("recent");
+    let store = ScratchpadStore::new(database.connection());
+    let older = draft("older", ScratchpadCategory::ToolFindings);
+    let mut newer = draft("newer", ScratchpadCategory::ToolFindings);
+    newer.created_at = 2_000;
+    newer.updated_at = 2_000;
+    store.upsert(&older).expect("write older");
+    store.upsert(&newer).expect("write newer");
+
+    let recent = store
+        .list_recent("task", Some(ScratchpadCategory::ToolFindings), None, 1)
+        .expect("list recent");
+    assert_eq!(recent.len(), 1);
+    assert_eq!(recent[0].id, "newer");
+}
+
+#[test]
 fn projection_is_bounded_and_marks_truncation() {
     let database = database("projection");
     let store = ScratchpadStore::new(database.connection());

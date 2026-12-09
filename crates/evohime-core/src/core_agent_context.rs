@@ -1328,26 +1328,28 @@ impl ToolAgent {
         output: &str,
         tool_ok: bool,
         envelope: &evohime_context_budget::scratchpad::EnvelopeCheck,
-    ) {
+    ) -> Option<String> {
         use evohime_context_budget::scratchpad::{
             external_output_can_confirm, ConfirmationBasis, ScratchpadCategory, ScratchpadEntry,
         };
         let Some(journal) = &self.journal else {
-            return;
+            return None;
         };
         let now = task_memory::now_millis() as i64;
         let mut entry = ScratchpadEntry::draft(
-            format!("{task_id}/{tool_name}/{now}"),
+            format!("{task_id}/{tool_name}/{}", uuid::Uuid::now_v7()),
             task_id,
             session_id,
             ScratchpadCategory::ToolFindings,
             output,
             now,
         );
-        if external_output_can_confirm(envelope, tool_ok) {
+        let confirmed = external_output_can_confirm(envelope, tool_ok);
+        if confirmed {
             entry.confirm(ConfirmationBasis::ToolProvenanceVerified, now);
         }
-        let _ = journal.write_scratchpad_entry(&entry).await;
+        journal.write_scratchpad_entry(&entry).await.ok()?;
+        confirmed.then_some(entry.id)
     }
 
     /// Фактический usage провайдера пишется в append-only таблицу, поэтому
