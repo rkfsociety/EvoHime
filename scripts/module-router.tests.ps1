@@ -75,6 +75,8 @@ foreach ($module in $manifestModules) {
 if ($router -notmatch 'MANUAL_MODULES') { throw 'Router does not expose an explicit manual module override.' }
 $dispatchBlock = ($router -split '(?m)^  dispatch:', 2)[1]
 if ($dispatchBlock -notmatch 'Resolve-DispatchedRun') { throw 'Router does not resolve dispatched module run ids.' }
+if ($dispatchBlock -notmatch 'Get-LatestWorkflowRunId') { throw 'Router does not record the prior workflow run before dispatch.' }
+if ($dispatchBlock -notmatch '\$baselineRunId') { throw 'Router does not select only workflow runs created after dispatch.' }
 if ($dispatchBlock -notmatch 'gh run view') { throw 'Router does not wait for dispatched module workflows.' }
 if ($dispatchBlock -notmatch 'conclusion -ne .success') { throw 'Router does not fail when a dispatched module workflow fails.' }
 if ($dispatchBlock -notmatch 'gh workflow run compatible-manifest\.yml') { throw 'Router does not publish the compatibility manifest after module workflows.' }
@@ -82,7 +84,7 @@ $manifestDispatch = $dispatchBlock.IndexOf('gh workflow run compatible-manifest.
 $finalFailure = $dispatchBlock.IndexOf('Ошибки дочерних workflow после публикации актуального совместимого комплекта', [StringComparison]::Ordinal)
 if ($manifestDispatch -lt 0 -or $finalFailure -lt $manifestDispatch) { throw 'Router does not publish compatibility metadata before reporting module failures.' }
 if ($dispatchBlock -notmatch 'workflowFailures = \[System\.Collections\.Generic\.List\[string\]\]::new\(\)') { throw 'Router does not retain child workflow failures while continuing to manifest publication.' }
-if ($dispatchBlock -notmatch 'Resolve-DispatchedRun \(\[PSCustomObject\]@\{ Module = .compatible-manifest.') { throw 'Router does not wait for the compatibility manifest workflow.' }
+if ($dispatchBlock -notmatch 'Resolve-DispatchedRun \$manifestItem \$manifestBaselineRunId') { throw 'Router does not wait for the compatibility manifest workflow.' }
 if ($dispatchBlock -notmatch 'workflowFailures\.Count -eq 0') { throw 'Router may publish the installer after a module workflow failure.' }
 foreach ($module in $manifestModules) {
     if ($dispatchBlock -notmatch [regex]::Escape("'$module'")) { throw "Dispatch map is missing: $module" }
