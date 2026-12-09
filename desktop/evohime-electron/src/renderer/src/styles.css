@@ -2165,8 +2165,15 @@ body {
   font-size: 11px;
 }
 .composer__attachment > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.composer__attachment--image { max-width: 310px; border-radius: 12px; padding: 4px; }
+.composer__attachment > img { width: 42px; height: 42px; flex: 0 0 42px; border-radius: 8px; object-fit: cover; }
+.composer__attachment-icon { flex: 0 0 auto; font-size: 15px; }
 .composer__attachment button { padding: 0; border: 0; background: transparent; color: var(--fg-faint); cursor: pointer; font-size: 15px; line-height: 1; }
 .composer__attachment button:hover { color: var(--fg); }
+.message__attachments { display: flex; flex-wrap: wrap; gap: 7px; margin: 0 0 7px; }
+.message__attachment { display: inline-flex; align-items: center; gap: 7px; max-width: 240px; padding: 4px; border: 1px solid var(--border); border-radius: 10px; color: var(--fg-muted); font-size: 11px; }
+.message__attachment img { display: block; width: 120px; height: 96px; border-radius: 6px; object-fit: cover; }
+.message__attachment small { max-width: 210px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .composer__mode-hint { margin: 5px 4px 0; color: var(--fg-muted); font-size: 11px; }
 .composer__footer { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 16px; padding: 5px 2px 0; }
 .composer__footer .shell__reason { margin: 0; color: #d4aa45; font-size: 11px; }

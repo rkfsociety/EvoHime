@@ -113,6 +113,9 @@ pub struct ChatMessage {
     pub role: ChatRole,
     /// Text content associated with the message.
     pub content: String,
+    /// Images attached to a user message for providers with vision support.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<ChatImage>,
     /// Optional provider reasoning content (e.g. DeepSeek `reasoning_content`)
     /// preserved across tool-call turns so thinking-mode APIs accept follow-ups.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -129,6 +132,7 @@ impl ChatMessage {
         Self {
             role,
             content: content.into(),
+            images: Vec::new(),
             reasoning_content: None,
             tool_calls: Vec::new(),
             tool_call_id: None,
@@ -143,6 +147,7 @@ impl ChatMessage {
         Self {
             role: ChatRole::Assistant,
             content: content.into(),
+            images: Vec::new(),
             reasoning_content: None,
             tool_calls,
             tool_call_id: None,
@@ -160,11 +165,21 @@ impl ChatMessage {
         Self {
             role: ChatRole::Tool,
             content: content.into(),
+            images: Vec::new(),
             reasoning_content: None,
             tool_calls: Vec::new(),
             tool_call_id: Some(tool_call_id.into()),
         }
     }
+}
+
+/// A bounded image payload attached to a model conversation message.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChatImage {
+    /// MIME type validated by Core (`image/png`, `image/jpeg`, or `image/webp`).
+    pub mime_type: String,
+    /// Base64-encoded image bytes.
+    pub data_base64: String,
 }
 
 /// Sendable stream of provider output chunks or errors.

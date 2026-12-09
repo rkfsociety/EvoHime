@@ -1489,6 +1489,7 @@ export const RENDERER_COMMANDS = [
   'workspace.forget',
   'workspace.openFolder',
   'workspace.stageAttachments',
+  'workspace.readAttachmentPreview',
   'core.startTask',
   'core.getConversationEvents',
   'core.subscribeConversationEvents',
@@ -1901,6 +1902,11 @@ export interface StagedComposerAttachments {
   readonly rejected: readonly RejectedComposerAttachment[]
 }
 
+/** Small approved image preview rendered for a persisted attachment path. */
+export interface ComposerAttachmentPreview {
+  readonly dataUrl: string
+}
+
 /** Raw file bytes the renderer read from a picker, paste or drag-and-drop. */
 export interface ComposerAttachmentUpload {
   readonly name: string
@@ -1920,6 +1926,7 @@ export interface CommandPayloads {
   'workspace.forget': { path: string }
   'workspace.openFolder': { path: string }
   'workspace.stageAttachments': { workspacePath: string; files: readonly ComposerAttachmentUpload[] }
+  'workspace.readAttachmentPreview': { workspacePath: string; relativePath: string }
   'core.startTask': { taskId: string; prompt: string; workspacePath: string; conversationId?: string; clientMessageId?: string; preferredRouteHint?: 'local' | 'cloud' | 'codex_cli' | 'hive' | null; executionKind?: 'dialogue' | 'coding'; goalId?: string; provider?: ProviderKind; profileId?: ProviderProfileId; model?: string; permissionMode?: PermissionMode; isolationMode?: ChatIsolationMode; reasoningEffort?: ChatThinkingLevel }
   'core.getConversationEvents': { conversationId: string; beforeSequence?: number; afterSequence?: number; limit?: number; kindsFilter?: readonly string[] }
   'core.subscribeConversationEvents': { conversationId: string; afterSequence: number; limit?: number; kindsFilter?: readonly string[] }
@@ -2575,6 +2582,7 @@ export interface CommandResults {
   'workspace.forget': WorkspaceSelection
   'workspace.openFolder': { opened: boolean }
   'workspace.stageAttachments': StagedComposerAttachments
+  'workspace.readAttachmentPreview': ComposerAttachmentPreview
   'core.startTask': { accepted: boolean }
   'core.getConversationEvents': { accepted: boolean }
   'core.subscribeConversationEvents': { accepted: boolean }

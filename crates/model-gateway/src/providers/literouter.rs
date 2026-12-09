@@ -871,7 +871,7 @@ struct StreamOptions {
 #[derive(Debug, serde::Serialize)]
 struct ApiMessage {
     role: String,
-    content: String,
+    content: serde_json::Value,
     #[serde(skip_serializing_if = "Option::is_none")]
     reasoning_content: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -898,7 +898,17 @@ impl ApiMessage {
     fn from_chat_message(message: &ChatMessage) -> Self {
         Self {
             role: message.role.as_str().to_string(),
-            content: message.content.clone(),
+            content: if message.images.is_empty() {
+                serde_json::Value::String(message.content.clone())
+            } else {
+                let mut parts =
+                    vec![serde_json::json!({"type":"text","text":message.content.clone()})];
+                parts.extend(message.images.iter().map(|image| serde_json::json!({
+                    "type": "image_url",
+                    "image_url": {"url": format!("data:{};base64,{}", image.mime_type, image.data_base64)}
+                })));
+                serde_json::Value::Array(parts)
+            },
             reasoning_content: message.reasoning_content.clone(),
             tool_calls: message
                 .tool_calls
@@ -1143,6 +1153,22 @@ mod tests {
         assert_eq!(
             provider.chat_completions_url(),
             "https://api.literouter.com/v1/chat/completions"
+        );
+    }
+
+    #[test]
+    fn chat_completion_encodes_attached_images_as_data_urls() {
+        let mut message = ChatMessage::text(crate::providers::ChatRole::User, "inspect this");
+        message.images.push(crate::providers::ChatImage {
+            mime_type: "image/png".into(),
+            data_base64: "cG5n".into(),
+        });
+        let wire =
+            serde_json::to_value(ApiMessage::from_chat_message(&message)).expect("serialize");
+        assert_eq!(wire["content"][0]["text"], "inspect this");
+        assert_eq!(
+            wire["content"][1]["image_url"]["url"],
+            "data:image/png;base64,cG5n"
         );
     }
 

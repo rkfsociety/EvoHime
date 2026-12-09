@@ -11,6 +11,8 @@ EvoHime поддерживает два связанных, но независ�
 
 Responses API используется для потокового ответа и function calling. Для новых
 Codex-моделей этот маршрут предпочтительнее OpenAI-compatible Chat Completions.
+Изображения PNG, JPEG и WebP, прикреплённые к сообщению, отправляются как
+мультимодальный ввод Responses API. Поддержка зависит от выбранной модели.
 
 ## Codex CLI с входом через ChatGPT
 

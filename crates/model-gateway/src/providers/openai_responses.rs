@@ -401,7 +401,19 @@ fn response_input(message: &ChatMessage) -> Value {
         ChatRole::Tool => {
             json!({ "type": "function_call_output", "call_id": message.tool_call_id, "output": message.content })
         }
-        _ => json!({ "role": message.role.as_str(), "content": message.content }),
+        _ if message.images.is_empty() => {
+            json!({ "role": message.role.as_str(), "content": message.content })
+        }
+        _ => {
+            let mut content = vec![json!({"type":"input_text","text":message.content})];
+            content.extend(message.images.iter().map(|image| {
+                json!({
+                    "type": "input_image",
+                    "image_url": format!("data:{};base64,{}", image.mime_type, image.data_base64)
+                })
+            }));
+            json!({ "role": message.role.as_str(), "content": content })
+        }
     }
 }
 
@@ -529,6 +541,22 @@ mod tests {
         let tool = ToolSpec::function("read", "Read a file", json!({"type": "object"}));
         let value = response_tool(&tool);
         assert_eq!(value["name"], "read");
+    }
+
+    #[test]
+    fn response_input_encodes_attached_images_as_input_image_parts() {
+        let mut message = ChatMessage::text(ChatRole::User, "inspect this");
+        message.images.push(crate::providers::ChatImage {
+            mime_type: "image/jpeg".into(),
+            data_base64: "anBn".into(),
+        });
+        let value = response_input(&message);
+        assert_eq!(value["content"][0]["type"], "input_text");
+        assert_eq!(value["content"][1]["type"], "input_image");
+        assert_eq!(
+            value["content"][1]["image_url"],
+            "data:image/jpeg;base64,anBn"
+        );
     }
 
     #[test]

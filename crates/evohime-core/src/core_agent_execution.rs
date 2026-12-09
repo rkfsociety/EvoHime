@@ -2066,8 +2066,12 @@ impl ToolAgent {
             system_prompt.push_str("\n\nПолитикой Git-публикации проекта управляет Королева Улья. Не выполняй `git_push` из дочерней роли; верни проверенный результат Королеве для коммита и публикации согласно настройке Улья.");
         }
         let user_prompt = prompt.clone();
-        let mut messages =
-            initial_agent_messages(system_prompt.clone(), prompt, conversation_history);
+        let mut messages = initial_agent_messages(
+            system_prompt.clone(),
+            prompt,
+            conversation_history,
+            &context.workspace_root,
+        );
         let task_class = classify_routing_task(&user_prompt, &specs);
         let preselected_strategy = if let Some(journal) = &self.journal {
             let database = journal.database().lock().await;
@@ -6294,15 +6298,131 @@ fn initial_agent_messages(
     system_prompt: String,
     prompt: String,
     conversation_history: Vec<ChatMessage>,
+    workspace_root: &std::path::Path,
 ) -> Vec<ChatMessage> {
     let mut messages = Vec::with_capacity(conversation_history.len().saturating_add(2));
     messages.push(ChatMessage::text(ChatRole::System, system_prompt));
-    messages.extend(conversation_history.into_iter().filter(|message| {
-        matches!(message.role, ChatRole::User | ChatRole::Assistant)
-            && !message.content.trim().is_empty()
-    }));
-    messages.push(ChatMessage::text(ChatRole::User, prompt));
+    let mut history: Vec<ChatMessage> = conversation_history
+        .into_iter()
+        .filter(|message| {
+            matches!(message.role, ChatRole::User | ChatRole::Assistant)
+                && !message.content.trim().is_empty()
+        })
+        .collect();
+    if let Some(previous_user_message) = history
+        .iter_mut()
+        .rev()
+        .find(|message| message.role == ChatRole::User)
+    {
+        previous_user_message.images =
+            load_prompt_images(&previous_user_message.content, workspace_root);
+    }
+    messages.extend(history);
+    let mut current = ChatMessage::text(ChatRole::User, prompt.clone());
+    current.images = load_prompt_images(&prompt, workspace_root);
+    messages.push(current);
     messages
+}
+
+fn load_prompt_images(
+    prompt: &str,
+    workspace_root: &std::path::Path,
+) -> Vec<evohime_model_gateway::providers::ChatImage> {
+    use base64::Engine as _;
+    use std::io::Read as _;
+    const MAX_IMAGE_BYTES: u64 = 8 * 1024 * 1024;
+    const MAX_TOTAL_IMAGE_BYTES: u64 = 16 * 1024 * 1024;
+    let Some((_, attachment_section)) = prompt.rsplit_once("Прикреплённые файлы:\n")
+    else {
+        return Vec::new();
+    };
+    let Ok(root) = workspace_root.canonicalize() else {
+        return Vec::new();
+    };
+    let mut total_bytes = 0_u64;
+    let mut images = Vec::new();
+    for line in attachment_section
+        .lines()
+        .take_while(|line| line.starts_with("- "))
+    {
+        let Some(logical_path) = line.trim().strip_prefix("- ") else {
+            continue;
+        };
+        let logical_path = logical_path.trim();
+        let relative = std::path::Path::new(logical_path);
+        if relative.is_absolute()
+            || relative.components().any(|part| {
+                matches!(
+                    part,
+                    std::path::Component::ParentDir
+                        | std::path::Component::RootDir
+                        | std::path::Component::Prefix(_)
+                )
+            })
+        {
+            continue;
+        }
+        let Some(extension) = relative.extension().and_then(std::ffi::OsStr::to_str) else {
+            continue;
+        };
+        let mime_type = match extension.to_ascii_lowercase().as_str() {
+            "png" => "image/png",
+            "jpg" | "jpeg" => "image/jpeg",
+            "webp" => "image/webp",
+            _ => continue,
+        };
+        let path = if logical_path.replace('\\', "/").starts_with("uploads/") {
+            root.join(".evohime").join(relative)
+        } else {
+            root.join(relative)
+        };
+        let Ok(canonical) = path.canonicalize() else {
+            continue;
+        };
+        if !canonical.starts_with(&root) {
+            continue;
+        }
+        let Ok(metadata) = std::fs::metadata(&canonical) else {
+            continue;
+        };
+        if !metadata.is_file()
+            || metadata.len() == 0
+            || metadata.len() > MAX_IMAGE_BYTES
+            || total_bytes.saturating_add(metadata.len()) > MAX_TOTAL_IMAGE_BYTES
+        {
+            continue;
+        }
+        let Ok(file) = std::fs::File::open(&canonical) else {
+            continue;
+        };
+        let mut bytes = Vec::with_capacity(metadata.len().min(MAX_IMAGE_BYTES) as usize);
+        if file
+            .take(MAX_IMAGE_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .is_err()
+            || bytes.is_empty()
+            || bytes.len() as u64 > MAX_IMAGE_BYTES
+        {
+            continue;
+        }
+        let signature_valid = match mime_type {
+            "image/png" => bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
+            "image/jpeg" => bytes.starts_with(&[0xff, 0xd8, 0xff]),
+            "image/webp" => {
+                bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP"
+            }
+            _ => false,
+        };
+        if !signature_valid {
+            continue;
+        }
+        total_bytes += bytes.len() as u64;
+        images.push(evohime_model_gateway::providers::ChatImage {
+            mime_type: mime_type.to_owned(),
+            data_base64: base64::engine::general_purpose::STANDARD.encode(bytes),
+        });
+    }
+    images
 }
 
 #[cfg(test)]
@@ -6464,6 +6584,7 @@ mod conversation_history_tests {
                 ChatMessage::text(ChatRole::Tool, "must not be imported"),
                 ChatMessage::text(ChatRole::User, "  "),
             ],
+            std::path::Path::new("."),
         );
         assert_eq!(
             messages
@@ -6477,6 +6598,50 @@ mod conversation_history_tests {
                 (ChatRole::User, "new question"),
             ]
         );
+    }
+
+    #[test]
+    fn initial_messages_load_only_bounded_images_inside_workspace() {
+        use base64::Engine as _;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let uploads = dir.path().join(".evohime/uploads/composer");
+        std::fs::create_dir_all(&uploads).expect("create upload directory");
+        let png = base64::engine::general_purpose::STANDARD
+            .decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a50cAAAAASUVORK5CYII=")
+            .expect("decode test image");
+        std::fs::write(uploads.join("image.png"), png).expect("write image");
+        let messages = initial_agent_messages(
+            "system".into(),
+            "Describe this image.\n\nПрикреплённые файлы:\n- uploads/composer/image.png\nИзучи вложения".into(),
+            Vec::new(),
+            dir.path(),
+        );
+        assert_eq!(messages.last().map(|message| message.images.len()), Some(1));
+        assert_eq!(
+            messages
+                .last()
+                .map(|message| message.images[0].mime_type.as_str()),
+            Some("image/png")
+        );
+    }
+
+    #[test]
+    fn image_paths_outside_the_attachment_block_are_not_sent_to_the_provider() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(
+            dir.path().join("private.png"),
+            b"\x89PNG\r\n\x1a\nimage-data",
+        )
+        .expect("write image");
+        let messages = initial_agent_messages(
+            "system".into(),
+            "Please inspect this:\n- private.png".into(),
+            Vec::new(),
+            dir.path(),
+        );
+        assert!(messages
+            .last()
+            .is_some_and(|message| message.images.is_empty()));
     }
 
     #[test]

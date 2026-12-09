@@ -43,6 +43,7 @@ const MAX_COMPOSER_HEIGHT_PX = 200
 /** Mirrors the shell/Core limit for one staged attachment. */
 const MAX_COMPOSER_ATTACHMENT_BYTES = 64 * 1024 * 1024
 const CHAT_PROVIDER_STORAGE_KEY = 'evohime.chat-provider-mode'
+const attachmentPreviewCache = new Map<string, string>()
 
 /**
  * Storage key for the model remembered for one composer route.
@@ -57,6 +58,7 @@ function chatModelStorageKey(provider: ChatProviderMode, profileId?: ProviderPro
 interface ComposerAttachment {
   readonly name: string
   readonly relativePath: string
+  readonly previewUrl?: string
 }
 
 type TimelineItemDescriptor =
@@ -192,6 +194,8 @@ export function TaskTimeline({
   const [chat, setChat] = useState<ChatRecord | null>(null)
   const [prompt, setPrompt] = useState('')
   const [attachments, setAttachments] = useState<readonly ComposerAttachment[]>([])
+  const [sentAttachments, setSentAttachments] = useState<readonly ComposerAttachment[]>([])
+  const [previewRevision, setPreviewRevision] = useState(0)
   const [stagingAttachments, setStagingAttachments] = useState(false)
   const [webSearchEnabled, setWebSearchEnabled] = useState(false)
   const [goalMode, setGoalMode] = useState(false)
@@ -398,6 +402,7 @@ export function TaskTimeline({
     // task because both were kept outside the persisted ChatRecord.
     setChat(null)
     setAttachments([])
+    setSentAttachments([])
     setWebSearchEnabled(false)
     setToolsMenuOpen(false)
     setComposerNotice(null)
@@ -717,6 +722,33 @@ export function TaskTimeline({
     })
   }, [chatId, chat?.messages, conversationLog?.optimistic, projectedConversationEvents, sentPrompt, sentPromptAtMs, taskId, taskEvents, taskEventsByTask, transcriptForTask])
 
+  useEffect(() => {
+    if (!api || !workspace) return
+    let cancelled = false
+    void (async () => {
+      const attachmentPaths = conversation
+        .flatMap(({ message }) => attachmentCardsFromPrompt(message.prompt))
+        .filter((attachment) => attachment.relativePath.startsWith('uploads/composer/'))
+        .filter((attachment) => !attachmentPreviewCache.has(attachment.relativePath))
+        .slice(0, 24)
+      for (const attachment of attachmentPaths) {
+        const outcome = await api.invoke('workspace.readAttachmentPreview', {
+          workspacePath: workspace,
+          relativePath: attachment.relativePath
+        })
+        if (!cancelled && outcome.ok) {
+          const blob = dataUrlToBlob(outcome.value.dataUrl)
+          const previewUrl = await createAttachmentThumbnail(blob)
+          if (previewUrl && !cancelled) {
+            attachmentPreviewCache.set(attachment.relativePath, previewUrl)
+            setPreviewRevision((current) => current + 1)
+          }
+        }
+      }
+    })()
+    return () => { cancelled = true }
+  }, [api, conversation, workspace])
+
   const retryMessage = useCallback(async (clientMessageId: string) => {
     if (!api || !conversationLog) return
     const message = conversationLog.optimistic.find((item) => item.clientMessageId === clientMessageId)
@@ -811,9 +843,12 @@ export function TaskTimeline({
       }
       const messageId = item.key
       const { message, delivery } = item
+      const messageAttachments = message.prompt === sentPrompt ? sentAttachments : attachmentCardsFromPrompt(message.prompt)
+      const visiblePrompt = displayUserPrompt(message.prompt) || (messageAttachments.length > 0 ? translate('Прикреплённые файлы') : '')
       return (
         <li key={messageId} className="message message--user">
-          <div className="message__bubble">{message.prompt}</div>
+          {messageAttachments.length > 0 ? <AttachmentCards attachments={messageAttachments} /> : null}
+          {visiblePrompt ? <div className="message__bubble">{visiblePrompt}</div> : null}
           {delivery ? (
             <small className="message__delivery" role="status">
               {translate(delivery.status === 'sending' ? translate("Отправляется…") : null)}
@@ -826,7 +861,7 @@ export function TaskTimeline({
           ) : null}
           <MessageActions
             id={messageId}
-            text={message.prompt}
+            text={visiblePrompt}
             atMs={message.atMs}
             copied={copiedMessageId === messageId}
             onCopy={setCopiedMessageId}
@@ -834,7 +869,7 @@ export function TaskTimeline({
         </li>
       )
     }),
-    [copiedMessageId, entryTimes, renderedTimelineDescriptors, retryMessage]
+    [copiedMessageId, entryTimes, previewRevision, renderedTimelineDescriptors, retryMessage, sentAttachments, sentPrompt]
   )
 
   const handleTimelineScroll = useCallback((event: React.UIEvent<HTMLDivElement>) => {
@@ -946,6 +981,7 @@ export function TaskTimeline({
     setTaskId(nextTaskId)
     setSentPrompt(text)
     setSentPromptAtMs(Date.now())
+    setSentAttachments(attachments)
     setComposerNotice(null)
     const stored = await api.invoke('chat.appendPrompt', {
       chatId: targetChatId,
@@ -1035,7 +1071,9 @@ export function TaskTimeline({
           const relativePath = absolutePath.length > 0 ? relativeWorkspacePath(root, absolutePath) : null
           if (relativePath) {
             if (!selected.some((item) => item.relativePath.toLowerCase() === relativePath.toLowerCase())) {
-              selected.push({ name: file.name, relativePath })
+              const previewUrl = await imagePreviewUrl(file)
+              selected.push({ name: file.name, relativePath, ...(previewUrl ? { previewUrl } : {}) })
+              if (previewUrl) attachmentPreviewCache.set(relativePath, previewUrl)
             }
           } else {
             // A file outside the project cannot be read by Core tools, so its
@@ -1065,7 +1103,10 @@ export function TaskTimeline({
               const outcome = await api.invoke('workspace.stageAttachments', { workspacePath: root, files: chunk })
               if (outcome.ok) {
                 for (const attachment of outcome.value.attachments) {
-                  selected.push({ name: attachment.name, relativePath: attachment.relativePath })
+                  const source = external.find((file) => file.name === attachment.name)
+                  const previewUrl = source ? await imagePreviewUrl(source) : undefined
+                  selected.push({ name: attachment.name, relativePath: attachment.relativePath, ...(previewUrl ? { previewUrl } : {}) })
+                  if (previewUrl) attachmentPreviewCache.set(attachment.relativePath, previewUrl)
                 }
                 for (const item of outcome.value.rejected) rejected.push(item.name)
               } else {
@@ -1309,8 +1350,9 @@ export function TaskTimeline({
           {attachments.length > 0 ? (
             <div className="composer__attachments" aria-label={translate("Прикреплённые файлы")}>
               {attachments.map((attachment) => (
-                <span className="composer__attachment" key={attachment.relativePath}>
-                  <span title={attachment.relativePath}>{attachment.name}</span>
+                <span className={`composer__attachment${attachment.previewUrl ? ' composer__attachment--image' : ''}`} key={attachment.relativePath}>
+                  {attachment.previewUrl ? <img src={attachment.previewUrl} alt="" /> : <span className="composer__attachment-icon" aria-hidden="true">▤</span>}
+                  <span title={attachment.name}>{attachment.name}</span>
                   <button
                     type="button"
                     aria-label={`Удалить файл ${attachment.name}`}
@@ -1394,12 +1436,71 @@ export function parseGoalSlashCommand(
 function composeTaskPrompt(prompt: string, attachments: readonly ComposerAttachment[], webSearchEnabled: boolean): string {
   const sections = prompt.length > 0 ? [prompt] : []
   if (attachments.length > 0) {
-    sections.push(`Прикреплённые файлы:\n${attachments.map((attachment) => `- ${attachment.relativePath}`).join('\n')}\nИспользуй их как дополнительный контекст задачи. Пути вида uploads/... доступны инструменту чтения файлов.`)
+    sections.push(`Прикреплённые файлы:\n${attachments.map((attachment) => `- ${attachment.relativePath}`).join('\n')}\nИзучи вложения по указанным путям и используй их как контекст задачи. Для изображений анализируй само изображение.`)
   }
   if (webSearchEnabled) {
     sections.push('Для этой задачи используй веб-поиск и актуальные внешние источники, если они доступны; укажи использованные источники в ответе.')
   }
   return sections.join('\n\n')
+}
+
+async function imagePreviewUrl(file: File): Promise<string | undefined> {
+  const extension = file.name.split('.').pop()?.toLowerCase()
+  if (!['png', 'jpg', 'jpeg', 'webp'].includes(extension ?? '') || !['', 'image/png', 'image/jpeg', 'image/webp'].includes(file.type)) return undefined
+  return createAttachmentThumbnail(file)
+}
+
+async function createAttachmentThumbnail(blob: Blob): Promise<string | undefined> {
+  let bitmap: ImageBitmap | undefined
+  try {
+    bitmap = await createImageBitmap(blob)
+    const scale = Math.min(1, 480 / bitmap.width, 360 / bitmap.height)
+    const canvas = document.createElement('canvas')
+    canvas.width = Math.max(1, Math.round(bitmap.width * scale))
+    canvas.height = Math.max(1, Math.round(bitmap.height * scale))
+    const context = canvas.getContext('2d')
+    if (!context) return undefined
+    context.drawImage(bitmap, 0, 0, canvas.width, canvas.height)
+    return canvas.toDataURL('image/webp', 0.78)
+  } catch {
+    return undefined
+  } finally {
+    bitmap?.close()
+  }
+}
+
+function dataUrlToBlob(value: string): Blob {
+  const comma = value.indexOf(',')
+  const mimeType = value.slice(5, value.indexOf(';'))
+  const binary = atob(value.slice(comma + 1))
+  const bytes = new Uint8Array(binary.length)
+  for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index)
+  return new Blob([bytes], { type: mimeType })
+}
+
+function attachmentCardsFromPrompt(prompt: string): readonly ComposerAttachment[] {
+  const section = prompt.split('Прикреплённые файлы:')[1]?.split('\n\n')[0]
+  if (!section) return []
+  return section.split('\n').flatMap((line) => {
+    const relativePath = line.trim().replace(/^-\s*/, '')
+    if (!relativePath || relativePath === line.trim()) return []
+    const name = relativePath.split(/[\\/]/u).pop() || relativePath
+    const previewUrl = attachmentPreviewCache.get(relativePath)
+    return [{ name, relativePath, ...(previewUrl ? { previewUrl } : {}) }]
+  })
+}
+
+function displayUserPrompt(prompt: string): string {
+  return prompt.split('\n\nПрикреплённые файлы:')[0].trim()
+}
+
+function AttachmentCards({ attachments }: { readonly attachments: readonly ComposerAttachment[] }): React.JSX.Element {
+  return <div className="message__attachments" aria-label={translate('Прикреплённые файлы')}>
+    {attachments.map((attachment) => <span className="message__attachment" key={attachment.relativePath} title={attachment.name}>
+      {attachment.previewUrl ? <img src={attachment.previewUrl} alt={attachment.name} /> : <span aria-hidden="true">▤</span>}
+      {!attachment.previewUrl ? <small>{attachment.name}</small> : null}
+    </span>)}
+  </div>
 }
 
 function relativeWorkspacePath(workspace: string, filePath: string): string | null {

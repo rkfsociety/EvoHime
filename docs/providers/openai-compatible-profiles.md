@@ -42,6 +42,10 @@ Durable records written before the rename still carry the dotted spelling
 (`ToolRegistry::resolve_tool_id`, `canonical_tool_id`) and never written to new
 state.
 
+Прикреплённые PNG, JPEG и WebP отправляются как image input в формате
+OpenAI-compatible Chat Completions. Доступность анализа определяется выбранной
+моделью провайдера; модели без vision могут отклонить такой запрос.
+
 ## DeepSeek
 
 The DeepSeek profile (`https://api.deepseek.com/v1`) currently serves two

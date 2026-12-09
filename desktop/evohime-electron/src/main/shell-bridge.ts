@@ -1,7 +1,7 @@
 import { BrowserWindow, clipboard, dialog, ipcMain, shell } from 'electron'
-import { mkdir, readFile, stat, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, realpath, stat, writeFile } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
-import { basename, dirname, extname, isAbsolute, join, win32 } from 'node:path'
+import { basename, dirname, extname, isAbsolute, join, sep, win32 } from 'node:path'
 
 import {
   HIVE_SYSTEM_CHAT_ID,
@@ -294,6 +294,9 @@ function dispatch(
 
     case 'workspace.stageAttachments':
       return stageComposerAttachments(workspaces, payload)
+
+    case 'workspace.readAttachmentPreview':
+      return readComposerAttachmentPreview(workspaces, payload)
 
     case 'core.startTask': {
       const value = asRecord(payload)
@@ -3631,6 +3634,41 @@ async function stageComposerAttachments(
     }
   }
   return { ok: true, value: { attachments, rejected } }
+}
+
+/** Reads a bounded image preview only from an attachment staged by the shell. */
+async function readComposerAttachmentPreview(
+  workspaces: WorkspaceService,
+  payload: unknown
+): Promise<{ ok: true; value: { dataUrl: string } } | CommandFailure> {
+  const record = asRecord(payload)
+  const workspacePath = asBoundedString(record['workspacePath'])
+  const relativePath = asRelativePath(record['relativePath'])
+  if (!workspacePath || !relativePath || !/^uploads\/composer\/[A-Za-z0-9-]{36}\/[^/\\]+$/u.test(relativePath)) {
+    return failure('invalid-payload', 'Некорректный путь вложения.')
+  }
+  const workspace = workspaces.list().options.find((option) => option.path.toLowerCase() === workspacePath.toLowerCase())
+  if (!workspace) return failure('workspace-unavailable', 'Проект не найден — выбери его заново.')
+  const extension = extname(relativePath).toLowerCase()
+  const mimeType = extension === '.png' ? 'image/png'
+    : extension === '.jpg' || extension === '.jpeg' ? 'image/jpeg'
+      : extension === '.webp' ? 'image/webp' : null
+  if (!mimeType) return failure('invalid-payload', 'Для миниатюр поддерживаются PNG, JPEG и WebP.')
+  try {
+    const uploadsRoot = await realpath(join(workspace.path, '.evohime', 'uploads', 'composer'))
+    const target = await realpath(join(workspace.path, '.evohime', ...relativePath.split('/')))
+    if (!target.toLowerCase().startsWith(`${uploadsRoot}${sep}`.toLowerCase())) return failure('invalid-payload', 'Путь вложения выходит за пределы каталога загрузок.')
+    const metadata = await stat(target)
+    if (!metadata.isFile() || metadata.size === 0 || metadata.size > 8 * 1024 * 1024) return failure('invalid-payload', 'Размер изображения превышает лимит миниатюры.')
+    const bytes = await readFile(target)
+    const validSignature = mimeType === 'image/png' ? bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))
+      : mimeType === 'image/jpeg' ? bytes.length >= 3 && bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255
+        : bytes.length >= 12 && bytes.toString('ascii', 0, 4) === 'RIFF' && bytes.toString('ascii', 8, 12) === 'WEBP'
+    if (!validSignature) return failure('invalid-payload', 'Содержимое файла не соответствует формату изображения.')
+    return { ok: true, value: { dataUrl: `data:${mimeType};base64,${bytes.toString('base64')}` } }
+  } catch {
+    return failure('protocol-error', 'Файл вложения не найден или недоступен.')
+  }
 }
 
 /** Keeps a user-provided file name as a single safe path segment. */
