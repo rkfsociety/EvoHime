@@ -2772,7 +2772,6 @@ impl ToolAgent {
         let mut commit_done = false;
         let mut delivery_gate_repeats = 0u32;
         let mut last_delivery_missing: Option<Vec<&'static str>> = None;
-        let mut unmet_delivery_requirements: Option<Vec<&'static str>> = None;
         let mut verification_test_passed = false;
         let mut diff_check_passed = false;
         let mut research_observations = 0usize;
@@ -3466,7 +3465,7 @@ impl ToolAgent {
                         auto_git_push_due_logged = true;
                     }
                 }
-                unmet_delivery_requirements = Some(missing.clone());
+                let unmet_delivery_requirements = missing.clone();
                 let queen_explicit_terminal = is_hive_queen && {
                     let trimmed = result.content.trim();
                     trimmed == "SKIP"
@@ -3776,10 +3775,7 @@ impl ToolAgent {
                     &delivery_review_missing,
                     delivery_review_unavailable,
                 );
-                append_incomplete_delivery_notice(
-                    &mut final_message,
-                    unmet_delivery_requirements.as_deref().unwrap_or_default(),
-                );
+                append_incomplete_delivery_notice(&mut final_message, &unmet_delivery_requirements);
                 let goal_id = created_goal_id_in_run
                     .as_deref()
                     .or(active_goal_id.as_deref());
