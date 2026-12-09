@@ -266,6 +266,15 @@ function AppContent(): React.JSX.Element {
     }
   }, [accountMenuOpen])
 
+  useEffect(() => {
+    if (!summaryVisible) return
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') setSummaryVisible(false)
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [summaryVisible])
+
   if (apiMissing) {
     return (
       <main className="shell shell--recovery">
@@ -283,8 +292,8 @@ function AppContent(): React.JSX.Element {
       ? 'starting'
       : connection
   const title = view === 'chat' ? t('Диалог') : t(VIEWS.find((item) => item.id === view)?.label ?? 'Диалог')
-  const showSummary = chatId !== null || summaryVisible
-  const showSidePanels = showSummary || workbenchVisible || browserVisible
+  const showSummary = summaryVisible
+  const showSidePanels = workbenchVisible || browserVisible
 
   const showBootSplash = !everConnected && !bootBypassed
 
@@ -407,8 +416,14 @@ function AppContent(): React.JSX.Element {
           <span className="topbar__path" title={workspace ?? undefined}>{workspace ?? t('папка не выбрана')}</span>
           <span className="topbar__spacer" />
           <UpdateIndicator status={update} busy={appBusy} />
-          {view === 'chat' && !showSummary ? (
-            <button type="button" className="topbar__panel-toggle" onClick={() => setSummaryVisible(true)} title={t('Сводка')}>
+          {view === 'chat' ? (
+            <button
+              type="button"
+              className={`topbar__panel-toggle${showSummary ? ' topbar__panel-toggle--active' : ''}`}
+              onClick={() => setSummaryVisible((visible) => !visible)}
+              title={t('Сводка')}
+              aria-pressed={showSummary}
+            >
               <UiIcon name="list-checks" size={14} />{t('Сводка')}
             </button>
           ) : null}
@@ -449,36 +464,50 @@ function AppContent(): React.JSX.Element {
             <Suspense fallback={<p role="status">{t('Загрузка')}</p>}>
             {view === 'chat' ? (
               <div
-                className={`conversation-layout${!showSidePanels ? ' conversation-layout--chat-only' : workbenchVisible || browserVisible ? '' : ' conversation-layout--summary-only'}`}
+                className={`conversation-layout${!showSidePanels ? ' conversation-layout--chat-only' : ''}`}
               >
-                <TaskTimeline
-                  connection={connection}
-                  everConnected={everConnected}
-                  events={events}
-                  workspace={workspace}
-                  chatId={chatId}
-                  onChatTouched={() => setChatRevision((value) => value + 1)}
-                  onChatOpened={(id) => {
-                    setChatId(id)
-                    setChatRevision((value) => value + 1)
-                  }}
-                  identityName={identity?.name ?? null}
-                  chatRevision={chatRevision}
-                  resolvedApprovalIds={resolvedApprovalIds}
-                  onApprovalResolved={(id) => setResolvedApprovalIds((current) => current.includes(id) ? current : [...current, id])}
-                />
+                <div className="conversation-chat-column">
+                  <TaskTimeline
+                    connection={connection}
+                    everConnected={everConnected}
+                    events={events}
+                    workspace={workspace}
+                    chatId={chatId}
+                    onChatTouched={() => setChatRevision((value) => value + 1)}
+                    onChatOpened={(id) => {
+                      setChatId(id)
+                      setChatRevision((value) => value + 1)
+                    }}
+                    identityName={identity?.name ?? null}
+                    chatRevision={chatRevision}
+                    resolvedApprovalIds={resolvedApprovalIds}
+                    onApprovalResolved={(id) => setResolvedApprovalIds((current) => current.includes(id) ? current : [...current, id])}
+                  />
+                  {showSummary ? (
+                    <div className="summary-modal-layer">
+                      <div
+                        className="summary-modal__scrim"
+                        aria-hidden="true"
+                        onPointerDown={() => setSummaryVisible(false)}
+                      />
+                      <div className="summary-modal" role="dialog" aria-label={t('Сводка текущего чата')}>
+                        <ChatSummaryPanel
+                          connection={connection}
+                          chatId={chatId}
+                          chatRevision={chatRevision}
+                          events={events}
+                          workspace={workspace}
+                          onClose={() => setSummaryVisible(false)}
+                        />
+                      </div>
+                    </div>
+                  ) : null}
+                </div>
                 {showSidePanels ? (
                   <aside
-                    className={`conversation-side-panels${workbenchVisible || browserVisible ? '' : ' conversation-side-panels--summary-only'}`}
+                    className="conversation-side-panels"
                     aria-label={t('Дополнительные панели')}
                   >
-                    <ChatSummaryPanel
-                      connection={connection}
-                      chatId={chatId}
-                      chatRevision={chatRevision}
-                      events={events}
-                      workspace={workspace}
-                    />
                     {translate(workbenchVisible ? (
                       <WorkbenchPanel
                         connection={connection}

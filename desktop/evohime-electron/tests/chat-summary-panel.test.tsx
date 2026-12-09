@@ -91,6 +91,7 @@ describe('chat summary', () => {
 
   it('renders compact summary widget rows, git changes, context compression and shells', async () => {
     const user = userEvent.setup()
+    const onClose = vi.fn()
     const events: CoreEvent[] = [
       makeEvent(10, 'git.status', '', { output: ' M src/App.tsx\n?? src/New.tsx', truncated: false }),
       makeEvent(9, 'git.diff', '', { output: '+added line', structured: { path: 'src/App.tsx' }, truncated: false }),
@@ -108,6 +109,7 @@ describe('chat summary', () => {
         chatId="chat-1"
         events={events}
         workspace="D:/github/EvoHime"
+        onClose={onClose}
       />
     )
 
@@ -115,8 +117,11 @@ describe('chat summary', () => {
       expect(screen.getByText('+42')).toBeTruthy()
     })
     expect(screen.queryByRole('tablist')).toBeNull()
-    expect(screen.queryByRole('button', { name: 'Закрыть сводку' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Закрыть' })).toBeTruthy()
     expect(screen.getByText('40%')).toBeTruthy()
+
+    await user.click(screen.getByRole('button', { name: 'Закрыть' }))
+    expect(onClose).toHaveBeenCalledOnce()
 
     await user.click(screen.getByRole('button', { name: /Изменения/i }))
     expect(screen.getByText('claude-sonnet')).toBeTruthy()
