@@ -192,8 +192,8 @@ describe('conversation projection', () => {
       createConversationProjection('conversation-1'),
       events
     )
-    expect(liveOnly.liveEvents).toHaveLength(400)
-    expect(liveOnly.liveEvents[0]?.sequence).toBe(201)
+    expect(liveOnly.liveEvents).toHaveLength(600)
+    expect(liveOnly.liveEvents[0]?.sequence).toBe(1)
   })
 
   it('advances the cursor over known duplicates so a catch-up page bridges the gap', () => {
@@ -228,17 +228,17 @@ describe('conversation projection', () => {
     expect(conversationEvents(state).map((item) => item.sequence)).toEqual([1, 2, 3, 4])
   })
 
-  it('keeps transcript rows in the live window while trimming tool traffic', () => {
+  it('retains the complete live event history, including tool traffic', () => {
     const events = [
       event(1, 'user-1', 'user_message_accepted', { content: 'вопрос' }),
       ...Array.from({ length: 399 }, (_, index) => event(index + 2, `progress-${index + 2}`, 'task_progress')),
       event(401, 'done-1', 'task_completed', {})
     ]
     const projected = conversationEvents(applyConversationEvents(createConversationProjection('conversation-1'), events))
-    expect(projected).toHaveLength(400)
+    expect(projected).toHaveLength(401)
     expect(projected[0]?.eventId).toBe('user-1')
     expect(projected[projected.length - 1]?.kind).toBe('task_completed')
-    expect(projected.some((item) => item.sequence === 2)).toBe(false)
+    expect(projected.some((item) => item.sequence === 2)).toBe(true)
   })
 
   it('heals a covered gap once history supplies the missing events', () => {

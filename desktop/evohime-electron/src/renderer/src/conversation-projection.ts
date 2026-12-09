@@ -1,7 +1,6 @@
 import type { ConversationEventProjection, CoreEvent } from '@shared/api'
 import { failureReasonText } from './recovery-state'
 
-const MAX_LIVE_EVENTS = 400
 const coreEventProjectionCache = new WeakMap<ConversationEventProjection, CoreEvent | null>()
 const conversationEventsCache = new WeakMap<ConversationProjectionState, readonly ConversationEventProjection[]>()
 // Event pages append immutably; index deltas reuse prior history without mutating older React states.
@@ -12,7 +11,6 @@ interface ConversationEventIndex {
   readonly parent: ConversationEventIndex | null
   readonly byId: Map<string, ConversationEventProjection | null>
   readonly bySequence: Map<number, ConversationEventProjection | null>
-  readonly historyIds: Set<string>
   readonly depth: number
 }
 
@@ -92,11 +90,9 @@ function indexConversationEvents(state: ConversationProjectionState): Conversati
 
   const byId = new Map<string, ConversationEventProjection | null>()
   const bySequence = new Map<number, ConversationEventProjection | null>()
-  const historyIds = new Set<string>()
   for (const event of state.historyEvents) {
     if (!byId.has(event.eventId)) byId.set(event.eventId, event)
     if (!bySequence.has(event.sequence)) bySequence.set(event.sequence, event)
-    historyIds.add(event.eventId)
   }
   for (const event of state.liveEvents) {
     if (!byId.has(event.eventId)) byId.set(event.eventId, event)
@@ -106,7 +102,6 @@ function indexConversationEvents(state: ConversationProjectionState): Conversati
     parent: null,
     byId,
     bySequence,
-    historyIds,
     depth: 0
   }
   conversationEventIndexCache.set(state, index)
@@ -118,7 +113,6 @@ function emptyConversationEventIndex(): ConversationEventIndex {
     parent: null,
     byId: new Map(),
     bySequence: new Map(),
-    historyIds: new Set(),
     depth: 0
   }
 }
@@ -133,7 +127,6 @@ function forkConversationEventIndex(state: ConversationProjectionState): Convers
     parent: current,
     byId: new Map(),
     bySequence: new Map(),
-    historyIds: new Set(),
     depth: current.depth + 1
   }
 }
@@ -152,22 +145,9 @@ function indexedBySequence(index: ConversationEventIndex, sequence: number): Con
   return undefined
 }
 
-function indexedHasHistoryId(index: ConversationEventIndex, eventId: string): boolean {
-  for (let layer: ConversationEventIndex | null = index; layer; layer = layer.parent) {
-    if (layer.historyIds.has(eventId)) return true
-  }
-  return false
-}
-
-function setIndexedEvent(index: ConversationEventIndex, event: ConversationEventProjection, history = false): void {
+function setIndexedEvent(index: ConversationEventIndex, event: ConversationEventProjection): void {
   index.byId.set(event.eventId, event)
   index.bySequence.set(event.sequence, event)
-  if (history) index.historyIds.add(event.eventId)
-}
-
-function removeIndexedEvent(index: ConversationEventIndex, event: ConversationEventProjection): void {
-  index.byId.set(event.eventId, null)
-  index.bySequence.set(event.sequence, null)
 }
 
 function incomingInSequenceOrder(
@@ -293,7 +273,6 @@ export function applyConversationEvents(
     liveEvents ??= [...state.liveEvents]
     liveEvents.push(event)
     setIndexedEvent(indexed, event)
-    trimLiveWindow(liveEvents, indexed)
     optimistic = reconcileOptimisticMessages(optimistic, event)
     historyReady = historyReady || event.sequence === 1
     lastSequence = event.sequence
@@ -354,7 +333,7 @@ export function prependConversationEvents(
       continue
     }
     additions.push(event)
-    setIndexedEvent(indexed, event, true)
+    setIndexedEvent(indexed, event)
     optimistic = reconcileOptimisticMessages(optimistic, event)
   }
   if (additions.length === 0 && optimistic === state.optimistic && sync === state.sync) return state
@@ -409,40 +388,6 @@ function coversGap(
     expected += 1
   }
   return false
-}
-
-function keepForTranscript(event: ConversationEventProjection): boolean {
-  switch (event.kind) {
-    case 'user_message_accepted':
-    case 'assistant_message_started':
-    case 'assistant_message_finalized':
-    case 'task_started':
-    case 'task_completed':
-    case 'task_failed':
-    case 'task_stopped':
-      return true
-    default:
-      return false
-  }
-}
-
-function trimLiveWindow(
-  liveEvents: ConversationEventProjection[],
-  indexed: ConversationEventIndex
-): void {
-  while (liveEvents.length > MAX_LIVE_EVENTS) {
-    // Trimming must not drop the rows the visible chat is rebuilt from:
-    // losing a user_message_accepted or a task terminal event from the live
-    // window makes whole turns disappear or tasks look eternally running.
-    // Any other row (tool traffic, snapshots, traces, deltas) trims first.
-    let removeIndex = liveEvents.findIndex((candidate) => !keepForTranscript(candidate))
-    if (removeIndex === -1) removeIndex = 0
-    const removed = liveEvents.splice(removeIndex, 1)[0]
-    if (removed && !indexedHasHistoryId(indexed, removed.eventId)
-      && indexedById(indexed, removed.eventId) === removed) {
-      removeIndexedEvent(indexed, removed)
-    }
-  }
 }
 
 function sameConversationEvent(

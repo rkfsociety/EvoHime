@@ -28,7 +28,10 @@
   отдельная группа; открытие чата попутно выбирает его проект. Используются
   workspace.list, workspace.select, workspace.pick, chat.listAll,
   chat.remove.
-- TaskTimeline.tsx отображает transcript и composer. Выбор workspace
+- TaskTimeline.tsx отображает transcript и composer. История событий разговора
+  сохраняется целиком в projection; начальная загрузка и подгрузка старых
+  страниц ограничивают размер запроса, но не удаляют уже полученные события.
+  Выбор workspace
   перенесён из composer в context rail; composer явно показывает текущую папку
   и сохраняет permission, provider, model, attachments, web-search и start/stop
   actions. Файл из проекта остаётся относительным путём, а файл из любого
