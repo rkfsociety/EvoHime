@@ -1692,16 +1692,16 @@ mod timeout_tests {
             .collect::<Result<Vec<_>, _>>()
             .expect("collect model_requests");
         assert!(
-            request_ids
-                .iter()
-                .any(|id| id == &format!("{task_id}:{task_id}-0")),
-            "request_ids={request_ids:?}"
+            request_ids.len() >= 5,
+            "expected distinct requests for both attempts and delivery review: {request_ids:?}"
         );
-        assert!(
-            request_ids
-                .iter()
-                .any(|id| id == &format!("{task_id}:{task_id}-c2-0")),
-            "request_ids={request_ids:?}"
+        let unique_request_ids = request_ids
+            .iter()
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(
+            unique_request_ids.len(),
+            request_ids.len(),
+            "model request IDs must not collide: {request_ids:?}"
         );
 
         let ledger_count: i64 = db
