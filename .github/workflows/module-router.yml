@@ -250,19 +250,6 @@ jobs:
             }
             throw $ErrorMessage
           }
-          $dispatched = [System.Collections.Generic.List[object]]::new()
-          foreach ($module in $selected.Keys) {
-            if ($module -eq 'installer' -or $selected[$module] -ne 'true') { continue }
-            $workflow = $workflowFiles[$module]
-            $item = [PSCustomObject]@{ Module = $module; Workflow = $workflow }
-            $baselineRunId = Get-LatestWorkflowRunId $item
-            Invoke-GhRetry -ErrorMessage "Не удалось запустить workflow модуля $module." -Command {
-              gh workflow run $workflow --repo $env:REPOSITORY --ref $env:REF
-            } | Out-Null
-            Write-Host "Запущен отдельный workflow: $module"
-            [void]$dispatched.Add((Resolve-DispatchedRun $item $baselineRunId))
-          }
-
           function Get-LatestWorkflowRunId([PSCustomObject]$item) {
             $runsJson = Invoke-GhRetry -ErrorMessage "Не удалось проверить прошлые запуски workflow $($item.Workflow)." -Command {
               gh api "repos/$env:REPOSITORY/actions/workflows/$($item.Workflow)/runs?per_page=1"
@@ -293,6 +280,19 @@ jobs:
               Start-Sleep -Seconds 5
             }
             throw "Не удалось определить запуск workflow модуля $($item.Module) после dispatch."
+          }
+
+          $dispatched = [System.Collections.Generic.List[object]]::new()
+          foreach ($module in $selected.Keys) {
+            if ($module -eq 'installer' -or $selected[$module] -ne 'true') { continue }
+            $workflow = $workflowFiles[$module]
+            $item = [PSCustomObject]@{ Module = $module; Workflow = $workflow }
+            $baselineRunId = Get-LatestWorkflowRunId $item
+            Invoke-GhRetry -ErrorMessage "Не удалось запустить workflow модуля $module." -Command {
+              gh workflow run $workflow --repo $env:REPOSITORY --ref $env:REF
+            } | Out-Null
+            Write-Host "Запущен отдельный workflow: $module"
+            [void]$dispatched.Add((Resolve-DispatchedRun $item $baselineRunId))
           }
 
           $runs = @($dispatched)
