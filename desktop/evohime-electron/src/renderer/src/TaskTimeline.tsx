@@ -7,7 +7,7 @@ import { useShellApi } from './shell-api'
 import { ModelPicker } from './ModelPicker'
 import { HomeScreen } from './HomeScreen'
 import { ActivityLine } from './ActivityLine'
-import { buildTranscript, collapseTurnProgress } from './transcript'
+import { buildTranscript } from './transcript'
 import { MarkdownMessage } from './MarkdownMessage'
 import { RecoveryBanner } from './RecoveryBanner'
 import { PermissionModePicker } from './PermissionModePicker'
@@ -67,7 +67,6 @@ type TimelineItemDescriptor =
       readonly entry: ReturnType<typeof buildTranscript>['entries'][number]
       readonly keySuffix: string
       readonly activeActivity: boolean
-      readonly collapsibleThought: boolean
     }
 
 interface TaskEventIndexCache {
@@ -658,11 +657,8 @@ export function TaskTimeline({
     const cached = transcriptCacheRef.current.tasks.get(id)
     if (cached?.signature === signature) return cached.transcript
     const base = buildTranscript(taskEventsForMessage)
-    // Alternating stretches of tool work and reasoning collapse into two
-    // dynamic lines that update in place instead of one row pair per stretch.
-    const transcript = { ...base, entries: collapseTurnProgress(base.entries, base.finished) }
-    transcriptCacheRef.current.tasks.set(id, { signature, transcript })
-    return transcript
+    transcriptCacheRef.current.tasks.set(id, { signature, transcript: base })
+    return base
   }, [])
 
   const { entries, approval, finished } = useMemo(
@@ -671,7 +667,7 @@ export function TaskTimeline({
         return transcriptForTask(activeTaskId, activeTaskEvents.filter((event) => event.taskId === activeTaskId))
       }
       const base = buildTranscript(activeTaskEvents)
-      return { ...base, entries: collapseTurnProgress(base.entries, base.finished) }
+      return base
     },
     [activeTaskEvents, activeTaskId, transcriptForTask]
   )
@@ -765,14 +761,12 @@ export function TaskTimeline({
               && !transcript.finished
               && running
               && !visibleApproval
-            const collapsibleThought = entry.kind === 'agent' && entry.thoughtGroup === true
             return {
               key: `${entry.kind}-${entry.id}-${keySuffix}`,
               kind: 'transcript' as const,
               entry,
               keySuffix,
-              activeActivity,
-              collapsibleThought
+              activeActivity
             }
           })
         ]
@@ -786,14 +780,12 @@ export function TaskTimeline({
         && !finished
         && running
         && !visibleApproval
-      const collapsibleThought = entry.kind === 'agent' && entry.thoughtGroup === true
       return {
         key: `${entry.kind}-${entry.id}-${keySuffix}`,
         kind: 'transcript' as const,
         entry,
         keySuffix,
-        activeActivity,
-        collapsibleThought
+        activeActivity
       }
     })
   }, [conversation, entries, finished, running, visibleApproval])
@@ -814,8 +806,7 @@ export function TaskTimeline({
           entryTimes,
           copiedMessageId,
           setCopiedMessageId,
-          item.activeActivity,
-          item.collapsibleThought
+          item.activeActivity
         )
       }
       const messageId = item.key
@@ -1427,19 +1418,13 @@ function ComposerIcon({ name, className = '' }: { readonly name: ComposerIconNam
   return <UiIcon name={name} size={16} className={`composer__icon${className.length > 0 ? ` ${className}` : ''}`} />
 }
 
-function thoughtPreview(text: string): string {
-  const firstLine = text.split(/\r?\n/).find((line) => line.trim().length > 0)?.trim() ?? ''
-  return firstLine.length > 96 ? `${firstLine.slice(0, 93)}…` : firstLine
-}
-
 function renderTranscriptEntry(
   entry: ReturnType<typeof buildTranscript>['entries'][number],
   keySuffix: string,
   entryTimes: React.MutableRefObject<Map<string, number>>,
   copiedMessageId: string | null,
   onCopy: (id: string) => void,
-  activeActivity = false,
-  collapsibleThought = false
+  activeActivity = false
 ): React.JSX.Element {
   if (entry.kind === 'approval') {
     return (
@@ -1471,8 +1456,6 @@ function renderTranscriptEntry(
       id={messageId}
       text={entry.text}
       failed={entry.kind === 'result' && entry.failed}
-      collapsible={entry.kind === 'agent' && collapsibleThought}
-      previewText={entry.kind === 'agent' ? entry.thoughtPreview : undefined}
       entryTimes={entryTimes}
       copied={copiedMessageId === messageId}
       onCopy={onCopy}
@@ -1485,9 +1468,6 @@ interface TranscriptMessageProps {
   readonly id: string
   readonly text: string
   readonly failed: boolean
-  readonly collapsible: boolean
-  /** Collapsed reasoning line previews the latest thought, not the first one. */
-  readonly previewText?: string | undefined
   readonly entryTimes: React.MutableRefObject<Map<string, number>>
   readonly copied: boolean
   readonly onCopy: (id: string) => void
@@ -1498,49 +1478,11 @@ const TranscriptMessage = memo(function TranscriptMessage({
   id,
   text,
   failed,
-  collapsible,
-  previewText,
   entryTimes,
   copied,
   onCopy
 }: TranscriptMessageProps): React.JSX.Element {
   useAppLocale()
-  const [thoughtOpen, setThoughtOpen] = useState(false)
-  if (collapsible) {
-    const preview = thoughtPreview(previewText ?? text)
-    return (
-      <li className="message message--agent message--thought">
-        <button
-          type="button"
-          className="activity__summary thought__summary"
-          onClick={() => setThoughtOpen((value) => !value)}
-          aria-expanded={thoughtOpen}
-        >
-          <span className="activity__icon" aria-hidden="true">
-            <UiIcon name="message" size={14} />
-          </span>
-          <span className="activity__label">
-            {preview.length > 0 ? `${translate('Рассуждения')} · ${preview}` : translate('Рассуждения')}
-          </span>
-          <span className="activity__chevron" aria-hidden="true">
-            <UiIcon name={thoughtOpen ? 'chevron-down' : 'chevron-right'} size={12} />
-          </span>
-        </button>
-        {thoughtOpen ? (
-          <>
-            <div className="message__bubble"><MarkdownMessage text={text} /></div>
-            <MessageActions
-              id={id}
-              text={text}
-              atMs={messageTime(entryTimes, id)}
-              copied={copied}
-              onCopy={onCopy}
-            />
-          </>
-        ) : null}
-      </li>
-    )
-  }
   return (
     <li
       className={`message message--agent${kind === 'result' && failed ? ' message--error' : ''}`}
@@ -1560,8 +1502,6 @@ const TranscriptMessage = memo(function TranscriptMessage({
   && previous.id === next.id
   && previous.text === next.text
   && previous.failed === next.failed
-  && previous.collapsible === next.collapsible
-  && previous.previewText === next.previewText
   && previous.entryTimes === next.entryTimes
   && previous.copied === next.copied
   && previous.onCopy === next.onCopy

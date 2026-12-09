@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest'
 
 import type { CoreEvent } from '../src/shared/api'
-import { buildTranscript, collapseTurnProgress } from '../src/renderer/src/transcript'
+import { buildTranscript } from '../src/renderer/src/transcript'
 
 /**
  * The transcript is what turns a raw event stream into a readable chat. These
- * tests pin the collapsing rules: one message per answer, one line per stretch
- * of tool work, and no bookkeeping events leaking into the conversation.
+ * tests pin the transcript order: one message per answer, one line per
+ * consecutive stretch of tool work, and no bookkeeping events leaking.
  */
 
 let sequence = 0
@@ -281,8 +281,8 @@ describe('transcript', () => {
   })
 })
 
-describe('collapseTurnProgress', () => {
-  it('collapses alternating reasoning and tool work into two dynamic lines plus the answer', () => {
+describe('transcript turn order', () => {
+  it('keeps every reasoning message between its own collapsed action groups', () => {
     const { entries, finished } = buildTranscript(
       stream(
         event('AssistantDelta', { content: 'Мысль 1.' }),
@@ -296,22 +296,15 @@ describe('collapseTurnProgress', () => {
     )
     expect(finished).toBe(true)
 
-    const collapsed = collapseTurnProgress(entries, finished)
-
-    expect(collapsed.map((entry) => entry.kind)).toEqual(['activity', 'agent', 'result'])
-    const activity = collapsed[0] as Extract<(typeof collapsed)[number], { kind: 'activity' }>
-    expect(activity.calls.map((call) => call.tool)).toEqual(['glob', 'read'])
-    expect(activity.running).toBe(false)
-    expect(collapsed[1]).toMatchObject({
-      kind: 'agent',
-      thoughtGroup: true,
-      thoughtPreview: 'Мысль 2.',
-      text: 'Мысль 1.\n\nМысль 2.'
-    })
-    expect(collapsed[2]).toMatchObject({ kind: 'result', text: 'Финальный ответ.' })
+    expect(entries.map((entry) => entry.kind)).toEqual(['agent', 'activity', 'agent', 'activity', 'result'])
+    expect(entries[0]).toMatchObject({ kind: 'agent', text: 'Мысль 1.' })
+    expect(entries[1]).toMatchObject({ kind: 'activity', calls: [{ tool: 'glob' }], running: false })
+    expect(entries[2]).toMatchObject({ kind: 'agent', text: 'Мысль 2.' })
+    expect(entries[3]).toMatchObject({ kind: 'activity', calls: [{ tool: 'read' }], running: false })
+    expect(entries[4]).toMatchObject({ kind: 'result', text: 'Финальный ответ.' })
   })
 
-  it('collapses reasoning while a tool still runs after it', () => {
+  it('keeps reasoning visible while a tool is still running', () => {
     const { entries, finished } = buildTranscript(
       stream(
         event('AssistantDelta', { content: 'Мысль.' }),
@@ -319,70 +312,9 @@ describe('collapseTurnProgress', () => {
       )
     )
 
-    const collapsed = collapseTurnProgress(entries, finished)
-
-    expect(collapsed.map((entry) => entry.kind)).toEqual(['activity', 'agent'])
-    expect(collapsed[0]).toMatchObject({ kind: 'activity', running: true })
-    expect(collapsed[1]).toMatchObject({ kind: 'agent', thoughtGroup: true })
-  })
-
-  it('joins streaming text to the reasoning line while work continues after tool use', () => {
-    // После начала работы с инструментами потоковый текст — это разуждение:
-    // оно живёт в строке разуждений с первого символа и не мигает пузырём.
-    const { entries, finished } = buildTranscript(
-      stream(
-        event('AssistantDelta', { content: 'Мысль 1.' }),
-        event('ToolStarted', { tool_name: 'glob' }),
-        event('ToolOutput', { tool_name: 'glob', output: 'a' }),
-        event('AssistantDelta', { content: 'Думаю дальше…' })
-      )
-    )
     expect(finished).toBe(false)
-
-    const collapsed = collapseTurnProgress(entries, finished)
-
-    expect(collapsed.map((entry) => entry.kind)).toEqual(['activity', 'agent'])
-    expect(collapsed[0]).toMatchObject({ kind: 'activity', running: false })
-    expect(collapsed[1]).toMatchObject({
-      kind: 'agent',
-      thoughtGroup: true,
-      thoughtPreview: 'Думаю дальше…',
-      text: 'Мысль 1.\n\nДумаю дальше…'
-    })
-  })
-
-  it('shows the streamed final answer in full once the task completes', () => {
-    const { entries, finished } = buildTranscript(
-      stream(
-        event('AssistantDelta', { content: 'Мысль 1.' }),
-        event('ToolStarted', { tool_name: 'glob' }),
-        event('ToolOutput', { tool_name: 'glob', output: 'a' }),
-        event('AssistantDelta', { content: 'Подробный финальный ответ.' }),
-        event('TaskCompleted', { final_message: 'Подробный финальный ответ.' })
-      )
-    )
-    expect(finished).toBe(true)
-
-    const collapsed = collapseTurnProgress(entries, finished)
-
-    expect(collapsed.map((entry) => entry.kind)).toEqual(['activity', 'agent', 'agent'])
-    expect(collapsed[1]).toMatchObject({ kind: 'agent', thoughtGroup: true, thoughtPreview: 'Мысль 1.' })
-    expect(collapsed[2]).toMatchObject({ kind: 'agent', text: 'Подробный финальный ответ.' })
-    expect((collapsed[2] as { thoughtGroup?: boolean }).thoughtGroup).toBeUndefined()
-  })
-
-  it('keeps streaming dialogue text as a full message while no tool work happened', () => {
-    const { entries, finished } = buildTranscript(
-      stream(event('AssistantDelta', { content: 'Думаю над задачей…' }))
-    )
-    expect(finished).toBe(false)
-
-    expect(collapseTurnProgress(entries, finished)).toEqual(entries)
-  })
-
-  it('keeps entries without reasoning or tool work unchanged', () => {
-    const { entries, finished } = buildTranscript(stream(event('TaskFailed', { error_code: 'provider_denied' })))
-
-    expect(collapseTurnProgress(entries, finished)).toEqual(entries)
+    expect(entries.map((entry) => entry.kind)).toEqual(['agent', 'activity'])
+    expect(entries[0]).toMatchObject({ kind: 'agent', text: 'Мысль.' })
+    expect(entries[1]).toMatchObject({ kind: 'activity', running: true })
   })
 })

@@ -1069,7 +1069,7 @@ describe('task timeline', () => {
     await waitFor(() => expect(resolvedApprovalId).toBe('approval-1'))
   })
 
-  it('collapses intermediate model reasoning by default while keeping the final answer expanded', async () => {
+  it('shows each reasoning message between collapsed action groups', async () => {
     const chat = {
       id: 'chat-thought',
       workspacePath: 'C:\\work\\repo',
@@ -1093,7 +1093,10 @@ describe('task timeline', () => {
           conversationProjection(2, 'e-2', 'assistant_message_delta', 'task-thought', { content: 'Начну с изучения папки проекта.' }),
           conversationProjection(3, 'e-3', 'tool_started', 'task-thought', { tool_name: 'glob' }),
           conversationProjection(4, 'e-4', 'tool_output', 'task-thought', { tool_name: 'glob', output: 'README.md' }),
-          conversationProjection(5, 'e-5', 'task_completed', 'task-thought', { final_message: 'Готово, всё в порядке.' })
+          conversationProjection(5, 'e-5', 'assistant_message_delta', 'task-thought', { content: 'Теперь проверю детали.' }),
+          conversationProjection(6, 'e-6', 'tool_started', 'task-thought', { tool_name: 'read' }),
+          conversationProjection(7, 'e-7', 'tool_output', 'task-thought', { tool_name: 'read', output: 'содержимое файла' }),
+          conversationProjection(8, 'e-8', 'task_completed', 'task-thought', { final_message: 'Готово, всё в порядке.' })
         ].map((event) => ({ ...event, conversationId: 'chat-thought' })),
         hasMoreBefore: false,
         nextBeforeSequence: 0,
@@ -1118,12 +1121,16 @@ describe('task timeline', () => {
     )
 
     expect(await screen.findByText('Готово, всё в порядке.')).toBeTruthy()
-    const toggle = screen.getByRole('button', { name: /Рассуждения/ })
-    expect(toggle.getAttribute('aria-expanded')).toBe('false')
-    expect(screen.queryByText('Начну с изучения папки проекта.')).toBeNull()
-
-    await userEvent.click(toggle)
-    expect(toggle.getAttribute('aria-expanded')).toBe('true')
     expect(screen.getByText('Начну с изучения папки проекта.')).toBeTruthy()
+    expect(screen.getByText('Теперь проверю детали.')).toBeTruthy()
+    const entries = [...document.querySelectorAll('.chat__stream > li')]
+    expect(entries.map((entry) => {
+      if (entry.classList.contains('message--user')) return 'user'
+      if (entry.classList.contains('message--activity')) return 'actions'
+      return 'assistant'
+    })).toEqual(['user', 'assistant', 'actions', 'assistant', 'actions', 'assistant'])
+    const actionGroups = [...document.querySelectorAll('.message--activity .activity__summary')]
+    expect(actionGroups).toHaveLength(2)
+    expect(actionGroups.every((button) => button.getAttribute('aria-expanded') === 'false')).toBe(true)
   })
 })
