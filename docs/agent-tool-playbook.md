@@ -30,6 +30,7 @@ list_dir          {"path":"."}                                  # листинг
 glob              {"pattern":"**/*.rs"}                          # поиск по маске
 glob              {"pattern":["crates/*/Cargo.toml","*.md"]}      # несколько масок
 read              {"path":"docs/README.md"}                      # опционально limit/offset
+read_many         {"files":[{"path":"src/lib.rs"},{"path":"tests/read.rs","offset":10,"limit":20}]}
 grep              {"query":"ripgrep","path":"crates","glob":"*.rs","limit":50}
 write             {"path":"docs/new.md","content":"..."}
 edit              {"path":"a/b.rs","patch":"--- a/...","expected_hash":"<hash>"}
@@ -52,6 +53,14 @@ browser_open_page {"url":"https://example.com"}                 # страниц
 web_fetch         {"url":"https://example.com"}                 # сырой HTTP-ответ
 run_script        {"interpreter":"powershell","script":"scripts/check.ps1","args":["-Verbose"],"cwd":"."}
 ```
+
+`read_many` принимает от 1 до 16 файлов в порядке запроса; у каждого элемента
+обязателен workspace-relative `path`, а `offset` (1-based) и `limit` задают
+диапазон строк так же, как у `read`. Каждый успешный результат содержит путь,
+фактические `start_line`/`end_line` в поле `range`, целый `content_hash` для
+последующего `edit` и содержимое. Ошибка отдельного пути возвращается в его
+элементе и не отменяет остальные. Общий структурированный ответ ограничен 64
+КиБ; если содержимое не поместилось целиком, у элемента `truncated: true`.
 
 Имя инструмента — канонический id с разделителем `_`; точки в нём не
 используются. Core принимает историческую точечную форму (`git.status`) на

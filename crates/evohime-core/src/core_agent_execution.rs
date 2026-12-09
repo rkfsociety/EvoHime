@@ -16,6 +16,7 @@ const SUBAGENT_OUTPUT_BYTES: usize = 32 * 1024;
 /// reachable from a background subagent without a human-visible approval.
 const SUBAGENT_TOOL_ALLOWLIST: &[&str] = &[
     "read",
+    "read_many",
     "glob",
     "list_dir",
     "grep",
@@ -1899,6 +1900,7 @@ impl ToolAgent {
                 && matches!(
                     tool.name,
                     "read"
+                        | "read_many"
                         | "list_dir"
                         | "glob"
                         | "grep"
@@ -2060,7 +2062,10 @@ impl ToolAgent {
             .map(|manifest| manifest.tool_id.clone())
             .collect();
         let mut parent_skill_capabilities = std::collections::BTreeSet::new();
-        if parent_skill_tools.contains("read") || parent_skill_tools.contains("list_dir") {
+        if parent_skill_tools.contains("read")
+            || parent_skill_tools.contains("read_many")
+            || parent_skill_tools.contains("list_dir")
+        {
             parent_skill_capabilities.insert("workspace.read".to_string());
         }
         if mutation_authorized {

@@ -334,7 +334,7 @@ fn self_development_tools_are_only_available_to_the_queen() {
 }
 
 #[test]
-fn bootstrap_registers_read() {
+fn bootstrap_registers_read_and_read_many_with_catalog_meta_tools() {
     let registry = ToolRegistry::bootstrap();
     let tools = registry.list();
     // Exact-count bound: adding or removing a declared tool must update
@@ -345,6 +345,14 @@ fn bootstrap_registers_read() {
         crate::BUILTIN_TOOL_COUNT,
         "declared tool surface drifted from BUILTIN_TOOL_COUNT"
     );
+    let read_many = tools
+        .iter()
+        .find(|tool| tool.name == "read_many")
+        .expect("read_many is registered");
+    let schema = read_many.manifest().input_schema;
+    assert!(schema["properties"]["files"].is_object());
+    assert!(schema["properties"]["files"]["items"]["properties"]["path"].is_object());
+
     for name in [
         "run_agent",
         "run_analysis",
@@ -369,6 +377,7 @@ fn bootstrap_registers_read() {
         "file_move",
         "edit",
         "read",
+        "read_many",
         "sqlite_inspect",
         "sqlite_schema",
         "sqlite_query",

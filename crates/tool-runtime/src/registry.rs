@@ -268,7 +268,7 @@ pub enum ToolPreflightDecision {
 /// the expected declared surface. A test asserts equality with the actual
 /// bootstrap result, so updating `bootstrap` without this constant fails the
 /// test suite.
-pub const BUILTIN_TOOL_COUNT: usize = 103;
+pub const BUILTIN_TOOL_COUNT: usize = 104;
 
 const DRY_RUN_TOOLS: &[&str] = &[
     "write",
@@ -408,6 +408,12 @@ impl ToolRegistry {
             description: tools::filesystem::DESCRIPTION,
             permissions: tools::filesystem::PERMISSIONS,
             timeout: tools::filesystem::TIMEOUT,
+        });
+        registry.register(ToolDefinition {
+            name: tools::filesystem_many::NAME,
+            description: tools::filesystem_many::DESCRIPTION,
+            permissions: tools::filesystem_many::PERMISSIONS,
+            timeout: tools::filesystem_many::TIMEOUT,
         });
         for (name, description) in [
             (
@@ -1011,6 +1017,11 @@ impl ToolRegistry {
         self
     }
 
+    /// Returns the shared permission engine used for preflight checks.
+    pub fn permission_engine(&self) -> &PermissionEngine {
+        &self.permissions
+    }
+
     /// Returns the attached kernel host, if any.
     pub fn kernel_host(&self) -> Option<&std::sync::Arc<dyn crate::KernelHost>> {
         self.kernel_host.as_ref()
@@ -1296,6 +1307,9 @@ impl ToolRegistry {
             | tools::workflow::STATUS_NAME
             | tools::workflow::CANCEL_NAME => tools::workflow::execute(ctx, input).await,
             tools::filesystem::NAME => tools::filesystem::execute(ctx, input).await,
+            tools::filesystem_many::NAME => {
+                tools::filesystem_many::execute(ctx, input, self).await
+            }
             tools::sqlite_inspect::NAME
             | tools::sqlite_inspect::SCHEMA_NAME
             | tools::sqlite_inspect::QUERY_NAME => Err(ToolError::Execution(
@@ -1648,6 +1662,7 @@ fn canonical_policy_subject(
     let is_path_tool = matches!(
         tool_name,
         tools::filesystem::NAME
+            | tools::filesystem_many::NAME
             | tools::write::NAME
             | tools::patch::NAME
             | tools::search::NAME
@@ -1698,6 +1713,9 @@ fn scope_from_input(tool_name: &str, input: &Value) -> String {
         if let Some((_, _, Some(cwd))) = tools::shell::resolve_invocation(input) {
             return cwd.replace('\\', "/");
         }
+    }
+    if tool_name == tools::filesystem_many::NAME {
+        return "workspace".to_string();
     }
     if let Some(path) = input.get("path").and_then(Value::as_str) {
         return path.replace('\\', "/");
@@ -1818,6 +1836,22 @@ fn approval_preview(
         .get("path")
         .and_then(Value::as_str)
         .map(|value| value.replace('\\', "/"));
+    let path = path.or_else(|| {
+        (tool_name == tools::filesystem_many::NAME)
+            .then(|| {
+                input
+                    .get("files")
+                    .and_then(Value::as_array)
+                    .map(|files| {
+                        files
+                            .iter()
+                            .filter_map(|file| file.get("path").and_then(Value::as_str))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    })
+            })
+            .flatten()
+    });
     let cwd = input
         .get("cwd")
         .and_then(Value::as_str)

@@ -45,6 +45,7 @@ pub fn tool_namespace(tool_id: &str) -> &str {
 /// Explicit capability family for tools whose canonical id has no namespace
 /// prefix.
 const NAMESPACED_TOOL_FAMILIES: &[(&str, &str)] = &[
+    ("filesystem", "read_many"),
     ("filesystem", "read"),
     ("filesystem", "write"),
     ("filesystem", "edit"),
@@ -153,6 +154,27 @@ pub fn builtin_input_schema(tool_id: &str) -> Value {
         "read" => object(
             serde_json::json!({"path":string("Workspace-relative file path"),"offset":{"type":"integer","minimum":1,"description":"1-based first line to return (default 1)"},"limit":{"type":"integer","minimum":1,"maximum":2000,"description":"Maximum lines to return (default 200)"}}),
             &["path"],
+        ),
+        "read_many" => object(
+            serde_json::json!({
+                "files": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 16,
+                    "description": "Workspace-relative files to read in request order",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "path": string("Workspace-relative file path"),
+                            "offset": {"type":"integer","minimum":1,"description":"1-based first line to return (default 1)"},
+                            "limit": {"type":"integer","minimum":1,"maximum":2000,"description":"Maximum lines to return (default 200)"}
+                        },
+                        "required": ["path"],
+                        "additionalProperties": false
+                    }
+                }
+            }),
+            &["files"],
         ),
         "write" => object(
             serde_json::json!({
@@ -949,6 +971,18 @@ mod tests {
     }
 
     #[test]
+    fn read_many_schema_exposes_ordered_workspace_files_and_line_ranges() {
+        let schema = builtin_input_schema("read_many");
+        assert_eq!(schema["required"], serde_json::json!(["files"]));
+        assert_eq!(schema["properties"]["files"]["type"], "array");
+        assert_eq!(schema["properties"]["files"]["items"]["properties"]["path"]["type"], "string");
+        assert_eq!(schema["properties"]["files"]["items"]["properties"]["offset"]["minimum"], 1);
+        assert_eq!(schema["properties"]["files"]["items"]["properties"]["limit"]["maximum"], 2000);
+        assert_eq!(schema["additionalProperties"], false);
+        assert_eq!(schema["properties"]["files"]["items"]["additionalProperties"], false);
+    }
+
+    #[test]
     fn patch_schema_requires_the_revision_precondition_the_executor_reads() {
         // tools/patch.rs deserializes expected_hash as a required field. The
         // declared schema must say the same, otherwise the catalog probe is
@@ -1023,6 +1057,7 @@ mod tests {
         // Short agent-facing ids carry no namespace segment, so their family is
         // declared explicitly instead of being read off the id.
         assert_eq!(tool_namespace("read"), "filesystem");
+        assert_eq!(tool_namespace("read_many"), "filesystem");
         assert_eq!(tool_namespace("write"), "filesystem");
         assert_eq!(tool_namespace("edit"), "filesystem");
         assert_eq!(tool_namespace("grep"), "filesystem");

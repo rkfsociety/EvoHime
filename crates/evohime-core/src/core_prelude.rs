@@ -82,6 +82,7 @@ pub(crate) const FULL_ACCESS_WORKING_SET: &[&str] = &[
     TOOL_GLOB,
     TOOL_LIST_DIR,
     TOOL_READ,
+    "read_many",
     TOOL_GREP,
     TOOL_WRITE,
     TOOL_EDIT,
@@ -567,6 +568,7 @@ pub(crate) fn default_bridge_projection_provenance() -> String {
 pub(crate) fn catalog_preflight_input(tool_name: &str) -> serde_json::Value {
     match tool_name {
         TOOL_READ | TOOL_LIST_DIR => serde_json::json!({ "path": "." }),
+        "read_many" => serde_json::json!({ "files": [{ "path": "Cargo.toml" }] }),
         TOOL_GLOB => serde_json::json!({ "path": ".", "pattern": "**/*" }),
         TOOL_GREP => serde_json::json!({
             "query": "EvoHime",
@@ -609,7 +611,7 @@ pub(crate) fn catalog_preflight_input(tool_name: &str) -> serde_json::Value {
             "script": "."
         }),
         "tool_search" => serde_json::json!({ "query": "probe" }),
-        "tool_describe" => serde_json::json!({ "id": "read" }),
+        "tool_describe" => serde_json::json!({ "id": "read_many" }),
         "skill_load" => serde_json::json!({ "skill_id": "probe" }),
         _ => serde_json::json!({}),
     }
