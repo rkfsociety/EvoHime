@@ -4602,15 +4602,11 @@ impl ToolAgent {
                                 objective: parsed.objective.clone(),
                                 success_criteria: criteria,
                                 status: crate::goal::GoalStatus::Active,
-                                progress_summary:
-                                    "Цель создана агентом; критерии ещё не подтверждены.".into(),
+                                progress_summary: String::new(),
                                 completed_criteria: Vec::new(),
                                 remaining_criteria: Vec::new(),
                                 blockers: Vec::new(),
-                                next_action: Some(
-                                    "Выполнить критерии и подтвердить каждый через goal_verify."
-                                        .into(),
-                                ),
+                                next_action: None,
                                 workflow_run_ids: Vec::new(),
                                 child_run_ids: Vec::new(),
                                 checkpoint_id: None,
