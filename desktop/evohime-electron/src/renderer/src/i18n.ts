@@ -68,6 +68,8 @@ const ENGLISH: Readonly<Record<string, string>> = {
   'Загружаю список моделей…': 'Loading model list…',
   'Провайдеры пока не сообщили модели с поддержкой генерации изображений.': 'Providers have not reported any image-generation models yet.',
   'Модель изображения': 'Image model',
+  'Усилие размышления': 'Reasoning effort',
+  'Усилие': 'Effort',
   'Выбери провайдера': 'Choose a provider',
   'Сохранённая модель больше не подтверждена провайдером. Выбери модель из обновлённого списка.': 'The saved model is no longer confirmed by the provider. Choose a model from the refreshed list.',
   'Проверяю поддержку модели в Core…': 'Checking model support in Core…',

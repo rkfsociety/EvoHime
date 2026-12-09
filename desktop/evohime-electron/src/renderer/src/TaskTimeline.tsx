@@ -5,6 +5,7 @@ import { HIVE_SYSTEM_CHAT_ID, type ChatIsolationMode, type ChatMessage, type Cha
 
 import { useShellApi } from './shell-api'
 import { ModelPicker } from './ModelPicker'
+import { ThinkingEffortPicker } from './ThinkingEffortPicker'
 import { HomeScreen } from './HomeScreen'
 import { ActivityLine } from './ActivityLine'
 import { buildTranscript } from './transcript'
@@ -1191,26 +1192,17 @@ export function TaskTimeline({
       ) : null}
       <div ref={scrollRef} className="chat__scroll" onScroll={handleTimelineScroll}>
         {empty ? (
-          <HomeScreen
-            workspace={workspace}
-            identityName={identityName}
-            onOpenChat={onChatOpened}
-            onPickSuggestion={setPrompt}
-            revision={chatRevision}
-          />
+          <>
+            <HomeScreen
+              workspace={workspace}
+              identityName={identityName}
+              onOpenChat={onChatOpened}
+              onPickSuggestion={setPrompt}
+              revision={chatRevision}
+            />
+          </>
         ) : (
           <>
-            <PinnedGoalBar
-              connection={connection}
-              events={events}
-              workspace={workspace}
-              chatId={chatId}
-              taskRunning={running}
-              disabled={busy || running}
-              onRunGoal={async (goalId, objective) => {
-                await launchTask(objective, goalId)
-              }}
-            />
             <ol className="chat__stream">
               {translate(renderedTimelineStart > 0 ? (
                 <li className="chat__window-spacer" aria-hidden="true" style={{ height: `${renderedTimelineStart * TIMELINE_ITEM_HEIGHT_ESTIMATE_PX}px` }} />
@@ -1255,6 +1247,17 @@ export function TaskTimeline({
       <HumanChatQuestions connection={connection} />
 
       <div className="composer">
+        <PinnedGoalBar
+          connection={connection}
+          events={events}
+          workspace={workspace}
+          chatId={chatId}
+          taskRunning={running}
+          disabled={busy || running}
+          onRunGoal={async (goalId, objective) => {
+            await launchTask(objective, goalId)
+          }}
+        />
         <div className="composer__inner">
           <div className="composer__box">
             <div className="composer__prompt-row">
@@ -1392,10 +1395,12 @@ export function TaskTimeline({
                   profileId={chatProfileId}
                   selectedModel={chatModel}
                   onSelectChatModel={handleChatModelChange}
-                  thinkingLevel={chatThinkingLevel}
-                  onSelectThinkingLevel={handleChatThinkingChange}
                   use="agent"
                 />
+              </div>
+              <div className="composer__control-group">
+                <ComposerIcon name="sparkles" className="composer__control-icon" />
+                <ThinkingEffortPicker value={chatThinkingLevel} disabled={busy || !connected} onChange={handleChatThinkingChange} />
               </div>
               <div className="composer__control-group">
                 <ComposerIcon name="lock" className="composer__control-icon" />

@@ -29,13 +29,11 @@ interface Props {
 }
 
 /**
- * Goal card rendered inside the chat stream in TaskTimeline. Displays the
- * active or paused goal for the current workspace/chat and allows starting,
- * pausing, resuming, or cancelling a goal in Core. Goals are the agent's own
- * task checklist: criteria are verified only by the model via `goal_verify`,
- * never from this UI. Always expanded; renders nothing when there is no
- * in-flight goal — terminal goals (completed, failed, cancelled) hide
- * themselves automatically.
+ * Goal card pinned directly above the composer in TaskTimeline. Displays the
+ * current workspace/chat goal and allows starting, pausing, resuming, or
+ * cancelling it in Core. Criteria are verified only by the model via
+ * `goal_verify`, never from this UI. Always expanded; remains visible until
+ * Core reports successful completion, so unsuccessful runs are not dismissed.
  */
 export function PinnedGoalBar({
   connection,
@@ -54,15 +52,23 @@ export function PinnedGoalBar({
   const connected = CONNECTED_STATES.includes(connection)
 
   const listProjection = useMemo(
-    () => events.find((event) => event.goalList)?.goalList ?? null,
+    () => events
+      .filter((event) => event.goalList)
+      .reduce<CoreEvent | null>((latest, event) =>
+        !latest || event.sequenceId > latest.sequenceId ? event : latest, null)
+      ?.goalList ?? null,
     [events]
   )
   const actionEvent = useMemo(
-    () => events.find((event) => event.goalAction)?.goalAction ?? null,
+    () => events
+      .filter((event) => event.goalAction)
+      .reduce<CoreEvent | null>((latest, event) =>
+        !latest || event.sequenceId > latest.sequenceId ? event : latest, null)
+      ?.goalAction ?? null,
     [events]
   )
-  const latestGoalNotificationSeq = useMemo(() => {
-    const match = events.find((event) =>
+  const latestGoalNotificationSeq = useMemo(() => events.reduce((latest, event) => {
+    const isGoalNotification =
       event.eventType === 'goal.created'
       || event.eventType === 'goal.updated'
       || event.eventType === 'goal.criterion_verified'
@@ -80,9 +86,8 @@ export function PinnedGoalBar({
           // Transcripts recorded before the rename still carry the dotted id.
           || event.payload.includes('"goal.create"')
           || event.payload.includes('"goal.verify"')))
-    )
-    return match?.sequenceId ?? 0
-  }, [events])
+    return isGoalNotification ? Math.max(latest, event.sequenceId) : latest
+  }, 0), [events])
 
   useEffect(() => {
     setGoals([])
@@ -110,15 +115,12 @@ export function PinnedGoalBar({
 
   const pinnedGoal = useMemo(() => {
     // IPC projections are untrusted: a malformed list must render as empty
-    // instead of crashing the composer. Only in-flight goals are pinned;
-    // terminal goals (completed, failed, cancelled) hide automatically.
+    // instead of crashing the composer. Keep the goal pinned until Core confirms
+    // successful completion; failure/cancellation must not silently dismiss it.
     return goals.filter((goal): goal is GoalProjection =>
       goal != null
       && goal.chatId === chatId
-      && (goal.status === 'active'
-        || goal.status === 'paused'
-        || goal.status === 'blocked'
-        || goal.status === 'budget_limited'))[0] ?? null
+      && goal.status !== 'completed')[0] ?? null
   }, [chatId, goals])
 
   if (!workspace || !chatId) return null

@@ -11,6 +11,7 @@ import type {
   RendererCommand
 } from '../src/shared/api'
 import { ModelPicker } from '../src/renderer/src/ModelPicker'
+import { ThinkingEffortPicker } from '../src/renderer/src/ThinkingEffortPicker'
 
 /**
  * The composer's model selection is driven by the provider's own catalogue.
@@ -619,32 +620,29 @@ describe('model picker', () => {
     expect(label?.getAttribute('title')).toBe(longId)
   })
 
-  it('selects thinking level from the model picker submenu', async () => {
+  it('keeps model selection independent from the separate reasoning effort control', async () => {
     const onSelectChatModel = vi.fn()
-    const onSelectThinkingLevel = vi.fn()
+    const onSelectEffort = vi.fn()
     render(
-      <ModelPicker
-        connection="connected"
-        provider="literouter"
-        events={[
-          event('model.catalog', { mode: 'free', models: ['glm-5.3-flash:free', 'deepseek:free'] })
-        ]}
-        selectedModel="glm-5.3-flash:free"
-        onSelectChatModel={onSelectChatModel}
-        thinkingLevel="auto"
-        onSelectThinkingLevel={onSelectThinkingLevel}
-      />
+      <>
+        <ModelPicker
+          connection="connected"
+          provider="literouter"
+          events={[
+            event('model.catalog', { mode: 'free', models: ['glm-5.3-flash:free', 'deepseek:free'] })
+          ]}
+          selectedModel="glm-5.3-flash:free"
+          onSelectChatModel={onSelectChatModel}
+        />
+        <ThinkingEffortPicker value="auto" onChange={onSelectEffort} />
+      </>
     )
 
     const button = await screen.findByRole('button', { name: /Модель/ })
-    expect(button.textContent).toContain('Авто')
     await userEvent.click(button)
+    await userEvent.click(screen.getByRole('option', { name: 'deepseek:free' }))
 
-    const submenu = await screen.findByRole('menu', { name: 'Уровень рассуждений' })
-    expect(submenu).toBeTruthy()
-    await userEvent.click(screen.getByRole('menuitemradio', { name: 'Высокий' }))
-
-    expect(onSelectThinkingLevel).toHaveBeenCalledWith('high')
-    expect(screen.queryByRole('menu', { name: 'Уровень рассуждений' })).toBeNull()
+    expect(onSelectChatModel).toHaveBeenCalledWith('deepseek:free')
+    expect(onSelectEffort).not.toHaveBeenCalled()
   })
 })

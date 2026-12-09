@@ -151,12 +151,68 @@ describe('PinnedGoalBar', () => {
     })
   })
 
-  it('hides a completed goal automatically', () => {
+  it('uses the latest goal list so a successful creation is pinned above the composer', () => {
     installApi()
-    const completed: GoalProjection = { ...activeGoal, status: 'completed' }
-    const events = [listEvent({ schemaVersion: 1, workspaceId: 'workspace-1', goals: [completed], errorCode: '' })]
+    const newerGoalList: CoreEvent = {
+      ...listEvent({ schemaVersion: 1, workspaceId: 'workspace-1', goals: [activeGoal], errorCode: '' }),
+      sequenceId: 8
+    }
+    const olderEmptyList: CoreEvent = {
+      ...listEvent({ schemaVersion: 1, workspaceId: 'workspace-1', goals: [], errorCode: '' }),
+      sequenceId: 2
+    }
 
-    const { container } = render(
+    render(
+      <PinnedGoalBar
+        connection="connected"
+        events={[newerGoalList, olderEmptyList]}
+        workspace="D:/repo"
+        chatId="chat-1"
+        taskRunning={true}
+        disabled={true}
+        onRunGoal={vi.fn().mockResolvedValue(undefined)}
+      />
+    )
+
+    expect(screen.getByTestId('pinned-goal-bar')).toBeTruthy()
+    expect(screen.getByText('Починить все тесты модуля')).toBeTruthy()
+  })
+
+  it('keeps failed or cancelled goals pinned until successful completion', () => {
+    installApi()
+    for (const status of ['failed', 'cancelled'] as const) {
+      const goal = { ...activeGoal, status }
+      const view = render(
+        <PinnedGoalBar
+          connection="connected"
+          events={[listEvent({ schemaVersion: 1, workspaceId: 'workspace-1', goals: [goal], errorCode: '' })]}
+          workspace="D:/repo"
+          chatId="chat-1"
+          taskRunning={false}
+          disabled={false}
+          onRunGoal={vi.fn().mockResolvedValue(undefined)}
+        />
+      )
+      expect(screen.getByTestId('pinned-goal-bar')).toBeTruthy()
+      view.unmount()
+    }
+  })
+
+  it('hides the goal only when all success criteria are verified', () => {
+    installApi()
+    const partiallyVerified: GoalProjection = {
+      ...activeGoal,
+      status: 'active',
+      successCriteria: [
+        { ...activeGoal.successCriteria[0]!, status: 'verified' },
+        { ...activeGoal.successCriteria[0]!, id: 'criterion-2', statement: 'Сборка проходит', status: 'pending' }
+      ],
+      completedCriteria: ['criterion-1'],
+      remainingCriteria: ['criterion-2']
+    }
+    const events = [listEvent({ schemaVersion: 1, workspaceId: 'workspace-1', goals: [partiallyVerified], errorCode: '' })]
+
+    const { container, rerender } = render(
       <PinnedGoalBar
         connection="connected"
         events={events}
@@ -168,6 +224,27 @@ describe('PinnedGoalBar', () => {
       />
     )
 
+    expect(container.querySelector('[data-testid="pinned-goal-bar"]')).toBeTruthy()
+    expect(screen.getByText('1/2')).toBeTruthy()
+
+    const completed: GoalProjection = {
+      ...partiallyVerified,
+      status: 'completed',
+      successCriteria: partiallyVerified.successCriteria.map((criterion) => ({ ...criterion, status: 'verified' })),
+      completedCriteria: ['criterion-1', 'criterion-2'],
+      remainingCriteria: []
+    }
+    rerender(
+      <PinnedGoalBar
+        connection="connected"
+        events={[listEvent({ schemaVersion: 1, workspaceId: 'workspace-1', goals: [completed], errorCode: '' })]}
+        workspace="D:/repo"
+        chatId="chat-1"
+        taskRunning={false}
+        disabled={false}
+        onRunGoal={vi.fn().mockResolvedValue(undefined)}
+      />
+    )
     expect(container.querySelector('[data-testid="pinned-goal-bar"]')).toBeNull()
   })
 

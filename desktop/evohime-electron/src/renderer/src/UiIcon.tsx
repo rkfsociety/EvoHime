@@ -1,5 +1,6 @@
 export type UiIconName =
   | 'activity'
+  | 'sparkles'
   | 'alert-triangle'
   | 'archive'
   | 'box'
@@ -63,6 +64,13 @@ export function UiIcon({ name, size = 16, className = '' }: UiIconProps): React.
   }
 
   switch (name) {
+    case 'sparkles':
+      return (
+        <svg {...common}>
+          <path d="m12 3 1.6 5.4L19 10l-5.4 1.6L12 17l-1.6-5.4L5 10l5.4-1.6L12 3Z" />
+          <path d="m19 15 .8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8L19 15Z" />
+        </svg>
+      )
     case 'chat':
       return (
         <svg {...common}>
