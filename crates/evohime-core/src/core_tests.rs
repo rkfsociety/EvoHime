@@ -1647,12 +1647,13 @@ mod tests {
             .expect("coverage task completes with a final answer");
         assert_eq!(result, "итог");
         let mut content_outputs = 0_usize;
-        let mut no_progress_reject = false;
+        let mut previous_result_pointer = false;
         while let Ok(event) = receiver.try_recv() {
             match event {
                 CoreEvent::ToolOutput { output, .. } => {
-                    if output.contains("уже прочитан в текущей задаче") {
-                        no_progress_reject = true;
+                    if output.contains("предыдущий результат получен на шаг")
+                    {
+                        previous_result_pointer = true;
                     } else if output.contains("alpha") {
                         content_outputs += 1;
                     }
@@ -1661,15 +1662,15 @@ mod tests {
             }
         }
         // Only the first read returns file content; the identical re-read is
-        // rejected by Core before touching the file system, and the model
-        // receives the typed no-progress hint instead of the file body.
+        // answered by Core before touching the file system with a short pointer
+        // to the previous result instead of the file body.
         assert_eq!(
             content_outputs, 1,
             "a fully covered re-read must not execute, got {content_outputs}"
         );
         assert!(
-            no_progress_reject,
-            "the rejected re-read must carry the typed no-progress hint"
+            previous_result_pointer,
+            "the rejected re-read must point at the previous result"
         );
         let _ = std::fs::remove_dir_all(workspace);
     }
@@ -1772,6 +1773,133 @@ mod tests {
             !no_progress_reject,
             "partial overlap must not be typed as no-progress"
         );
+        let _ = std::fs::remove_dir_all(workspace);
+    }
+
+    #[test]
+    fn reread_after_edit_executes_and_returns_the_new_content() {
+        std::thread::Builder::new()
+            .name("evohime-read-coverage-edit-test".into())
+            .stack_size(32 * 1024 * 1024)
+            .spawn(|| {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .expect("test runtime builds")
+                    .block_on(reread_after_edit_executes_and_returns_the_new_content_inner());
+            })
+            .expect("test thread starts")
+            .join()
+            .expect("test thread completes");
+    }
+
+    async fn reread_after_edit_executes_and_returns_the_new_content_inner() {
+        let workspace =
+            std::env::temp_dir().join(format!("evohime-read-coverage-edit-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&workspace);
+        std::fs::write(workspace.join("a.txt"), "alpha\nbeta\ngamma").expect("fixture writes");
+        let provider = MockProvider::with_tool_call_sequence(
+            "mock",
+            vec![
+                ChatResult {
+                    content: String::new(),
+                    thinking: None,
+                    tool_calls: vec![NativeToolCall {
+                        id: "read-1".into(),
+                        name: "read".into(),
+                        arguments: r#"{"path":"a.txt"}"#.into(),
+                    }],
+                    usage: None,
+                },
+                ChatResult {
+                    content: String::new(),
+                    thinking: None,
+                    tool_calls: vec![NativeToolCall {
+                        id: "edit-1".into(),
+                        name: "edit".into(),
+                        arguments:
+                            r#"{"path":"a.txt","old_text":"beta","new_text":"beta changed"}"#.into(),
+                    }],
+                    usage: None,
+                },
+                ChatResult {
+                    content: String::new(),
+                    thinking: None,
+                    tool_calls: vec![NativeToolCall {
+                        id: "read-2".into(),
+                        name: "read".into(),
+                        arguments: r#"{"path":"a.txt"}"#.into(),
+                    }],
+                    usage: None,
+                },
+                ChatResult {
+                    content: "итог".into(),
+                    ..ChatResult::default()
+                },
+            ],
+        );
+        let permissions = PermissionEngine::new();
+        // The fixture must apply a real edit, not pause on an approval prompt.
+        permissions.set_all_modes(PermissionMode::Allow).await;
+        let agent = ToolAgent::new(
+            Arc::new(ModelGateway::from_provider(Arc::new(provider))),
+            Arc::new(ToolRegistry::bootstrap_with_permissions(permissions)),
+        );
+        let (event_tx, mut receiver) = tokio::sync::mpsc::channel(256);
+        let events = EventSink::new(event_tx);
+        let result = agent
+            .run_once(
+                "task-read-coverage-edit",
+                "исправь beta в a.txt и перечитай файл",
+                &workspace,
+                &events,
+            )
+            .await
+            .expect("post-edit re-read task completes");
+        assert_eq!(result, "итог");
+        let mut read_executions = 0_usize;
+        let mut edit_executions = 0_usize;
+        let mut saw_new_content = false;
+        let mut stale_pointer = false;
+        while let Ok(event) = receiver.try_recv() {
+            match event {
+                CoreEvent::ToolStarted { tool_name, .. } if tool_name == "read" => {
+                    read_executions += 1;
+                }
+                CoreEvent::ToolStarted { tool_name, .. } if tool_name == "edit" => {
+                    edit_executions += 1;
+                }
+                CoreEvent::ToolOutput { output, .. } => {
+                    if output.contains("beta changed") {
+                        saw_new_content = true;
+                    }
+                    if output.contains("предыдущий результат получен на шаг")
+                    {
+                        stale_pointer = true;
+                    }
+                }
+                _ => {}
+            }
+        }
+        // The edit resets coverage for the changed path and updates the
+        // observed revision, so the verification read must execute and return
+        // the edited file, never the pre-edit pointer.
+        assert_eq!(edit_executions, 1, "the fixture edit must execute");
+        assert_eq!(
+            read_executions, 2,
+            "the verification read after the edit must execute, got {read_executions}"
+        );
+        assert!(
+            saw_new_content,
+            "the post-edit read must return the new file content"
+        );
+        assert!(
+            !stale_pointer,
+            "a changed file must never be answered with a stale previous-result pointer"
+        );
+        let persisted =
+            std::fs::read_to_string(workspace.join("a.txt")).expect("edited file reads");
+        assert!(persisted.contains("beta changed"));
         let _ = std::fs::remove_dir_all(workspace);
     }
 

@@ -238,12 +238,12 @@ impl RecentToolCalls {
 
 /// Plan 193.2: per-task read coverage tracking.
 ///
-/// Records which file ranges were returned by successful `read` calls,
-/// keyed by workspace-relative path and the file revision observed in the
-/// structured result (`content_hash` / `revision`). Re-reading a range that
-/// is already fully covered at the same revision is `no-progress`: it does
-/// not spend an iteration budget step and the model receives a bounded
-/// strategy-change hint instead of the file content.
+/// Records which file lines actually reached the model in successful `read`
+/// calls, keyed by workspace-relative path and the file revision observed in
+/// the structured result (`content_hash` / `revision`). A re-read of an
+/// already covered range at the same revision is `no-progress`: the model
+/// receives a short pointer to its previous result instead of the file
+/// content, and the range is not read again.
 #[derive(Debug, Default)]
 pub struct ReadCoverage {
     entries: HashMap<String, FileCoverage>,
@@ -252,7 +252,69 @@ pub struct ReadCoverage {
 #[derive(Debug, Default)]
 struct FileCoverage {
     revision: String,
-    ranges: Vec<(u64, u64)>,
+    ranges: Vec<ReadObservation>,
+}
+
+impl FileCoverage {
+    /// Bounds a requested window by the known file length and returns it when
+    /// at least its first line exists. A default read window may legitimately
+    /// run past EOF; those lines were never part of the file, so they must not
+    /// turn an otherwise full re-read into a new range.
+    fn clipped_request(&self, start: u64, end: u64) -> Option<(u64, u64)> {
+        let (lo, hi) = (start.min(end), start.max(end));
+        match self
+            .ranges
+            .iter()
+            .filter_map(|range| range.total_lines)
+            .max()
+        {
+            Some(total) => (lo <= total).then_some((lo, hi.min(total))),
+            None => Some((lo, hi)),
+        }
+    }
+
+    fn known_total_lines(&self) -> Option<u64> {
+        self.ranges
+            .iter()
+            .filter_map(|range| range.total_lines)
+            .max()
+    }
+}
+
+/// One observed `read` window plus the provenance needed to point the model
+/// back to its previous result.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadObservation {
+    /// First line actually returned to the model (1-based).
+    pub start_line: u64,
+    /// Last line actually returned to the model (inclusive).
+    pub end_line: u64,
+    /// 1-based model step that produced the result.
+    pub step: u64,
+    /// Total number of lines in the file at that revision, when known.
+    pub total_lines: Option<u64>,
+    /// Whether the whole returned window reached the model without being
+    /// clipped by the bounded tool preview.
+    pub available: bool,
+}
+
+/// A previous read result that fully covers a requested window.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReadCoverageHit {
+    /// File revision the previous result belongs to.
+    pub revision: String,
+    /// First covered line of the requested window.
+    pub start_line: u64,
+    /// Last covered line of the requested window, clipped to the known EOF.
+    pub end_line: u64,
+    /// Earliest 1-based model step whose result contributes to the covered
+    /// window.
+    pub first_step: u64,
+    /// Latest 1-based model step whose result contributes to the covered
+    /// window.
+    pub last_step: u64,
+    /// Total number of lines in the file at that revision, when known.
+    pub total_lines: Option<u64>,
 }
 
 impl ReadCoverage {
@@ -262,15 +324,43 @@ impl ReadCoverage {
     }
 
     /// Records that `path` was read for `revision` over the inclusive range
-    /// `[start, end]`. A revision change (mutation) replaces prior ranges:
-    /// `forget_reads` semantics are scoped to the changed path only.
+    /// `[start, end]` without extra provenance.
+    ///
+    /// Prefer [`ReadCoverage::observe_read`] in the agent loop: this helper
+    /// cannot distinguish a window clipped by the model preview and knows no
+    /// file length, so EOF-bounded re-reads stay conservative.
     pub fn observe(&mut self, path: &str, revision: &str, start: u64, end: u64) {
+        self.observe_read(
+            path,
+            revision,
+            ReadObservation {
+                start_line: start,
+                end_line: end,
+                step: 0,
+                total_lines: None,
+                available: true,
+            },
+        );
+    }
+
+    /// Records one observed read window. A revision change (mutation) replaces
+    /// prior ranges, so stale ranges can never mask a real re-read.
+    pub fn observe_read(&mut self, path: &str, revision: &str, mut observation: ReadObservation) {
+        if observation.start_line > observation.end_line {
+            std::mem::swap(&mut observation.start_line, &mut observation.end_line);
+        }
         let entry = self.entries.entry(path.to_string()).or_default();
         if entry.revision != revision {
             entry.revision = revision.to_string();
             entry.ranges.clear();
         }
-        entry.ranges.push((start.min(end), start.max(end)));
+        entry.ranges.push(observation);
+        // Per-file provenance is bounded: old observations stop being useful
+        // once the task has moved past them.
+        const MAX_OBSERVATIONS_PER_FILE: usize = 256;
+        if entry.ranges.len() > MAX_OBSERVATIONS_PER_FILE {
+            entry.ranges.remove(0);
+        }
     }
 
     /// Returns `true` when `[start, end]` of `path` at `revision` is fully
@@ -282,15 +372,21 @@ impl ReadCoverage {
         if entry.revision != revision {
             return false;
         }
-        let (lo, hi) = (start.min(end), start.max(end));
-        let mut ranges = entry.ranges.clone();
+        let Some((lo, hi)) = entry.clipped_request(start, end) else {
+            return false;
+        };
+        let mut ranges = entry
+            .ranges
+            .iter()
+            .map(|range| (range.start_line, range.end_line))
+            .collect::<Vec<_>>();
         ranges.sort();
         let mut covered: Option<(u64, u64)> = None;
         for (s, e) in ranges {
             covered = match covered {
                 Some((cs, ce)) if s <= ce.saturating_add(1) => Some((cs, ce.max(e))),
                 Some(merged) => {
-                    if merged.0 <= lo && merged.1.saturating_add(1) >= hi {
+                    if merged.0 <= lo && merged.1 >= hi {
                         return true;
                     }
                     Some((s, e))
@@ -298,7 +394,66 @@ impl ReadCoverage {
                 None => Some((s, e)),
             };
         }
-        matches!(covered, Some((cs, ce)) if cs <= lo && ce.saturating_add(1) >= hi)
+        matches!(covered, Some((cs, ce)) if cs <= lo && ce >= hi)
+    }
+
+    /// Returns the previous result that covers `[start, end]`, if every line
+    /// of the window is covered by an observation that reached the model.
+    ///
+    /// A window that runs past the known EOF is clipped to the file length.
+    /// Any contributing observation clipped by the bounded model preview makes
+    /// the previous result unavailable, so the caller must read normally.
+    pub fn lookup(
+        &self,
+        path: &str,
+        revision: &str,
+        start: u64,
+        end: u64,
+    ) -> Option<ReadCoverageHit> {
+        let entry = self.entries.get(path)?;
+        if entry.revision != revision {
+            return None;
+        }
+        let (lo, hi) = entry.clipped_request(start, end)?;
+        let mut contributing = entry
+            .ranges
+            .iter()
+            .filter(|range| range.start_line <= hi && range.end_line >= lo)
+            .collect::<Vec<_>>();
+        contributing.sort_by_key(|range| (range.start_line, range.end_line));
+        let mut merged_end: Option<u64> = None;
+        let mut first_step = u64::MAX;
+        let mut last_step = 0;
+        for range in contributing {
+            if !range.available {
+                return None;
+            }
+            match merged_end {
+                None if range.start_line <= lo => merged_end = Some(range.end_line),
+                None => return None,
+                Some(end) if range.start_line <= end.saturating_add(1) => {
+                    merged_end = Some(end.max(range.end_line));
+                }
+                Some(_) => return None,
+            }
+            first_step = first_step.min(range.step);
+            last_step = last_step.max(range.step);
+        }
+        if !merged_end.is_some_and(|end| end >= hi) {
+            return None;
+        }
+        Some(ReadCoverageHit {
+            revision: revision.to_string(),
+            start_line: lo,
+            end_line: hi,
+            first_step: if first_step == u64::MAX {
+                0
+            } else {
+                first_step
+            },
+            last_step,
+            total_lines: entry.known_total_lines(),
+        })
     }
 
     /// Drops coverage for one path (used after a mutation of that path).
@@ -307,8 +462,27 @@ impl ReadCoverage {
     }
 }
 
-/// Bounded hint returned when a read repeats an already covered range.
-pub const READ_COVERAGE_NO_PROGRESS_HINT: &str = "Этот диапазон файла уже прочитан в текущей задаче при неизменной revision; повторное чтение не добавляет информации и не тратит шаг бюджета. Смени стратегию: используй grep по нужному фрагменту, перейди к изменению или завершай.";
+/// Builds the bounded hint that points the model to its previous read result.
+pub fn read_coverage_pointer_hint(path: &str, hit: &ReadCoverageHit) -> String {
+    let lines = if hit.start_line == hit.end_line {
+        format!("строка {}", hit.start_line)
+    } else {
+        format!("строки {}-{}", hit.start_line, hit.end_line)
+    };
+    let total = hit
+        .total_lines
+        .map(|total| format!(" из {total}"))
+        .unwrap_or_default();
+    let step = if hit.first_step == hit.last_step {
+        format!("шаг {}", hit.first_step)
+    } else {
+        format!("шаги {}-{}", hit.first_step, hit.last_step)
+    };
+    format!(
+        "Этот диапазон файла `{path}` ({lines}{total}) уже прочитан в текущей задаче при неизменной ревизии; предыдущий результат получен на {step}. Повторное чтение не добавляет информации: используй предыдущий результат, grep по нужному фрагменту, переходи к правке или завершай. (ревизия {})",
+        hit.revision
+    )
+}
 
 mod recent_tests {
     use super::*;
@@ -366,12 +540,29 @@ mod recent_tests {
         );
     }
 
+    fn observation(
+        start_line: u64,
+        end_line: u64,
+        step: u64,
+        total_lines: Option<u64>,
+    ) -> ReadObservation {
+        ReadObservation {
+            start_line,
+            end_line,
+            step,
+            total_lines,
+            available: true,
+        }
+    }
+
     #[test]
     fn read_coverage_blocks_same_revision_reread_and_resets_on_revision_change() {
         let mut coverage = ReadCoverage::new();
         coverage.observe("a.rs", "rev1", 1, 100);
         assert!(coverage.is_covered("a.rs", "rev1", 1, 100));
-        assert!(coverage.is_covered("a.rs", "rev1", 1, 200));
+        // The legacy helper knows no file length, so a default window that
+        // runs past the observed end is not claimed as fully covered.
+        assert!(!coverage.is_covered("a.rs", "rev1", 1, 200));
         assert!(!coverage.is_covered("a.rs", "rev1", 150, 400));
         coverage.observe("a.rs", "rev2", 1, 100);
         assert!(
@@ -381,6 +572,82 @@ mod recent_tests {
         assert!(!coverage.is_covered("a.rs", "rev2", 50, 60));
         coverage.forget_path("a.rs");
         assert!(!coverage.is_covered("a.rs", "rev2", 1, 100));
+    }
+
+    #[test]
+    fn read_coverage_points_to_the_previous_result_for_a_full_repeat() {
+        let mut coverage = ReadCoverage::new();
+        coverage.observe_read("src/lib.rs", "rev1", observation(1, 200, 3, Some(500)));
+        let hit = coverage
+            .lookup("src/lib.rs", "rev1", 1, 200)
+            .expect("a full repeat is covered by the previous result");
+        assert_eq!(hit.revision, "rev1");
+        assert_eq!((hit.start_line, hit.end_line), (1, 200));
+        assert_eq!((hit.first_step, hit.last_step), (3, 3));
+        assert_eq!(hit.total_lines, Some(500));
+
+        let hint = read_coverage_pointer_hint("src/lib.rs", &hit);
+        assert!(hint.contains("уже прочитан в текущей задаче"));
+        assert!(hint.contains("строки 1-200"));
+        assert!(hint.contains("из 500"));
+        assert!(hint.contains("шаг 3"));
+
+        // A changed revision is never pointed at: the model must see the
+        // edited file instead of its stale previous result.
+        assert!(coverage.lookup("src/lib.rs", "rev2", 1, 200).is_none());
+    }
+
+    #[test]
+    fn read_coverage_pointer_merges_overlaps_and_rejects_gaps() {
+        let mut coverage = ReadCoverage::new();
+        coverage.observe_read("big.txt", "rev1", observation(1, 200, 2, Some(600)));
+
+        // Partial overlap: lines 201-400 were never returned.
+        assert!(coverage.lookup("big.txt", "rev1", 150, 400).is_none());
+
+        coverage.observe_read("big.txt", "rev1", observation(201, 400, 5, Some(600)));
+        let hit = coverage
+            .lookup("big.txt", "rev1", 1, 400)
+            .expect("adjacent windows cover the requested span");
+        assert_eq!((hit.start_line, hit.end_line), (1, 400));
+        assert_eq!((hit.first_step, hit.last_step), (2, 5));
+
+        // A gap at the end is still progress, not a pointer.
+        assert!(coverage.lookup("big.txt", "rev1", 1, 401).is_none());
+    }
+
+    #[test]
+    fn read_coverage_pointer_clips_a_default_window_to_known_eof() {
+        let mut coverage = ReadCoverage::new();
+        coverage.observe_read("small.txt", "rev1", observation(1, 3, 1, Some(3)));
+
+        // The default read window is 200 lines, but the file has only 3. The
+        // repeat asks for lines that never existed, so it is still no-progress.
+        assert!(coverage.is_covered("small.txt", "rev1", 1, 200));
+        let hit = coverage
+            .lookup("small.txt", "rev1", 1, 200)
+            .expect("the repeat is fully covered after EOF clipping");
+        assert_eq!((hit.start_line, hit.end_line), (1, 3));
+        assert_eq!(hit.total_lines, Some(3));
+        assert!(read_coverage_pointer_hint("small.txt", &hit).contains("строки 1-3"));
+    }
+
+    #[test]
+    fn read_coverage_pointer_requires_the_previous_result_to_be_available() {
+        let mut coverage = ReadCoverage::new();
+        coverage.observe_read(
+            "huge.txt",
+            "rev1",
+            ReadObservation {
+                available: false,
+                ..observation(1, 200, 2, Some(500))
+            },
+        );
+
+        // The lines are known to have been read, but the model preview was
+        // clipped, so the previous result is not fully available: read again.
+        assert!(coverage.is_covered("huge.txt", "rev1", 1, 200));
+        assert!(coverage.lookup("huge.txt", "rev1", 1, 200).is_none());
     }
 
     #[test]

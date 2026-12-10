@@ -306,13 +306,24 @@ fn observed_file_revision_for(
 }
 
 /// Plan 193.2: extracts the read target of a successful `read` call so the
-/// task-level coverage map can record which range was actually returned.
-/// Returns `(path, revision, start_line, end_line)`; `None` when the call is
-/// not a read or the structured result lacks the revision metadata.
+/// task-level coverage map can record the lines that actually reached the
+/// model. Returns `(path, revision, observation)`; `None` when the call is
+/// not a read or the structured result lacks the revision/window metadata.
+///
+/// The revision key is the file `content_hash`, the same value the agent loop
+/// keeps in `observed_file_revisions`. That makes "revision confirmed" an
+/// exact content match instead of a guessed numeric counter.
+///
+/// `model_visible_bytes` is the size of the redacted output that the model
+/// preview is built from. A window clipped by the bounded preview is recorded
+/// as unavailable so a later repeat performs a normal read instead of pointing
+/// the model at a result it never fully received.
 fn read_coverage_target(
     tool_name: &str,
     structured: &serde_json::Value,
-) -> Option<(String, String, u64, u64)> {
+    model_visible_bytes: usize,
+    step: usize,
+) -> Option<(String, String, recovery::ReadObservation)> {
     if tool_name != TOOL_READ {
         return None;
     }
@@ -322,15 +333,31 @@ fn read_coverage_target(
         .map(str::trim)
         .filter(|path| !path.is_empty())?;
     let revision = structured
-        .get("revision")
-        .and_then(serde_json::Value::as_u64)?;
+        .get("content_hash")
+        .and_then(serde_json::Value::as_str)
+        .filter(|hash| hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit()))?;
     let start_line = structured
         .get("start_line")
         .and_then(serde_json::Value::as_u64)?;
     let end_line = structured
         .get("end_line")
         .and_then(serde_json::Value::as_u64)?;
-    Some((path.to_owned(), revision.to_string(), start_line, end_line))
+    if start_line == 0 || end_line == 0 {
+        return None;
+    }
+    Some((
+        path.to_owned(),
+        revision.to_owned(),
+        recovery::ReadObservation {
+            start_line,
+            end_line,
+            step: step as u64,
+            total_lines: structured
+                .get("total_lines")
+                .and_then(serde_json::Value::as_u64),
+            available: model_visible_bytes <= MAX_MODEL_TOOL_PREVIEW_BYTES,
+        },
+    ))
 }
 
 /// Plan 193.2: extracts `(path, offset, limit)` from a planned `read` call so
@@ -353,7 +380,8 @@ fn planned_read_target(tool_name: &str, input: &serde_json::Value) -> Option<(St
     let limit = input
         .get("limit")
         .and_then(serde_json::Value::as_u64)
-        .unwrap_or(200);
+        .unwrap_or(200)
+        .max(1);
     Some((path, offset, limit))
 }
 
@@ -4253,12 +4281,12 @@ impl ToolAgent {
                 };
                 let commit_blocked = commit_block_message.is_some();
                 // Plan 193.2: a re-read of an already covered range at the
-                // same revision is a no-progress step. Core rejects it before
-                // execution with a bounded strategy-change hint instead of
-                // returning the file content; the step still produces a tool
-                // observation, so the loop stays consistent. Partial overlaps
-                // are not rejected: the model may legitimately request a
-                // different window of a known file.
+                // same revision is a no-progress step. Core answers it with a
+                // short pointer to the previous result instead of reading the
+                // file again; the step still produces a tool observation, so
+                // the loop stays consistent. A partial overlap, an unavailable
+                // (clipped) previous result or an unknown revision is not
+                // rejected: those fall through to a normal read.
                 let read_coverage_reject =
                     if guardrail_blocked || loadout_miss.is_some() || session_miss.is_some() {
                         None
@@ -4268,8 +4296,8 @@ impl ToolAgent {
                             let revision =
                                 observed_file_revision_for(&path, &observed_file_revisions)?;
                             read_coverage
-                                .is_covered(&path, &revision, offset, end)
-                                .then(|| (path, offset, end))
+                                .lookup(&path, &revision, offset, end)
+                                .map(|hit| (path, hit))
                         })
                     };
                 let push_order_blocked = auto_git_push_due
@@ -4409,26 +4437,32 @@ impl ToolAgent {
                         ),
                         structured: serde_json::Value::Null,
                     }
-                } else if let Some((path, start, end)) = read_coverage_reject {
+                } else if let Some((path, hit)) = read_coverage_reject {
+                    let hint = recovery::read_coverage_pointer_hint(&path, &hit);
                     write_model_trace(
                         "tool.read_coverage_no_progress",
                         serde_json::json!({
                             "task_id": task_id,
                             "iteration": iteration,
-                            "path": path,
-                            "start_line": start,
-                            "end_line": end,
+                            "path": path.clone(),
+                            "start_line": hit.start_line,
+                            "end_line": hit.end_line,
+                            "revision": hit.revision.clone(),
+                            "first_step": hit.first_step,
+                            "last_step": hit.last_step,
                         }),
                     );
                     recovery::ToolOutcome {
                         ok: false,
                         kind: Some(recovery::ToolFailureKind::InvalidInput),
-                        output: recovery::READ_COVERAGE_NO_PROGRESS_HINT.to_string(),
+                        output: hint,
                         structured: serde_json::json!({
                             "error_code": "read_coverage_no_progress",
                             "path": path,
-                            "start_line": start,
-                            "end_line": end,
+                            "start_line": hit.start_line,
+                            "end_line": hit.end_line,
+                            "revision": hit.revision,
+                            "previous_step": hit.first_step,
                         }),
                     }
                 } else if read_only_subagent && !subagent_tool_allowed(&call.name) {
@@ -5190,14 +5224,6 @@ impl ToolAgent {
                     &outcome.structured,
                     &mut observed_file_revisions,
                 );
-                // Plan 193.2: record the actually returned range so later
-                // re-reads of the same range at the same revision are typed as
-                // no-progress instead of spending a budget step.
-                if let Some((path, revision, start, end)) =
-                    read_coverage_target(&call.name, &outcome.structured)
-                {
-                    read_coverage.observe(&path, &revision, start, end);
-                }
                 let guarded_output = match redact_tool_output_text(&outcome.output) {
                     Ok(value) => value,
                     Err(error) => {
@@ -5205,6 +5231,18 @@ impl ToolAgent {
                         "<sensitive_data_blocked>".into()
                     }
                 };
+                // Plan 193.2: record the lines that actually reached the model
+                // so a later repeat at the same revision can point back to this
+                // result. The guarded length tells whether the bounded preview
+                // clipped the window (then the previous result is unavailable).
+                if let Some((path, revision, observation)) = read_coverage_target(
+                    &call.name,
+                    &outcome.structured,
+                    guarded_output.len(),
+                    iteration.saturating_add(1),
+                ) {
+                    read_coverage.observe_read(&path, &revision, observation);
+                }
                 let _ = events
                     .send(CoreEvent::ToolOutput {
                         task_id: task_id.clone(),
@@ -5805,7 +5843,8 @@ mod tests {
         prompt_explicitly_forbids_git_push, prompt_explicitly_requests_git_push,
         read_coverage_target, request_allows_mutation, subagent_tool_allowed, tool_call_arguments,
         tool_call_is_git_push, tool_preflight_can_be_offered, update_observed_file_revision,
-        SubagentRunScope, ToolAgent, MAX_TRACE_TOOL_OUTPUT_BYTES, TOOL_OUTPUT_TRUNCATION_SUFFIX,
+        workspace_file_revision_key, SubagentRunScope, ToolAgent, MAX_MODEL_TOOL_PREVIEW_BYTES,
+        MAX_TRACE_TOOL_OUTPUT_BYTES, TOOL_OUTPUT_TRUNCATION_SUFFIX,
     };
     use crate::logging::redact_boundary_text;
     use crate::sensitive_data_guardrails;
@@ -5879,21 +5918,87 @@ mod tests {
 
     #[test]
     fn read_coverage_target_parses_a_successful_read_result() {
+        let content_hash = "a".repeat(64);
         let structured = serde_json::json!({
             "path": "src/lib.rs",
+            "content_hash": content_hash.clone(),
             "revision": 7,
             "start_line": 1,
             "end_line": 200,
             "total_lines": 500,
         });
-        assert_eq!(
-            read_coverage_target("read", &structured),
-            Some(("src/lib.rs".into(), "7".into(), 1, 200))
-        );
+        let (path, revision, observation) =
+            read_coverage_target("read", &structured, 1_024, 3).expect("read contributes coverage");
+        assert_eq!(path, "src/lib.rs");
+        assert_eq!(revision, content_hash);
+        assert_eq!((observation.start_line, observation.end_line), (1, 200));
+        assert_eq!(observation.step, 3);
+        assert_eq!(observation.total_lines, Some(500));
+        assert!(observation.available);
+
         // Non-read tools never contribute coverage.
-        assert_eq!(read_coverage_target("grep", &structured), None);
+        assert_eq!(read_coverage_target("grep", &structured, 1_024, 3), None);
         // A failed read carries no window metadata and must not record ranges.
-        assert_eq!(read_coverage_target("read", &serde_json::json!({})), None);
+        assert_eq!(
+            read_coverage_target("read", &serde_json::json!({}), 1_024, 3),
+            None
+        );
+        // Without the content hash the version cannot be confirmed later.
+        assert_eq!(
+            read_coverage_target(
+                "read",
+                &serde_json::json!({
+                    "path": "src/lib.rs",
+                    "revision": 7,
+                    "start_line": 1,
+                    "end_line": 200,
+                    "total_lines": 500,
+                }),
+                1_024,
+                3,
+            ),
+            None
+        );
+        // An empty / beyond-EOF window has no lines to point back to.
+        assert_eq!(
+            read_coverage_target(
+                "read",
+                &serde_json::json!({
+                    "path": "empty.txt",
+                    "content_hash": content_hash,
+                    "revision": 1,
+                    "start_line": 0,
+                    "end_line": 0,
+                    "total_lines": 0,
+                }),
+                1_024,
+                3,
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn read_coverage_target_marks_a_clipped_model_preview_unavailable() {
+        let structured = serde_json::json!({
+            "path": "huge.txt",
+            "content_hash": "b".repeat(64),
+            "revision": 9,
+            "start_line": 1,
+            "end_line": 200,
+            "total_lines": 200,
+        });
+        let (_, _, observation) =
+            read_coverage_target("read", &structured, MAX_MODEL_TOOL_PREVIEW_BYTES + 1, 4)
+                .expect("the read itself contributes coverage");
+        assert!(
+            !observation.available,
+            "a preview clipped by the byte bound must not be reused as a prior result"
+        );
+        let (_, _, observation) =
+            read_coverage_target("read", &structured, MAX_MODEL_TOOL_PREVIEW_BYTES, 4)
+                .expect("the read itself contributes coverage");
+        assert!(observation.available);
     }
 
     #[test]
@@ -5918,7 +6023,8 @@ mod tests {
     #[test]
     fn observed_file_revision_is_scoped_per_path() {
         let mut revisions = std::collections::HashMap::new();
-        revisions.insert("ws:a.txt".to_owned(), "hash-a".to_owned());
+        let key = workspace_file_revision_key("a.txt").expect("workspace path has a key");
+        revisions.insert(key, "hash-a".to_owned());
         assert_eq!(
             observed_file_revision_for("a.txt", &revisions),
             Some("hash-a".to_owned())
@@ -5935,22 +6041,30 @@ mod tests {
         let mut coverage = ReadCoverage::new();
         coverage.observe("a.txt", "rev1", 1, 200);
 
-        // Full re-read of the covered range at the same revision: no-progress.
+        // Full re-read of the covered range at the same revision: no-progress,
+        // and the hit points at the step that produced the previous result.
         assert!(coverage.is_covered("a.txt", "rev1", 1, 200));
+        let hit = coverage
+            .lookup("a.txt", "rev1", 1, 200)
+            .expect("a full repeat has a previous result");
+        assert_eq!((hit.start_line, hit.end_line), (1, 200));
 
         // Partial overlap beyond the covered range is legitimate progress: the
         // model may request a different window of a known file.
         assert!(!coverage.is_covered("a.txt", "rev1", 150, 400));
+        assert!(coverage.lookup("a.txt", "rev1", 150, 400).is_none());
 
         // A revision change (the edit) makes all prior ranges stale; the
         // verification read of the changed file must execute.
         assert!(!coverage.is_covered("a.txt", "rev2", 1, 200));
+        assert!(coverage.lookup("a.txt", "rev2", 1, 200).is_none());
         coverage.observe("a.txt", "rev2", 1, 200);
         assert!(coverage.is_covered("a.txt", "rev2", 1, 200));
 
         // forget_path (post-mutation) also restores executability.
         coverage.forget_path("a.txt");
         assert!(!coverage.is_covered("a.txt", "rev2", 1, 200));
+        assert!(coverage.lookup("a.txt", "rev2", 1, 200).is_none());
     }
 
     #[test]
