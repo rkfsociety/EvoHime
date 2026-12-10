@@ -2787,6 +2787,9 @@ impl ToolAgent {
         let mut recent_tool_calls = recovery::RecentToolCalls::with_max_occurrences(8, 3);
         let mut lifetime_tool_calls =
             recovery::LifetimeToolCallBudget::new(MAX_IDENTICAL_CALL_EXECUTIONS);
+        // Plan 193.2: per-task read coverage — a re-read of an already
+        // covered range at the same revision is a no-progress step.
+        let mut read_coverage = recovery::ReadCoverage::new();
         let mut duplicate_guidance_cycles = 0_u32;
         let mut force_final_answer_next = false;
         let mut observed_file_revisions = std::collections::HashMap::<String, String>::new();

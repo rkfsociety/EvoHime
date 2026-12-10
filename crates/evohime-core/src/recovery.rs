@@ -236,7 +236,80 @@ impl RecentToolCalls {
     }
 }
 
-#[cfg(test)]
+/// Plan 193.2: per-task read coverage tracking.
+///
+/// Records which file ranges were returned by successful `read` calls,
+/// keyed by workspace-relative path and the file revision observed in the
+/// structured result (`content_hash` / `revision`). Re-reading a range that
+/// is already fully covered at the same revision is `no-progress`: it does
+/// not spend an iteration budget step and the model receives a bounded
+/// strategy-change hint instead of the file content.
+#[derive(Debug, Default)]
+pub struct ReadCoverage {
+    entries: HashMap<String, FileCoverage>,
+}
+
+#[derive(Debug, Default)]
+struct FileCoverage {
+    revision: String,
+    ranges: Vec<(u64, u64)>,
+}
+
+impl ReadCoverage {
+    /// Creates an empty coverage map.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Records that `path` was read for `revision` over the inclusive range
+    /// `[start, end]`. A revision change (mutation) replaces prior ranges:
+    /// `forget_reads` semantics are scoped to the changed path only.
+    pub fn observe(&mut self, path: &str, revision: &str, start: u64, end: u64) {
+        let entry = self.entries.entry(path.to_string()).or_default();
+        if entry.revision != revision {
+            entry.revision = revision.to_string();
+            entry.ranges.clear();
+        }
+        entry.ranges.push((start.min(end), start.max(end)));
+    }
+
+    /// Returns `true` when `[start, end]` of `path` at `revision` is fully
+    /// covered by previously observed reads (overlapping ranges merge).
+    pub fn is_covered(&self, path: &str, revision: &str, start: u64, end: u64) -> bool {
+        let Some(entry) = self.entries.get(path) else {
+            return false;
+        };
+        if entry.revision != revision {
+            return false;
+        }
+        let (lo, hi) = (start.min(end), start.max(end));
+        let mut ranges = entry.ranges.clone();
+        ranges.sort();
+        let mut covered: Option<(u64, u64)> = None;
+        for (s, e) in ranges {
+            covered = match covered {
+                Some((cs, ce)) if s <= ce.saturating_add(1) => Some((cs, ce.max(e))),
+                Some(merged) => {
+                    if merged.0 <= lo && merged.1.saturating_add(1) >= hi {
+                        return true;
+                    }
+                    Some((s, e))
+                }
+                None => Some((s, e)),
+            };
+        }
+        matches!(covered, Some((cs, ce)) if cs <= lo && ce.saturating_add(1) >= hi)
+    }
+
+    /// Drops coverage for one path (used after a mutation of that path).
+    pub fn forget_path(&mut self, path: &str) {
+        self.entries.remove(path);
+    }
+}
+
+/// Bounded hint returned when a read repeats an already covered range.
+pub const READ_COVERAGE_NO_PROGRESS_HINT: &str = "Этот диапазон файла уже прочитан в текущей задаче при неизменной revision; повторное чтение не добавляет информации и не тратит шаг бюджета. Смени стратегию: используй grep по нужному фрагменту, перейди к изменению или завершай.";
+
 mod recent_tests {
     use super::*;
 
@@ -291,6 +364,23 @@ mod recent_tests {
             !recent.remember("git_status:{}".into()),
             "4th identical call inside window must be blocked"
         );
+    }
+
+    #[test]
+    fn read_coverage_blocks_same_revision_reread_and_resets_on_revision_change() {
+        let mut coverage = ReadCoverage::new();
+        coverage.observe("a.rs", "rev1", 1, 100);
+        assert!(coverage.is_covered("a.rs", "rev1", 1, 100));
+        assert!(coverage.is_covered("a.rs", "rev1", 1, 200));
+        assert!(!coverage.is_covered("a.rs", "rev1", 150, 400));
+        coverage.observe("a.rs", "rev2", 1, 100);
+        assert!(
+            !coverage.is_covered("a.rs", "rev1", 1, 100),
+            "revision change must invalidate old coverage"
+        );
+        assert!(!coverage.is_covered("a.rs", "rev2", 50, 60));
+        coverage.forget_path("a.rs");
+        assert!(!coverage.is_covered("a.rs", "rev2", 1, 100));
     }
 
     #[test]
