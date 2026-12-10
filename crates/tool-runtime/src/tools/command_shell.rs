@@ -369,7 +369,7 @@ impl ScriptGuard {
             Uuid::new_v4(),
             PLATFORM_SHELL.script_extension
         ));
-        let options = std::fs::OpenOptions::new();
+        let mut options = std::fs::OpenOptions::new();
         let options = options.write(true).create_new(true);
         // The command text may carry values the task works with, so the
         // script stays private to the account running the agent.
