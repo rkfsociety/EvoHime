@@ -65,15 +65,11 @@ pub(crate) fn validate(tool: &str, schema: &Value, input: &Value) -> Result<(), 
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
     if let Some(validator) = cache.get(&key) {
-        return validator
-            .validate(input)
-            .map_err(|error| error.to_string());
+        return validator.validate(input).map_err(|error| error.to_string());
     }
     let validator = jsonschema::validator_for(schema)
         .map_err(|error| format!("declared input schema is invalid: {error}"))?;
-    let outcome = validator
-        .validate(input)
-        .map_err(|error| error.to_string());
+    let outcome = validator.validate(input).map_err(|error| error.to_string());
     // The validator is cached even when the call fails: a malformed call must
     // not force the schema to be compiled again on every retry.
     cache.insert(key, validator);

@@ -2080,7 +2080,10 @@ fn execute_rejects_arguments_outside_the_declared_input_schema() {
         match error {
             ToolError::InvalidInput { tool, message } => {
                 assert_eq!(tool, "read");
-                assert!(message.contains("start_line"), "unexpected message: {message}");
+                assert!(
+                    message.contains("start_line"),
+                    "unexpected message: {message}"
+                );
             }
             other => panic!("expected invalid input, got {other:?}"),
         }
