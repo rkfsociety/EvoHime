@@ -1659,8 +1659,10 @@ impl ToolRegistry {
     /// The manifest is the contract Core publishes to the model, so the
     /// registry enforces it before any adapter sees the call. The envelope is
     /// normalized first: `dry_run` is a registry-level preview flag, and
-    /// explicit top-level nulls encode omitted optional arguments.
-    fn validate_declared_input(&self, name: &str, input: &Value) -> Result<(), ToolError> {
+    /// explicit top-level nulls encode omitted optional arguments. The
+    /// normalized value is returned because the adapter must receive exactly
+    /// what was validated.
+    fn validate_declared_input(&self, name: &str, input: &Value) -> Result<Value, ToolError> {
         let schema = self
             .manifest_cache
             .get(name)
@@ -1675,7 +1677,8 @@ impl ToolRegistry {
                 tool: name.to_string(),
                 message,
             }
-        })
+        })?;
+        Ok(arguments)
     }
 
     /// Executes a tool using a fresh cancellation token.
@@ -1723,7 +1726,7 @@ impl ToolRegistry {
         if dry_run_requested(&input) && DRY_RUN_TOOLS.contains(&name) {
             return Ok(dry_run_preview(name, &input));
         }
-        self.validate_declared_input(name, &input)?;
+        let arguments = self.validate_declared_input(name, &input)?;
         if name == tools::patch::NAME {
             tools::patch::validate_input(&input)?;
         }
@@ -1772,7 +1775,7 @@ impl ToolRegistry {
             }
         }
 
-        let execution = self.dispatch_builtin(ctx, name, input, cancellation.clone());
+        let execution = self.dispatch_builtin(ctx, name, arguments, cancellation.clone());
         let output_limit = builtin_output_size_limit(name);
 
         tokio::select! {
@@ -2022,7 +2025,7 @@ impl ToolRegistry {
         // Approval is an authorization result, not a substitute for the
         // tool's input validator. Keep the post-approval path fail-closed
         // when a caller constructs an approval outside `execute`.
-        self.validate_declared_input(name, &input)?;
+        let arguments = self.validate_declared_input(name, &input)?;
         if name == tools::patch::NAME {
             tools::patch::validate_input(&input)?;
         }
@@ -2048,7 +2051,7 @@ impl ToolRegistry {
                 return Err(ToolError::PermissionDenied(*permission));
             }
         }
-        let execution = self.dispatch_builtin(ctx, name, input, cancellation.clone());
+        let execution = self.dispatch_builtin(ctx, name, arguments, cancellation.clone());
         let output_limit = builtin_output_size_limit(name);
         tokio::select! {
             _ = cancellation.cancelled() => Err(ToolError::Execution("tool cancelled".to_string())),

@@ -2169,5 +2169,19 @@ fn a_null_argument_envelope_means_an_empty_object() {
             "unexpected output: {}",
             result.output
         );
+
+        let result = registry
+            .execute(
+                &context,
+                "list_dir",
+                serde_json::json!({"path": null, "limit": null}),
+            )
+            .await
+            .expect("an omitted optional argument may be encoded as null");
+        assert!(
+            result.output.contains("note.txt"),
+            "unexpected output: {}",
+            result.output
+        );
     });
 }
