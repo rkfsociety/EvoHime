@@ -955,6 +955,11 @@ mod tests {
     fn tools_probe_fails_when_registry_is_empty() {
         let mut value = snapshot();
         value.tools.registered_tools = 0;
+        value.tools.active_tools = 0;
+        value.tools.available_tools = 0;
+        value.tools.degraded_tools = 0;
+        value.tools.retired_tools = 0;
+        value.tools.unavailable_tools.clear();
         let report = DoctorReport::from_snapshot(&value).unwrap();
         let tools_check = report
             .checks
