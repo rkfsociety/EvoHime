@@ -359,9 +359,7 @@ pub(super) async fn handle(state: Arc<Mutex<CoordinatorState>>, command: CoreCom
             expected_protocol_major,
             provider,
             approval_required,
-            registered_tools,
-            expected_tools,
-            unavailable_tools,
+            tools,
             detail_level,
             reply,
         } => {
@@ -454,11 +452,7 @@ pub(super) async fn handle(state: Arc<Mutex<CoordinatorState>>, command: CoreCom
                     provider,
                     recovery,
                     permissions,
-                    tools: crate::doctor::ToolsProbe {
-                        registered_tools,
-                        expected_tools,
-                        unavailable_tools,
-                    },
+                    tools,
                     scheduler,
                     codebase,
                 };

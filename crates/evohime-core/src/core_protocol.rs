@@ -1202,12 +1202,8 @@ pub enum CoreCommand {
         provider: crate::doctor::ProviderProbe,
         /// Требует ли активная операция явного approval.
         approval_required: bool,
-        /// Число зарегистрированных инструментов.
-        registered_tools: u32,
-        /// Ожидаемое число инструментов в актуальном registry.
-        expected_tools: u32,
-        /// Названия недоступных инструментов без чувствительных параметров.
-        unavailable_tools: Vec<String>,
+        /// Факты реестра инструментов: регистрация, доступность и зависимости.
+        tools: crate::doctor::ToolsProbe,
         /// Уровень детализации ограниченного отчёта.
         detail_level: crate::doctor::DetailLevel,
         /// Канал JSON-результата диагностики.
@@ -1234,12 +1230,8 @@ pub enum CoreCommand {
         provider: crate::doctor::ProviderProbe,
         /// Указывает, ожидает ли операция approval.
         approval_required: bool,
-        /// Текущее число зарегистрированных инструментов.
-        registered_tools: u32,
-        /// Ожидаемое число инструментов.
-        expected_tools: u32,
-        /// Имена недоступных инструментов.
-        unavailable_tools: Vec<String>,
+        /// Факты реестра инструментов для bounded snapshot.
+        tools: crate::doctor::ToolsProbe,
         /// Канал bounded/redacted snapshot или ошибки его формирования.
         reply: oneshot::Sender<Result<Vec<u8>, String>>,
     },

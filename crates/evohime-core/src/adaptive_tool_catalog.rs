@@ -129,7 +129,9 @@ pub fn build_projection(
 ) -> Result<ToolCatalogProjection, CatalogError> {
     let mut tools = Vec::new();
     for manifest in manifests {
-        if evohime_tool_runtime::RETIRED_TOOL_IDS.contains(&manifest.tool_id.as_str()) {
+        if !manifest.is_active()
+            || evohime_tool_runtime::RETIRED_TOOL_IDS.contains(&manifest.tool_id.as_str())
+        {
             continue;
         }
         let schema = serde_json::to_vec(&manifest.input_schema)
@@ -705,7 +707,10 @@ const CROSS_LINGUAL_PREFIXES: &[(&str, &[&str])] = &[
 mod tests {
     use super::*;
     use evohime_permissions::Permission;
-    use evohime_tool_runtime::{ApprovalMode, SideEffectClass, ToolOrigin, MANIFEST_KIND};
+    use evohime_tool_runtime::{
+        ApprovalMode, ExecutionRoute, HeadlessSupport, HostPlatform, NetworkAccess,
+        PlatformBackend, SideEffectClass, ToolLifecycle, ToolOrigin, MANIFEST_KIND,
+    };
 
     fn manifest(id: &str, description: &str) -> ToolManifest {
         ToolManifest {
@@ -722,6 +727,16 @@ mod tests {
             required_permissions: vec![Permission::FilesystemRead],
             approval: ApprovalMode::OnPermission,
             workspace_scope: "workspace".into(),
+            lifecycle: ToolLifecycle::Active,
+            execution_route: ExecutionRoute::Registry,
+            platforms: vec![evohime_tool_runtime::PlatformDeclaration {
+                platform: HostPlatform::Windows,
+                support: evohime_tool_runtime::PlatformSupport::Supported,
+            }],
+            platform_backend: PlatformBackend::Filesystem,
+            external_dependencies: vec![],
+            headless_support: HeadlessSupport::Full,
+            network_access: NetworkAccess::None,
             network_domains: vec![],
             secret_references: vec![],
             timeout_ms: 1000,

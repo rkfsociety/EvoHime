@@ -71,6 +71,15 @@ pub(crate) fn interpreter_ids() -> Vec<&'static str> {
     INTERPRETERS.iter().map(|spec| spec.id).collect()
 }
 
+/// Every executable candidate accepted by [`NAME`], used by availability
+/// diagnostics to report which interpreter families exist on this host.
+pub(crate) fn interpreter_candidates() -> Vec<&'static str> {
+    INTERPRETERS
+        .iter()
+        .flat_map(|spec| spec.candidates.iter().copied())
+        .collect()
+}
+
 #[derive(Deserialize)]
 struct Input {
     interpreter: String,

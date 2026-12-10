@@ -12,9 +12,7 @@ pub(super) async fn handle(state: Arc<Mutex<CoordinatorState>>, command: CoreCom
             expected_protocol_major,
             provider,
             approval_required,
-            registered_tools,
-            expected_tools,
-            unavailable_tools,
+            tools,
             reply,
         } => {
             let journal = state.lock().await.journal.clone();
@@ -28,6 +26,10 @@ pub(super) async fn handle(state: Arc<Mutex<CoordinatorState>>, command: CoreCom
                         }
                         None => (0, "NOT_CONFIGURED".to_owned()),
                     };
+                    let tools_ok = tools.registered_tools >= tools.expected_tools
+                        && tools.unavailable_tools.is_empty()
+                        && tools.degraded_tools == 0
+                        && tools.manifest_issues.is_empty();
                     let doctor = serde_json::json!({
                         "contract_version": 1,
                         "checks": [
@@ -36,7 +38,7 @@ pub(super) async fn handle(state: Arc<Mutex<CoordinatorState>>, command: CoreCom
                             {"id":"provider", "status": if provider.configured && provider.metadata_valid { "OK" } else { "WARN" }, "summary":"Состояние провайдера проверено", "action":"Проверь настройки провайдера"},
                             {"id":"recovery", "status": if recovery_state == "CLEAN" { "OK" } else { "WARN" }, "summary": &format!("Состояние recovery: {recovery_state}"), "action":"Проверь recovery state"},
                             {"id":"permissions", "status": if approval_required { "WARN" } else { "OK" }, "summary":"Политика разрешений проверена", "action":"Подтверди требуемое разрешение явно"},
-                            {"id":"tools", "status": if registered_tools >= expected_tools && unavailable_tools.is_empty() { "OK" } else { "WARN" }, "summary":"Каталог tools проверен", "action":"Проверь регистрацию tools"}
+                            {"id":"tools", "status": if tools_ok { "OK" } else { "WARN" }, "summary":"Каталог tools проверен", "action":"Проверь регистрацию и доступность tools"}
                         ]
                     });
                     let doctor_json = serde_json::to_vec(&doctor).map_err(|e| e.to_string())?;

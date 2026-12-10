@@ -1,6 +1,37 @@
 use super::*;
 
 impl IpcBridge {
+    /// Collects bounded tool-registry facts for Doctor and support snapshots.
+    ///
+    /// The probe distinguishes registration from actual availability: retired
+    /// ids stay registered, Core-gateway tools need the Core runtime, and
+    /// platform tools need their external programs.
+    fn tools_probe(&self, tools: &evohime_tool_runtime::ToolRegistry) -> crate::doctor::ToolsProbe {
+        let configured_mcp_servers = tools
+            .mcp_servers()
+            .list()
+            .iter()
+            .filter(|server| server.enabled && server.tools.iter().any(|tool| tool.enabled))
+            .count();
+        let environment = evohime_tool_runtime::AvailabilityEnvironment::probe(
+            true,
+            tools.kernel_host().is_some(),
+            configured_mcp_servers,
+        );
+        let diagnostics = evohime_tool_runtime::evaluate_registry(tools, &environment);
+        crate::doctor::ToolsProbe {
+            registered_tools: bounded_count(diagnostics.registered),
+            expected_tools: EXPECTED_TOOL_COUNT,
+            active_tools: bounded_count(diagnostics.active),
+            available_tools: bounded_count(diagnostics.available),
+            degraded_tools: bounded_count(diagnostics.degraded),
+            unavailable_tools: diagnostics.unavailable,
+            retired_tools: bounded_count(diagnostics.retired),
+            missing_dependencies: diagnostics.missing_dependencies,
+            manifest_issues: diagnostics.manifest_issues,
+        }
+    }
+
     pub(crate) async fn dispatch_run_doctor(
         &self,
         project_id: String,
@@ -18,12 +49,12 @@ impl IpcBridge {
             ),
             None => true,
         };
-        let (registered_tools, expected_tools, unavailable_tools) = match &self.tools {
-            Some(tools) => {
-                let names = tools.list();
-                (names.len() as u32, EXPECTED_TOOL_COUNT, Vec::new())
-            }
-            None => (0, EXPECTED_TOOL_COUNT, Vec::new()),
+        let tools_probe = match &self.tools {
+            Some(tools) => self.tools_probe(tools.as_ref()),
+            None => crate::doctor::ToolsProbe {
+                expected_tools: EXPECTED_TOOL_COUNT,
+                ..Default::default()
+            },
         };
         let detail_level = if detail_level == 1 {
             crate::doctor::DetailLevel::Detailed
@@ -38,9 +69,7 @@ impl IpcBridge {
                 expected_protocol_major: PROTOCOL_MAJOR,
                 provider: self.provider_probe(),
                 approval_required,
-                registered_tools,
-                expected_tools,
-                unavailable_tools,
+                tools: tools_probe,
                 detail_level,
                 reply,
             })
@@ -69,9 +98,12 @@ impl IpcBridge {
             ),
             None => true,
         };
-        let (registered_tools, expected_tools, unavailable_tools) = match &self.tools {
-            Some(tools) => (tools.list().len() as u32, EXPECTED_TOOL_COUNT, Vec::new()),
-            None => (0, EXPECTED_TOOL_COUNT, Vec::new()),
+        let tools_probe = match &self.tools {
+            Some(tools) => self.tools_probe(tools.as_ref()),
+            None => crate::doctor::ToolsProbe {
+                expected_tools: EXPECTED_TOOL_COUNT,
+                ..Default::default()
+            },
         };
         let (reply, response) = oneshot::channel();
         coordinator
@@ -85,9 +117,7 @@ impl IpcBridge {
                 expected_protocol_major: PROTOCOL_MAJOR,
                 provider: self.provider_probe(),
                 approval_required,
-                registered_tools,
-                expected_tools,
-                unavailable_tools,
+                tools: tools_probe,
                 reply,
             })
             .await
@@ -338,4 +368,9 @@ impl IpcBridge {
             .map_err(FrameError::Io)
             .map_err(IpcBridgeError::from)
     }
+}
+
+/// Converts a bounded registry count to the Doctor probe width.
+fn bounded_count(value: usize) -> u32 {
+    u32::try_from(value).unwrap_or(u32::MAX)
 }

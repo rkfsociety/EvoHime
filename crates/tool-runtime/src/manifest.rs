@@ -610,6 +610,183 @@ pub fn builtin_input_schema(tool_id: &str) -> Value {
     schema
 }
 
+/// Canonical output-schema envelope for builtin tools.
+///
+/// Every registered adapter returns [`crate::ToolResult`], which carries a
+/// bounded human-readable `output` plus a tool-specific `structured` object.
+/// The generic `{"type":"object"}` schema used to say nothing about that
+/// contract; this envelope names both fields and ties the text bound to the
+/// manifest's enforced output limit.
+pub fn builtin_output_schema(tool_id: &str, output_size_limit: u64) -> Value {
+    serde_json::json!({
+        "type": "object",
+        "title": "ToolResult",
+        "description": format!(
+            "Bounded result envelope for `{tool_id}`: `output` is the human-readable rendering and `structured` is the tool-specific JSON object."
+        ),
+        "properties": {
+            "output": {
+                "type": "string",
+                "maxLength": output_size_limit,
+                "description": "Human-readable result, bounded by the manifest output limit"
+            },
+            "structured": {
+                "type": "object",
+                "description": "Machine-readable tool-specific result; schema varies by tool"
+            }
+        },
+        "required": ["output", "structured"],
+        "additionalProperties": false
+    })
+}
+
+/// Host platform named by a tool manifest declaration.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[serde(rename_all = "snake_case")]
+pub enum HostPlatform {
+    /// Microsoft Windows.
+    Windows,
+    /// Linux.
+    Linux,
+    /// Apple macOS.
+    Macos,
+}
+
+/// Level of product support a tool declares for one host platform.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PlatformSupport {
+    /// Supported by the packaged desktop product or documented headless Core CLI.
+    Supported,
+    /// Supported only by the headless Core CLI, not by a desktop UI.
+    HeadlessOnly,
+    /// The Rust implementation is expected to work but the product does not
+    /// verify it; live availability must report a degraded state.
+    Unverified,
+    /// Not supported by the product on this platform.
+    Unsupported,
+}
+
+/// One host-platform support declaration.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct PlatformDeclaration {
+    /// Platform the declaration applies to.
+    pub platform: HostPlatform,
+    /// Product support level on that platform.
+    pub support: PlatformSupport,
+}
+
+/// Whether a tool remains usable without a desktop session.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum HeadlessSupport {
+    /// The tool works the same way in headless Core.
+    Full,
+    /// The tool works with documented limitations in headless Core.
+    #[default]
+    Limited,
+    /// The tool requires a desktop session.
+    Unsupported,
+}
+
+/// Where the registered implementation is actually executed.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ExecutionRoute {
+    /// The tool-runtime registry dispatcher owns the implementation.
+    #[default]
+    Registry,
+    /// Core intercepts the call before the registry and owns the effect.
+    CoreGateway,
+}
+
+/// Stable code for the platform integration point a tool depends on.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum PlatformBackend {
+    /// No platform integration beyond in-process computation.
+    #[default]
+    None,
+    /// Workspace file operations through the sandbox.
+    Filesystem,
+    /// Direct process execution without a shell.
+    Process,
+    /// Platform shell (`PowerShell` on Windows, `sh` on Unix).
+    PlatformShell,
+    /// Allow-listed script interpreters.
+    ScriptInterpreters,
+    /// Git command-line client.
+    GitCli,
+    /// Cargo command-line client.
+    CargoCli,
+    /// External archive command-line client.
+    ArchiveCli,
+    /// In-process ZIP/TAR extraction and inspection.
+    ArchiveInProcess,
+    /// HTTP client with SSRF policy.
+    HttpClient,
+    /// Configured MCP server call.
+    McpCall,
+    /// In-memory MCP server registry.
+    McpRegistry,
+    /// Windows application catalog and process launcher.
+    WindowsAppCatalog,
+    /// Core-owned analysis kernel host.
+    CoreKernelHost,
+    /// Core-owned workflow runtime.
+    CoreWorkflowRuntime,
+    /// Core-owned agent and Hive runtime.
+    CoreAgentRuntime,
+    /// Core-owned project memory store.
+    CoreMemoryStore,
+    /// Core-owned goal store.
+    CoreGoalStore,
+    /// Core-owned read-only SQLite boundary.
+    CoreSqliteBoundary,
+    /// Core-owned image runtime.
+    CoreImageRuntime,
+    /// Core-owned tool catalog and skill catalog.
+    CoreMetaCatalog,
+}
+
+/// Whether a tool can reach the network and how destinations are authorized.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum NetworkAccess {
+    /// The tool never performs network I/O.
+    #[default]
+    None,
+    /// Destinations are checked against the process-wide policy allow-list.
+    PolicyAllowlist,
+    /// Destinations come from user-configured MCP servers.
+    ConfiguredServers,
+    /// Destinations come from the configured model provider endpoint.
+    ProviderEndpoint,
+}
+
+/// Lifecycle state of a registered tool.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolLifecycle {
+    /// The tool is part of the active model catalog.
+    #[default]
+    Active,
+    /// The id stays registered only so old conversations fail closed with a
+    /// typed refusal; it must never be offered to the model.
+    Retired,
+}
+
+/// One external program a tool may need at execution time.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ExternalDependency {
+    /// Executable name resolved on `PATH`.
+    pub program: String,
+    /// Short purpose shown in diagnostics.
+    pub purpose: String,
+    /// Whether the tool still works without this program.
+    pub optional: bool,
+}
+
 /// Where the tool implementation comes from.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -655,7 +832,8 @@ pub struct ToolManifest {
     pub kind: String,
     /// Stable identifier used to select this tool.
     pub tool_id: String,
-    /// Version of the tool implementation.
+    /// Version of the tool interface. Builtin manifests use
+    /// [`crate::BUILTIN_TOOL_VERSION`].
     pub version: String,
     /// Display label for user-facing surfaces.
     pub display_name: String,
@@ -677,17 +855,57 @@ pub struct ToolManifest {
     pub approval: ApprovalMode,
     /// Workspace boundary applied to the tool.
     pub workspace_scope: String,
-    /// Network hosts the tool may contact.
+    /// Whether the tool is active or kept only for legacy refusal.
+    #[serde(default)]
+    pub lifecycle: ToolLifecycle,
+    /// Where the implementation is actually executed.
+    #[serde(default)]
+    pub execution_route: ExecutionRoute,
+    /// Declared product support per host operating system.
+    #[serde(default)]
+    pub platforms: Vec<PlatformDeclaration>,
+    /// Platform integration point the tool depends on.
+    #[serde(default)]
+    pub platform_backend: PlatformBackend,
+    /// External programs the tool may need at execution time.
+    #[serde(default)]
+    pub external_dependencies: Vec<ExternalDependency>,
+    /// Whether the tool remains usable in headless Core.
+    #[serde(default)]
+    pub headless_support: HeadlessSupport,
+    /// Network reach and destination authorization mode.
+    #[serde(default)]
+    pub network_access: NetworkAccess,
+    /// Fixed network hosts the tool may contact.
+    ///
+    /// Network tools whose destinations come from runtime policy, configured
+    /// MCP servers, or the provider endpoint leave this empty and declare the
+    /// mode in [`NetworkAccess`] instead; an empty list never means "no
+    /// network" when `network_access` is not `None`.
     pub network_domains: Vec<String>,
-    /// Secret identifiers the tool is allowed to reference.
+    /// Secret identifiers the tool may reference.
+    ///
+    /// Provider credentials resolved by Core are not tool-level secrets and do
+    /// not appear here; an empty list means the tool itself references no
+    /// configured secret id.
     pub secret_references: Vec<String>,
     /// Maximum call duration in milliseconds.
     pub timeout_ms: u64,
-    /// Maximum output size in bytes.
+    /// Maximum bytes emitted in each result representation.
+    ///
+    /// The registry truncates `ToolResult.output` and replaces an oversized
+    /// serialized `structured` value with a bounded marker, so this value is an
+    /// enforced per-field bound rather than an advisory hint.
     pub output_size_limit: u64,
-    /// Retry behavior category for the implementation.
+    /// Retry behaviour category: `idempotent` (safe to repeat), `bounded`
+    /// (read-only but expensive or externally variable), or `never` (mutating,
+    /// destructive, or retired).
     pub retry_class: String,
-    /// Whether the implementation accepts cancellation.
+    /// Whether the implementation observes the registry cancellation token.
+    ///
+    /// A tool that only stops because its future is dropped is not counted as
+    /// cooperative: in-process or blocking work may continue after the caller
+    /// has already received a cancellation error.
     pub supports_cancellation: bool,
     /// Origin category of the implementation.
     pub origin: ToolOrigin,
@@ -721,6 +939,15 @@ pub enum ManifestError {
     /// Timeout or maximum output size is zero.
     #[error("invalid timeout or output limit")]
     InvalidLimits,
+    /// A host platform is declared more than once.
+    #[error("duplicate platform declaration")]
+    DuplicatePlatform,
+    /// A retired tool declares an effect it can still perform.
+    #[error("retired tools must be read-only")]
+    RetiredToolHasEffect,
+    /// An external dependency entry is empty or duplicated.
+    #[error("invalid external dependency")]
+    InvalidDependency,
 }
 
 impl ToolManifest {
@@ -735,6 +962,9 @@ impl ToolManifest {
             ("provider_identity", &self.provider_identity),
             ("compatible_core", &self.compatible_core),
             ("protocol_version", &self.protocol_version),
+            ("capability_class", &self.capability_class),
+            ("workspace_scope", &self.workspace_scope),
+            ("retry_class", &self.retry_class),
         ] {
             if v.trim().is_empty() {
                 return Err(ManifestError::EmptyField(n));
@@ -754,7 +984,56 @@ impl ToolManifest {
         if self.timeout_ms == 0 || self.output_size_limit == 0 {
             return Err(ManifestError::InvalidLimits);
         }
+        let mut seen = std::collections::BTreeSet::new();
+        for declaration in &self.platforms {
+            if !seen.insert(declaration.platform) {
+                return Err(ManifestError::DuplicatePlatform);
+            }
+        }
+        let mut programs = std::collections::BTreeSet::new();
+        for dependency in &self.external_dependencies {
+            if dependency.program.trim().is_empty() || dependency.purpose.trim().is_empty() {
+                return Err(ManifestError::InvalidDependency);
+            }
+            if !programs.insert(dependency.program.as_str()) {
+                return Err(ManifestError::InvalidDependency);
+            }
+        }
+        if self.lifecycle == ToolLifecycle::Retired && self.side_effect != SideEffectClass::ReadOnly
+        {
+            return Err(ManifestError::RetiredToolHasEffect);
+        }
         Ok(())
+    }
+
+    /// Returns the declared network mode, with a compatibility fallback for
+    /// older manifests that listed fixed domains without the additive field.
+    pub fn effective_network_access(&self) -> NetworkAccess {
+        if self.network_access == NetworkAccess::None && !self.network_domains.is_empty() {
+            NetworkAccess::PolicyAllowlist
+        } else {
+            self.network_access
+        }
+    }
+
+    /// Returns whether the manifest declares product support on `platform`.
+    ///
+    /// `HeadlessOnly` counts as supported because the packaged Linux surface is
+    /// the headless Core CLI; callers that need desktop support must inspect
+    /// [`PlatformSupport`] themselves.
+    pub fn supports_platform(&self, platform: HostPlatform) -> bool {
+        self.platforms.iter().any(|declaration| {
+            declaration.platform == platform
+                && matches!(
+                    declaration.support,
+                    PlatformSupport::Supported | PlatformSupport::HeadlessOnly
+                )
+        })
+    }
+
+    /// Returns whether this tool may be offered to the model.
+    pub fn is_active(&self) -> bool {
+        self.lifecycle == ToolLifecycle::Active
     }
 
     /// Serializes this manifest to JSON bytes.
@@ -788,11 +1067,27 @@ mod tests {
             required_permissions: vec![Permission::FilesystemRead],
             approval: ApprovalMode::OnPermission,
             workspace_scope: "workspace".into(),
+            lifecycle: ToolLifecycle::Active,
+            execution_route: ExecutionRoute::Registry,
+            platforms: vec![
+                PlatformDeclaration {
+                    platform: HostPlatform::Windows,
+                    support: PlatformSupport::Supported,
+                },
+                PlatformDeclaration {
+                    platform: HostPlatform::Linux,
+                    support: PlatformSupport::HeadlessOnly,
+                },
+            ],
+            platform_backend: PlatformBackend::Filesystem,
+            external_dependencies: vec![],
+            headless_support: HeadlessSupport::Full,
+            network_access: NetworkAccess::None,
             network_domains: vec![],
             secret_references: vec![],
             timeout_ms: 1000,
             output_size_limit: 1024,
-            retry_class: "none".into(),
+            retry_class: "idempotent".into(),
             supports_cancellation: true,
             origin: ToolOrigin::Builtin,
             source_reference: "builtin".into(),
@@ -1289,5 +1584,102 @@ mod tests {
             schema["properties"].get("context_lines").is_none(),
             "logs_grep must not advertise ignored context_lines parameter"
         );
+    }
+
+    #[test]
+    fn output_envelope_names_both_tool_result_fields_and_the_bound() {
+        let schema = builtin_output_schema("read", 4096);
+        assert_eq!(schema["type"], "object");
+        assert_eq!(
+            schema["required"],
+            serde_json::json!(["output", "structured"])
+        );
+        assert_eq!(schema["properties"]["output"]["type"], "string");
+        assert_eq!(schema["properties"]["output"]["maxLength"], 4096);
+        assert_eq!(schema["properties"]["structured"]["type"], "object");
+        assert_eq!(schema["additionalProperties"], false);
+        assert!(schema["description"]
+            .as_str()
+            .is_some_and(|description| description.contains("read")));
+    }
+
+    #[test]
+    fn added_manifest_fields_keep_old_json_readable_with_defaults() {
+        // Older catalog records and receipts contain manifests without the
+        // platform/lifecycle additions. Deserialization must stay additive.
+        let mut value = serde_json::to_value(manifest()).expect("manifest json");
+        let object = value.as_object_mut().expect("manifest object");
+        for field in [
+            "lifecycle",
+            "execution_route",
+            "platforms",
+            "platform_backend",
+            "external_dependencies",
+            "headless_support",
+            "network_access",
+        ] {
+            object.remove(field);
+        }
+        let restored: ToolManifest = serde_json::from_value(value).expect("old manifest shape");
+        assert_eq!(restored.lifecycle, ToolLifecycle::Active);
+        assert_eq!(restored.execution_route, ExecutionRoute::Registry);
+        assert!(restored.platforms.is_empty());
+        assert_eq!(restored.platform_backend, PlatformBackend::None);
+        assert!(restored.external_dependencies.is_empty());
+        assert_eq!(restored.network_access, NetworkAccess::None);
+        assert!(restored.is_active());
+    }
+
+    #[test]
+    fn platform_declarations_are_unique_and_retired_tools_are_read_only() {
+        let mut value = manifest();
+        value.platforms.push(PlatformDeclaration {
+            platform: HostPlatform::Windows,
+            support: PlatformSupport::Supported,
+        });
+        assert_eq!(value.validate(), Err(ManifestError::DuplicatePlatform));
+
+        let mut retired = manifest();
+        retired.lifecycle = ToolLifecycle::Retired;
+        retired.side_effect = SideEffectClass::Mutating;
+        assert_eq!(retired.validate(), Err(ManifestError::RetiredToolHasEffect));
+    }
+
+    #[test]
+    fn fixed_domains_keep_old_manifests_readable_as_policy_allowlists() {
+        let mut value = manifest();
+        value.network_domains = vec!["example.com".into()];
+        assert_eq!(
+            value.effective_network_access(),
+            NetworkAccess::PolicyAllowlist
+        );
+        value.network_access = NetworkAccess::ConfiguredServers;
+        assert_eq!(
+            value.effective_network_access(),
+            NetworkAccess::ConfiguredServers
+        );
+        value.validate().expect("declared network mode is valid");
+    }
+
+    #[test]
+    fn platform_support_distinguishes_desktop_and_headless() {
+        let mut value = manifest();
+        value.platforms = vec![
+            PlatformDeclaration {
+                platform: HostPlatform::Windows,
+                support: PlatformSupport::Supported,
+            },
+            PlatformDeclaration {
+                platform: HostPlatform::Linux,
+                support: PlatformSupport::HeadlessOnly,
+            },
+            PlatformDeclaration {
+                platform: HostPlatform::Macos,
+                support: PlatformSupport::Unsupported,
+            },
+        ];
+        assert!(value.supports_platform(HostPlatform::Windows));
+        assert!(value.supports_platform(HostPlatform::Linux));
+        assert!(!value.supports_platform(HostPlatform::Macos));
     }
 }

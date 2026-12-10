@@ -1649,16 +1649,12 @@ mod tests {
         let mut content_outputs = 0_usize;
         let mut previous_result_pointer = false;
         while let Ok(event) = receiver.try_recv() {
-            match event {
-                CoreEvent::ToolOutput { output, .. } => {
-                    if output.contains("предыдущий результат получен на шаг")
-                    {
-                        previous_result_pointer = true;
-                    } else if output.contains("alpha") {
-                        content_outputs += 1;
-                    }
+            if let CoreEvent::ToolOutput { output, .. } = event {
+                if output.contains("предыдущий результат получен на шаг") {
+                    previous_result_pointer = true;
+                } else if output.contains("alpha") {
+                    content_outputs += 1;
                 }
-                _ => {}
             }
         }
         // Only the first read returns file content; the identical re-read is
@@ -1755,10 +1751,10 @@ mod tests {
                 CoreEvent::ToolStarted { tool_name, .. } if tool_name == "read" => {
                     successful_reads += 1;
                 }
-                CoreEvent::ToolOutput { output, .. } => {
-                    if output.contains("уже прочитан в текущей задаче") {
-                        no_progress_reject = true;
-                    }
+                CoreEvent::ToolOutput { output, .. }
+                    if output.contains("уже прочитан в текущей задаче") =>
+                {
+                    no_progress_reject = true;
                 }
                 _ => {}
             }

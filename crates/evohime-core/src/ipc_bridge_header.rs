@@ -31,10 +31,11 @@ use tokio::sync::{mpsc, oneshot};
 /// Major version of the authenticated desktop IPC protocol.
 const PROTOCOL_MAJOR: u32 = 1;
 /// Number of tools `ToolRegistry::bootstrap()` is expected to register.
-/// Used only as a Doctor health signal (fewer than expected => Warn), never
-/// to gate functionality. Kept equal to `BUILTIN_TOOL_COUNT` from
-/// `evohime-tool-runtime`, which is asserted against the real bootstrap
-/// result by a registry test.
+/// Used as a Doctor surface signal (fewer than expected => Warn), never to gate
+/// functionality. It includes six retired browser-session ids that stay
+/// registered only for legacy refusal. Kept equal to `BUILTIN_TOOL_COUNT` from
+/// `evohime-tool-runtime`, which is asserted against the real bootstrap result
+/// by registry tests.
 const EXPECTED_TOOL_COUNT: u32 = evohime_tool_runtime::BUILTIN_TOOL_COUNT as u32;
 /// Minor version of the authenticated desktop IPC protocol.
 const PROTOCOL_MINOR: u32 = 0;

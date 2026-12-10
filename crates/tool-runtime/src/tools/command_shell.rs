@@ -80,6 +80,11 @@ const PLATFORM_SHELL: ShellSpec = ShellSpec {
     script_extension: "sh",
 };
 
+/// Executable candidates for the current platform shell, in priority order.
+pub(crate) fn platform_shell_candidates() -> &'static [&'static str] {
+    PLATFORM_SHELL.candidates
+}
+
 // PowerShell writes non-ASCII output in the console code page, reports exit
 // code 0 even when the last command failed, renders errors with ANSI escapes
 // and draws progress bars on stderr. The prologue and epilogue align it with

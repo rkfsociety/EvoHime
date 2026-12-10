@@ -9,39 +9,43 @@ use evohime_permissions::Permission;
 use serde_json::Value;
 use std::time::Duration;
 
+/// Retired ids perform no effect, so they must not ask the user for an
+/// approval before returning the typed `legacy_disabled` refusal.
+const RETIRED_PERMISSIONS: &[Permission] = &[];
+
 pub const NAVIGATE_NAME: &str = "browser_session_navigate";
 pub const NAVIGATE_DESCRIPTION: &str =
     "Navigate the task's persistent browser tab to a URL (CDP session reuse)";
-pub const NAVIGATE_PERMISSIONS: &[Permission] = &[Permission::BrowserAccess];
+pub const NAVIGATE_PERMISSIONS: &[Permission] = RETIRED_PERMISSIONS;
 pub const NAVIGATE_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub const READ_NAME: &str = "browser_session_read";
 pub const READ_DESCRIPTION: &str =
     "Read the current page of the task's browser tab without re-navigating";
-pub const READ_PERMISSIONS: &[Permission] = &[Permission::BrowserAccess];
+pub const READ_PERMISSIONS: &[Permission] = RETIRED_PERMISSIONS;
 pub const READ_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub const CLICK_NAME: &str = "browser_session_click";
 pub const CLICK_DESCRIPTION: &str =
     "Click a CSS selector in the task's browser tab and report the resulting page";
-pub const CLICK_PERMISSIONS: &[Permission] = &[Permission::BrowserAccess];
+pub const CLICK_PERMISSIONS: &[Permission] = RETIRED_PERMISSIONS;
 pub const CLICK_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub const SCREENSHOT_NAME: &str = "browser_session_screenshot";
 pub const SCREENSHOT_DESCRIPTION: &str =
     "Save a PNG screenshot of the task's browser tab into the workspace";
-pub const SCREENSHOT_PERMISSIONS: &[Permission] = &[Permission::BrowserAccess];
+pub const SCREENSHOT_PERMISSIONS: &[Permission] = RETIRED_PERMISSIONS;
 pub const SCREENSHOT_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub const TYPE_NAME: &str = "browser_session_type";
 pub const TYPE_DESCRIPTION: &str =
     "Type text into a CSS selector in the task's browser tab (input/change dispatched)";
-pub const TYPE_PERMISSIONS: &[Permission] = &[Permission::BrowserAccess];
+pub const TYPE_PERMISSIONS: &[Permission] = RETIRED_PERMISSIONS;
 pub const TYPE_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub const CLOSE_NAME: &str = "browser_session_close";
 pub const CLOSE_DESCRIPTION: &str = "Close the task's persistent browser tab";
-pub const CLOSE_PERMISSIONS: &[Permission] = &[Permission::BrowserAccess];
+pub const CLOSE_PERMISSIONS: &[Permission] = RETIRED_PERMISSIONS;
 
 /// Identifiers of the retired raw-CDP browser tools.
 ///

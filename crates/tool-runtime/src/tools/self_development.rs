@@ -654,7 +654,7 @@ pub const GIT_COMMIT_NAME: &str = TOOL_GIT_COMMIT;
 /// Tool id for the guarded workspace push operation.
 pub const GIT_PUSH_NAME: &str = TOOL_GIT_PUSH;
 /// Capability label exposed by each Self-Tool manifest.
-pub const CAPABILITY_CLASS: &str = SELF_DEVELOPMENT_CAPABILITY;
+pub const CAPABILITY_CLASS: &str = "self_development";
 /// Permission for self-workspace reads.
 pub const READ_PERMISSIONS: &[Permission] = &[Permission::FilesystemRead];
 /// Permission for self-workspace writes.

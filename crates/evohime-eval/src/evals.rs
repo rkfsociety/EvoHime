@@ -1526,7 +1526,13 @@ mod ui_truthfulness {
             tools: evohime_core::doctor::ToolsProbe {
                 registered_tools: 12,
                 expected_tools: 12,
+                active_tools: 12,
+                available_tools: 12,
+                degraded_tools: 0,
                 unavailable_tools: Vec::new(),
+                retired_tools: 0,
+                missing_dependencies: Vec::new(),
+                manifest_issues: Vec::new(),
             },
             scheduler: evohime_core::doctor::SchedulerProbe {
                 heartbeat_label: "core-heartbeat".into(),

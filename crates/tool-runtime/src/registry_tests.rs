@@ -1783,3 +1783,276 @@ fn retired_browser_tools_stay_registered_for_legacy_refusal() {
         );
     }
 }
+
+#[test]
+fn bootstrap_registers_every_declared_id_exactly_once() {
+    let registry = ToolRegistry::bootstrap();
+    assert_eq!(registry.registration_count(), crate::BUILTIN_TOOL_COUNT);
+    assert_eq!(
+        registry.list().len(),
+        registry.registration_count(),
+        "a replaced registration would make the bootstrap surface smaller than its declaration count"
+    );
+}
+
+#[test]
+fn builtin_manifests_declare_platforms_routes_and_result_envelopes() {
+    let registry = ToolRegistry::bootstrap();
+    for manifest in registry.manifests() {
+        assert!(
+            !manifest.platforms.is_empty(),
+            "{} declares no host platforms",
+            manifest.tool_id
+        );
+        assert!(
+            manifest.supports_platform(crate::HostPlatform::Windows),
+            "{} must declare Windows support",
+            manifest.tool_id
+        );
+        assert!(
+            !manifest.supports_platform(crate::HostPlatform::Macos),
+            "{} must not claim unsupported macOS support",
+            manifest.tool_id
+        );
+        if !manifest.tool_id.starts_with("app_") {
+            let linux_declared = manifest.platforms.iter().any(|declaration| {
+                declaration.platform == crate::HostPlatform::Linux
+                    && !matches!(declaration.support, crate::PlatformSupport::Unsupported)
+            });
+            assert!(
+                linux_declared,
+                "{} must declare Linux headless or unverified support",
+                manifest.tool_id
+            );
+        }
+        assert_eq!(
+            manifest.output_schema["properties"]["output"]["maxLength"],
+            serde_json::json!(manifest.output_size_limit),
+            "{} output schema must name the enforced bound",
+            manifest.tool_id
+        );
+        assert_eq!(
+            manifest.output_schema["required"],
+            serde_json::json!(["output", "structured"]),
+            "{} output schema must describe the ToolResult envelope",
+            manifest.tool_id
+        );
+        assert!(
+            manifest
+                .capability_class
+                .chars()
+                .all(|character| character.is_ascii_lowercase() || character == '_'),
+            "{} capability class must be a stable snake_case token, got {}",
+            manifest.tool_id,
+            manifest.capability_class
+        );
+    }
+}
+
+#[test]
+fn builtin_side_effect_and_retry_classifications_are_consistent() {
+    let registry = ToolRegistry::bootstrap();
+    for manifest in registry.manifests() {
+        let has_write_permission = manifest.required_permissions.iter().any(|permission| {
+            matches!(
+                permission,
+                evohime_permissions::Permission::FilesystemWrite
+                    | evohime_permissions::Permission::ShellExecute
+                    | evohime_permissions::Permission::ScriptExecute
+                    | evohime_permissions::Permission::GitWrite
+            )
+        });
+        if manifest.side_effect == crate::SideEffectClass::ReadOnly {
+            assert!(
+                !has_write_permission,
+                "{} is read-only but requires a write permission",
+                manifest.tool_id
+            );
+        }
+        if manifest.retry_class == "idempotent" {
+            assert_eq!(
+                manifest.side_effect,
+                crate::SideEffectClass::ReadOnly,
+                "{} claims safe retry for a non-read-only effect",
+                manifest.tool_id
+            );
+        }
+        if manifest.lifecycle == crate::ToolLifecycle::Retired {
+            assert_eq!(
+                manifest.side_effect,
+                crate::SideEffectClass::ReadOnly,
+                "{} is retired but declares an effect",
+                manifest.tool_id
+            );
+            assert!(
+                manifest.required_permissions.is_empty(),
+                "{} is retired but still asks for permissions",
+                manifest.tool_id
+            );
+            assert!(
+                crate::RETIRED_TOOL_IDS.contains(&manifest.tool_id.as_str()),
+                "{} is retired outside the declared legacy list",
+                manifest.tool_id
+            );
+        }
+        if manifest.side_effect == crate::SideEffectClass::Network {
+            assert_ne!(
+                manifest.network_access,
+                crate::NetworkAccess::None,
+                "{} performs network I/O without declaring its access mode",
+                manifest.tool_id
+            );
+        }
+    }
+}
+
+#[test]
+fn network_tools_declare_how_destinations_are_authorized() {
+    let registry = ToolRegistry::bootstrap();
+    for (name, expected) in [
+        ("web_fetch", crate::NetworkAccess::PolicyAllowlist),
+        ("browser_open_page", crate::NetworkAccess::PolicyAllowlist),
+        ("browser_extract", crate::NetworkAccess::PolicyAllowlist),
+        ("mcp_call", crate::NetworkAccess::ConfiguredServers),
+        ("image_generate", crate::NetworkAccess::ProviderEndpoint),
+        ("mcp_discover", crate::NetworkAccess::None),
+        ("read", crate::NetworkAccess::None),
+    ] {
+        let manifest = registry.manifest_for(name).expect("manifest exists");
+        assert_eq!(manifest.network_access, expected, "{name}");
+        assert!(
+            manifest.network_domains.is_empty(),
+            "{name} has no fixed domains; policy owns the destination"
+        );
+    }
+}
+
+#[test]
+fn registry_diagnostics_separate_available_degraded_and_retired_tools() {
+    let registry = ToolRegistry::bootstrap();
+    let mut environment =
+        crate::AvailabilityEnvironment::for_platform(crate::HostPlatform::Windows, false)
+            .with_programs(&[
+                "git",
+                "cargo",
+                "tar",
+                "zip",
+                "unzip",
+                "rg",
+                "pwsh",
+                "powershell",
+                "sh",
+                "python",
+                "python3",
+                "py",
+                "node",
+            ]);
+    environment.kernel_host = false;
+    let diagnostics = crate::evaluate_registry(&registry, &environment);
+
+    assert_eq!(diagnostics.registered, crate::BUILTIN_TOOL_COUNT);
+    assert_eq!(diagnostics.retired, crate::RETIRED_TOOL_IDS.len());
+    assert_eq!(
+        diagnostics.active + diagnostics.retired,
+        diagnostics.registered,
+        "every registered id must be active or explicitly retired"
+    );
+    assert!(
+        diagnostics.unavailable.contains(&"run_analysis".to_owned()),
+        "missing kernel host must surface as an unavailable tool"
+    );
+    assert!(
+        !diagnostics
+            .unavailable
+            .iter()
+            .any(|tool| crate::RETIRED_TOOL_IDS.contains(&tool.as_str())),
+        "retired ids must not be reported as unavailable active tools"
+    );
+    assert!(diagnostics
+        .tools
+        .iter()
+        .find(|tool| tool.tool_id == "browser_session_read")
+        .is_some_and(|tool| tool.status == crate::ToolAvailabilityStatus::Retired));
+}
+
+#[test]
+fn registry_diagnostics_mark_core_gateway_tools_unavailable_outside_core() {
+    let registry = ToolRegistry::bootstrap();
+    let mut environment =
+        crate::AvailabilityEnvironment::for_platform(crate::HostPlatform::Linux, true)
+            .with_programs(&["git", "cargo", "tar", "unzip", "sh"]);
+    environment.core_gateway = false;
+    let diagnostics = crate::evaluate_registry(&registry, &environment);
+    for tool in [
+        "sqlite_query",
+        "tool_search",
+        "memory_search",
+        "workflow_start",
+    ] {
+        assert!(
+            diagnostics.unavailable.contains(&tool.to_owned()),
+            "{tool} must be unavailable without the Core gateway"
+        );
+    }
+    assert!(
+        !diagnostics.unavailable.contains(&"read".to_owned()),
+        "registry-owned tools remain available outside the Core gateway"
+    );
+}
+
+#[test]
+fn builtin_execution_routes_match_the_declared_core_gateway_surface() {
+    let registry = ToolRegistry::bootstrap();
+    let mut declared = CORE_GATEWAY_TOOLS.to_vec();
+    declared.sort_unstable();
+    let mut registered = registry
+        .manifests()
+        .into_iter()
+        .filter(|manifest| manifest.execution_route == crate::ExecutionRoute::CoreGateway)
+        .map(|manifest| manifest.tool_id)
+        .collect::<Vec<_>>();
+    registered.sort_unstable();
+    assert_eq!(registered, declared);
+
+    let mut retired = registry
+        .manifests()
+        .into_iter()
+        .filter(|manifest| manifest.lifecycle == crate::ToolLifecycle::Retired)
+        .map(|manifest| manifest.tool_id)
+        .collect::<Vec<_>>();
+    retired.sort_unstable();
+    let mut expected_retired = crate::RETIRED_TOOL_IDS
+        .iter()
+        .map(|id| (*id).to_string())
+        .collect::<Vec<_>>();
+    expected_retired.sort_unstable();
+    assert_eq!(retired, expected_retired);
+}
+
+#[test]
+fn result_bound_truncates_output_and_structured_representations() {
+    let result = ToolResult {
+        output: "x".repeat(4_096),
+        structured: serde_json::json!({"payload": "y".repeat(4_096)}),
+    };
+    let bounded = bound_tool_result(result, 128);
+    assert!(bounded.output.len() <= 128, "{}", bounded.output.len());
+    assert!(bounded.output.contains("truncated"));
+    assert_eq!(bounded.structured["truncated"], true);
+    let structured_len = serde_json::to_vec(&bounded.structured)
+        .expect("structured json")
+        .len();
+    assert!(structured_len <= 128, "{structured_len}");
+}
+
+#[test]
+fn result_bound_keeps_utf8_boundaries() {
+    let result = ToolResult {
+        output: "я".repeat(100),
+        structured: serde_json::json!({}),
+    };
+    let bounded = bound_tool_result(result, 101);
+    assert!(bounded.output.is_char_boundary(bounded.output.len()));
+    assert!(bounded.output.len() <= 101);
+    assert!(bounded.output.contains("truncated"));
+}

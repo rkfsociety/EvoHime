@@ -146,62 +146,515 @@ pub struct ToolDefinition {
     pub timeout: Duration,
 }
 
+/// Version of the builtin tool interface. Bump only when a builtin manifest
+/// changes incompatibly; additive manifest fields keep this at `1.0.0`.
+pub const BUILTIN_TOOL_VERSION: &str = "1.0.0";
+
+/// Default upper bound for a builtin tool result representation.
+pub const DEFAULT_TOOL_RESULT_BYTES: u64 = 512 * 1024;
+
+/// Tools whose effect is owned by Core before the registry dispatcher runs.
+///
+/// Their registry adapters deliberately fail closed; Core intercepts the call,
+/// validates authority, and executes the real effect. The list is asserted
+/// against every registered manifest so a new stub cannot silently claim to be
+/// registry-executable.
+const CORE_GATEWAY_TOOLS: &[&str] = &[
+    tools::sqlite_inspect::NAME,
+    tools::sqlite_inspect::SCHEMA_NAME,
+    tools::sqlite_inspect::QUERY_NAME,
+    tools::meta::SEARCH_NAME,
+    tools::meta::DESCRIBE_NAME,
+    tools::meta::SKILL_LOAD_NAME,
+    tools::agent::NAME,
+    tools::agent::HIVE_DELEGATE_NAME,
+    tools::agent::HIVE_REGISTER_ROLE_NAME,
+    tools::memory::NAME,
+    tools::goal::CREATE_NAME,
+    tools::goal::NAME,
+    tools::image_generation::NAME,
+    tools::workflow::CATALOG_NAME,
+    tools::workflow::START_NAME,
+    tools::workflow::STATUS_NAME,
+    tools::workflow::CANCEL_NAME,
+];
+
+/// Tools whose implementation receives the registry cancellation token.
+///
+/// Process-owning adapters that terminate a child on future drop are recorded
+/// separately by their implementation; the manifest boolean means cooperative
+/// cancellation, so it stays false for them.
+const COOPERATIVE_CANCELLATION_TOOLS: &[&str] = &[
+    tools::shell::NAME,
+    tools::command_shell::NAME,
+    tools::script::NAME,
+    tools::sqlite_inspect::NAME,
+    tools::sqlite_inspect::SCHEMA_NAME,
+    tools::sqlite_inspect::QUERY_NAME,
+    tools::image_generation::NAME,
+];
+
+/// Returns whether a name belongs to the retired browser-session surface.
+fn is_retired_tool(name: &str) -> bool {
+    tools::browser_session::RETIRED_NAMES.contains(&name)
+}
+
+/// Returns the declared lifecycle of a builtin tool.
+fn builtin_lifecycle(name: &str) -> crate::ToolLifecycle {
+    if is_retired_tool(name) {
+        crate::ToolLifecycle::Retired
+    } else {
+        crate::ToolLifecycle::Active
+    }
+}
+
+/// Returns where a builtin tool is actually executed.
+fn builtin_execution_route(name: &str) -> crate::ExecutionRoute {
+    if CORE_GATEWAY_TOOLS.contains(&name) {
+        crate::ExecutionRoute::CoreGateway
+    } else {
+        crate::ExecutionRoute::Registry
+    }
+}
+
+/// Returns the stable capability family declared for a builtin tool.
+fn builtin_capability_class(name: &str) -> &'static str {
+    if name == tools::analysis::NAME {
+        "local_computation"
+    } else if name == tools::image_generation::NAME {
+        "image_generation"
+    } else if name.starts_with(tools::self_development::TOOL_PREFIX) {
+        tools::self_development::CAPABILITY_CLASS
+    } else if crate::developer_utilities::ALL_NAMES.contains(&name) {
+        "local_computation"
+    } else if is_retired_tool(name) {
+        "retired"
+    } else if matches!(name, tools::shell::NAME | tools::command_shell::NAME) {
+        "process_execution"
+    } else if name == tools::script::NAME {
+        "script_execution"
+    } else if matches!(name, tools::meta::SEARCH_NAME | tools::meta::DESCRIBE_NAME) {
+        "tool_catalog"
+    } else if name == tools::meta::SKILL_LOAD_NAME {
+        "skill"
+    } else if matches!(
+        name,
+        tools::http::NAME | tools::browser::OPEN_NAME | tools::browser::EXTRACT_NAME
+    ) {
+        "network"
+    } else if matches!(name, tools::mcp::NAME | tools::mcp::DISCOVER_NAME) {
+        "mcp"
+    } else if name.starts_with("sqlite_") {
+        "database"
+    } else if name.starts_with("logs_") {
+        "diagnostics"
+    } else if name.starts_with("app_") {
+        "desktop_apps"
+    } else if name.starts_with("git_") {
+        "git"
+    } else if name.starts_with("cargo_") {
+        "build"
+    } else if name.starts_with("archive_") {
+        "archive"
+    } else if name.starts_with("goal_") {
+        "goal"
+    } else if name == tools::memory::NAME {
+        "memory"
+    } else if name.starts_with("workflow_") {
+        "orchestration"
+    } else if name == tools::agent::NAME
+        || name == tools::agent::HIVE_DELEGATE_NAME
+        || name == tools::agent::HIVE_REGISTER_ROLE_NAME
+    {
+        "agent_orchestration"
+    } else {
+        "filesystem"
+    }
+}
+
+/// Returns the broad effect class declared for a builtin tool.
+fn builtin_side_effect(name: &str) -> crate::SideEffectClass {
+    if is_retired_tool(name) {
+        return crate::SideEffectClass::ReadOnly;
+    }
+    if matches!(
+        name,
+        "file_delete"
+            | "git_reset"
+            | "git_stash_drop"
+            | "git_stash_pop"
+            | "git_branch_delete"
+            | "git_tag_delete"
+            | "git_remote_remove"
+            | "git_worktree_remove"
+    ) {
+        return crate::SideEffectClass::Destructive;
+    }
+    if matches!(
+        name,
+        tools::http::NAME
+            | tools::browser::OPEN_NAME
+            | tools::browser::EXTRACT_NAME
+            | tools::mcp::NAME
+            | tools::image_generation::NAME
+    ) {
+        return crate::SideEffectClass::Network;
+    }
+    if matches!(
+        name,
+        tools::write::NAME
+            | tools::patch::NAME
+            | "file_move"
+            | "file_copy"
+            | "mkdir"
+            | tools::shell::NAME
+            | tools::command_shell::NAME
+            | tools::script::NAME
+            | "git_commit"
+            | "git_pull"
+            | "git_push"
+            | "git_branch_create"
+            | "git_branch_switch"
+            | "git_merge"
+            | "git_revert"
+            | "git_cherry_pick"
+            | "git_rebase"
+            | "git_tag_create"
+            | "git_stash_push"
+            | "git_stash_apply"
+            | "git_remote_add"
+            | "git_worktree_create"
+            | "cargo_build"
+            | "cargo_test"
+            | "cargo_fmt"
+            | "cargo_clippy"
+            | "cargo_check"
+            | "archive_create"
+            | "archive_extract"
+            | "app_open"
+            | "eva_workspace_write_file"
+            | "eva_workspace_run_command"
+            | "eva_workspace_git_commit"
+            | "eva_workspace_git_push"
+            | "goal_create"
+            | "goal_verify"
+            | "workflow_start"
+            | "workflow_cancel"
+            | "hive_delegate_agent"
+            | "hive_register_role"
+    ) {
+        return crate::SideEffectClass::Mutating;
+    }
+    crate::SideEffectClass::ReadOnly
+}
+
+/// Returns whether re-invoking the tool is safe, bounded, or forbidden.
+fn builtin_retry_class(name: &str) -> &'static str {
+    if is_retired_tool(name) {
+        return "never";
+    }
+    match builtin_side_effect(name) {
+        crate::SideEffectClass::ReadOnly => {
+            if matches!(
+                name,
+                tools::http::NAME
+                    | tools::browser::OPEN_NAME
+                    | tools::browser::EXTRACT_NAME
+                    | tools::analysis::NAME
+                    | tools::agent::NAME
+            ) {
+                "bounded"
+            } else {
+                "idempotent"
+            }
+        }
+        _ => "never",
+    }
+}
+
+/// Returns whether the implementation cooperatively observes cancellation.
+fn builtin_supports_cancellation(name: &str) -> bool {
+    COOPERATIVE_CANCELLATION_TOOLS.contains(&name)
+}
+
+/// Returns whether the tool can reach the network and how it is authorized.
+fn builtin_network_access(name: &str) -> crate::NetworkAccess {
+    if matches!(
+        name,
+        tools::http::NAME | tools::browser::OPEN_NAME | tools::browser::EXTRACT_NAME
+    ) {
+        crate::NetworkAccess::PolicyAllowlist
+    } else if name == tools::mcp::NAME {
+        crate::NetworkAccess::ConfiguredServers
+    } else if name == tools::image_generation::NAME {
+        crate::NetworkAccess::ProviderEndpoint
+    } else {
+        crate::NetworkAccess::None
+    }
+}
+
+/// Returns the platform integration point a builtin tool depends on.
+fn builtin_platform_backend(name: &str) -> crate::PlatformBackend {
+    if matches!(
+        name,
+        tools::filesystem::NAME
+            | tools::filesystem_many::NAME
+            | tools::write::NAME
+            | tools::patch::NAME
+            | "file_delete"
+            | "file_move"
+            | "file_copy"
+            | "file_stat"
+            | "mkdir"
+            | tools::list::NAME
+            | tools::list::LIST_NAME
+            | tools::search::NAME
+            | "logs_tail"
+            | "logs_grep"
+    ) {
+        crate::PlatformBackend::Filesystem
+    } else if name == tools::shell::NAME {
+        crate::PlatformBackend::Process
+    } else if name == tools::command_shell::NAME {
+        crate::PlatformBackend::PlatformShell
+    } else if name == tools::script::NAME {
+        crate::PlatformBackend::ScriptInterpreters
+    } else if name.starts_with("git_") {
+        crate::PlatformBackend::GitCli
+    } else if name.starts_with("cargo_") {
+        crate::PlatformBackend::CargoCli
+    } else if matches!(name, "archive_create" | "archive_list") {
+        crate::PlatformBackend::ArchiveCli
+    } else if matches!(name, "archive_extract" | "archive_read") {
+        crate::PlatformBackend::ArchiveInProcess
+    } else if name.starts_with("app_") {
+        crate::PlatformBackend::WindowsAppCatalog
+    } else if matches!(
+        name,
+        tools::http::NAME | tools::browser::OPEN_NAME | tools::browser::EXTRACT_NAME
+    ) {
+        crate::PlatformBackend::HttpClient
+    } else if name == tools::mcp::NAME {
+        crate::PlatformBackend::McpCall
+    } else if name == tools::mcp::DISCOVER_NAME {
+        crate::PlatformBackend::McpRegistry
+    } else if name.starts_with("sqlite_") {
+        crate::PlatformBackend::CoreSqliteBoundary
+    } else if name == tools::analysis::NAME {
+        crate::PlatformBackend::CoreKernelHost
+    } else if name == tools::image_generation::NAME {
+        crate::PlatformBackend::CoreImageRuntime
+    } else if name.starts_with("workflow_") {
+        crate::PlatformBackend::CoreWorkflowRuntime
+    } else if matches!(
+        name,
+        tools::agent::NAME
+            | tools::agent::HIVE_DELEGATE_NAME
+            | tools::agent::HIVE_REGISTER_ROLE_NAME
+    ) {
+        crate::PlatformBackend::CoreAgentRuntime
+    } else if name == tools::memory::NAME {
+        crate::PlatformBackend::CoreMemoryStore
+    } else if name.starts_with("goal_") {
+        crate::PlatformBackend::CoreGoalStore
+    } else if matches!(
+        name,
+        tools::meta::SEARCH_NAME | tools::meta::DESCRIBE_NAME | tools::meta::SKILL_LOAD_NAME
+    ) {
+        crate::PlatformBackend::CoreMetaCatalog
+    } else {
+        crate::PlatformBackend::None
+    }
+}
+
+/// Returns the declared product support for each host platform.
+fn builtin_platforms(name: &str) -> Vec<crate::PlatformDeclaration> {
+    let linux = if name.starts_with("app_") {
+        crate::PlatformSupport::Unsupported
+    } else if name.starts_with(tools::self_development::TOOL_PREFIX) {
+        crate::PlatformSupport::Unverified
+    } else {
+        crate::PlatformSupport::HeadlessOnly
+    };
+    vec![
+        crate::PlatformDeclaration {
+            platform: crate::HostPlatform::Windows,
+            support: crate::PlatformSupport::Supported,
+        },
+        crate::PlatformDeclaration {
+            platform: crate::HostPlatform::Linux,
+            support: linux,
+        },
+        crate::PlatformDeclaration {
+            platform: crate::HostPlatform::Macos,
+            support: crate::PlatformSupport::Unsupported,
+        },
+    ]
+}
+
+/// Returns external programs a builtin tool may invoke.
+fn builtin_external_dependencies(name: &str) -> Vec<crate::ExternalDependency> {
+    let dependency = |program: &str, purpose: &str, optional: bool| crate::ExternalDependency {
+        program: program.into(),
+        purpose: purpose.into(),
+        optional,
+    };
+    if name.starts_with("git_") {
+        vec![dependency("git", "Git command-line client", false)]
+    } else if name.starts_with("cargo_") {
+        vec![dependency("cargo", "Cargo command-line client", false)]
+    } else if name == "archive_create" {
+        vec![
+            dependency("tar", "TAR/TAR.GZ archive writer", false),
+            dependency("zip", "ZIP archive writer", true),
+        ]
+    } else if name == "archive_list" {
+        vec![
+            dependency("tar", "TAR/TAR.GZ archive listing", true),
+            dependency("unzip", "ZIP archive listing", true),
+        ]
+    } else if name == tools::search::NAME {
+        vec![dependency("rg", "Optional ripgrep accelerator", true)]
+    } else {
+        Vec::new()
+    }
+}
+
+/// Returns whether the tool remains usable without a desktop session.
+fn builtin_headless_support(name: &str) -> crate::HeadlessSupport {
+    if is_retired_tool(name) || name.starts_with("app_") {
+        crate::HeadlessSupport::Unsupported
+    } else if name.starts_with(tools::self_development::TOOL_PREFIX) {
+        crate::HeadlessSupport::Limited
+    } else {
+        crate::HeadlessSupport::Full
+    }
+}
+
+/// Returns the maximum bytes a builtin tool may emit for each result field.
+///
+/// Values mirror the adapter's own hard caps where one exists; the registry
+/// enforces them after dispatch so the manifest cannot promise less than the
+/// implementation can return.
+fn builtin_output_size_limit(name: &str) -> u64 {
+    const KIB: u64 = 1024;
+    const MIB: u64 = 1024 * 1024;
+    if name == tools::filesystem::NAME || name == tools::search::NAME {
+        4 * MIB
+    } else if matches!(
+        name,
+        tools::shell::NAME | tools::command_shell::NAME | tools::script::NAME
+    ) {
+        2 * MIB
+    } else if matches!(
+        name,
+        tools::list::NAME
+            | tools::list::LIST_NAME
+            | "logs_tail"
+            | "logs_grep"
+            | "archive_list"
+            | "eva_workspace_run_command"
+    ) || name.starts_with("cargo_")
+    {
+        MIB
+    } else if name.starts_with("git_")
+        || name.starts_with("sqlite_")
+        || matches!(
+            name,
+            tools::http::NAME
+                | tools::browser::OPEN_NAME
+                | tools::browser::EXTRACT_NAME
+                | tools::mcp::NAME
+                | "eva_workspace_git_status"
+                | "eva_workspace_git_diff"
+                | "eva_workspace_git_commit"
+                | "eva_workspace_git_push"
+        )
+    {
+        256 * KIB
+    } else if matches!(
+        name,
+        "read_many"
+            | "archive_read"
+            | "mcp_discover"
+            | "eva_workspace_read_file"
+            | "eva_workspace_write_file"
+    ) {
+        128 * KIB
+    } else if matches!(
+        name,
+        tools::analysis::NAME
+            | tools::meta::SEARCH_NAME
+            | tools::meta::DESCRIBE_NAME
+            | tools::meta::SKILL_LOAD_NAME
+    ) || crate::developer_utilities::ALL_NAMES.contains(&name)
+    {
+        DEFAULT_TOOL_RESULT_BYTES
+    } else if name == tools::agent::NAME {
+        32 * KIB
+    } else if name == tools::agent::HIVE_DELEGATE_NAME {
+        24 * KIB
+    } else {
+        64 * KIB
+    }
+}
+
+/// Truncates a successful tool result to the declared representation bound.
+///
+/// `output` is cut on a UTF-8 boundary and marked; when the serialized
+/// `structured` value exceeds the same bound it is replaced with a bounded
+/// marker, so no single result field can exceed the manifest contract.
+fn bound_tool_result(mut result: ToolResult, limit: u64) -> ToolResult {
+    let limit = usize::try_from(limit).unwrap_or(usize::MAX);
+    const MARKER: &str = "\n… [tool output truncated at the manifest limit]";
+    if result.output.len() > limit {
+        let budget = limit.saturating_sub(MARKER.len());
+        let mut end = budget;
+        while end > 0 && !result.output.is_char_boundary(end) {
+            end -= 1;
+        }
+        result.output.truncate(end);
+        if MARKER.len() <= limit {
+            result.output.push_str(MARKER);
+        }
+        if let Some(object) = result.structured.as_object_mut() {
+            object.insert("truncated".into(), Value::Bool(true));
+        }
+    }
+    let structured_len = serde_json::to_vec(&result.structured)
+        .map(|bytes| bytes.len())
+        .unwrap_or(usize::MAX);
+    if structured_len > limit {
+        result.structured = serde_json::json!({
+            "truncated": true,
+            "reason": "result_size_limit",
+            "original_bytes": structured_len,
+        });
+    }
+    result
+}
+
 impl ToolDefinition {
     /// Статический adapter для legacy builtin-регистраций. Поля registry
     /// остаются source-of-truth до полной миграции деклараций инструментов;
     /// схема при этом всегда явная и fail-closed.
     pub fn manifest(&self) -> crate::ToolManifest {
-        let is_utility = crate::tool_namespace(self.name) == "utility";
         // The declared kernel tool grants no filesystem, network or shell
         // authority: it is local computation scoped to the task, and its
         // object writes stay inside the Core-owned kernel session.
         let is_analysis_kernel = self.name == crate::tools::analysis::NAME;
         let is_image_generation = self.name == crate::tools::image_generation::NAME;
-        let is_workflow_mutation = matches!(
-            self.name,
-            crate::tools::workflow::START_NAME | crate::tools::workflow::CANCEL_NAME
-        );
-        let is_self_development = self.name.starts_with(tools::self_development::TOOL_PREFIX);
-        let is_local_computation = is_utility || is_analysis_kernel;
+        let output_size_limit = builtin_output_size_limit(self.name);
         crate::ToolManifest {
             kind: crate::MANIFEST_KIND.into(),
             tool_id: self.name.into(),
-            version: "1.0.0".into(),
+            version: BUILTIN_TOOL_VERSION.into(),
             display_name: self.name.into(),
             description: self.description.into(),
             input_schema: crate::builtin_input_schema(self.name),
-            output_schema: serde_json::json!({"type":"object"}),
-            capability_class: if is_image_generation {
-                "image_generation".into()
-            } else if is_self_development {
-                tools::self_development::CAPABILITY_CLASS.into()
-            } else if is_local_computation {
-                "local_computation".into()
-            } else {
-                self.permissions
-                    .first()
-                    .map(|p| format!("{p:?}"))
-                    .unwrap_or_else(|| "none".into())
-            },
-            side_effect: if is_image_generation {
-                crate::SideEffectClass::Network
-            } else if is_self_development && self.name == tools::self_development::TOOL_READ_FILE {
-                crate::SideEffectClass::ReadOnly
-            } else if is_workflow_mutation
-                || self.permissions.iter().any(|p| {
-                    matches!(
-                        p,
-                        Permission::FilesystemWrite
-                            | Permission::ShellExecute
-                            | Permission::ScriptExecute
-                            | Permission::GitWrite
-                    )
-                })
-            {
-                crate::SideEffectClass::Mutating
-            } else {
-                crate::SideEffectClass::ReadOnly
-            },
+            output_schema: crate::builtin_output_schema(self.name, output_size_limit),
+            capability_class: builtin_capability_class(self.name).into(),
+            side_effect: builtin_side_effect(self.name),
             provider_identity: "builtin".into(),
             required_permissions: self.permissions.to_vec(),
             approval: if self.permissions.is_empty() {
@@ -217,18 +670,19 @@ impl ToolDefinition {
             } else {
                 "workspace".into()
             },
+            lifecycle: builtin_lifecycle(self.name),
+            execution_route: builtin_execution_route(self.name),
+            platforms: builtin_platforms(self.name),
+            platform_backend: builtin_platform_backend(self.name),
+            external_dependencies: builtin_external_dependencies(self.name),
+            headless_support: builtin_headless_support(self.name),
+            network_access: builtin_network_access(self.name),
             network_domains: vec![],
             secret_references: vec![],
             timeout_ms: self.timeout.as_millis().min(u64::MAX as u128) as u64,
-            output_size_limit: if is_utility {
-                crate::developer_utilities::MAX_OUTPUT_BYTES as u64
-            } else if is_analysis_kernel {
-                crate::tools::analysis::MAX_INLINE_RESULT_BYTES as u64
-            } else {
-                512 * 1024
-            },
-            retry_class: "bounded".into(),
-            supports_cancellation: true,
+            output_size_limit,
+            retry_class: builtin_retry_class(self.name).into(),
+            supports_cancellation: builtin_supports_cancellation(self.name),
             origin: crate::ToolOrigin::Builtin,
             source_reference: "evohime://builtin".into(),
             package_hash: None,
@@ -364,6 +818,9 @@ fn dry_run_preview(name: &str, input: &Value) -> ToolResult {
 pub struct ToolRegistry {
     tools: HashMap<&'static str, ToolDefinition>,
     manifest_cache: HashMap<&'static str, crate::ToolManifest>,
+    /// Number of `register` calls, including replacements. Bootstrap tests use
+    /// it to prove that every declaration has a unique id.
+    registration_count: usize,
     permissions: PermissionEngine,
     /// Optional Core-owned kernel host. Absent means the declared kernel tool
     /// fails closed with `analysis_kernel_unavailable`; there is no in-process
@@ -1007,6 +1464,7 @@ impl ToolRegistry {
         Self {
             tools: HashMap::new(),
             manifest_cache: HashMap::new(),
+            registration_count: 0,
             permissions,
             kernel_host: None,
             mcp_servers: crate::mcp_server_registry::McpServerRegistry::default(),
@@ -1053,6 +1511,12 @@ impl ToolRegistry {
         let manifest = definition.manifest();
         self.manifest_cache.insert(definition.name, manifest);
         self.tools.insert(definition.name, definition);
+        self.registration_count = self.registration_count.saturating_add(1);
+    }
+
+    /// Returns the number of `register` calls made on this registry.
+    pub fn registration_count(&self) -> usize {
+        self.registration_count
     }
 
     /// Returns registered tools in stable name order.
@@ -1264,11 +1728,12 @@ impl ToolRegistry {
         }
 
         let execution = self.dispatch_builtin(ctx, name, input, cancellation.clone());
+        let output_limit = builtin_output_size_limit(name);
 
         tokio::select! {
             _ = cancellation.cancelled() => Err(ToolError::Execution("tool cancelled".to_string())),
             result = tokio::time::timeout(definition.timeout, execution) => match result {
-                Ok(result) => result,
+                Ok(result) => result.map(|result| bound_tool_result(result, output_limit)),
                 Err(_) => Err(ToolError::TimedOut(definition.timeout)),
             },
         }
@@ -1538,10 +2003,11 @@ impl ToolRegistry {
             }
         }
         let execution = self.dispatch_builtin(ctx, name, input, cancellation.clone());
+        let output_limit = builtin_output_size_limit(name);
         tokio::select! {
             _ = cancellation.cancelled() => Err(ToolError::Execution("tool cancelled".to_string())),
             result = tokio::time::timeout(definition.timeout, execution) => match result {
-                Ok(result) => result,
+                Ok(result) => result.map(|result| bound_tool_result(result, output_limit)),
                 Err(_) => Err(ToolError::TimedOut(definition.timeout)),
             },
         }

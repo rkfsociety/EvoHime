@@ -11,6 +11,8 @@
 pub mod action;
 /// Installed application catalog and executable resolution.
 pub mod app_catalog;
+/// Platform declarations and live tool availability.
+pub mod availability;
 /// Developer-oriented utility tools.
 pub mod developer_utilities;
 /// Named execution policy profiles and their resolution.
@@ -45,6 +47,12 @@ pub use tools::meta::{
 pub use action::{ActionConsole, ActionRequest, ActionStatus};
 /// Application catalog types and catalog filename.
 pub use app_catalog::{AppCatalog, AppEntry, Resolution as AppResolution, CATALOG_FILE_NAME};
+/// Platform declarations and live availability evaluation.
+pub use availability::{
+    current_desktop_surface, current_headless_surface, current_platform, evaluate_manifest,
+    evaluate_registry, executable_on_path, AvailabilityEnvironment, ToolAvailability,
+    ToolAvailabilityStatus, ToolRegistryDiagnostics,
+};
 /// Execution policy profile types and errors.
 pub use execution_policy_profiles::{
     ExecutionPolicyError, ExecutionPolicyProfile, ResolvedExecutionProfile,
@@ -56,13 +64,15 @@ pub use kernel_host::{
 };
 /// Manifest validation, side effect, and origin contracts.
 pub use manifest::{
-    builtin_input_schema, canonical_tool_id, tool_namespace, ApprovalMode, ManifestError,
-    SideEffectClass, ToolManifest, ToolOrigin, MANIFEST_KIND,
+    builtin_input_schema, builtin_output_schema, canonical_tool_id, tool_namespace, ApprovalMode,
+    ExecutionRoute, ExternalDependency, HeadlessSupport, HostPlatform, ManifestError,
+    NetworkAccess, PlatformBackend, PlatformDeclaration, PlatformSupport, SideEffectClass,
+    ToolLifecycle, ToolManifest, ToolOrigin, MANIFEST_KIND,
 };
 /// Registry, tool context, preflight, and result contracts.
 pub use registry::{
     ApprovalRequired, ToolContext, ToolDefinition, ToolError, ToolPreflightDecision, ToolProgress,
-    ToolRegistry, ToolResult, BUILTIN_TOOL_COUNT,
+    ToolRegistry, ToolResult, BUILTIN_TOOL_COUNT, BUILTIN_TOOL_VERSION, DEFAULT_TOOL_RESULT_BYTES,
 };
 /// Tool risk classification API.
 pub use risk::{classify_call_risk, ToolRiskLevel};

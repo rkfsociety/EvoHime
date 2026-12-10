@@ -169,17 +169,30 @@ pub struct PermissionsProbe {
     pub approval_required: bool,
 }
 
-/// Tool registry health. `unavailable_tools` names tools that are expected
-/// (per the bundled catalog) but did not register — no arguments, secrets,
-/// or raw error payloads are carried here.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Tool registry health. The probe separates registered ids from tools that
+/// can actually run, tools with a documented limitation, retired ids kept for
+/// legacy refusal, missing external programs, and manifest inconsistencies.
+/// No arguments, secrets, or raw error payloads are carried here.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ToolsProbe {
-    /// Number of tools registered in this Core process.
+    /// Number of tools registered in this Core process, including retired ids.
     pub registered_tools: u32,
     /// Number of tools the bundled catalogue expects.
     pub expected_tools: u32,
-    /// Names of expected tools that did not register.
+    /// Number of active (non-retired) registered ids.
+    pub active_tools: u32,
+    /// Active tools available in the current environment.
+    pub available_tools: u32,
+    /// Active tools that work with a documented limitation.
+    pub degraded_tools: u32,
+    /// Names of active tools that cannot run in the current environment.
     pub unavailable_tools: Vec<String>,
+    /// Number of retired ids kept only for legacy refusal.
+    pub retired_tools: u32,
+    /// Required external programs that were not found, deduplicated.
+    pub missing_dependencies: Vec<String>,
+    /// Bounded manifest consistency issues (`tool: reason`).
+    pub manifest_issues: Vec<String>,
 }
 
 /// Scheduler liveness, derived from the Core heartbeat file the supervisor
@@ -472,13 +485,54 @@ fn tools_check(probe: &ToolsProbe) -> DoctorCheck {
             None,
         );
     }
+    if !probe.manifest_issues.is_empty() {
+        return check(
+            "tools",
+            CheckStatus::Warn,
+            "Манифесты инструментов требуют проверки",
+            "Проверь несовместимые декларации в журнале Core",
+            Some(&join_bounded(&probe.manifest_issues, 8)),
+        );
+    }
+    if probe.active_tools > 0 && probe.available_tools == 0 {
+        return check(
+            "tools",
+            CheckStatus::Fail,
+            "Ни один активный инструмент недоступен",
+            "Проверь платформу, PATH и настройки Core",
+            Some(&format!(
+                "active={}, degraded={}, unavailable={}, retired={}",
+                probe.active_tools,
+                probe.degraded_tools,
+                probe.unavailable_tools.len(),
+                probe.retired_tools
+            )),
+        );
+    }
     if !probe.unavailable_tools.is_empty() {
         return check(
             "tools",
             CheckStatus::Warn,
-            "Часть инструментов недоступна",
-            "Проверь журнал Core на ошибки регистрации инструментов",
-            Some(&probe.unavailable_tools.join(", ")),
+            "Часть инструментов недоступна в текущем окружении",
+            "Проверь зависимости и настройки платформенных backend'ов",
+            Some(&format!(
+                "unavailable={}, missing_programs={}",
+                join_bounded(&probe.unavailable_tools, 8),
+                join_bounded(&probe.missing_dependencies, 8)
+            )),
+        );
+    }
+    if probe.degraded_tools > 0 {
+        return check(
+            "tools",
+            CheckStatus::Warn,
+            "Часть инструментов работает с ограничениями",
+            "Проверь причину недоступности опциональных возможностей",
+            Some(&format!(
+                "degraded={}, missing_programs={}",
+                probe.degraded_tools,
+                join_bounded(&probe.missing_dependencies, 8)
+            )),
         );
     }
     if probe.registered_tools < probe.expected_tools {
@@ -488,18 +542,40 @@ fn tools_check(probe: &ToolsProbe) -> DoctorCheck {
             "Зарегистрировано меньше инструментов, чем ожидалось",
             "Проверь версию Core и журнал регистрации инструментов",
             Some(&format!(
-                "registered={}, expected={}",
-                probe.registered_tools, probe.expected_tools
+                "registered={}, expected={}, available={}, retired={}",
+                probe.registered_tools,
+                probe.expected_tools,
+                probe.available_tools,
+                probe.retired_tools
             )),
         );
     }
     check(
         "tools",
         CheckStatus::Ok,
-        "Все инструменты зарегистрированы",
+        "Все активные инструменты доступны",
         "Действий не требуется",
-        Some(&format!("registered={}", probe.registered_tools)),
+        Some(&format!(
+            "registered={}, active={}, available={}, retired={}",
+            probe.registered_tools, probe.active_tools, probe.available_tools, probe.retired_tools
+        )),
     )
+}
+
+fn join_bounded(values: &[String], limit: usize) -> String {
+    let mut rendered = values
+        .iter()
+        .take(limit)
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(", ");
+    if values.len() > limit {
+        rendered.push_str(", …");
+    }
+    if rendered.is_empty() {
+        rendered.push('—');
+    }
+    rendered
 }
 
 fn scheduler_check(probe: &SchedulerProbe) -> DoctorCheck {
@@ -637,6 +713,23 @@ fn validate_snapshot(snapshot: &DoctorSnapshot) -> Result<(), DoctorError> {
     for name in &snapshot.tools.unavailable_tools {
         validate_text("tools.unavailable_tools[]", name, MAX_TEXT_CHARS)?;
     }
+    for dependency in &snapshot.tools.missing_dependencies {
+        validate_text("tools.missing_dependencies[]", dependency, MAX_TEXT_CHARS)?;
+    }
+    for issue in &snapshot.tools.manifest_issues {
+        validate_text("tools.manifest_issues[]", issue, MAX_TEXT_CHARS)?;
+    }
+    if snapshot.tools.available_tools
+        + snapshot.tools.degraded_tools
+        + snapshot.tools.unavailable_tools.len() as u32
+        != snapshot.tools.active_tools
+    {
+        return Err(DoctorError::InvalidProbe("tool availability counts"));
+    }
+    if snapshot.tools.active_tools + snapshot.tools.retired_tools != snapshot.tools.registered_tools
+    {
+        return Err(DoctorError::InvalidProbe("tool lifecycle counts"));
+    }
     if snapshot.codebase.max_source_file_lines == 0 {
         return Err(DoctorError::InvalidProbe("max source file lines"));
     }
@@ -702,7 +795,13 @@ mod tests {
             tools: ToolsProbe {
                 registered_tools: 32,
                 expected_tools: 32,
+                active_tools: 32,
+                available_tools: 32,
+                degraded_tools: 0,
                 unavailable_tools: Vec::new(),
+                retired_tools: 0,
+                missing_dependencies: Vec::new(),
+                manifest_issues: Vec::new(),
             },
             scheduler: SchedulerProbe {
                 heartbeat_label: "core-heartbeat".into(),
@@ -773,6 +872,7 @@ mod tests {
     fn tools_probe_reports_unavailable_tools_without_hiding_names() {
         let mut value = snapshot();
         value.tools.unavailable_tools = vec!["bash".into()];
+        value.tools.available_tools = 31;
         let report = DoctorReport::from_snapshot(&value).unwrap();
         let tools_check = report
             .checks
@@ -781,6 +881,74 @@ mod tests {
             .unwrap();
         assert_eq!(tools_check.status, CheckStatus::Warn);
         assert!(tools_check.details.as_deref().unwrap().contains("bash"));
+    }
+
+    #[test]
+    fn tools_probe_warns_on_degraded_tools_and_missing_dependencies() {
+        let mut value = snapshot();
+        value.tools.available_tools = 30;
+        value.tools.degraded_tools = 2;
+        value.tools.missing_dependencies = vec!["zip".into()];
+        let report = DoctorReport::from_snapshot(&value).unwrap();
+        let tools_check = report
+            .checks
+            .iter()
+            .find(|check| check.id == "tools")
+            .unwrap();
+        assert_eq!(tools_check.status, CheckStatus::Warn);
+        assert!(tools_check.details.as_deref().unwrap().contains("zip"));
+    }
+
+    #[test]
+    fn tools_probe_warns_on_manifest_issues() {
+        let mut value = snapshot();
+        value.tools.manifest_issues = vec!["read: read-only effect with write permission".into()];
+        let report = DoctorReport::from_snapshot(&value).unwrap();
+        let tools_check = report
+            .checks
+            .iter()
+            .find(|check| check.id == "tools")
+            .unwrap();
+        assert_eq!(tools_check.status, CheckStatus::Warn);
+        assert!(tools_check
+            .details
+            .as_deref()
+            .unwrap()
+            .contains("read-only effect"));
+    }
+
+    #[test]
+    fn retired_tools_are_counted_without_turning_health_red() {
+        let mut value = snapshot();
+        value.tools.registered_tools = 38;
+        value.tools.active_tools = 32;
+        value.tools.retired_tools = 6;
+        let report = DoctorReport::from_snapshot(&value).unwrap();
+        let tools_check = report
+            .checks
+            .iter()
+            .find(|check| check.id == "tools")
+            .unwrap();
+        assert_eq!(tools_check.status, CheckStatus::Ok);
+        assert!(tools_check
+            .details
+            .as_deref()
+            .unwrap()
+            .contains("retired=6"));
+    }
+
+    #[test]
+    fn tools_probe_fails_when_no_active_tool_can_run() {
+        let mut value = snapshot();
+        value.tools.available_tools = 0;
+        value.tools.unavailable_tools = (0..32).map(|index| format!("tool-{index}")).collect();
+        let report = DoctorReport::from_snapshot(&value).unwrap();
+        let tools_check = report
+            .checks
+            .iter()
+            .find(|check| check.id == "tools")
+            .unwrap();
+        assert_eq!(tools_check.status, CheckStatus::Fail);
     }
 
     #[test]
