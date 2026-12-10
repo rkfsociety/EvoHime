@@ -75,11 +75,13 @@ pub const MAX_MANIFEST_BYTES: u64 = 256 * 1024;
 /// Maximum number of bytes read from one source text file for line counting.
 pub const MAX_SOURCE_FILE_BYTES: u64 = 512 * 1024;
 
-/// Scan budget for a single repository (the capital included).
-pub const MAX_REPO_SCAN_DURATION: Duration = Duration::from_millis(1500);
+/// Scan budget for a single repository (the capital included). The city-map
+/// worker runs on its own blocking thread, so the budget only bounds how long
+/// a recompute may hold that thread; it never blocks the UI or an IPC call.
+pub const MAX_REPO_SCAN_DURATION: Duration = Duration::from_millis(3000);
 
 /// Total scan budget for the whole archipelago build.
-pub const MAX_TOTAL_SCAN_DURATION: Duration = Duration::from_millis(5000);
+pub const MAX_TOTAL_SCAN_DURATION: Duration = Duration::from_millis(10_000);
 
 /// Fixed public identifier of the capital island.
 pub const CAPITAL_ISLAND_ID: &str = "capital-evohime";
@@ -2191,6 +2193,8 @@ pub fn scan_island(
     });
 
     // 3. Walk source files once and attribute them to the longest-prefix module.
+    // Line counting reads file bytes, so it checks the same deadline: a project
+    // with a few very large files must not hold the worker past its budget.
     let mut walked = Vec::new();
     walk_source_files(&canonical, "", 0, &mut walked, budget)?;
     let mut buildings: Vec<CityBuilding> = Vec::new();
@@ -2203,6 +2207,9 @@ pub fn scan_island(
         return Err(CityIslandUnavailableReason::ScanTimeout);
     }
     for file in &walked {
+        if budget.expired() {
+            return Err(CityIslandUnavailableReason::ScanTimeout);
+        }
         total_files += 1;
         let lines = count_file_lines(&file.absolute_path, &file.extension)
             .ok()

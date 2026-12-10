@@ -17,7 +17,7 @@ use evohime_desktop_ipc::{generated, session, transport};
 use evohime_hive::city_map::{
     assemble_snapshot, canonical_path_string, embedded_capital_island, offline_snapshot,
     parse_hive_city_blueprint, repository_fingerprint, resolve_repo_root, satellite_id_for,
-    scan_island, unavailable_island, CityIsland, CityIslandRole, CityIslandSource,
+    scan_island, unavailable_island, CityIsland, CityIslandRole, CityIslandSource, CityIslandStatus,
     CityIslandUnavailableReason, HiveCityBlueprint, HiveCityMapSnapshot, RepoFingerprint,
     CAPITAL_ISLAND_ID, MAX_REPO_SCAN_DURATION, MAX_SATELLITES, MAX_TOTAL_SCAN_DURATION,
 };
@@ -1581,6 +1581,22 @@ fn rescan_capital(path: &str, total_deadline: Instant) -> CityIsland {
     }
 }
 
+/// Chooses the capital island to publish after a failed rescan.
+///
+/// A transient timeout keeps the last ready city so a slow or briefly busy
+/// disk does not blank the map; every structural failure (missing, unreadable
+/// or invalid repository) still surfaces its own reason.
+fn capital_after_failed_scan(scanned: CityIsland, previous: Option<&CityIsland>) -> CityIsland {
+    if scanned.reason == Some(CityIslandUnavailableReason::ScanTimeout) {
+        if let Some(previous) =
+            previous.filter(|island| island.status == CityIslandStatus::Ready)
+        {
+            return previous.clone();
+        }
+    }
+    scanned
+}
+
 /// Computes one maintenance pass: per-repository fingerprint comparison, a
 /// bounded rescan of the changed repositories only, and a conditional publish
 /// (a pass with an unchanged revision set keeps the previous snapshot
@@ -1612,24 +1628,52 @@ fn run_city_map_job(runtime: &CityMapRuntime, job: &CityMapJob) -> Result<(), St
     let capital = match capital_path {
         Some(path) => {
             let key = canonical_path_string(path);
-            match repository_fingerprint(Path::new(path)) {
-                Ok(fingerprint) => {
-                    capital_fingerprint_entry = Some((key, fingerprint));
-                }
+            let fresh_fingerprint = match repository_fingerprint(Path::new(path)) {
+                Ok(fingerprint) => Some(fingerprint),
                 Err(reason) => {
                     tracing::warn!(
                         reason = ?reason,
                         "city map: capital fingerprint failed; rescanning"
                     );
+                    None
                 }
-            }
-            let reusable = matches!((&capital_fingerprint_entry, &prev_capital_fingerprint, &prev_capital),
-                    (Some((key, fp)), Some((prev_key, prev_fp)), Some(island))
-                        if prev_key == key && prev_fp == fp
-                            && island.source == CityIslandSource::LiveWorkspace);
-            match (reusable, prev_capital.clone()) {
-                (true, Some(island)) => island,
-                _ => rescan_capital(path, total_deadline),
+            };
+            // Only a ready island may be reused: an unavailable one (after a
+            // transient scan timeout) must be retried instead of being cached
+            // as a valid result until the repository happens to change.
+            let reusable = matches!(
+                (
+                    fresh_fingerprint.as_ref(),
+                    prev_capital_fingerprint.as_ref(),
+                    prev_capital.as_ref(),
+                ),
+                (Some(fingerprint), Some((prev_key, prev_fp)), Some(island))
+                    if prev_key == &key
+                        && prev_fp == fingerprint
+                        && island.status == CityIslandStatus::Ready
+                        && island.source == CityIslandSource::LiveWorkspace
+            );
+            if reusable {
+                match prev_capital.clone() {
+                    Some(island) => {
+                        capital_fingerprint_entry =
+                            fresh_fingerprint.map(|fingerprint| (key.clone(), fingerprint));
+                        island
+                    }
+                    None => rescan_capital(path, total_deadline),
+                }
+            } else {
+                let scanned = rescan_capital(path, total_deadline);
+                if scanned.status == CityIslandStatus::Ready {
+                    capital_fingerprint_entry =
+                        fresh_fingerprint.map(|fingerprint| (key.clone(), fingerprint));
+                    scanned
+                } else {
+                    // A failed scan is not a fingerprint: leaving the entry
+                    // empty makes the next maintenance pass retry a repository
+                    // whose structure has changed since the last good scan.
+                    capital_after_failed_scan(scanned, prev_capital.as_ref())
+                }
             }
         }
         None => embedded_capital_island(),
@@ -3261,6 +3305,77 @@ mod tests {
 
     fn city_map_status_ready() -> evohime_hive::city_map::CityIslandStatus {
         evohime_hive::city_map::CityIslandStatus::Ready
+    }
+
+    #[test]
+    fn capital_scan_timeout_keeps_last_ready_island() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let src = temp.path().join("src");
+        std::fs::create_dir_all(&src).expect("src dir");
+        std::fs::write(src.join("lib.rs"), "pub fn ready() {}\n").expect("source file");
+        let ready = scan_island(
+            temp.path(),
+            CAPITAL_ISLAND_ID.to_owned(),
+            "capital",
+            CityIslandRole::Capital,
+            None,
+        )
+        .expect("ready scan");
+        assert_eq!(ready.status, CityIslandStatus::Ready);
+
+        let timed_out = unavailable_island(
+            CAPITAL_ISLAND_ID.to_owned(),
+            "capital".to_owned(),
+            CityIslandRole::Capital,
+            CityIslandUnavailableReason::ScanTimeout,
+        );
+        let kept = capital_after_failed_scan(timed_out, Some(&ready));
+        assert_eq!(kept.status, CityIslandStatus::Ready);
+        assert_eq!(kept.revision_hash, ready.revision_hash);
+
+        let missing = unavailable_island(
+            CAPITAL_ISLAND_ID.to_owned(),
+            "capital".to_owned(),
+            CityIslandRole::Capital,
+            CityIslandUnavailableReason::RepoNotFound,
+        );
+        let surfaced = capital_after_failed_scan(missing, Some(&ready));
+        assert_eq!(surfaced.status, CityIslandStatus::Unavailable);
+        assert_eq!(
+            surfaced.reason,
+            Some(CityIslandUnavailableReason::RepoNotFound)
+        );
+    }
+
+    #[test]
+    fn city_map_rescans_capital_cached_as_unavailable() {
+        let runtime = CityMapRuntime::default();
+        let capital_temp = tempfile::tempdir().expect("capital tempdir");
+        let src = capital_temp.path().join("src");
+        std::fs::create_dir_all(&src).expect("capital src dir");
+        std::fs::write(src.join("lib.rs"), "pub fn capital() {}\n").expect("capital file");
+        let capital_path = capital_temp.path().to_string_lossy().into_owned();
+        let key = canonical_path_string(&capital_path);
+        let fingerprint = repository_fingerprint(Path::new(&capital_path)).expect("fingerprint");
+        {
+            let mut shared = runtime.shared.lock().expect("city map lock");
+            shared.capital_island = Some(unavailable_island(
+                CAPITAL_ISLAND_ID.to_owned(),
+                "capital".to_owned(),
+                CityIslandRole::Capital,
+                CityIslandUnavailableReason::ScanTimeout,
+            ));
+            shared.capital_fingerprint = Some((key, fingerprint));
+        }
+        let job = CityMapJob {
+            watched_repositories: vec![capital_path],
+            now_ms: unix_now_ms(),
+        };
+        run_city_map_job(&runtime, &job).expect("capital rescan pass");
+        let snapshot = runtime.current(unix_now_ms());
+        assert_eq!(snapshot.capital.status, CityIslandStatus::Ready);
+        assert_eq!(snapshot.capital.source, CityIslandSource::LiveWorkspace);
+        assert!(!snapshot.capital.buildings.is_empty());
     }
 
     #[tokio::test]
