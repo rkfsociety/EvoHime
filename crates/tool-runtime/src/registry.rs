@@ -754,6 +754,26 @@ fn without_dry_run(input: &Value) -> Value {
     clean
 }
 
+/// Converts the argument envelope into the shape the declared schema describes.
+///
+/// IPC bridges and Core encode an omitted optional argument as an explicit JSON
+/// `null`, while the schema describes an omitted argument as an absent
+/// property. Top-level nulls are therefore dropped together with the
+/// registry-level `dry_run` preview flag; nested payloads stay untouched
+/// because tools such as `mcp_call` accept arbitrary objects. A null envelope
+/// means "no arguments".
+fn declared_arguments(input: &Value) -> Value {
+    if input.is_null() {
+        return Value::Object(serde_json::Map::new());
+    }
+    let Some(object) = input.as_object() else {
+        return input.clone();
+    };
+    let mut object = object.clone();
+    object.retain(|key, value| key.as_str() != "dry_run" && !value.is_null());
+    Value::Object(object)
+}
+
 fn dry_run_preview(name: &str, input: &Value) -> ToolResult {
     let clean = without_dry_run(input);
     let mut structured = serde_json::json!({
@@ -1637,9 +1657,9 @@ impl ToolRegistry {
     /// Rejects arguments that violate the tool's declared input schema.
     ///
     /// The manifest is the contract Core publishes to the model, so the
-    /// registry enforces it before any adapter sees the call. `dry_run` is a
-    /// registry-level preview flag, not a tool argument, and is removed before
-    /// structural validation.
+    /// registry enforces it before any adapter sees the call. The envelope is
+    /// normalized first: `dry_run` is a registry-level preview flag, and
+    /// explicit top-level nulls encode omitted optional arguments.
     fn validate_declared_input(&self, name: &str, input: &Value) -> Result<(), ToolError> {
         let schema = self
             .manifest_cache
@@ -1649,8 +1669,8 @@ impl ToolRegistry {
                 tool: name.to_string(),
                 message: "declared input schema is unavailable".to_string(),
             })?;
-        let clean = without_dry_run(input);
-        crate::input_schema::validate(name, schema, &clean).map_err(|message| {
+        let arguments = declared_arguments(input);
+        crate::input_schema::validate(name, schema, &arguments).map_err(|message| {
             ToolError::InvalidInput {
                 tool: name.to_string(),
                 message,

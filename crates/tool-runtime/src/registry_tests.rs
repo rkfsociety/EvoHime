@@ -2134,3 +2134,40 @@ fn a_preview_flag_is_not_validated_as_a_tool_argument() {
         );
     });
 }
+
+#[test]
+fn declared_arguments_drop_top_level_nulls_and_the_preview_flag() {
+    let input = serde_json::json!({
+        "path": "notes.txt",
+        "offset": null,
+        "dry_run": true,
+        "params": {"keep": null}
+    });
+    assert_eq!(
+        declared_arguments(&input),
+        serde_json::json!({"path": "notes.txt", "params": {"keep": null}})
+    );
+    assert_eq!(
+        declared_arguments(&serde_json::Value::Null),
+        serde_json::json!({})
+    );
+}
+
+#[test]
+fn a_null_argument_envelope_means_an_empty_object() {
+    run_async_test_with_large_stack(async {
+        let registry = ToolRegistry::bootstrap();
+        let dir = tempfile::tempdir().expect("workspace");
+        std::fs::write(dir.path().join("note.txt"), "x").expect("write fixture");
+        let context = test_context(dir.path());
+        let result = registry
+            .execute(&context, "list_dir", serde_json::Value::Null)
+            .await
+            .expect("a null envelope is an empty argument object");
+        assert!(
+            result.output.contains("note.txt"),
+            "unexpected output: {}",
+            result.output
+        );
+    });
+}
