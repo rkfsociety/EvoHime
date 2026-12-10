@@ -467,6 +467,7 @@ impl ModelAgent {
             .send(CoreEvent::TaskCompleted {
                 task_id,
                 final_message: final_message.clone(),
+                terminal_status: None,
             })
             .await;
         Ok(final_message)

@@ -151,6 +151,7 @@ async fn push_journal_tail_leaves_generic_rows_unprojected() {
         .record(&CoreEvent::TaskCompleted {
             task_id: "task-generic".into(),
             final_message: serde_json::json!({"ok": true}).to_string(),
+            terminal_status: None,
         })
         .await
         .expect("generic event records");
@@ -230,6 +231,7 @@ async fn clearing_history_hides_reviews_from_the_next_listing() {
                 "final_markdown": "# Итог"
             })
             .to_string(),
+            terminal_status: None,
         })
         .await
         .expect("review records");
@@ -333,6 +335,7 @@ async fn an_oversized_snapshot_degrades_instead_of_dropping_the_shell() {
             .record(&CoreEvent::TaskCompleted {
                 task_id: format!("task-{index}"),
                 final_message: "a".repeat(200 * 1024),
+                terminal_status: None,
             })
             .await
             .expect("event records");
@@ -409,6 +412,7 @@ async fn resync_end_reports_more_available_across_a_bounded_page() {
             .record(&CoreEvent::TaskCompleted {
                 task_id: format!("task-{index}"),
                 final_message: "done".into(),
+                terminal_status: None,
             })
             .await
             .expect("event records");
@@ -570,6 +574,7 @@ async fn saves_a_revised_plan_recovered_from_the_journal() {
                 "revised_markdown": "# Восстановленный план"
             })
             .to_string(),
+            terminal_status: None,
         })
         .await
         .expect("revision records");
@@ -667,6 +672,7 @@ async fn serves_replay_command_over_framed_transport() {
         .record(&CoreEvent::TaskCompleted {
             task_id: "task-ipc".into(),
             final_message: "replayed".into(),
+            terminal_status: None,
         })
         .await
         .expect("event records");
@@ -746,6 +752,7 @@ async fn stale_generation_produces_a_typed_replay_gap_before_replay() {
         .record(&CoreEvent::TaskCompleted {
             task_id: "task-stale".into(),
             final_message: "stale".into(),
+            terminal_status: None,
         })
         .await
         .expect("event records");

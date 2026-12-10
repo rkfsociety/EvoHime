@@ -17,6 +17,7 @@ async fn dialog_extraction_source_can_be_rehydrated_from_durable_task_events() {
         .record(&CoreEvent::TaskCompleted {
             task_id: task_id.to_owned(),
             final_message: "Предпочтение учтено.".to_owned(),
+            terminal_status: None,
         })
         .await
         .expect("task completion persists");
@@ -89,6 +90,7 @@ async fn dialog_recovery_rejects_duplicate_or_mismatched_source_events() {
         .record(&CoreEvent::TaskCompleted {
             task_id: task_id.to_owned(),
             final_message: "completion".to_owned(),
+            terminal_status: None,
         })
         .await
         .expect("task completion persists");
@@ -114,6 +116,7 @@ async fn dialog_recovery_rejects_oversized_source_before_loading_its_payload() {
         .record(&CoreEvent::TaskCompleted {
             task_id: task_id.to_owned(),
             final_message: "x".repeat(1024 * 1024 + 1),
+            terminal_status: None,
         })
         .await
         .expect("oversized task completion persists for recovery testing");

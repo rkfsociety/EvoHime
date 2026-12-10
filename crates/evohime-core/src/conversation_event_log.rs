@@ -439,6 +439,9 @@ fn status_payload(value: &serde_json::Value) -> serde_json::Value {
         "stage",
         "completed",
         "total",
+        // Plan 193.2: typed terminal outcome (`budget_exhausted`) must reach
+        // the durable conversation trace instead of being dropped here.
+        "terminal_status",
     ] {
         if let Some(item) = value.get(key) {
             output.insert(key.into(), item.clone());
@@ -1033,6 +1036,7 @@ mod tests {
             .record(&crate::CoreEvent::TaskCompleted {
                 task_id: "task-1".into(),
                 final_message: "done".into(),
+                terminal_status: None,
             })
             .await
             .unwrap();
@@ -1100,6 +1104,7 @@ mod tests {
             .record(&crate::CoreEvent::TaskCompleted {
                 task_id: first.task_id,
                 final_message: "earlier answer".into(),
+                terminal_status: None,
             })
             .await
             .unwrap();
@@ -1153,6 +1158,7 @@ mod tests {
             .record(&crate::CoreEvent::TaskCompleted {
                 task_id: "task-atomic".into(),
                 final_message: "done".into(),
+                terminal_status: None,
             })
             .await
             .expect_err("injected failure must abort the transaction");
@@ -1177,6 +1183,7 @@ mod tests {
             .record(&crate::CoreEvent::TaskCompleted {
                 task_id: "task-atomic".into(),
                 final_message: "done".into(),
+                terminal_status: None,
             })
             .await
             .unwrap();

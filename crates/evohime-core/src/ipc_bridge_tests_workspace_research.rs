@@ -1365,6 +1365,7 @@ async fn reconnect_replays_only_events_after_last_sequence() {
         .record(&CoreEvent::TaskCompleted {
             task_id: "task-reconnect".into(),
             final_message: "two".into(),
+            terminal_status: None,
         })
         .await
         .expect("second event");

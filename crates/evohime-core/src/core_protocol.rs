@@ -2080,6 +2080,10 @@ pub enum CoreCommand {
     },
 }
 
+/// Plan 193.2: typed terminal status emitted on `TaskCompleted` when the task
+/// ended on the reserved tool-free step with unmet delivery requirements.
+pub const TASK_TERMINAL_BUDGET_EXHAUSTED: &str = "budget_exhausted";
+
 /// Bounded events produced by the Core and projected to desktop clients.
 /// Sensitive prompt, tool, and context payloads are controlled by each event's
 /// contract; the IPC adapter serializes these values for transport.
@@ -2236,6 +2240,11 @@ pub enum CoreEvent {
         task_id: String,
         /// Final assistant response.
         final_message: String,
+        /// Plan 193.2: typed terminal outcome. `budget_exhausted` marks a task
+        /// that ended on the reserved tool-free step with unmet delivery
+        /// requirements, so consumers never mistake it for a normal
+        /// completion. `None` for a regular completion.
+        terminal_status: Option<&'static str>,
     },
     /// Reports that a task ended with an error.
     TaskFailed {

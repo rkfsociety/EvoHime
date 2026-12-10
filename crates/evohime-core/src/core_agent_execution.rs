@@ -293,6 +293,75 @@ fn workspace_file_revision_key(path: &str) -> Option<String> {
     Some(format!("{}:{relative_path}", namespace.as_str()))
 }
 
+/// Plan 193.2: content hash last observed for `path`, used as the revision key
+/// of the task read-coverage map. A path never read in this task has no
+/// revision, so its first read can never be treated as a re-read.
+fn observed_file_revision_for(
+    path: &str,
+    observed_revisions: &std::collections::HashMap<String, String>,
+) -> Option<String> {
+    observed_revisions
+        .get(&workspace_file_revision_key(path)?)
+        .cloned()
+}
+
+/// Plan 193.2: extracts the read target of a successful `read` call so the
+/// task-level coverage map can record which range was actually returned.
+/// Returns `(path, revision, start_line, end_line)`; `None` when the call is
+/// not a read or the structured result lacks the revision metadata.
+fn read_coverage_target(
+    tool_name: &str,
+    structured: &serde_json::Value,
+) -> Option<(String, String, u64, u64)> {
+    if tool_name != TOOL_READ {
+        return None;
+    }
+    let path = structured
+        .get("path")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|path| !path.is_empty())?;
+    let revision = structured
+        .get("revision")
+        .and_then(serde_json::Value::as_u64)?;
+    let start_line = structured
+        .get("start_line")
+        .and_then(serde_json::Value::as_u64)?;
+    let end_line = structured
+        .get("end_line")
+        .and_then(serde_json::Value::as_u64)?;
+    Some((
+        path.to_owned(),
+        revision.to_string(),
+        start_line,
+        end_line,
+    ))
+}
+
+/// Plan 193.2: extracts `(path, offset, limit)` from a planned `read` call so
+/// Core can compare it against the task coverage map before execution. The
+/// default window (200 lines) mirrors the tool's own default.
+fn planned_read_target(tool_name: &str, input: &serde_json::Value) -> Option<(String, u64, u64)> {
+    if tool_name != TOOL_READ {
+        return None;
+    }
+    let path = input
+        .get("path")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|path| !path.is_empty())?
+        .to_owned();
+    let offset = input
+        .get("offset")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(1);
+    let limit = input
+        .get("limit")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(200);
+    Some((path, offset, limit))
+}
+
 /// Extracts `(file_path, access_kind)` from a tool call input so the Hive
 /// child's personal vehicle physically drives to the target building. Falls
 /// back to the workspace root node for calls without a path (git/shell).
@@ -539,6 +608,14 @@ fn update_observed_file_revision(
     structured: &serde_json::Value,
     observed_revisions: &mut std::collections::HashMap<String, String>,
 ) {
+    // Plan 193.2: a no-progress read rejection is not evidence about the file
+    // itself; the last observed revision must stay valid for later coverage
+    // checks and edit preconditions.
+    if structured.get("error_code").and_then(serde_json::Value::as_str)
+        == Some("read_coverage_no_progress")
+    {
+        return;
+    }
     if !matches!(tool_name, TOOL_READ | TOOL_WRITE | TOOL_EDIT) {
         return;
     }
@@ -3908,11 +3985,23 @@ impl ToolAgent {
                     .await;
                 let defer_terminal_event =
                     defer_completion_event || created_goal_id_in_run.is_some();
+                // Plan 193.2: a task that reaches the reserved tool-free step
+                // with unmet delivery requirements ends typed as
+                // `budget_exhausted`, never as an ordinary completion.
+                let terminal_status = if final_iteration
+                    && (!unmet_delivery_requirements.is_empty()
+                        || stalled_delivery_step.is_some())
+                {
+                    Some(crate::core_protocol::TASK_TERMINAL_BUDGET_EXHAUSTED)
+                } else {
+                    None
+                };
                 if !defer_terminal_event {
                     let _ = events
                         .send(CoreEvent::TaskCompleted {
                             task_id: task_id.clone(),
                             final_message: final_message.clone(),
+                            terminal_status,
                         })
                         .await;
                 }
@@ -4156,6 +4245,28 @@ impl ToolAgent {
                     None
                 };
                 let commit_blocked = commit_block_message.is_some();
+                // Plan 193.2: a re-read of an already covered range at the
+                // same revision is a no-progress step. Core rejects it before
+                // execution with a bounded strategy-change hint instead of
+                // returning the file content; the step still produces a tool
+                // observation, so the loop stays consistent. Partial overlaps
+                // are not rejected: the model may legitimately request a
+                // different window of a known file.
+                let read_coverage_reject = if guardrail_blocked
+                    || loadout_miss.is_some()
+                    || session_miss.is_some()
+                {
+                    None
+                } else {
+                    planned_read_target(&call.name, &input).and_then(|(path, offset, limit)| {
+                        let end = offset.saturating_add(limit.saturating_sub(1));
+                        let revision =
+                            observed_file_revision_for(&path, &observed_file_revisions)?;
+                        read_coverage
+                            .is_covered(&path, &revision, offset, end)
+                            .then(|| (path, offset, end))
+                    })
+                };
                 let push_order_blocked = auto_git_push_due
                     && !matches!(
                         call.name.as_str(),
@@ -4289,6 +4400,28 @@ impl ToolAgent {
                             call.name
                         ),
                         structured: serde_json::Value::Null,
+                    }
+                } else if let Some((path, start, end)) = read_coverage_reject {
+                    write_model_trace(
+                        "tool.read_coverage_no_progress",
+                        serde_json::json!({
+                            "task_id": task_id,
+                            "iteration": iteration,
+                            "path": path,
+                            "start_line": start,
+                            "end_line": end,
+                        }),
+                    );
+                    recovery::ToolOutcome {
+                        ok: false,
+                        kind: Some(recovery::ToolFailureKind::InvalidInput),
+                        output: recovery::READ_COVERAGE_NO_PROGRESS_HINT.to_string(),
+                        structured: serde_json::json!({
+                            "error_code": "read_coverage_no_progress",
+                            "path": path,
+                            "start_line": start,
+                            "end_line": end,
+                        }),
                     }
                 } else if read_only_subagent && !subagent_tool_allowed(&call.name) {
                     // Executed branches are selected by name, so a hallucinated
@@ -5049,6 +5182,14 @@ impl ToolAgent {
                     &outcome.structured,
                     &mut observed_file_revisions,
                 );
+                // Plan 193.2: record the actually returned range so later
+                // re-reads of the same range at the same revision are typed as
+                // no-progress instead of spending a budget step.
+                if let Some((path, revision, start, end)) =
+                    read_coverage_target(&call.name, &outcome.structured)
+                {
+                    read_coverage.observe(&path, &revision, start, end);
+                }
                 let guarded_output = match redact_tool_output_text(&outcome.output) {
                     Ok(value) => value,
                     Err(error) => {
@@ -5197,6 +5338,12 @@ impl ToolAgent {
                     recent_tool_calls.forget_reads();
                     lifetime_tool_calls.reset();
                     duplicate_guidance_cycles = 0;
+                    // Plan 193.2: the edited path changed revision, so its
+                    // recorded read ranges are stale; the verification read of
+                    // the changed file must execute, not be typed no-progress.
+                    if let Some((path, _)) = file_gate_target(&call.name, &input) {
+                        read_coverage.forget_path(&path);
+                    }
                 }
                 let commit_created = outcome.ok
                     && call.name == DELIVERY_COMMIT_TOOL
@@ -5645,10 +5792,12 @@ mod tests {
         exempt_from_repeated_failure_escalation, file_gate_target, goal_criteria_review_messages,
         grant_session_plan_execution_permissions, hive_auto_push_due, hive_project_read_allowed,
         hive_project_tool_permission, inject_observed_expected_hash, is_tool_evidence_reference,
-        model_tool_observation, parse_delivery_review, pending_goal_criteria,
+        model_tool_observation, observed_file_revision_for, parse_delivery_review,
+        pending_delivery_step, pending_goal_criteria, planned_read_target,
         prompt_explicitly_forbids_git_push, prompt_explicitly_requests_git_push,
-        request_allows_mutation, subagent_tool_allowed, tool_call_arguments, tool_call_is_git_push,
-        tool_preflight_can_be_offered, update_observed_file_revision, SubagentRunScope, ToolAgent,
+        read_coverage_target, request_allows_mutation, subagent_tool_allowed,
+        tool_call_arguments, tool_call_is_git_push, tool_preflight_can_be_offered,
+        update_observed_file_revision, SubagentRunScope, ToolAgent,
         MAX_TRACE_TOOL_OUTPUT_BYTES, TOOL_OUTPUT_TRUNCATION_SUFFIX,
     };
     use crate::logging::redact_boundary_text;
@@ -5718,6 +5867,95 @@ mod tests {
         ] {
             assert!(!subagent_tool_allowed(denied), "{denied} must not leak");
         }
+    }
+
+    #[test]
+    fn read_coverage_target_parses_a_successful_read_result() {
+        let structured = serde_json::json!({
+            "path": "src/lib.rs",
+            "revision": 7,
+            "start_line": 1,
+            "end_line": 200,
+            "total_lines": 500,
+        });
+        assert_eq!(
+            read_coverage_target("read", &structured),
+            Some(("src/lib.rs".into(), "7".into(), 1, 200))
+        );
+        // Non-read tools never contribute coverage.
+        assert_eq!(read_coverage_target("grep", &structured), None);
+        // A failed read carries no window metadata and must not record ranges.
+        assert_eq!(read_coverage_target("read", &serde_json::json!({})), None);
+    }
+
+    #[test]
+    fn planned_read_target_defaults_match_the_read_tool_window() {
+        assert_eq!(
+            planned_read_target("read", &serde_json::json!({"path": "a.txt"})),
+            Some(("a.txt".into(), 1, 200))
+        );
+        assert_eq!(
+            planned_read_target(
+                "read",
+                &serde_json::json!({"path": "a.txt", "offset": 201, "limit": 100})
+            ),
+            Some(("a.txt".into(), 201, 100))
+        );
+        assert_eq!(
+            planned_read_target("grep", &serde_json::json!({"path": "a.txt"})),
+            None
+        );
+    }
+
+    #[test]
+    fn observed_file_revision_is_scoped_per_path() {
+        let mut revisions = std::collections::HashMap::new();
+        revisions.insert("ws:a.txt".to_owned(), "hash-a".to_owned());
+        assert_eq!(
+            observed_file_revision_for("a.txt", &revisions),
+            Some("hash-a".to_owned())
+        );
+        // A never-read path has no revision, so its first read cannot be a
+        // re-read.
+        assert_eq!(observed_file_revision_for("b.txt", &revisions), None);
+    }
+
+    #[test]
+    fn read_coverage_accepts_full_reread_rejects_partial_overlap_and_resets_after_edit() {
+        use crate::recovery::ReadCoverage;
+
+        let mut coverage = ReadCoverage::new();
+        coverage.observe("a.txt", "rev1", 1, 200);
+
+        // Full re-read of the covered range at the same revision: no-progress.
+        assert!(coverage.is_covered("a.txt", "rev1", 1, 200));
+
+        // Partial overlap beyond the covered range is legitimate progress: the
+        // model may request a different window of a known file.
+        assert!(!coverage.is_covered("a.txt", "rev1", 150, 400));
+
+        // A revision change (the edit) makes all prior ranges stale; the
+        // verification read of the changed file must execute.
+        assert!(!coverage.is_covered("a.txt", "rev2", 1, 200));
+        coverage.observe("a.txt", "rev2", 1, 200);
+        assert!(coverage.is_covered("a.txt", "rev2", 1, 200));
+
+        // forget_path (post-mutation) also restores executability.
+        coverage.forget_path("a.txt");
+        assert!(!coverage.is_covered("a.txt", "rev2", 1, 200));
+    }
+
+    #[test]
+    fn read_coverage_merges_adjacent_and_overlapping_ranges() {
+        use crate::recovery::ReadCoverage;
+
+        let mut coverage = ReadCoverage::new();
+        coverage.observe("a.txt", "rev1", 1, 100);
+        coverage.observe("a.txt", "rev1", 101, 300);
+        coverage.observe("a.txt", "rev1", 250, 350);
+        // The merged union [1, 350] covers a re-read of the whole span.
+        assert!(coverage.is_covered("a.txt", "rev1", 1, 350));
+        assert!(!coverage.is_covered("a.txt", "rev1", 1, 351));
     }
 
     #[test]

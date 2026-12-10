@@ -1328,7 +1328,8 @@ mod tests {
             receiver.recv().await.expect("completed event"),
             CoreEvent::TaskCompleted {
                 task_id: "task-2".into(),
-                final_message: "hello from core".into()
+                final_message: "hello from core".into(),
+                terminal_status: None,
             }
         );
     }
@@ -1511,6 +1512,200 @@ mod tests {
         // ответ приходит как промежуточный текст модели после принудительного
         // tool-free шага, а не как последний элемент последовательности.
         assert_eq!(result, "промежуточный шаг");
+        let _ = std::fs::remove_dir_all(workspace);
+    }
+
+    #[test]
+    fn full_reread_of_covered_range_is_typed_no_progress() {
+        std::thread::Builder::new()
+            .name("evohime-read-coverage-test".into())
+            .stack_size(32 * 1024 * 1024)
+            .spawn(|| {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .expect("test runtime builds")
+                    .block_on(full_reread_of_covered_range_is_typed_no_progress_inner());
+            })
+            .expect("test thread starts")
+            .join()
+            .expect("test thread completes");
+    }
+
+    async fn full_reread_of_covered_range_is_typed_no_progress_inner() {
+        let workspace =
+            std::env::temp_dir().join(format!("evohime-read-coverage-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&workspace);
+        std::fs::write(workspace.join("a.txt"), "alpha\nbeta\ngamma").expect("fixture writes");
+        let provider = MockProvider::with_tool_call_sequence(
+            "mock",
+            vec![
+                ChatResult {
+                    content: String::new(),
+                    thinking: None,
+                    tool_calls: vec![NativeToolCall {
+                        id: "read-1".into(),
+                        name: "read".into(),
+                        arguments: r#"{"path":"a.txt"}"#.into(),
+                    }],
+                    usage: None,
+                },
+                ChatResult {
+                    content: String::new(),
+                    thinking: None,
+                    tool_calls: vec![NativeToolCall {
+                        id: "read-2".into(),
+                        name: "read".into(),
+                        arguments: r#"{"path":"a.txt"}"#.into(),
+                    }],
+                    usage: None,
+                },
+                ChatResult {
+                    content: "итог".into(),
+                    ..ChatResult::default()
+                },
+            ],
+        );
+        let agent = ToolAgent::new(
+            Arc::new(ModelGateway::from_provider(Arc::new(provider))),
+            Arc::new(ToolRegistry::bootstrap()),
+        );
+        let (event_tx, mut receiver) = tokio::sync::mpsc::channel(256);
+        let events = EventSink::new(event_tx);
+        let result = agent
+            .run_once(
+                "task-read-coverage",
+                "прочитай a.txt и скажи, что внутри",
+                &workspace,
+                &events,
+            )
+            .await
+            .expect("coverage task completes with a final answer");
+        assert_eq!(result, "итог");
+        let mut content_outputs = 0_usize;
+        let mut no_progress_reject = false;
+        while let Ok(event) = receiver.try_recv() {
+            match event {
+                CoreEvent::ToolOutput { output, .. } => {
+                    if output.contains("уже прочитан в текущей задаче") {
+                        no_progress_reject = true;
+                    } else if output.contains("alpha") {
+                        content_outputs += 1;
+                    }
+                }
+                _ => {}
+            }
+        }
+        // Only the first read returns file content; the identical re-read is
+        // rejected by Core before touching the file system, and the model
+        // receives the typed no-progress hint instead of the file body.
+        assert_eq!(
+            content_outputs, 1,
+            "a fully covered re-read must not execute, got {content_outputs}"
+        );
+        assert!(
+            no_progress_reject,
+            "the rejected re-read must carry the typed no-progress hint"
+        );
+        let _ = std::fs::remove_dir_all(workspace);
+    }
+
+    #[test]
+    fn reread_after_partial_window_is_not_no_progress() {
+        std::thread::Builder::new()
+            .name("evohime-read-coverage-partial-test".into())
+            .stack_size(32 * 1024 * 1024)
+            .spawn(|| {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .expect("test runtime builds")
+                    .block_on(reread_after_partial_window_is_not_no_progress_inner());
+            })
+            .expect("test thread starts")
+            .join()
+            .expect("test thread completes");
+    }
+
+    async fn reread_after_partial_window_is_not_no_progress_inner() {
+        let workspace = std::env::temp_dir()
+            .join(format!("evohime-read-coverage-partial-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&workspace);
+        let body = (1..=600)
+            .map(|line| format!("line {line}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        std::fs::write(workspace.join("big.txt"), &body).expect("fixture writes");
+        let provider = MockProvider::with_tool_call_sequence(
+            "mock",
+            vec![
+                ChatResult {
+                    content: String::new(),
+                    thinking: None,
+                    tool_calls: vec![NativeToolCall {
+                        id: "read-1".into(),
+                        name: "read".into(),
+                        arguments: r#"{"path":"big.txt"}"#.into(),
+                    }],
+                    usage: None,
+                },
+                ChatResult {
+                    content: String::new(),
+                    thinking: None,
+                    tool_calls: vec![NativeToolCall {
+                        id: "read-2".into(),
+                        name: "read".into(),
+                        arguments: r#"{"path":"big.txt","offset":201,"limit":200}"#.into(),
+                    }],
+                    usage: None,
+                },
+                ChatResult {
+                    content: "итог".into(),
+                    ..ChatResult::default()
+                },
+            ],
+        );
+        let agent = ToolAgent::new(
+            Arc::new(ModelGateway::from_provider(Arc::new(provider))),
+            Arc::new(ToolRegistry::bootstrap()),
+        );
+        let (event_tx, mut receiver) = tokio::sync::mpsc::channel(256);
+        let events = EventSink::new(event_tx);
+        let result = agent
+            .run_once(
+                "task-read-coverage-partial",
+                "прочитай big.txt целиком и скажи, что внутри",
+                &workspace,
+                &events,
+            )
+            .await
+            .expect("partial window task completes");
+        assert_eq!(result, "итог");
+        let mut successful_reads = 0_usize;
+        let mut no_progress_reject = false;
+        while let Ok(event) = receiver.try_recv() {
+            match event {
+                CoreEvent::ToolStarted { tool_name, .. } if tool_name == "read" => {
+                    successful_reads += 1;
+                }
+                CoreEvent::ToolOutput { output, .. } => {
+                    if output.contains("уже прочитан в текущей задаче") {
+                        no_progress_reject = true;
+                    }
+                }
+                _ => {}
+            }
+        }
+        // The first read returned lines 1-200 (default window); the next-page
+        // read of lines 201-400 is a different, uncovered range and must run.
+        assert_eq!(
+            successful_reads, 2,
+            "a next-page read of an uncovered range must execute, got {successful_reads}"
+        );
+        assert!(
+            !no_progress_reject,
+            "partial overlap must not be typed as no-progress"
+        );
         let _ = std::fs::remove_dir_all(workspace);
     }
 
@@ -1727,6 +1922,7 @@ mod tests {
             .record(&CoreEvent::TaskCompleted {
                 task_id: prior.task_id,
                 final_message: "earlier answer".into(),
+                terminal_status: None,
             })
             .await
             .expect("prior answer is persisted");
@@ -1870,6 +2066,7 @@ mod tests {
             .record(&CoreEvent::TaskCompleted {
                 task_id: "task-journal".into(),
                 final_message: "done".into(),
+                terminal_status: None,
             })
             .await
             .expect("second event records");
@@ -1917,6 +2114,7 @@ mod tests {
             .record(&CoreEvent::TaskCompleted {
                 task_id: "task-gap".into(),
                 final_message: "done".into(),
+                terminal_status: None,
             })
             .await
             .expect("second event records");
@@ -2108,6 +2306,7 @@ mod tests {
                         .send(CoreEvent::TaskCompleted {
                             task_id,
                             final_message: "final state".into(),
+                            terminal_status: None,
                         })
                         .await
                         .expect("final event enters the durable queue");
@@ -2197,6 +2396,7 @@ mod tests {
             .send(CoreEvent::TaskCompleted {
                 task_id: "slow-consumer".into(),
                 final_message: "second".into(),
+                terminal_status: None,
             })
             .await
             .expect("second event enters the bounded queue");

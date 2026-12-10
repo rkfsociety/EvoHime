@@ -881,6 +881,7 @@ impl IpcBridge {
                                 CoreEvent::TaskCompleted {
                                     task_id: result.review_id,
                                     final_message: payload,
+                                    terminal_status: None,
                                 }
                             }
                             Err(error) => CoreEvent::TaskFailed {
@@ -1059,6 +1060,7 @@ impl IpcBridge {
                                 CoreEvent::TaskCompleted {
                                     task_id: result.revision_id,
                                     final_message: payload,
+                                    terminal_status: None,
                                 }
                             }
                             Err(error) => CoreEvent::TaskFailed {
