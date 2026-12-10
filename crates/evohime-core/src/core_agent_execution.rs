@@ -4287,6 +4287,9 @@ impl ToolAgent {
                     && !explicit_user_push_request;
                 let untyped_git_push_blocked = git_push_attempt
                     && !matches!(call.name.as_str(), "git_push" | "eva_workspace_git_push");
+                // Plan 193.2: the dispatch chain below hands the arguments over
+                // to individual tools, so the gate target is resolved once here.
+                let file_gate_path = file_gate_target(&call.name, &input).map(|(path, _)| path);
                 let outcome = if untyped_git_push_blocked {
                     recovery::ToolOutcome {
                         ok: false,
@@ -5346,8 +5349,8 @@ impl ToolAgent {
                     // Plan 193.2: the edited path changed revision, so its
                     // recorded read ranges are stale; the verification read of
                     // the changed file must execute, not be typed no-progress.
-                    if let Some((path, _)) = file_gate_target(&call.name, &input) {
-                        read_coverage.forget_path(&path);
+                    if let Some(path) = file_gate_path.as_deref() {
+                        read_coverage.forget_path(path);
                     }
                 }
                 let commit_created = outcome.ok

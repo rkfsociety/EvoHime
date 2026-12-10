@@ -45,7 +45,7 @@ fn conversation_bound_trace_payload(event_type: &str, payload: &[u8]) -> Vec<u8>
             // Plan 193.2: `budget_exhausted` must surface instead of a plain
             // `completed` status; regular completions keep `completed`.
             let status = object
-                .get("terminal_status")
+                .and_then(|fields| fields.get("terminal_status"))
                 .and_then(Value::as_str)
                 .unwrap_or("completed");
             projection.insert("status".into(), Value::String(status.into()));

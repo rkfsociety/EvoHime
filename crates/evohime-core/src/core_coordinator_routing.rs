@@ -1044,6 +1044,7 @@ pub(super) async fn handle(state: Arc<Mutex<CoordinatorState>>, command: CoreCom
                                 .send(CoreEvent::TaskCompleted {
                                     task_id,
                                     final_message,
+                                    terminal_status: None,
                                 })
                                 .await;
                         }
