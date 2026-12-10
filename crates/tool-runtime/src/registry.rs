@@ -1634,6 +1634,30 @@ impl ToolRegistry {
         Ok(ToolPreflightDecision::Allowed { scope, preview })
     }
 
+    /// Rejects arguments that violate the tool's declared input schema.
+    ///
+    /// The manifest is the contract Core publishes to the model, so the
+    /// registry enforces it before any adapter sees the call. `dry_run` is a
+    /// registry-level preview flag, not a tool argument, and is removed before
+    /// structural validation.
+    fn validate_declared_input(&self, name: &str, input: &Value) -> Result<(), ToolError> {
+        let schema = self
+            .manifest_cache
+            .get(name)
+            .map(|manifest| &manifest.input_schema)
+            .ok_or_else(|| ToolError::InvalidInput {
+                tool: name.to_string(),
+                message: "declared input schema is unavailable".to_string(),
+            })?;
+        let clean = without_dry_run(input);
+        crate::input_schema::validate(name, schema, &clean).map_err(|message| {
+            ToolError::InvalidInput {
+                tool: name.to_string(),
+                message,
+            }
+        })
+    }
+
     /// Executes a tool using a fresh cancellation token.
     pub async fn execute(
         &self,
@@ -1679,6 +1703,7 @@ impl ToolRegistry {
         if dry_run_requested(&input) && DRY_RUN_TOOLS.contains(&name) {
             return Ok(dry_run_preview(name, &input));
         }
+        self.validate_declared_input(name, &input)?;
         if name == tools::patch::NAME {
             tools::patch::validate_input(&input)?;
         }
@@ -1977,6 +2002,7 @@ impl ToolRegistry {
         // Approval is an authorization result, not a substitute for the
         // tool's input validator. Keep the post-approval path fail-closed
         // when a caller constructs an approval outside `execute`.
+        self.validate_declared_input(name, &input)?;
         if name == tools::patch::NAME {
             tools::patch::validate_input(&input)?;
         }

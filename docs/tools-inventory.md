@@ -602,14 +602,15 @@ pub fn builtin_input_schema(tool_id: &str) -> Value {
 
 Валидация разделена на два уровня.
 
-1) Структурный контракт объявлен схемой и проверяется при разработке/CI: схемы компилируются `jsonschema::validator_for` (например `crates/evohime-core/src/core_tests.rs:361-362`), а `ToolManifest::validate` запрещает `additionalProperties: true` и нулевые лимиты (`crates/tool-runtime/src/manifest.rs:726-758`, фрагмент ниже). В рантайме Core сам аргументы по jsonschema не гоняет — он передаёт их адаптеру.
-2) Структурная и семантическая проверка конкретного входа — в адаптере. Большинство адаптеров десериализует вход в типизированную структуру через `serde_json::from_value` и возвращает `ToolError::InvalidInput` при несоответствии; часть структур помечена `#[serde(deny_unknown_fields)]` (например `crates/tool-runtime/src/tools/filesystem_advanced.rs:98`), а `edit` дополнительно проверяет режим патча (`crates/tool-runtime/src/registry.rs:1215-1220`):
+1) Структурный контракт объявлен схемой и проверяется в рантайме при каждом вызове: `ToolRegistry` сверяет аргументы с `input_schema` манифеста до передачи адаптеру, на обычном пути и на пути после approval (`crates/tool-runtime/src/registry.rs`). Лишнее поле, неверный тип или пропущенный обязательный аргумент дают `ToolError::InvalidInput` с именем инструмента. Скомпилированный `jsonschema::Validator` кэшируется по паре «id инструмента + текст схемы» (`crates/tool-runtime/src/input_schema.rs`), поэтому перерегистрация с другой схемой не переиспользует устаревший валидатор, а несобираемая схема отклоняет вызов, а не пропускает его. Служебный флаг `dry_run` снимается до проверки: это флаг реестра, а не аргумент инструмента. Инструменты, которые Core исполняет сам (`image_generate`, `sqlite_*`), проходят проверку в своих Core-адаптерах. `ToolManifest::validate` дополнительно запрещает `additionalProperties: true` и нулевые лимиты (`crates/tool-runtime/src/manifest.rs`, фрагмент ниже), а тесты компилируют каждую объявленную схему через `jsonschema::validator_for`.
+2) Семантическая проверка конкретного входа остаётся в адаптере. Большинство адаптеров десериализует вход в типизированную структуру через `serde_json::from_value` и возвращает `ToolError::InvalidInput` при несоответствии; часть структур помечена `#[serde(deny_unknown_fields)]` (например `crates/tool-runtime/src/tools/filesystem_advanced.rs:98`), а `edit` дополнительно проверяет режим патча (`crates/tool-runtime/src/registry.rs`):
 
 ```rust
-// crates/tool-runtime/src/registry.rs:1215-1220
+// crates/tool-runtime/src/registry.rs
         if dry_run_requested(&input) && DRY_RUN_TOOLS.contains(&name) {
             return Ok(dry_run_preview(name, &input));
         }
+        self.validate_declared_input(name, &input)?;
         if name == tools::patch::NAME {
             tools::patch::validate_input(&input)?;
         }
@@ -663,7 +664,7 @@ impl ToolManifest {
     }
 ```
 
-Единственное место, где `jsonschema` работает в рантайме, — контракты дочерних агентов: содержимое ответа ребёнка проверяется по схеме из контракта (`crates/evohime-core/src/child_contracts.rs:519-541`):
+Кроме аргументов инструментов, `jsonschema` в рантайме используется для контрактов дочерних агентов: содержимое ответа ребёнка проверяется по схеме из контракта (`crates/evohime-core/src/child_contracts.rs:519-541`):
 
 ```rust
 // crates/evohime-core/src/child_contracts.rs:519-541

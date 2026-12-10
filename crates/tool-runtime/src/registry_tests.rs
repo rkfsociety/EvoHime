@@ -2062,3 +2062,72 @@ fn result_bound_keeps_utf8_boundaries() {
     assert!(bounded.output.len() <= 101);
     assert!(bounded.output.contains("truncated"));
 }
+
+#[test]
+fn execute_rejects_arguments_outside_the_declared_input_schema() {
+    run_async_test_with_large_stack(async {
+        let registry = ToolRegistry::bootstrap();
+        let dir = tempfile::tempdir().expect("workspace");
+        let context = test_context(dir.path());
+        let error = registry
+            .execute(
+                &context,
+                "read",
+                serde_json::json!({"path": "README.md", "start_line": 2}),
+            )
+            .await
+            .expect_err("an undeclared field must be rejected before the adapter runs");
+        match error {
+            ToolError::InvalidInput { tool, message } => {
+                assert_eq!(tool, "read");
+                assert!(message.contains("start_line"), "unexpected message: {message}");
+            }
+            other => panic!("expected invalid input, got {other:?}"),
+        }
+    });
+}
+
+#[test]
+fn post_approval_path_rejects_arguments_outside_the_declared_input_schema() {
+    run_async_test_with_large_stack(async {
+        let registry = ToolRegistry::bootstrap();
+        let dir = tempfile::tempdir().expect("workspace");
+        let context = test_context(dir.path());
+        let error = registry
+            .execute_after_durable_approval(
+                &context,
+                "git_status",
+                serde_json::json!({"force": true}),
+                tokio_util::sync::CancellationToken::new(),
+            )
+            .await
+            .expect_err("the approval path must enforce the same schema");
+        assert!(
+            matches!(error, ToolError::InvalidInput { .. }),
+            "expected invalid input, got {error:?}"
+        );
+    });
+}
+
+#[test]
+fn a_preview_flag_is_not_validated_as_a_tool_argument() {
+    run_async_test_with_large_stack(async {
+        let registry = ToolRegistry::bootstrap();
+        let dir = tempfile::tempdir().expect("workspace");
+        std::fs::write(dir.path().join("notes.txt"), "hello").expect("write fixture");
+        let context = test_context(dir.path());
+        let result = registry
+            .execute(
+                &context,
+                "read",
+                serde_json::json!({"path": "notes.txt", "dry_run": true}),
+            )
+            .await
+            .expect("dry_run is a registry flag, not an undeclared field");
+        assert!(
+            result.output.contains("hello"),
+            "unexpected output: {}",
+            result.output
+        );
+    });
+}

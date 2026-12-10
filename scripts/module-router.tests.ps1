@@ -33,17 +33,29 @@ $coreWorkflow = Get-Content -LiteralPath (Join-Path $root '.github\workflows\cor
 if ($coreWorkflow -notmatch "crates/model-gateway/\*\*") { throw 'Core workflow does not watch the model-gateway crate.' }
 if ($coreWorkflow -notmatch "crates/permissions/\*\*") { throw 'Core workflow does not watch the permissions crate.' }
 if ($coreWorkflow -match 'crates/evohime-model-gateway|crates/evohime-permissions') { throw 'Core workflow contains stale crate paths.' }
-$compiledTestBinaries = '(?ms)cargo test --locked --no-run --lib --bins --tests --examples\r?\n((?:\s+-p \S+\r?\n)+)'
-$packagePattern = '(?m)^\s+-p (\S+)\r?$'
-$coreBuild = [regex]::Match($coreWorkflow, $compiledTestBinaries)
-if (-not $coreBuild.Success) { throw 'core.yml does not build its test binaries in a separate step.' }
-$coreTestRun = [regex]::Match($coreWorkflow, '(?ms)cargo test --locked --lib --bins --tests --no-fail-fast\r?\n((?:\s+-p \S+\r?\n)+)')
-if (-not $coreTestRun.Success) { throw 'core.yml does not run prebuilt tests in a single bounded cargo invocation.' }
-$buildPackages = @([regex]::Matches($coreBuild.Groups[1].Value, $packagePattern) | ForEach-Object { $_.Groups[1].Value })
-$runPackages = @([regex]::Matches($coreTestRun.Groups[1].Value, $packagePattern) | ForEach-Object { $_.Groups[1].Value })
-if (-not $buildPackages.Count -or ($buildPackages -join ',') -ne ($runPackages -join ',')) { throw 'core.yml test run uses a different package set than the test build and would force a feature-unification rebuild.' }
-$coreTestsStep = [regex]::Match($coreWorkflow, '(?ms)- name: Core tests\r?\n(.*?)(?=\r?\n\s+- name:)')
-if (-not $coreTestsStep.Success -or $coreTestsStep.Groups[1].Value -notmatch '(?m)^\s+timeout-minutes: \d+') { throw 'core.yml test execution has no explicit step timeout.' }
+# Тесты ядра разделены на независимые job'ы (unit, integration, lint), поэтому
+# каждая пара «сборка тестовых бинарников → прогон» проверяется отдельно. В
+# прогоне должен участвовать тот же набор пакетов и target'ов, что и в сборке,
+# иначе Cargo пересоберёт пакеты из-за другой унификации features.
+function Get-CoreStep([string]$name) {
+    $pattern = '(?ms)^[ \t]+- name: ' + [regex]::Escape($name) + '[ \t]*\r?\n(?<body>.*?)(?=\r?\n[ \t]+- name:|\r?\n {2}[a-z][a-z0-9-]*:|\z)'
+    $match = [regex]::Match($coreWorkflow, $pattern)
+    if (-not $match.Success) { throw "core.yml has no step named '$name'." }
+    return $match.Groups['body'].Value
+}
+function Assert-CoreTestPair([string]$buildStep, [string]$runStep, [string]$buildTargets, [string]$runTargets) {
+    $build = Get-CoreStep $buildStep
+    $run = Get-CoreStep $runStep
+    if ($build -notmatch [regex]::Escape("cargo test --locked --no-run $buildTargets")) { throw "core.yml step '$buildStep' does not build test binaries for '$buildTargets'." }
+    if ($run -notmatch [regex]::Escape("cargo test --locked $runTargets --no-fail-fast")) { throw "core.yml step '$runStep' does not run prebuilt '$runTargets' tests in a single bounded cargo invocation." }
+    $buildPackages = @([regex]::Matches($build, '(?m)-p (\S+)') | ForEach-Object { $_.Groups[1].Value })
+    $runPackages = @([regex]::Matches($run, '(?m)-p (\S+)') | ForEach-Object { $_.Groups[1].Value })
+    if (-not $buildPackages.Count -or ($buildPackages -join ',') -ne ($runPackages -join ',')) { throw "core.yml step '$runStep' uses a different package set than '$buildStep' and would force a feature-unification rebuild." }
+    if ($run -notmatch '(?m)^\s+timeout-minutes: \d+') { throw "core.yml step '$runStep' has no explicit step timeout." }
+}
+Assert-CoreTestPair 'Core unit test build' 'Core unit tests' '--lib' '--lib'
+Assert-CoreTestPair 'Core integration test build' 'Core integration tests' '--bins --tests --examples' '--bins --tests'
+Assert-CoreTestPair 'Support crate test build' 'Support crate tests' '--lib' '--lib'
 $windowsWorkflow = Get-Content -LiteralPath (Join-Path $root '.github\workflows\windows.yml') -Raw
 if ($windowsWorkflow -notmatch 'function Invoke-BoundedCargoTest\(\[string\]\$package, \[int\]\$timeoutMinutes\)') { throw 'windows.yml hides the bounded test timeout behind an implicit default.' }
 if ($windowsWorkflow -notmatch "Invoke-BoundedCargoTest 'evohime-core' 20") { throw 'windows.yml does not bound the core test run.' }

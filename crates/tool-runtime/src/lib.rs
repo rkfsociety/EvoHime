@@ -17,6 +17,8 @@ pub mod availability;
 pub mod developer_utilities;
 /// Named execution policy profiles and their resolution.
 pub mod execution_policy_profiles;
+/// Structural input-schema enforcement at the registry boundary.
+mod input_schema;
 /// Core-owned kernel host contract used by the `run_analysis` tool.
 pub mod kernel_host;
 /// Tool manifest schema and validation contracts.
