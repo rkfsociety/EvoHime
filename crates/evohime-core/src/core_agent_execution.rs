@@ -4153,6 +4153,13 @@ impl ToolAgent {
                     }
                 }
             }
+            // Руководство модели (nudge, recovery-подсказки) нельзя вставлять
+            // между assistant(tool_calls) и его tool-ответами: провайдер
+            // отвергает такой запрос (`HTTP 400 An assistant message with
+            // 'tool_calls' must be followed by tool messages`). Тексты
+            // копятся здесь и добавляются одним блоком после всех наблюдений
+            // текущего шага.
+            let mut deferred_guidance: Vec<String> = Vec::new();
             for (call_idx, call) in tool_calls.into_iter().enumerate() {
                 let hook_sequence = observability_sequence;
                 observability_sequence = observability_sequence.saturating_add(1);
@@ -4237,9 +4244,13 @@ impl ToolAgent {
                                 .send(CoreEvent::ToolOutput {
                                     task_id: task_id.clone(),
                                     tool_name: call.name.clone(),
-                                    output: error,
+                                    output: error.clone(),
                                 })
                                 .await;
+                            // Каждый tool_call обязан получить tool-ответ:
+                            // иначе следующий запрос содержит незакрытый
+                            // assistant(tool_calls) и провайдер отвечает 400.
+                            messages.push(ChatMessage::tool_observation(call.id.clone(), error));
                             continue;
                         }
                     };
@@ -5565,7 +5576,7 @@ impl ToolAgent {
                                     "nudges_sent": mutation_nudges_sent,
                                 }),
                             );
-                            messages.push(ChatMessage::text(ChatRole::User, message));
+                            deferred_guidance.push(message);
                         }
                     }
                 } else if mutation_done {
@@ -5617,12 +5628,9 @@ impl ToolAgent {
                             retry_examples.join("; ")
                         )
                     };
-                    messages.push(ChatMessage::text(
-                        ChatRole::User,
-                        format!(
-                            "Инструмент {} завершился ошибкой. Не завершай задачу и не повторяй тот же неработающий вызов.{} {} Если recovery-подсказка выше запрещает повтор, она имеет приоритет: сначала устрани указанную причину.",
-                            call.name, recovery, retry_hint
-                        ),
+                    deferred_guidance.push(format!(
+                        "Инструмент {} завершился ошибкой. Не завершай задачу и не повторяй тот же неработающий вызов.{} {} Если recovery-подсказка выше запрещает повтор, она имеет приоритет: сначала устрани указанную причину.",
+                        call.name, recovery, retry_hint
                     ));
                 }
                 let policy_denied = matches!(
@@ -5684,6 +5692,9 @@ impl ToolAgent {
                         .await;
                     return Ok(message);
                 }
+            }
+            for guidance in deferred_guidance {
+                messages.push(ChatMessage::text(ChatRole::User, guidance));
             }
         }
 

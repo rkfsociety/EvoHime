@@ -8,7 +8,7 @@
 //! счётчики, причины и hash; совместимые текстовые поля содержат redaction
 //! markers. Сырой prompt, тело памяти и raw tool output Core не покидают.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use evohime_context_budget::{
@@ -814,31 +814,69 @@ fn rebuild_messages(
 }
 
 /// Нельзя оставить половину пары tool-call/result: провайдер отвергнет такой
-/// запрос. Если одна половина не попала в контекст, отбрасывается и вторая.
+/// запрос. Решение принимается в два шага. Сначала остаются assistant-сообщения,
+/// у которых закрыт каждый `tool_call`. Затем остаются только tool-ответы, чей
+/// вызов принадлежит одному из оставшихся assistant-сообщений. Одиночный проход
+/// фильтра оставлял tool-ответы осиротевшими, когда assistant с частично
+/// закрытой парой (например, после L3-вытеснения части результатов) отбрасывался
+/// и провайдер отвечал `HTTP 400 Messages with role 'tool' must be a response to
+/// a preceding message with 'tool_calls'`. Последний шаг возвращает tool-ответы
+/// вплотную к их assistant-сообщению: провайдер требует, чтобы они шли сразу
+/// после вызова, без пользовательских подсказок между ними.
 fn repair_tool_pairs(messages: Vec<ChatMessage>) -> Vec<ChatMessage> {
-    let requested: Vec<String> = messages
-        .iter()
-        .flat_map(|message| message.tool_calls.iter().map(|call| call.id.clone()))
-        .collect();
-    let answered: Vec<String> = messages
+    let answered: HashSet<String> = messages
         .iter()
         .filter_map(|message| message.tool_call_id.clone())
         .collect();
-    messages
+    let fully_answered = |message: &ChatMessage| {
+        message
+            .tool_calls
+            .iter()
+            .all(|call| answered.contains(&call.id))
+    };
+    // Вызовы только тех assistant-сообщений, которые действительно останутся в
+    // запросе. Tool-ответы на отброшенные вызовы обязаны уйти вместе с ними.
+    let requested: HashSet<String> = messages
+        .iter()
+        .filter(|message| message.tool_calls.is_empty() || fully_answered(message))
+        .flat_map(|message| message.tool_calls.iter().map(|call| call.id.clone()))
+        .collect();
+    let filtered: Vec<ChatMessage> = messages
         .into_iter()
         .filter(|message| {
             if let Some(call_id) = &message.tool_call_id {
                 return requested.contains(call_id);
             }
             if !message.tool_calls.is_empty() {
-                return message
-                    .tool_calls
-                    .iter()
-                    .all(|call| answered.contains(&call.id));
+                return fully_answered(message);
             }
             true
         })
-        .collect()
+        .collect();
+    group_tool_observations(filtered)
+}
+
+/// Возвращает tool-ответы вплотную к их assistant-сообщению.
+fn group_tool_observations(messages: Vec<ChatMessage>) -> Vec<ChatMessage> {
+    let mut remaining: VecDeque<ChatMessage> = messages.into();
+    let mut ordered = Vec::with_capacity(remaining.len());
+    while let Some(message) = remaining.pop_front() {
+        let call_ids: Vec<String> = message
+            .tool_calls
+            .iter()
+            .map(|call| call.id.clone())
+            .collect();
+        ordered.push(message);
+        for call_id in call_ids {
+            let position = remaining
+                .iter()
+                .position(|candidate| candidate.tool_call_id.as_deref() == Some(call_id.as_str()));
+            if let Some(observation) = position.and_then(|position| remaining.remove(position)) {
+                ordered.push(observation);
+            }
+        }
+    }
+    ordered
 }
 
 fn registry_from_specs(specs: &[ToolSpec], mutation_allowed: bool) -> Vec<ToolRegistryEntry> {
@@ -2228,5 +2266,109 @@ mod tests {
         assert_eq!(refusal.code, "budget_unavailable");
         assert!(refusal.required_tokens > refusal.available_tokens);
         assert!(!refusal.context_ledger_hash.is_empty());
+    }
+
+    fn call(id: &str, name: &str) -> NativeToolCall {
+        NativeToolCall {
+            id: id.to_string(),
+            name: name.to_string(),
+            arguments: "{}".to_string(),
+        }
+    }
+
+    #[test]
+    fn a_partial_tool_call_pair_is_removed_with_its_observation() {
+        // Регрессия HTTP 400: L3 мог вытеснить только часть результатов одного
+        // assistant-сообщения с несколькими tool_calls. После отбрасывания
+        // assistant его оставшийся tool-ответ становился осиротевшим и
+        // провайдер отвергал запрос.
+        let messages = vec![
+            ChatMessage::text(ChatRole::System, "системная политика"),
+            ChatMessage::text(ChatRole::User, "изучи проект"),
+            ChatMessage::assistant_tool_calls(
+                "",
+                vec![call("call-1", "read"), call("call-2", "grep")],
+            ),
+            ChatMessage::tool_observation("call-1", "результат read"),
+            ChatMessage::text(ChatRole::User, "продолжай"),
+        ];
+        let repaired = repair_tool_pairs(messages);
+        let roles: Vec<ChatRole> = repaired.iter().map(|message| message.role).collect();
+        assert_eq!(
+            roles,
+            vec![ChatRole::System, ChatRole::User, ChatRole::User]
+        );
+        assert!(
+            repaired
+                .iter()
+                .all(|message| message.role != ChatRole::Tool),
+            "осиротевшие tool-ответы обязаны уходить вместе с вызовом"
+        );
+    }
+
+    #[test]
+    fn a_tool_observation_without_a_matching_call_is_dropped() {
+        let messages = vec![
+            ChatMessage::text(ChatRole::System, "системная политика"),
+            ChatMessage::text(ChatRole::User, "изучи проект"),
+            ChatMessage::tool_observation("call-orphan", "результат без вызова"),
+        ];
+        let repaired = repair_tool_pairs(messages);
+        assert_eq!(repaired.len(), 2);
+        assert!(repaired
+            .iter()
+            .all(|message| message.role != ChatRole::Tool));
+    }
+
+    #[test]
+    fn a_complete_tool_call_pair_is_kept() {
+        let messages = vec![
+            ChatMessage::text(ChatRole::System, "системная политика"),
+            ChatMessage::text(ChatRole::User, "изучи проект"),
+            ChatMessage::assistant_tool_calls("", vec![call("call-1", "read")]),
+            ChatMessage::tool_observation("call-1", "результат read"),
+        ];
+        let repaired = repair_tool_pairs(messages);
+        assert_eq!(repaired.len(), 4);
+        assert_eq!(repaired[2].tool_calls.len(), 1);
+        assert_eq!(repaired[3].tool_call_id.as_deref(), Some("call-1"));
+    }
+
+    #[test]
+    fn a_user_guidance_between_tool_observations_is_moved_after_them() {
+        // Регрессия HTTP 400: Core добавлял nudge/recovery-подсказку внутри
+        // пакета tool-call, и user-сообщение оказывалось между assistant
+        // (tool_calls) и его tool-ответами.
+        let messages = vec![
+            ChatMessage::text(ChatRole::System, "системная политика"),
+            ChatMessage::text(ChatRole::User, "изучи проект"),
+            ChatMessage::assistant_tool_calls(
+                "",
+                vec![call("call-1", "read"), call("call-2", "grep")],
+            ),
+            ChatMessage::tool_observation("call-1", "результат read"),
+            ChatMessage::text(ChatRole::User, "исправь вызов"),
+            ChatMessage::tool_observation("call-2", "результат grep"),
+        ];
+        let repaired = repair_tool_pairs(messages);
+        let roles: Vec<ChatRole> = repaired.iter().map(|message| message.role).collect();
+        assert_eq!(
+            roles,
+            vec![
+                ChatRole::System,
+                ChatRole::User,
+                ChatRole::Assistant,
+                ChatRole::Tool,
+                ChatRole::Tool,
+                ChatRole::User,
+            ]
+        );
+        assert_eq!(
+            repaired[3].tool_call_id.as_deref(),
+            Some("call-1"),
+            "tool-ответы идут в порядке вызовов"
+        );
+        assert_eq!(repaired[4].tool_call_id.as_deref(), Some("call-2"));
+        assert_eq!(repaired[5].content, "исправь вызов");
     }
 }
