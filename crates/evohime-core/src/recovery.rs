@@ -569,7 +569,10 @@ mod recent_tests {
             !coverage.is_covered("a.rs", "rev1", 1, 100),
             "revision change must invalidate old coverage"
         );
-        assert!(!coverage.is_covered("a.rs", "rev2", 50, 60));
+        assert!(
+            coverage.is_covered("a.rs", "rev2", 50, 60),
+            "the new revision covers its own sub-window"
+        );
         coverage.forget_path("a.rs");
         assert!(!coverage.is_covered("a.rs", "rev2", 1, 100));
     }

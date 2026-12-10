@@ -4453,8 +4453,11 @@ impl ToolAgent {
                         }),
                     );
                     recovery::ToolOutcome {
-                        ok: false,
-                        kind: Some(recovery::ToolFailureKind::InvalidInput),
+                        // The repeat is answered, not failed: the model gets a
+                        // pointer to its previous result, so a no-progress read
+                        // must not count toward the consecutive-failure stop.
+                        ok: true,
+                        kind: None,
                         output: hint,
                         structured: serde_json::json!({
                             "error_code": "read_coverage_no_progress",
