@@ -337,7 +337,9 @@ fn validate_invocation(
 /// Removes the Windows verbatim prefix (`\\?\` or `\\?\UNC\`) that
 /// `std::fs::canonicalize` adds. PowerShell's AuthorizationManager rejects
 /// `\\?\`-prefixed script paths with `SecurityError` even for local files.
-fn strip_windows_verbatim_prefix(path: &std::path::Path) -> PathBuf {
+///
+/// Shared with the cross-platform shell runner for its working directory.
+pub(crate) fn strip_windows_verbatim_prefix(path: &std::path::Path) -> PathBuf {
     let raw = path.to_string_lossy();
     if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
         PathBuf::from(format!(r"\\{unc}"))
@@ -393,7 +395,10 @@ async fn run_first_available(
 
 /// Resolves an executable name against `PATH` (with the Windows `PATHEXT`
 /// `.exe` suffix) and returns the found path or the bare name as fallback.
-fn resolve_on_path(candidate: &str) -> String {
+///
+/// Shared with the cross-platform shell runner, which resolves its
+/// platform interpreter from a compile-time allow-list the same way.
+pub(crate) fn resolve_on_path(candidate: &str) -> String {
     let Some(path_var) = std::env::var_os("PATH") else {
         return candidate.to_owned();
     };

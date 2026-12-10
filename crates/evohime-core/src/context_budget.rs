@@ -906,7 +906,7 @@ fn is_mutation_tool(name: &str) -> bool {
     // marker list below still covers action-named ids (`git_commit`,
     // `cargo_build`, `run_script`) and any catalog tool that keeps an effect
     // word.
-    const MUTATION_TOOL_IDS: [&str; 9] = [
+    const MUTATION_TOOL_IDS: [&str; 10] = [
         "write",
         "edit",
         "file_delete",
@@ -914,6 +914,7 @@ fn is_mutation_tool(name: &str) -> bool {
         "file_copy",
         "mkdir",
         "bash",
+        "shell",
         "run_script",
         "image_generate",
     ];
@@ -1724,6 +1725,7 @@ mod tests {
         assert!(!is_mutation_tool("run_analysis"));
         assert!(!is_mutation_tool("run_agent"));
         assert!(is_mutation_tool("run_script"));
+        assert!(is_mutation_tool("shell"));
     }
 
     #[test]

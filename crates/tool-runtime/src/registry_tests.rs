@@ -127,6 +127,7 @@ fn canonical_tool_ids_follow_the_agent_lexicon() {
         "mkdir",
         "run_script",
         "run_analysis",
+        "shell",
     ] {
         assert!(
             names.contains(&canonical),
@@ -178,6 +179,26 @@ fn dry_run_preview_includes_command_without_executing_it() {
 
     assert_eq!(result.structured["command_preview"], "git");
     assert!(!result.output.contains("executed"));
+}
+
+#[test]
+fn shell_dry_run_preview_shows_the_command_without_executing_it() {
+    let result = dry_run_preview(
+        "shell",
+        &serde_json::json!({
+            "command": "Get-ChildItem | Sort-Object Length -Descending",
+            "cwd": "crates",
+            "dry_run": true
+        }),
+    );
+
+    assert_eq!(result.structured["dry_run"], true);
+    assert_eq!(result.structured["side_effects"], "none");
+    assert_eq!(
+        result.structured["command_preview"],
+        "Get-ChildItem | Sort-Object Length -Descending"
+    );
+    assert!(result.structured["input"].get("dry_run").is_none());
 }
 
 #[test]
@@ -422,6 +443,7 @@ fn bootstrap_registers_read_and_read_many_with_catalog_meta_tools() {
         "tool_describe",
         "skill_load",
         "bash",
+        "shell",
         "run_script",
         "workflow_get_catalog",
         "workflow_start",
@@ -1603,6 +1625,151 @@ fn run_script_preview_shows_the_exact_interpreter_invocation() {
         Some("python tools/check.py --fast")
     );
     assert_eq!(preview.path.as_deref(), Some("tools/check.py"));
+}
+
+#[test]
+fn shell_preview_shows_the_whole_command_line_as_details() {
+    let command = "Get-ChildItem -Recurse\n| Measure-Object\n| Select-Object -ExpandProperty Count";
+    let preview = approval_preview(
+        "shell",
+        "crates/evohime-core",
+        Some(command),
+        &serde_json::json!({
+            "command": command,
+            "cwd": "crates/evohime-core"
+        }),
+    );
+
+    assert_eq!(preview.kind, "command");
+    assert_eq!(preview.cwd.as_deref(), Some("crates/evohime-core"));
+    assert_eq!(preview.details.as_deref(), Some(command));
+    assert!(preview.command.is_none());
+    assert!(!preview.truncated);
+}
+
+#[test]
+fn shell_preview_is_bounded_for_oversized_commands() {
+    let command = "x".repeat(MAX_APPROVAL_PREVIEW_DETAILS + 32);
+    let preview = approval_preview(
+        "shell",
+        "workspace",
+        Some(command.as_str()),
+        &serde_json::json!({ "command": command }),
+    );
+
+    assert!(preview.truncated);
+    assert!(preview
+        .details
+        .as_deref()
+        .is_some_and(|details| { details.len() <= MAX_APPROVAL_PREVIEW_DETAILS + 32 }));
+}
+
+#[test]
+fn shell_policy_rule_matches_the_command_line_subject() {
+    run_async_test_with_large_stack(shell_policy_rule_matches_the_command_line_subject_inner());
+}
+
+async fn shell_policy_rule_matches_the_command_line_subject_inner() {
+    let permissions = evohime_permissions::PermissionEngine::new();
+    permissions
+        .set_policy_rules(evohime_permissions::PolicyRuleSet::new(vec![
+            evohime_permissions::PolicyRule {
+                permission: evohime_permissions::Permission::ShellExecute,
+                pattern: "Remove-Item *".into(),
+                mode: evohime_permissions::PermissionMode::Deny,
+            },
+        ]))
+        .await;
+    let registry = ToolRegistry::bootstrap_with_permissions(permissions);
+    let dir = tempfile::tempdir().expect("workspace");
+    let context = test_context(dir.path());
+    let error = registry
+        .execute(
+            &context,
+            "shell",
+            serde_json::json!({ "command": "Remove-Item -Recurse -Force build" }),
+        )
+        .await
+        .expect_err("policy deny must happen before approval or spawn");
+
+    assert!(matches!(
+        error,
+        ToolError::PermissionDenied(Permission::ShellExecute)
+    ));
+}
+
+#[test]
+fn shell_policy_rules_apply_to_every_chained_statement() {
+    run_async_test_with_large_stack(shell_policy_rules_apply_to_every_chained_statement_inner());
+}
+
+async fn shell_policy_rules_apply_to_every_chained_statement_inner() {
+    let permissions = evohime_permissions::PermissionEngine::new();
+    permissions
+        .set_policy_rules(evohime_permissions::PolicyRuleSet::new(vec![
+            evohime_permissions::PolicyRule {
+                permission: evohime_permissions::Permission::ShellExecute,
+                pattern: "cargo *".into(),
+                mode: evohime_permissions::PermissionMode::Allow,
+            },
+            evohime_permissions::PolicyRule {
+                permission: evohime_permissions::Permission::ShellExecute,
+                pattern: "Remove-Item *".into(),
+                mode: evohime_permissions::PermissionMode::Deny,
+            },
+        ]))
+        .await;
+    let registry = ToolRegistry::bootstrap_with_permissions(permissions);
+    let dir = tempfile::tempdir().expect("workspace");
+    let context = test_context(dir.path());
+
+    // A rule written for one program allows that program alone.
+    let allowed = registry
+        .preflight(
+            &context,
+            "shell",
+            &serde_json::json!({ "command": "cargo test" }),
+        )
+        .await
+        .expect("preflight resolves");
+    assert!(
+        matches!(allowed, ToolPreflightDecision::Allowed { .. }),
+        "{allowed:?}"
+    );
+
+    // Chaining a second statement behind it must not inherit the allowance.
+    let chained = registry
+        .preflight(
+            &context,
+            "shell",
+            &serde_json::json!({ "command": "cargo test; Write-Output done" }),
+        )
+        .await
+        .expect("preflight resolves");
+    assert!(
+        matches!(chained, ToolPreflightDecision::ApprovalRequired { .. }),
+        "{chained:?}"
+    );
+
+    // A denied statement is refused wherever it appears in the chain, while
+    // separators inside a quoted string do not create statements.
+    let denied = registry
+        .preflight(
+            &context,
+            "shell",
+            &serde_json::json!({
+                "command": "Write-Output \"a; b\"\ncargo test\nRemove-Item -Recurse build"
+            }),
+        )
+        .await
+        .expect("preflight resolves");
+    assert!(
+        matches!(
+            denied,
+            ToolPreflightDecision::Denied(Permission::ShellExecute)
+        ),
+        "{denied:?}"
+    );
 }
 
 #[test]

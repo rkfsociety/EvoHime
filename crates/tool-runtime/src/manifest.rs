@@ -500,6 +500,14 @@ pub fn builtin_input_schema(tool_id: &str) -> Value {
             ],
             "additionalProperties": false
         }),
+        "shell" => object(
+            serde_json::json!({
+                "command": string("Command line for the platform shell: PowerShell on Windows, sh on Unix. Pipelines, variables and loops use that shell's syntax"),
+                "cwd": string("Optional workspace-relative working directory"),
+                "timeout_ms": {"type":"integer","minimum":1,"maximum":crate::execution_policy_profiles::MAX_TIMEOUT_MS,"description":"Execution deadline in milliseconds (default 60000, maximum 300000)"}
+            }),
+            &["command"],
+        ),
         "run_script" => object(
             serde_json::json!({
                 "interpreter": {"type":"string","enum":crate::tools::script::interpreter_ids(),"description":"Interpreter to run the script with"},
@@ -578,6 +586,7 @@ pub fn builtin_input_schema(tool_id: &str) -> Value {
             | "file_move"
             | "file_copy"
             | "bash"
+            | "shell"
             | "run_script"
             | "git_commit"
             | "git_reset"
@@ -1193,6 +1202,32 @@ mod tests {
             validator.validate(&serde_json::json!({})).is_err(),
             "bash must require either program or command"
         );
+    }
+
+    #[test]
+    fn shell_schema_requires_the_command_line() {
+        let schema = builtin_input_schema("shell");
+        let validator = jsonschema::validator_for(&schema).expect("shell schema compiles");
+
+        assert!(validator
+            .validate(&serde_json::json!({
+                "command": "Get-ChildItem | Sort-Object Length -Descending | Select-Object -First 5",
+                "cwd": "crates",
+                "timeout_ms": 120_000,
+                "dry_run": true
+            }))
+            .is_ok());
+        assert!(
+            validator.validate(&serde_json::json!({})).is_err(),
+            "shell must require a command"
+        );
+        assert!(
+            validator
+                .validate(&serde_json::json!({"command": "ls", "program": "x"}))
+                .is_err(),
+            "shell must reject unknown fields"
+        );
+        assert_eq!(tool_namespace("shell"), "shell");
     }
 
     #[test]

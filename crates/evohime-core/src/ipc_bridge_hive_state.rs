@@ -1796,7 +1796,7 @@ fn is_hive_file_write_tool(tool: &str) -> bool {
 fn is_hive_command_tool(tool: &str) -> bool {
     matches!(
         tool,
-        "bash" | "powershell" | "cmd" | "terminal_execute" | "eva_workspace_run_command"
+        "bash" | "shell" | "powershell" | "cmd" | "terminal_execute" | "eva_workspace_run_command"
     )
 }
 

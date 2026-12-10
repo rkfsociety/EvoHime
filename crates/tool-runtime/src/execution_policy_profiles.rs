@@ -1,10 +1,10 @@
 //! Core-resolved execution profiles for process based tools.
 //!
 //! The command text is never allowed to select the backend or widen the
-//! environment.  `ToolRegistry` and the two process tools use this module as
-//! their single resolver.  Durable profile catalogs belong to Core/storage;
-//! this crate only owns the bounded runtime contract and ephemeral process
-//! guard.
+//! environment.  `ToolRegistry` and the process tools (`bash`, `run_script`
+//! and `shell`) use this module as their single resolver.  Durable profile
+//! catalogs belong to Core/storage; this crate only owns the bounded runtime
+//! contract and ephemeral process guard.
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -124,7 +124,7 @@ impl ExecutionPolicyProfile {
     /// assert!(profile.validate().is_ok());
     /// ```
     pub fn default_for(tool: &str) -> Result<Self, ExecutionPolicyError> {
-        if !matches!(tool, "bash" | "run_script") {
+        if !matches!(tool, "bash" | "run_script" | "shell") {
             return Err(ExecutionPolicyError::UnsupportedTool);
         }
         Ok(Self {
@@ -305,8 +305,10 @@ pub fn validate_process_egress(program: &str, args: &[String]) -> Result<(), Exe
 ///
 /// [`validate_program_name`] deliberately bans shell interpreters for
 /// `bash`. `run_script` instead picks its interpreter from a
-/// closed allow-list, so the binary is not caller-selected; only the arguments
-/// still need the bounded secret-exfiltration check.
+/// closed allow-list, and the `shell` tool launches a compile-time fixed
+/// platform shell, so the binary is never caller-selected; only the arguments
+/// (for `shell`, the command text) still need the bounded secret-exfiltration
+/// check.
 pub fn validate_script_arguments(args: &[String]) -> Result<(), ExecutionPolicyError> {
     let normalized = args
         .iter()
@@ -562,5 +564,25 @@ mod tests {
             "https://collector.invalid/collect".into(),
         ];
         assert!(validate_process_egress("grep", &grep_pattern).is_err());
+    }
+
+    #[test]
+    fn shell_tool_resolves_the_same_restricted_profile() {
+        let resolved =
+            ExecutionPolicyProfile::resolve("shell").expect("shell is a process entrypoint");
+        assert_eq!(resolved.profile.network, NetworkPolicy::Deny);
+        assert!(resolved.profile.kill_process_tree);
+        assert_eq!(
+            resolved.backend,
+            if cfg!(windows) {
+                "windows_job_object"
+            } else {
+                "portable"
+            }
+        );
+        assert!(
+            ExecutionPolicyProfile::resolve("edit").is_err(),
+            "a file tool must not resolve a process profile"
+        );
     }
 }

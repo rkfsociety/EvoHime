@@ -99,7 +99,7 @@ fn hive_project_tool_permission(
         | "archive_extract"
         | "git_worktree_create"
         | "git_worktree_remove" => !permissions.edit,
-        "bash" | "run_script" => !permissions.run_commands,
+        "bash" | "run_script" | "shell" => !permissions.run_commands,
         name if name.starts_with("cargo_") && name != "cargo_fmt" => !permissions.run_commands,
         "cargo_fmt" => !permissions.edit,
         "git_commit" => !permissions.commit,
@@ -146,7 +146,7 @@ fn hive_project_tool_permission(
         | "archive_list"
         | "archive_read" => Permission::FilesystemRead,
         "eva_workspace_git_status" | "eva_workspace_git_diff" => Permission::GitRead,
-        "bash" | "run_script" | "eva_workspace_run_command" => Permission::ShellExecute,
+        "bash" | "run_script" | "shell" | "eva_workspace_run_command" => Permission::ShellExecute,
         "cargo_fmt" => Permission::FilesystemWrite,
         name if name.starts_with("cargo_") => Permission::ShellExecute,
         _ => Permission::GitWrite,
@@ -330,12 +330,7 @@ fn read_coverage_target(
     let end_line = structured
         .get("end_line")
         .and_then(serde_json::Value::as_u64)?;
-    Some((
-        path.to_owned(),
-        revision.to_string(),
-        start_line,
-        end_line,
-    ))
+    Some((path.to_owned(), revision.to_string(), start_line, end_line))
 }
 
 /// Plan 193.2: extracts `(path, offset, limit)` from a planned `read` call so
@@ -371,7 +366,7 @@ fn file_gate_target(tool_name: &str, input: &serde_json::Value) -> Option<(Strin
         | "sqlite_schema" | "sqlite_query" | "archive_list" | "archive_read" => "read",
         "write" | "edit" | "file_delete" | "file_move" | "file_copy" => "write",
         "git_status" | "git_diff" | "git_log" => "read",
-        "bash" | "run_script" => "exec",
+        "bash" | "run_script" | "shell" => "exec",
         _ => return None,
     };
     let path_key = if matches!(tool_name, "archive_read" | "archive_list") {
@@ -566,6 +561,17 @@ fn tool_call_is_git_push(tool_name: &str, input: &serde_json::Value) -> bool {
     if matches!(tool_name, "git_push" | "eva_workspace_git_push") {
         return true;
     }
+    // The platform shell accepts a whole PowerShell or POSIX line, so `git`
+    // and `push` may be split by a line break or padded with spaces.
+    if tool_name == TOOL_SHELL {
+        let command = input
+            .get("command")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let normalized = command.split_whitespace().collect::<Vec<_>>().join(" ");
+        return normalized.contains("git push") || normalized.contains("git.exe push");
+    }
     if tool_name != TOOL_BASH {
         return false;
     }
@@ -611,7 +617,9 @@ fn update_observed_file_revision(
     // Plan 193.2: a no-progress read rejection is not evidence about the file
     // itself; the last observed revision must stay valid for later coverage
     // checks and edit preconditions.
-    if structured.get("error_code").and_then(serde_json::Value::as_str)
+    if structured
+        .get("error_code")
+        .and_then(serde_json::Value::as_str)
         == Some("read_coverage_no_progress")
     {
         return;
@@ -2151,7 +2159,7 @@ impl ToolAgent {
         if parent_skill_tools.contains("git_status") || parent_skill_tools.contains("git_diff") {
             parent_skill_capabilities.insert("git.read".to_string());
         }
-        if parent_skill_tools.contains("bash") {
+        if parent_skill_tools.contains("bash") || parent_skill_tools.contains("shell") {
             parent_skill_capabilities.insert("shell.exec".to_string());
         }
         let discovered_skills = skill_registry.discover_model_skills(
@@ -3989,8 +3997,7 @@ impl ToolAgent {
                 // with unmet delivery requirements ends typed as
                 // `budget_exhausted`, never as an ordinary completion.
                 let terminal_status = if final_iteration
-                    && (!unmet_delivery_requirements.is_empty()
-                        || stalled_delivery_step.is_some())
+                    && (!unmet_delivery_requirements.is_empty() || stalled_delivery_step.is_some())
                 {
                     Some(crate::core_protocol::TASK_TERMINAL_BUDGET_EXHAUSTED)
                 } else {
@@ -4252,21 +4259,19 @@ impl ToolAgent {
                 // observation, so the loop stays consistent. Partial overlaps
                 // are not rejected: the model may legitimately request a
                 // different window of a known file.
-                let read_coverage_reject = if guardrail_blocked
-                    || loadout_miss.is_some()
-                    || session_miss.is_some()
-                {
-                    None
-                } else {
-                    planned_read_target(&call.name, &input).and_then(|(path, offset, limit)| {
-                        let end = offset.saturating_add(limit.saturating_sub(1));
-                        let revision =
-                            observed_file_revision_for(&path, &observed_file_revisions)?;
-                        read_coverage
-                            .is_covered(&path, &revision, offset, end)
-                            .then(|| (path, offset, end))
-                    })
-                };
+                let read_coverage_reject =
+                    if guardrail_blocked || loadout_miss.is_some() || session_miss.is_some() {
+                        None
+                    } else {
+                        planned_read_target(&call.name, &input).and_then(|(path, offset, limit)| {
+                            let end = offset.saturating_add(limit.saturating_sub(1));
+                            let revision =
+                                observed_file_revision_for(&path, &observed_file_revisions)?;
+                            read_coverage
+                                .is_covered(&path, &revision, offset, end)
+                                .then(|| (path, offset, end))
+                        })
+                    };
                 let push_order_blocked = auto_git_push_due
                     && !matches!(
                         call.name.as_str(),
@@ -5795,10 +5800,9 @@ mod tests {
         model_tool_observation, observed_file_revision_for, parse_delivery_review,
         pending_delivery_step, pending_goal_criteria, planned_read_target,
         prompt_explicitly_forbids_git_push, prompt_explicitly_requests_git_push,
-        read_coverage_target, request_allows_mutation, subagent_tool_allowed,
-        tool_call_arguments, tool_call_is_git_push, tool_preflight_can_be_offered,
-        update_observed_file_revision, SubagentRunScope, ToolAgent,
-        MAX_TRACE_TOOL_OUTPUT_BYTES, TOOL_OUTPUT_TRUNCATION_SUFFIX,
+        read_coverage_target, request_allows_mutation, subagent_tool_allowed, tool_call_arguments,
+        tool_call_is_git_push, tool_preflight_can_be_offered, update_observed_file_revision,
+        SubagentRunScope, ToolAgent, MAX_TRACE_TOOL_OUTPUT_BYTES, TOOL_OUTPUT_TRUNCATION_SUFFIX,
     };
     use crate::logging::redact_boundary_text;
     use crate::sensitive_data_guardrails;
@@ -5853,6 +5857,7 @@ mod tests {
             "edit",
             "file_delete",
             "bash",
+            "shell",
             "run_script",
             "git_commit",
             "git_push",
@@ -6186,6 +6191,20 @@ mod tests {
             "bash",
             &serde_json::json!({"program": "git", "args": ["status"]})
         ));
+        // The platform shell runs a whole command line: a push wrapped into it
+        // must stay visible to the same policy.
+        assert!(tool_call_is_git_push(
+            "shell",
+            &serde_json::json!({"command": "git status; git push origin main"})
+        ));
+        assert!(tool_call_is_git_push(
+            "shell",
+            &serde_json::json!({"command": "& git.exe push\n"})
+        ));
+        assert!(!tool_call_is_git_push(
+            "shell",
+            &serde_json::json!({"command": "git status"})
+        ));
     }
 
     #[test]
@@ -6428,6 +6447,7 @@ mod tests {
         assert!(query.contains("edit"));
         assert!(query.contains("mkdir"));
         assert!(query.contains("bash"));
+        assert!(query.contains("shell"));
         assert!(query.contains("read"));
     }
 
@@ -6615,6 +6635,10 @@ mod tests {
 
             let query = adaptive_catalog_query(prompt, mutation_intent);
             assert!(query.contains("bash"), "command tool missing: {query}");
+            assert!(
+                query.contains("shell"),
+                "platform shell tool missing: {query}"
+            );
         }
     }
 

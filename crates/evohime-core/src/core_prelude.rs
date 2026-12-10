@@ -67,6 +67,8 @@ pub(crate) const TOOL_WRITE: &str = "write";
 pub(crate) const TOOL_EDIT: &str = "edit";
 /// Canonical id of the command runner.
 pub(crate) const TOOL_BASH: &str = "bash";
+/// Canonical id of the cross-platform shell runner (PowerShell on Windows).
+pub(crate) const TOOL_SHELL: &str = "shell";
 /// Tools that can perform a required workspace mutation. The delivery gate
 /// drops a mutation requirement when none of them is in the active loadout.
 pub(crate) const DELIVERY_MUTATION_TOOLS: &[&str] = &[TOOL_WRITE, TOOL_EDIT];
@@ -89,6 +91,7 @@ pub(crate) const FULL_ACCESS_WORKING_SET: &[&str] = &[
     "mkdir",
     "file_stat",
     TOOL_BASH,
+    TOOL_SHELL,
     "run_script",
     "git_status",
     "git_diff",
@@ -610,6 +613,9 @@ pub(crate) fn catalog_preflight_input(tool_name: &str) -> serde_json::Value {
             "interpreter": "powershell",
             "script": "."
         }),
+        // Same for `shell`: the probe satisfies the declared schema and
+        // preflight never starts the platform shell.
+        TOOL_SHELL => serde_json::json!({ "command": "Get-Location" }),
         "tool_search" => serde_json::json!({ "query": "probe" }),
         "tool_describe" => serde_json::json!({ "id": "read_many" }),
         "skill_load" => serde_json::json!({ "skill_id": "probe" }),
@@ -709,7 +715,7 @@ pub(crate) fn adaptive_catalog_query(prompt: &str, mutation_intent: bool) -> Str
         query.push_str(" run_script");
     }
     if mutation_intent {
-        query.push_str(" read write edit mkdir bash");
+        query.push_str(" read write edit mkdir bash shell");
     }
     query
 }
@@ -776,6 +782,30 @@ struct PromptSectionRule {
     text: &'static str,
 }
 
+/// Guidance for the platform shell. The syntax it names follows the shell the
+/// tool starts on the current operating system, so the rule never teaches a
+/// Windows shell on Unix or the other way round.
+#[cfg(windows)]
+const SHELL_USAGE_SECTION: PromptSectionRule = PromptSectionRule {
+    id: "shell_tool_usage",
+    requires_all: &[TOOL_SHELL],
+    requires_any: &[TOOL_BASH],
+    excludes_any: &[],
+    hive_world: None,
+    text: "- shell выполняет командную строку PowerShell: применяй его для конвейеров, переменных, циклов и команд ОС. Одиночную программу без конвейера запускай через bash, а git-, cargo-операции и работу с файлами — через специализированные инструменты.",
+};
+
+/// POSIX counterpart of the Windows guidance above.
+#[cfg(not(windows))]
+const SHELL_USAGE_SECTION: PromptSectionRule = PromptSectionRule {
+    id: "shell_tool_usage",
+    requires_all: &[TOOL_SHELL],
+    requires_any: &[TOOL_BASH],
+    excludes_any: &[],
+    hive_world: None,
+    text: "- shell выполняет командную строку sh (POSIX): применяй его для конвейеров, переменных, циклов и команд ОС. Одиночную программу без конвейера запускай через bash, а git-, cargo-операции и работу с файлами — через специализированные инструменты.",
+};
+
 const STATIC_PROMPT_SECTIONS: &[PromptSectionRule] = &[
     PromptSectionRule {
         id: "autonomous_execution",
@@ -833,6 +863,15 @@ const STATIC_PROMPT_SECTIONS: &[PromptSectionRule] = &[
         hive_world: None,
         text: "- Для изучения проекта не используй bash: read-only filesystem-инструменты безопаснее и достаточно информативны.",
     },
+    PromptSectionRule {
+        id: "prefer_readonly_fs_over_shell",
+        requires_all: &[TOOL_SHELL],
+        requires_any: &[TOOL_LIST_DIR, TOOL_GLOB, "grep"],
+        excludes_any: &[],
+        hive_world: None,
+        text: "- Для изучения проекта не используй shell: read-only filesystem-инструменты безопаснее и достаточно информативны.",
+    },
+    SHELL_USAGE_SECTION,
     PromptSectionRule {
         id: "workspace_already_selected",
         requires_all: &[],
@@ -1019,6 +1058,13 @@ pub(crate) fn build_agent_system_prompt_profile(
         ));
     }
 
+    // The platform shell must not become a side door around the typed git
+    // tools, so it is named next to `bash` whenever the session has it.
+    let command_runners = if has(TOOL_SHELL) {
+        "bash или shell"
+    } else {
+        "bash"
+    };
     if has("git_status")
         || has("git_diff")
         || has("git_commit")
@@ -1047,14 +1093,14 @@ pub(crate) fn build_agent_system_prompt_profile(
             });
         }
         rules.push(format!(
-            "- Для Git используй специализированные инструменты: {}. Не заменяй эти вызовы bash и не выполняй git-команды из неправильной директории.",
+            "- Для Git используй специализированные инструменты: {}. Не заменяй эти вызовы {command_runners} и не выполняй git-команды из неправильной директории.",
             git_rules.join("; ")
         ));
     } else {
         section_ids.push("git_unavailable");
-        rules.push(
-            "- Git-инструментов в этой сессии нет: не вызывай git.* и не выполняй git-команды через bash.".into(),
-        );
+        rules.push(format!(
+            "- Git-инструментов в этой сессии нет: не вызывай git.* и не выполняй git-команды через {command_runners}."
+        ));
     }
 
     if has("mcp_discover") || has("mcp_call") {

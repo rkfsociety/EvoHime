@@ -77,10 +77,11 @@ pub fn classify_call_risk(tool_name: &str, input: &Value) -> ToolRiskLevel {
         // уровень `bash`, у которого произвольная командная строка.
         | "app_open" => ToolRiskLevel::Medium,
 
-        // `run_script` запускает произвольный код из файла воркспейса, поэтому
-        // его влияние такое же широкое, как у `bash`.
+        // `run_script` запускает произвольный код из файла воркспейса, а `shell`
+        // — произвольную командную строку платформенной оболочки, поэтому их
+        // влияние такое же широкое, как у `bash`.
         "bash" | "git_push" | "git_rebase" | "file_delete" | "eva_workspace_run_command"
-        | "run_script" => ToolRiskLevel::High,
+        | "run_script" | "shell" => ToolRiskLevel::High,
 
         // A hard reset discards uncommitted changes; soft and mixed only move
         // repository pointers/index state and retain the working tree.
@@ -166,6 +167,7 @@ mod tests {
             "git_rebase",
             "eva_workspace_run_command",
             "run_script",
+            "shell",
         ] {
             assert_eq!(classify_call_risk(tool, &json!({})), ToolRiskLevel::High);
         }

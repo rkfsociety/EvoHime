@@ -268,7 +268,7 @@ pub enum ToolPreflightDecision {
 /// the expected declared surface. A test asserts equality with the actual
 /// bootstrap result, so updating `bootstrap` without this constant fails the
 /// test suite.
-pub const BUILTIN_TOOL_COUNT: usize = 104;
+pub const BUILTIN_TOOL_COUNT: usize = 105;
 
 const DRY_RUN_TOOLS: &[&str] = &[
     "write",
@@ -277,6 +277,7 @@ const DRY_RUN_TOOLS: &[&str] = &[
     "file_move",
     "file_copy",
     "bash",
+    "shell",
     "run_script",
     "git_commit",
     "git_reset",
@@ -323,7 +324,7 @@ fn dry_run_preview(name: &str, input: &Value) -> ToolResult {
         };
         structured["diff"] = Value::String(diff);
     }
-    if name == "bash" {
+    if matches!(name, tools::shell::NAME | tools::command_shell::NAME) {
         let command = clean
             .get("command")
             .and_then(Value::as_str)
@@ -489,6 +490,12 @@ impl ToolRegistry {
             description: tools::shell::DESCRIPTION,
             permissions: tools::shell::PERMISSIONS,
             timeout: tools::shell::TIMEOUT,
+        });
+        registry.register(ToolDefinition {
+            name: tools::command_shell::NAME,
+            description: tools::command_shell::DESCRIPTION,
+            permissions: tools::command_shell::PERMISSIONS,
+            timeout: tools::command_shell::TIMEOUT,
         });
         registry.register(ToolDefinition {
             name: tools::script::NAME,
@@ -1143,14 +1150,9 @@ impl ToolRegistry {
                 path: Some(scope.as_str()),
                 command: command.as_deref(),
             };
-            let decision = match subject.as_deref() {
-                Some(value) => {
-                    self.permissions
-                        .check_scoped_with_subject(*permission, &check, value)
-                        .await
-                }
-                None => self.permissions.check_scoped(*permission, &check).await,
-            };
+            let decision = self
+                .resolve_permission(name, *permission, &check, subject.as_deref())
+                .await;
             match decision {
                 PermissionDecision::Allowed => {}
                 PermissionDecision::Denied => {
@@ -1227,14 +1229,9 @@ impl ToolRegistry {
                 path: Some(scope.as_str()),
                 command: command.as_deref(),
             };
-            let decision = match canonical_subject.as_deref() {
-                Some(subject) => {
-                    self.permissions
-                        .check_scoped_with_subject(*permission, &check, subject)
-                        .await
-                }
-                None => self.permissions.check_scoped(*permission, &check).await,
-            };
+            let decision = self
+                .resolve_permission(name, *permission, &check, canonical_subject.as_deref())
+                .await;
             match decision {
                 PermissionDecision::Allowed => {}
                 PermissionDecision::Denied => return Err(ToolError::PermissionDenied(*permission)),
@@ -1323,6 +1320,9 @@ impl ToolRegistry {
             tools::list::NAME => tools::list::execute(ctx, input).await,
             tools::list::LIST_NAME => tools::list::list_dir(ctx, input).await,
             tools::shell::NAME => tools::shell::execute(ctx, input, cancellation.clone()).await,
+            tools::command_shell::NAME => {
+                tools::command_shell::execute(ctx, input, cancellation.clone()).await
+            }
             tools::script::NAME => tools::script::execute(ctx, input, cancellation.clone()).await,
             tools::git::STATUS_NAME => tools::git::status(ctx, input).await,
             tools::git::DIFF_NAME => tools::git::diff(ctx, input).await,
@@ -1524,14 +1524,9 @@ impl ToolRegistry {
                 path: Some(scope.as_str()),
                 command: command.as_deref(),
             };
-            let decision = match canonical_subject.as_deref() {
-                Some(subject) => {
-                    self.permissions
-                        .check_scoped_with_subject(*permission, &check, subject)
-                        .await
-                }
-                None => self.permissions.check_scoped(*permission, &check).await,
-            };
+            let decision = self
+                .resolve_permission(name, *permission, &check, canonical_subject.as_deref())
+                .await;
             // A durable receipt approval is the authorization for this call: Core
             // claims it before invoking this method. `NeedsApproval` is
             // therefore expected when the approval did not open a session-wide
@@ -1631,9 +1626,64 @@ impl ToolRegistry {
         futures_util::future::join_all(futures).await
     }
 
+    /// Resolves one permission check against the canonical policy subject.
+    ///
+    /// A `shell` input may chain several statements. Its decision is the
+    /// strictest one across the whole command and each statement in it, so a
+    /// rule written for one program neither allows nor hides the statements
+    /// chained after it. Every other tool has a single statement and keeps the
+    /// direct check.
+    async fn resolve_permission(
+        &self,
+        name: &str,
+        permission: Permission,
+        check: &evohime_permissions::PermissionCheck<'_>,
+        canonical_subject: Option<&str>,
+    ) -> PermissionDecision {
+        let Some(subject) = canonical_subject else {
+            return self.permissions.check_scoped(permission, check).await;
+        };
+        let mut decision = self
+            .permissions
+            .check_scoped_with_subject(permission, check, subject)
+            .await;
+        if name != tools::command_shell::NAME {
+            return decision;
+        }
+        let mut statements = tools::command_shell::policy_statements(subject);
+        statements.sort_unstable();
+        statements.dedup();
+        for statement in statements
+            .iter()
+            .filter(|statement| statement.as_str() != subject)
+        {
+            decision = strictest_decision(
+                decision,
+                self.permissions
+                    .check_scoped_with_subject(permission, check, statement)
+                    .await,
+            );
+        }
+        decision
+    }
+
     /// Returns the policy engine used by this registry.
     pub fn permissions(&self) -> &PermissionEngine {
         &self.permissions
+    }
+}
+
+/// Keeps the more restrictive of two permission decisions.
+fn strictest_decision(left: PermissionDecision, right: PermissionDecision) -> PermissionDecision {
+    let rank = |decision: &PermissionDecision| match decision {
+        PermissionDecision::Allowed => 0_u8,
+        PermissionDecision::NeedsApproval => 1,
+        PermissionDecision::Denied => 2,
+    };
+    if rank(&right) > rank(&left) {
+        right
+    } else {
+        left
     }
 }
 
@@ -1799,6 +1849,12 @@ fn command_from_context(
 
 /// Build the subject matched by permission rules.
 fn command_from_input(tool_name: &str, input: &Value) -> Option<String> {
+    if tool_name == tools::command_shell::NAME {
+        return input
+            .get("command")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+    }
     if tool_name == tools::shell::NAME {
         let (program, args, _) = tools::shell::resolve_invocation(input)?;
         return Some(
@@ -1877,6 +1933,32 @@ fn approval_preview(
             details: None,
             truncated: false,
         },
+        // The whole command line is the effect being approved. It goes to the
+        // multi-line details block rather than the one-line command field,
+        // so a script with several statements stays readable and is not
+        // shown twice.
+        tools::command_shell::NAME => {
+            let (details, truncated) = bounded_preview(
+                input
+                    .get("command")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default(),
+            );
+            ApprovalPreview {
+                kind: "command".into(),
+                summary: format!(
+                    "Выполнить команду оболочки{}",
+                    cwd.as_deref()
+                        .map(|value| format!(" в {value}"))
+                        .unwrap_or_default()
+                ),
+                command: None,
+                cwd,
+                path: None,
+                details: (!details.is_empty()).then_some(details),
+                truncated,
+            }
+        }
         tools::write::NAME => {
             let content = input
                 .get("content")

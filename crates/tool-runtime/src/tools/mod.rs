@@ -11,6 +11,8 @@ pub mod browser;
 pub mod browser_session;
 /// Cargo project inspection and verification tools.
 pub mod cargo;
+/// Cross-platform shell command runner.
+pub mod command_shell;
 /// Revision-safe workspace text reading.
 pub mod filesystem;
 /// Advanced workspace operations such as structured file discovery.

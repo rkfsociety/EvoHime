@@ -124,12 +124,12 @@ model-attempt ID, выбранной моделью и purpose вызова.
 ## Execution Policy Profiles v1
 
 `evohime-tool-runtime::execution_policy_profiles` — единственный resolver для
-зарегистрированных инструментов запуска команд: `bash` и `run_script`. Versioned profile содержит
+зарегистрированных инструментов запуска команд: `bash`, `shell` и `run_script`. Versioned profile содержит
 explicit network/environment policy, bounded timeout/output, mandatory process
 tree cleanup и backend requirement; command text и user `env` не выбирают
 policy. Environment наследуется только через scrubbed allow-list.
 
-До `spawn` общий validator для обоих инструментов отклоняет известные прямые
+До `spawn` общий validator для всех трёх инструментов отклоняет известные прямые
 сетевые клиенты/туннели и URL `*.trycloudflare.com`; аргументы, одновременно
 указывающие на `.env*`, SSH/AWS/Solana credentials, keystore или сигнатуры
 секретов и на upload/POST, также отклоняются.

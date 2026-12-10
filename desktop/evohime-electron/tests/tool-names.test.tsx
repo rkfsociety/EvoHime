@@ -28,4 +28,10 @@ describe('tool names', () => {
     expect(canonicalTool('filesystem_list')).toBe('list_dir')
     expect(toolLabel('filesystem_list')).toBe('Смотрю содержимое папки')
   })
+
+  it('names the platform shell separately from the direct command runner', () => {
+    expect(canonicalTool('shell')).toBe('shell')
+    expect(toolLabel('shell')).toBe('Выполняю команду оболочки')
+    expect(toolLabel('bash')).toBe('Выполняю команду')
+  })
 })

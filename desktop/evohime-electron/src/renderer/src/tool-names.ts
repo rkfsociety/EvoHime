@@ -17,6 +17,7 @@ const TOOL_LABELS: Record<string, string> = {
   run_agent: 'Запускаю подзадачу',
   run_analysis: 'Считаю во встроенном вычислителе',
   bash: 'Выполняю команду',
+  shell: 'Выполняю команду оболочки',
   browser_extract: 'Извлекаю данные со страницы',
   browser_open_page: 'Открываю страницу',
   browser_session_click: 'Нажимаю на странице',

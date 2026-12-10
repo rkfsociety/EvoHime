@@ -10,6 +10,7 @@ describe('renderer localization', () => {
     setAppLocale('en')
 
     expect(translate('Настройки')).toBe('Settings')
+    expect(translate('Выполняю команду оболочки')).toBe('Running a shell command')
     expect(translate('user supplied content')).toBe('user supplied content')
   })
 

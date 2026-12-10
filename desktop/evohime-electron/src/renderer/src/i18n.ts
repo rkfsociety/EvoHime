@@ -883,6 +883,7 @@ const ENGLISH: Readonly<Record<string, string>> = {
   'Выбранный источник подключён': 'The selected source is connected',
   'Вызовы MCP': 'MCP calls',
   'Выполняю команду': 'Running command',
+  'Выполняю команду оболочки': 'Running a shell command',
   'ГБ': 'GB',
   'Для операции run-level': 'for a run-level operation',
   'Core передаёт модели только bounded loadout разрешённых инструментов. Полные schemas не попадают в renderer.': 'Core sends the model only a bounded loadout of allowed tools. Full schemas are not exposed to the renderer.',

@@ -459,7 +459,7 @@ const SHELL_COMMAND_PREFIX = 'bash: '
 
 function isShellTool(toolName: string): boolean {
   const name = normalizeToolName(toolName)
-  return name === 'bash' || name.startsWith('bash:') || name === 'terminal_execute'
+  return name === 'bash' || name === 'shell' || name.startsWith('bash:') || name === 'terminal_execute'
 }
 
 function extractShellCommand(toolName: string, root: Record<string, unknown> | null): string {

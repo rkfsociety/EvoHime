@@ -28,6 +28,7 @@ pub(crate) const HIVE_FILE_GATE_TOOLS: &[&str] = &[
     "git_diff",
     "git_log",
     "bash",
+    "shell",
     "run_script",
 ];
 
@@ -131,6 +132,7 @@ pub(crate) fn builtin_role_allowed_tools(role: &str) -> Option<Vec<String>> {
             "git_status",
             "git_diff",
             "bash",
+            "shell",
             "run_script",
         ],
         "tester" => &[
@@ -146,6 +148,7 @@ pub(crate) fn builtin_role_allowed_tools(role: &str) -> Option<Vec<String>> {
             "git_status",
             "git_diff",
             "bash",
+            "shell",
             "run_script",
         ],
         "releaser" => &[
@@ -162,6 +165,7 @@ pub(crate) fn builtin_role_allowed_tools(role: &str) -> Option<Vec<String>> {
             "git_log",
             "git_commit",
             "bash",
+            "shell",
             "run_script",
         ],
         _ => return None,
@@ -236,6 +240,7 @@ fn role_requires_mutation_session(role: &str, allowed_tools: &[String]) -> bool 
                 | "file_move"
                 | "file_copy"
                 | "bash"
+                | "shell"
                 | "run_script"
                 | "git_commit"
         )

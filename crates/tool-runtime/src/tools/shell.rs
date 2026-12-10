@@ -306,10 +306,27 @@ async fn pump_stream<R>(
 where
     R: tokio::io::AsyncRead + Unpin,
 {
-    let mut lines = BufReader::new(reader).lines();
+    let mut reader = BufReader::new(reader);
     let mut collected = String::new();
-    while let Ok(Some(line)) = lines.next_line().await {
-        let chunk = format!("{line}\n");
+    let mut raw = Vec::new();
+    loop {
+        raw.clear();
+        match reader.read_until(b'\n', &mut raw).await {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {}
+        }
+        // Same line framing as `BufReader::lines`: drop the LF and a directly
+        // preceding CR, then restore one LF per line.
+        if raw.last() == Some(&b'\n') {
+            raw.pop();
+            if raw.last() == Some(&b'\r') {
+                raw.pop();
+            }
+        }
+        // Windows consoles and system tools may emit a legacy code page. One
+        // non-UTF-8 byte must not silently discard the rest of the output.
+        let mut chunk = String::from_utf8_lossy(&raw).into_owned();
+        chunk.push('\n');
         if let Some(tx) = &progress {
             let _ = tx.send(crate::ToolProgress {
                 stream,
@@ -646,5 +663,21 @@ mod tests {
         );
         assert_eq!(resolved.timeout(Some(240_000)), Duration::from_secs(240));
         assert_eq!(resolved.timeout(Some(600_000)), TIMEOUT);
+    }
+
+    #[tokio::test]
+    async fn pump_stream_keeps_output_after_a_non_utf8_byte() {
+        let reader = std::io::Cursor::new(b"first \xF6 line\r\nsecond line\n".to_vec());
+        let output = pump_stream(reader, "stdout", None).await;
+
+        assert_eq!(output, "first \u{FFFD} line\nsecond line\n");
+    }
+
+    #[tokio::test]
+    async fn pump_stream_frames_lines_like_before() {
+        let reader = std::io::Cursor::new(b"a\r\nb\nno-eol".to_vec());
+        let output = pump_stream(reader, "stdout", None).await;
+
+        assert_eq!(output, "a\nb\nno-eol\n");
     }
 }

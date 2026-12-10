@@ -89,6 +89,22 @@ describe('chat summary', () => {
     expect(summary.touchedFiles).toEqual([{ path: 'src/App.tsx', action: 'write', count: 1 }])
   })
 
+  it('tracks platform shell commands as shell activity', () => {
+    const events: CoreEvent[] = [
+      makeEvent(4, 'tool.output', 'task-1', { tool_name: 'shell', output: 'ok' }),
+      makeEvent(3, 'tool.started', 'task-1', {
+        tool_name: 'shell',
+        arguments: { command: 'Get-ChildItem' }
+      }),
+      makeEvent(2, 'task.started', 'task-1', { model: 'gemini-pro', provider: 'cloud' })
+    ]
+
+    const summary = buildChatSummary(events, chat)
+    expect(summary.shells).toHaveLength(1)
+    expect(summary.shells[0]?.status).toBe('completed')
+    expect(summary.activeShellCount).toBe(0)
+  })
+
   it('renders compact summary widget rows, git changes, context compression and shells', async () => {
     const user = userEvent.setup()
     const onClose = vi.fn()

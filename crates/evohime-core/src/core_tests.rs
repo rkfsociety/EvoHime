@@ -303,6 +303,70 @@ mod tests {
     }
 
     #[test]
+    fn shell_tool_gets_usage_guidance_without_replacing_readonly_tools() {
+        let with_shell = super::build_agent_system_prompt_profile(
+            &[
+                "read".into(),
+                "bash".into(),
+                "shell".into(),
+                "list_dir".into(),
+            ],
+            false,
+        );
+        assert!(with_shell.section_ids.contains(&"shell_tool_usage"));
+        assert!(with_shell
+            .section_ids
+            .contains(&"prefer_readonly_fs_over_shell"));
+        assert!(with_shell
+            .text
+            .contains("Для изучения проекта не используй shell"));
+        assert!(with_shell
+            .text
+            .contains("Одиночную программу без конвейера запускай через bash"));
+        assert!(
+            with_shell.text.contains(if cfg!(windows) {
+                "командную строку PowerShell"
+            } else {
+                "командную строку sh (POSIX)"
+            }),
+            "the guidance must name the shell this system starts"
+        );
+
+        // The platform shell is named next to bash wherever bash is kept apart
+        // from the typed git tools, so it cannot become a way around them.
+        assert!(with_shell
+            .text
+            .contains("не выполняй git-команды через bash или shell."));
+        let with_git =
+            super::build_agent_system_prompt_profile(&["git_status".into(), "shell".into()], false);
+        assert!(with_git
+            .text
+            .contains("Не заменяй эти вызовы bash или shell"));
+
+        let without_shell =
+            super::build_agent_system_prompt_profile(&["read".into(), "bash".into()], false);
+        assert!(!without_shell.section_ids.contains(&"shell_tool_usage"));
+        assert!(!without_shell
+            .section_ids
+            .contains(&"prefer_readonly_fs_over_shell"));
+        assert!(without_shell
+            .text
+            .contains("не выполняй git-команды через bash."));
+    }
+
+    #[test]
+    fn shell_catalog_probe_satisfies_the_declared_schema() {
+        let probe = super::catalog_preflight_input("shell");
+        assert_eq!(probe, serde_json::json!({ "command": "Get-Location" }));
+        let schema = evohime_tool_runtime::builtin_input_schema("shell");
+        let compiled = jsonschema::validator_for(&schema).expect("shell schema compiles");
+        assert!(
+            compiled.validate(&probe).is_ok(),
+            "catalog probe must satisfy the declared shell schema"
+        );
+    }
+
+    #[test]
     fn catalog_preflight_uses_safe_workspace_arguments_for_filesystem_tools() {
         assert_eq!(
             super::catalog_preflight_input("glob"),
@@ -1628,8 +1692,10 @@ mod tests {
     }
 
     async fn reread_after_partial_window_is_not_no_progress_inner() {
-        let workspace = std::env::temp_dir()
-            .join(format!("evohime-read-coverage-partial-{}", std::process::id()));
+        let workspace = std::env::temp_dir().join(format!(
+            "evohime-read-coverage-partial-{}",
+            std::process::id()
+        ));
         let _ = std::fs::create_dir_all(&workspace);
         let body = (1..=600)
             .map(|line| format!("line {line}"))

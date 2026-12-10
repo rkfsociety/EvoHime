@@ -6,7 +6,7 @@
 существующее поведение Core и `tool-runtime`; новых гарантий он не вводит.
 
 Имена инструментов — короткий агентский лексикон (`read`, `write`, `edit`,
-`grep`, `glob`, `bash`, `web_fetch`), а не длинные внутренние префиксы.
+`grep`, `glob`, `bash`, `shell`, `web_fetch`), а не длинные внутренние префиксы.
 Доменные инструменты сохраняют свои имена: `git_*`, `cargo_*`, `memory_search`,
 `goal_*`, `workflow_*`, `browser_open_page`, `browser_extract`, `archive_*`,
 `logs_*`, `mcp_call`, `run_agent`, `run_script`.
@@ -49,6 +49,7 @@ git_diff          {"path":"crates/tool-runtime"}                 # единст�
 git_commit        {"message":"...","paths":["a/b.rs"]}           # только указанные пути или уже staged
 bash              {"program":"git","args":["diff","--check"],"cwd":"."}
 bash              {"command":"cd scripts && cargo test"}
+shell            {"command":"Get-ChildItem -Recurse -File | Sort-Object Length -Descending | Select-Object -First 10 FullName","cwd":"."}
 browser_open_page {"url":"https://example.com"}                 # страница и её основной текст
 web_fetch         {"url":"https://example.com"}                 # сырой HTTP-ответ
 run_script        {"interpreter":"powershell","script":"scripts/check.ps1","args":["-Verbose"],"cwd":"."}
@@ -75,8 +76,19 @@ provider-запрос без преобразований.
 Листинг одного каталога выполняет отдельный `list_dir`; он не принимает маску и
 по умолчанию смотрит `.`.
 
-`bash` — единственный инструмент запуска команд: он принимает либо `program`
-+ `args`, либо строку `command` (с необязательным префиксом `cd dir && ...`).
+`bash` запускает одну программу напрямую: он принимает либо `program` +
+`args`, либо строку `command` (с необязательным префиксом `cd dir && ...`).
+`shell` выполняет целую командную строку в оболочке платформы: PowerShell на
+Windows (`pwsh`, а без него Windows PowerShell) и `sh` на других системах. В
+`command` пишутся конвейеры, переменные, циклы и команды ОС в синтаксисе этой
+оболочки; необязательные `cwd` и `timeout_ms` (по умолчанию 60 с, максимум
+300 с) задают каталог и срок выполнения. Команда на время запуска сохраняется в
+закрытый временный файл и удаляется после завершения, а код выхода последней
+команды становится кодом выхода вызова. Одиночную программу без конвейера
+запускай через `bash`, а git-, cargo-операции и работу с файлами — через
+специализированные инструменты. Право — `ShellExecute`, по умолчанию режим
+`Ask`; правило политики вроде `cargo *` разрешает только саму эту команду и не
+распространяется на команды после `;`, `|` или `&&`.
 Прежние `shell_execute` и `process_run` из каталога модели удалены; скрипты
 `.ps1`/`.py`/`.js` запускаются только через `run_script`.
 
@@ -178,8 +190,8 @@ allow-list: `powershell` (pwsh с fallback на powershell), `python` или
 
 `list_dir({"path":"."})` → manifest-файлы (`Cargo.toml`, `package.json`) →
 `docs/README.md` и профильные документы → `grep` по коду.
-`bash` для чтения кода не нужен: read-only файловые инструменты безопаснее и
-информативнее.
+`bash` и `shell` для чтения кода не нужны: read-only файловые инструменты
+безопаснее и информативнее.
 
 ## 6. Локальная нагрузка
 
