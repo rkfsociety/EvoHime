@@ -17,9 +17,10 @@ use evohime_desktop_ipc::{generated, session, transport};
 use evohime_hive::city_map::{
     assemble_snapshot, canonical_path_string, embedded_capital_island, offline_snapshot,
     parse_hive_city_blueprint, repository_fingerprint, resolve_repo_root, satellite_id_for,
-    scan_island, unavailable_island, CityIsland, CityIslandRole, CityIslandSource, CityIslandStatus,
-    CityIslandUnavailableReason, HiveCityBlueprint, HiveCityMapSnapshot, RepoFingerprint,
-    CAPITAL_ISLAND_ID, MAX_REPO_SCAN_DURATION, MAX_SATELLITES, MAX_TOTAL_SCAN_DURATION,
+    scan_island, unavailable_island, CityIsland, CityIslandRole, CityIslandSource,
+    CityIslandStatus, CityIslandUnavailableReason, HiveCityBlueprint, HiveCityMapSnapshot,
+    RepoFingerprint, CAPITAL_ISLAND_ID, MAX_REPO_SCAN_DURATION, MAX_SATELLITES,
+    MAX_TOTAL_SCAN_DURATION,
 };
 use evohime_hive::honeycomb_db::ProjectSurveyRecord;
 #[cfg(unix)]
@@ -1588,9 +1589,7 @@ fn rescan_capital(path: &str, total_deadline: Instant) -> CityIsland {
 /// or invalid repository) still surfaces its own reason.
 fn capital_after_failed_scan(scanned: CityIsland, previous: Option<&CityIsland>) -> CityIsland {
     if scanned.reason == Some(CityIslandUnavailableReason::ScanTimeout) {
-        if let Some(previous) =
-            previous.filter(|island| island.status == CityIslandStatus::Ready)
-        {
+        if let Some(previous) = previous.filter(|island| island.status == CityIslandStatus::Ready) {
             return previous.clone();
         }
     }
