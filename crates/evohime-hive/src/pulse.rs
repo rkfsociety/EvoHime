@@ -42,7 +42,11 @@ const MAX_REPORTED_FAILURES: usize = 8;
 const MAX_SEEN_FAILURES: usize = 512;
 /// Maximum number of uncompleted roadmap items passed to the Queen in one cycle.
 const MAX_ROADMAP_ITEMS: usize = 30;
-/// Maximum number of characters kept from a durable project survey summary.
+/// Maximum number of prose characters kept from a durable project survey summary.
+///
+/// The `<hive_city_blueprint>` block is always preserved in full: it is the only
+/// machine-parsed part of the summary, and cutting it makes a valid completed
+/// Survey look invalid, forcing the Hive to repeat a costly study.
 const MAX_SURVEY_SUMMARY_CHARS: usize = 12_000;
 /// Fallback Level 1 monitoring interval used when settings cannot be read.
 const FALLBACK_LOCAL_OBSERVATION_INTERVAL: Duration =
@@ -144,6 +148,8 @@ pub struct ObservationCycleReport {
     pub city_built: bool,
     /// Durable summary of the last completed project survey, when available.
     pub survey_summary: Option<String>,
+    /// Why a completed Survey was rejected instead of being stored, when applicable.
+    pub survey_rejection: Option<String>,
     /// Uncompleted `[ ]` roadmap items eligible for proactive evolution.
     pub roadmap_items: Vec<RoadmapItem>,
     /// Active provider profile identifier (e.g. `"literouter"`, `"routmy"`).
@@ -583,6 +589,13 @@ impl Inner {
                 return local_interval;
             }
         };
+        if let Some(reason) = report.survey_rejection.as_deref() {
+            self.log(
+                "warning",
+                "hive.survey_rejected",
+                serde_json::json!({ "reason": reason }),
+            );
+        }
         {
             let mut state = self.state();
             let proactive_enabled = report.proactive_evolution_enabled;
@@ -1386,16 +1399,20 @@ impl JournalObservationProbe {
         handled.insert(item_key.to_owned());
     }
 
-    fn reconcile_pending_evolutions(&self, records: &[HiveEventRecord]) -> Option<CompletedSurvey> {
+    fn reconcile_pending_evolutions(
+        &self,
+        records: &[HiveEventRecord],
+    ) -> (Option<CompletedSurvey>, Option<String>) {
         let mut pending = self
             .pending_evolutions
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if pending.is_empty() {
-            return None;
+            return (None, None);
         }
         let mut still_pending = Vec::with_capacity(pending.len());
         let mut completed_survey = None;
+        let mut survey_rejection = None;
         for entry in pending.drain(..) {
             match evolution_task_outcome(records, &entry.task_id) {
                 Some(EvolutionOutcome::Succeeded) => {
@@ -1411,10 +1428,23 @@ impl JournalObservationProbe {
                                     fingerprint,
                                     summary,
                                 });
+                            } else {
+                                survey_rejection = Some(format!(
+                                    "completed Survey {} has no workspace or fingerprint",
+                                    entry.task_id
+                                ));
                             }
                         } else {
+                            let summary_chars = summary.chars().count();
+                            let has_blueprint = summary.contains("<hive_city_blueprint>");
+                            survey_rejection = Some(format!(
+                                "completed Survey {} has no valid city blueprint (chars={summary_chars}, has_blueprint={has_blueprint})",
+                                entry.task_id
+                            ));
                             tracing::warn!(
                                 task_id = %entry.task_id,
+                                summary_chars,
+                                has_blueprint,
                                 "ignoring invalid or refusal project survey summary"
                             );
                         }
@@ -1468,7 +1498,7 @@ impl JournalObservationProbe {
             }
         }
         *pending = still_pending;
-        completed_survey
+        (completed_survey, survey_rejection)
     }
 
     fn select_next_autonomous_project(
@@ -1848,7 +1878,8 @@ impl ObservationProbe for JournalObservationProbe {
                 &observation,
             );
             let in_flight = self.reconcile_pending_recoveries(&records);
-            let completed_survey = self.reconcile_pending_evolutions(&records);
+            let (completed_survey, mut survey_rejection) =
+                self.reconcile_pending_evolutions(&records);
             let failed_workers = self.new_failures(&projections, &in_flight);
             let failed_worker_contexts =
                 build_failed_worker_contexts(&failed_workers, &projections, &records);
@@ -1924,10 +1955,14 @@ impl ObservationProbe for JournalObservationProbe {
                                 survey_record = Some(record);
                             }
                         }
-                        Err(error) => tracing::warn!(
-                            error = %error,
-                            "failed to persist durable project survey"
-                        ),
+                        Err(error) => {
+                            survey_rejection =
+                                Some(format!("failed to persist durable project survey: {error}"));
+                            tracing::warn!(
+                                error = %error,
+                                "failed to persist durable project survey"
+                            );
+                        }
                     }
                 }
             }
@@ -2018,6 +2053,7 @@ impl ObservationProbe for JournalObservationProbe {
                 initial_survey_required,
                 city_built,
                 survey_summary,
+                survey_rejection,
                 roadmap_items,
                 selected_provider,
                 fallback_provider,
@@ -2730,10 +2766,13 @@ fn bounded_survey_summary(text: &str) -> String {
     let end = start + relative_end + CLOSE.len();
     let blueprint = &trimmed[start..end];
     let blueprint_len = blueprint.chars().count();
-    if blueprint_len >= MAX_SURVEY_SUMMARY_CHARS {
-        return trimmed.chars().take(MAX_SURVEY_SUMMARY_CHARS).collect();
-    }
+    // Never shorten the blueprint: dropping its closing tag turns a valid Survey
+    // into an invalid one and makes the Hive re-run the whole study, which is far
+    // more expensive than a longer prompt.
     let prefix_len = MAX_SURVEY_SUMMARY_CHARS.saturating_sub(blueprint_len + 1);
+    if prefix_len == 0 {
+        return blueprint.to_owned();
+    }
     let prefix: String = trimmed[..start].chars().take(prefix_len).collect();
     format!("{prefix}\n{blueprint}")
 }
@@ -3024,6 +3063,7 @@ mod tests {
             initial_survey_required: false,
             city_built: true,
             survey_summary: None,
+            survey_rejection: None,
             roadmap_items: Vec::new(),
             selected_provider: Some("literouter".to_owned()),
             fallback_provider: None,
@@ -4375,6 +4415,32 @@ mod tests {
         let bounded = bounded_survey_summary(&summary);
 
         assert!(bounded.chars().count() <= MAX_SURVEY_SUMMARY_CHARS);
+        assert!(crate::city_map::parse_hive_city_blueprint(&bounded).is_some());
+    }
+
+    #[test]
+    fn bounded_survey_summary_keeps_a_blueprint_larger_than_the_prose_budget() {
+        let mut module_entries = Vec::new();
+        let mut module_paths = Vec::new();
+        for index in 0..crate::city_map::MAX_BUILDINGS_PER_ISLAND {
+            let path = format!("crates/module-{index:03}");
+            module_entries.push(format!(
+                r#"{{"path":"{path}","name":"{}","kind":"service","sector_id":"core","language":"rust"}}"#,
+                "М".repeat(120)
+            ));
+            module_paths.push(format!(r#""{path}""#));
+        }
+        let blueprint = format!(
+            r#"<hive_city_blueprint>{{"schema_version":2,"modules":[{}],"sectors":[{{"id":"core","label":"Ядро","accent_hue":210}}],"worker_groups":[{{"role_id":"core_builder","label":"Ядро","objective":"Держать модули ядра в порядке","module_paths":[{}],"capacity":1}}],"edges":[]}}</hive_city_blueprint>"#,
+            module_entries.join(","),
+            module_paths.join(",")
+        );
+        assert!(blueprint.chars().count() > MAX_SURVEY_SUMMARY_CHARS);
+        assert!(crate::city_map::parse_hive_city_blueprint(&blueprint).is_some());
+
+        let bounded = bounded_survey_summary(&format!("Отчёт\n{blueprint}"));
+
+        assert_eq!(bounded, blueprint);
         assert!(crate::city_map::parse_hive_city_blueprint(&bounded).is_some());
     }
 
