@@ -71,12 +71,84 @@ jobs:
           test "$(stat -c '%a' "$XDG_RUNTIME_DIR/evohime/core.sock")" = 600
           test "$(stat -c '%a' "$XDG_RUNTIME_DIR/evohime/session.json")" = 600
 
-  core:
-    name: Core — tests and lint
+  core-unit:
+    name: Core — unit tests
     runs-on: windows-latest
-    timeout-minutes: 60
+    timeout-minutes: 40
     env:
       RUST_MIN_STACK: 33554432
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable-x86_64-pc-windows-msvc
+          components: rustfmt
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: rust-windows-${{ runner.arch }}
+          cache-on-failure: true
+      - name: Core unit test build
+        # Only the lib test harness of `evohime-core` is compiled here. The
+        # largest test binary (1039 tests) then runs alone in this job, while
+        # integration targets and the other crates are tested in parallel in
+        # `core-integration`.
+        run: cargo test --locked --no-run --lib -p evohime-core
+      - name: Core unit tests
+        # Compilation happens in the previous step, so the step timeout bounds
+        # test execution only. Target selection skips doc-tests, which the
+        # separate rustdoc workflow already runs for the workspace.
+        timeout-minutes: 30
+        run: cargo test --locked --lib --no-fail-fast -p evohime-core
+
+  core-integration:
+    name: Core — integration tests
+    runs-on: windows-latest
+    timeout-minutes: 40
+    env:
+      RUST_MIN_STACK: 33554432
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable-x86_64-pc-windows-msvc
+          components: rustfmt
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: rust-windows-${{ runner.arch }}
+          cache-on-failure: true
+      - name: Core integration test build
+        run: >-
+          cargo test --locked --no-run --bins --tests --examples
+          -p evohime-core
+      - name: Support crate test build
+        run: >-
+          cargo test --locked --no-run --lib
+          -p evohime-context-budget
+          -p evohime-local-storage
+          -p evohime-model-gateway
+          -p evohime-permissions
+          -p evohime-tool-runtime
+      - name: Core integration tests
+        timeout-minutes: 30
+        run: cargo test --locked --bins --tests --no-fail-fast -p evohime-core
+      - name: Support crate tests
+        timeout-minutes: 30
+        run: >-
+          cargo test --locked --lib --no-fail-fast
+          -p evohime-context-budget
+          -p evohime-local-storage
+          -p evohime-model-gateway
+          -p evohime-permissions
+          -p evohime-tool-runtime
+      - name: Measure workspace storage on synthetic data
+        run: cargo test --locked -p evohime-core --test workspace_storage_measurement -- --nocapture
+
+  core-lint:
+    name: Core — lint
+    runs-on: windows-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -90,32 +162,6 @@ jobs:
           cache-on-failure: true
       - name: Core format
         run: cargo fmt --all -- --check
-      - name: Core test build
-        run: >-
-          cargo test --locked --no-run --lib --bins --tests --examples
-          -p evohime-core
-          -p evohime-context-budget
-          -p evohime-local-storage
-          -p evohime-model-gateway
-          -p evohime-permissions
-          -p evohime-tool-runtime
-      - name: Core tests
-        # Compilation happens in the previous step, so the step timeout bounds
-        # test execution only. Running the same -p set and target selection as
-        # the build keeps Cargo's feature unification identical and avoids
-        # rebuilding packages. Target selection also skips doc-tests, which the
-        # separate rustdoc workflow already runs for the workspace.
-        timeout-minutes: 30
-        run: >-
-          cargo test --locked --lib --bins --tests --no-fail-fast
-          -p evohime-core
-          -p evohime-context-budget
-          -p evohime-local-storage
-          -p evohime-model-gateway
-          -p evohime-permissions
-          -p evohime-tool-runtime
-      - name: Measure workspace storage on synthetic data
-        run: cargo test --locked -p evohime-core --test workspace_storage_measurement -- --nocapture
       - name: Core lint
         run: cargo clippy --locked -p evohime-core --all-targets -- -D warnings
 
@@ -146,7 +192,7 @@ jobs:
 
   publish:
     name: Core — stable module release
-    needs: [core, release, linux-cli-runtime]
+    needs: [core-unit, core-integration, core-lint, release, linux-cli-runtime]
     if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
     runs-on: windows-latest
     permissions:
