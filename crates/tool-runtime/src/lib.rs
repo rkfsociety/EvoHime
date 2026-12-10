@@ -67,7 +67,7 @@ pub use manifest::{
     builtin_input_schema, builtin_output_schema, canonical_tool_id, tool_namespace, ApprovalMode,
     ExecutionRoute, ExternalDependency, HeadlessSupport, HostPlatform, ManifestError,
     NetworkAccess, PlatformBackend, PlatformDeclaration, PlatformSupport, SideEffectClass,
-    ToolLifecycle, ToolManifest, ToolOrigin, MANIFEST_KIND,
+    ToolLifecycleState, ToolManifest, ToolOrigin, MANIFEST_KIND,
 };
 /// Registry, tool context, preflight, and result contracts.
 pub use registry::{

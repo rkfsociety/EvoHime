@@ -368,9 +368,10 @@ pub fn evaluate_manifest(
             // degradation. Every other optional dependency is a real gap when
             // the caller needs that format.
             merge_status(&mut evaluation.status, ToolAvailabilityStatus::Degraded);
-            evaluation
-                .reasons
-                .push(format!("optional_dependency_missing:{}", dependency.program));
+            evaluation.reasons.push(format!(
+                "optional_dependency_missing:{}",
+                dependency.program
+            ));
         } else if !dependency.optional {
             missing_required = true;
             evaluation.missing_programs.push(dependency.program.clone());
@@ -521,7 +522,7 @@ fn merge_status(current: &mut ToolAvailabilityStatus, incoming: ToolAvailability
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{PlatformDeclaration, ToolLifecycle, ToolManifest, MANIFEST_KIND};
+    use crate::{PlatformDeclaration, ToolLifecycleState, ToolManifest, MANIFEST_KIND};
 
     fn manifest(tool_id: &str) -> ToolManifest {
         ToolManifest {
@@ -538,7 +539,7 @@ mod tests {
             required_permissions: vec![Permission::FilesystemRead],
             approval: crate::ApprovalMode::OnPermission,
             workspace_scope: "workspace".into(),
-            lifecycle: ToolLifecycle::Active,
+            lifecycle: ToolLifecycleState::Active,
             execution_route: ExecutionRoute::Registry,
             platforms: vec![
                 PlatformDeclaration {
@@ -584,7 +585,7 @@ mod tests {
     #[test]
     fn retired_ids_are_never_reported_as_available() {
         let mut value = manifest("browser_session_read");
-        value.lifecycle = ToolLifecycle::Retired;
+        value.lifecycle = ToolLifecycleState::Retired;
         let evaluation = evaluate_manifest(
             &value,
             &AvailabilityEnvironment::for_platform(HostPlatform::Windows, false),

@@ -709,7 +709,7 @@ mod tests {
     use evohime_permissions::Permission;
     use evohime_tool_runtime::{
         ApprovalMode, ExecutionRoute, HeadlessSupport, HostPlatform, NetworkAccess,
-        PlatformBackend, SideEffectClass, ToolLifecycle, ToolOrigin, MANIFEST_KIND,
+        PlatformBackend, SideEffectClass, ToolLifecycleState, ToolOrigin, MANIFEST_KIND,
     };
 
     fn manifest(id: &str, description: &str) -> ToolManifest {
@@ -727,7 +727,7 @@ mod tests {
             required_permissions: vec![Permission::FilesystemRead],
             approval: ApprovalMode::OnPermission,
             workspace_scope: "workspace".into(),
-            lifecycle: ToolLifecycle::Active,
+            lifecycle: ToolLifecycleState::Active,
             execution_route: ExecutionRoute::Registry,
             platforms: vec![evohime_tool_runtime::PlatformDeclaration {
                 platform: HostPlatform::Windows,

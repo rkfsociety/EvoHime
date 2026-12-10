@@ -1649,12 +1649,16 @@ mod tests {
         let mut content_outputs = 0_usize;
         let mut previous_result_pointer = false;
         while let Ok(event) = receiver.try_recv() {
-            if let CoreEvent::ToolOutput { output, .. } = event {
-                if output.contains("предыдущий результат получен на шаг") {
+            match event {
+                CoreEvent::ToolOutput { output, .. }
+                    if output.contains("предыдущий результат получен на шаг") =>
+                {
                     previous_result_pointer = true;
-                } else if output.contains("alpha") {
+                }
+                CoreEvent::ToolOutput { output, .. } if output.contains("alpha") => {
                     content_outputs += 1;
                 }
+                _ => {}
             }
         }
         // Only the first read returns file content; the identical re-read is

@@ -767,7 +767,7 @@ pub enum NetworkAccess {
 /// Lifecycle state of a registered tool.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "snake_case")]
-pub enum ToolLifecycle {
+pub enum ToolLifecycleState {
     /// The tool is part of the active model catalog.
     #[default]
     Active,
@@ -857,7 +857,7 @@ pub struct ToolManifest {
     pub workspace_scope: String,
     /// Whether the tool is active or kept only for legacy refusal.
     #[serde(default)]
-    pub lifecycle: ToolLifecycle,
+    pub lifecycle: ToolLifecycleState,
     /// Where the implementation is actually executed.
     #[serde(default)]
     pub execution_route: ExecutionRoute,
@@ -999,7 +999,8 @@ impl ToolManifest {
                 return Err(ManifestError::InvalidDependency);
             }
         }
-        if self.lifecycle == ToolLifecycle::Retired && self.side_effect != SideEffectClass::ReadOnly
+        if self.lifecycle == ToolLifecycleState::Retired
+            && self.side_effect != SideEffectClass::ReadOnly
         {
             return Err(ManifestError::RetiredToolHasEffect);
         }
@@ -1033,7 +1034,7 @@ impl ToolManifest {
 
     /// Returns whether this tool may be offered to the model.
     pub fn is_active(&self) -> bool {
-        self.lifecycle == ToolLifecycle::Active
+        self.lifecycle == ToolLifecycleState::Active
     }
 
     /// Serializes this manifest to JSON bytes.
@@ -1067,7 +1068,7 @@ mod tests {
             required_permissions: vec![Permission::FilesystemRead],
             approval: ApprovalMode::OnPermission,
             workspace_scope: "workspace".into(),
-            lifecycle: ToolLifecycle::Active,
+            lifecycle: ToolLifecycleState::Active,
             execution_route: ExecutionRoute::Registry,
             platforms: vec![
                 PlatformDeclaration {
@@ -1621,7 +1622,7 @@ mod tests {
             object.remove(field);
         }
         let restored: ToolManifest = serde_json::from_value(value).expect("old manifest shape");
-        assert_eq!(restored.lifecycle, ToolLifecycle::Active);
+        assert_eq!(restored.lifecycle, ToolLifecycleState::Active);
         assert_eq!(restored.execution_route, ExecutionRoute::Registry);
         assert!(restored.platforms.is_empty());
         assert_eq!(restored.platform_backend, PlatformBackend::None);
@@ -1640,7 +1641,7 @@ mod tests {
         assert_eq!(value.validate(), Err(ManifestError::DuplicatePlatform));
 
         let mut retired = manifest();
-        retired.lifecycle = ToolLifecycle::Retired;
+        retired.lifecycle = ToolLifecycleState::Retired;
         retired.side_effect = SideEffectClass::Mutating;
         assert_eq!(retired.validate(), Err(ManifestError::RetiredToolHasEffect));
     }

@@ -200,11 +200,11 @@ fn is_retired_tool(name: &str) -> bool {
 }
 
 /// Returns the declared lifecycle of a builtin tool.
-fn builtin_lifecycle(name: &str) -> crate::ToolLifecycle {
+fn builtin_lifecycle(name: &str) -> crate::ToolLifecycleState {
     if is_retired_tool(name) {
-        crate::ToolLifecycle::Retired
+        crate::ToolLifecycleState::Retired
     } else {
-        crate::ToolLifecycle::Active
+        crate::ToolLifecycleState::Active
     }
 }
 

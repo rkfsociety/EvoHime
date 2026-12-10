@@ -1877,7 +1877,7 @@ fn builtin_side_effect_and_retry_classifications_are_consistent() {
                 manifest.tool_id
             );
         }
-        if manifest.lifecycle == crate::ToolLifecycle::Retired {
+        if manifest.lifecycle == crate::ToolLifecycleState::Retired {
             assert_eq!(
                 manifest.side_effect,
                 crate::SideEffectClass::ReadOnly,
@@ -2003,7 +2003,10 @@ fn registry_diagnostics_mark_core_gateway_tools_unavailable_outside_core() {
 #[test]
 fn builtin_execution_routes_match_the_declared_core_gateway_surface() {
     let registry = ToolRegistry::bootstrap();
-    let mut declared = CORE_GATEWAY_TOOLS.to_vec();
+    let mut declared = CORE_GATEWAY_TOOLS
+        .iter()
+        .map(|id| (*id).to_string())
+        .collect::<Vec<_>>();
     declared.sort_unstable();
     let mut registered = registry
         .manifests()
@@ -2017,7 +2020,7 @@ fn builtin_execution_routes_match_the_declared_core_gateway_surface() {
     let mut retired = registry
         .manifests()
         .into_iter()
-        .filter(|manifest| manifest.lifecycle == crate::ToolLifecycle::Retired)
+        .filter(|manifest| manifest.lifecycle == crate::ToolLifecycleState::Retired)
         .map(|manifest| manifest.tool_id)
         .collect::<Vec<_>>();
     retired.sort_unstable();
@@ -2038,7 +2041,10 @@ fn result_bound_truncates_output_and_structured_representations() {
     let bounded = bound_tool_result(result, 128);
     assert!(bounded.output.len() <= 128, "{}", bounded.output.len());
     assert!(bounded.output.contains("truncated"));
-    assert_eq!(bounded.structured["truncated"], true);
+    assert_eq!(
+        bounded.structured["truncated"],
+        serde_json::Value::Bool(true)
+    );
     let structured_len = serde_json::to_vec(&bounded.structured)
         .expect("structured json")
         .len();
