@@ -8,6 +8,7 @@ use crate::hive_state::{
     HiveStateSnapshot, HIVE_OBSERVATION_OBSERVING, HIVE_OBSERVATION_WAITING_FOR_TASKS,
 };
 use evohime_hive_contract::control::{HiveObservationControlRequest, HiveObservationSnapshot};
+use evohime_hive_contract::HiveJournalProvider as _;
 
 #[cfg(windows)]
 #[tokio::test]
@@ -233,6 +234,295 @@ async fn set_hive_setting_daily_budget_usd() {
             .expect("settings remain unchanged")
             .daily_budget_usd,
         2.5
+    );
+}
+
+#[tokio::test]
+async fn hive_limits_are_saved_per_provider_and_model() {
+    let directory = tempfile::tempdir().expect("temp dir");
+    let journal =
+        EventJournal::open(directory.path().join("hive-model-limits.db")).expect("journal opens");
+    let bridge = IpcBridge::new(journal.clone());
+
+    let saved_first = bridge
+        .set_hive_setting(
+            "hive_request_limits",
+            &serde_json::json!({
+                "primary_profile": "rout",
+                "primary_model": "model-a",
+                "fallback_profile": null,
+                "fallback_model": null,
+                "primary_model_provided": true,
+                "fallback_model_provided": true,
+                "primary_limits": {"rpm": 28, "rph": 0, "rp4h": 0, "rpd": 0},
+                "fallback_limits": {"rpm": 0, "rph": 0, "rp4h": 0, "rpd": 0},
+                "primary_token_quota": 15000000,
+                "fallback_token_quota": 0,
+                "primary_quota_reset_utc_midnight": false,
+                "fallback_quota_reset_utc_midnight": false
+            })
+            .to_string(),
+        )
+        .await
+        .expect("save first model limits");
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&saved_first).expect("response")["accepted"],
+        true
+    );
+
+    let switched = bridge
+        .set_hive_setting("hive_model", "model-b")
+        .await
+        .expect("switch model");
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&switched).expect("response")["accepted"],
+        true
+    );
+    assert_eq!(
+        journal
+            .hive_settings()
+            .await
+            .expect("settings")
+            .hive_provider_limits
+            .rpm,
+        0
+    );
+
+    let saved_second = bridge
+        .set_hive_setting(
+            "hive_request_limits",
+            &serde_json::json!({
+                "primary_profile": "rout",
+                "primary_model": "model-b",
+                "fallback_profile": null,
+                "fallback_model": null,
+                "primary_model_provided": true,
+                "fallback_model_provided": true,
+                "primary_limits": {"rpm": 5, "rph": 0, "rp4h": 0, "rpd": 0},
+                "fallback_limits": {"rpm": 0, "rph": 0, "rp4h": 0, "rpd": 0},
+                "primary_token_quota": 2000000,
+                "fallback_token_quota": 0,
+                "primary_quota_reset_utc_midnight": false,
+                "fallback_quota_reset_utc_midnight": false
+            })
+            .to_string(),
+        )
+        .await
+        .expect("save second model limits");
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&saved_second).expect("response")["accepted"],
+        true
+    );
+
+    bridge
+        .set_hive_setting("hive_model", "model-a")
+        .await
+        .expect("restore first model");
+    assert_eq!(
+        journal
+            .hive_settings()
+            .await
+            .expect("settings")
+            .hive_provider_limits
+            .rpm,
+        28
+    );
+    bridge
+        .set_hive_setting("hive_model", "model-b")
+        .await
+        .expect("restore second model");
+    let settings = journal.hive_settings().await.expect("settings");
+    assert_eq!(settings.hive_provider_limits.rpm, 5);
+    assert_eq!(settings.hive_daily_token_quota, 2_000_000);
+    assert_eq!(
+        settings.hive_provider_configs["rout"].model_settings["model-a"]
+            .limits
+            .rpm,
+        28
+    );
+    assert_eq!(
+        settings.hive_provider_configs["rout"].model_settings["model-b"]
+            .limits
+            .rpm,
+        5
+    );
+
+    bridge
+        .set_hive_setting("hive_fallback_provider_profile", "deepseek")
+        .await
+        .expect("select fallback provider");
+    bridge
+        .set_hive_setting("hive_fallback_model", "shared-model")
+        .await
+        .expect("select fallback model");
+    let saved_fallback = bridge
+        .set_hive_setting(
+            "hive_request_limits",
+            &serde_json::json!({
+                "primary_profile": "rout",
+                "primary_model": "model-b",
+                "primary_model_provided": true,
+                "fallback_profile": "deepseek",
+                "fallback_model": "shared-model",
+                "fallback_model_provided": true,
+                "primary_limits": {"rpm": 5, "rph": 0, "rp4h": 0, "rpd": 0},
+                "fallback_limits": {"rpm": 3, "rph": 0, "rp4h": 0, "rpd": 0},
+                "primary_token_quota": 2_000_000,
+                "fallback_token_quota": 1_000_000,
+                "primary_quota_reset_utc_midnight": false,
+                "fallback_quota_reset_utc_midnight": true
+            })
+            .to_string(),
+        )
+        .await
+        .expect("save fallback model limits");
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&saved_fallback).expect("response")["accepted"],
+        true
+    );
+    let settings = journal.hive_settings().await.expect("settings");
+    assert_eq!(settings.hive_fallback_provider_limits.rpm, 3);
+    assert_eq!(settings.hive_fallback_daily_token_quota, 1_000_000);
+    assert_eq!(
+        settings.hive_fallback_provider_configs["deepseek"].model_settings["shared-model"]
+            .limits
+            .rpm,
+        3
+    );
+
+    bridge
+        .set_hive_setting("hive_fallback_model", "shared-model-b")
+        .await
+        .expect("switch fallback model");
+    assert_eq!(
+        journal
+            .hive_settings()
+            .await
+            .expect("settings")
+            .hive_fallback_provider_limits
+            .rpm,
+        0
+    );
+    bridge
+        .set_hive_setting("hive_fallback_model", "shared-model")
+        .await
+        .expect("restore fallback model");
+    assert_eq!(
+        journal
+            .hive_settings()
+            .await
+            .expect("settings")
+            .hive_fallback_provider_limits
+            .rpm,
+        3
+    );
+
+    let saved_provider_override = bridge
+        .set_hive_setting(
+            "hive_request_limits",
+            &serde_json::json!({
+                "primary_profile": "deepseek",
+                "primary_model": "deepseek-chat",
+                "primary_model_provided": true,
+                "fallback_profile": "deepseek",
+                "fallback_model": "shared-model",
+                "fallback_model_provided": true,
+                "primary_limits": {"rpm": 9, "rph": 0, "rp4h": 0, "rpd": 0},
+                "fallback_limits": {"rpm": 3, "rph": 0, "rp4h": 0, "rpd": 0},
+                "primary_token_quota": 400_000,
+                "fallback_token_quota": 1_000_000,
+                "primary_quota_reset_utc_midnight": false,
+                "fallback_quota_reset_utc_midnight": true
+            })
+            .to_string(),
+        )
+        .await
+        .expect("save limits for inactive provider");
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&saved_provider_override).expect("response")
+            ["accepted"],
+        true
+    );
+    let settings = journal.hive_settings().await.expect("settings");
+    assert_eq!(settings.hive_provider_profile.as_deref(), Some("rout"));
+    assert_eq!(settings.hive_provider_limits.rpm, 5);
+    assert_eq!(
+        settings.hive_provider_configs["deepseek"].model,
+        Some("deepseek-chat".into())
+    );
+    assert_eq!(
+        settings.hive_provider_configs["deepseek"].model_settings["deepseek-chat"]
+            .limits
+            .rpm,
+        9
+    );
+
+    let legacy_directory = tempfile::tempdir().expect("legacy data directory");
+    let legacy_journal = EventJournal::open(legacy_directory.path().join("legacy-hive-limits.db"))
+        .expect("legacy journal opens");
+    let mut legacy_settings = crate::hive_settings::HiveSettings::default();
+    legacy_settings.hive_provider_profile = Some("rout".into());
+    legacy_settings.hive_model = Some("legacy-model".into());
+    legacy_settings.hive_provider_limits.rpm = 13;
+    legacy_settings.hive_daily_token_quota = 500;
+    legacy_settings.hive_provider_configs.insert(
+        "rout".into(),
+        crate::hive_settings::HiveProviderRouteSettings {
+            model: Some("legacy-model".into()),
+            limits: evohime_model_gateway::ProviderLimits {
+                rpm: 11,
+                ..evohime_model_gateway::ProviderLimits::default()
+            },
+            daily_token_quota: 400,
+            ..crate::hive_settings::HiveProviderRouteSettings::default()
+        },
+    );
+    let mut legacy_payload = serde_json::to_value(legacy_settings).expect("legacy settings value");
+    legacy_payload["schema_version"] = serde_json::json!(5);
+    legacy_payload
+        .as_object_mut()
+        .expect("legacy settings object")
+        .remove("hive_limit_settings_by_model");
+    legacy_journal
+        .save_hive_settings_payload(&legacy_payload.to_string())
+        .await
+        .expect("save schema-five legacy settings");
+    let legacy_bridge = IpcBridge::new(legacy_journal.clone());
+    let legacy_client_update = legacy_bridge
+        .set_hive_setting(
+            "hive_request_limits",
+            &serde_json::json!({
+                "primary_profile": "rout",
+                "primary_limits": {"rpm": 7, "rph": 0, "rp4h": 0, "rpd": 0},
+                "fallback_limits": {"rpm": 0, "rph": 0, "rp4h": 0, "rpd": 0},
+                "primary_token_quota": 1_500_000,
+                "fallback_token_quota": 0,
+                "primary_quota_reset_utc_midnight": false,
+                "fallback_quota_reset_utc_midnight": false
+            })
+            .to_string(),
+        )
+        .await
+        .expect("save settings from an older client");
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&legacy_client_update).expect("response")
+            ["accepted"],
+        true
+    );
+    let settings = legacy_journal.hive_settings().await.expect("settings");
+    assert_eq!(settings.hive_provider_profile.as_deref(), Some("rout"));
+    assert_eq!(settings.hive_model.as_deref(), Some("legacy-model"));
+    assert_eq!(settings.hive_provider_limits.rpm, 7);
+    assert_eq!(settings.hive_daily_token_quota, 1_500_000);
+    assert_eq!(
+        settings.hive_provider_configs["rout"].model_settings["legacy-model"]
+            .limits
+            .rpm,
+        7
+    );
+    assert_eq!(
+        settings.hive_provider_configs["rout"].model_settings["legacy-model"].daily_token_quota,
+        1_500_000
     );
 }
 

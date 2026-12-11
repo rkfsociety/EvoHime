@@ -14,7 +14,7 @@ use crate::settings::{
 };
 
 /// Version of the serialized [`HiveStateSnapshot`] contract.
-pub const HIVE_STATE_SCHEMA_VERSION: u32 = 8;
+pub const HIVE_STATE_SCHEMA_VERSION: u32 = 9;
 /// Name shown for the single queen in the local hive.
 pub const DEFAULT_QUEEN_NAME: &str = "EvoHime";
 /// Maximum number of departments rendered at once.
@@ -461,6 +461,9 @@ pub struct HiveStateSnapshot {
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub hive_fallback_provider_configs:
         std::collections::BTreeMap<String, HiveProviderRouteSettings>,
+    /// Whether route-level caps are provider defaults or model-specific values.
+    #[serde(default)]
+    pub hive_limit_settings_by_model: bool,
     /// Whether proactive evolution via the autonomous observation cycle is enabled.
     #[serde(default)]
     pub proactive_evolution_enabled: bool,
@@ -535,6 +538,7 @@ impl Default for HiveStateSnapshot {
             hive_fallback_quota_reset_utc_midnight: false,
             hive_provider_configs: settings.effective_provider_configs(false),
             hive_fallback_provider_configs: settings.effective_provider_configs(true),
+            hive_limit_settings_by_model: settings.hive_limit_settings_by_model,
             proactive_evolution_enabled: false,
             hive_reasoning_effort: None,
             hive_max_context_tokens: None,

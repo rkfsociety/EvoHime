@@ -105,7 +105,7 @@ pub struct HiveProject {
 pub const MAX_HIVE_PROJECTS_HARD_LIMIT: usize = 256;
 
 /// Version of the persisted [`HiveSettings`] contract.
-pub const HIVE_SETTINGS_SCHEMA_VERSION: u32 = 4;
+pub const HIVE_SETTINGS_SCHEMA_VERSION: u32 = 5;
 const HIVE_PROJECT_PERMISSIONS_SCHEMA_VERSION: u32 = 3;
 /// Default per-worker sub-agent ceiling.
 pub const DEFAULT_MAX_SUBAGENTS_PER_WORKER: u32 = 16;
@@ -201,24 +201,75 @@ pub struct HiveProviderRouteSettings {
     /// Optional model override for this provider.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
-    /// User-defined request caps for this provider.
+    /// Provider-level default request caps when no model-specific override exists.
     #[serde(default)]
     pub limits: ProviderLimits,
-    /// Optional daily token quota for this provider (`0` means unlimited).
+    /// Provider-level default token quota when no model override exists (`0` means unlimited).
+    #[serde(default)]
+    pub daily_token_quota: u64,
+    /// Whether the provider-level token quota resets at UTC midnight.
+    #[serde(default)]
+    pub quota_reset_utc_midnight: bool,
+    /// Provider-level daily reset schedule.
+    #[serde(default)]
+    pub reset_schedule: evohime_model_gateway::config::LimitResetSchedule,
+    /// Whether the provider-level token quota was explicitly configured.
+    #[serde(default)]
+    pub token_quota_configured: bool,
+    /// Per-model request and token quota overrides for this provider.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub model_settings: std::collections::BTreeMap<String, HiveProviderModelSettings>,
+    /// Per-model token weighting overrides (`token_multiplier`, `cache_token_multiplier`).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub model_token_weights: std::collections::BTreeMap<String, HiveModelTokenWeights>,
+}
+
+/// Request and token quota overrides for one model on a Hive provider route.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct HiveProviderModelSettings {
+    /// User-defined request caps for this model.
+    #[serde(default)]
+    pub limits: ProviderLimits,
+    /// Optional daily token quota for this model (`0` means unlimited).
     #[serde(default)]
     pub daily_token_quota: u64,
     /// Whether the token quota resets at UTC midnight.
     #[serde(default)]
     pub quota_reset_utc_midnight: bool,
-    /// Daily reset schedule for this provider.
+    /// Daily reset schedule for this model.
     #[serde(default)]
     pub reset_schedule: evohime_model_gateway::config::LimitResetSchedule,
     /// Whether a token quota was explicitly configured.
     #[serde(default)]
     pub token_quota_configured: bool,
-    /// Per-model token weighting overrides (`token_multiplier`, `cache_token_multiplier`).
-    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
-    pub model_token_weights: std::collections::BTreeMap<String, HiveModelTokenWeights>,
+}
+
+impl Default for HiveProviderModelSettings {
+    fn default() -> Self {
+        Self {
+            limits: ProviderLimits::default(),
+            daily_token_quota: 0,
+            quota_reset_utc_midnight: false,
+            reset_schedule: evohime_model_gateway::config::LimitResetSchedule::default(),
+            token_quota_configured: false,
+        }
+    }
+}
+
+impl HiveProviderRouteSettings {
+    /// Stores `settings` as a model override only when it differs from provider
+    /// defaults or an override for that model already exists.
+    pub fn save_model_settings(&mut self, model: &str, settings: HiveProviderModelSettings) {
+        let has_override = self.model_settings.contains_key(model);
+        let differs_from_provider_defaults = settings.limits != self.limits
+            || settings.daily_token_quota != self.daily_token_quota
+            || settings.quota_reset_utc_midnight != self.quota_reset_utc_midnight
+            || settings.reset_schedule != self.reset_schedule
+            || settings.token_quota_configured != self.token_quota_configured;
+        if has_override || differs_from_provider_defaults {
+            self.model_settings.insert(model.to_owned(), settings);
+        }
+    }
 }
 
 /// Safety ceiling for queen-driven sub-agent fan-out.
@@ -320,6 +371,9 @@ pub struct HiveSettings {
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub hive_fallback_provider_configs:
         std::collections::BTreeMap<String, HiveProviderRouteSettings>,
+    /// Whether persisted route-level caps are provider defaults or selected-model values.
+    #[serde(default)]
+    pub hive_limit_settings_by_model: bool,
     /// Preserved unknown fields for forward-compatibility across schema versions.
     #[serde(
         flatten,
@@ -384,6 +438,7 @@ impl Default for HiveSettings {
             hive_context_compression_tokens: None,
             hive_provider_configs: std::collections::BTreeMap::new(),
             hive_fallback_provider_configs: std::collections::BTreeMap::new(),
+            hive_limit_settings_by_model: true,
             unknown_fields: std::collections::BTreeMap::new(),
         }
     }
@@ -428,24 +483,23 @@ impl HiveSettings {
         }
     }
 
-    /// Captures the currently active primary or fallback route settings as a
-    /// `HiveProviderRouteSettings` snapshot.
-    pub fn active_provider_config(&self, is_fallback: bool) -> HiveProviderRouteSettings {
+    /// Returns the saved provider-level configuration for the active route.
+    fn active_provider_config_base(&self, is_fallback: bool) -> HiveProviderRouteSettings {
         let profile = if is_fallback {
             self.hive_fallback_provider_profile.as_deref()
         } else {
             self.hive_provider_profile.as_deref()
         };
-        let existing_weights = Self::normalize_provider_config_key(profile, is_fallback)
-            .and_then(|key| {
-                if is_fallback {
-                    self.hive_fallback_provider_configs.get(&key)
-                } else {
-                    self.hive_provider_configs.get(&key)
-                }
-            })
-            .map(|cfg| cfg.model_token_weights.clone())
-            .unwrap_or_default();
+        let stored = Self::normalize_provider_config_key(profile, is_fallback).and_then(|key| {
+            if is_fallback {
+                self.hive_fallback_provider_configs.get(&key)
+            } else {
+                self.hive_provider_configs.get(&key)
+            }
+        });
+        if let Some(config) = stored {
+            return config.clone();
+        }
         if is_fallback {
             HiveProviderRouteSettings {
                 model: self.hive_fallback_model.clone(),
@@ -454,7 +508,7 @@ impl HiveSettings {
                 quota_reset_utc_midnight: self.hive_fallback_quota_reset_utc_midnight,
                 reset_schedule: self.hive_fallback_reset_schedule,
                 token_quota_configured: self.hive_fallback_token_quota_configured,
-                model_token_weights: existing_weights,
+                ..HiveProviderRouteSettings::default()
             }
         } else {
             HiveProviderRouteSettings {
@@ -464,9 +518,29 @@ impl HiveSettings {
                 quota_reset_utc_midnight: self.hive_quota_reset_utc_midnight,
                 reset_schedule: self.hive_reset_schedule,
                 token_quota_configured: self.hive_token_quota_configured,
-                model_token_weights: existing_weights,
+                ..HiveProviderRouteSettings::default()
             }
         }
+    }
+
+    /// Captures effective settings for the active primary or fallback model.
+    pub fn active_provider_config(&self, is_fallback: bool) -> HiveProviderRouteSettings {
+        let mut config = self.active_provider_config_base(is_fallback);
+        config.model = if is_fallback {
+            self.hive_fallback_model.clone()
+        } else {
+            self.hive_model.clone()
+        };
+        if let Some(model) = config.model.as_deref() {
+            if let Some(model_settings) = config.model_settings.get(model) {
+                config.limits = model_settings.limits;
+                config.daily_token_quota = model_settings.daily_token_quota;
+                config.quota_reset_utc_midnight = model_settings.quota_reset_utc_midnight;
+                config.reset_schedule = model_settings.reset_schedule;
+                config.token_quota_configured = model_settings.token_quota_configured;
+            }
+        }
+        config
     }
 
     /// Applies a `HiveProviderRouteSettings` entry to the active primary or fallback fields.
@@ -525,28 +599,160 @@ impl HiveSettings {
         let Some(key) = Self::normalize_provider_config_key(profile, is_fallback) else {
             return;
         };
-        let active = self.active_provider_config(is_fallback);
-        if is_fallback {
-            self.hive_fallback_provider_configs.insert(key, active);
+        let (model, current) = if is_fallback {
+            (
+                self.hive_fallback_model.clone(),
+                HiveProviderModelSettings {
+                    limits: self.hive_fallback_provider_limits,
+                    daily_token_quota: self.hive_fallback_daily_token_quota,
+                    quota_reset_utc_midnight: self.hive_fallback_quota_reset_utc_midnight,
+                    reset_schedule: self.hive_fallback_reset_schedule,
+                    token_quota_configured: self.hive_fallback_token_quota_configured,
+                },
+            )
         } else {
-            self.hive_provider_configs.insert(key, active);
+            (
+                self.hive_model.clone(),
+                HiveProviderModelSettings {
+                    limits: self.hive_provider_limits,
+                    daily_token_quota: self.hive_daily_token_quota,
+                    quota_reset_utc_midnight: self.hive_quota_reset_utc_midnight,
+                    reset_schedule: self.hive_reset_schedule,
+                    token_quota_configured: self.hive_token_quota_configured,
+                },
+            )
+        };
+        let configs = if is_fallback {
+            &mut self.hive_fallback_provider_configs
+        } else {
+            &mut self.hive_provider_configs
+        };
+        let provider_config = configs.entry(key).or_default();
+        provider_config.model = model.clone();
+        if let Some(model) = model {
+            if provider_config.model_settings.contains_key(&model) {
+                provider_config.model_settings.insert(model, current);
+            } else if current.limits != provider_config.limits
+                || current.daily_token_quota != provider_config.daily_token_quota
+                || current.quota_reset_utc_midnight != provider_config.quota_reset_utc_midnight
+                || current.reset_schedule != provider_config.reset_schedule
+                || current.token_quota_configured != provider_config.token_quota_configured
+            {
+                provider_config.save_model_settings(&model, current);
+            }
+        } else {
+            provider_config.limits = current.limits;
+            provider_config.daily_token_quota = current.daily_token_quota;
+            provider_config.quota_reset_utc_midnight = current.quota_reset_utc_midnight;
+            provider_config.reset_schedule = current.reset_schedule;
+            provider_config.token_quota_configured = current.token_quota_configured;
         }
+    }
+
+    /// Explicitly saves the active limits as an override for the selected model.
+    pub fn save_active_model_limits(&mut self, is_fallback: bool) {
+        let model = if is_fallback {
+            self.hive_fallback_model.clone()
+        } else {
+            self.hive_model.clone()
+        };
+        let Some(model) = model else {
+            self.sync_active_to_provider_config(is_fallback);
+            return;
+        };
+        let profile = if is_fallback {
+            self.hive_fallback_provider_profile.as_deref()
+        } else {
+            self.hive_provider_profile.as_deref()
+        };
+        let Some(key) = Self::normalize_provider_config_key(profile, is_fallback) else {
+            return;
+        };
+        let settings = if is_fallback {
+            HiveProviderModelSettings {
+                limits: self.hive_fallback_provider_limits,
+                daily_token_quota: self.hive_fallback_daily_token_quota,
+                quota_reset_utc_midnight: self.hive_fallback_quota_reset_utc_midnight,
+                reset_schedule: self.hive_fallback_reset_schedule,
+                token_quota_configured: self.hive_fallback_token_quota_configured,
+            }
+        } else {
+            HiveProviderModelSettings {
+                limits: self.hive_provider_limits,
+                daily_token_quota: self.hive_daily_token_quota,
+                quota_reset_utc_midnight: self.hive_quota_reset_utc_midnight,
+                reset_schedule: self.hive_reset_schedule,
+                token_quota_configured: self.hive_token_quota_configured,
+            }
+        };
+        let configs = if is_fallback {
+            &mut self.hive_fallback_provider_configs
+        } else {
+            &mut self.hive_provider_configs
+        };
+        let config = configs.entry(key).or_default();
+        config.model = Some(model.clone());
+        config.model_settings.insert(model, settings);
+    }
+
+    /// Updates active settings for a model selection and persists that selection.
+    pub fn select_active_model(&mut self, model: Option<String>, is_fallback: bool) {
+        if is_fallback {
+            self.hive_fallback_model = model;
+        } else {
+            self.hive_model = model;
+        }
+        self.save_active_model_selection(is_fallback);
+        self.apply_active_model_settings(is_fallback);
+    }
+
+    /// Selects a provider configuration and restores that provider's selected
+    /// model settings. Calling this for the primary route with `None` selects
+    /// its default provider profile.
+    pub fn select_provider_profile(&mut self, profile: Option<String>, is_fallback: bool) {
+        let next_key = Self::normalize_provider_config_key(profile.as_deref(), is_fallback);
+        if is_fallback {
+            self.hive_fallback_provider_profile = profile;
+        } else {
+            self.hive_provider_profile = profile;
+        }
+        if let Some(key) = next_key.as_deref() {
+            self.apply_provider_config_to_active(key, is_fallback);
+        } else {
+            self.set_active_provider_config(HiveProviderRouteSettings::default(), is_fallback);
+        }
+        self.apply_active_model_settings(is_fallback);
     }
 
     /// Loads saved per-provider settings for `key` into the active primary or
     /// fallback fields, falling back to defaults when none are stored yet.
     pub fn apply_provider_config_to_active(&mut self, key: &str, is_fallback: bool) {
-        let config = if is_fallback {
-            self.hive_fallback_provider_configs
-                .get(key)
-                .cloned()
-                .unwrap_or_default()
+        let mut config = if is_fallback {
+            self.hive_fallback_provider_configs.get(key).cloned()
         } else {
-            self.hive_provider_configs
-                .get(key)
-                .cloned()
-                .unwrap_or_default()
-        };
+            self.hive_provider_configs.get(key).cloned()
+        }
+        .unwrap_or_default();
+        if config.model.is_none() {
+            config.model = if is_fallback {
+                self.hive_fallback_model.clone()
+            } else {
+                self.hive_model.clone()
+            };
+        }
+        let mut config = config;
+        if let Some(model_settings) = config
+            .model
+            .as_deref()
+            .and_then(|model| config.model_settings.get(model))
+            .copied()
+        {
+            config.limits = model_settings.limits;
+            config.daily_token_quota = model_settings.daily_token_quota;
+            config.quota_reset_utc_midnight = model_settings.quota_reset_utc_midnight;
+            config.reset_schedule = model_settings.reset_schedule;
+            config.token_quota_configured = model_settings.token_quota_configured;
+        }
         self.set_active_provider_config(config, is_fallback);
     }
 
@@ -567,9 +773,197 @@ impl HiveSettings {
             self.hive_provider_profile.as_deref()
         };
         if let Some(key) = Self::normalize_provider_config_key(profile, is_fallback) {
-            map.insert(key, self.active_provider_config(is_fallback));
+            let mut config = if is_fallback {
+                self.hive_fallback_provider_configs
+                    .get(&key)
+                    .cloned()
+                    .unwrap_or_else(|| self.active_provider_config_base(true))
+            } else {
+                self.hive_provider_configs
+                    .get(&key)
+                    .cloned()
+                    .unwrap_or_else(|| self.active_provider_config_base(false))
+            };
+            if config.model.is_none() {
+                config.model = if is_fallback {
+                    self.hive_fallback_model.clone()
+                } else {
+                    self.hive_model.clone()
+                };
+            }
+            map.insert(key, config);
         }
         map
+    }
+
+    /// Applies the saved override for the selected model, or provider defaults
+    /// when the model does not have a per-model override.
+    pub fn apply_active_model_settings(&mut self, is_fallback: bool) {
+        let mut config = self.active_provider_config_base(is_fallback);
+        config.model = if is_fallback {
+            self.hive_fallback_model.clone()
+        } else {
+            self.hive_model.clone()
+        };
+        if let Some(model_settings) = config
+            .model
+            .as_deref()
+            .and_then(|model| config.model_settings.get(model))
+            .copied()
+        {
+            config.limits = model_settings.limits;
+            config.daily_token_quota = model_settings.daily_token_quota;
+            config.quota_reset_utc_midnight = model_settings.quota_reset_utc_midnight;
+            config.reset_schedule = model_settings.reset_schedule;
+            config.token_quota_configured = model_settings.token_quota_configured;
+        }
+        self.set_active_provider_config(config, is_fallback);
+    }
+
+    /// Saves the selected model for the active provider without replacing its
+    /// defaults or any model-specific overrides.
+    pub fn save_active_model_selection(&mut self, is_fallback: bool) {
+        let profile = if is_fallback {
+            self.hive_fallback_provider_profile.as_deref()
+        } else {
+            self.hive_provider_profile.as_deref()
+        };
+        let Some(key) = Self::normalize_provider_config_key(profile, is_fallback) else {
+            return;
+        };
+        let model = if is_fallback {
+            self.hive_fallback_model.clone()
+        } else {
+            self.hive_model.clone()
+        };
+        if is_fallback {
+            self.hive_fallback_provider_configs
+                .entry(key)
+                .or_default()
+                .model = model;
+        } else {
+            self.hive_provider_configs.entry(key).or_default().model = model;
+        }
+    }
+
+    fn migrate_legacy_model_settings(&mut self) {
+        if self.hive_limit_settings_by_model {
+            return;
+        }
+        Self::migrate_provider_config_models(&mut self.hive_provider_configs);
+        Self::migrate_provider_config_models(&mut self.hive_fallback_provider_configs);
+        self.migrate_legacy_active_route(false);
+        self.migrate_legacy_active_route(true);
+        self.hive_limit_settings_by_model = true;
+    }
+
+    /// Migrates route-level limits when Core receives an older settings record.
+    pub fn migrate_legacy_model_settings_for_ipc(&mut self) {
+        self.migrate_legacy_model_settings();
+    }
+
+    fn migrate_legacy_active_route(&mut self, is_fallback: bool) {
+        let profile = if is_fallback {
+            self.hive_fallback_provider_profile.as_deref()
+        } else {
+            self.hive_provider_profile.as_deref()
+        };
+        let (model, settings) = if is_fallback {
+            (
+                self.hive_fallback_model.clone(),
+                HiveProviderModelSettings {
+                    limits: self.hive_fallback_provider_limits,
+                    daily_token_quota: self.hive_fallback_daily_token_quota,
+                    quota_reset_utc_midnight: self.hive_fallback_quota_reset_utc_midnight,
+                    reset_schedule: self.hive_fallback_reset_schedule,
+                    token_quota_configured: self.hive_fallback_token_quota_configured,
+                },
+            )
+        } else {
+            (
+                self.hive_model.clone(),
+                HiveProviderModelSettings {
+                    limits: self.hive_provider_limits,
+                    daily_token_quota: self.hive_daily_token_quota,
+                    quota_reset_utc_midnight: self.hive_quota_reset_utc_midnight,
+                    reset_schedule: self.hive_reset_schedule,
+                    token_quota_configured: self.hive_token_quota_configured,
+                },
+            )
+        };
+        let Some(key) = Self::normalize_provider_config_key(profile, is_fallback) else {
+            return;
+        };
+        let configs = if is_fallback {
+            &mut self.hive_fallback_provider_configs
+        } else {
+            &mut self.hive_provider_configs
+        };
+        let config = configs.entry(key).or_default();
+        let selected = if let Some(model) = model {
+            let selected = settings;
+            config.model_settings.insert(model.clone(), selected);
+            config.model = Some(model);
+            selected
+        } else {
+            config.limits = settings.limits;
+            config.daily_token_quota = settings.daily_token_quota;
+            config.quota_reset_utc_midnight = settings.quota_reset_utc_midnight;
+            config.reset_schedule = settings.reset_schedule;
+            config.token_quota_configured = settings.token_quota_configured;
+            config.model = None;
+            HiveProviderModelSettings {
+                limits: config.limits,
+                daily_token_quota: config.daily_token_quota,
+                quota_reset_utc_midnight: config.quota_reset_utc_midnight,
+                reset_schedule: config.reset_schedule,
+                token_quota_configured: config.token_quota_configured,
+            }
+        };
+        if is_fallback {
+            self.hive_fallback_provider_limits = selected.limits;
+            self.hive_fallback_daily_token_quota = selected.daily_token_quota;
+            self.hive_fallback_quota_reset_utc_midnight = selected.quota_reset_utc_midnight;
+            self.hive_fallback_reset_schedule = selected.reset_schedule;
+            self.hive_fallback_token_quota_configured = selected.token_quota_configured;
+        } else {
+            self.hive_provider_limits = selected.limits;
+            self.hive_daily_token_quota = selected.daily_token_quota;
+            self.hive_quota_reset_utc_midnight = selected.quota_reset_utc_midnight;
+            self.hive_reset_schedule = selected.reset_schedule;
+            self.hive_token_quota_configured = selected.token_quota_configured;
+        }
+    }
+
+    fn migrate_provider_config_models(
+        configs: &mut std::collections::BTreeMap<String, HiveProviderRouteSettings>,
+    ) {
+        for config in configs.values_mut() {
+            let Some(model) = config
+                .model
+                .as_deref()
+                .map(str::trim)
+                .filter(|model| !model.is_empty())
+                .map(str::to_owned)
+            else {
+                continue;
+            };
+            config
+                .model_settings
+                .entry(model)
+                .or_insert(HiveProviderModelSettings {
+                    limits: config.limits,
+                    daily_token_quota: config.daily_token_quota,
+                    quota_reset_utc_midnight: config.quota_reset_utc_midnight,
+                    reset_schedule: config.reset_schedule,
+                    token_quota_configured: config.token_quota_configured,
+                });
+            config.limits = ProviderLimits::default();
+            config.daily_token_quota = 0;
+            config.quota_reset_utc_midnight = false;
+            config.reset_schedule = evohime_model_gateway::config::LimitResetSchedule::default();
+            config.token_quota_configured = false;
+        }
     }
 
     /// Validates persisted or freshly submitted settings.
@@ -644,13 +1038,40 @@ impl HiveSettings {
         if !self.hive_reset_schedule.is_valid() || !self.hive_fallback_reset_schedule.is_valid() {
             return Err(HiveSettingsError::InvalidProviderLimit);
         }
+        if [&self.hive_model, &self.hive_fallback_model]
+            .into_iter()
+            .flatten()
+            .any(|model| {
+                model.is_empty()
+                    || model.chars().count() > 128
+                    || model.contains('\0')
+                    || model.chars().any(char::is_whitespace)
+            })
+        {
+            return Err(HiveSettingsError::InvalidProviderLimit);
+        }
         for entry in self
             .hive_provider_configs
             .values()
             .chain(self.hive_fallback_provider_configs.values())
         {
             if entry.daily_token_quota > 1_000_000_000_000
+                || entry.model.as_deref().is_some_and(|model| {
+                    model.is_empty()
+                        || model.chars().count() > 128
+                        || model.contains('\0')
+                        || model.chars().any(char::is_whitespace)
+                })
                 || !entry.reset_schedule.is_valid()
+                || entry.model_settings.len() > 256
+                || entry.model_settings.iter().any(|(model, settings)| {
+                    model.is_empty()
+                        || model.chars().count() > 128
+                        || model.contains('\0')
+                        || model.chars().any(char::is_whitespace)
+                        || settings.daily_token_quota > 1_000_000_000_000
+                        || !settings.reset_schedule.is_valid()
+                })
                 || entry.model_token_weights.len() > 64
                 || entry.model_token_weights.iter().any(|(model, weights)| {
                     model.is_empty()
@@ -1103,6 +1524,7 @@ impl HiveSettings {
         let mut value: serde_json::Value = serde_json::from_slice(bytes)
             .map_err(|error| HiveSettingsError::Serialization(error.to_string()))?;
         let mut source_schema_version = HIVE_SETTINGS_SCHEMA_VERSION;
+        let mut migrate_model_limits = false;
         if let Some(map) = value.as_object_mut() {
             let has_eva_key = map.contains_key("eva_workspace_path");
             let has_projects = map
@@ -1145,6 +1567,11 @@ impl HiveSettings {
                 .and_then(serde_json::Value::as_u64)
                 .map(|v| v as u32)
                 .unwrap_or(1);
+            migrate_model_limits = source_schema_version < HIVE_SETTINGS_SCHEMA_VERSION
+                || map
+                    .get("hive_limit_settings_by_model")
+                    .and_then(serde_json::Value::as_bool)
+                    != Some(true);
             if source_schema_version > 0 && source_schema_version < HIVE_SETTINGS_SCHEMA_VERSION {
                 map.insert(
                     "schema_version".to_owned(),
@@ -1154,6 +1581,9 @@ impl HiveSettings {
         }
         let mut settings: Self = serde_json::from_value(value)
             .map_err(|error| HiveSettingsError::Serialization(error.to_string()))?;
+        if migrate_model_limits {
+            settings.migrate_legacy_model_settings();
+        }
         let has_legacy_eva_path = settings
             .unknown_fields
             .get("eva_workspace_path")
@@ -1201,6 +1631,7 @@ impl HiveSettings {
                 {"name": "hive_fallback_quota_reset_utc_midnight", "type": "bool", "default": false},
                 {"name": "hive_token_quota_configured", "type": "bool", "default": false},
                 {"name": "hive_fallback_token_quota_configured", "type": "bool", "default": false},
+                {"name": "hive_provider_configs.model_settings", "type": "provider_model_settings_map", "default": {}},
                 {"name": "proactive_evolution_enabled", "type": "bool", "default": false}
             ],
             "note": "ceilings are safety guards, not a spawn plan",
@@ -1455,6 +1886,309 @@ impl std::error::Error for HiveSettingsError {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn legacy_provider_limits_migrate_to_the_selected_model() {
+        let mut payload = serde_json::to_value(HiveSettings::default()).expect("settings value");
+        payload
+            .as_object_mut()
+            .expect("settings object")
+            .remove("hive_limit_settings_by_model");
+        payload["schema_version"] = serde_json::json!(4);
+        payload["hive_provider_profile"] = serde_json::json!("rout");
+        payload["hive_model"] = serde_json::json!("model-a");
+        payload["hive_provider_limits"] = serde_json::json!({
+            "rpm": 28,
+            "rph": 1_680,
+            "rp4h": 6_720,
+            "rpd": 40_320
+        });
+        payload["hive_provider_configs"] = serde_json::json!({
+            "rout": {
+                "model": "model-a",
+                "limits": { "rpm": 28, "rph": 1_680, "rp4h": 6_720, "rpd": 40_320 }
+            }
+        });
+
+        let settings = HiveSettings::from_json(
+            &serde_json::to_vec(&payload).expect("serialize legacy settings"),
+        )
+        .expect("migrate legacy settings");
+        assert!(settings.hive_limit_settings_by_model);
+        let route = settings
+            .hive_provider_configs
+            .get("rout")
+            .expect("provider route");
+        assert_eq!(route.model_settings["model-a"].limits.rpm, 28);
+        assert_eq!(route.limits, ProviderLimits::default());
+        assert_eq!(settings.hive_provider_limits.rpm, 28);
+
+        let mut schema_five_payload =
+            serde_json::to_value(settings.clone()).expect("settings value");
+        schema_five_payload["hive_provider_configs"]["rout"]["model_settings"] =
+            serde_json::Value::Object(serde_json::Map::new());
+        schema_five_payload["hive_provider_configs"]["rout"]["limits"] =
+            serde_json::json!({ "rpm": 19, "rph": 0, "rp4h": 0, "rpd": 0 });
+        schema_five_payload["hive_provider_limits"] =
+            serde_json::json!({ "rpm": 19, "rph": 0, "rp4h": 0, "rpd": 0 });
+        schema_five_payload
+            .as_object_mut()
+            .expect("settings object")
+            .remove("hive_limit_settings_by_model");
+        let schema_five_settings = HiveSettings::from_json(
+            &serde_json::to_vec(&schema_five_payload).expect("serialize settings"),
+        )
+        .expect("migrate schema-five route settings");
+        assert_eq!(
+            schema_five_settings.hive_provider_configs["rout"].model_settings["model-a"]
+                .limits
+                .rpm,
+            19
+        );
+        assert_eq!(schema_five_settings.hive_provider_limits.rpm, 19);
+
+        let mut switched = settings.clone();
+        switched.hive_model = Some("model-b".into());
+        switched.apply_active_model_settings(false);
+        assert_eq!(switched.hive_provider_limits, ProviderLimits::default());
+
+        switched.hive_provider_limits = ProviderLimits {
+            rpm: 5,
+            ..ProviderLimits::default()
+        };
+        switched.save_active_model_limits(false);
+        switched.hive_model = Some("model-a".into());
+        switched.apply_active_model_settings(false);
+        assert_eq!(switched.hive_provider_limits.rpm, 28);
+        switched.hive_model = Some("model-b".into());
+        switched.apply_active_model_settings(false);
+        assert_eq!(switched.hive_provider_limits.rpm, 5);
+        switched.select_active_model(None, false);
+        assert_eq!(switched.hive_provider_limits, ProviderLimits::default());
+    }
+
+    #[test]
+    fn model_switch_restores_provider_defaults_and_model_overrides() {
+        let mut settings = HiveSettings::default();
+        settings.hive_provider_profile = Some("rout".into());
+        settings.hive_model = Some("model-a".into());
+        settings.hive_provider_configs.insert(
+            "rout".into(),
+            HiveProviderRouteSettings {
+                model: Some("model-a".into()),
+                limits: ProviderLimits {
+                    rpm: 20,
+                    ..ProviderLimits::default()
+                },
+                daily_token_quota: 900,
+                model_settings: std::collections::BTreeMap::from([(
+                    "model-a".into(),
+                    HiveProviderModelSettings {
+                        limits: ProviderLimits {
+                            rpm: 11,
+                            ..ProviderLimits::default()
+                        },
+                        daily_token_quota: 500,
+                        token_quota_configured: true,
+                        ..HiveProviderModelSettings::default()
+                    },
+                )]),
+                ..HiveProviderRouteSettings::default()
+            },
+        );
+        settings.hive_provider_limits.rpm = 11;
+        settings.hive_daily_token_quota = 500;
+
+        settings.hive_model = Some("model-b".into());
+        settings.apply_active_model_settings(false);
+        assert_eq!(settings.hive_provider_limits.rpm, 20);
+        assert_eq!(settings.hive_daily_token_quota, 900);
+
+        settings.hive_provider_limits.rpm = 7;
+        settings.hive_daily_token_quota = 300;
+        settings.save_active_model_limits(false);
+        settings.hive_model = Some("model-a".into());
+        settings.apply_active_model_settings(false);
+        assert_eq!(settings.hive_provider_limits.rpm, 11);
+        assert_eq!(settings.hive_daily_token_quota, 500);
+        settings.hive_model = Some("model-b".into());
+        settings.apply_active_model_settings(false);
+        assert_eq!(settings.hive_provider_limits.rpm, 7);
+        assert_eq!(settings.hive_daily_token_quota, 300);
+    }
+
+    #[test]
+    fn explicit_model_values_equal_to_provider_defaults_are_still_saved_as_override() {
+        let mut route = HiveProviderRouteSettings {
+            limits: ProviderLimits {
+                rpm: 10,
+                ..ProviderLimits::default()
+            },
+            daily_token_quota: 100,
+            token_quota_configured: true,
+            ..HiveProviderRouteSettings::default()
+        };
+        let model_settings = HiveProviderModelSettings {
+            limits: route.limits,
+            daily_token_quota: route.daily_token_quota,
+            token_quota_configured: true,
+            ..HiveProviderModelSettings::default()
+        };
+
+        route.save_model_settings("model-a", model_settings);
+
+        assert_eq!(route.model_settings["model-a"], model_settings);
+    }
+
+    #[test]
+    fn model_limits_are_independent_for_primary_and_fallback_routes() {
+        let mut settings = HiveSettings::default();
+        settings.hive_provider_profile = Some("rout".into());
+        settings.hive_model = Some("shared-model".into());
+        settings.hive_fallback_provider_profile = Some("deepseek".into());
+        settings.hive_fallback_model = Some("shared-model".into());
+        settings.hive_provider_limits.rpm = 12;
+        settings.hive_fallback_provider_limits.rpm = 3;
+
+        settings.save_active_model_limits(false);
+        settings.save_active_model_limits(true);
+        settings.hive_provider_limits.rpm = 0;
+        settings.hive_fallback_provider_limits.rpm = 0;
+        settings.apply_active_model_settings(false);
+        settings.apply_active_model_settings(true);
+
+        assert_eq!(settings.hive_provider_limits.rpm, 12);
+        assert_eq!(settings.hive_fallback_provider_limits.rpm, 3);
+        assert_eq!(
+            settings.hive_provider_configs["rout"].model_settings["shared-model"]
+                .limits
+                .rpm,
+            12
+        );
+        assert_eq!(
+            settings.hive_fallback_provider_configs["deepseek"].model_settings["shared-model"]
+                .limits
+                .rpm,
+            3
+        );
+    }
+
+    #[test]
+    fn legacy_route_limits_migrate_to_model_without_changing_other_providers() {
+        let mut payload = serde_json::to_value(HiveSettings::default()).expect("settings value");
+        payload
+            .as_object_mut()
+            .expect("settings object")
+            .remove("hive_limit_settings_by_model");
+        payload["schema_version"] = serde_json::json!(4);
+        payload["hive_provider_profile"] = serde_json::json!("rout");
+        payload["hive_model"] = serde_json::json!("model-a");
+        payload["hive_provider_limits"] = serde_json::json!({
+            "rpm": 28, "rph": 0, "rp4h": 0, "rpd": 0
+        });
+        payload["hive_provider_configs"] = serde_json::json!({
+            "rout": {
+                "model": "model-a",
+                "limits": {"rpm": 28, "rph": 0, "rp4h": 0, "rpd": 0},
+                "daily_token_quota": 1000
+            },
+            "other": {
+                "model": "model-x",
+                "limits": {"rpm": 9, "rph": 0, "rp4h": 0, "rpd": 0},
+                "daily_token_quota": 700
+            }
+        });
+        payload["hive_fallback_provider_profile"] = serde_json::json!("deepseek");
+        payload["hive_fallback_model"] = serde_json::json!("fallback-a");
+        payload["hive_fallback_provider_limits"] = serde_json::json!({
+            "rpm": 4, "rph": 0, "rp4h": 0, "rpd": 0
+        });
+        payload["hive_fallback_daily_token_quota"] = serde_json::json!(600);
+
+        let settings = HiveSettings::from_json(
+            &serde_json::to_vec(&payload).expect("serialize legacy settings"),
+        )
+        .expect("migrate legacy settings");
+        assert_eq!(settings.hive_provider_configs["rout"].limits.rpm, 0);
+        assert_eq!(
+            settings.hive_provider_configs["rout"].model_settings["model-a"]
+                .limits
+                .rpm,
+            28
+        );
+        assert_eq!(
+            settings.hive_fallback_provider_configs["deepseek"]
+                .limits
+                .rpm,
+            0
+        );
+        assert_eq!(
+            settings.hive_fallback_provider_configs["deepseek"].model_settings["fallback-a"]
+                .limits
+                .rpm,
+            4
+        );
+        assert_eq!(settings.hive_provider_configs["other"].limits.rpm, 0);
+        assert_eq!(
+            settings.hive_provider_configs["other"].model_settings["model-x"]
+                .limits
+                .rpm,
+            9
+        );
+        assert_eq!(settings.hive_provider_limits.rpm, 28);
+        assert_eq!(settings.hive_daily_token_quota, 1000);
+        assert_eq!(settings.hive_fallback_provider_limits.rpm, 4);
+        assert_eq!(settings.hive_fallback_daily_token_quota, 600);
+    }
+
+    #[test]
+    fn provider_switch_restores_that_providers_model_and_limits() {
+        let mut settings = HiveSettings::default();
+        settings.hive_provider_configs.insert(
+            "rout".into(),
+            HiveProviderRouteSettings {
+                model: Some("model-a".into()),
+                model_settings: std::collections::BTreeMap::from([(
+                    "model-a".into(),
+                    HiveProviderModelSettings {
+                        limits: ProviderLimits {
+                            rpm: 24,
+                            ..ProviderLimits::default()
+                        },
+                        ..HiveProviderModelSettings::default()
+                    },
+                )]),
+                ..HiveProviderRouteSettings::default()
+            },
+        );
+        settings.hive_provider_configs.insert(
+            "deepseek".into(),
+            HiveProviderRouteSettings {
+                model: Some("deepseek-chat".into()),
+                model_settings: std::collections::BTreeMap::from([(
+                    "deepseek-chat".into(),
+                    HiveProviderModelSettings {
+                        limits: ProviderLimits {
+                            rpm: 6,
+                            ..ProviderLimits::default()
+                        },
+                        ..HiveProviderModelSettings::default()
+                    },
+                )]),
+                ..HiveProviderRouteSettings::default()
+            },
+        );
+        settings.hive_provider_profile = Some("rout".into());
+        settings.hive_model = Some("model-a".into());
+        settings.hive_provider_limits.rpm = 24;
+
+        settings.select_provider_profile(Some("deepseek".into()), false);
+        assert_eq!(settings.hive_model.as_deref(), Some("deepseek-chat"));
+        assert_eq!(settings.hive_provider_limits.rpm, 6);
+        settings.select_provider_profile(Some("rout".into()), false);
+        assert_eq!(settings.hive_model.as_deref(), Some("model-a"));
+        assert_eq!(settings.hive_provider_limits.rpm, 24);
+    }
 
     #[test]
     fn legacy_project_permissions_default_git_push_policy_to_manual() {

@@ -221,6 +221,7 @@ impl HiveStateSnapshotExt for HiveStateSnapshot {
             hive_fallback_quota_reset_utc_midnight: settings.hive_fallback_quota_reset_utc_midnight,
             hive_provider_configs: settings.effective_provider_configs(false),
             hive_fallback_provider_configs: settings.effective_provider_configs(true),
+            hive_limit_settings_by_model: settings.hive_limit_settings_by_model,
             proactive_evolution_enabled: settings.proactive_evolution_enabled,
             hive_reasoning_effort: settings.hive_reasoning_effort.clone(),
             hive_max_context_tokens: settings.hive_max_context_tokens,

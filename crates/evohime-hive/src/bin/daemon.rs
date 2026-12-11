@@ -751,6 +751,7 @@ fn snapshot_to_settings(snapshot: &HiveStateSnapshot) -> HiveSettings {
         hive_context_compression_tokens: snapshot.hive_context_compression_tokens,
         hive_provider_configs: snapshot.hive_provider_configs.clone(),
         hive_fallback_provider_configs: snapshot.hive_fallback_provider_configs.clone(),
+        hive_limit_settings_by_model: snapshot.hive_limit_settings_by_model,
         ..HiveSettings::default()
     }
 }

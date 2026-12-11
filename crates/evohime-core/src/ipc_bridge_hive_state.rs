@@ -7,6 +7,14 @@ struct HiveRequestLimitsUpdate {
     primary_profile: Option<String>,
     #[serde(default)]
     fallback_profile: Option<String>,
+    #[serde(default)]
+    primary_model: Option<String>,
+    #[serde(default)]
+    primary_model_provided: bool,
+    #[serde(default)]
+    fallback_model: Option<String>,
+    #[serde(default)]
+    fallback_model_provided: bool,
     primary_limits: evohime_model_gateway::ProviderLimits,
     fallback_limits: evohime_model_gateway::ProviderLimits,
     primary_token_quota: u64,
@@ -126,26 +134,15 @@ impl IpcBridge {
     /// Validates and persists the isolated provider profile used by Hive.
     pub(crate) async fn save_hive_provider_profile(&self, value: &str) -> Result<Vec<u8>, String> {
         let mut settings = self.journal.hive_settings().await?;
-        let previous_key = crate::hive_settings::HiveSettings::normalize_provider_config_key(
-            settings.hive_provider_profile.as_deref(),
-            false,
-        );
+        settings.migrate_legacy_model_settings_for_ipc();
         settings.sync_active_to_provider_config(false);
         let trimmed = value.trim();
-        settings.hive_provider_profile = if trimmed.is_empty() {
+        let profile = if trimmed.is_empty() {
             None
         } else {
             Some(trimmed.to_owned())
         };
-        let next_key = crate::hive_settings::HiveSettings::normalize_provider_config_key(
-            settings.hive_provider_profile.as_deref(),
-            false,
-        );
-        if next_key != previous_key {
-            if let Some(key) = next_key.as_deref() {
-                settings.apply_provider_config_to_active(key, false);
-            }
-        }
+        settings.select_provider_profile(profile, false);
         if let Err(error) = settings.validate() {
             return serde_json::to_vec(&serde_json::json!({
                 "accepted": false,
@@ -170,13 +167,16 @@ impl IpcBridge {
     /// Validates and persists the isolated model override used by Hive.
     pub(crate) async fn save_hive_model(&self, value: &str) -> Result<Vec<u8>, String> {
         let mut settings = self.journal.hive_settings().await?;
+        settings.migrate_legacy_model_settings_for_ipc();
+        settings.sync_active_to_provider_config(false);
         let trimmed = value.trim();
-        settings.hive_model = if trimmed.is_empty() {
+        settings.hive_limit_settings_by_model = true;
+        let model = if trimmed.is_empty() {
             None
         } else {
             Some(trimmed.to_owned())
         };
-        settings.sync_active_to_provider_config(false);
+        settings.select_active_model(model, false);
         if let Err(error) = settings.validate() {
             return serde_json::to_vec(&serde_json::json!({
                 "accepted": false,
@@ -202,30 +202,15 @@ impl IpcBridge {
         value: &str,
     ) -> Result<Vec<u8>, String> {
         let mut settings = self.journal.hive_settings().await?;
-        let previous_key = crate::hive_settings::HiveSettings::normalize_provider_config_key(
-            settings.hive_fallback_provider_profile.as_deref(),
-            true,
-        );
+        settings.migrate_legacy_model_settings_for_ipc();
         settings.sync_active_to_provider_config(true);
         let trimmed = value.trim();
-        settings.hive_fallback_provider_profile = if trimmed.is_empty() {
+        let profile = if trimmed.is_empty() {
             None
         } else {
             Some(trimmed.to_owned())
         };
-        let next_key = crate::hive_settings::HiveSettings::normalize_provider_config_key(
-            settings.hive_fallback_provider_profile.as_deref(),
-            true,
-        );
-        if next_key != previous_key {
-            match next_key.as_deref() {
-                Some(key) => settings.apply_provider_config_to_active(key, true),
-                None => settings.set_active_provider_config(
-                    crate::hive_settings::HiveProviderRouteSettings::default(),
-                    true,
-                ),
-            }
-        }
+        settings.select_provider_profile(profile, true);
         if let Err(error) = settings.validate() {
             return serde_json::to_vec(&serde_json::json!({
                 "accepted": false,
@@ -250,13 +235,16 @@ impl IpcBridge {
     /// Validates and persists the isolated fallback model override used by Hive.
     pub(crate) async fn save_hive_fallback_model(&self, value: &str) -> Result<Vec<u8>, String> {
         let mut settings = self.journal.hive_settings().await?;
+        settings.migrate_legacy_model_settings_for_ipc();
+        settings.sync_active_to_provider_config(true);
         let trimmed = value.trim();
-        settings.hive_fallback_model = if trimmed.is_empty() {
+        settings.hive_limit_settings_by_model = true;
+        let model = if trimmed.is_empty() {
             None
         } else {
             Some(trimmed.to_owned())
         };
-        settings.sync_active_to_provider_config(true);
+        settings.select_active_model(model, true);
         if let Err(error) = settings.validate() {
             return serde_json::to_vec(&serde_json::json!({
                 "accepted": false,
@@ -431,6 +419,8 @@ impl IpcBridge {
             return self.hive_limit_rejected(key, "invalid request limits payload");
         };
         let mut settings = self.journal.hive_settings().await?;
+        settings.migrate_legacy_model_settings_for_ipc();
+        settings.hive_limit_settings_by_model = true;
         let active_primary_key = crate::hive_settings::HiveSettings::normalize_provider_config_key(
             settings.hive_provider_profile.as_deref(),
             false,
@@ -441,6 +431,16 @@ impl IpcBridge {
             false,
         )
         .unwrap_or_else(|| active_primary_key.clone());
+        let primary_route_is_active =
+            update.primary_profile.is_none() || target_primary_key == active_primary_key;
+        let primary_model = update
+            .primary_model
+            .as_deref()
+            .map(str::trim)
+            .filter(|model| !model.is_empty())
+            .map(str::to_owned);
+        let primary_model_provided =
+            update.primary_model_provided || update.primary_model.is_some();
         let primary_reset_schedule = update.primary_reset_schedule.unwrap_or(
             evohime_model_gateway::config::LimitResetSchedule {
                 enabled: update.primary_quota_reset_utc_midnight,
@@ -463,23 +463,53 @@ impl IpcBridge {
                     crate::hive_settings::HiveProviderRouteSettings::default()
                 }
             });
-        primary_entry.limits = update.primary_limits;
-        primary_entry.daily_token_quota = update.primary_token_quota;
-        primary_entry.quota_reset_utc_midnight = primary_quota_reset_utc_midnight;
-        primary_entry.reset_schedule = primary_reset_schedule;
-        primary_entry.token_quota_configured = primary_token_quota_configured;
+        let primary_selected_model = if primary_model_provided {
+            primary_model.clone()
+        } else {
+            primary_entry.model.clone().or_else(|| {
+                primary_route_is_active
+                    .then(|| settings.hive_model.clone())
+                    .flatten()
+            })
+        };
+        if primary_model_provided || primary_entry.model.is_none() {
+            primary_entry.model = primary_selected_model.clone();
+        }
+        let primary_model_settings = crate::hive_settings::HiveProviderModelSettings {
+            limits: update.primary_limits,
+            daily_token_quota: update.primary_token_quota,
+            quota_reset_utc_midnight: primary_quota_reset_utc_midnight,
+            reset_schedule: primary_reset_schedule,
+            token_quota_configured: primary_token_quota_configured,
+        };
+        if let Some(model) = primary_selected_model.as_deref() {
+            if primary_model_provided {
+                primary_entry
+                    .model_settings
+                    .insert(model.to_owned(), primary_model_settings);
+            } else {
+                primary_entry.save_model_settings(model, primary_model_settings);
+            }
+        } else {
+            primary_entry.limits = primary_model_settings.limits;
+            primary_entry.daily_token_quota = primary_model_settings.daily_token_quota;
+            primary_entry.quota_reset_utc_midnight =
+                primary_model_settings.quota_reset_utc_midnight;
+            primary_entry.reset_schedule = primary_model_settings.reset_schedule;
+            primary_entry.token_quota_configured = primary_model_settings.token_quota_configured;
+        }
         if let Some(weights) = update.primary_model_token_weights {
             primary_entry.model_token_weights = weights;
         }
         settings
             .hive_provider_configs
             .insert(target_primary_key.clone(), primary_entry.clone());
-        if update.primary_profile.is_none() || target_primary_key == active_primary_key {
-            settings.hive_provider_limits = primary_entry.limits;
-            settings.hive_daily_token_quota = primary_entry.daily_token_quota;
-            settings.hive_quota_reset_utc_midnight = primary_entry.quota_reset_utc_midnight;
-            settings.hive_reset_schedule = primary_entry.reset_schedule;
-            settings.hive_token_quota_configured = primary_entry.token_quota_configured;
+        if primary_route_is_active {
+            if primary_model_provided {
+                settings.hive_model = primary_model.clone();
+            }
+            settings.set_active_provider_config(primary_entry, false);
+            settings.apply_active_model_settings(false);
         }
 
         let active_fallback_key = crate::hive_settings::HiveSettings::normalize_provider_config_key(
@@ -493,6 +523,16 @@ impl IpcBridge {
                 crate::hive_settings::HiveSettings::normalize_provider_config_key(Some(p), true)
             })
             .or_else(|| active_fallback_key.clone());
+        let fallback_route_is_active =
+            update.fallback_profile.is_none() || target_fallback_key == active_fallback_key;
+        let fallback_model = update
+            .fallback_model
+            .as_deref()
+            .map(str::trim)
+            .filter(|model| !model.is_empty())
+            .map(str::to_owned);
+        let fallback_model_provided =
+            update.fallback_model_provided || update.fallback_model.is_some();
         let fallback_reset_schedule = update.fallback_reset_schedule.unwrap_or(
             evohime_model_gateway::config::LimitResetSchedule {
                 enabled: update.fallback_quota_reset_utc_midnight,
@@ -515,11 +555,41 @@ impl IpcBridge {
                         crate::hive_settings::HiveProviderRouteSettings::default()
                     }
                 });
-            fb_entry.limits = update.fallback_limits;
-            fb_entry.daily_token_quota = update.fallback_token_quota;
-            fb_entry.quota_reset_utc_midnight = fallback_quota_reset_utc_midnight;
-            fb_entry.reset_schedule = fallback_reset_schedule;
-            fb_entry.token_quota_configured = fallback_token_quota_configured;
+            let fallback_selected_model = if fallback_model_provided {
+                fallback_model.clone()
+            } else {
+                fb_entry.model.clone().or_else(|| {
+                    fallback_route_is_active
+                        .then(|| settings.hive_fallback_model.clone())
+                        .flatten()
+                })
+            };
+            if fallback_model_provided || fb_entry.model.is_none() {
+                fb_entry.model = fallback_selected_model.clone();
+            }
+            let fallback_model_settings = crate::hive_settings::HiveProviderModelSettings {
+                limits: update.fallback_limits,
+                daily_token_quota: update.fallback_token_quota,
+                quota_reset_utc_midnight: fallback_quota_reset_utc_midnight,
+                reset_schedule: fallback_reset_schedule,
+                token_quota_configured: fallback_token_quota_configured,
+            };
+            if let Some(model) = fallback_selected_model.as_deref() {
+                if fallback_model_provided {
+                    fb_entry
+                        .model_settings
+                        .insert(model.to_owned(), fallback_model_settings);
+                } else {
+                    fb_entry.save_model_settings(model, fallback_model_settings);
+                }
+            } else {
+                fb_entry.limits = fallback_model_settings.limits;
+                fb_entry.daily_token_quota = fallback_model_settings.daily_token_quota;
+                fb_entry.quota_reset_utc_midnight =
+                    fallback_model_settings.quota_reset_utc_midnight;
+                fb_entry.reset_schedule = fallback_model_settings.reset_schedule;
+                fb_entry.token_quota_configured = fallback_model_settings.token_quota_configured;
+            }
             if let Some(weights) = update.fallback_model_token_weights {
                 fb_entry.model_token_weights = weights;
             }
@@ -527,12 +597,25 @@ impl IpcBridge {
                 .hive_fallback_provider_configs
                 .insert(fb_key.clone(), fb_entry);
         }
-        if update.fallback_profile.is_none() || target_fallback_key == active_fallback_key {
-            settings.hive_fallback_provider_limits = update.fallback_limits;
-            settings.hive_fallback_daily_token_quota = update.fallback_token_quota;
-            settings.hive_fallback_quota_reset_utc_midnight = fallback_quota_reset_utc_midnight;
-            settings.hive_fallback_reset_schedule = fallback_reset_schedule;
-            settings.hive_fallback_token_quota_configured = fallback_token_quota_configured;
+        if fallback_route_is_active {
+            if let Some(fb_key) = target_fallback_key.as_deref() {
+                if let Some(entry) = settings.hive_fallback_provider_configs.get(fb_key).cloned() {
+                    if fallback_model_provided {
+                        settings.hive_fallback_model = fallback_model.clone();
+                    }
+                    settings.set_active_provider_config(entry, true);
+                    settings.apply_active_model_settings(true);
+                }
+            } else {
+                if fallback_model_provided {
+                    settings.hive_fallback_model = fallback_model.clone();
+                }
+                settings.hive_fallback_provider_limits = update.fallback_limits;
+                settings.hive_fallback_daily_token_quota = update.fallback_token_quota;
+                settings.hive_fallback_quota_reset_utc_midnight = fallback_quota_reset_utc_midnight;
+                settings.hive_fallback_reset_schedule = fallback_reset_schedule;
+                settings.hive_fallback_token_quota_configured = fallback_token_quota_configured;
+            }
         }
         if let Err(error) = settings.validate() {
             return self.hive_limit_rejected(key, &error.to_string());
@@ -547,6 +630,8 @@ impl IpcBridge {
 
     async fn save_hive_request_limits(&self, key: &str, value: &str) -> Result<Vec<u8>, String> {
         let mut settings = self.journal.hive_settings().await?;
+        settings.migrate_legacy_model_settings_for_ipc();
+        settings.hive_limit_settings_by_model = true;
         let parsed = serde_json::from_str::<evohime_model_gateway::ProviderLimits>(value);
         let Ok(limits) = parsed else {
             return self
@@ -554,11 +639,11 @@ impl IpcBridge {
         };
         let (setting_key, output_key) = if key == "hive_provider_limits" {
             settings.hive_provider_limits = limits;
-            settings.sync_active_to_provider_config(false);
+            settings.save_active_model_limits(false);
             (key, "hive_provider_limits")
         } else {
             settings.hive_fallback_provider_limits = limits;
-            settings.sync_active_to_provider_config(true);
+            settings.save_active_model_limits(true);
             (key, "hive_fallback_provider_limits")
         };
         self.journal.save_hive_settings(&settings).await?;
@@ -573,6 +658,8 @@ impl IpcBridge {
 
     async fn save_hive_token_quota(&self, key: &str, value: &str) -> Result<Vec<u8>, String> {
         let mut settings = self.journal.hive_settings().await?;
+        settings.migrate_legacy_model_settings_for_ipc();
+        settings.hive_limit_settings_by_model = true;
         let quota = value
             .trim()
             .parse::<u64>()
@@ -595,6 +682,7 @@ impl IpcBridge {
                 "hive_fallback_daily_token_quota",
             )
         };
+        settings.save_active_model_limits(key == "hive_fallback_daily_token_quota");
         self.journal.save_hive_settings(&settings).await?;
         serde_json::to_vec(&serde_json::json!({
             "accepted": true,
@@ -608,6 +696,8 @@ impl IpcBridge {
 
     async fn save_hive_quota_reset(&self, key: &str, value: &str) -> Result<Vec<u8>, String> {
         let mut settings = self.journal.hive_settings().await?;
+        settings.migrate_legacy_model_settings_for_ipc();
+        settings.hive_limit_settings_by_model = true;
         let reset = match value.trim() {
             "true" | "1" => true,
             "false" | "0" => false,
@@ -620,6 +710,7 @@ impl IpcBridge {
             settings.hive_fallback_quota_reset_utc_midnight = reset;
             (key, "hive_fallback_quota_reset_utc_midnight")
         };
+        settings.save_active_model_limits(key == "hive_fallback_quota_reset_utc_midnight");
         self.journal.save_hive_settings(&settings).await?;
         serde_json::to_vec(&serde_json::json!({
             "accepted": true,
@@ -1081,6 +1172,7 @@ impl IpcBridge {
             hive_fallback_quota_reset_utc_midnight: settings.hive_fallback_quota_reset_utc_midnight,
             hive_provider_configs: settings.effective_provider_configs(false),
             hive_fallback_provider_configs: settings.effective_provider_configs(true),
+            hive_limit_settings_by_model: settings.hive_limit_settings_by_model,
             proactive_evolution_enabled: settings.proactive_evolution_enabled,
             hive_reasoning_effort: settings.hive_reasoning_effort.clone(),
             hive_max_context_tokens: settings.hive_max_context_tokens,

@@ -745,7 +745,7 @@ describe('hive dashboard', () => {
           event(
             'hive_state.snapshot',
             snapshot({ proactive_evolution_enabled: true })
-          )
+          ),
         ]}
       />
     )
@@ -1053,7 +1053,7 @@ describe('hive dashboard', () => {
                 { id: 'worker-run-1', role: 'developer', current_action: 'executing', depth: 1, spawned_subagents: 0, ceiling: 4 }
               ]
             })
-          )
+          ),
         ]}
       />
     )
@@ -1348,7 +1348,7 @@ describe('hive dashboard', () => {
                 daily_cost_nano_usd: null
               }
             })
-          )
+          ),
         ]}
       />
     )
@@ -1965,6 +1965,22 @@ describe('hive dashboard', () => {
                 literouter: {
                   model: 'glm-5.3-flash-cheap:free',
                   limits: { rpm: 10, rph: 0, rp4h: 0, rpd: 720 },
+                  model_settings: {
+                    'glm-5.3-flash-cheap:free': {
+                      limits: { rpm: 10, rph: 0, rp4h: 0, rpd: 720 },
+                      daily_token_quota: 50000,
+                      quota_reset_utc_midnight: false,
+                      reset_schedule: { enabled: false, time_minutes: 0, utc_offset_hours: 0 },
+                      token_quota_configured: true
+                    },
+                    'glm-5.3-flash-balanced:free': {
+                      limits: { rpm: 3, rph: 90, rp4h: 360, rpd: 2160 },
+                      daily_token_quota: 25000,
+                      quota_reset_utc_midnight: true,
+                      reset_schedule: { enabled: true, time_minutes: 0, utc_offset_hours: 0 },
+                      token_quota_configured: true
+                    }
+                  },
                   daily_token_quota: 50000,
                   quota_reset_utc_midnight: false,
                   reset_schedule: { enabled: false, time_minutes: 0, utc_offset_hours: 0 },
@@ -1980,7 +1996,13 @@ describe('hive dashboard', () => {
                 }
               }
             })
-          )
+          ),
+          event('hive.model.catalog', {
+            profile: 'literouter',
+            tier: 'free',
+            models: ['glm-5.3-flash-cheap:free', 'glm-5.3-flash-balanced:free'],
+            error: null
+          })
         ]}
       />
     )
@@ -2003,6 +2025,11 @@ describe('hive dashboard', () => {
     expect(getPrimaryRpm().value).toBe('10')
 
     await userEvent.click(within(dialog).getByRole('tab', { name: 'Провайдеры' }))
+    await userEvent.selectOptions(modelSelect, 'glm-5.3-flash-balanced:free')
+    await userEvent.click(within(dialog).getByRole('tab', { name: 'Лимиты и бюджет' }))
+    expect(getPrimaryRpm().value).toBe('3')
+
+    await userEvent.click(within(dialog).getByRole('tab', { name: 'Провайдеры' }))
     await userEvent.selectOptions(within(dialog).getByLabelText('Провайдер Улья'), 'deepseek')
     expect((within(dialog).getByLabelText('Модель Улья') as HTMLSelectElement).value).toBe('deepseek-chat')
     await userEvent.click(within(dialog).getByRole('tab', { name: 'Лимиты и бюджет' }))
@@ -2019,6 +2046,11 @@ describe('hive dashboard', () => {
     expect((within(dialog).getByLabelText('Модель Улья') as HTMLSelectElement).value).toBe('glm-5.3-flash-cheap:free')
     await userEvent.click(within(dialog).getByRole('tab', { name: 'Лимиты и бюджет' }))
     expect(getPrimaryRpm().value).toBe('10')
+
+    await userEvent.click(within(dialog).getByRole('tab', { name: 'Провайдеры' }))
+    await userEvent.selectOptions(modelSelect, 'glm-5.3-flash-balanced:free')
+    await userEvent.click(within(dialog).getByRole('tab', { name: 'Лимиты и бюджет' }))
+    expect(getPrimaryRpm().value).toBe('3')
   })
 
   it('ui_shows_api_key_input_when_editing', async () => {
@@ -2163,6 +2195,10 @@ describe('hive dashboard', () => {
       expect(JSON.parse((save?.payload as { value: string }).value)).toEqual({
         primary_profile: 'rout',
         fallback_profile: null,
+        primary_model: 'openai/gpt-6-luna@main',
+        primary_model_provided: true,
+        fallback_model: null,
+        fallback_model_provided: true,
         primary_limits: { rpm: 12, rph: 720, rp4h: 2880, rpd: 17280 },
         fallback_limits: { rpm: 0, rph: 0, rp4h: 0, rpd: 0 },
         primary_token_quota: 500_000,

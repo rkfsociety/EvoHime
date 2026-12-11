@@ -362,6 +362,7 @@ interface HiveStateView {
   readonly hiveFallbackResetSchedule: LimitResetSchedule
   readonly hiveProviderConfigs: Readonly<Record<string, HiveProviderRouteSettingsView>>
   readonly hiveFallbackProviderConfigs: Readonly<Record<string, HiveProviderRouteSettingsView>>
+  readonly hiveLimitSettingsByModel: boolean
   readonly proactiveEvolutionEnabled: boolean
   readonly hiveReasoningEffort: 'auto' | 'off' | 'low' | 'medium' | 'high'
   readonly hiveMaxContextTokens: number | null
@@ -467,6 +468,13 @@ interface HiveModelTokenWeightsView {
 interface HiveProviderRouteSettingsView {
   readonly model: string | null
   readonly limits: ProviderLimits
+  readonly modelSettings?: Readonly<Record<string, {
+    readonly limits: ProviderLimits
+    readonly dailyTokenQuota: number
+    readonly quotaResetUtcMidnight: boolean
+    readonly resetSchedule: LimitResetSchedule
+    readonly tokenQuotaConfigured: boolean
+  }>>
   readonly dailyTokenQuota: number
   readonly quotaResetUtcMidnight: boolean
   readonly resetSchedule: LimitResetSchedule
@@ -625,6 +633,40 @@ function parseHiveState(event: { readonly payload: string } | undefined): HiveSt
           modelTokenWeights[trimmedModel] = { token_multiplier: tokenMult, cache_token_multiplier: cacheMult }
         }
       }
+      const rawModelSettings = record(entry['model_settings'])
+      const modelSettings: Record<string, {
+        readonly limits: ProviderLimits
+        readonly dailyTokenQuota: number
+        readonly quotaResetUtcMidnight: boolean
+        readonly resetSchedule: LimitResetSchedule
+        readonly tokenQuotaConfigured: boolean
+      }> = {}
+      for (const [modelName, settingsRaw] of Object.entries(rawModelSettings)) {
+        const trimmedModel = modelName.trim()
+        if (!trimmedModel || trimmedModel.length > 128) continue
+        const modelEntry = record(settingsRaw)
+        const modelLimits = record(modelEntry['limits'])
+        const modelReset = record(modelEntry['reset_schedule'])
+        const modelQuotaReset = modelEntry['quota_reset_utc_midnight'] === true
+        modelSettings[trimmedModel] = {
+          limits: {
+            rpm: count(modelLimits['rpm'], 4_294_967_295),
+            rph: count(modelLimits['rph'], 4_294_967_295),
+            rp4h: count(modelLimits['rp4h'], 4_294_967_295),
+            rpd: count(modelLimits['rpd'], 4_294_967_295)
+          },
+          dailyTokenQuota: count(modelEntry['daily_token_quota'], 1_000_000_000_000),
+          quotaResetUtcMidnight: modelQuotaReset,
+          resetSchedule: {
+            enabled: modelReset['enabled'] === true || modelQuotaReset,
+            time_minutes: count(modelReset['time_minutes'], 1_439),
+            utc_offset_hours: typeof modelReset['utc_offset_hours'] === 'number' && Number.isInteger(modelReset['utc_offset_hours'])
+              ? Math.max(-12, Math.min(14, modelReset['utc_offset_hours']))
+              : 0
+          },
+          tokenQuotaConfigured: modelEntry['token_quota_configured'] === true
+        }
+      }
       result[key] = {
         model: typeof entry['model'] === 'string' && entry['model'].trim().length > 0
           ? entry['model'].trim().slice(0, 128)
@@ -645,6 +687,7 @@ function parseHiveState(event: { readonly payload: string } | undefined): HiveSt
             : 0
         },
         tokenQuotaConfigured: entry['token_quota_configured'] === true,
+        ...(Object.keys(modelSettings).length > 0 ? { modelSettings } : {}),
         ...(Object.keys(modelTokenWeights).length > 0 ? { modelTokenWeights } : {})
       }
     }
@@ -861,6 +904,7 @@ function parseHiveState(event: { readonly payload: string } | undefined): HiveSt
     },
     hiveProviderConfigs: parseHiveProviderConfigsMap(root['hive_provider_configs']),
     hiveFallbackProviderConfigs: parseHiveProviderConfigsMap(root['hive_fallback_provider_configs']),
+    hiveLimitSettingsByModel: root['hive_limit_settings_by_model'] === true,
     proactiveEvolutionEnabled: root['proactive_evolution_enabled'] === true,
     hiveReasoningEffort:
       root['hive_reasoning_effort'] === 'off' ||
@@ -2358,7 +2402,7 @@ export function HiveDashboard({
     setHiveFallbackProviderProfile(hive.hiveFallbackProviderProfile ?? '')
   }, [hive?.hiveFallbackProviderProfile])
   const activeSnapshotPrimaryProfile = (hive?.hiveProviderProfile ?? '').trim().toLowerCase() || 'rout'
-  const savedPrimaryProviderConfig: HiveProviderRouteSettingsView | null = hive
+  const savedPrimaryProviderConfigBase: HiveProviderRouteSettingsView | null = hive
     ? (hive.hiveProviderConfigs[effectiveHiveProvider] ?? (effectiveHiveProvider === activeSnapshotPrimaryProfile
         ? {
             model: hive.hiveModel,
@@ -2370,14 +2414,44 @@ export function HiveDashboard({
           }
         : null))
     : null
-  const savedPrimaryConfigKey = JSON.stringify(savedPrimaryProviderConfig)
+  const savedPrimaryProviderConfigKey = JSON.stringify(savedPrimaryProviderConfigBase)
   useEffect(() => {
     if (!hive) return
-    const configuredModel = (savedPrimaryProviderConfig?.model ?? '').trim()
+    const configuredModel = (
+      savedPrimaryProviderConfigBase?.model
+      ?? (effectiveHiveProvider === activeSnapshotPrimaryProfile ? hive.hiveModel : null)
+      ?? ''
+    ).trim()
     setHiveModelDraft(configuredModel)
     if (effectiveHiveProvider === 'literouter') {
       setHiveTier(configuredModel.length === 0 || configuredModel.endsWith(':free') ? 'free' : 'paid')
     }
+  }, [Boolean(hive), effectiveHiveProvider, savedPrimaryProviderConfigKey, hive?.hiveModel])
+  const selectedPrimaryModel = hiveModelDraft.trim()
+  const selectedPrimaryModelSettings = selectedPrimaryModel
+    ? savedPrimaryProviderConfigBase?.modelSettings?.[selectedPrimaryModel]
+    : undefined
+  const savedPrimaryProviderConfig: HiveProviderRouteSettingsView | null = savedPrimaryProviderConfigBase
+    ? {
+        ...savedPrimaryProviderConfigBase,
+        ...(selectedPrimaryModelSettings ?? (hive?.hiveLimitSettingsByModel
+          ? {}
+          : {
+              limits: savedPrimaryProviderConfigBase.limits,
+              dailyTokenQuota: savedPrimaryProviderConfigBase.dailyTokenQuota,
+              quotaResetUtcMidnight: savedPrimaryProviderConfigBase.quotaResetUtcMidnight,
+              resetSchedule: savedPrimaryProviderConfigBase.resetSchedule,
+              tokenQuotaConfigured: savedPrimaryProviderConfigBase.tokenQuotaConfigured
+            }))
+      }
+    : null
+  const selectedPrimaryConfigKey = JSON.stringify({
+    provider: effectiveHiveProvider,
+    model: selectedPrimaryModel,
+    config: savedPrimaryProviderConfig
+  })
+  useEffect(() => {
+    if (!hive) return
     setHivePrimaryLimitsDraft(
       hiveLimitsDraftFromStored(savedPrimaryProviderConfig?.limits ?? { rpm: 0, rph: 0, rp4h: 0, rpd: 0 })
     )
@@ -2389,7 +2463,7 @@ export function HiveDashboard({
         savedPrimaryProviderConfig?.resetSchedule ?? { enabled: false, time_minutes: 0, utc_offset_hours: 0 }
       )
     )
-    const primaryWeightKey = configuredModel || '*'
+    const primaryWeightKey = selectedPrimaryModel || '*'
     const primaryWeights = savedPrimaryProviderConfig?.modelTokenWeights?.[primaryWeightKey]
     setHivePrimaryTokenMultiplierDraft(
       primaryWeights && primaryWeights.token_multiplier !== 1 ? String(primaryWeights.token_multiplier) : ''
@@ -2397,9 +2471,9 @@ export function HiveDashboard({
     setHivePrimaryCacheMultiplierDraft(
       primaryWeights && primaryWeights.cache_token_multiplier !== 1 ? String(primaryWeights.cache_token_multiplier) : ''
     )
-  }, [Boolean(hive), effectiveHiveProvider, savedPrimaryConfigKey])
+  }, [Boolean(hive), selectedPrimaryConfigKey])
   const activeSnapshotFallbackProfile = (hive?.hiveFallbackProviderProfile ?? '').trim().toLowerCase()
-  const savedFallbackProviderConfig: HiveProviderRouteSettingsView | null = hive && effectiveHiveFallbackProvider.length > 0
+  const savedFallbackProviderConfigBase: HiveProviderRouteSettingsView | null = hive && effectiveHiveFallbackProvider.length > 0
     ? (hive.hiveFallbackProviderConfigs[effectiveHiveFallbackProvider] ?? (effectiveHiveFallbackProvider === activeSnapshotFallbackProfile
         ? {
             model: hive.hiveFallbackModel,
@@ -2411,14 +2485,44 @@ export function HiveDashboard({
           }
         : null))
     : null
-  const savedFallbackConfigKey = JSON.stringify(savedFallbackProviderConfig)
+  const savedFallbackProviderConfigKey = JSON.stringify(savedFallbackProviderConfigBase)
   useEffect(() => {
     if (!hive) return
-    const configuredModel = (savedFallbackProviderConfig?.model ?? '').trim()
+    const configuredModel = (
+      savedFallbackProviderConfigBase?.model
+      ?? (effectiveHiveFallbackProvider === activeSnapshotFallbackProfile ? hive.hiveFallbackModel : null)
+      ?? ''
+    ).trim()
     setHiveFallbackModelDraft(configuredModel)
     if (effectiveHiveFallbackProvider === 'literouter') {
       setHiveFallbackTier(configuredModel.length === 0 || configuredModel.endsWith(':free') ? 'free' : 'paid')
     }
+  }, [Boolean(hive), effectiveHiveFallbackProvider, savedFallbackProviderConfigKey, hive?.hiveFallbackModel])
+  const selectedFallbackModel = hiveFallbackModelDraft.trim()
+  const selectedFallbackModelSettings = selectedFallbackModel
+    ? savedFallbackProviderConfigBase?.modelSettings?.[selectedFallbackModel]
+    : undefined
+  const savedFallbackProviderConfig: HiveProviderRouteSettingsView | null = savedFallbackProviderConfigBase
+    ? {
+        ...savedFallbackProviderConfigBase,
+        ...(selectedFallbackModelSettings ?? (hive?.hiveLimitSettingsByModel
+          ? {}
+          : {
+              limits: savedFallbackProviderConfigBase.limits,
+              dailyTokenQuota: savedFallbackProviderConfigBase.dailyTokenQuota,
+              quotaResetUtcMidnight: savedFallbackProviderConfigBase.quotaResetUtcMidnight,
+              resetSchedule: savedFallbackProviderConfigBase.resetSchedule,
+              tokenQuotaConfigured: savedFallbackProviderConfigBase.tokenQuotaConfigured
+            }))
+      }
+    : null
+  const selectedFallbackConfigKey = JSON.stringify({
+    provider: effectiveHiveFallbackProvider,
+    model: selectedFallbackModel,
+    config: savedFallbackProviderConfig
+  })
+  useEffect(() => {
+    if (!hive) return
     setHiveFallbackLimitsDraft(
       hiveLimitsDraftFromStored(savedFallbackProviderConfig?.limits ?? { rpm: 0, rph: 0, rp4h: 0, rpd: 0 })
     )
@@ -2430,7 +2534,7 @@ export function HiveDashboard({
         savedFallbackProviderConfig?.resetSchedule ?? { enabled: false, time_minutes: 0, utc_offset_hours: 0 }
       )
     )
-    const fallbackWeightKey = configuredModel || '*'
+    const fallbackWeightKey = selectedFallbackModel || '*'
     const fallbackWeights = savedFallbackProviderConfig?.modelTokenWeights?.[fallbackWeightKey]
     setHiveFallbackTokenMultiplierDraft(
       fallbackWeights && fallbackWeights.token_multiplier !== 1 ? String(fallbackWeights.token_multiplier) : ''
@@ -2438,7 +2542,7 @@ export function HiveDashboard({
     setHiveFallbackCacheMultiplierDraft(
       fallbackWeights && fallbackWeights.cache_token_multiplier !== 1 ? String(fallbackWeights.cache_token_multiplier) : ''
     )
-  }, [Boolean(hive), effectiveHiveFallbackProvider, savedFallbackConfigKey])
+  }, [Boolean(hive), selectedFallbackConfigKey])
   useEffect(() => {
     if (!api || !connected || !hiveSettingsOpen) return
     setHiveCatalogModels([])
@@ -3234,8 +3338,8 @@ export function HiveDashboard({
       }
       return next
     }
-    const primaryWeightKey = hiveModelDraft.trim() || savedPrimaryProviderConfig?.model?.trim() || '*'
-    const fallbackWeightKey = hiveFallbackModelDraft.trim() || savedFallbackProviderConfig?.model?.trim() || '*'
+    const primaryWeightKey = hiveModelDraft.trim() || '*'
+    const fallbackWeightKey = hiveFallbackModelDraft.trim() || '*'
     const primaryModelWeights = buildWeightsMap(
       savedPrimaryProviderConfig?.modelTokenWeights,
       primaryWeightKey,
@@ -3244,7 +3348,7 @@ export function HiveDashboard({
     )
     const fallbackModelWeights = buildWeightsMap(
       savedFallbackProviderConfig?.modelTokenWeights,
-      fallbackWeightKey,
+        fallbackWeightKey,
       hiveFallbackTokenMultiplierDraft,
       hiveFallbackCacheMultiplierDraft
     )
@@ -3273,6 +3377,10 @@ export function HiveDashboard({
       const value = JSON.stringify({
         primary_profile: effectiveHiveProvider,
         fallback_profile: effectiveHiveFallbackProvider || null,
+        primary_model: hiveModelDraft.trim() || null,
+        primary_model_provided: true,
+        fallback_model: hiveFallbackModelDraft.trim() || null,
+        fallback_model_provided: true,
         primary_limits: primaryLimits,
         fallback_limits: fallbackLimits,
         primary_token_quota: primaryQuota,
@@ -5239,7 +5347,7 @@ export function HiveDashboard({
                       <HiveRequestLimitsEditor
                         title="Лимиты основного маршрута Улья"
                         prefix="hive-primary"
-                        modelLabel={hiveModelDraft.trim() || savedPrimaryProviderConfig?.model?.trim() || translate('по умолчанию')}
+                        modelLabel={hiveModelDraft.trim() || translate('по умолчанию')}
                         limits={hivePrimaryLimitsDraft}
                         quota={hivePrimaryQuotaDraft}
                         tokenMultiplier={hivePrimaryTokenMultiplierDraft}
@@ -5255,7 +5363,7 @@ export function HiveDashboard({
                       <HiveRequestLimitsEditor
                         title="Лимиты резервного маршрута Улья"
                         prefix="hive-fallback"
-                        modelLabel={hiveFallbackModelDraft.trim() || savedFallbackProviderConfig?.model?.trim() || translate('по умолчанию')}
+                        modelLabel={hiveFallbackModelDraft.trim() || translate('по умолчанию')}
                         limits={hiveFallbackLimitsDraft}
                         quota={hiveFallbackQuotaDraft}
                         tokenMultiplier={hiveFallbackTokenMultiplierDraft}
