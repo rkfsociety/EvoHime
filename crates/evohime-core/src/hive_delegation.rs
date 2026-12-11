@@ -5,7 +5,7 @@ use crate::persistent_agent_registry::{
 };
 use evohime_tool_runtime::{ToolContext, ToolError, ToolResult};
 use std::collections::HashSet;
-use std::sync::Mutex;
+use std::sync::{LazyLock, Mutex};
 
 /// Tools of delegated Hive child agents gated on vehicle round trips: every
 /// workspace interaction (files, search, git, shell) physically drives the
@@ -38,7 +38,8 @@ const HIVE_CHILD_OUTPUT_BYTES: usize = 24 * 1024;
 const HIVE_CHILD_DEFAULT_STEPS: usize = 16;
 const HIVE_ARCHITECT_MIN_STEPS: usize = 8;
 const MAX_AGENT_DISPLAY_NAME_CHARS: usize = 128;
-static ACTIVE_AGENT_DISPLAY_NAMES: Mutex<HashSet<String>> = Mutex::new(HashSet::new());
+static ACTIVE_AGENT_DISPLAY_NAMES: LazyLock<Mutex<HashSet<String>>> =
+    LazyLock::new(|| Mutex::new(HashSet::new()));
 
 struct AgentDisplayNameReservation {
     normalized_name: String,
@@ -466,9 +467,8 @@ fn resolve_agent_display_name(requested: Option<&str>, role: &str) -> String {
     if compact.is_empty() {
         compact.extend(label.chars().take(label_budget));
     }
-    let compact = compact.trim_end_matches(|character| {
-        matches!(character, '-' | '—' | ':' | ';' | ',' | '·' | ' ')
-    });
+    let compact = compact
+        .trim_end_matches(|character| matches!(character, '-' | '—' | ':' | ';' | ',' | '·' | ' '));
     compact.to_owned()
 }
 

@@ -1167,10 +1167,6 @@ function matchDepartmentCard(role: string): HiveDepartmentCard | null {
   ) ?? null
 }
 
-function departmentLabel(role: string): string {
-  return matchDepartmentCard(role)?.label ?? role
-}
-
 const FINISHED_AGENT_ACTIONS = new Set([
   'completed', 'failed', 'rejected', 'aborted', 'timed out', 'cancelled'
 ])
