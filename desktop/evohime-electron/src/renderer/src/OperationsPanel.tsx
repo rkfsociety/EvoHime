@@ -5114,7 +5114,30 @@ export function HiveDashboard({
                         value={hiveModelDraft}
                         disabled={!connected || hiveProviderBusy}
                         onChange={(changeEvent) => {
-                          setHiveModelDraft(changeEvent.target.value)
+                          const nextModel = changeEvent.target.value
+                          setHiveModelDraft(nextModel)
+                          const modelSettings = nextModel
+                            ? savedPrimaryProviderConfigBase?.modelSettings?.[nextModel]
+                            : undefined
+                          const nextLimits = modelSettings?.limits ?? savedPrimaryProviderConfigBase?.limits
+                          if (nextLimits) setHivePrimaryLimitsDraft(hiveLimitsDraftFromStored(nextLimits))
+                          const nextQuotaConfigured = modelSettings?.tokenQuotaConfigured
+                            ?? savedPrimaryProviderConfigBase?.tokenQuotaConfigured
+                            ?? false
+                          const nextQuota = modelSettings?.dailyTokenQuota ?? savedPrimaryProviderConfigBase?.dailyTokenQuota ?? 0
+                          setHivePrimaryQuotaDraft(String(nextQuotaConfigured ? nextQuota : 0))
+                          setHivePrimaryResetDraft(hiveResetDraftFromStored(
+                            modelSettings?.resetSchedule ?? savedPrimaryProviderConfigBase?.resetSchedule
+                              ?? { enabled: false, time_minutes: 0, utc_offset_hours: 0 }
+                          ))
+                          const primaryWeightKey = nextModel || '*'
+                          const primaryWeights = savedPrimaryProviderConfigBase?.modelTokenWeights?.[primaryWeightKey]
+                          setHivePrimaryTokenMultiplierDraft(
+                            primaryWeights && primaryWeights.token_multiplier !== 1 ? String(primaryWeights.token_multiplier) : ''
+                          )
+                          setHivePrimaryCacheMultiplierDraft(
+                            primaryWeights && primaryWeights.cache_token_multiplier !== 1 ? String(primaryWeights.cache_token_multiplier) : ''
+                          )
                           setHiveProviderError(null)
                           setHiveProviderSaved(false)
                         }}
@@ -5264,7 +5287,30 @@ export function HiveDashboard({
                         value={hiveFallbackModelDraft}
                         disabled={!connected || hiveFallbackProviderBusy || hiveFallbackProviderProfile.trim().length === 0}
                         onChange={(changeEvent) => {
-                          setHiveFallbackModelDraft(changeEvent.target.value)
+                          const nextModel = changeEvent.target.value
+                          setHiveFallbackModelDraft(nextModel)
+                          const modelSettings = nextModel
+                            ? savedFallbackProviderConfigBase?.modelSettings?.[nextModel]
+                            : undefined
+                          const nextLimits = modelSettings?.limits ?? savedFallbackProviderConfigBase?.limits
+                          if (nextLimits) setHiveFallbackLimitsDraft(hiveLimitsDraftFromStored(nextLimits))
+                          const nextQuotaConfigured = modelSettings?.tokenQuotaConfigured
+                            ?? savedFallbackProviderConfigBase?.tokenQuotaConfigured
+                            ?? false
+                          const nextQuota = modelSettings?.dailyTokenQuota ?? savedFallbackProviderConfigBase?.dailyTokenQuota ?? 0
+                          setHiveFallbackQuotaDraft(String(nextQuotaConfigured ? nextQuota : 0))
+                          setHiveFallbackResetDraft(hiveResetDraftFromStored(
+                            modelSettings?.resetSchedule ?? savedFallbackProviderConfigBase?.resetSchedule
+                              ?? { enabled: false, time_minutes: 0, utc_offset_hours: 0 }
+                          ))
+                          const fallbackWeightKey = nextModel || '*'
+                          const fallbackWeights = savedFallbackProviderConfigBase?.modelTokenWeights?.[fallbackWeightKey]
+                          setHiveFallbackTokenMultiplierDraft(
+                            fallbackWeights && fallbackWeights.token_multiplier !== 1 ? String(fallbackWeights.token_multiplier) : ''
+                          )
+                          setHiveFallbackCacheMultiplierDraft(
+                            fallbackWeights && fallbackWeights.cache_token_multiplier !== 1 ? String(fallbackWeights.cache_token_multiplier) : ''
+                          )
                           setHiveFallbackProviderError(null)
                           setHiveFallbackProviderSaved(false)
                         }}
