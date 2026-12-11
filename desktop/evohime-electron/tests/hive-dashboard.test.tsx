@@ -2198,7 +2198,7 @@ describe('hive dashboard', () => {
       expect(JSON.parse((save?.payload as { value: string }).value)).toEqual({
         primary_profile: 'rout',
         fallback_profile: null,
-        primary_model: 'openai/gpt-6-luna@main',
+        primary_model: null,
         primary_model_provided: true,
         fallback_model: null,
         fallback_model_provided: true,
