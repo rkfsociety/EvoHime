@@ -2454,7 +2454,7 @@ export function HiveDashboard({
   })
   useEffect(() => {
     if (!hive) return
-    if (primaryModelDraftChangeRef.current === selectedPrimaryModel) {
+    if (primaryModelDraftChangeRef.current !== null) {
       primaryModelDraftChangeRef.current = null
       return
     }
@@ -2529,7 +2529,7 @@ export function HiveDashboard({
   })
   useEffect(() => {
     if (!hive) return
-    if (fallbackModelDraftChangeRef.current === selectedFallbackModel) {
+    if (fallbackModelDraftChangeRef.current !== null) {
       fallbackModelDraftChangeRef.current = null
       return
     }
