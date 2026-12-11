@@ -598,7 +598,8 @@ function parseHiveState(event: { readonly payload: string } | undefined): HiveSt
   // Core может отставать от UI. Известные версии проекции читаются с defaults
   // для отсутствующих секций; неизвестная версия отклоняется целиком.
   const version = root['schema_version']
-  if (version !== 1 && version !== 2 && version !== 3 && version !== 4 && version !== 5 && version !== 6 && version !== 7 && version !== 8) return null
+  // Верхняя граница соответствует HIVE_STATE_SCHEMA_VERSION в evohime-hive-contract.
+  if (typeof version !== 'number' || !Number.isInteger(version) || version < 1 || version > 9) return null
   const record = (value: unknown): Record<string, unknown> =>
     value !== null && typeof value === 'object' && !Array.isArray(value)
       ? (value as Record<string, unknown>)

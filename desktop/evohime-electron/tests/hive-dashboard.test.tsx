@@ -144,7 +144,7 @@ function hiveConversationAcceptError(errorCode: string): CoreEvent {
   }
 }
 
-/** Snapshot ровно в том виде, в каком его публикует Core (schema v5). */
+/** Базовые данные для проверок панели Улья. */
 function snapshot(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     schema_version: 5,
@@ -1000,6 +1000,32 @@ describe('hive dashboard', () => {
     expect(await screen.findByText('legacy-worker')).toBeTruthy()
     expect(screen.getByText('Модель ещё не известна · лимиты запросов не настроены · история отправок недоступна')).toBeTruthy()
     expect(screen.getByText('1 / 4')).toBeTruthy()
+  })
+
+  it('показывает проект, провайдера и лимит модели из снимка Улья v9', async () => {
+    render(
+      <HiveDashboard
+        connection="connected"
+        events={[event('hive_state.snapshot', snapshot({
+          schema_version: 9,
+          hive_limit_settings_by_model: true,
+          projects: [{ project_id: 'tray', path: 'C:/github/TrayCharge', name: 'TrayCharge' }],
+          budget: {
+            provider: 'rout',
+            model: 'openai/gpt-6-luna@std',
+            history_available: true,
+            requests_last_minute: 2,
+            minute_cap: 28
+          }
+        }))]}
+      />
+    )
+
+    const summary = await screen.findByLabelText('Сводка работы Улья')
+    expect(within(summary).getByText('TrayCharge')).toBeTruthy()
+    expect(screen.getByText('Rout (Free)')).toBeTruthy()
+    expect(screen.getByText(/Текущая модель: openai\/gpt-6-luna@std/)).toBeTruthy()
+    expect(screen.getByText(/Лимит запросов провайдера:.*2 \/ 28 за минуту/)).toBeTruthy()
   })
 
   it('игнорирует снимок с неизвестной версией схемы', async () => {
