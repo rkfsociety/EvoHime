@@ -612,6 +612,18 @@ mod tests {
     }
 
     #[test]
+    fn survey_prompt_only_describes_available_actions() {
+        let queen = super::build_agent_system_prompt_profile(&["hive_delegate_agent".into()], true);
+        assert!(queen.text.contains("`role` и `prompt`"));
+        assert!(!queen.text.contains("hive_register_role"));
+        assert!(!queen.section_ids.contains(&"goal_lifecycle_contract"));
+        let worker =
+            super::build_agent_system_prompt_profile(&["edit".into(), "grep".into()], true);
+        assert!(worker.text.contains("old_text и new_text"));
+        assert!(worker.text.contains("grep с query"));
+    }
+
+    #[test]
     fn parses_explicit_natural_filesystem_intent() {
         let call = super::parse_natural_tool_intent(
             "Продолжу изучение. Вызываю list_dir для папки `crates`.",

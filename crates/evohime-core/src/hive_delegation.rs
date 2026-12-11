@@ -93,7 +93,10 @@ fn effective_hive_child_max_steps(role: &str, requested: Option<usize>) -> usize
 
 /// Returns `true` when `tool_name` is a direct tool that the Hive Queen must
 /// not call herself; the Queen only orchestrates and delegates to child agents.
-pub(crate) fn queen_excluded_direct_tool(tool_name: &str) -> bool {
+pub(crate) fn queen_excluded_direct_tool(tool_name: &str, survey: bool) -> bool {
+    if survey {
+        return tool_name != evohime_tool_runtime::agent::HIVE_DELEGATE_NAME;
+    }
     !matches!(
         tool_name,
         evohime_tool_runtime::agent::HIVE_DELEGATE_NAME
@@ -553,13 +556,15 @@ pub(super) fn parallel_read_only(input: &serde_json::Value) -> bool {
         .is_some_and(|tools| !role_requires_mutation_session(&parsed.role, &tools))
 }
 
-/// A provider may emit just one call even when the survey requests two.
-/// Split only the first broad survey, never a follow-up or a user chat.
-pub(super) fn survey_pair_enabled(task_id: &str, prompt: &str, limit: usize) -> bool {
+/// Recognizes the read-only Pulse survey independently of parallel capacity.
+pub(super) fn is_pulse_survey(task_id: &str, prompt: &str) -> bool {
     use evohime_hive_contract::pulse_boundary::{EVA_PULSE_TASK_PREFIX, SURVEY_PROMPT_HEADER};
-    limit >= 2
-        && task_id.starts_with(EVA_PULSE_TASK_PREFIX)
-        && prompt.starts_with(SURVEY_PROMPT_HEADER)
+    task_id.starts_with(EVA_PULSE_TASK_PREFIX) && prompt.starts_with(SURVEY_PROMPT_HEADER)
+}
+
+/// Split only a first broad survey with capacity for two workers.
+pub(super) fn survey_pair_enabled(task_id: &str, prompt: &str, limit: usize) -> bool {
+    limit >= 2 && is_pulse_survey(task_id, prompt)
 }
 
 fn split_survey(input: &serde_json::Value) -> Option<[serde_json::Value; 2]> {
@@ -1192,6 +1197,15 @@ mod tests {
         assert!(!survey_pair_enabled("eva-pulse-1", header, 1));
         assert!(!survey_pair_enabled("chat", header, 4));
         assert!(!survey_pair_enabled("eva-pulse-1", "other", 4));
+        assert!(is_pulse_survey("eva-pulse-1", header));
+        assert!(!is_pulse_survey("chat", header));
+        assert!(!is_pulse_survey("eva-pulse-1", "other"));
+        for tool in ["goal_create", "goal_verify", "hive_register_role"] {
+            assert!(queen_excluded_direct_tool(tool, true));
+            assert!(!queen_excluded_direct_tool(tool, false));
+        }
+        assert!(!queen_excluded_direct_tool("hive_delegate_agent", true));
+        assert!(queen_excluded_direct_tool("read", true));
         let input = serde_json::json!({"role":"researcher","prompt":"delta only","max_steps":5});
         let [first, second] = split_survey(&input).unwrap();
         assert_ne!(first["agent_name"], second["agent_name"]);

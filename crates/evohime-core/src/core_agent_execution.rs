@@ -58,6 +58,21 @@ pub(crate) fn tool_call_arguments(raw: &str) -> serde_json::Value {
     }
 }
 
+// The search handler accepts these aliases, but the manifest requires query.
+// Normalize before recording intent so validation and execution see the same call.
+fn normalize_grep_query(raw: &mut String) {
+    let Ok(serde_json::Value::Object(mut args)) = serde_json::from_str(raw) else {
+        return;
+    };
+    if args.contains_key("query") || args.contains_key("pattern") == args.contains_key("text") {
+        return;
+    }
+    if let Some(query) = args.remove("pattern").or_else(|| args.remove("text")) {
+        args.insert("query".to_owned(), query);
+        *raw = serde_json::Value::Object(args).to_string();
+    }
+}
+
 /// Default permissions for one Hive session when no project override exists.
 fn hive_world_permission_modes() -> [(
     evohime_permissions::Permission,
@@ -1774,6 +1789,8 @@ impl ToolAgent {
         let task_id = task_id.into();
         let context_session_id = context_session_id.unwrap_or_else(|| task_id.clone());
         let prompt = prompt.into();
+        let pulse_survey =
+            is_hive_queen && super::hive_delegation::is_pulse_survey(&task_id, &prompt);
         let explicit_user_push_request = prompt_explicitly_requests_git_push(&prompt);
         let explicit_user_forbids_push = prompt_explicitly_forbids_git_push(&prompt);
         let task_uuid = match crate::eva_pulse_boundary::parse_hive_task_uuid(&task_id) {
@@ -1975,7 +1992,9 @@ impl ToolAgent {
                 ));
                 continue;
             }
-            if is_hive_queen && super::hive_delegation::queen_excluded_direct_tool(tool.name) {
+            if is_hive_queen
+                && super::hive_delegation::queen_excluded_direct_tool(tool.name, pulse_survey)
+            {
                 // Queen is a pure router/orchestrator and delegates workspace,
                 // shell, git and browser work to specialized child roles.
                 preflight.push((
@@ -3476,7 +3495,9 @@ impl ToolAgent {
                 }
             }
             if !strategy_fanout_call && tool_calls.is_empty() {
-                if let Some(call) = parse_natural_tool_intent(&result.content, iteration) {
+                if let Some(call) = parse_natural_tool_intent(&result.content, iteration)
+                    .filter(|call| specs.iter().any(|spec| spec.function.name == call.name))
+                {
                     write_model_trace(
                         "natural.tool_intent.parsed",
                         serde_json::json!({
@@ -3521,6 +3542,11 @@ impl ToolAgent {
                         }),
                     );
                     tool_calls.push(call);
+                }
+            }
+            for call in &mut tool_calls {
+                if call.name == TOOL_GREP {
+                    normalize_grep_query(&mut call.arguments);
                 }
             }
             // Дополнительный шаг не исполняет инструменты даже если модель всё
@@ -5943,6 +5969,27 @@ mod tests {
     };
     use evohime_tool_runtime::{ToolContext, ToolPreflightDecision, ToolRegistry};
     use std::sync::Arc;
+
+    #[test]
+    fn grep_aliases_preserve_options_and_never_override_conflicts() {
+        for alias in ["pattern", "text"] {
+            let mut raw = serde_json::json!({(alias): ["a", "b"], "path": ".", "regex": false, "ignore_case": true}).to_string();
+            super::normalize_grep_query(&mut raw);
+            assert_eq!(
+                tool_call_arguments(&raw),
+                serde_json::json!({"query":["a","b"], "path":".", "regex":false, "ignore_case":true})
+            );
+        }
+        for raw in [
+            r#"{"query":"a","pattern":"b"}"#,
+            r#"{"text":"a","pattern":"b"}"#,
+            "{",
+        ] {
+            let mut original = raw.to_owned();
+            super::normalize_grep_query(&mut original);
+            assert_eq!(original, raw);
+        }
+    }
 
     #[test]
     fn malformed_tool_call_arguments_degrade_to_null_instead_of_failing_the_task() {

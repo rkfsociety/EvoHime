@@ -199,70 +199,100 @@ pub fn parse_legacy_function_calls(content: &str, iteration: usize) -> Vec<Nativ
     calls
 }
 
-/// Extracts a tool call from natural-language intent + fenced JSON or inline path.
+/// Parses an explicit filesystem action, never incidental tool names in a report.
 pub fn parse_natural_tool_intent(content: &str, iteration: usize) -> Option<NativeToolCall> {
-    let lower = content.to_lowercase();
-    let explicit_action = ["вызываю", "вызову", "вызвать", "запрашиваю"]
-        .iter()
-        .any(|marker| lower.contains(marker));
-    let name = LEGACY_TOOL_NAMES
-        .iter()
-        .find(|candidate| content.contains(**candidate))
-        .copied()?;
-
-    if let Some(json_body) = content
-        .split("```json")
-        .nth(1)
-        .and_then(|body| body.split("```").next())
-        .and_then(|body| serde_json::from_str::<serde_json::Value>(body.trim()).ok())
-    {
-        let arguments = json_body
-            .get("arguments")
-            .filter(|value| value.is_object())
-            .cloned()
-            .unwrap_or(json_body);
-        let arguments = if name == "grep"
-            || arguments.get("path").is_some()
-            || arguments.get("pattern").is_some()
-        {
-            arguments
-        } else {
-            serde_json::json!({ "path": "." })
+    let (name, arguments) = if let Some((prefix, block)) = content.split_once("```json") {
+        let (body, tail) = block.split_once("```")?;
+        if !tail.trim().is_empty() || prefix.contains("```") {
+            return None;
+        }
+        let mut value = serde_json::from_str::<serde_json::Value>(body.trim()).ok()?;
+        let object = value.as_object_mut()?;
+        let action = natural_action(prefix);
+        let name = match object.remove("tool") {
+            Some(tool) => {
+                let name = canonical_tool_name(tool.as_str()?)?;
+                if action.is_some_and(|(explicit, _)| explicit != name) {
+                    return None;
+                }
+                name
+            }
+            None => action?.0,
         };
-        return Some(NativeToolCall {
-            id: format!("natural-{iteration}"),
-            name: name.to_string(),
-            arguments: arguments.to_string(),
-        });
-    }
-
-    if !explicit_action {
-        return None;
-    }
-
-    let path = content
-        .split('`')
-        .nth(1)
-        .filter(|value| !value.contains('.'))
-        .unwrap_or(if matches!(name, "glob" | "list_dir") {
-            "."
-        } else {
-            ""
-        });
-    let (name, arguments) = match name {
-        // A plain textual `glob` call carries only a directory, which is the
-        // listing operation now owned by `list_dir`. Mask-based glob calls go
-        // through the structured JSON branch above and keep their pattern.
-        "glob" => ("list_dir", serde_json::json!({ "path": path })),
-        "list_dir" | "read" => (name, serde_json::json!({ "path": path })),
-        "grep" => (name, serde_json::json!({ "query": path })),
-        _ => return None,
+        let arguments = match object.remove("arguments") {
+            Some(args) if object.is_empty() && args.is_object() => args,
+            Some(_) => return None,
+            None => value,
+        };
+        match name {
+            "read" | "list_dir" => {
+                let path = arguments.get("path")?.as_str()?;
+                if path.trim().is_empty() || (name == "read" && path == ".") {
+                    return None;
+                }
+            }
+            "glob" if arguments.get("pattern").is_some() => {}
+            "grep"
+                if ["query", "pattern", "text"]
+                    .iter()
+                    .any(|key| arguments.get(*key).is_some()) => {}
+            _ => return None,
+        }
+        (name, arguments)
+    } else {
+        let (name, rest) = natural_action(content)?;
+        let (connector, quoted) = rest.split_once('`')?;
+        let (argument, tail) = quoted.split_once('`')?;
+        if !matches!(tail.trim(), "" | "." | "!")
+            || argument.trim().is_empty()
+            || argument.contains(['\n', '\r'])
+        {
+            return None;
+        }
+        match (name, connector.trim()) {
+            ("grep", "" | "для поиска") => {
+                ("grep", serde_json::json!({"query": argument}))
+            }
+            ("read", "" | "для файла")
+            | ("list_dir" | "glob", "" | "для папки" | "для каталога") => {
+                if canonical_tool_name(argument).is_some()
+                    || argument.contains(['{', '}', '[', ']'])
+                    || (name == "read" && argument == ".")
+                {
+                    return None;
+                }
+                let tool = if name == "glob" { "list_dir" } else { name };
+                (tool, serde_json::json!({"path": argument}))
+            }
+            _ => return None,
+        }
     };
     Some(NativeToolCall {
         id: format!("natural-{iteration}"),
-        name: name.to_string(),
+        name: name.to_owned(),
         arguments: arguments.to_string(),
     })
+}
+
+// Bind the argument to the verb and tool in the same final sentence.
+fn natural_action(content: &str) -> Option<(&'static str, &str)> {
+    let line = content.trim().lines().next_back()?.trim();
+    let sentence = line.rsplit(". ").next()?.trim();
+    let (verb, rest) = sentence.split_once(char::is_whitespace)?;
+    if !matches!(
+        verb.to_lowercase().as_str(),
+        "вызываю" | "вызову" | "вызвать" | "запрашиваю"
+    ) {
+        return None;
+    }
+    let rest = rest.trim_start();
+    let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+    let token = rest[..end].trim_end_matches(':');
+    let name = token
+        .strip_prefix('`')
+        .and_then(|s| s.strip_suffix('`'))
+        .unwrap_or(token);
+    Some((canonical_tool_name(name)?, rest[end..].trim()))
 }
 
 /// Parses `<tool_call>` or `<tool_code>` tagged tool invocations.
@@ -474,4 +504,45 @@ pub fn strip_legacy_function_blocks(content: &str) -> String {
     }
     cleaned.push_str(&content[cursor..]);
     cleaned.trim().to_string()
+}
+
+#[cfg(test)]
+mod natural_intent_tests {
+    use super::parse_natural_tool_intent;
+
+    #[test]
+    fn binds_only_the_explicit_argument() {
+        let call = parse_natural_tool_intent(
+            "Проверил `git_diff`. Вызываю `read` для файла `src/lib.rs`.",
+            1,
+        )
+        .expect("read");
+        assert_eq!(call.name, "read");
+        assert_eq!(call.arguments, r#"{"path":"src/lib.rs"}"#);
+        for report in [
+            "`aab55ac` исследован. Вызову list_dir позже.",
+            "Нельзя вызвать read `git_status`.",
+            "Вызываю read `git_diff`",
+            "Вызываю read `[InlineData(null)]`",
+            "Вызываю list_dir `list_dir {\"path\":\"aab55ac\"}`",
+            "Вызываю list_dir для папки `src` и `docs`",
+            "Вызываю read_many `foo`",
+            "Проверка read\n```json\n{\"path\":\"file\"}\n```",
+            "Вызываю read\n```json\n{\"tool\":\"list_dir\",\"path\":\".\"}\n```",
+        ] {
+            assert!(parse_natural_tool_intent(report, 0).is_none(), "{report}");
+        }
+    }
+
+    #[test]
+    fn fenced_arguments_use_the_named_tool_without_inventing_a_path() {
+        let call = parse_natural_tool_intent(
+            "Ранее read.\n```json\n{\"tool\":\"grep\",\"arguments\":{\"query\":\"read\"}}\n```",
+            1,
+        )
+        .expect("grep");
+        assert_eq!(call.name, "grep");
+        assert_eq!(call.arguments, r#"{"query":"read"}"#);
+        assert!(parse_natural_tool_intent("Вызываю read\n```json\n{}\n```", 2).is_none());
+    }
 }
