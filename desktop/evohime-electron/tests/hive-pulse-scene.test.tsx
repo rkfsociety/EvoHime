@@ -19,6 +19,7 @@ import {
 } from '../src/renderer/src/components/hive'
 import { buildHoneycombStudioWorld } from '../src/renderer/src/hive-studio-simulation'
 import type { HoneycombWorldState } from '../src/shared/hive-city-map'
+import { syncLiveHiveWorld } from '../src/shared/hive-city-map'
 
 function stepForSec(
   state: PulseJourneyState,
@@ -147,6 +148,36 @@ describe('HivePulseScene (2D Canvas, пульсы)', () => {
     expect(screen.getByTestId('hive-active-work-status').textContent).toContain('Агенты выполняют задачи')
     expect(screen.getByTestId('hive-city-scene').getAttribute('data-visible-active-agents')).toBe('1')
     expect(screen.queryByTestId('hive-pulse-paused')).toBeNull()
+  })
+
+  it('draws one node per active agent when the live task id differs from the map node id', () => {
+    const world = buildHoneycombStudioWorld({
+      stage: 'pipeline',
+      paused: true,
+      primaryProjectConfigured: true,
+      projectCount: 1,
+      agentCount: 1,
+      remodelSeed: 0
+    })
+    const mapAgent = world.cities[0]!.sectors.flatMap((sector) => sector.agents)[0]!
+    const activeAgents = [{
+      id: 'child-task-1',
+      displayName: mapAgent.name,
+      role: mapAgent.role,
+      currentAction: 'researching'
+    }]
+    const syncedWorld = syncLiveHiveWorld(world, activeAgents, { paused: false, queenWorking: true })
+
+    render(
+      <HivePulseScene
+        status="active"
+        world={syncedWorld}
+        activeAgents={activeAgents}
+        activeAgentsOnly
+      />
+    )
+
+    expect(screen.getByTestId('hive-city-scene').getAttribute('data-visible-active-agents')).toBe('1')
   })
 
   it('shows the pause badge and stops journeys when the hive is paused', () => {

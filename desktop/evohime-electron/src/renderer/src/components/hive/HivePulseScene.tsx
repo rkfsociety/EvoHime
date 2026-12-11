@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
-import type { CityIsland, CityIslandUnavailableReason, HoneycombModuleNode, HoneycombWorldState } from '@shared/hive-city-map'
+import type { CityIsland, CityIslandUnavailableReason, HoneycombAgent, HoneycombModuleNode, HoneycombWorldState } from '@shared/hive-city-map'
 import { applyCityIslandToHoneycombCity } from '@shared/hive-city-map'
 import {
   buildPulseLayout,
@@ -213,19 +213,67 @@ function buildFallbackWorld(projectName = 'Проект', activeAgents: readonly
   }
 }
 
+function normalizeHintText(value: string | undefined): string {
+  return (value ?? '').trim().toLowerCase()
+}
+
+function relayRoleKey(role: string): string {
+  return normalizeHintText(role) || 'agent'
+}
+
+/**
+ * Matches a live Hive agent to a city node the same way `syncLiveHiveWorld`
+ * does: by id, then by display name/topic, and by role only when the hint has
+ * no display name. Without this, a live agent whose task id differs from the
+ * backend node id is drawn twice — as the highlighted node and an extra
+ * snapshot node with the same name.
+ */
 function addActiveAgentHints(
   world: HoneycombWorldState,
   activeAgents: readonly HiveCityAgentHint[] | undefined
 ): HoneycombWorldState {
   if (!activeAgents?.length) return world
-  const activeById = new Map(activeAgents.map((agent) => [agent.id, agent] as const))
   const cityIndex = world.cities.findIndex((city) => city.id === world.primaryCityId)
   if (cityIndex < 0) return world
   const city = world.cities[cityIndex]!
-  const existingIds = new Set(city.sectors.flatMap((sector) => sector.agents.map((agent) => agent.id)))
-  const missing = activeAgents.filter((agent) =>
-    agent.currentAction.trim().toLowerCase() !== 'completed' && !existingIds.has(agent.id)
-  )
+  const hints = [...new Map(activeAgents.map((agent, index) => [agent.id || `#${index}`, agent] as const)).values()]
+  const idleNodeKeys = new Set<string>()
+  for (const [sectorIndex, sector] of city.sectors.entries()) {
+    for (const [agentIndex, agent] of sector.agents.entries()) {
+      if (hints.some((hint) =>
+        normalizeHintText(hint.currentAction) === 'completed' && hint.id === agent.id
+      )) {
+        idleNodeKeys.add(`${sectorIndex}:${agentIndex}`)
+      }
+    }
+  }
+  const matchedNodeKeys = new Set<string>()
+  const findNode = (predicate: (agent: HoneycombAgent) => boolean): string | undefined => {
+    for (const [sectorIndex, sector] of city.sectors.entries()) {
+      for (const [agentIndex, agent] of sector.agents.entries()) {
+        const key = `${sectorIndex}:${agentIndex}`
+        if (!matchedNodeKeys.has(key) && !idleNodeKeys.has(key) && predicate(agent)) return key
+      }
+    }
+    return undefined
+  }
+  const missing: HiveCityAgentHint[] = []
+  for (const agent of hints) {
+    if (normalizeHintText(agent.currentAction) === 'completed') continue
+    const label = normalizeHintText(agent.displayName)
+    let matched = findNode((candidate) => candidate.id === agent.id)
+    if (!matched && label) {
+      matched = findNode(
+        (candidate) => normalizeHintText(candidate.topic) === label || normalizeHintText(candidate.name) === label
+      )
+    }
+    if (!matched && !label) {
+      const role = relayRoleKey(agent.role)
+      matched = findNode((candidate) => normalizeHintText(candidate.role) === role)
+    }
+    if (matched) matchedNodeKeys.add(matched)
+    else missing.push(agent)
+  }
   const roles = [...new Set(missing.map((agent) => agent.role))]
   const ringCoords = [
     { q: 1, r: 0 }, { q: 1, r: -1 }, { q: 0, r: -1 },
@@ -249,11 +297,17 @@ function addActiveAgentHints(
       activeTripId: null
     }))
   }))
-  const sectors = city.sectors.map((sector) => ({
+  const sectors = city.sectors.map((sector, sectorIndex) => ({
     ...sector,
-    agents: sector.agents.map((agent) => {
-      const hint = activeById.get(agent.id)
-      return hint ? { ...agent, busy: hint.currentAction.trim().toLowerCase() !== 'completed' } : agent
+    agents: sector.agents.map((agent, agentIndex) => {
+      const key = `${sectorIndex}:${agentIndex}`
+      if (matchedNodeKeys.has(key)) {
+        return agent.busy ? agent : { ...agent, busy: true }
+      }
+      if (idleNodeKeys.has(key) && (agent.busy || agent.activeTripId !== null)) {
+        return { ...agent, busy: false, activeTripId: null }
+      }
+      return agent
     })
   }))
   const cities = [...world.cities]
