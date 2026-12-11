@@ -887,9 +887,11 @@ describe('hive dashboard', () => {
       />
     )
 
-    expect(await screen.findByText('Ожидает (лимиты)')).toBeTruthy()
-    expect(screen.getByText(/лимит запросов за минуту достигнут · сброс в/)).toBeTruthy()
-    expect(screen.getByText('Активных агентов нет.')).toBeTruthy()
+    expect(await screen.findByText('Ожидает (лимиты)', { selector: '.hive-toolbar__indicator' })).toBeTruthy()
+    const wakeTime = new Date(wakeAt).toLocaleTimeString()
+    expect(screen.getByText(`лимит запросов за минуту достигнут · сброс в ${wakeTime}`)).toBeTruthy()
+    const agents = within(screen.getByRole('region', { name: 'Активные агенты' }))
+    expect(agents.getByText('Активных агентов нет.')).toBeTruthy()
   })
 
   it('строит логи из реальных событий Core', async () => {
