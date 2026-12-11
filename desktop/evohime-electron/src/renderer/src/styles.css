@@ -8035,7 +8035,7 @@ body {
   flex-direction: column;
   align-items: flex-start;
   gap: 10px;
-  max-width: min(360px, 44vw);
+  width: min(360px, 44vw);
   min-width: 0;
   pointer-events: none;
 }
@@ -8241,6 +8241,7 @@ body {
 }
 
 .hive-hud-agents .hive-agent-list li {
+  container-type: inline-size;
   padding: 8px 9px;
   border: 1px solid rgb(255 255 255 / 10%);
   border-radius: 10px;
@@ -9385,9 +9386,8 @@ body {
 .hive-agent-list strong {
   flex: 1;
   min-width: 0;
-  font: 600 11.5px/1.4 var(--mono);
-  white-space: normal;
-  overflow-wrap: anywhere;
+  font: 600 min(12px, 11cqi)/1.4 var(--mono);
+  white-space: nowrap;
 }
 
 .hive-empty {

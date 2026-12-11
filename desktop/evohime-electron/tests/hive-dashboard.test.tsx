@@ -507,7 +507,7 @@ describe('hive dashboard', () => {
     const agents = screen.getByRole('region', { name: 'Активные агенты' })
     expect(within(agents).queryByRole('button')).toBeNull()
     expect(within(agents).getAllByRole('listitem').map((row) => row.textContent))
-      .toEqual(['run-1:dev-01', 'run-1:worker:hop2'])
+      .toEqual(['Марк', 'Кира'])
     expect(agents.querySelectorAll('.hive-agent__eq')).toHaveLength(2)
     expect(agents.textContent).not.toContain('Прогресс:')
     expect(screen.getAllByText('98%').length).toBeGreaterThan(0)
@@ -517,19 +517,33 @@ describe('hive dashboard', () => {
     })
   })
 
-  it('shows the full agent name and animates only working agents', async () => {
-    const name = 'Исследователь Surveyor — анализ зависимостей проекта и проверка совместимости модулей'
-    const state = snapshot({
-      active_agents: [
-        { id: 'a', display_name: name, role: 'researcher', current_action: 'executing' },
-        { id: 'b', display_name: 'Dev-01', role: 'developer', current_action: 'completed' }
-      ]
-    })
-    render(<HiveDashboard connection="connected" events={[event('hive_state.snapshot', state)]} />)
+  it('keeps individual names when agents share a role and the team changes', async () => {
+    const first = { id: 'a', display_name: 'Исследователь Кира', role: 'researcher', current_action: 'executing' }
+    const second = { ...first, id: 'b' }
+    const third = { ...first, id: 'c', role: 'tester', display_name: 'Кира', current_action: 'completed' }
+    const dashboard = (agents: typeof first[]) => (
+      <HiveDashboard connection="connected" events={[event('hive_state.snapshot', snapshot({ active_agents: agents }))]} />
+    )
+    const { rerender } = render(dashboard([first, second, third]))
+    const list = within(await screen.findByRole('region', { name: 'Активные агенты' }))
+    const names = () => list.getAllByRole('listitem').map((row) => row.textContent)
+    expect(names()).toEqual(['Кира', 'Марк', 'Артём'])
+    expect(list.getByText('Кира').closest('li')?.querySelector('.hive-agent__eq')).toBeTruthy()
+    expect(list.getByText('Артём').closest('li')?.querySelector('.hive-agent__eq')).toBeNull()
 
-    const agents = await screen.findByRole('region', { name: 'Активные агенты' })
-    expect(within(agents).getByText(name).closest('li')?.querySelector('.hive-agent__eq')).toBeTruthy()
-    expect(within(agents).getByText('Dev-01').closest('li')?.querySelector('.hive-agent__eq')).toBeNull()
+    rerender(dashboard([third, second]))
+    await waitFor(() => expect(names()).toEqual(['Артём', 'Марк']))
+  })
+
+  it('uses distinct personal names for a full list of active researchers', async () => {
+    const agents = Array.from({ length: 64 }, (_, index) => ({
+      id: String(index), display_name: 'Исследователь Survey', role: 'researcher', current_action: 'executing'
+    }))
+    render(<HiveDashboard connection="connected" events={[event('hive_state.snapshot', snapshot({ active_agents: agents }))]} />)
+    const list = within(await screen.findByRole('region', { name: 'Активные агенты' }))
+    const names = list.getAllByRole('listitem').map((row) => row.textContent ?? '')
+    expect(new Set(names).size).toBe(64)
+    expect(names.every((name) => /^[А-ЯЁ][а-яё]{1,6}$/.test(name))).toBe(true)
   })
 
   it('shows only unanswered requests when Hive history lacks decision events', async () => {
@@ -1034,7 +1048,7 @@ describe('hive dashboard', () => {
 
     // v1 не содержит budget и части полей — отсутствующие значения заменяются
     // безопасными defaults, но проекция всё равно отображается.
-    expect(await screen.findByText('legacy-worker')).toBeTruthy()
+    expect(await screen.findByText('Марк')).toBeTruthy()
     expect(screen.getByText('Модель ещё не известна · лимиты запросов не настроены · история отправок недоступна')).toBeTruthy()
     expect(screen.getByText('1 / 4')).toBeTruthy()
   })
@@ -2711,8 +2725,8 @@ describe('hive dashboard', () => {
   it('ui_renders_department_scene_for_agent_filtering', async () => {
     render(<HiveDashboard connection="connected" events={[event('hive_state.snapshot', snapshot())]} />)
 
-    expect(await screen.findByText('run-1:dev-01')).toBeTruthy()
-    expect(screen.getByText('run-1:worker:hop2')).toBeTruthy()
+    expect(await screen.findByText('Марк')).toBeTruthy()
+    expect(screen.getByText('Кира')).toBeTruthy()
     expect(screen.getByTestId('hive-city-scene')).toBeTruthy()
   })
 

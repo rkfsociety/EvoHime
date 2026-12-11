@@ -1171,6 +1171,51 @@ function departmentLabel(role: string): string {
   return matchDepartmentCard(role)?.label ?? role
 }
 
+// Только подписи списка. Карта сопоставляет делегирования по исходному displayName.
+const AGENT_LIST_NAMES = [
+  'Марк', 'Кира', 'Артём', 'Алиса', 'Денис', 'Вера', 'Олег', 'Ника',
+  'Иван', 'Лиза', 'Глеб', 'Соня', 'Антон', 'Анна', 'Павел', 'Мария',
+  'Максим', 'Юлия', 'Лев', 'Ольга', 'Илья', 'Ирина', 'Данил', 'Елена',
+  'Борис', 'Дарья', 'Игорь', 'Алёна', 'Виктор', 'Алина', 'Пётр', 'Диана',
+  'Роман', 'Зоя', 'Вадим', 'Инна', 'Фёдор', 'Яна', 'Руслан', 'Тамара',
+  'Матвей', 'Нина', 'Семён', 'Лариса', 'Егор', 'Карина', 'Давид', 'Майя',
+  'Тимур', 'Полина', 'Юрий', 'Лидия', 'Кирилл', 'Валерия', 'Андрей', 'Люба',
+  'Степан', 'Влада', 'Ярослав', 'Марина', 'Лука', 'Света', 'Сергей', 'Таисия'
+]
+
+function useAgentListNames(agents: HiveStateView['activeAgents']): ReadonlyMap<string, string> {
+  const [previous, setPrevious] = useState<ReadonlyMap<string, string>>(() => new Map())
+  const names = useMemo(() => {
+    const ids = new Set(agents.map(({ id }) => id))
+    if (previous.size === ids.size && agents.every(({ id }) => previous.has(id))) return previous
+
+    const next = new Map<string, string>()
+    const available = new Set(AGENT_LIST_NAMES)
+    // Сначала сохраняем имена работающих агентов, даже если изменился порядок строк.
+    for (const { id } of agents) {
+      const name = previous.get(id)
+      if (name) {
+        next.set(id, name)
+        available.delete(name)
+      }
+    }
+    for (const { id, displayName } of agents) {
+      if (next.has(id)) continue
+      const personalName = displayName?.split(/\s+/).pop()
+      if (personalName && available.delete(personalName)) next.set(id, personalName)
+    }
+    const free = available.values()
+    for (const { id } of agents) {
+      if (!next.has(id)) next.set(id, free.next().value ?? `№${next.size + 1}`)
+    }
+    return next
+  }, [agents, previous])
+  useEffect(() => {
+    if (names !== previous) setPrevious(names)
+  }, [names, previous])
+  return names
+}
+
 const FINISHED_AGENT_ACTIONS = new Set([
   'completed', 'failed', 'rejected', 'aborted', 'timed out', 'cancelled'
 ])
@@ -2372,6 +2417,7 @@ export function HiveDashboard({
   const hiveEventSource = directHiveStateEvent ?? latest(events, 'hive_state.snapshot')
   const observationEventSource = directObservationEvent ?? latest(events, 'hive.observation_status')
   const hive = useMemo(() => parseHiveState(hiveEventSource), [hiveEventSource])
+  const agentListNames = useAgentListNames(hive?.activeAgents ?? EMPTY_ACTIVE_AGENTS)
   const hasHiveSnapshot = hiveEventSource !== undefined
   const observationState = useMemo(() => parseHiveObservationState(observationEventSource), [observationEventSource])
   const hiveChatTaskIds = useMemo(
@@ -4292,7 +4338,7 @@ export function HiveDashboard({
                 <ul className="hive-agent-list">
                   {hive.activeAgents.map((agent) => (
                     <li key={agent.id}>
-                      <strong>{agent.displayName || agent.id || translate('Агент улья')}</strong>
+                      <strong>{agentListNames.get(agent.id)}</strong>
                       {!FINISHED_AGENT_ACTIONS.has(agent.currentAction.trim().toLowerCase()) && (
                         <span className="hive-agent__eq" aria-hidden="true">
                           <i /><i /><i /><i />
