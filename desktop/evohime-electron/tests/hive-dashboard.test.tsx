@@ -455,6 +455,7 @@ describe('hive dashboard', () => {
     render(<HiveDashboard connection="connected" events={[
       detail(4), detail(1), event('hive_state.snapshot', snapshot({ projects: [project] }))
     ]} />)
+    await userEvent.click(screen.getByRole('button', { name: 'Сводка' }))
     const summary = await screen.findByRole('region', { name: 'Сводка работы Улья' })
     expect(within(summary).getByText('Чтений и поисков').parentElement?.textContent).toContain('4')
     expect(within(summary).getByText('Попыток записи').parentElement?.textContent).toContain('2')
@@ -492,13 +493,11 @@ describe('hive dashboard', () => {
     expect(await screen.findByRole('region', { name: 'Улей (Hive)' })).toBeTruthy()
     expect(screen.getByRole('region', { name: 'Департаменты улья' })).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Написать Еве' })).toBeTruthy()
-    expect(screen.getByRole('heading', { name: 'Метрики улья' })).toBeTruthy()
     const logsSection = screen.getByRole('region', { name: 'Ход работы Королевы' })
     expect(within(logsSection).queryByRole('button', { name: 'Диалог с Королевой Евой' })).toBeNull()
     expect(document.querySelector('.hive-dock__card--launcher')).toBeNull()
     const agentsHeading = screen.getByRole('heading', { name: 'Активные агенты (2)' })
     expect(agentsHeading).toBeTruthy()
-    expect(agentsHeading.closest('.hive-hud-top')).toBeTruthy()
     expect(agentsHeading.closest('.hive-dock')).toBeNull()
 
     // Департаменты отрисовываются на Canvas-карте выбранного проекта; наличие
@@ -507,11 +506,13 @@ describe('hive dashboard', () => {
     expect(screen.getByTestId('hive-city-scene')).toBeTruthy()
     expect(screen.getByText('2 / 16')).toBeTruthy()
     const agents = screen.getByRole('region', { name: 'Активные агенты' })
-    expect(within(agents).queryByRole('button')).toBeNull()
-    expect(within(agents).getAllByRole('listitem').map((row) => row.textContent))
+    expect(within(agents).getAllByRole('button')).toHaveLength(2)
+    expect(within(agents).getAllByRole('listitem').map((row) => row.querySelector('strong')?.textContent))
       .toEqual(['Разработчик IPC · 1', 'Исследователь отчётов · 2'])
     expect(agents.querySelectorAll('.hive-agent__eq')).toHaveLength(2)
     expect(agents.textContent).not.toContain('Прогресс:')
+    await userEvent.click(screen.getByRole('button', { name: 'Сводка' }))
+    expect(screen.getByRole('heading', { name: 'Метрики улья' })).toBeTruthy()
     expect(screen.getAllByText('98%').length).toBeGreaterThan(0)
     // Snapshot запрашивается у Core, а не берётся из мока.
     await waitFor(() => {
@@ -528,7 +529,7 @@ describe('hive dashboard', () => {
     )
     const { rerender } = render(dashboard([first, second, third]))
     const list = within(await screen.findByRole('region', { name: 'Активные агенты' }))
-    const names = () => list.getAllByRole('listitem').map((row) => row.textContent)
+    const names = () => list.getAllByRole('listitem').map((row) => row.querySelector('strong')?.textContent)
     expect(names()).toEqual(['Исследователь зависимостей · 3', 'Исследователь отчётов · 4', 'Исследователь карты · 5'])
     expect(list.getByText('Исследователь зависимостей · 3').closest('li')?.querySelector('.hive-agent__eq')).toBeTruthy()
     expect(list.getByText('Исследователь карты · 5').closest('li')?.querySelector('.hive-agent__eq')).toBeNull()
@@ -668,7 +669,9 @@ describe('hive dashboard', () => {
       />
     )
 
-    expect(await screen.findByText('Потрачено сегодня')).toBeTruthy()
+    await userEvent.click(await screen.findByText(/^Лимит: \d+ \/ \d+ за минуту$/))
+    expect(await screen.findByRole('progressbar', { name: 'Расход дневного бюджета' })).toBeTruthy()
+    expect(screen.getByText('Потрачено сегодня')).toBeTruthy()
     expect(screen.getByText('$0.12 / $0.50')).toBeTruthy()
     expect(screen.getByText(/Лимит: \$0\.50\/день • Остаток: \$0\.38/)).toBeTruthy()
     expect(screen.getByText('LiteRouter (Free)')).toBeTruthy()
@@ -823,6 +826,7 @@ describe('hive dashboard', () => {
       />
     )
 
+    await userEvent.click(screen.getByRole('button', { name: 'Настройки', exact: true }))
     const toggle = await screen.findByRole('switch', { name: 'Автономность Королевы' })
     expect((toggle as HTMLInputElement).checked).toBe(true)
     await userEvent.click(toggle)
@@ -838,10 +842,12 @@ describe('hive dashboard', () => {
 
   it('shows zero task metrics when snapshot has no completed-task history', async () => {
     render(<HiveDashboard connection="connected" events={[event('hive_state.snapshot', snapshot())]} />)
+    await userEvent.click(screen.getByRole('button', { name: 'Сводка' }))
+    const metrics = within(screen.getByRole('complementary', { name: 'Метрики улья' }))
     expect(await screen.findByText('Задач сегодня')).toBeTruthy()
     const list = screen.getByText('Задач сегодня').closest('li')
     expect(list?.querySelector('strong')?.textContent).toBe('0')
-    expect(screen.getByText('Среднее время').closest('li')?.querySelector('strong')?.textContent).toBe('0с')
+    expect(metrics.getByText('Среднее время').closest('li')?.querySelector('strong')?.textContent).toBe('0с')
   })
 
   it('показывает спящую Королеву с точным моментом сброса лимита', async () => {
@@ -1043,6 +1049,43 @@ describe('hive dashboard', () => {
     expect(logList.textContent).not.toContain('Королева Ева читает файл: docs/architecture.md')
   })
 
+  it('filters activity from the agent list and preserves the paths in grouped reads', async () => {
+    const researcher = 'eva-pulse-researcher'
+    const developer = 'eva-pulse-developer'
+    render(<HiveDashboard connection="connected" events={[
+      event('hive_state.snapshot', snapshot({ active_agents: [
+        { id: researcher, display_name: 'Поиск правил', role: 'researcher', current_action: 'reading' },
+        { id: developer, display_name: 'Проверка Git', role: 'developer', current_action: 'executing' }
+      ] })),
+      hiveConversationPage('history', [
+        { kind: 'tool_started', taskId: researcher, payload: { tool_name: 'read', arguments: '{"path":"README.md"}' } },
+        { kind: 'tool_started', taskId: researcher, payload: { tool_name: 'eva_workspace_read_file', arguments: '{"path":"AGENTS.md"}' } },
+        { kind: 'tool_started', taskId: developer, payload: { tool_name: 'read', arguments: '{"path":"package.json"}' } }
+      ])
+    ]} />)
+
+    const activity = within(await screen.findByRole('region', { name: 'Ход работы Королевы' }))
+    const filter = await activity.findByRole('combobox', { name: 'Фильтр по агенту' }) as HTMLSelectElement
+    const agentList = within(screen.getByRole('region', { name: 'Активные агенты' }))
+    const agent = agentList.getByRole('button', { name: /Поиск правил/ })
+    expect(filter.value).toBe('')
+    expect(await activity.findByText(/package\.json/)).toBeTruthy()
+    await userEvent.click(agent)
+    expect(filter.value).toBe(researcher)
+    expect(agent.getAttribute('aria-pressed')).toBe('true')
+    expect(activity.queryByText(/package\.json/)).toBeNull()
+
+    const grouped = await activity.findByText('Поиск правил · Запросы на чтение файлов ×2')
+    await userEvent.click(grouped)
+    expect(grouped.closest('details')?.open).toBe(true)
+    expect(activity.getByText(/README\.md/)).toBeTruthy()
+    expect(activity.getByText(/AGENTS\.md/)).toBeTruthy()
+
+    await userEvent.selectOptions(filter, '')
+    expect(agent.getAttribute('aria-pressed')).toBe('false')
+    expect(activity.getByText(/package\.json/)).toBeTruthy()
+  })
+
   it('читает опубликованную проекцию старой версии', async () => {
     render(
       <HiveDashboard
@@ -1064,7 +1107,10 @@ describe('hive dashboard', () => {
     // v1 не содержит budget и части полей — отсутствующие значения заменяются
     // безопасными defaults, но проекция всё равно отображается.
     expect(await screen.findByText('legacy-worker')).toBeTruthy()
-    expect(screen.getByText('Модель ещё не известна · лимиты запросов не настроены · история отправок недоступна')).toBeTruthy()
+    expect(screen.getByText('Модель ещё не известна')).toBeTruthy()
+    await userEvent.click(screen.getByText('Лимиты', { selector: 'summary' }))
+    expect(screen.getByText('лимиты запросов не настроены')).toBeTruthy()
+    expect(screen.getByText('история отправок недоступна')).toBeTruthy()
     expect(screen.getByText('1 / 4')).toBeTruthy()
   })
 

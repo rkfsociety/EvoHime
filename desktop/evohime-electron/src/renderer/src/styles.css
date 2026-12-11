@@ -7500,7 +7500,7 @@ body {
   color: var(--fg-muted);
 }
 
-/* Unified Hive dashboard: full-bleed 2.5D city panorama + floating HUD. */
+/* Hive dashboard surfaces and shared city scene. */
 
 .main__scroll:has(> .hive-console) {
   display: flex;
@@ -11077,4 +11077,448 @@ body {
 .statusbar,
 .topbar__divider {
   display: none;
+}
+
+/* Hive overview keeps the map in its own viewport beside the agents and activity. */
+.hive-stage--dashboard {
+  --hive-hud-bg: #101323;
+  --hive-hud-bg-strong: #14182b;
+  --hive-hud-border: rgb(153 158 202 / 20%);
+  --hive-panel-radius: 12px;
+  display: grid;
+  grid-template-columns: minmax(180px, 0.72fr) minmax(0, 1.65fr) minmax(270px, 0.88fr);
+  grid-template-rows: auto auto auto minmax(0, 1fr) auto;
+  grid-template-areas:
+    "toolbar toolbar toolbar"
+    "alerts alerts alerts"
+    "notices notices notices"
+    "agents map work"
+    "provider provider provider";
+  column-gap: 10px;
+  padding: 10px;
+  background: #0b0d1a;
+}
+
+.hive-toolbar,
+.hive-provider-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  min-width: 0;
+  padding: 7px 10px;
+  border: 1px solid var(--hive-hud-border);
+  border-radius: var(--hive-panel-radius);
+  background: var(--hive-hud-bg);
+}
+
+.hive-toolbar {
+  grid-area: toolbar;
+  margin-bottom: 10px;
+}
+
+.hive-toolbar .hive-console__controls {
+  margin-left: auto;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.hive-toolbar__status {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  font-size: 12px;
+}
+
+.hive-toolbar__indicator {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--fg-muted);
+}
+
+.hive-toolbar__indicator::before {
+  content: '';
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.hive-toolbar__indicator.is-working {
+  color: var(--hive-green);
+}
+
+.hive-toolbar__workers {
+  color: var(--fg-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.hive-toolbar__project {
+  display: grid;
+  min-width: 0;
+  max-width: 200px;
+}
+
+.hive-toolbar__project select,
+.hive-activity-filter {
+  min-width: 0;
+  padding: 7px 9px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-input);
+  color: var(--fg);
+}
+
+.hive-stage--dashboard .hive-hud-alerts {
+  grid-area: alerts;
+  max-height: 28vh;
+  width: auto;
+  margin: 0 0 10px;
+  overflow-y: auto;
+  pointer-events: auto;
+}
+
+.hive-work-notices {
+  grid-area: notices;
+  margin-bottom: 10px;
+}
+
+.hive-work-notices p {
+  margin: 0;
+}
+
+.hive-stage--dashboard .hive-hud-agents {
+  grid-area: agents;
+  width: auto;
+  min-height: 0;
+  max-height: none;
+  border: 1px solid var(--hive-hud-border);
+  background: var(--hive-hud-bg);
+  border-radius: var(--hive-panel-radius);
+  box-shadow: none;
+}
+
+.hive-stage--dashboard .hive-hud-agents h3 {
+  font-size: 14px;
+  text-transform: none;
+  letter-spacing: normal;
+}
+
+.hive-stage--dashboard .hive-agent-list li {
+  padding: 0;
+}
+
+.hive-agent-button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  min-height: 50px;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--fg);
+  text-align: start;
+  cursor: pointer;
+}
+
+.hive-agent-button[aria-pressed='true'] {
+  border-color: #b39bff;
+  background: rgb(141 130 232 / 13%);
+}
+
+.hive-agent-button__label {
+  display: grid;
+  min-width: 0;
+  gap: 3px;
+  overflow-wrap: anywhere;
+}
+
+.hive-agent-button__label strong {
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  white-space: normal;
+}
+
+.hive-agent-button__label small {
+  color: var(--fg-muted);
+  font-size: 11px;
+}
+
+.hive-stage--dashboard .hive-agent__eq i {
+  background: var(--hive-green);
+}
+
+.hive-stage--dashboard .hive-stage__departments {
+  grid-area: map;
+  position: relative;
+  inset: auto;
+  min-width: 0;
+  min-height: 0;
+  border: 1px solid var(--hive-hud-border);
+  border-radius: var(--hive-panel-radius);
+  background: radial-gradient(ellipse at center, #11162a 0%, #0a0d1b 76%);
+  overflow: hidden;
+}
+
+.hive-stage--dashboard .hive-city-scene {
+  height: 100%;
+}
+
+.hive-stage--dashboard .hive-city-scene__camera-hud {
+  right: auto;
+  left: 50%;
+  translate: -50%;
+  white-space: nowrap;
+}
+
+.hive-stage--dashboard .hive-city-scene__details {
+  bottom: 60px;
+  max-width: calc(100% - 32px);
+  min-width: 0;
+}
+
+.hive-work-panel {
+  grid-area: work;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  min-height: 0;
+  padding: 10px;
+  border: 1px solid var(--hive-hud-border);
+  border-radius: var(--hive-panel-radius);
+  background: var(--hive-hud-bg);
+}
+
+.hive-work-panel__tabs {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--bg-sunken);
+}
+
+.hive-work-panel__tabs button {
+  min-width: 0;
+  padding: 7px 2px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--fg-muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.hive-work-panel__tabs button[aria-pressed='true'] {
+  border-color: rgb(181 162 255 / 50%);
+  background: #564699;
+  color: #fff;
+}
+
+.hive-work-panel__body {
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+
+.hive-work-panel__body > * + * {
+  margin-top: 8px;
+}
+
+.hive-work-panel .hive-summary-card,
+.hive-work-panel .hive-hud-status {
+  position: static;
+  width: auto;
+  min-width: 0;
+  box-shadow: none;
+}
+
+.hive-work-panel .hive-dock__card--logs {
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: none;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+.hive-work-panel [hidden] {
+  display: none;
+}
+
+.hive-work-panel__metrics {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  flex: none;
+  margin: 0 0 4px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  text-align: center;
+}
+
+.hive-work-panel__metrics div {
+  display: grid;
+  place-content: center;
+  gap: 4px;
+  padding: 8px 4px;
+  overflow-wrap: anywhere;
+}
+
+.hive-work-panel__metrics div + div {
+  border-left: 1px solid var(--border);
+}
+
+.hive-work-panel__metrics dt {
+  color: var(--fg-muted);
+  font-size: 11px;
+}
+
+.hive-work-panel__metrics dd {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+
+.hive-work-panel .hive-activity-list {
+  max-height: none;
+  padding-top: 6px;
+  scrollbar-width: thin;
+}
+
+.hive-work-panel .hive-activity-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: baseline;
+  position: relative;
+  min-height: 30px;
+  margin-left: 5px;
+  padding: 0 3px 8px 12px;
+  border-left: 1px solid var(--hive-hud-border);
+}
+
+.hive-work-panel .hive-activity-row::before {
+  position: absolute;
+  top: 4px;
+  left: -4px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--hive-violet);
+  content: '';
+}
+
+.hive-work-panel .hive-activity-row--warning::before {
+  background: var(--hive-amber);
+}
+
+.hive-work-panel .hive-activity-row time {
+  grid-column: 2;
+  grid-row: 1;
+}
+
+.hive-activity-read-group summary {
+  cursor: pointer;
+}
+
+.hive-activity-read-group ul {
+  padding-inline-start: 16px;
+  color: var(--fg-muted);
+}
+
+.hive-work-panel .hive-technical-logs[open] {
+  max-height: 55%;
+  scrollbar-width: thin;
+}
+
+.hive-provider-bar {
+  position: relative;
+  grid-area: provider;
+  margin-top: 10px;
+  font-size: 12px;
+}
+
+.hive-provider-bar > span[title] {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.hive-provider-bar__details > summary {
+  padding: 3px 0;
+  color: var(--fg-muted);
+  cursor: pointer;
+}
+
+.hive-provider-bar__details .hive-dock__card--budget {
+  position: absolute;
+  z-index: 8;
+  bottom: calc(100% + 6px);
+  left: 0;
+  width: min(460px, 100%);
+  min-height: 0;
+  max-height: 55vh;
+  overflow-y: auto;
+  background: var(--hive-hud-bg-strong);
+}
+
+@container (max-width: 900px) {
+  .hive-stage--dashboard {
+    grid-template-columns: minmax(0, 1fr) minmax(245px, 0.8fr);
+    grid-template-rows: auto auto auto minmax(340px, 1fr) auto auto;
+    grid-template-areas:
+      "toolbar toolbar"
+      "alerts alerts"
+      "notices notices"
+      "map work"
+      "agents agents"
+      "provider provider";
+    overflow-y: auto;
+  }
+
+  .hive-stage--dashboard .hive-hud-agents {
+    margin-top: 10px;
+    max-height: 200px;
+  }
+}
+
+@container (max-width: 580px) {
+  .hive-stage--dashboard {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto auto auto minmax(310px, 1fr) auto minmax(390px, 1fr) auto;
+    grid-template-areas: "toolbar" "alerts" "notices" "map" "agents" "work" "provider";
+  }
+
+  .hive-work-panel {
+    margin-top: 10px;
+  }
+
+  .hive-toolbar .hive-console__controls {
+    margin-left: 0;
+    justify-content: flex-start;
+  }
+}
+
+@media (max-height: 600px) {
+  .hive-stage--dashboard {
+    overflow-y: auto;
+  }
+}
+
+@container (min-width: 901px) {
+  @media (max-height: 600px) {
+    .hive-stage--dashboard {
+      grid-template-rows: auto auto auto minmax(290px, 1fr) auto;
+    }
+  }
 }

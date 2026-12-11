@@ -1171,6 +1171,27 @@ const FINISHED_AGENT_ACTIONS = new Set([
   'completed', 'failed', 'rejected', 'aborted', 'timed out', 'cancelled'
 ])
 
+const HIVE_AGENT_ACTION_LABELS: Record<string, string> = {
+  queued: 'В очереди',
+  executing: 'Работает',
+  running: 'Работает',
+  'validating report': 'Проверяет отчёт',
+  'waiting for parent': 'Ожидает подтверждения',
+  'revising plan': 'Уточняет план',
+  completed: 'Задача завершена',
+  rejected: 'Отклонено',
+  failed: 'Ошибка',
+  aborted: 'Задача остановлена',
+  'timed out': 'Время ожидания истекло',
+  cancelled: 'Отменено',
+  reading: 'Читает файлы'
+}
+
+function hiveAgentActionLabel(action: string): string {
+  const normalized = action.trim().toLowerCase()
+  return translate(HIVE_AGENT_ACTION_LABELS[normalized] ?? TOOL_ACTION_LABELS[normalized] ?? action)
+}
+
 function departmentView(departments: HiveStateView['departments']): readonly DepartmentView[] {
   const buckets = new Map<string, { active: number; max: number }>()
   const extra: HiveStateView['departments'][number][] = []
@@ -1695,21 +1716,27 @@ function hiveLogEntries(
     })
 }
 
-/** Groups consecutive lifecycle events in the compact activity feed only. */
-function groupHiveActivity(entries: readonly HiveLogEntry[]): readonly (HiveLogEntry & { readonly count: number })[] {
-  const groups: Array<HiveLogEntry & { count: number; taskIds: Set<string> }> = []
+interface HiveActivityEntry extends HiveLogEntry {
+  readonly actor: string
+  readonly isFileRead: boolean
+}
+
+/** Keeps distinct failures and tasks visible while collecting bursts of reads by the same agent. */
+function groupHiveActivity(entries: readonly HiveActivityEntry[]): { entry: HiveActivityEntry; reads: HiveActivityEntry[] }[] {
+  const groups: { entry: HiveActivityEntry; reads: HiveActivityEntry[] }[] = []
   for (const entry of entries) {
     const previous = groups[groups.length - 1]
     const lifecycle = entry.eventType === 'task.started' || entry.eventType === 'task.completed'
-    if (lifecycle && previous && previous.eventType === entry.eventType
-      && previous.taskId === entry.taskId && previous.text === entry.text
-      && entry.timestampMs !== undefined && previous.timestampMs !== undefined
-      && previous.timestampMs - entry.timestampMs <= 10_000) {
-      previous.taskIds.add(entry.taskId)
-      previous.count = previous.taskIds.size
-    } else {
-      groups.push({ ...entry, count: 1, taskIds: new Set([entry.taskId]) })
+    if (previous?.entry.taskId === entry.taskId
+      && entry.timestampMs !== undefined && previous.entry.timestampMs !== undefined
+      && previous.entry.timestampMs - entry.timestampMs <= 10_000) {
+      if (entry.isFileRead && previous.entry.isFileRead) {
+        previous.reads.push(entry)
+        continue
+      }
+      if (lifecycle && previous.entry.eventType === entry.eventType && previous.entry.text === entry.text) continue
     }
+    groups.push({ entry, reads: entry.isFileRead ? [entry] : [] })
   }
   return groups
 }
@@ -2231,6 +2258,8 @@ export function HiveDashboard({
   const [commandError, setCommandError] = useState<string | null>(null)
   const [preference, setPreference] = useState<HivePreference>(() => loadHivePreference())
   const [allLogs, setAllLogs] = useState(false)
+  const [hivePanel, setHivePanel] = useState<'activity' | 'summary' | 'settings'>('activity')
+  const [activityAgentId, setActivityAgentId] = useState('')
   const [hiveSummaryPeriod, setHiveSummaryPeriod] = useState<HiveSummaryPeriod>('day')
   const [watchedRepositories, setWatchedRepositories] = useState<readonly string[]>([])
   const [selectedHiveProjectId, setSelectedHiveProjectId] = useState<string | null>(null)
@@ -2320,95 +2349,6 @@ export function HiveDashboard({
   const hiveSubscriptionRef = useRef<{ key: string; requestId: string } | null>(null)
   const hiveSeenPagesRef = useRef(new Set<string>())
 
-  // Верхний HUD-бар, правая колонка и нижний dock ложатся поверх сцены, а
-  // оверлеи сцены (камера, детали модуля, карточка Королевы) рендерятся внутри
-  // неё. Чтобы элементы сцены не перекрывались панелями HUD, публикуем реальные
-  // безопасные отступы в CSS-переменных контейнера .hive-stage. В узких
-  // раскладках (flex-колонка) панели уходят за пределы сцены — отступы
-  // сбрасываются в базовые 16px.
-  const hiveStageRef = useRef<HTMLDivElement | null>(null)
-  const hudTopRef = useRef<HTMLElement | null>(null)
-  const alertsRef = useRef<HTMLDivElement | null>(null)
-  const dockRef = useRef<HTMLDivElement | null>(null)
-  const rightRailRef = useRef<HTMLDivElement | null>(null)
-  useEffect(() => {
-    const stage = hiveStageRef.current
-    const hudTop = hudTopRef.current
-    if (!stage || !hudTop || typeof ResizeObserver === 'undefined') return undefined
-    const publish = (): void => {
-      const stageStyle = getComputedStyle(stage)
-      const overlaysScene = stageStyle.display === 'grid' && getComputedStyle(hudTop).position !== 'static'
-      const stageRect = stage.getBoundingClientRect()
-      const hudTopRect = hudTop.getBoundingClientRect()
-      const height = overlaysScene ? Math.ceil(hudTopRect.height) : 0
-      stage.style.setProperty('--hive-hud-top-height', `${height}px`)
-      stage.style.setProperty('--hive-hud-brand-height', '0px')
-
-      if (!overlaysScene) {
-        stage.style.setProperty('--hive-scene-safe-top', '16px')
-        stage.style.setProperty('--hive-scene-safe-right', '16px')
-        stage.style.setProperty('--hive-scene-safe-bottom', '16px')
-        stage.style.setProperty('--hive-scene-camera-bottom', '16px')
-        return
-      }
-
-      const alertsEl = alertsRef.current
-      const alertsBottom = alertsEl ? alertsEl.getBoundingClientRect().bottom : 0
-      const topOccupiedBottom = Math.max(hudTopRect.bottom, alertsBottom)
-      const safeTop = Math.max(16, Math.ceil(topOccupiedBottom - stageRect.top + 12))
-      stage.style.setProperty('--hive-scene-safe-top', `${safeTop}px`)
-
-      const rightRailEl = rightRailRef.current
-      const rightRailRect = rightRailEl ? rightRailEl.getBoundingClientRect() : null
-      const safeRight = rightRailRect && rightRailRect.width > 0
-        ? Math.max(16, Math.ceil(stageRect.right - rightRailRect.left + 16))
-        : 16
-      stage.style.setProperty('--hive-scene-safe-right', `${safeRight}px`)
-
-      const dockEl = dockRef.current
-      const dockRect = dockEl ? dockEl.getBoundingClientRect() : null
-      const safeBottom = dockRect && dockRect.height > 0
-        ? Math.max(16, Math.ceil(stageRect.bottom - dockRect.top + 12))
-        : 16
-      stage.style.setProperty('--hive-scene-safe-bottom', `${safeBottom}px`)
-
-      const agentsMaxHeight = dockRect && dockRect.height > 0
-        ? Math.max(160, Math.floor(dockRect.top - hudTopRect.top - 12))
-        : Math.max(240, Math.floor(stageRect.height - 200))
-      stage.style.setProperty('--hive-agents-max-height', `${agentsMaxHeight}px`)
-
-      const gapBetweenDockAndRail = dockRect && rightRailRect
-        ? rightRailRect.left - dockRect.right
-        : Number.POSITIVE_INFINITY
-      const cameraBottom = gapBetweenDockAndRail < 156 ? safeBottom : 16
-      stage.style.setProperty('--hive-scene-camera-bottom', `${cameraBottom}px`)
-    }
-    publish()
-    const observer = new ResizeObserver(publish)
-    observer.observe(stage)
-    observer.observe(hudTop)
-    if (alertsRef.current) observer.observe(alertsRef.current)
-    if (dockRef.current) observer.observe(dockRef.current)
-    if (rightRailRef.current) observer.observe(rightRailRef.current)
-    const mutationObserver = typeof MutationObserver !== 'undefined'
-      ? new MutationObserver(() => {
-          if (alertsRef.current) observer.observe(alertsRef.current)
-          publish()
-        })
-      : null
-    mutationObserver?.observe(stage, { childList: true })
-    return () => {
-      observer.disconnect()
-      mutationObserver?.disconnect()
-      stage.style.removeProperty('--hive-hud-top-height')
-      stage.style.removeProperty('--hive-hud-brand-height')
-      stage.style.removeProperty('--hive-scene-safe-top')
-      stage.style.removeProperty('--hive-scene-safe-right')
-      stage.style.removeProperty('--hive-scene-safe-bottom')
-      stage.style.removeProperty('--hive-agents-max-height')
-      stage.style.removeProperty('--hive-scene-camera-bottom')
-    }
-  }, [])
   const connected = CONNECTED_STATES.includes(connection)
   const [directHiveStateEvent, setDirectHiveStateEvent] = useState<{ readonly payload: string } | undefined>(undefined)
   const [directObservationEvent, setDirectObservationEvent] = useState<{ readonly payload: string } | undefined>(undefined)
@@ -4099,20 +4039,22 @@ export function HiveDashboard({
         && /^(resource not found|tool execution failed|permission denied)/i.test(String(eventBody(event)['output'] ?? '')))
     )),
     observedAt, observedAtMs, 40, true, hiveChatTaskIds, hive?.activeAgents
-  ).map((entry) => ({
-    ...entry,
-    text: (() => {
-      const source = activityEvents.find((event) => coreEventKey(event) === entry.id)
-      return source && (QUEEN_ACTIVITY_EVENTS.has(entry.eventType) || entry.eventType === 'tool.started')
+  ).map((entry): HiveActivityEntry => {
+    const source = activityEvents.find((event) => coreEventKey(event) === entry.id)
+    const tool = source && entry.eventType === 'tool.started'
+      ? canonicalTool(String(eventBody(source)['tool_name'] ?? ''))
+      : ''
+    return {
+      ...entry,
+      actor: resolveEventActorLabel(entry.taskId, hive?.activeAgents, activityEvents),
+      isFileRead: tool === 'read' || tool === 'eva_workspace_read_file',
+      text: source && (QUEEN_ACTIVITY_EVENTS.has(entry.eventType) || entry.eventType === 'tool.started')
         ? hiveActivityDescription(source, activityEvents, [...localPrompts, ...historyPrompts], hive?.activeAgents)
         : entry.text.replace(/ · (?:eva-pulse-[\w-]+|task-[\w-]+)$/, '')
-    })()
-  }))
+    }
+  })
 
-  const activity = useMemo(
-    () => groupHiveActivity(rawActivity.filter((entry) => !clearedLogIdSet.has(entry.id))),
-    [clearedLogIdSet, rawActivity]
-  )
+  const visibleActivity = rawActivity.filter((entry) => !clearedLogIdSet.has(entry.id))
   const latestLogId = logs[0]?.id ?? null
   useEffect(() => {
     if (logListRef.current) {
@@ -4237,6 +4179,9 @@ export function HiveDashboard({
     [activeApprovalTaskIds, hiveChatEvents, pendingTaskIds, recoveryBlockedTaskIds, sendingMessage, typingWatchdogExpiredTaskIds]
   )
   const queenWorking = (queenTyping || hasActiveHiveAgents) && !paused && !waitingApproval
+  const workingAgentCount = hive?.activeAgents.filter(
+    (agent) => !FINISHED_AGENT_ACTIONS.has(agent.currentAction.trim().toLowerCase())
+  ).length ?? 0
   const queenActivity = useMemo(
     () => (queenTyping ? queenCurrentActivity(hiveChatEvents, hive?.activeAgents) : ''),
     [hive?.activeAgents, hiveChatEvents, queenTyping]
@@ -4289,6 +4234,15 @@ export function HiveDashboard({
     ),
     [hive?.activeAgents, hive?.projects.length, selectedHiveProject?.projectId]
   )
+  const selectedActivityAgentId = selectedHiveActiveAgents.some((agent) => agent.id === activityAgentId)
+    ? activityAgentId : ''
+  const selectActivityAgent = (id: string | null): void => {
+    setActivityAgentId(id ?? '')
+    if (id) setHivePanel('activity')
+  }
+  const activity = groupHiveActivity(selectedActivityAgentId
+    ? visibleActivity.filter((entry) => entry.taskId === selectedActivityAgentId)
+    : visibleActivity)
   const latestHiveTerminalKey = events.reduce((latest, event) => {
     if (!event.taskId.startsWith('eva-pulse-') || !['task.completed', 'task.failed', 'task.stopped'].includes(event.eventType)) return latest
     return event.sequenceId > latest.sequenceId ? { sequenceId: event.sequenceId, taskId: event.taskId } : latest
@@ -4343,205 +4297,39 @@ export function HiveDashboard({
 
   return (
     <section className="hive-console" aria-label={translate('Улей (Hive)')}>
-      <div className="hive-stage" ref={hiveStageRef}>
-        <section className="hive-stage__departments" aria-label={translate('Департаменты улья')}>
-          <HivePulseScene
-            status={observationStatus}
-            activeAgentsOnly
-            world={sceneWorld}
-            projectMap={liveProjectMap}
-            projectName={selectedHiveProject?.name}
-            mapUnavailableReason={selectedProjectMap?.source === 'live_workspace' ? selectedProjectMap.reason : null}
-            oneShotDispatches
-            mapAvailability={cityMapAvailability}
-            queenWorking={queenWorking}
-            activeAgents={selectedHiveActiveAgents}
-            projectActiveAgentsCount={selectedHiveProject?.activeAgentsCount}
-          />
-        </section>
-
-        <header className="hive-hud-top" ref={hudTopRef}>
-          <div className="hive-hud-top__left">
-            <section className="hive-hud-agents" aria-label={translate('Активные агенты')}>
-              <div className="hive-panel__head hive-hud-agents__head">
-                <div className="hive-hud-agents__title">
-                  <span
-                    className={`hive-hud-agents__dot${agentsOnline > 0 ? ' is-online' : ''}`}
-                    aria-hidden="true"
-                  />
-                  <h3>{translate('Активные агенты')} ({agentsOnline})</h3>
-                </div>
-              </div>
-              {hiveLoading ? (
-                <ul className="hive-agent-list hive-agent-list--loading" aria-label={translate('Загрузка агентов')}>
-                  {[1, 2, 3].map((item) => <li key={item}><HiveSkeleton className="hive-skeleton--agent" /></li>)}
-                </ul>
-              ) : hive && hive.activeAgents.length > 0 ? (
-                <ul className="hive-agent-list">
-                  {hive.activeAgents.map((agent) => {
-                    const agentName = agent.displayName || agent.id || translate('Агент улья')
-                    const agentNameScale = 140 / Math.max(1, Array.from(agentName).length)
-                    return (
-                      <li key={agent.id}>
-                        <strong style={{ fontSize: `min(12px, ${agentNameScale}cqi)` }}>{agentName}</strong>
-                        {!FINISHED_AGENT_ACTIONS.has(agent.currentAction.trim().toLowerCase()) && (
-                          <span className="hive-agent__eq" aria-hidden="true">
-                            <i /><i /><i /><i />
-                          </span>
-                        )}
-                      </li>
-                    )
-                  })}
-                </ul>
-              ) : (
-                <p className="hive-empty hive-hud-agents__empty">
-                  {connected
-                    ? translate('Активных агентов нет.')
-                    : translate('Core недоступен — ожидается актуальная проекция.')}
-                </p>
-              )}
-            </section>
+      <div className="hive-stage hive-stage--dashboard">
+        <header className="hive-toolbar">
+          {hiveProjects.length > 0 ? (
+            <label className="hive-toolbar__project" htmlFor="hive-world-project-select" data-testid="hive-project-switcher">
+              <select
+                id="hive-world-project-select"
+                aria-label={translate('Выбор проекта Улья')}
+                value={selectedHiveProject?.projectId ?? ''}
+                onChange={(event) => {
+                  setSelectedHiveProjectId(event.target.value)
+                  setActivityAgentId('')
+                }}
+              >
+                {hiveProjects.map((project) => (
+                  <option key={project.projectId} value={project.projectId}>
+                    {project.name}
+                    {project.attentionCount > 0 ? ` (!${project.attentionCount})` : ''}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ) : null}
+          <div className="hive-toolbar__status">
+            <span className={`hive-toolbar__indicator${queenWorking ? ' is-working' : ''}`}
+              data-testid={workingAgentCount > 0 ? 'hive-active-work-status' : undefined}>
+              {workingAgentCount > 0 && !paused && !waitingApproval
+                ? `${translate('Агенты работают')} · ${workingAgentCount}`
+                : translate(paused ? 'Ожидает (лимиты)' : observationStatusLabel)}
+            </span>
+            <span className="hive-toolbar__workers" title={translate('Воркеры')}>
+              <span>{workerSummaryLabel}</span> {translate('слотов')}
+            </span>
           </div>
-          <section className="hive-summary-card" aria-label={translate('Сводка работы Улья')}>
-            <div className="hive-summary-card__heading">
-              <div>
-                <span className="hive-summary-card__eyebrow">{translate('Сводка работы')}</span>
-                <strong>{selectedHiveProject?.name ?? translate('Проект не выбран')}</strong>
-              </div>
-              <span className="hive-summary-card__scope">{translate('по проекту')}</span>
-            </div>
-            <div className="hive-summary-card__periods" role="group" aria-label={translate('Период сводки')}>
-              {([
-                ['day', 'Сутки'],
-                ['week', 'Неделя'],
-                ['month', 'Месяц']
-              ] as const).map(([value, label]) => (
-                <button
-                  key={value}
-                  type="button"
-                  className={hiveSummaryPeriod === value ? 'is-active' : undefined}
-                  aria-pressed={hiveSummaryPeriod === value}
-                  onClick={() => setHiveSummaryPeriod(value)}
-                >
-                  {translate(label)}
-                </button>
-              ))}
-            </div>
-            {periodSummary ? (
-              <div className="hive-summary-card__metrics">
-                <div><strong>{periodSummary.tasks_started}</strong><span>{translate('Задач начато')}</span></div>
-                <div><strong>{periodSummary.read_calls}</strong><span>{translate('Чтений и поисков')}</span></div>
-                <div><strong>{periodSummary.file_write_calls}</strong><span>{translate('Попыток записи')}</span></div>
-                <div><strong>{periodSummary.tasks_completed}</strong><span>{translate('Задач завершено')}</span></div>
-                <div><strong>{periodSummary.tasks_failed}</strong><span>{translate('С ошибкой')}</span></div>
-                <div><strong>{periodSummary.files_targeted}</strong><span>{translate('Целей записи')}</span></div>
-                <div><strong>{periodSummary.successful_file_writes}</strong><span>{translate('Успешных записей')}</span></div>
-                <div><strong>{periodSummary.delegated_agents}</strong><span>{translate('Подзадач агентам')}</span></div>
-                <div><strong>{periodSummary.command_calls}</strong><span>{translate('Команд запущено')}</span></div>
-              </div>
-            ) : (
-              <p className="hive-summary-card__empty">
-                {selectedHiveProject
-                  ? connected ? translate('Сводка загружается или за период ещё нет задач.') : translate('Ожидается подключение Core.')
-                  : translate('Зарегистрируй проект, чтобы увидеть его сводку.')}
-              </p>
-            )}
-            <small className="hive-summary-card__note">
-              {hiveActivitySummary?.truncated
-                ? translate('Журнал большой: показаны данные из последних записей.')
-                : translate('Число файлов считается по целям вызовов записи; история до обновления может быть неполной.')}
-            </small>
-          </section>
-        </header>
-
-        {effectiveActiveApprovals.length > 0 || commandError ? (
-          <div className="hive-hud-alerts" ref={alertsRef}>
-            {effectiveActiveApprovals.map((approval) => (
-              <ApprovalRequest
-                key={approval.approvalId}
-                request={approval}
-                busy={resolvingApprovalIds.has(approval.approvalId)}
-                onResolve={(granted) => void approvalResolved(approval, granted)}
-              />
-            ))}
-            {commandError ? <p role="alert" className="hive-console__error">{translate(commandError)}</p> : null}
-          </div>
-        ) : null}
-
-        <div className="hive-dock" ref={dockRef}>
-          <section className="hive-dock__card hive-dock__card--budget" aria-label={translate('Провайдер и лимиты')}>
-            <div className="hive-budget-card">
-              <div className="hive-budget-card__head">
-                <h3>{translate(budget.dailyCostAvailable ? 'Бюджет и провайдер' : 'Провайдер и лимиты')}</h3>
-                <span className="hive-budget-card__provider-tag">{snapshotBudgetLabel}</span>
-              </div>
-              {hiveLoading ? (
-                <div className="hive-budget-skeleton" aria-label={translate('Загрузка бюджета')}>
-                  <HiveSkeleton className="hive-skeleton--line" /><HiveSkeleton className="hive-skeleton--bar" /><HiveSkeleton className="hive-skeleton--line hive-skeleton--wide" />
-                </div>
-              ) : budget.dailyCostAvailable ? (
-                <>
-                  <div className="hive-budget-card__spent">
-                    <span>{translate('Потрачено сегодня')}</span>
-                    <strong>{spentLabel} / ${dailyBudgetUsd.toFixed(2)}</strong>
-                  </div>
-                  <div
-                    className="hive-progress"
-                    role="progressbar"
-                    aria-label={translate('Расход дневного бюджета')}
-                    aria-valuemin={0}
-                    aria-valuemax={100}
-                    aria-valuenow={spendPercent}
-                  >
-                    <span style={{ width: `${spendPercent}%` }} />
-                  </div>
-                  <p className="hive-budget-card__limit">
-                    {translate('Лимит:')} ${dailyBudgetUsd.toFixed(2)}{translate('/день')} • {translate('Остаток:')} ${remainingUsd.toFixed(2)}
-                  </p>
-                  {hiveProjects.length > 0 ? (
-                    <>
-                      <small className="hive-settings-hint">
-                        {translate('Общий дневной потолок для всех проектов.')}
-                      </small>
-                      <ul className="hive-budget-card__projects" data-testid="hive-budget-projects">
-                        {hiveProjects.map((project) => (
-                          <li key={project.projectId}>
-                            <span>{project.name}</span>
-                            <span>
-                              {project.requestsToday} {translate('запр.')}
-                              {project.dailyCostNanoUsd !== null ? ` · ${formatMoney(project.dailyCostNanoUsd)}` : ''}
-                            </span>
-                          </li>
-                        ))}
-                      </ul>
-                    </>
-                  ) : null}
-                </>
-              ) : null}
-              {(!hasTokenQuota || configuredCaps) ? (
-                <p className="hive-budget-card__requests">
-                  {translate('Лимит запросов провайдера')}: {requestSummary}
-                </p>
-              ) : null}
-              {dailyTokenQuotaText ? (
-                <p className="hive-budget-card__requests">
-                  {dailyTokenQuotaText}
-                </p>
-              ) : null}
-              <p className="hive-budget-card__model">
-                {budget.model ? `${translate('Текущая модель:')} ${budget.model}` : translate('Модель ещё не известна')}
-                {effectiveFallbackModel && !fallbackStatusText ? ` · ${translate('Модель резерва:')} ${effectiveFallbackModel}` : ''}
-                {!configuredCaps && !hasTokenQuota ? ` · ${translate('лимиты запросов не настроены')}` : ''}
-                {!budget.historyAvailable ? ` · ${translate('история отправок недоступна')}` : ''}
-              </p>
-              {tokenQuotaStatusText ? <p className="hive-budget-card__routmy">{tokenQuotaStatusText}</p> : null}
-              {fallbackStatusText ? <p className="hive-budget-card__routmy">{fallbackStatusText}</p> : null}
-              {budget.exhausted ? <p className="hive-budget-card__notice">{translate('Лимит запросов исчерпан — Core приостановит отправку до сброса окна.')}</p> : null}
-            </div>
-          </section>
-        </div>
-
-        <div className="hive-right-rail" ref={rightRailRef}>
           <div className="hive-console__controls">
             {!connected ? (
               <span className={`status-pill status-pill--${connection}`}>
@@ -4591,64 +4379,184 @@ export function HiveDashboard({
               </svg>
             </button>
           </div>
+        </header>
 
-          <aside className="hive-hud-status" aria-label={translate('Метрики улья')}>
-            <div className="hive-panel__head">
-              <h2>{translate('Метрики улья')}</h2>
-              <span className="hive-hud-status__badge">{translate(paused ? 'Ожидает (лимиты)' : observationStatusLabel)}</span>
-            </div>
-            <div className="hive-metrics-summary">
-              <div className="hive-metrics">
-                <EfficiencyRing percent={efficiency} />
-              </div>
-              <ul className="hive-stat-list">
-                <li><span>{translate('Агентов онлайн')}</span><strong>{hiveLoading ? <HiveSkeleton className="hive-skeleton--number" /> : agentsOnline}</strong></li>
-                <li><span>{translate('Задач в работе')}</span><strong>{hiveLoading ? <HiveSkeleton className="hive-skeleton--number" /> : activeTasks}</strong></li>
-                <li>
-                  <span>{translate('Задач сегодня')}</span>
-                  <strong>{hiveLoading ? <HiveSkeleton className="hive-skeleton--number" /> : hive?.metrics.tasksToday ?? 0}</strong>
-                </li>
-                <li>
-                  <span>{translate('Среднее время')}</span>
-                  <strong>{hiveLoading ? <HiveSkeleton className="hive-skeleton--number" /> : averageTimeLabel}</strong>
-                </li>
-              </ul>
-            </div>
-            <dl className="hive-queen__footer">
-              <div>
-                <dt>{translate('Воркеры')}</dt>
-                <dd>{workerSummaryLabel}</dd>
-              </div>
-              {nextObservationAtMs !== null ? (
-                <div>
-                  <dt>{translate('Следующая проверка окружения')}</dt>
-                  <dd>{formatClock(nextObservationAtMs)}</dd>
-                </div>
-              ) : observationStatus === 'observing' || observationStatus === 'active' ? (
-                <div>
-                  <dt>{translate('Следующая проверка окружения')}</dt>
-                  <dd>{translate('Наблюдение активно')}</dd>
-                </div>
-              ) : null}
-            </dl>
-            {hiveProjects.length > 0 ? (
-              <label className="hive-settings-toggle" htmlFor="hive-world-project-select" data-testid="hive-project-switcher">
-                <span>{translate('Мир проекта:')}</span>
-                <select
-                  id="hive-world-project-select"
-                  aria-label={translate('Выбор проекта Улья')}
-                  value={selectedHiveProject?.projectId ?? ''}
-                  onChange={(event) => setSelectedHiveProjectId(event.target.value)}
-                >
-                  {hiveProjects.map((project) => (
-                    <option key={project.projectId} value={project.projectId}>
-                      {project.name}
-                      {project.attentionCount > 0 ? ` (!${project.attentionCount})` : ''}
-                    </option>
-                  ))}
-                </select>
-              </label>
+        {effectiveActiveApprovals.length > 0 || commandError ? (
+          <div className="hive-hud-alerts">
+            {effectiveActiveApprovals.map((approval) => (
+              <ApprovalRequest
+                key={approval.approvalId}
+                request={approval}
+                busy={resolvingApprovalIds.has(approval.approvalId)}
+                onResolve={(granted) => void approvalResolved(approval, granted)}
+              />
+            ))}
+            {commandError ? <p role="alert" className="hive-console__error">{translate(commandError)}</p> : null}
+          </div>
+        ) : null}
+        {paused || proactiveEvolutionError ? (
+          <div className="hive-work-notices">
+            {paused ? (
+              <p className="hive-budget-card__notice">
+                {`${translate(QUEEN_REASON_LABELS[hive?.queen.reason ?? ''] ?? hive?.queen.reason ?? 'лимит провайдера')} · ${formatWakeAt(wakeAtMs, Date.now())}`}
+              </p>
             ) : null}
+            {proactiveEvolutionError ? (
+              <p role="alert" className="hive-console__error">{translate(proactiveEvolutionError)}</p>
+            ) : null}
+          </div>
+        ) : null}
+
+        <section className="hive-hud-agents" aria-label={translate('Активные агенты')}>
+          <div className="hive-panel__head hive-hud-agents__head">
+            <div className="hive-hud-agents__title">
+              <span
+                className={`hive-hud-agents__dot${selectedHiveActiveAgents.length > 0 ? ' is-online' : ''}`}
+                aria-hidden="true"
+              />
+              <h3>{translate('Активные агенты')} ({selectedHiveActiveAgents.length})</h3>
+            </div>
+          </div>
+          {hiveLoading ? (
+            <ul className="hive-agent-list hive-agent-list--loading" aria-label={translate('Загрузка агентов')}>
+              {[1, 2, 3].map((item) => <li key={item}><HiveSkeleton className="hive-skeleton--agent" /></li>)}
+            </ul>
+          ) : selectedHiveActiveAgents.length > 0 ? (
+            <ul className="hive-agent-list">
+              {selectedHiveActiveAgents.map((agent) => {
+                const agentName = agent.displayName || agent.id || translate('Агент улья')
+                return (
+                  <li key={agent.id}>
+                    <button
+                      type="button"
+                      className="hive-agent-button"
+                      aria-pressed={selectedActivityAgentId === agent.id}
+                      onClick={() => selectActivityAgent(selectedActivityAgentId === agent.id ? null : agent.id)}
+                    >
+                      <span className="hive-agent-button__label">
+                        <strong>{agentName}</strong>
+                        {agent.currentAction ? <small>{hiveAgentActionLabel(agent.currentAction)}</small> : null}
+                      </span>
+                      {!FINISHED_AGENT_ACTIONS.has(agent.currentAction.trim().toLowerCase()) ? (
+                        <span className="hive-agent__eq" aria-hidden="true"><i /><i /><i /><i /></span>
+                      ) : null}
+                    </button>
+                  </li>
+                )
+              })}
+            </ul>
+          ) : (
+            <p className="hive-empty hive-hud-agents__empty">
+              {connected
+                ? translate('Активных агентов нет.')
+                : translate('Core недоступен — ожидается актуальная проекция.')}
+            </p>
+          )}
+        </section>
+        <section className="hive-stage__departments" aria-label={translate('Департаменты улья')}>
+          <HivePulseScene
+            key={selectedHiveProject?.projectId}
+            status={observationStatus}
+            activeAgentsOnly
+            overview
+            selectedAgentId={selectedActivityAgentId || null}
+            onAgentSelectionChange={selectActivityAgent}
+            world={sceneWorld}
+            projectMap={liveProjectMap}
+            projectName={selectedHiveProject?.name}
+            mapUnavailableReason={selectedProjectMap?.source === 'live_workspace' ? selectedProjectMap.reason : null}
+            oneShotDispatches
+            mapAvailability={cityMapAvailability}
+            queenWorking={queenWorking}
+            activeAgents={selectedHiveActiveAgents}
+            projectActiveAgentsCount={selectedHiveProject?.activeAgentsCount}
+          />
+        </section>
+
+        <aside className="hive-work-panel">
+          <div className="hive-work-panel__tabs" role="group" aria-label={translate('Панель Улья')}>
+            {([['activity', 'Активность'], ['summary', 'Сводка'], ['settings', 'Настройки']] as const).map(([id, label]) => (
+              <button key={id} type="button" aria-pressed={hivePanel === id} onClick={() => setHivePanel(id)}>
+                {translate(label)}
+              </button>
+            ))}
+          </div>
+          <div className="hive-work-panel__body" hidden={hivePanel !== 'summary'}>
+            <aside className="hive-hud-status" aria-label={translate('Метрики улья')}>
+              <div className="hive-panel__head">
+                <h2>{translate('Метрики улья')}</h2>
+                <span className="hive-hud-status__badge">{translate(paused ? 'Ожидает (лимиты)' : observationStatusLabel)}</span>
+              </div>
+              <div className="hive-metrics-summary">
+                <div className="hive-metrics">
+                  <EfficiencyRing percent={efficiency} />
+                </div>
+                <ul className="hive-stat-list">
+                  <li><span>{translate('Агентов онлайн')}</span><strong>{hiveLoading ? <HiveSkeleton className="hive-skeleton--number" /> : agentsOnline}</strong></li>
+                  <li><span>{translate('Задач в работе')}</span><strong>{hiveLoading ? <HiveSkeleton className="hive-skeleton--number" /> : activeTasks}</strong></li>
+                  <li>
+                    <span>{translate('Задач сегодня')}</span>
+                    <strong>{hiveLoading ? <HiveSkeleton className="hive-skeleton--number" /> : hive?.metrics.tasksToday ?? 0}</strong>
+                  </li>
+                  <li>
+                    <span>{translate('Среднее время')}</span>
+                    <strong>{hiveLoading ? <HiveSkeleton className="hive-skeleton--number" /> : averageTimeLabel}</strong>
+                  </li>
+                </ul>
+              </div>
+            </aside>
+            <section className="hive-summary-card" aria-label={translate('Сводка работы Улья')}>
+              <div className="hive-summary-card__heading">
+                <div>
+                  <span className="hive-summary-card__eyebrow">{translate('Сводка работы')}</span>
+                  <strong>{selectedHiveProject?.name ?? translate('Проект не выбран')}</strong>
+                </div>
+                <span className="hive-summary-card__scope">{translate('по проекту')}</span>
+              </div>
+              <div className="hive-summary-card__periods" role="group" aria-label={translate('Период сводки')}>
+                {([
+                  ['day', 'Сутки'],
+                  ['week', 'Неделя'],
+                  ['month', 'Месяц']
+                ] as const).map(([value, label]) => (
+                  <button
+                    key={value}
+                    type="button"
+                    className={hiveSummaryPeriod === value ? 'is-active' : undefined}
+                    aria-pressed={hiveSummaryPeriod === value}
+                    onClick={() => setHiveSummaryPeriod(value)}
+                  >
+                    {translate(label)}
+                  </button>
+                ))}
+              </div>
+              {periodSummary ? (
+                <div className="hive-summary-card__metrics">
+                  <div><strong>{periodSummary.tasks_started}</strong><span>{translate('Задач начато')}</span></div>
+                  <div><strong>{periodSummary.read_calls}</strong><span>{translate('Чтений и поисков')}</span></div>
+                  <div><strong>{periodSummary.file_write_calls}</strong><span>{translate('Попыток записи')}</span></div>
+                  <div><strong>{periodSummary.tasks_completed}</strong><span>{translate('Задач завершено')}</span></div>
+                  <div><strong>{periodSummary.tasks_failed}</strong><span>{translate('С ошибкой')}</span></div>
+                  <div><strong>{periodSummary.files_targeted}</strong><span>{translate('Целей записи')}</span></div>
+                  <div><strong>{periodSummary.successful_file_writes}</strong><span>{translate('Успешных записей')}</span></div>
+                  <div><strong>{periodSummary.delegated_agents}</strong><span>{translate('Подзадач агентам')}</span></div>
+                  <div><strong>{periodSummary.command_calls}</strong><span>{translate('Команд запущено')}</span></div>
+                </div>
+              ) : (
+                <p className="hive-summary-card__empty">
+                  {selectedHiveProject
+                    ? connected ? translate('Сводка загружается или за период ещё нет задач.') : translate('Ожидается подключение Core.')
+                    : translate('Зарегистрируй проект, чтобы увидеть его сводку.')}
+                </p>
+              )}
+              <small className="hive-summary-card__note">
+                {hiveActivitySummary?.truncated
+                  ? translate('Журнал большой: показаны данные из последних записей.')
+                  : translate('Число файлов считается по целям вызовов записи; история до обновления может быть неполной.')}
+              </small>
+            </section>
+          </div>
+          <div className="hive-work-panel__body" hidden={hivePanel !== 'settings'}>
             <label className="hive-settings-toggle" htmlFor="queen-autonomy-toggle">
               <span>{translate('Автономность Королевы')}</span>
               <input
@@ -4679,38 +4587,63 @@ export function HiveDashboard({
                 <option value="high">{translate('Высокий')}</option>
               </select>
             </label>
-            {paused ? (
-              <p className="hive-budget-card__notice">
-                {`${translate(QUEEN_REASON_LABELS[hive?.queen.reason ?? ''] ?? hive?.queen.reason ?? 'лимит провайдера')} · ${formatWakeAt(wakeAtMs, Date.now())}`}
-              </p>
-            ) : null}
-            {proactiveEvolutionError ? (
-              <p role="alert" className="hive-console__error">{translate(proactiveEvolutionError)}</p>
-            ) : null}
-          </aside>
-
+            <button type="button" className="hive-link-button" onClick={() => setHiveSettingsOpen(true)}>{translate('Все настройки Улья')}</button>
+          </div>
           <section
             className={`hive-dock__card hive-dock__card--logs${allLogs ? ' hive-dock__card--logs-expanded' : ''}`}
+            hidden={hivePanel !== 'activity'}
             aria-label={translate('Ход работы Королевы')}
           >
+            <dl className="hive-work-panel__metrics">
+              <div><dt>{translate('Задач в работе')}</dt><dd>{hiveLoading ? '—' : activeTasks}</dd></div>
+              <div><dt>{translate('Среднее время')}</dt><dd>{hiveLoading ? '—' : averageTimeLabel}</dd></div>
+              {nextObservationAtMs !== null ? (
+                <div>
+                  <dt>{translate('Проверка')}</dt>
+                  <dd>{formatClock(nextObservationAtMs)}</dd>
+                </div>
+              ) : observationStatus === 'observing' || observationStatus === 'active' ? (
+                <div>
+                  <dt>{translate('Проверка')}</dt>
+                  <dd>{translate('Наблюдение активно')}</dd>
+                </div>
+              ) : null}
+            </dl>
             <div className="hive-panel__head">
               <h3>{translate('Ход работы Королевы')}</h3>
               <div className="hive-panel__actions">
                 <button
                   type="button"
                   className="hive-link-button"
-                  disabled={activity.length === 0 && logs.length === 0}
+                  disabled={visibleActivity.length === 0 && logs.length === 0}
                   onClick={clearHiveLogs}
                 >
                   {translate('Очистить')}
                 </button>
               </div>
             </div>
+            <select
+              className="hive-activity-filter"
+              aria-label={translate('Фильтр по агенту')}
+              value={selectedActivityAgentId}
+              onChange={(event) => selectActivityAgent(event.target.value || null)}
+            >
+              <option value="">{translate('Все агенты')}</option>
+              {selectedHiveActiveAgents.map((agent) => (
+                <option key={agent.id} value={agent.id}>{agent.displayName || agent.id}</option>
+              ))}
+            </select>
             {activity.length ? (
               <ol className="hive-activity-list">
-                {activity.map((entry) => (
+                {activity.map(({ entry, reads }) => (
                   <li key={entry.id} className={`hive-activity-row hive-activity-row--${entry.level}`}>
-                    <time>{entry.at}</time><span>{localizedHiveLogDescription(entry)}{entry.count > 1 ? ` ×${entry.count}` : ''}</span>
+                    <time>{entry.at}</time>
+                    {reads.length > 1 ? (
+                      <details className="hive-activity-read-group">
+                        <summary>{entry.actor} · {translate('Запросы на чтение файлов')} ×{reads.length}</summary>
+                        <ul>{reads.map((read) => <li key={read.id}>{localizedHiveLogDescription(read)}</li>)}</ul>
+                      </details>
+                    ) : <span>{localizedHiveLogDescription(entry)}</span>}
                   </li>
                 ))}
               </ol>
@@ -4739,7 +4672,7 @@ export function HiveDashboard({
                 <button
                   type="button"
                   className="hive-link-button"
-                  disabled={logs.length === 0 && activity.length === 0}
+                  disabled={logs.length === 0 && visibleActivity.length === 0}
                   onClick={clearHiveLogs}
                 >
                   {translate('Очистить')}
@@ -4762,7 +4695,91 @@ export function HiveDashboard({
               </section>
             </details>
           </section>
-        </div>
+        </aside>
+
+        <footer className="hive-provider-bar">
+          <span className="hive-budget-card__provider-tag">{snapshotBudgetLabel}</span>
+          <span title={budget.model}>{budget.model ? `${translate('Текущая модель:')} ${budget.model}` : translate('Модель ещё не известна')}</span>
+          <details className="hive-provider-bar__details">
+            <summary>
+              {budget.limits.rpm > 0 && budget.historyAvailable
+                ? `${translate('Лимит:')} ${budget.requestsLastMinute} / ${budget.limits.rpm} ${translate('за минуту')}`
+                : translate('Лимиты')}
+            </summary>
+            <section className="hive-dock__card hive-dock__card--budget" aria-label={translate('Провайдер и лимиты')}>
+              <div className="hive-budget-card">
+                <div className="hive-budget-card__head">
+                  <h3>{translate(budget.dailyCostAvailable ? 'Бюджет и провайдер' : 'Провайдер и лимиты')}</h3>
+                </div>
+                {hiveLoading ? (
+                  <div className="hive-budget-skeleton" aria-label={translate('Загрузка бюджета')}>
+                    <HiveSkeleton className="hive-skeleton--line" /><HiveSkeleton className="hive-skeleton--bar" /><HiveSkeleton className="hive-skeleton--line hive-skeleton--wide" />
+                  </div>
+                ) : budget.dailyCostAvailable ? (
+                  <>
+                    <div className="hive-budget-card__spent">
+                      <span>{translate('Потрачено сегодня')}</span>
+                      <strong>{spentLabel} / ${dailyBudgetUsd.toFixed(2)}</strong>
+                    </div>
+                    <div
+                      className="hive-progress"
+                      role="progressbar"
+                      aria-label={translate('Расход дневного бюджета')}
+                      aria-valuemin={0}
+                      aria-valuemax={100}
+                      aria-valuenow={spendPercent}
+                    >
+                      <span style={{ width: `${spendPercent}%` }} />
+                    </div>
+                    <p className="hive-budget-card__limit">
+                      {translate('Лимит:')} ${dailyBudgetUsd.toFixed(2)}{translate('/день')} • {translate('Остаток:')} ${remainingUsd.toFixed(2)}
+                    </p>
+                    {hiveProjects.length > 0 ? (
+                      <>
+                        <small className="hive-settings-hint">
+                          {translate('Общий дневной потолок для всех проектов.')}
+                        </small>
+                        <ul className="hive-budget-card__projects" data-testid="hive-budget-projects">
+                          {hiveProjects.map((project) => (
+                            <li key={project.projectId}>
+                              <span>{project.name}</span>
+                              <span>
+                                {project.requestsToday} {translate('запр.')}
+                                {project.dailyCostNanoUsd !== null ? ` · ${formatMoney(project.dailyCostNanoUsd)}` : ''}
+                              </span>
+                            </li>
+                          ))}
+                        </ul>
+                      </>
+                    ) : null}
+                  </>
+                ) : null}
+                {(!hasTokenQuota || configuredCaps) ? (
+                  <p className="hive-budget-card__requests">
+                    {translate('Лимит запросов провайдера')}: {requestSummary}
+                  </p>
+                ) : null}
+                {dailyTokenQuotaText ? (
+                  <p className="hive-budget-card__requests">
+                    {dailyTokenQuotaText}
+                  </p>
+                ) : null}
+                {effectiveFallbackModel && !fallbackStatusText ? (
+                  <p className="hive-budget-card__model">{translate('Модель резерва:')} {effectiveFallbackModel}</p>
+                ) : null}
+                {!configuredCaps && !hasTokenQuota ? (
+                  <p className="hive-budget-card__requests">{translate('лимиты запросов не настроены')}</p>
+                ) : null}
+                {!budget.historyAvailable ? (
+                  <p className="hive-budget-card__requests">{translate('история отправок недоступна')}</p>
+                ) : null}
+                {tokenQuotaStatusText ? <p className="hive-budget-card__routmy">{tokenQuotaStatusText}</p> : null}
+                {fallbackStatusText ? <p className="hive-budget-card__routmy">{fallbackStatusText}</p> : null}
+                {budget.exhausted ? <p className="hive-budget-card__notice">{translate('Лимит запросов исчерпан — Core приостановит отправку до сброса окна.')}</p> : null}
+              </div>
+            </section>
+          </details>
+        </footer>
 
         {hiveChatOpen ? (
           <>

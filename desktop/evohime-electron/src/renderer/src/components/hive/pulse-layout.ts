@@ -284,7 +284,12 @@ function fileDispatchesOf(world: HoneycombWorldState): readonly HoneycombPulseDi
  * у них активные файловые поездки; кластеры — в промежутках посередине
  * дуги своей группы. Гарантирует непересечение линий (см. шапку файла).
  */
-export function buildPrimaryPulseLayout(city: HoneycombCity, world: HoneycombWorldState, activeAgentsOnly = false): PulseCityLayout {
+export function buildPrimaryPulseLayout(
+  city: HoneycombCity,
+  world: HoneycombWorldState,
+  activeAgentsOnly = false,
+  spreadAgents = false
+): PulseCityLayout {
   const flatAgents = city.sectors.flatMap((sector) =>
     sector.agents.filter((agent) => !activeAgentsOnly || agent.busy).map((agent) => ({ agent, sectorLabel: sector.label }))
   )
@@ -332,10 +337,10 @@ export function buildPrimaryPulseLayout(city: HoneycombCity, world: HoneycombWor
     if (!accessByAgent.has(agent.id)) orderedAgentIds.push(agent.id)
   }
 
-  // Углы: равномерные слоты по числу агентов (минимум 8 слотов).
+  // На обзорной карте малые группы занимают всю орбиту.
   const agentById = new Map(flatAgents.map(({ agent }) => [agent.id, agent] as const))
   const sectorLabelById = new Map(flatAgents.map(({ agent, sectorLabel }) => [agent.id, sectorLabel] as const))
-  const slotCount = Math.max(8, orderedAgentIds.length)
+  const slotCount = Math.max(spreadAgents ? 1 : 8, orderedAgentIds.length)
   const slotStep = (Math.PI * 2) / slotCount
   const angleById = new Map<string, number>()
   orderedAgentIds.forEach((agentId, index) => {
@@ -433,16 +438,18 @@ export function buildPrimaryPulseLayout(city: HoneycombCity, world: HoneycombWor
   // Свободные кластеры (нет активных запросов): свободные промежутки,
   // при тесноте — внешний резервный круг. Линий у них нет, пересекать нечего.
   const floating = groups.filter((group) => !agentsByGroup.has(group.id))
+  const floatingSlotCount = Math.max(8, slotCount)
   let cursor = 0
   let overflow = 0
   for (const group of floating) {
     const blobRadius = clusterRadius(group)
     let placed = false
-    for (let attempt = 0; attempt < slotCount; attempt += 1) {
-      const slot = (cursor + attempt) % slotCount
-      const angle = -Math.PI / 2 + slot * slotStep
+    for (let attempt = 0; attempt < floatingSlotCount; attempt += 1) {
+      const slot = (cursor + attempt) % floatingSlotCount
+      const agentSlot = (slot * slotCount) / floatingSlotCount
+      const angle = -Math.PI / 2 + agentSlot * slotStep
       const onArc = anchoredSlotSpans.some(
-        (span) => slot >= span.from && slot <= span.to && span.to - span.from >= 2
+        (span) => agentSlot >= span.from && agentSlot <= span.to && span.to - span.from >= 2
       )
       if (onArc) continue
       if (orbitSpotCrowded(placedOrbits, angle, PULSE_CLUSTER_RING_RADIUS, blobRadius)) continue
@@ -539,7 +546,7 @@ function shiftCityLayout(
  * Полная раскладка сцены: каждый проект — независимая песочница
  * со своей Королевой, агентами и кластерами, без связей между проектами.
  */
-export function buildPulseLayout(world: HoneycombWorldState, activeAgentsOnly = false): PulseLayout {
+export function buildPulseLayout(world: HoneycombWorldState, activeAgentsOnly = false, spreadAgents = false): PulseLayout {
   if (world.cities.length === 0) {
     return {
       primary: {
@@ -572,7 +579,7 @@ export function buildPulseLayout(world: HoneycombWorldState, activeAgentsOnly = 
     return 0
   })
 
-  const localLayouts = orderedCities.map((city) => buildPrimaryPulseLayout(city, world, activeAgentsOnly))
+  const localLayouts = orderedCities.map((city) => buildPrimaryPulseLayout(city, world, activeAgentsOnly, spreadAgents))
   if (localLayouts.length === 1) {
     return {
       primary: localLayouts[0]!,

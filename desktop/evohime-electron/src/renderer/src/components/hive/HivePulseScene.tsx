@@ -2,9 +2,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import type { CityIsland, CityIslandUnavailableReason, HoneycombAgent, HoneycombModuleNode, HoneycombWorldState } from '@shared/hive-city-map'
 import { applyCityIslandToHoneycombCity } from '@shared/hive-city-map'
+import { translate } from '../../i18n'
 import {
   buildPulseLayout,
   clusterModuleOffset,
+  PULSE_AGENT_RING_RADIUS,
   PULSE_MODULE_RADIUS,
   ROLE_COLORS,
   type PulseCityLayout,
@@ -35,7 +37,8 @@ export function fitPulseLayoutCamera(
   layout: PulseLayout,
   viewportWidth: number,
   viewportHeight: number,
-  padding = 64
+  padding = 64,
+  center?: { readonly x: number; readonly y: number; readonly minimumRadius: number }
 ): PulseCamera {
   let minX = Number.POSITIVE_INFINITY
   let minY = Number.POSITIVE_INFINITY
@@ -55,8 +58,10 @@ export function fitPulseLayoutCamera(
     for (const cluster of city.clusters) includeCircle(cluster.x, cluster.y, cluster.radius + 42)
   }
 
-  const boundsWidth = Math.max(1, maxX - minX)
-  const boundsHeight = Math.max(1, maxY - minY)
+  const x = center?.x ?? (minX + maxX) / 2
+  const y = center?.y ?? (minY + maxY) / 2
+  const boundsWidth = Math.max(1, 2 * Math.max(x - minX, maxX - x, center?.minimumRadius ?? 0))
+  const boundsHeight = Math.max(1, 2 * Math.max(y - minY, maxY - y, center?.minimumRadius ?? 0))
   const width = Number.isFinite(viewportWidth) && viewportWidth > 0 ? viewportWidth : 800
   const height = Number.isFinite(viewportHeight) && viewportHeight > 0 ? viewportHeight : 600
   const availableWidth = Math.max(1, width - padding * 2)
@@ -67,8 +72,8 @@ export function fitPulseLayoutCamera(
   )
 
   return {
-    x: (minX + maxX) / 2,
-    y: (minY + maxY) / 2,
+    x,
+    y,
     zoom: Number(zoom.toFixed(2))
   }
 }
@@ -149,6 +154,9 @@ export interface HiveCitySceneProps {
   readonly onDispatchArrived?: ((dispatchId: string) => void) | undefined
   readonly oneShotDispatches?: boolean | undefined
   readonly activeAgentsOnly?: boolean | undefined
+  readonly overview?: boolean | undefined
+  readonly selectedAgentId?: string | null | undefined
+  readonly onAgentSelectionChange?: ((id: string | null) => void) | undefined
 }
 
 type SelectedTarget =
@@ -231,10 +239,11 @@ function relayRoleKey(role: string): string {
 function addActiveAgentHints(
   world: HoneycombWorldState,
   activeAgents: readonly HiveCityAgentHint[] | undefined
-): HoneycombWorldState {
-  if (!activeAgents?.length) return world
+): { world: HoneycombWorldState; liveIds: ReadonlyMap<string, string> } {
+  const liveIds = new Map<string, string>()
+  if (!activeAgents?.length) return { world, liveIds }
   const cityIndex = world.cities.findIndex((city) => city.id === world.primaryCityId)
-  if (cityIndex < 0) return world
+  if (cityIndex < 0) return { world, liveIds }
   const city = world.cities[cityIndex]!
   const hints = [...new Map(activeAgents.map((agent, index) => [agent.id || `#${index}`, agent] as const)).values()]
   const idleNodeKeys = new Set<string>()
@@ -271,8 +280,12 @@ function addActiveAgentHints(
       const role = relayRoleKey(agent.role)
       matched = findNode((candidate) => normalizeHintText(candidate.role) === role)
     }
-    if (matched) matchedNodeKeys.add(matched)
-    else missing.push(agent)
+    if (matched) {
+      matchedNodeKeys.add(matched)
+      liveIds.set(matched, agent.id)
+    } else {
+      missing.push(agent)
+    }
   }
   const roles = [...new Set(missing.map((agent) => agent.role))]
   const ringCoords = [
@@ -312,7 +325,14 @@ function addActiveAgentHints(
   }))
   const cities = [...world.cities]
   cities[cityIndex] = { ...city, sectors: [...sectors, ...addedSectors] }
-  return { ...world, cities }
+  const liveIdsByNode = new Map(missing.map((agent) => [agent.id, agent.id]))
+  for (const [sectorIndex, sector] of city.sectors.entries()) {
+    for (const [agentIndex, agent] of sector.agents.entries()) {
+      const liveId = liveIds.get(`${sectorIndex}:${agentIndex}`)
+      if (liveId !== undefined) liveIdsByNode.set(agent.id, liveId)
+    }
+  }
+  return { world: { ...world, cities }, liveIds: liveIdsByNode }
 }
 
 function mapUnavailableText(reason: CityIslandUnavailableReason | null | undefined): string {
@@ -532,7 +552,10 @@ export function HivePulseScene({
   projectActiveAgentsCount,
   onDispatchArrived,
   oneShotDispatches = false,
-  activeAgentsOnly = false
+  activeAgentsOnly = false,
+  overview = false,
+  selectedAgentId,
+  onAgentSelectionChange
 }: HiveCitySceneProps): React.JSX.Element {
   const normalizedStatus = status.trim() || 'idle'
   const requestedMapAvailability = mapAvailabilityProp ?? (worldProp ? 'available' : 'loading')
@@ -542,7 +565,7 @@ export function HivePulseScene({
     (agent) => agent.currentAction.trim().toLowerCase() !== 'completed'
   ).length ?? 0
   const visibleActiveAgentCount = projectActiveAgentsCount ?? activeAgentCount
-  const world = useMemo(() => {
+  const { world, liveIds } = useMemo(() => {
     let next = worldProp ?? buildFallbackWorld(projectName, activeAgents ?? [])
     if (projectMap?.status === 'ready') {
       const cityIndex = next.cities.findIndex((city) => city.id === next.primaryCityId)
@@ -555,7 +578,8 @@ export function HivePulseScene({
     return addActiveAgentHints(next, activeAgents)
   }, [worldProp, projectMap, projectName, activeAgents])
 
-  const layout = useMemo<PulseLayout>(() => buildPulseLayout(world, activeAgentsOnly), [world, activeAgentsOnly])
+  const layout = useMemo<PulseLayout>(() => buildPulseLayout(world, activeAgentsOnly, overview), [world, activeAgentsOnly, overview])
+  const autoFitLayout = overview ? null : layout
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const containerRef = useRef<HTMLDivElement | null>(null)
@@ -591,8 +615,16 @@ export function HivePulseScene({
   activeAgentsRef.current = activeAgents
 
   const [zoomUi, setZoomUi] = useState(0.5)
-  const [selected, setSelected] = useState<SelectedTarget | null>(null)
+  const [mapSelection, setMapSelection] = useState<SelectedTarget | null>(null)
   const [mmbPanning, setMmbPanning] = useState(false)
+  const selectedNodeId = selectedAgentId
+    ? layout.primary.agents.find((agent) => liveIds.get(agent.id) === selectedAgentId)?.id
+    : undefined
+  const selected: SelectedTarget | null = selectedNodeId
+    ? { kind: 'agent', id: selectedNodeId }
+    : selectedAgentId !== undefined && mapSelection?.kind === 'agent' && liveIds.has(mapSelection.id)
+      ? null
+      : mapSelection
   selectedRef.current = selected
 
   const clampZoom = useCallback((value: number): number => {
@@ -607,17 +639,24 @@ export function HivePulseScene({
     const width = canvas.clientWidth
     const height = canvas.clientHeight
     if (width <= 0 || height <= 0) return
-    const next = fitPulseLayoutCamera(layout, width, height)
+    const current = layoutRef.current
+    const next = fitPulseLayoutCamera(current, width, height, overview ? 42 : 64,
+      overview && !force ? {
+        x: current.primary.centerX,
+        y: current.primary.centerY,
+        minimumRadius: PULSE_AGENT_RING_RADIUS + 58
+      } : undefined)
     cameraRef.current = next
     setZoomUi(next.zoom)
-  }, [layout])
+  }, [overview])
 
   useEffect(() => {
     if (cameraCityIdRef.current === world.primaryCityId) return
     cameraCityIdRef.current = world.primaryCityId
     cameraUserAdjustedRef.current = false
-    fitCamera(true)
-  }, [fitCamera, world.primaryCityId])
+    setMapSelection(null)
+    fitCamera(!overview)
+  }, [fitCamera, overview, world.primaryCityId])
 
   useEffect(() => {
     const canvas = canvasRef.current
@@ -631,7 +670,7 @@ export function HivePulseScene({
       resizeObserver?.disconnect()
       window.removeEventListener('resize', fitWhenPristine)
     }
-  }, [fitCamera])
+  }, [fitCamera, autoFitLayout, hasAvailableWorld])
 
   const applyZoom = useCallback(
     (nextZoom: number, anchorScreenX?: number, anchorScreenY?: number): void => {
@@ -879,14 +918,15 @@ export function HivePulseScene({
         for (const agent of cityLayout.agents) {
           const busy = agent.busy
           const base = agentColor(agent.role)
+          const selected = selectedRef.current?.kind === 'agent' && selectedRef.current.id === agent.id
           drawLine(
             ctx,
             cityLayout.centerX,
             cityLayout.centerY,
             agent.x,
             agent.y,
-            busy ? `${base}77` : `${base}33`,
-            busy ? 2.4 : 1.3
+            selected ? '#b39bff' : busy ? `${base}77` : `${base}33`,
+            selected ? 3 : busy ? 2.4 : 1.3
           )
         }
 
@@ -905,7 +945,8 @@ export function HivePulseScene({
             for (let i = 1; i < accessPath.length; i += 1) {
               ctx.lineTo(accessPath[i]!.x, accessPath[i]!.y)
             }
-            ctx.strokeStyle = `${agentColor(agent.role)}38`
+            ctx.strokeStyle = selectedRef.current?.kind === 'agent' && selectedRef.current.id === agent.id
+              ? '#5eead4' : `${agentColor(agent.role)}38`
             ctx.lineWidth = 1.6
             ctx.stroke()
           }
@@ -1106,7 +1147,7 @@ export function HivePulseScene({
           if (selectedTarget.kind === 'agent') {
             const agent = cityLayout.agents.find((a) => a.id === selectedTarget.id)
             if (agent) {
-              drawRing(agent.x, agent.y, 15, agentColor(agent.role))
+              drawRing(agent.x, agent.y, 18, '#b39bff')
               continue
             }
           }
@@ -1243,7 +1284,9 @@ export function HivePulseScene({
           }
           if (event.button === 0) {
             const worldPoint = toWorldCoords(event.clientX, event.clientY)
-            setSelected(hitTest(worldPoint.x, worldPoint.y))
+            const target = hitTest(worldPoint.x, worldPoint.y)
+            setMapSelection(target)
+            onAgentSelectionChange?.(target?.kind === 'agent' ? liveIds.get(target.id) ?? null : null)
           }
         }}
         onPointerMove={(event) => {
@@ -1280,13 +1323,19 @@ export function HivePulseScene({
       ) : null}
 
       <div className="hive-city-scene__camera-hud">
+        {overview ? (
+          <>
+            <button type="button" onClick={() => applyZoom(cameraRef.current.zoom / 1.25)} aria-label={translate('Уменьшить масштаб')}>−</button>
+            <button type="button" onClick={() => applyZoom(cameraRef.current.zoom * 1.25)} aria-label={translate('Увеличить масштаб')}>+</button>
+          </>
+        ) : null}
         <button type="button" onClick={() => fitCamera(true)} aria-label="Вписать карту">
           Вписать
         </button>
         <span data-testid="hive-camera-zoom">{Math.round(zoomUi * 100)}%</span>
       </div>
 
-      {mapAvailability !== 'available' || (world.paused && hasAvailableWorld) || visibleActiveAgentCount > 0 || normalizedStatus === 'waiting_for_limits' ? (
+      {mapAvailability !== 'available' || (world.paused && hasAvailableWorld) || (!overview && visibleActiveAgentCount > 0) || normalizedStatus === 'waiting_for_limits' ? (
         <div className="hive-city-scene__status-badges" aria-live="polite">
           {mapAvailability === 'loading' ? (
             <span className="hive-city-scene__status-badge hive-city-scene__status-badge--loading" data-testid="hive-map-loading">
@@ -1308,7 +1357,7 @@ export function HivePulseScene({
               Пульсы остановлены
             </span>
           ) : null}
-          {visibleActiveAgentCount > 0 ? (
+          {!overview && visibleActiveAgentCount > 0 ? (
             <span className="hive-city-scene__status-badge hive-city-scene__status-badge--active" data-testid="hive-active-work-status">
               Агенты выполняют задачи · {visibleActiveAgentCount}
             </span>
@@ -1325,7 +1374,10 @@ export function HivePulseScene({
         <aside className="hive-city-scene__details" data-testid="hive-scene-details">
           <header>
             <h3>{selectedDetails.title}</h3>
-            <button type="button" aria-label="Закрыть" onClick={() => setSelected(null)}>
+            <button type="button" aria-label="Закрыть" onClick={() => {
+              setMapSelection(null)
+              if (selected?.kind === 'agent') onAgentSelectionChange?.(null)
+            }}>
               ×
             </button>
           </header>

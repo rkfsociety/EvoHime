@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { StudioApp } from '../src/renderer/src/hive-studio-app'
 import { HivePulseScene, buildPulseLayout } from '../src/renderer/src/components/hive'
@@ -42,5 +42,36 @@ describe('клики по сцене', () => {
       clientY: agent.y * 0.5
     })
     expect(screen.getByTestId('hive-scene-details')).toBeTruthy()
+  })
+
+  it('связывает выбранный узел с задачей агента по её идентификатору', () => {
+    const world = buildHoneycombStudioWorld({
+      stage: 'pipeline',
+      paused: false,
+      primaryProjectConfigured: true,
+      projectCount: 1,
+      agentCount: 3,
+      remodelSeed: 0
+    })
+    const agent = buildPulseLayout(world, false, true).primary.agents[0]!
+    const activeAgents = [{ id: 'live-task', displayName: agent.name, role: agent.role, currentAction: 'executing' }]
+    const onAgentSelectionChange = vi.fn()
+    const scene = (selectedAgentId: string | null) => (
+      <HivePulseScene status="active" world={world} overview activeAgents={activeAgents}
+        selectedAgentId={selectedAgentId} onAgentSelectionChange={onAgentSelectionChange} />
+    )
+    const { rerender } = render(scene(null))
+    fireEvent.pointerDown(screen.getByTestId('hive-city-canvas'), {
+      button: 0,
+      clientX: agent.x * 0.5,
+      clientY: agent.y * 0.5
+    })
+    expect(onAgentSelectionChange).toHaveBeenLastCalledWith('live-task')
+    rerender(scene('live-task'))
+    expect(screen.getByTestId('hive-scene-details')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Закрыть' }))
+    expect(onAgentSelectionChange).toHaveBeenLastCalledWith(null)
+    rerender(scene(null))
+    expect(screen.queryByTestId('hive-scene-details')).toBeNull()
   })
 })
