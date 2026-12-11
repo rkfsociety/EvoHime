@@ -38,8 +38,10 @@ workflow-узел: Core перехватывает инструмент внут
 (`list_dir`/`glob`/`read`/`grep`/`file_stat`, `git status/diff/log/show/blame/changed_files`,
 `memory_search`): mutation, shell, git write, browser, MCP, app, kernel, workflow и
 сам `run_agent` не проходят preflight. Глубина ограничена одним уровнем, поэтому
-модель не может построить рекурсию. `max_steps` (1–32, по умолчанию 8) задаёт
-лимит итераций, `timeout_ms` — не больше 180 секунд, provider/profile
+модель не может построить рекурсию. `max_steps` (по умолчанию 8) выбирает
+основной агент по объёму задачи; жёсткого верхнего потолка нет, и делегированный
+run всегда завершается на своём конечном бюджете, даже если он больше 32 шагов.
+`timeout_ms` — не больше 180 секунд, provider/profile
 наследуются от родителя, а `model_route` закрепляет модель. Parent видит только
 итоговый ответ и bounded метаданные; внутренние deltas, tool output и traces в
 conversation log не попадают. Отмена и таймаут идут через cancellation token, а

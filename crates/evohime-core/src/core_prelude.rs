@@ -945,6 +945,14 @@ const STATIC_PROMPT_SECTIONS: &[PromptSectionRule] = &[
         text: "- Запускай только фиксированный шаблон через workflow_start; не создавай и не редактируй графы. Для продолжения используй run_id из ответа, workflow_get_status или workflow_cancel.",
     },
     PromptSectionRule {
+        id: "run_agent_budget_contract",
+        requires_all: &[evohime_tool_runtime::agent::NAME],
+        requires_any: &[],
+        excludes_any: &[],
+        hive_world: None,
+        text: "- Для run_agent выбирай max_steps по объёму задачи: 8 для точечного поиска, 16–32 для обзора нескольких модулей, больше — только для действительно широкого аудита; жёсткого потолка нет. Один шаг может содержать несколько вызовов инструментов. Если субагент вернул неполный отчёт, сузь задачу или подними бюджет и повтори.",
+    },
+    PromptSectionRule {
         id: "skill_progressive_disclosure",
         requires_all: &[evohime_tool_runtime::SKILL_LOAD_NAME],
         requires_any: &[],

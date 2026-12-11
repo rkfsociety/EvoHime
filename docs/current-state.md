@@ -663,7 +663,9 @@ projection несёт `report_status` из enum и `report_summary` не дли�
 `grep`/`file_stat`, `git status/diff/log/show/blame/changed_files` и `memory_search`;
 его отдельная permission-сессия запрещает запись, shell, git write, браузер,
 MCP и микрофон, а workflow, `run_agent`, app и kernel-инструменты не попадают в
-каталог. `max_steps` ограничен 1–32 (по умолчанию 8), `timeout_ms` — не больше
+каталог. `max_steps` выбирает основной агент (по умолчанию 8); жёсткого верхнего
+потолка нет, и делегированный агент всегда останавливается на своём конечном
+бюджете, даже если тот больше стандартных 32 шагов. `timeout_ms` — не больше
 180 секунд, `model_route` закрепляет модель, а provider/profile наследуются от
 родителя. Глубина вложенности — один уровень: субагент не может запустить ещё
 одного (`run_agent cannot start a nested subagent`). События и tool chatter

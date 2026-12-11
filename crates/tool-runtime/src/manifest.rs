@@ -319,7 +319,16 @@ pub fn builtin_input_schema(tool_id: &str) -> Value {
             &["path"],
         ),
         "run_agent" => object(
-            serde_json::json!({"prompt":string("Task prompt"),"max_steps":integer(),"timeout_ms":integer(),"model_route":string("Optional model route")}),
+            serde_json::json!({
+                "prompt": string("Task prompt"),
+                "max_steps": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "Step budget chosen from the task scope (default 8); no fixed upper cap"
+                },
+                "timeout_ms": integer(),
+                "model_route": string("Optional model route")
+            }),
             &["prompt"],
         ),
         "hive_delegate_agent" => object(

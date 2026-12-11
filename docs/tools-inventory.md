@@ -134,7 +134,7 @@
 | `eva_workspace_git_diff` | Показывает незакоммиченный diff в изолированном чекауте | вход: `{}` | выход: `git diff --` | shell (git.exe) | Windows |
 | `eva_workspace_git_commit` | Коммитит только пути, изменённые через `eva_workspace_write_file`, после успешного теста | вход: message (1..256 байт) | выход: результат `git commit --only` (exit_code/stdout/stderr) | shell (git.exe) | Windows |
 | `eva_workspace_git_push` | Пушит HEAD в `origin` только после зелёного теста и совпадения HEAD | вход: `{}` | выход: `git push --porcelain origin HEAD` | shell (git.exe) | Windows |
-| `run_agent` | Запускает субагента с отдельным промптом и read-only бюджетом (глубина 1, без вложенности) | вход: prompt, max_steps?, timeout_ms?, model_route? | выход: финальный ответ субагента (≤32 КиБ), structured {summary, depth, read_only, step_budget, truncated} | internal Core (`ToolAgent::execute_agent_run`, вложенный agent loop); registry adapter всегда падает | Windows |
+| `run_agent` | Запускает субагента с отдельным промптом и read-only бюджетом (глубина 1, без вложенности) | вход: prompt, max_steps?, timeout_ms?, model_route? (`max_steps` без верхнего потолка, по умолчанию 8) | выход: финальный ответ субагента (≤32 КиБ), structured {summary, depth, read_only, step_budget, truncated} | internal Core (`ToolAgent::execute_agent_run`, вложенный agent loop); registry adapter всегда падает | Windows |
 | `hive_delegate_agent` | Делегирует шаг специализированной роли Hive (researcher, planner, implementer, tester, reviewer, releaser, architect, custom) | вход: role, prompt, agent_name?, department?, plan_summary?, scope?, acceptance_criteria?, max_steps?, timeout_ms?, model_route? | выход: сводка дочернего агента (≤24 КиБ) + structured с ролью и глубиной | internal Core (`execute_hive_delegate_agent`) | Windows |
 | `hive_register_role` | Регистрирует новую роль/сектор Hive и сохраняет её в SQLite | вход: role, display_name, department, objective, capabilities?, strategy? | выход: подтверждение регистрации роли и списка инструментов | internal Core + SQLite (`execute_hive_register_role`) | Windows |
 | `memory_search` | Ищет по структурированной памяти проекта (facts, constraints, experience, playbooks) | вход: query, limit? (1..50, по умолчанию 10) | выход: список совпадений scope/kind/content/score + structured {query, count, matches} | internal Core + SQLite (`journal.search_workspace_memory`) | Windows |
@@ -14387,7 +14387,7 @@ async fn git_push_tool(
 
 **Файл:** `crates/tool-runtime/src/tools/agent.rs` (адаптер и контракт), исполнение — `crates/evohime-core/src/core_agent_execution.rs` (`ToolAgent::execute_agent_run`, строки 1097–1219).
 
-**Что делает:** запускает субагента с отдельным промптом и собственным (read-only) бюджетом шагов; возвращает только финальный ответ, без служебного «шума» инструментов. Вложенность запрещена: глубина ограничена 1.
+**Что делает:** запускает субагента с отдельным промптом и собственным (read-only) бюджетом шагов; возвращает только финальный ответ, без служебного «шума» инструментов. Вложенность запрещена: глубина ограничена 1. `max_steps` выбирает основной агент по объёму задачи, жёсткого верхнего потолка нет; делегированный run всегда завершается на своём конечном бюджете.
 
 **Регистрация (константы и запись в registry):**
 ```rust
@@ -14398,7 +14398,7 @@ pub const HIVE_DELEGATE_NAME: &str = "hive_delegate_agent";
 /// Registry identifier for registering a new Hive role / sector.
 pub const HIVE_REGISTER_ROLE_NAME: &str = "hive_register_role";
 /// Input contract and fan-out guidance shown in tool catalogs.
-pub const DESCRIPTION: &str = "Spawn a budgeted read-only subagent with its own prompt. Input: { prompt, max_steps?, timeout_ms?, model_route? }. The subagent may read files, git history and memory, but cannot edit, run commands, browse, or delegate further. Fan-out by scheduling multiple run_agent steps without depends_on.";
+pub const DESCRIPTION: &str = "Spawn a budgeted read-only subagent with its own prompt. Input: { prompt, max_steps?, timeout_ms?, model_route? }. The subagent may read files, git history and memory, but cannot edit, run commands, browse, or delegate further. Choose max_steps from the task scope: 8 for a focused lookup, 16-32 for a broad audit across several modules, and more only when the task truly needs it; there is no fixed upper cap. One step may batch several tool calls. If the answer is partial, narrow the prompt or raise the budget and retry. Fan-out by scheduling multiple run_agent steps without depends_on.";
 /// Description for Hive role-based agent delegation.
 pub const HIVE_DELEGATE_DESCRIPTION: &str = "Delegate a step to a specialized Hive worker role (researcher, planner, implementer, tester, reviewer, releaser, architect, or a registered custom role). Input: { role, prompt, agent_name?, department?, plan_summary?, scope?, acceptance_criteria?, max_steps?, timeout_ms?, model_route? }. Always set agent_name to a short human-readable Russian name. Follow the project's current rules and its explicit permissions configured in the Hive. When the project permits autonomous actions, do not request per-action user approval; Core still enforces each configured capability.";
 /// Description for registering a new Hive agent role and sector.
@@ -14424,7 +14424,16 @@ pub const TIMEOUT: Duration = Duration::from_secs(180);
 **Схема аргументов:**
 ```rust
         "run_agent" => object(
-            serde_json::json!({"prompt":string("Task prompt"),"max_steps":integer(),"timeout_ms":integer(),"model_route":string("Optional model route")}),
+            serde_json::json!({
+                "prompt": string("Task prompt"),
+                "max_steps": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "Step budget chosen from the task scope (default 8); no fixed upper cap"
+                },
+                "timeout_ms": integer(),
+                "model_route": string("Optional model route")
+            }),
             &["prompt"],
         ),
 ```
@@ -14483,6 +14492,9 @@ pub async fn execute(_ctx: &ToolContext, _input: Value) -> Result<ToolResult, To
             ));
         }
         let depth = context.agent_depth.saturating_add(1);
+        // The parent chooses the finite budget; there is no upper clamp here.
+        // A delegated run must not turn into the windowed unbounded mode of the
+        // top-level chat just because the budget exceeds 32 steps.
         let max_steps = parsed.max_steps.unwrap_or(SUBAGENT_DEFAULT_STEPS).max(1);
         let (sender, mut receiver) = tokio::sync::mpsc::channel::<crate::CoreEvent>(64);
         let events = EventSink::new(sender);
@@ -14569,7 +14581,7 @@ pub async fn execute(_ctx: &ToolContext, _input: Value) -> Result<ToolResult, To
 
 **Ошибки и таймауты:** `InvalidInput` при пустом `prompt`; `Execution` при попытке вложенности (`agent_depth >= 1`), отмене и внутренней ошибке (обрезается до 2 КиБ); `TimedOut`, если дочерний run превысил таймаут; реестровый таймаут объявлен 180 с.
 
-**Sandbox / ограничения путей / whitelist:** read-only бюджет задаётся в Core: `SUBAGENT_MAX_DEPTH = 1`, `SUBAGENT_DEFAULT_STEPS = 8`, `SUBAGENT_OUTPUT_BYTES = 32 КиБ`; дочерний агент получает `read_only_subagent: true` и allow-list инструментов `SUBAGENT_TOOL_ALLOWLIST` (read, read_many, glob, list_dir, grep, file_stat, sqlite_inspect/schema/query, archive_list/read, git_status/diff/log/show/blame/list_changed_files/branch_list/tag_list/remote_list, memory_search) — запись, shell, браузер, workflow, делегирование и kernel недоступны; события дочернего run дренируются, чтобы не попадать в родительский диалог.
+**Sandbox / ограничения путей / whitelist:** read-only бюджет задаётся в Core: `SUBAGENT_MAX_DEPTH = 1`, `SUBAGENT_DEFAULT_STEPS = 8`, `SUBAGENT_OUTPUT_BYTES = 32 КиБ`; `max_steps` не имеет верхнего потолка, но делегированный run всегда конечен и на исчерпании бюджета получает дополнительный tool-free шаг для итогового отчёта. Дочерний агент получает `read_only_subagent: true` и allow-list инструментов `SUBAGENT_TOOL_ALLOWLIST` (read, read_many, glob, list_dir, grep, file_stat, sqlite_inspect/schema/query, archive_list/read, git_status/diff/log/show/blame/list_changed_files/branch_list/tag_list/remote_list, memory_search) — запись, shell, браузер, workflow, делегирование и kernel недоступны; события дочернего run дренируются, чтобы не попадать в родительский диалог.
 
 **ОС:** Windows.
 

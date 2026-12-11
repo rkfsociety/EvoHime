@@ -351,6 +351,22 @@ mod tests {
     }
 
     #[test]
+    fn run_agent_budget_guidance_appears_only_when_the_tool_is_available() {
+        let with_agent =
+            super::build_agent_system_prompt_profile(&["read".into(), "run_agent".into()], false);
+        assert!(with_agent
+            .section_ids
+            .contains(&"run_agent_budget_contract"));
+        assert!(with_agent.text.contains("max_steps"));
+        assert!(with_agent.text.contains("жёсткого потолка нет"));
+
+        let without_agent = super::build_agent_system_prompt_profile(&["read".into()], false);
+        assert!(!without_agent
+            .section_ids
+            .contains(&"run_agent_budget_contract"));
+    }
+
+    #[test]
     fn shell_tool_gets_usage_guidance_without_replacing_readonly_tools() {
         let with_shell = super::build_agent_system_prompt_profile(
             &[

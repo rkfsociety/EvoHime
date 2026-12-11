@@ -726,6 +726,17 @@ fn is_unbounded_step_mode(max_iterations: usize) -> bool {
     max_iterations >= crate::core_agent::DEFAULT_TOOL_ITERATIONS
 }
 
+/// Returns whether the run may continue past its step budget in windows.
+///
+/// Only the top-level chat task uses the windowed standard budget: it must not
+/// be stopped by an arbitrary step count. A delegated run (`run_agent` or a
+/// Hive child) always stops at the finite budget its parent chose, including a
+/// budget above [`crate::core_agent::DEFAULT_TOOL_ITERATIONS`]. Otherwise a
+/// parent asking for 40 steps would silently turn into an unbounded run.
+fn step_budget_is_unbounded(max_iterations: usize, agent_depth: u32) -> bool {
+    agent_depth == 0 && is_unbounded_step_mode(max_iterations)
+}
+
 fn pending_delivery_step(
     requirements: DeliveryRequirements,
     mutation_done: bool,
@@ -2987,7 +2998,7 @@ impl ToolAgent {
                 })
                 .unwrap_or_default(),
         );
-        let unbounded_steps = is_unbounded_step_mode(self.max_iterations);
+        let unbounded_steps = step_budget_is_unbounded(self.max_iterations, agent_depth);
         let mut next_iteration: usize = 0;
         let mut previous_window_delivery_step = None;
         loop {
@@ -7688,6 +7699,23 @@ mod conversation_history_tests {
             crate::core_agent::DEFAULT_TOOL_ITERATIONS
         ));
         assert!(is_unbounded_step_mode(64));
+    }
+
+    #[test]
+    fn delegated_agents_honor_budgets_above_the_standard_window() {
+        // The top-level chat keeps its windowed standard mode, but a delegated
+        // agent must stop at the finite budget its parent chose. Without this
+        // guard a `max_steps` of 32 or more silently became unbounded.
+        assert!(step_budget_is_unbounded(
+            crate::core_agent::DEFAULT_TOOL_ITERATIONS,
+            0
+        ));
+        assert!(!step_budget_is_unbounded(
+            crate::core_agent::DEFAULT_TOOL_ITERATIONS,
+            1
+        ));
+        assert!(!step_budget_is_unbounded(200, 1));
+        assert!(!step_budget_is_unbounded(8, 1));
     }
 
     #[test]

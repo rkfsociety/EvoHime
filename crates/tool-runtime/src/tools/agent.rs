@@ -10,7 +10,7 @@ pub const HIVE_DELEGATE_NAME: &str = "hive_delegate_agent";
 /// Registry identifier for registering a new Hive role / sector.
 pub const HIVE_REGISTER_ROLE_NAME: &str = "hive_register_role";
 /// Input contract and fan-out guidance shown in tool catalogs.
-pub const DESCRIPTION: &str = "Spawn a budgeted read-only subagent with its own prompt. Input: { prompt, max_steps?, timeout_ms?, model_route? }. The subagent may read files, git history and memory, but cannot edit, run commands, browse, or delegate further. Fan-out by scheduling multiple run_agent steps without depends_on.";
+pub const DESCRIPTION: &str = "Spawn a budgeted read-only subagent with its own prompt. Input: { prompt, max_steps?, timeout_ms?, model_route? }. The subagent may read files, git history and memory, but cannot edit, run commands, browse, or delegate further. Choose max_steps from the task scope: 8 for a focused lookup, 16-32 for a broad audit across several modules, and more only when the task truly needs it; there is no fixed upper cap. One step may batch several tool calls. If the answer is partial, narrow the prompt or raise the budget and retry. Fan-out by scheduling multiple run_agent steps without depends_on.";
 /// Description for Hive role-based agent delegation.
 pub const HIVE_DELEGATE_DESCRIPTION: &str = "Delegate a step to a specialized Hive worker role (researcher, planner, implementer, tester, reviewer, releaser, architect, or a registered custom role). Input: { role, prompt, agent_name?, department?, plan_summary?, scope?, acceptance_criteria?, max_steps?, timeout_ms?, model_route? }. Always set agent_name to a short human-readable Russian name. Follow the project's current rules and its explicit permissions configured in the Hive. When the project permits autonomous actions, do not request per-action user approval; Core still enforces each configured capability.";
 /// Description for registering a new Hive agent role and sector.
@@ -39,7 +39,8 @@ pub async fn execute(_ctx: &ToolContext, _input: Value) -> Result<ToolResult, To
 pub struct AgentRunInput {
     /// Nonempty prompt after leading and trailing whitespace are removed.
     pub prompt: String,
-    /// Optional positive step budget when supplied.
+    /// Optional positive step budget when supplied. The parent chooses it;
+    /// there is no upper clamp.
     pub max_steps: Option<usize>,
     /// Optional positive timeout in milliseconds.
     pub timeout_ms: Option<u64>,
@@ -102,7 +103,8 @@ pub struct HiveDelegateInput {
     pub scope: Option<String>,
     /// Optional acceptance criteria list.
     pub acceptance_criteria: Vec<String>,
-    /// Optional positive step budget when supplied.
+    /// Optional positive step budget when supplied. The parent chooses it;
+    /// there is no upper clamp.
     pub max_steps: Option<usize>,
     /// Optional positive timeout in milliseconds.
     pub timeout_ms: Option<u64>,
@@ -294,5 +296,14 @@ mod tests {
         }))
         .expect("large step budget");
         assert_eq!(large.max_steps, Some(982_734));
+
+        // The main agent decides how many steps its read-only subagent needs;
+        // Core must not clamp the budget to the old 32-step ceiling.
+        let subagent = parse_input(&json!({
+            "prompt": "broad audit",
+            "max_steps": 500
+        }))
+        .expect("subagent budget");
+        assert_eq!(subagent.max_steps, Some(500));
     }
 }
