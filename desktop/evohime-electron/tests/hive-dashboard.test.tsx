@@ -366,13 +366,18 @@ describe('hive dashboard', () => {
       />
     )
 
-    const scene = await screen.findByTestId('hive-city-scene')
-    await waitFor(() => expect(scene.getAttribute('data-city-id')).toBe(primaryCity?.id))
-    await waitFor(() => expect(scene.getAttribute('data-project-building-count')).toBe(String(primaryCity?.modules.length)))
+    await waitFor(() => {
+      const scene = screen.getByTestId('hive-city-scene')
+      expect(scene.getAttribute('data-city-id')).toBe(primaryCity?.id)
+      expect(scene.getAttribute('data-project-building-count')).toBe(String(primaryCity?.modules.length))
+    })
 
     await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Выбор проекта Улья' }), 'project-codexgui')
-    await waitFor(() => expect(scene.getAttribute('data-city-id')).toBe(secondaryCity?.id))
-    expect(scene.getAttribute('data-project-building-count')).toBe(String(secondaryCity?.modules.length))
+    await waitFor(() => {
+      const scene = screen.getByTestId('hive-city-scene')
+      expect(scene.getAttribute('data-city-id')).toBe(secondaryCity?.id)
+      expect(scene.getAttribute('data-project-building-count')).toBe(String(secondaryCity?.modules.length))
+    })
   })
 
   it('resyncs the full project map when the Honeycomb delta is unavailable', async () => {
