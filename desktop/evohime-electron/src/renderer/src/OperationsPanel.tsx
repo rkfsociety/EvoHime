@@ -2241,6 +2241,7 @@ export function HiveDashboard({
   const hiveFallbackApiKeyConfigured = effectiveHiveFallbackProvider.length > 0
     && providerSummary?.hiveFallbackApiKeysConfigured?.[effectiveHiveFallbackProvider] === true
   const [hivePrimaryLimitsDraft, setHivePrimaryLimitsDraft] = useState<HiveRequestLimitsDraft>({ rpm: 0, rph: null, rp4h: null, rpd: null })
+  const [hivePrimaryLimitsEditedKey, setHivePrimaryLimitsEditedKey] = useState<string | null>(null)
   const [hiveFallbackLimitsDraft, setHiveFallbackLimitsDraft] = useState<HiveRequestLimitsDraft>({ rpm: 0, rph: null, rp4h: null, rpd: null })
   const primaryModelDraftChangeRef = useRef<string | null>(null)
   const fallbackModelDraftChangeRef = useRef<string | null>(null)
@@ -2430,6 +2431,7 @@ export function HiveDashboard({
     }
   }, [Boolean(hive), effectiveHiveProvider, savedPrimaryProviderConfigKey, hive?.hiveModel])
   const selectedPrimaryModel = hiveModelDraft.trim()
+  const primaryLimitsDraftKey = JSON.stringify([effectiveHiveProvider, selectedPrimaryModel])
   const selectedPrimaryModelSettings = selectedPrimaryModel
     ? savedPrimaryProviderConfigBase?.modelSettings?.[selectedPrimaryModel]
     : undefined
@@ -2452,6 +2454,9 @@ export function HiveDashboard({
     model: selectedPrimaryModel,
     config: savedPrimaryProviderConfig
   })
+  const primaryLimitsEditorDraft = hivePrimaryLimitsEditedKey === primaryLimitsDraftKey
+    ? hivePrimaryLimitsDraft
+    : hiveLimitsDraftFromStored(savedPrimaryProviderConfig?.limits ?? { rpm: 0, rph: 0, rp4h: 0, rpd: 0 })
   useEffect(() => {
     if (!hive) return
     if (primaryModelDraftChangeRef.current !== null) {
@@ -3299,7 +3304,7 @@ export function HiveDashboard({
       rp4h: draft.rp4h ?? (draft.rpm > 0 ? draft.rpm * 240 : 0),
       rpd: draft.rpd ?? (draft.rpm > 0 ? draft.rpm * 1440 : 0)
     })
-    const primaryLimits = resolveLimits(hivePrimaryLimitsDraft)
+    const primaryLimits = resolveLimits(primaryLimitsEditorDraft)
     const fallbackLimits = resolveLimits(hiveFallbackLimitsDraft)
     const values = [primaryLimits.rpm, primaryLimits.rph, primaryLimits.rp4h ?? 0, primaryLimits.rpd,
       fallbackLimits.rpm, fallbackLimits.rph, fallbackLimits.rp4h ?? 0, fallbackLimits.rpd]
@@ -3445,7 +3450,7 @@ export function HiveDashboard({
     hiveMaxContextDraft,
     hiveModelDraft,
     hivePrimaryCacheMultiplierDraft,
-    hivePrimaryLimitsDraft,
+    primaryLimitsEditorDraft,
     hivePrimaryQuotaDraft,
     hivePrimaryResetDraft,
     hivePrimaryTokenMultiplierDraft,
@@ -5406,13 +5411,16 @@ export function HiveDashboard({
                         title="Лимиты основного маршрута Улья"
                         prefix="hive-primary"
                         modelLabel={hiveModelDraft.trim() || translate('по умолчанию')}
-                        limits={hivePrimaryLimitsDraft}
+                        limits={primaryLimitsEditorDraft}
                         quota={hivePrimaryQuotaDraft}
                         tokenMultiplier={hivePrimaryTokenMultiplierDraft}
                         cacheTokenMultiplier={hivePrimaryCacheMultiplierDraft}
                         resetSchedule={hivePrimaryResetDraft}
                         disabled={!connected || hiveLimitsBusy}
-                        onLimitsChange={setHivePrimaryLimitsDraft}
+                        onLimitsChange={(draft) => {
+                          setHivePrimaryLimitsDraft(draft)
+                          setHivePrimaryLimitsEditedKey(primaryLimitsDraftKey)
+                        }}
                         onQuotaChange={setHivePrimaryQuotaDraft}
                         onTokenMultiplierChange={setHivePrimaryTokenMultiplierDraft}
                         onCacheTokenMultiplierChange={setHivePrimaryCacheMultiplierDraft}
