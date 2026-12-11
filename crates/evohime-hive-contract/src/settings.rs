@@ -1427,7 +1427,8 @@ impl HiveSettings {
             (limits.rpd, 1_440),
         ]
         .into_iter()
-        .filter_map(|(limit, window_minutes)| (limit > 0).then(|| (limit / window_minutes).max(1)))
+        .filter(|(limit, _)| *limit > 0)
+        .map(|(limit, window_minutes)| (limit / window_minutes).max(1))
         .min()
         .unwrap_or(u32::MAX);
         if self.max_parallel_subagents > 0 {
@@ -1558,7 +1559,6 @@ impl HiveSettings {
                     .and_then(serde_json::Value::as_bool)
                     != Some(true);
             if source_schema_version < HIVE_SETTINGS_SCHEMA_VERSION
-                && source_schema_version < 6
                 && map
                     .get("max_parallel_subagents")
                     .and_then(serde_json::Value::as_u64)

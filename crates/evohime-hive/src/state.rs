@@ -867,7 +867,7 @@ mod tests {
         assert!(snapshot.active_agents.is_empty());
         assert_eq!(snapshot.task_flow, HiveTaskFlow::default());
         assert_eq!(snapshot.limits.max_subagents_per_worker, 16);
-        assert_eq!(snapshot.limits.max_parallel_subagents, 4);
+        assert_eq!(snapshot.limits.max_parallel_subagents, 0);
     }
 
     #[test]
