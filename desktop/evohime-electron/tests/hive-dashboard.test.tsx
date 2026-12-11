@@ -980,7 +980,7 @@ describe('hive dashboard', () => {
     const activity = await screen.findByLabelText('Ход работы Королевы')
     expect(within(activity).getByText('Задача запущена · цель не передана')).toBeTruthy()
     expect(activity.textContent).toContain('Королева поручает задачу: Исследователь ядра · Цель: Изучить обработку задач · План: Проверить события и тесты')
-    expect(activity.textContent).toContain('Исследователь читает файл: src/core.rs')
+    expect(activity.textContent).toContain('Исследователь задачи читает файл: src/core.rs')
     expect(activity.textContent).not.toContain('[redacted message content]')
   })
 
