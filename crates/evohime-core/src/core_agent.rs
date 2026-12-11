@@ -100,6 +100,14 @@ pub struct ConversationExecutionContext {
     pub child_plan_summary: Option<String>,
     /// Stable Hive project world identifier owning this task, when known.
     pub hive_project_id: Option<String>,
+    /// Stable logical session used by context accounting and delegated Hive
+    /// agent history. It stays the same across all task runs of one role agent;
+    /// when absent the per-task id remains the session identity.
+    pub context_session_id: Option<String>,
+    /// When true the tool catalog is not narrowed by the current prompt, so the
+    /// system prompt and tool schemas stay identical across every request of a
+    /// delegated Hive agent session.
+    pub stabilized_tool_catalog: bool,
 }
 
 /// Coordinates one-shot user approvals for protected agent actions.

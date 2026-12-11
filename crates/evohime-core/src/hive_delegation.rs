@@ -385,7 +385,7 @@ fn validate_role_slug(raw: &str) -> Result<String, ToolError> {
     Ok(normalized)
 }
 
-fn resolve_agent_display_name(requested: Option<&str>, role: &str, child_task_id: &str) -> String {
+fn resolve_agent_display_name(requested: Option<&str>, role: &str, identity: &str) -> String {
     if let Some(custom) = requested.map(str::trim).filter(|name| !name.is_empty()) {
         return custom.chars().take(64).collect();
     }
@@ -413,11 +413,61 @@ fn resolve_agent_display_name(requested: Option<&str>, role: &str, child_task_id
         "releaser" => "Релиз-инженер",
         _ => role,
     };
-    let hash = child_task_id.bytes().fold(0usize, |acc, byte| {
+    let hash = identity.bytes().fold(0usize, |acc, byte| {
         acc.wrapping_mul(31).wrapping_add(usize::from(byte))
     });
     let person = NAMES.get(hash % NAMES.len()).copied().unwrap_or("Агент");
     format!("{role_ru} {person}")
+}
+
+/// Derives the stable logical session of one Hive role agent.
+///
+/// A role agent is project-scoped: every delegation of the same role within a
+/// project reuses the same context session and prompt-cache prefix. The
+/// returned id is also a valid conversation id and stays below the 128-byte
+/// Core contract limit.
+fn hive_agent_session_id(project_key: &str, role: &str) -> String {
+    use sha2::{Digest, Sha256};
+
+    let mut hasher = Sha256::new();
+    hasher.update(b"hive-agent-session-v1\0");
+    hasher.update(project_key.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(role.as_bytes());
+    format!("hive-agent-{}", hex::encode(hasher.finalize()))
+}
+
+/// Normalizes the project scope used for a delegated role agent session.
+fn hive_agent_project_key(
+    project_id: Option<&str>,
+    project_root: Option<&std::path::Path>,
+    workspace_root: &std::path::Path,
+) -> String {
+    if let Some(id) = project_id.map(str::trim).filter(|id| !id.is_empty()) {
+        return id.to_ascii_lowercase();
+    }
+    project_root
+        .unwrap_or(workspace_root)
+        .to_string_lossy()
+        .replace('\\', "/")
+        .to_ascii_lowercase()
+}
+
+/// Workspace id expected by the durable conversation event log.
+fn hive_agent_workspace_id(
+    project_id: Option<&str>,
+    project_root: Option<&std::path::Path>,
+    workspace_root: &std::path::Path,
+) -> String {
+    if let Some(id) = project_id.map(str::trim).filter(|id| !id.is_empty()) {
+        return id.to_owned();
+    }
+    crate::task_memory::project_scope_id(
+        &project_root
+            .unwrap_or(workspace_root)
+            .to_string_lossy()
+            .replace('\\', "/"),
+    )
 }
 
 /// Parameters for [`ToolAgent::execute_hive_delegate_agent`].
@@ -537,9 +587,37 @@ impl ToolAgent {
         let _plan_summary = parsed.plan_summary.as_deref();
 
         let max_steps = effective_hive_child_max_steps(&role, parsed.max_steps);
+        let project_key = hive_agent_project_key(project_id, project_root, &context.workspace_root);
+        let agent_session_id = hive_agent_session_id(&project_key, &role);
+        let workspace_id =
+            hive_agent_workspace_id(project_id, project_root, &context.workspace_root);
         let child_task_id = format!("{parent_task_id}:role-{role}-{}", uuid::Uuid::new_v4());
         let display_name =
-            resolve_agent_display_name(parsed.agent_name.as_deref(), &role, &child_task_id);
+            resolve_agent_display_name(parsed.agent_name.as_deref(), &role, &agent_session_id);
+        write_model_trace(
+            "hive.agent_session",
+            serde_json::json!({
+                "agent_session_id": &agent_session_id,
+                "workspace_id": &workspace_id,
+                "role": &role,
+                "display_name": &display_name,
+                "child_task_id": &child_task_id,
+            }),
+        );
+        let agent_history = match self.journal.as_ref() {
+            Some(journal) => match journal.hive_agent_history(&agent_session_id).await {
+                Ok(history) => history,
+                Err(error) => {
+                    tracing::warn!(
+                        error = %error,
+                        agent_session_id = %agent_session_id,
+                        "Hive agent history could not be loaded; starting with an empty session"
+                    );
+                    Vec::new()
+                }
+            },
+            None => Vec::new(),
+        };
         self.record_child_workflow_projection(
             parent_task_id,
             &child_task_id,
@@ -574,7 +652,7 @@ impl ToolAgent {
             preferred_route_hint: Some("hive".to_owned()),
             hive_project_root: project_root.map(std::path::Path::to_path_buf),
             hive_project_id: project_id.map(str::to_owned),
-            history: Vec::new(),
+            history: agent_history,
             continuation_attempt: None,
             defer_completion_event: true,
             conversation_id: None,
@@ -585,6 +663,8 @@ impl ToolAgent {
             child_allowed_tools: Some(allowed_tools.clone()),
             inherited_permission_session_id: if read_only { None } else { context.session_id },
             child_plan_summary: parsed.plan_summary.clone(),
+            context_session_id: Some(agent_session_id.clone()),
+            stabilized_tool_catalog: true,
         };
         let tool_guidance = if read_only {
             ""
@@ -626,6 +706,7 @@ impl ToolAgent {
             None
         };
 
+        let session_prompt = child_prompt.clone();
         let result = Box::pin(agent.run_once_with_cancellation(
             child_task_id.clone(),
             child_prompt,
@@ -666,6 +747,41 @@ impl ToolAgent {
                     },
                     HIVE_CHILD_OUTPUT_BYTES,
                 );
+                if let Some(journal) = self.journal.as_ref() {
+                    let turn_id = format!("{agent_session_id}:turn-{}", uuid::Uuid::new_v4());
+                    match journal
+                        .accept_hive_agent_turn(
+                            &agent_session_id,
+                            &workspace_id,
+                            &turn_id,
+                            &session_prompt,
+                        )
+                        .await
+                    {
+                        Ok(()) => {
+                            if let Err(error) = journal
+                                .append_hive_agent_result(
+                                    &agent_session_id,
+                                    &workspace_id,
+                                    &turn_id,
+                                    &bounded,
+                                )
+                                .await
+                            {
+                                tracing::warn!(
+                                    error = %error,
+                                    agent_session_id = %agent_session_id,
+                                    "Hive agent result could not be stored in its session"
+                                );
+                            }
+                        }
+                        Err(error) => tracing::warn!(
+                            error = %error,
+                            agent_session_id = %agent_session_id,
+                            "Hive agent turn could not be stored in its session"
+                        ),
+                    }
+                }
                 let researched = matches!(role.as_str(), "researcher" | "planner" | "architect");
                 let mutated = role == "implementer";
                 let verified = role == "tester";
@@ -677,6 +793,7 @@ impl ToolAgent {
                     structured: serde_json::json!({
                         "role": role,
                         "display_name": display_name,
+                        "agent_session_id": agent_session_id,
                         "child_task_id": child_task_id,
                         "status": "accepted",
                         "summary": bounded,
@@ -941,5 +1058,42 @@ mod tests {
 
         assert_eq!(agent.role_profile_ref.content_hash.len(), 64);
         assert!(persistent_agent_registry::validate_agent(&agent).is_ok());
+    }
+
+    #[test]
+    fn hive_agent_session_is_stable_per_project_and_role() {
+        let first = hive_agent_session_id("project-a", "researcher");
+        assert_eq!(first, hive_agent_session_id("project-a", "researcher"));
+        assert_ne!(first, hive_agent_session_id("project-a", "architect"));
+        assert_ne!(first, hive_agent_session_id("project-b", "researcher"));
+        assert!(first.starts_with("hive-agent-"));
+        assert!(first.len() <= 128);
+    }
+
+    #[test]
+    fn hive_agent_project_key_normalizes_paths_and_prefers_project_id() {
+        let windows = std::path::Path::new("C:\\GitHub\\TrayCharge");
+        let posix = std::path::Path::new("C:/github/TrayCharge");
+        assert_eq!(
+            hive_agent_project_key(None, Some(windows), posix),
+            hive_agent_project_key(None, Some(posix), windows)
+        );
+        assert_eq!(
+            hive_agent_project_key(Some("Project-ID"), Some(windows), posix),
+            "project-id"
+        );
+    }
+
+    #[test]
+    fn default_hive_agent_name_is_stable_for_the_session() {
+        let session = hive_agent_session_id("project-a", "researcher");
+        assert_eq!(
+            resolve_agent_display_name(None, "researcher", &session),
+            resolve_agent_display_name(None, "researcher", &session)
+        );
+        assert_ne!(
+            resolve_agent_display_name(None, "researcher", &session),
+            resolve_agent_display_name(None, "researcher", "other-session")
+        );
     }
 }

@@ -1725,6 +1725,8 @@ impl ToolAgent {
             inherited_permission_session_id: _,
             child_plan_summary,
             hive_project_id,
+            context_session_id,
+            stabilized_tool_catalog,
         } = execution_context;
         let session_route_pin = if let Some(binding) = session_binding.as_ref() {
             self.gateway
@@ -1767,6 +1769,7 @@ impl ToolAgent {
             .to_owned();
         let is_hive_queen = hive_world && agent_depth == 0 && child_role.is_none();
         let task_id = task_id.into();
+        let context_session_id = context_session_id.unwrap_or_else(|| task_id.clone());
         let prompt = prompt.into();
         let explicit_user_push_request = prompt_explicitly_requests_git_push(&prompt);
         let explicit_user_forbids_push = prompt_explicitly_forbids_git_push(&prompt);
@@ -2093,7 +2096,7 @@ impl ToolAgent {
                 && name.starts_with(evohime_tool_runtime::self_development::TOOL_PREFIX);
             if tool_preflight_can_be_offered(
                 decision,
-                mutation_intent || self_development_tool_is_requested,
+                mutation_intent || self_development_tool_is_requested || stabilized_tool_catalog,
             ) {
                 if let Some(manifest) = self.tools.manifest_for(name) {
                     authorized_manifests.push(manifest);
@@ -2121,11 +2124,22 @@ impl ToolAgent {
             )
             .map_err(|error| AgentRunError::Internal(error.to_string()))?
         };
-        let mut selected = selection
-            .selected_ids
-            .iter()
-            .filter_map(|id| self.tools.manifest_for(id))
-            .collect::<Vec<_>>();
+        let mut selected = if stabilized_tool_catalog {
+            // A delegated Hive role agent keeps one session per project. Its
+            // system prompt and tool schemas must not change with the wording
+            // of each task, otherwise the provider cache prefix is invalidated
+            // on every delegation. The role allowlist already bounds authority,
+            // and every manifest here passed the same permission preflight.
+            let mut manifests = authorized_manifests.clone();
+            manifests.sort_by(|left, right| left.tool_id.cmp(&right.tool_id));
+            manifests
+        } else {
+            selection
+                .selected_ids
+                .iter()
+                .filter_map(|id| self.tools.manifest_for(id))
+                .collect::<Vec<_>>()
+        };
         // A lexical top-N must never remove the only tool that can perform a
         // required mutation, verification or commit. In full access the model
         // also keeps the agent working set, so the composer choice is not
@@ -2190,11 +2204,17 @@ impl ToolAgent {
         if parent_skill_tools.contains("bash") || parent_skill_tools.contains("shell") {
             parent_skill_capabilities.insert("shell.exec".to_string());
         }
-        let discovered_skills = skill_registry.discover_model_skills(
-            &prompt,
-            &parent_skill_capabilities,
-            crate::skill_registry::MAX_MODEL_SKILLS,
-        );
+        let discovered_skills = if stabilized_tool_catalog {
+            // Keep the delegated agent prompt stable for the whole session.
+            // Child role allowlists do not grant skill tools by default.
+            Vec::new()
+        } else {
+            skill_registry.discover_model_skills(
+                &prompt,
+                &parent_skill_capabilities,
+                crate::skill_registry::MAX_MODEL_SKILLS,
+            )
+        };
         required_ids.extend_from_slice(&["tool_search", "tool_describe"]);
         if !discovered_skills.is_empty() {
             required_ids.push(evohime_tool_runtime::SKILL_LOAD_NAME);
@@ -2254,6 +2274,8 @@ impl ToolAgent {
                 "fallback": selection.fallback,
                 "cache_key": selection.cache_key,
                 "cache_hit": selection_cache_hit,
+                "stabilized": stabilized_tool_catalog,
+                "context_session_id": &context_session_id,
                 "registry_hash": projection.registry_hash,
                 "policy_hash": projection.policy_hash,
                 "grant_hash": projection.grant_hash
@@ -2871,7 +2893,6 @@ impl ToolAgent {
         if !context_overrides.is_empty() {
             context_runtime.set_model_context_overrides(context_overrides);
         }
-        let context_session_id = task_id.clone();
         // План 01.2: после restart в рабочий контекст возвращаются только
         // `confirmed` записи; остальные изолируются в recovery view с
         // пониженным приоритетом и удаляются по policy.

@@ -30,6 +30,54 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn hive_agent_session_reuses_history_across_turns() {
+        let directory = tempfile::tempdir().expect("temp dir");
+        let journal =
+            EventJournal::open(directory.path().join("hive-agent-session.db")).expect("journal");
+        let session = "hive-agent-session";
+        journal
+            .accept_hive_agent_turn(session, "workspace-1", "turn-1", "first prompt")
+            .await
+            .expect("first turn is accepted");
+        journal
+            .append_hive_agent_result(session, "workspace-1", "turn-1", "first answer")
+            .await
+            .expect("first answer is stored");
+
+        let first = journal
+            .hive_agent_history(session)
+            .await
+            .expect("first history");
+        assert_eq!(first.len(), 2);
+        assert_eq!(first[0].role, ChatRole::User);
+        assert_eq!(first[0].content, "first prompt");
+        assert_eq!(first[1].role, ChatRole::Assistant);
+        assert_eq!(first[1].content, "first answer");
+
+        journal
+            .accept_hive_agent_turn(session, "workspace-1", "turn-2", "second prompt")
+            .await
+            .expect("second turn is accepted");
+        journal
+            .append_hive_agent_result(session, "workspace-1", "turn-2", "second answer")
+            .await
+            .expect("second answer is stored");
+
+        let second = journal
+            .hive_agent_history(session)
+            .await
+            .expect("second history");
+        assert_eq!(second.len(), 4);
+        assert_eq!(second[2].content, "second prompt");
+        assert_eq!(second[3].content, "second answer");
+        assert!(journal
+            .hive_agent_history("another-hive-agent-session")
+            .await
+            .expect("empty history")
+            .is_empty());
+    }
+
+    #[tokio::test]
     async fn codex_cli_stream_keeps_output_bounded_before_process_exit() {
         let (events, mut received) = tokio::sync::mpsc::channel(1024);
         let events = EventSink::new(events);

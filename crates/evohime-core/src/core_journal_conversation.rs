@@ -69,6 +69,116 @@ impl EventJournal {
         Ok((acceptance, delivery_sequence))
     }
 
+    /// Loads bounded prior messages of a stable Hive role-agent session.
+    ///
+    /// The session is project- and role-scoped, not task-scoped: every
+    /// delegation of the same role sees the finalized prompts and answers of
+    /// the previous delegations instead of starting from an empty history.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StorageError`] when the conversation history cannot be read.
+    pub async fn hive_agent_history(
+        &self,
+        conversation_id: &str,
+    ) -> Result<Vec<evohime_model_gateway::providers::ChatMessage>, StorageError> {
+        match self
+            .model_conversation_history_before(conversation_id, u64::MAX)
+            .await
+        {
+            Ok(history) => Ok(history),
+            Err(StorageError::ConversationEventLog(
+                evohime_local_storage::domains::audit::ConversationStoreError::ConversationNotFound,
+            )) => Ok(Vec::new()),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Stores the current prompt of a Hive role-agent session.
+    ///
+    /// The turn id is intentionally separate from the delegated task id so
+    /// child tool streams are not projected into the role conversation. Only
+    /// the prompt and the final answer become durable model history.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StorageError`] when the message cannot be accepted.
+    pub async fn accept_hive_agent_turn(
+        &self,
+        conversation_id: &str,
+        workspace_id: &str,
+        turn_id: &str,
+        content: &str,
+    ) -> Result<(), StorageError> {
+        use sha2::{Digest, Sha256};
+
+        let draft = crate::conversation_event_log::user_message_draft(content)
+            .map_err(|error| StorageError::InvalidInput(error.to_string()))?;
+        let content_hash = hex::encode(Sha256::digest(content.as_bytes()));
+        let database = self.database.lock().await;
+        evohime_local_storage::domains::audit::accept_message(
+            database.connection(),
+            evohime_local_storage::domains::audit::AcceptMessageInput {
+                conversation_id,
+                workspace_id,
+                task_id: turn_id,
+                client_message_id: turn_id,
+                authoritative_payload: &draft.authoritative_payload,
+                renderer_payload: &draft.renderer_payload,
+                content_hash: &content_hash,
+                timestamp_ms: task_memory::now_millis() as i64,
+            },
+        )?;
+        Ok(())
+    }
+
+    /// Stores the final answer of a Hive role-agent session.
+    ///
+    /// The assistant message is the prefix that the next delegation of the same
+    /// role can reuse through the provider prompt cache.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StorageError`] when the answer cannot be persisted.
+    pub async fn append_hive_agent_result(
+        &self,
+        conversation_id: &str,
+        workspace_id: &str,
+        turn_id: &str,
+        content: &str,
+    ) -> Result<(), StorageError> {
+        if content.trim().is_empty() {
+            return Ok(());
+        }
+        let payload = serde_json::to_vec(&serde_json::json!({"final_message": content}))?;
+        let drafts = crate::conversation_event_log::project_core_event("task.completed", &payload)
+            .map_err(|error| StorageError::InvalidInput(error.to_string()))?;
+        let database = self.database.lock().await;
+        for draft in drafts {
+            evohime_local_storage::domains::audit::append_event(
+                database.connection(),
+                evohime_local_storage::domains::audit::NewConversationEvent {
+                    conversation_id,
+                    workspace_id,
+                    kind: &draft.kind,
+                    category: &draft.category,
+                    authoritative_payload: &draft.authoritative_payload,
+                    renderer_payload: &draft.renderer_payload,
+                    correlation_id: Some(turn_id),
+                    causation_id: None,
+                    task_id: Some(turn_id),
+                    run_id: None,
+                    turn_id: Some(turn_id),
+                    client_message_id: None,
+                    persistence_class: &draft.persistence_class,
+                    sensitivity: &draft.sensitivity,
+                    timestamp_ms: task_memory::now_millis() as i64,
+                },
+            )?;
+        }
+        Ok(())
+    }
+
     /// Reads a bounded page of conversation events newer than a sequence.
     ///
     /// The page is ordered by event sequence and uses a dedicated read-database
