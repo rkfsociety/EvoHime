@@ -468,7 +468,7 @@ fn resolve_agent_display_name(requested: Option<&str>, role: &str) -> String {
         compact.extend(label.chars().take(label_budget));
     }
     let compact = compact
-        .trim_end_matches(|character| matches!(character, '-' | '—' | ':' | ';' | ',' | '·' | ' '));
+        .trim_end_matches(['-', '—', ':', ';', ',', '·', ' ']);
     compact.to_owned()
 }
 

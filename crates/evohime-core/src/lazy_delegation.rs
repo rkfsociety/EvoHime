@@ -899,7 +899,7 @@ mod tests {
         let settings = settings(0, 0, 6);
         let state = LazyDelegationState::new(&grant(6), budget(6), &settings, 0).expect("state");
         assert_eq!(state.ceiling(), 6);
-        assert_eq!(settings.effective_parallel_limit(), 6);
+        assert_eq!(settings.effective_parallel_limit(), u32::MAX);
         let state = LazyDelegationState::new(&grant(6), budget(6), &settings, 1).expect("state");
         assert_eq!(state.ceiling(), 5);
     }

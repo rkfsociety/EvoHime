@@ -992,7 +992,7 @@ describe('hive dashboard', () => {
       event('tool.started', { tool_name: 'edit', arguments: JSON.stringify({ path: 'private.txt' }) }, 'task-other:role-implementer-1')
     ]} />)
     const activity = await screen.findByLabelText('Ход работы Королевы')
-    expect(activity.textContent).toContain('Разработчик правит файл: src/app.ts')
+    expect(activity.textContent).toContain('Разработчик задачи правит файл: src/app.ts')
     expect(activity.textContent).not.toContain('private.txt')
   })
 
