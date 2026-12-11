@@ -131,6 +131,7 @@ const FALLBACK_SOURCE_DIR_NAMES: &[&str] = &[
 
 /// Upper bound applied to every free-form string field of the schema.
 const MAX_SCHEMA_STRING_CHARS: usize = 128;
+pub(crate) const MAX_OBJECTIVE_CHARS: usize = 1024;
 
 /// Deterministic FNV-1a 128-bit hash (no external crypto crates).
 pub fn fnv1a_128(bytes: &[u8]) -> u128 {
@@ -511,10 +512,20 @@ pub struct HiveCityBlueprintEdge {
 
 /// Extracts and validates the explicit blueprint block in a completed Survey.
 pub fn parse_hive_city_blueprint(summary: &str) -> Option<HiveCityBlueprint> {
+    checked_city_blueprint(summary).ok()
+}
+
+pub(crate) fn checked_city_blueprint(summary: &str) -> Result<HiveCityBlueprint, String> {
     const OPEN: &str = "<hive_city_blueprint>";
     const CLOSE: &str = "</hive_city_blueprint>";
-    let start = summary.find(OPEN)?.saturating_add(OPEN.len());
-    let end = summary[start..].find(CLOSE)?.saturating_add(start);
+    let start = summary
+        .find(OPEN)
+        .ok_or("missing blueprint opening tag")?
+        .saturating_add(OPEN.len());
+    let end = summary[start..]
+        .find(CLOSE)
+        .ok_or("missing blueprint closing tag")?
+        .saturating_add(start);
     let encoded = summary[start..end].trim();
     let unfenced = encoded
         .strip_prefix("```json")
@@ -523,8 +534,15 @@ pub fn parse_hive_city_blueprint(summary: &str) -> Option<HiveCityBlueprint> {
         .unwrap_or(encoded)
         .trim();
     let json = unfenced.strip_suffix("```").unwrap_or(unfenced).trim();
-    let blueprint: HiveCityBlueprint = serde_json::from_str(json).ok()?;
-    validate_hive_city_blueprint_shape(&blueprint).then_some(blueprint)
+    let blueprint: HiveCityBlueprint = serde_json::from_str(json).map_err(|error| {
+        format!(
+            "invalid blueprint JSON or schema at line {}, column {}",
+            error.line(),
+            error.column()
+        )
+    })?;
+    validate_hive_city_blueprint_shape(&blueprint)?;
+    Ok(blueprint)
 }
 
 /// File statistics for one module selected by the AI-authored city blueprint.
@@ -557,7 +575,7 @@ pub fn inspect_hive_city_blueprint(
     checkout_root: &Path,
     blueprint: &HiveCityBlueprint,
 ) -> Option<HiveCityBlueprintInventory> {
-    if !validate_hive_city_blueprint_shape(blueprint) {
+    if validate_hive_city_blueprint_shape(blueprint).is_err() {
         return None;
     }
     let root = fs::canonicalize(checkout_root).ok()?;
@@ -649,7 +667,7 @@ pub fn inspect_hive_city_blueprint(
     })
 }
 
-fn validate_hive_city_blueprint_shape(blueprint: &HiveCityBlueprint) -> bool {
+fn validate_hive_city_blueprint_shape(blueprint: &HiveCityBlueprint) -> Result<(), String> {
     if blueprint.schema_version != 2
         || blueprint.modules.is_empty()
         || blueprint.modules.len() > MAX_BUILDINGS_PER_ISLAND
@@ -659,7 +677,7 @@ fn validate_hive_city_blueprint_shape(blueprint: &HiveCityBlueprint) -> bool {
         || blueprint.worker_groups.len() > MAX_AI_WORKER_GROUPS
         || blueprint.edges.len() > MAX_EDGES_PER_ISLAND
     {
-        return false;
+        return Err("invalid blueprint version or collection size".to_owned());
     }
     let mut module_paths = BTreeSet::new();
     let mut sector_ids = BTreeSet::new();
@@ -673,12 +691,12 @@ fn validate_hive_city_blueprint_shape(blueprint: &HiveCityBlueprint) -> bool {
             || sector.accent_hue > 359
             || !sector_ids.insert(sector.id.as_str())
         {
-            return false;
+            return Err("invalid or duplicate sector".to_owned());
         }
     }
     for module in &blueprint.modules {
         let Some(path) = normalized_blueprint_path(&module.path) else {
-            return false;
+            return Err("invalid module path".to_owned());
         };
         if !valid_blueprint_label(&module.name)
             || !valid_blueprint_label(&module.kind)
@@ -686,19 +704,19 @@ fn validate_hive_city_blueprint_shape(blueprint: &HiveCityBlueprint) -> bool {
             || !sector_ids.contains(module.sector_id.as_str())
             || !module_paths.insert(path)
         {
-            return false;
+            return Err("invalid module metadata, sector or duplicate path".to_owned());
         }
         used_sector_ids.insert(module.sector_id.as_str());
     }
     if sector_ids.iter().any(|id| !used_sector_ids.contains(id)) {
-        return false;
+        return Err("unused sector".to_owned());
     }
     for edge in &blueprint.edges {
         let (Some(from), Some(to)) = (
             normalized_blueprint_path(&edge.from),
             normalized_blueprint_path(&edge.to),
         ) else {
-            return false;
+            return Err("invalid edge path".to_owned());
         };
         if from == to
             || !module_paths.contains(&from)
@@ -706,13 +724,15 @@ fn validate_hive_city_blueprint_shape(blueprint: &HiveCityBlueprint) -> bool {
             || !valid_blueprint_label(&edge.kind)
             || !edge_keys.insert((from, to, edge.kind.clone()))
         {
-            return false;
+            return Err("invalid or duplicate edge".to_owned());
         }
     }
-    for group in &blueprint.worker_groups {
+    for (index, group) in blueprint.worker_groups.iter().enumerate() {
+        if !valid_blueprint_text(&group.objective, MAX_OBJECTIVE_CHARS) {
+            return Err(format!("worker_groups[{index}].objective must contain 1..={MAX_OBJECTIVE_CHARS} characters without controls (chars={})", group.objective.chars().count()));
+        }
         if !valid_role_id(&group.role_id)
             || !valid_blueprint_label(&group.label)
-            || !valid_blueprint_label(&group.objective)
             || group.capacity == 0
             || group.capacity > MAX_AI_WORKER_GROUP_CAPACITY
             || group.module_paths.is_empty()
@@ -723,10 +743,10 @@ fn validate_hive_city_blueprint_shape(blueprint: &HiveCityBlueprint) -> bool {
                     .is_none_or(|normalized| !module_paths.contains(&normalized))
             })
         {
-            return false;
+            return Err("invalid worker group metadata, capacity or module reference".to_owned());
         }
     }
-    true
+    Ok(())
 }
 
 fn valid_blueprint_id(value: &str) -> bool {
@@ -742,8 +762,12 @@ fn valid_role_id(value: &str) -> bool {
 }
 
 fn valid_blueprint_label(value: &str) -> bool {
+    valid_blueprint_text(value, MAX_SCHEMA_STRING_CHARS)
+}
+
+fn valid_blueprint_text(value: &str, limit: usize) -> bool {
     !value.trim().is_empty()
-        && value.chars().count() <= MAX_SCHEMA_STRING_CHARS
+        && value.chars().count() <= limit
         && !value.chars().any(char::is_control)
 }
 

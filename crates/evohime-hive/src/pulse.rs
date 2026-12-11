@@ -1358,6 +1358,21 @@ pub(crate) struct JournalObservationProbe {
     first_scan: AtomicBool,
     observation_cursor: std::sync::atomic::AtomicUsize,
     project_backoffs: std::sync::Mutex<HashMap<String, (u32, i64)>>,
+    survey_backoffs: std::sync::Mutex<HashMap<String, (u32, i64)>>,
+}
+
+fn defer_project(backoffs: &mut HashMap<String, (u32, i64)>, key: &str, now_ms: i64) {
+    let failures = backoffs
+        .get(key)
+        .map(|(count, _)| count.saturating_add(1))
+        .unwrap_or(1);
+    let delay_secs = (60_i64)
+        .saturating_mul(1_i64 << failures.saturating_sub(1).min(6))
+        .min(3_600);
+    backoffs.insert(
+        key.to_owned(),
+        (failures, now_ms.saturating_add(delay_secs * 1_000)),
+    );
 }
 
 impl JournalObservationProbe {
@@ -1379,6 +1394,7 @@ impl JournalObservationProbe {
             first_scan: AtomicBool::new(true),
             observation_cursor: std::sync::atomic::AtomicUsize::new(0),
             project_backoffs: std::sync::Mutex::new(HashMap::new()),
+            survey_backoffs: std::sync::Mutex::new(HashMap::new()),
         }
     }
 
@@ -1402,6 +1418,7 @@ impl JournalObservationProbe {
     fn reconcile_pending_evolutions(
         &self,
         records: &[HiveEventRecord],
+        now_ms: i64,
     ) -> (Option<CompletedSurvey>, Option<String>) {
         let mut pending = self
             .pending_evolutions
@@ -1414,39 +1431,56 @@ impl JournalObservationProbe {
         let mut completed_survey = None;
         let mut survey_rejection = None;
         for entry in pending.drain(..) {
-            match evolution_task_outcome(records, &entry.task_id) {
+            let outcome = evolution_task_outcome(records, &entry.task_id);
+            if entry.kind == PendingEvolutionKind::Survey && outcome.is_some() {
+                if let Some(path) = entry.workspace.as_deref() {
+                    let mut backoffs = self
+                        .survey_backoffs
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if matches!(&outcome, Some(EvolutionOutcome::Failed(_))) {
+                        defer_project(&mut backoffs, path, now_ms);
+                    } else {
+                        backoffs.remove(path);
+                    }
+                }
+            }
+            match outcome {
                 Some(EvolutionOutcome::Succeeded) => {
                     if entry.kind == PendingEvolutionKind::Survey {
                         let summary = survey_summary_for_task(records, &entry.task_id);
-                        if is_valid_survey_summary(&summary) {
-                            if let (Some(workspace), Some(fingerprint)) =
-                                (entry.workspace.clone(), entry.fingerprint.clone())
-                            {
-                                completed_survey = Some(CompletedSurvey {
-                                    project_id: entry.project_id.clone(),
-                                    workspace,
-                                    fingerprint,
-                                    summary,
-                                });
-                            } else {
+                        match check_survey_summary(&summary) {
+                            Ok(()) => {
+                                if let (Some(workspace), Some(fingerprint)) =
+                                    (entry.workspace.clone(), entry.fingerprint.clone())
+                                {
+                                    completed_survey = Some(CompletedSurvey {
+                                        project_id: entry.project_id.clone(),
+                                        workspace,
+                                        fingerprint,
+                                        summary,
+                                    });
+                                } else {
+                                    survey_rejection = Some(format!(
+                                        "completed Survey {} has no workspace or fingerprint",
+                                        entry.task_id
+                                    ));
+                                }
+                            }
+                            Err(reason) => {
+                                let summary_chars = summary.chars().count();
+                                let has_blueprint = summary.contains("<hive_city_blueprint>");
                                 survey_rejection = Some(format!(
-                                    "completed Survey {} has no workspace or fingerprint",
+                                    "completed Survey {} rejected: {reason} (chars={summary_chars}, has_blueprint={has_blueprint})",
                                     entry.task_id
                                 ));
+                                tracing::warn!(
+                                    task_id = %entry.task_id,
+                                    summary_chars,
+                                    has_blueprint,
+                                    "ignoring invalid or refusal project survey summary"
+                                );
                             }
-                        } else {
-                            let summary_chars = summary.chars().count();
-                            let has_blueprint = summary.contains("<hive_city_blueprint>");
-                            survey_rejection = Some(format!(
-                                "completed Survey {} has no valid city blueprint (chars={summary_chars}, has_blueprint={has_blueprint})",
-                                entry.task_id
-                            ));
-                            tracing::warn!(
-                                task_id = %entry.task_id,
-                                summary_chars,
-                                has_blueprint,
-                                "ignoring invalid or refusal project survey summary"
-                            );
                         }
                     }
                     // A completed work task usually marks its roadmap item as `[x]`;
@@ -1490,7 +1524,7 @@ impl JournalObservationProbe {
                             }
                         }
                     }
-                    // A failed survey is retried next cycle.
+                    // Failed surveys wait for the per-project retry deadline.
                 }
                 None => {
                     still_pending.push(entry);
@@ -1527,6 +1561,10 @@ impl JournalObservationProbe {
             .project_backoffs
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let surveys = self
+            .survey_backoffs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         for offset in 0..len {
             let idx = (start + offset) % len;
             let project = candidates[idx];
@@ -1543,20 +1581,16 @@ impl JournalObservationProbe {
                 }
             }
             if !Path::new(&project.path).is_dir() {
-                let failures = backoffs
-                    .get(&project.project_id)
-                    .map(|(count, _)| count.saturating_add(1))
-                    .unwrap_or(1);
-                let delay_secs = (60_i64)
-                    .saturating_mul(1_i64 << failures.saturating_sub(1).min(6))
-                    .min(3_600);
-                backoffs.insert(
-                    project.project_id.clone(),
-                    (failures, now_ms.saturating_add(delay_secs * 1_000)),
-                );
+                defer_project(&mut backoffs, &project.project_id, now_ms);
                 continue;
             }
             backoffs.remove(&project.project_id);
+            if surveys
+                .get(&project.path)
+                .is_some_and(|(_, until)| now_ms < *until)
+            {
+                continue;
+            }
             self.observation_cursor
                 .store((idx + 1) % len, std::sync::atomic::Ordering::Relaxed);
             return Some(project.clone());
@@ -1879,7 +1913,7 @@ impl ObservationProbe for JournalObservationProbe {
             );
             let in_flight = self.reconcile_pending_recoveries(&records);
             let (completed_survey, mut survey_rejection) =
-                self.reconcile_pending_evolutions(&records);
+                self.reconcile_pending_evolutions(&records, now_ms);
             let failed_workers = self.new_failures(&projections, &in_flight);
             let failed_worker_contexts =
                 build_failed_worker_contexts(&failed_workers, &projections, &records);
@@ -2660,12 +2694,13 @@ fn initial_survey_prompt(previous_summary: Option<&str>) -> String {
         })
         .unwrap_or_default();
     let header = evohime_hive_contract::pulse_boundary::SURVEY_PROMPT_HEADER;
+    let objective_limit = crate::city_map::MAX_OBJECTIVE_CHARS;
     format!(
         "{header}\n\n\
          Изучи проект и построй город Улья, не выполняя работу по улучшению продукта:\n\
          1. В первом ответе вызови `hive_delegate_agent` дважды параллельно с ролью `researcher` и разными именами. Один исследователь проверяет структуру, ключевые файлы и границы модулей, второй — правила проекта, планы и историю Git. При обновлении оба проверяют только изменения. После получения отчётов передай встроенному `architect` отдельную задачу на проектирование карты города по найденным фактам. В вызове `hive_delegate_agent` для архитектора укажи `max_steps: 8`, чтобы он успел свести отчёты и проверить корни модулей. Архитектор выбирает реальные границы модулей, имена и типы зданий, порядок и подтверждённые связи; не копирует список каталогов без анализа.\n\
-         2. Передай архитектору контракт результата: один блок `<hive_city_blueprint>...</hive_city_blueprint>` с JSON без Markdown-ограждений: `schema_version: 2`, `modules: [{{path, name, kind, sector_id, language}}]`, `sectors: [{{id, label, accent_hue}}]`, `worker_groups: [{{role_id, label, objective, module_paths, capacity}}]`, `edges: [{{from, to, kind}}]`. Архитектор сам выбирает полезные для этого проекта виды модулей, визуальные районы, связи и специализации рабочих; не ограничивай его заранее заданным каталогом типов или ролей. `role_id` — короткий slug из строчных латинских букв, цифр, `_` и `-`; `accent_hue` — число от 0 до 359; `capacity` — желаемое число параллельных работников. В `sector_id` укажи район каждого модуля; в `module_paths` каждой рабочей группы перечисли точные пути модулей, за которые она отвечает. Попроси использовать только существующие корни и подтверждённые связи. Не выдумывай пути и связи. Если надёжные границы модулей определить нельзя, не создавай блок.\n\
-         3. Сама оцени предложение архитектора по отчётам исследователей и утверди итоговую карту. Не завершай Survey без блока карты, если исследовательские отчёты и манифесты содержат подтверждённые корни модулей. Каждый `modules[].path` обязан указывать на существующий каталог проекта, а не на файл; для исходников, лежащих прямо в корне, используй каталог `.`. Для остальных модулей перечисляй только существующие каталоги.\n\
+         2. Передай архитектору контракт результата: один блок `<hive_city_blueprint>...</hive_city_blueprint>` с JSON без Markdown-ограждений: `schema_version: 2`, `modules: [{{path, name, kind, sector_id, language}}]`, `sectors: [{{id, label, accent_hue}}]`, `worker_groups: [{{role_id, label, objective, module_paths, capacity}}]`, `edges: [{{from, to, kind}}]`. Архитектор сам выбирает полезные для этого проекта виды модулей, визуальные районы, связи и специализации рабочих; не ограничивай его заранее заданным каталогом типов или ролей. `role_id` — короткий slug из строчных латинских букв, цифр, `_` и `-`; `accent_hue` — число от 0 до 359; `capacity` — желаемое число параллельных работников. В `sector_id` укажи район каждого модуля; в `module_paths` каждой рабочей группы перечисли точные пути модулей, за которые она отвечает. Передай архитектору ограничения: objective до {objective_limit} символов, названия и подписи до 128 символов, без управляющих символов. Попроси использовать только существующие корни и подтверждённые связи. Не выдумывай пути и связи. Если надёжные границы модулей определить нельзя, не создавай блок.\n\
+         3. Включи в финальный ответ сам блок карты ровно один раз, без упоминания тегов в пояснениях. Сама оцени предложение архитектора по отчётам исследователей и утверди итоговую карту. Не завершай Survey без блока карты, если исследовательские отчёты и манифесты содержат подтверждённые корни модулей. Каждый `modules[].path` обязан указывать на существующий каталог проекта, а не на файл; для исходников, лежащих прямо в корне, используй каталог `.`. Для остальных модулей перечисляй только существующие каталоги.\n\
          4. Делегируй только `researcher` и `architect`. Не запускай `planner`, `implementer`, `tester`, `reviewer` или `releaser`, не вызывай инструмент `goal_create` и не продолжай в автономное улучшение проекта. Не меняй файлы, не запускай команды и тесты, не создавай коммиты и не используй инструменты изменения состояния.\n\
          5. Верни краткий отчёт о проекте, текущем состоянии и рисках. Это конкретное исследование с результатом в виде карты, а не задача на изменение кода; отсутствие изменений и коммита ожидаемо. Не проси уточнить, что менять, и не завершай ответ сообщением об отсутствии коммита. Город строится по утверждённому JSON-блоку, а статистика и привязка файлов проверяются локальным сканером. Если достоверные границы модулей определить нельзя, объясни это в отчёте; не заменяй результат отчётом о тестировании, коммите или релизе.\n\n\
          {previous}"
@@ -2720,18 +2755,25 @@ fn proactive_evolution_prompt_with_pending(
 }
 
 fn is_valid_survey_summary(summary: &str) -> bool {
+    check_survey_summary(summary).is_ok()
+}
+
+fn check_survey_summary(summary: &str) -> Result<(), String> {
     let trimmed = summary.trim();
     if trimmed.is_empty() || trimmed == "Изучение завершено без текстового отчёта."
     {
-        return false;
+        return Err("empty survey".to_owned());
     }
     let lower = trimmed.to_ascii_lowercase();
-    !(trimmed.starts_with("SKIP")
+    if trimmed.starts_with("SKIP")
         || trimmed.starts_with("FAILED")
         || lower.contains("исходная задача прямо запрещала изменения и коммиты")
         || lower.contains("конкретную правку ты не указал")
-        || lower.contains("подтверди, что теперь нужно отступить от read-only"))
-        && crate::city_map::parse_hive_city_blueprint(trimmed).is_some()
+        || lower.contains("подтверди, что теперь нужно отступить от read-only")
+    {
+        return Err("survey skipped or refused".to_owned());
+    }
+    crate::city_map::checked_city_blueprint(trimmed).map(|_| ())
 }
 
 fn survey_summary_for_task(records: &[HiveEventRecord], task_id: &str) -> String {
@@ -3933,6 +3975,49 @@ mod tests {
         assert!(prompt_with_pending.contains("hive-eva-pulse-prev"));
     }
 
+    #[test]
+    fn survey_failure_defers_project_with_exponential_backoff() {
+        let dir = tempfile::tempdir().expect("workspace");
+        let path = dir.path().to_string_lossy().into_owned();
+        let mut settings = HiveSettings::default();
+        let path = settings
+            .register_project(
+                &path,
+                Some("retry"),
+                HiveProjectPermissions {
+                    allow_autonomous_pulse: true,
+                    ..HiveProjectPermissions::default()
+                },
+            )
+            .expect("register")
+            .path
+            .clone();
+        let journal = Arc::new(MockJournal::default());
+        let probe = JournalObservationProbe::new(
+            journal.clone(),
+            None,
+            Arc::new(MockWorkspaceProvider::default()),
+        );
+        for (id, now, delay) in [("first", 0, 60_000), ("second", 60_000, 120_000)] {
+            probe.mark_initial_survey_dispatched(id, Some(&path), Some("rev"));
+            journal.record_event(
+                "task.failed",
+                id,
+                serde_json::json!({
+                    "task_id": id, "error_code":"provider_unavailable", "http_status":503
+                }),
+            );
+            let _ =
+                probe.reconcile_pending_evolutions(&journal.events.lock().expect("events"), now);
+            assert!(probe
+                .select_next_autonomous_project(&settings, now + delay - 1)
+                .is_none());
+            assert!(probe
+                .select_next_autonomous_project(&settings, now + delay)
+                .is_some());
+        }
+    }
+
     #[tokio::test]
     async fn survey_is_persisted_and_reused_until_project_changes() {
         let directory = tempfile::tempdir().expect("temp dir");
@@ -3978,6 +4063,8 @@ mod tests {
             .expect("project fingerprint");
         let survey_summary = "Карта проекта\n<hive_city_blueprint>{\"schema_version\":2,\"modules\":[{\"path\":\".\",\"name\":\"Приложение\",\"kind\":\"service\",\"sector_id\":\"app\",\"language\":\"rust\"}],\"sectors\":[{\"id\":\"app\",\"label\":\"Приложение\",\"accent_hue\":210}],\"worker_groups\":[{\"role_id\":\"app_builder\",\"label\":\"Разработка приложения\",\"objective\":\"Разрабатывать приложение\",\"module_paths\":[\".\"],\"capacity\":1}],\"edges\":[]}</hive_city_blueprint>";
 
+        let long_summary = survey_summary.replace("Разрабатывать приложение", &"я".repeat(340));
+        let survey_summary = long_summary.as_str();
         probe.mark_initial_survey_dispatched("survey-task", Some(&repo_path), Some(&fingerprint));
         journal.record_event(
             "task.completed",
@@ -4380,6 +4467,7 @@ mod tests {
         assert!(prompt.contains("max_steps: 8"));
         assert!(prompt.contains("schema_version: 2"));
         assert!(prompt.contains("worker_groups"));
+        assert!(prompt.contains("objective до 1024"));
         assert!(prompt.contains("module_paths"));
         assert!(!prompt.contains("Допустимые `kind`"));
         assert!(prompt.contains("Не завершай Survey без блока карты"));
@@ -4400,6 +4488,23 @@ mod tests {
     fn survey_summary_requires_a_valid_city_blueprint() {
         let valid = "Обзор проекта.\n<hive_city_blueprint>{\"schema_version\":2,\"modules\":[{\"path\":\".\",\"name\":\"Приложение\",\"kind\":\"service\",\"sector_id\":\"app\",\"language\":\"rust\"}],\"sectors\":[{\"id\":\"app\",\"label\":\"Приложение\",\"accent_hue\":210}],\"worker_groups\":[{\"role_id\":\"app_builder\",\"label\":\"Разработка приложения\",\"objective\":\"Разрабатывать приложение\",\"module_paths\":[\".\"],\"capacity\":1}],\"edges\":[]}</hive_city_blueprint>";
         assert!(is_valid_survey_summary(valid));
+        let with_objective = |value: &str| valid.replace("Разрабатывать приложение", value);
+        let limit = "я".repeat(1024);
+        assert!(is_valid_survey_summary(&with_objective(&limit)));
+        let error = check_survey_summary(&with_objective(&"я".repeat(1025))).expect_err("too long");
+        assert!(error.contains("worker_groups[0].objective"));
+        assert!(error.contains("1025"));
+        assert!(!is_valid_survey_summary(&with_objective(" ")));
+        assert!(!is_valid_survey_summary(&with_objective(
+            r"one
+two"
+        )));
+        assert!(!is_valid_survey_summary(
+            &valid.replace("Разработка приложения", &"я".repeat(129))
+        ));
+        assert!(check_survey_summary("<hive_city_blueprint>")
+            .expect_err("unfinished")
+            .contains("closing tag"));
         assert!(!is_valid_survey_summary(
             "Коммит не создан: рабочее дерево чистое, изменений для коммита нет."
         ));
