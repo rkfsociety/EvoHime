@@ -8,6 +8,17 @@
 ## Основание checkout
 Уже существуют Persistent Agent Organization Registry (schema 92), Agent Role Profiles/Team SOP и immutable TeamSession snapshots, Causal Collaboration Bus, child handoff, Context Namespace, Memory Views & Adaptive Recall, conversation/event history, durable background execution и workflow runtime. План использует их как источники истины. Он не создаёт второй team registry, collaboration bus, memory/session store, scheduler или tool dispatcher.
 
+## Реализованная часть и ближайшая проверка
+
+В `core_agent_execution.rs` повторное чтение уже покрытого диапазона может
+вернуть указатель на предыдущий результат (`read_coverage_no_progress`).
+Сам вызов модели по-прежнему расходует шаг.
+Если на финальном шаге остались невыполненные требования к результату или
+остановился шаг его выдачи, Core задаёт `terminal_status=budget_exhausted`
+при прямой отправке `TaskCompleted`. Журнал и IPC учитывают это поле.
+Остаётся проверить отложенное завершение, счётчики, отображение причины в UI
+и воспроизвести прогон ниже. Координация и поиск по сессиям остаются в плане.
+
 ## Trace evidence 2026-11-17
 Наблюдаемый прогон (`deepseek-flash`, workspace `D:\github\EvoHime`) исчерпал
 бюджет шагов и всё равно был записан как завершённый:
@@ -22,9 +33,9 @@
   (окно 108 800), компрессия не включалась;
 - после единственной записи файла (`write`, тогда `filesystem_write`) 27 шагов не
   изменили ни одного файла;
-- события о лимите нет в conversation journal: `task.iteration_limit_final_answer`
-  пишется только в `logs/model-trace.jsonl` (`core_agent_execution.rs:1137-1147`),
-  а терминальное событие проецируется как `status=completed`
+- в том прогоне события о лимите не было в conversation journal: `task.iteration_limit_final_answer`
+  писалось только в `logs/model-trace.jsonl` (`core_agent_execution.rs:1137-1147`),
+  а терминальное событие проецировалось как `status=completed`
   (`ipc_bridge_ambient_transport.rs:43-52`).
 
 Прогон считается обязательным regression fixture для 193.1–193.4 и не является
@@ -67,7 +78,7 @@ Unknown/partial execution trace не считается прогрессом. П
 
 ## Критерии готовности
 - [ ] Повтор одинакового tool+canonical args, повторяющиеся ошибки, oscillation и отсутствие подтверждённого прогресса обнаруживаются детерминированно; false-positive cases имеют явные исключения.
-- [ ] Исчерпание бюджета шагов наблюдаемо в conversation trace: терминальный статус отличает `iteration_limited` от обычного completion, а финальный tool-free шаг не маскирует незавершённую работу.
+- [ ] Исчерпание бюджета шагов наблюдаемо в conversation trace: терминальный статус отличает `budget_exhausted` от обычного completion, а финальный tool-free шаг не маскирует незавершённую работу.
 - [ ] Per-task/per-agent/global budgets bounded и не обходятся делегированием.
 - [ ] Coordinator делегирует только зарегистрированным агентам через существующие assignment/handoff/team contracts.
 - [ ] Результаты агентов проходят provenance, revision и conflict checks до объединения.

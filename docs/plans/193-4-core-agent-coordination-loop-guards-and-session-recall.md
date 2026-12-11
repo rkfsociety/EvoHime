@@ -26,7 +26,7 @@ Versions/hashes contracts, deterministic fixture results, redacted loop outcomes
 
 ## Критерии выхода
 - [ ] Все критерии 193.0 подтверждены observed evidence.
-- [ ] Replay прогона от 2026-11-17 даёт `iteration_limited`, а не `completed`, и не расходует бюджет на повторные чтения того же диапазона.
+- [ ] Replay прогона от 2026-11-17 даёт `budget_exhausted`, а не `completed`, и не расходует бюджет на повторные чтения того же диапазона.
 - [ ] Canonical docs отражают фактическое поведение, не плановые намерения.
 - [ ] Нет второго loop, team, session, memory, scheduler или tool owner.
 - [ ] Security, recovery, compatibility и focused CI gates зелёные.

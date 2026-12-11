@@ -13,6 +13,10 @@
 - Hive daemon выбирает изолированный API route `hive`/`hive_fallback` и
   передаёт задачу Core. Child workflow уже имеет стабильные task IDs, typed
   requests/reports, grants, budget, leases, checkpoints и восстановление.
+- В `hive_delegation.rs` функция `hive_agent_session_id` связывает историю
+  API-агента с проектом и ролью между заданиями. Для Codex эта пара не уникальна
+  на уровне назначения. В этапе 209.1 ключом привязки thread служит
+  `child_task_id`, включая параллельные задания одной роли.
 - Hive snapshot и OperationsPanel уже отображают активных агентов, роли,
   глубину, прогресс делегирования и статусы lifecycle.
 

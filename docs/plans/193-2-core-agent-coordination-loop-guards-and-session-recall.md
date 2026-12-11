@@ -15,9 +15,12 @@
 10. Зарезервированный tool-free финальный шаг завершать typed outcome `budget_exhausted` со счётчиками, а терминальное событие задачи обязано нести этот статус. Delivery requirements, не выполненные к моменту лимита, не отбрасываются молча и не превращаются в обычный `completed`.
 
 ### Приоритетный срез по trace evidence
-До delegation и session-recall закрывается минимальный детерминированный набор:
+Пункты 1–2 частично реализованы. Указатель на прошлое чтение экономит
+повторный ввод данных, но вызов модели пока расходует шаг итерации. До delegation и session-recall проверить
+следующие условия как для прямой отправки `TaskCompleted`, так и для
+отложенной (`defer_completion_event` или цель, созданная в ходе задачи).
 1. read coverage и no-progress в существующем agent loop (`core_agent_execution.rs`, обработка tool outcome и голова цикла): повтор уже покрытого диапазона при неизменной revision не тратит шаг и получает bounded-подсказку сменить стратегию;
-2. typed `budget_exhausted` из финального tool-free шага и truthful terminal event задачи (`core_protocol.rs::TaskCompleted` или additive поле статуса);
+2. typed `budget_exhausted` из финального tool-free шага и truthful terminal event задачи (`CoreEvent::TaskCompleted.terminal_status`);
 3. regression replay fixture из 193.0 и focused tests на лимит, повторное чтение и терминальный статус.
 
 IPC/UI-часть этого среза входит в 193.3. Срез не создаёт второй loop, не меняет grants и не ждёт остальных пунктов этапа.
@@ -35,7 +38,7 @@ On restart: generation-fence незавершённые runs, восстанов
 - Guard наблюдает фактические вызовы, а не только план модели.
 - Repeated calls с одинаковыми args блокируются после порога; legitimate reads с доказанным прогрессом не блокируются.
 - Повторное чтение уже покрытого диапазона того же файла и revision не продлевает бюджет и не выглядит как исследование.
-- Терминальный статус `iteration_limited`/`budget_exhausted` доходит до conversation journal и IPC projection без подмены на `completed`.
+- Терминальный статус `budget_exhausted` доходит до conversation journal и IPC projection без подмены на `completed`.
 - Replay fixture из 193.0 (32 tool-шага, 18 чтений одного файла) завершается детерминированно и объяснимо, без зависания на лимите.
 - Child budget не превышает parent остаток; параллельность bounded.
 - Child agent не получает parent credentials, полный workspace или grants.
