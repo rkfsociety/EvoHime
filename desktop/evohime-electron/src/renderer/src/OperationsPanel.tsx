@@ -1523,11 +1523,12 @@ function describeHiveEvent(
 ): string {
   const body = eventBody(event)
   const actor = resolveEventActorLabel(event.taskId, activeAgents, events)
+  const taskLabel = actor === 'Королева Ева' ? event.taskId : actor
   if (event.eventType === 'task.failed' && !body['error_code'] && !body['error']) {
-    return `Задача остановлена с ошибкой · ${event.taskId}`
+    return `Задача остановлена с ошибкой · ${taskLabel}`
   }
   if (event.eventType === 'task.completed' && !body['final_message'] && !body['summary']) {
-    return `Задача завершена · ${event.taskId}`
+    return `Задача завершена · ${taskLabel}`
   }
   switch (event.eventType) {
     case 'agent.message.delta': {

@@ -530,7 +530,8 @@ pub(super) async fn run_read_batch<F: std::future::Future>(
     cancellation: &CancellationToken,
 ) -> Vec<F::Output> {
     use futures_util::StreamExt;
-    let pending = jobs.take_while(|_| !cancellation.is_cancelled());
+    let cancellation = cancellation.clone();
+    let pending = jobs.take_while(move |_| !cancellation.is_cancelled());
     futures_util::stream::iter(pending)
         .buffer_unordered(limit.max(1))
         .collect()

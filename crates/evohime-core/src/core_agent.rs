@@ -1312,16 +1312,16 @@ impl TaskExecutor for ToolAgent {
     ) -> BoxFuture<'static, Result<String, AgentRunError>> {
         let agent = self.clone_for_task();
         Box::pin(async move {
-            let execution: BoxFuture<'_, Result<String, AgentRunError>> =
-                Box::pin(agent.run_once_with_cancellation(
+            agent
+                .run_once_with_cancellation(
                     task_id,
                     prompt,
                     workspace_root,
                     &events,
                     cancellation,
                     ConversationExecutionContext::default(),
-                ));
-            execution.await
+                )
+                .await
         })
     }
 
@@ -1345,8 +1345,8 @@ impl TaskExecutor for ToolAgent {
         }
         let agent = self.clone_for_task();
         Box::pin(async move {
-            let execution: BoxFuture<'_, Result<String, AgentRunError>> =
-                Box::pin(agent.run_once_with_cancellation(
+            agent
+                .run_once_with_cancellation(
                     task_id,
                     prompt,
                     workspace_root,
@@ -1363,8 +1363,8 @@ impl TaskExecutor for ToolAgent {
                         agent_depth: 0,
                         ..Default::default()
                     },
-                ));
-            execution.await
+                )
+                .await
         })
     }
 
@@ -1389,16 +1389,16 @@ impl TaskExecutor for ToolAgent {
         }
         let agent = self.clone_for_task();
         Box::pin(async move {
-            let execution: BoxFuture<'_, Result<String, AgentRunError>> =
-                Box::pin(agent.run_once_with_cancellation(
+            agent
+                .run_once_with_cancellation(
                     task_id,
                     prompt,
                     workspace_root,
                     &events,
                     cancellation,
                     context,
-                ));
-            execution.await
+                )
+                .await
         })
     }
 

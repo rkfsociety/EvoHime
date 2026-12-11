@@ -4171,7 +4171,7 @@ impl ToolAgent {
                     let parent_binding_ref = session_binding.as_ref();
                     let cancellation_ref = &cancellation;
                     let parallel_futures = parallel_batch.into_iter().map(
-                        |(call_idx, call_name, redacted_input)| async move {
+                        move |(call_idx, call_name, redacted_input)| async move {
                             let arguments = bounded_tool_arguments(&redacted_input);
                             let _ = events
                                 .send(CoreEvent::ToolStarted {
