@@ -2651,7 +2651,7 @@ describe('hive dashboard', () => {
       />
     )
 
-    expect(await screen.findByText('Ожидание...')).toBeTruthy()
+    expect(await screen.findByText('Ожидание...', { selector: '.hive-toolbar__indicator' })).toBeTruthy()
     expect(screen.queryByText(/нет данных Core/)).toBeNull()
     expect(screen.queryByText('Следующая проверка окружения')).toBeNull()
   })
