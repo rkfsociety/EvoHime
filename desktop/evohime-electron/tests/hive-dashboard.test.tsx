@@ -2027,7 +2027,7 @@ describe('hive dashboard', () => {
     await userEvent.click(within(dialog).getByRole('tab', { name: 'Провайдеры' }))
     await userEvent.selectOptions(modelSelect, 'glm-5.3-flash-balanced:free')
     await userEvent.click(within(dialog).getByRole('tab', { name: 'Лимиты и бюджет' }))
-    expect(getPrimaryRpm().value).toBe('3')
+    await waitFor(() => expect(getPrimaryRpm().value).toBe('3'))
 
     await userEvent.click(within(dialog).getByRole('tab', { name: 'Провайдеры' }))
     await userEvent.selectOptions(within(dialog).getByLabelText('Провайдер Улья'), 'deepseek')
@@ -2050,7 +2050,7 @@ describe('hive dashboard', () => {
     await userEvent.click(within(dialog).getByRole('tab', { name: 'Провайдеры' }))
     await userEvent.selectOptions(modelSelect, 'glm-5.3-flash-balanced:free')
     await userEvent.click(within(dialog).getByRole('tab', { name: 'Лимиты и бюджет' }))
-    expect(getPrimaryRpm().value).toBe('3')
+    await waitFor(() => expect(getPrimaryRpm().value).toBe('3'))
   })
 
   it('ui_shows_api_key_input_when_editing', async () => {
