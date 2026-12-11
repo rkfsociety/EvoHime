@@ -2449,13 +2449,14 @@ fn city_matches_survey_blueprint(
     if !worker_groups_match {
         return false;
     }
+    // The engine embeds the original path in IDs, including case on Windows.
     let expected_edges: BTreeSet<(String, String, String)> = blueprint
         .edges
         .iter()
         .map(|edge| {
             (
-                format!("{}:mod:{}", city.id, canonical_path_string(&edge.from)),
-                format!("{}:mod:{}", city.id, canonical_path_string(&edge.to)),
+                format!("{}:mod:{}", city.id, edge.from),
+                format!("{}:mod:{}", city.id, edge.to),
                 edge.kind.clone(),
             )
         })
@@ -2885,7 +2886,7 @@ mod tests {
     #[test]
     fn survey_city_gate_requires_the_approved_modules_to_be_present() {
         let blueprint = parse_hive_city_blueprint(
-            r#"<hive_city_blueprint>{"schema_version":2,"modules":[{"path":".","name":"App","kind":"service","sector_id":"app","language":"rust"},{"path":"Assets","name":"Resources","kind":"assets","sector_id":"app","language":"assets"}],"sectors":[{"id":"app","label":"App","accent_hue":210}],"worker_groups":[{"role_id":"app_builder","label":"App Builder","objective":"Build the app","module_paths":[".","Assets"],"capacity":1}],"edges":[]}</hive_city_blueprint>"#,
+            r#"<hive_city_blueprint>{"schema_version":2,"modules":[{"path":".","name":"App","kind":"service","sector_id":"app","language":"rust"},{"path":"Assets","name":"Resources","kind":"assets","sector_id":"app","language":"assets"}],"sectors":[{"id":"app","label":"App","accent_hue":210}],"worker_groups":[{"role_id":"app_builder","label":"App Builder","objective":"Build the app","module_paths":[".","Assets"],"capacity":1}],"edges":[{"from":".","to":"Assets","kind":"uses"}]}</hive_city_blueprint>"#,
         )
         .expect("valid blueprint");
         let mut city = evohime_hive_contract::honeycomb::HoneycombCity {
@@ -2943,10 +2944,20 @@ mod tests {
                     file_houses: Vec::new(),
                 },
             ],
-            edges: Vec::new(),
+            edges: vec![evohime_hive_contract::honeycomb::HoneycombEdge {
+                id: "city-repo-0:edge:0".to_owned(),
+                city_id: "city-repo-0".to_owned(),
+                from_id: "city-repo-0:mod:.".to_owned(),
+                to_id: "city-repo-0:mod:Assets".to_owned(),
+                kind: "uses".to_owned(),
+                active: true,
+            }],
         };
 
         assert!(city_matches_survey_blueprint(&city, &blueprint, 1));
+        city.edges[0].to_id.make_ascii_lowercase();
+        assert!(!city_matches_survey_blueprint(&city, &blueprint, 1));
+        city.edges[0].to_id = city.modules[1].id.clone();
         city.modules.clear();
         assert!(!city_matches_survey_blueprint(&city, &blueprint, 1));
     }
