@@ -13,6 +13,9 @@
 /// instead of the ordinary chat stream.
 pub const EVA_PULSE_TASK_PREFIX: &str = "eva-pulse-";
 
+/// Opening line of the read-only project survey dispatched by EvaPulse.
+pub const SURVEY_PROMPT_HEADER: &str = "Ты — Королева Ева. Это одноразовая задача первичного Survey только для чтения, без внесения изменений и не задача автономного улучшения.";
+
 /// Parses the runtime UUID of a task id, tolerating the EvaPulse marker.
 ///
 /// `ToolContext` and other Core-owned structures store a `Uuid`, while a task

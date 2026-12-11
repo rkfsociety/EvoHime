@@ -470,7 +470,60 @@ fn hive_agent_workspace_id(
     )
 }
 
+/// Poll at most the configured number of workers. After cancellation only
+/// drain in-flight workers so they can close their workflow projections.
+pub(super) async fn run_read_batch<F: std::future::Future>(
+    jobs: impl Iterator<Item = F>,
+    limit: usize,
+    cancellation: &CancellationToken,
+) -> Vec<F::Output> {
+    use futures_util::StreamExt;
+    let pending = jobs.take_while(|_| !cancellation.is_cancelled());
+    futures_util::stream::iter(pending)
+        .buffer_unordered(limit.max(1))
+        .collect()
+        .await
+}
+
+/// Only independent, built-in read-only roles can bypass sequential dispatch.
+pub(super) fn parallel_read_only(input: &serde_json::Value) -> bool {
+    let Ok(parsed) = evohime_tool_runtime::agent::parse_hive_delegate_input(input) else {
+        return false;
+    };
+    builtin_role_allowed_tools(&parsed.role)
+        .is_some_and(|tools| !role_requires_mutation_session(&parsed.role, &tools))
+}
+
+/// A provider may emit just one call even when the survey requests two.
+/// Split only the first broad survey, never a follow-up or a user chat.
+pub(super) fn survey_pair_enabled(task_id: &str, prompt: &str, limit: usize) -> bool {
+    use evohime_hive_contract::pulse_boundary::{EVA_PULSE_TASK_PREFIX, SURVEY_PROMPT_HEADER};
+    limit >= 2
+        && task_id.starts_with(EVA_PULSE_TASK_PREFIX)
+        && prompt.starts_with(SURVEY_PROMPT_HEADER)
+}
+
+fn split_survey(input: &serde_json::Value) -> Option<[serde_json::Value; 2]> {
+    let parsed = evohime_tool_runtime::agent::parse_hive_delegate_input(input).ok()?;
+    if parsed.role != "researcher" {
+        return None;
+    }
+    Some([
+        ("Структура проекта", "структура, ключевые файлы, манифесты и границы модулей"),
+        ("История проекта", "правила проекта, планы и последние изменения Git"),
+    ].map(|(name, scope)| {
+        let mut part = input.clone();
+        part["agent_name"] = name.into();
+        part["prompt"] = format!(
+            "Общее задание для двух исследователей:\n{}\n\nТвоя часть — только {scope}. Соблюдай ограничения задания, не повторяй работу второго исследователя. Верни краткие факты для архитектора.",
+            parsed.prompt
+        ).into();
+        part
+    }))
+}
+
 /// Parameters for [`ToolAgent::execute_hive_delegate_agent`].
+#[derive(Clone)]
 pub(super) struct HiveDelegateRequest<'a> {
     pub context: &'a ToolContext,
     pub parent_task_id: &'a str,
@@ -549,6 +602,33 @@ impl ToolAgent {
                 .record_audit(parent_task_id, "child.workflow", bytes.as_slice())
                 .await;
         }
+    }
+
+    /// Keep a single tool response for the model while both workers have their
+    /// own child task, cancellation token, file gate and workflow events.
+    pub(super) async fn execute_survey_pair(
+        &self,
+        request: HiveDelegateRequest<'_>,
+    ) -> Result<ToolResult, ToolError> {
+        let Some([structure, history]) = split_survey(&request.input) else {
+            return self.execute_hive_delegate_agent(request).await;
+        };
+        let (structure, history) = tokio::join!(
+            self.execute_hive_delegate_agent(HiveDelegateRequest {
+                input: structure,
+                ..request.clone()
+            }),
+            self.execute_hive_delegate_agent(HiveDelegateRequest {
+                input: history,
+                ..request
+            }),
+        );
+        let mut result = structure?;
+        let other = history?;
+        result.output.push_str("\n\n");
+        result.output.push_str(&other.output);
+        result.structured["history_report"] = other.structured;
+        Ok(result)
     }
 
     /// Executes a specialized Hive child agent delegated by the Queen (`agent_depth == 0`).
@@ -997,6 +1077,67 @@ fn build_registered_role_agent(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn read_batch_fills_slots_and_stops_admitting_jobs_on_cancel() {
+        use std::cell::Cell;
+        let active = Cell::new(0);
+        let peak = Cell::new(0);
+        let cancel = CancellationToken::new();
+        let jobs = (0..6).map(|id| {
+            let (active, peak) = (&active, &peak);
+            async move {
+                active.set(active.get() + 1);
+                peak.set(peak.get().max(active.get()));
+                tokio::task::yield_now().await;
+                active.set(active.get() - 1);
+                id
+            }
+        });
+        let mut results = run_read_batch(jobs, 2, &cancel).await;
+        results.sort_unstable();
+        assert_eq!(results, [0, 1, 2, 3, 4, 5]);
+        assert_eq!(peak.get(), 2);
+
+        let jobs = (0..3).map(|_| async { cancel.cancel() });
+        assert_eq!(run_read_batch(jobs, 1, &cancel).await.len(), 1);
+    }
+
+    #[test]
+    fn only_known_read_only_roles_can_run_together() {
+        for role in ["researcher", "architect", "planner", "reviewer"] {
+            assert!(parallel_read_only(
+                &serde_json::json!({"role": role, "prompt": "inspect"})
+            ));
+        }
+        for role in ["implementer", "releaser", "tester", "custom"] {
+            assert!(!parallel_read_only(
+                &serde_json::json!({"role": role, "prompt": "do"})
+            ));
+        }
+        assert!(!parallel_read_only(
+            &serde_json::json!({"role": "researcher"})
+        ));
+    }
+
+    #[test]
+    fn single_call_survey_splits_only_with_capacity_and_preserves_constraints() {
+        let header = evohime_hive_contract::pulse_boundary::SURVEY_PROMPT_HEADER;
+        assert!(survey_pair_enabled("eva-pulse-1", header, 2));
+        assert!(!survey_pair_enabled("eva-pulse-1", header, 1));
+        assert!(!survey_pair_enabled("chat", header, 4));
+        assert!(!survey_pair_enabled("eva-pulse-1", "other", 4));
+        let input = serde_json::json!({"role":"researcher","prompt":"delta only","max_steps":5});
+        let [first, second] = split_survey(&input).unwrap();
+        assert_ne!(first["agent_name"], second["agent_name"]);
+        assert_ne!(first["prompt"], second["prompt"]);
+        for worker in [first, second] {
+            assert_eq!(worker["max_steps"], 5);
+            assert!(worker["prompt"].as_str().unwrap().contains("delta only"));
+            assert!(parallel_read_only(&worker));
+        }
+        assert!(split_survey(&serde_json::json!({"role":"architect","prompt":"map"})).is_none());
+    }
 
     #[test]
     fn git_head_detects_actual_child_commit_changes() {
