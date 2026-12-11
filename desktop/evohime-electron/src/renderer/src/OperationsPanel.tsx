@@ -2242,6 +2242,8 @@ export function HiveDashboard({
     && providerSummary?.hiveFallbackApiKeysConfigured?.[effectiveHiveFallbackProvider] === true
   const [hivePrimaryLimitsDraft, setHivePrimaryLimitsDraft] = useState<HiveRequestLimitsDraft>({ rpm: 0, rph: null, rp4h: null, rpd: null })
   const [hiveFallbackLimitsDraft, setHiveFallbackLimitsDraft] = useState<HiveRequestLimitsDraft>({ rpm: 0, rph: null, rp4h: null, rpd: null })
+  const primaryModelDraftChangeRef = useRef<string | null>(null)
+  const fallbackModelDraftChangeRef = useRef<string | null>(null)
   const [hivePrimaryQuotaDraft, setHivePrimaryQuotaDraft] = useState('0')
   const [hiveFallbackQuotaDraft, setHiveFallbackQuotaDraft] = useState('0')
   const [hivePrimaryTokenMultiplierDraft, setHivePrimaryTokenMultiplierDraft] = useState('')
@@ -2452,6 +2454,10 @@ export function HiveDashboard({
   })
   useEffect(() => {
     if (!hive) return
+    if (primaryModelDraftChangeRef.current === selectedPrimaryModel) {
+      primaryModelDraftChangeRef.current = null
+      return
+    }
     setHivePrimaryLimitsDraft(
       hiveLimitsDraftFromStored(savedPrimaryProviderConfig?.limits ?? { rpm: 0, rph: 0, rp4h: 0, rpd: 0 })
     )
@@ -2523,6 +2529,10 @@ export function HiveDashboard({
   })
   useEffect(() => {
     if (!hive) return
+    if (fallbackModelDraftChangeRef.current === selectedFallbackModel) {
+      fallbackModelDraftChangeRef.current = null
+      return
+    }
     setHiveFallbackLimitsDraft(
       hiveLimitsDraftFromStored(savedFallbackProviderConfig?.limits ?? { rpm: 0, rph: 0, rp4h: 0, rpd: 0 })
     )
@@ -5115,6 +5125,7 @@ export function HiveDashboard({
                         disabled={!connected || hiveProviderBusy}
                         onChange={(changeEvent) => {
                           const nextModel = changeEvent.target.value
+                          primaryModelDraftChangeRef.current = nextModel.trim()
                           setHiveModelDraft(nextModel)
                           const modelSettings = nextModel
                             ? savedPrimaryProviderConfigBase?.modelSettings?.[nextModel]
@@ -5288,6 +5299,7 @@ export function HiveDashboard({
                         disabled={!connected || hiveFallbackProviderBusy || hiveFallbackProviderProfile.trim().length === 0}
                         onChange={(changeEvent) => {
                           const nextModel = changeEvent.target.value
+                          fallbackModelDraftChangeRef.current = nextModel.trim()
                           setHiveFallbackModelDraft(nextModel)
                           const modelSettings = nextModel
                             ? savedFallbackProviderConfigBase?.modelSettings?.[nextModel]
