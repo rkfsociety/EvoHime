@@ -11,12 +11,12 @@ mod tests {
     fn defaults_are_ceilings_and_validate() {
         let settings = HiveSettings::default();
         assert_eq!(settings.max_subagents_per_worker, 16);
-        assert_eq!(settings.max_parallel_subagents, 4);
+        assert_eq!(settings.max_parallel_subagents, 0);
         assert_eq!(settings.max_total_subagents_per_workflow, 64);
         assert_eq!(settings.max_delegation_depth, DEFAULT_MAX_DELEGATION_DEPTH);
         assert!(settings.validate().is_ok());
         assert_eq!(settings.effective_worker_ceiling(), 16);
-        assert_eq!(settings.effective_parallel_limit(), 4);
+        assert_eq!(settings.effective_parallel_limit(), u32::MAX);
     }
 
     #[test]
@@ -28,7 +28,7 @@ mod tests {
         };
         assert!(settings.validate().is_ok());
         assert_eq!(settings.effective_worker_ceiling(), 64);
-        assert_eq!(settings.effective_parallel_limit(), 64);
+        assert_eq!(settings.effective_parallel_limit(), u32::MAX);
 
         settings.max_total_subagents_per_workflow = 0;
         assert_eq!(
@@ -45,10 +45,10 @@ mod tests {
         };
         assert!(settings.validate().is_err());
         let settings = HiveSettings {
-            max_parallel_subagents: MAX_PARALLEL_HARD_LIMIT + 1,
+            max_parallel_subagents: u32::MAX,
             ..HiveSettings::default()
         };
-        assert!(settings.validate().is_err());
+        assert!(settings.validate().is_ok());
         let settings = HiveSettings {
             max_total_subagents_per_workflow: MAX_SUBAGENT_HARD_LIMIT + 1,
             ..HiveSettings::default()

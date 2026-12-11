@@ -2435,6 +2435,19 @@ impl ToolAgent {
                 ));
             }
         }
+        if hive_world && is_hive_queen {
+            if let Some(settings) = hive_settings_loaded.as_ref() {
+                let request_limits = settings.active_provider_config(false).limits;
+                system_prompt.push_str(&format!(
+                    "\n\nВыбирай число параллельных агентов по сложности задачи и числу независимых частей. Пользовательский максимум: {} (0 означает автоматический выбор). Настроенные лимиты активного провайдера — RPM {}, RPH {}, RP4H {}, RPD {}. Запускай независимые делегирования вместе, если это оправдано задачей и укладывается в эти лимиты.",
+                    settings.max_parallel_subagents,
+                    request_limits.rpm,
+                    request_limits.rph,
+                    request_limits.rp4h,
+                    request_limits.rpd,
+                ));
+            }
+        }
         if hive_world && project_permission_session && is_hive_queen {
             let policy_text = match hive_git_push_policy {
                 crate::hive_settings::HiveGitPushPolicy::Manual => {

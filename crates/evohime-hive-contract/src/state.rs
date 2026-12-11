@@ -147,8 +147,8 @@ pub struct HiveTaskFlow {
 pub struct HiveLimits {
     /// Per-worker sub-agent ceiling.
     pub max_subagents_per_worker: u16,
-    /// Maximum sub-agents a worker keeps in flight.
-    pub max_parallel_subagents: u16,
+    /// User-selected maximum sub-agents kept in flight. Zero means queen-managed.
+    pub max_parallel_subagents: u32,
 }
 
 /// Request budget actually enforced for the active model.
@@ -516,8 +516,7 @@ impl Default for HiveStateSnapshot {
             limits: HiveLimits {
                 max_subagents_per_worker: settings.effective_worker_ceiling().min(u16::MAX as u32)
                     as u16,
-                max_parallel_subagents: settings.effective_parallel_limit().min(u16::MAX as u32)
-                    as u16,
+                max_parallel_subagents: settings.max_parallel_subagents,
             },
             budget: HiveBudget::default(),
             daily_budget_usd: settings.daily_budget_usd,

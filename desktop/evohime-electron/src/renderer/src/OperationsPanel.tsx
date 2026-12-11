@@ -742,7 +742,7 @@ function parseHiveState(event: { readonly payload: string } | undefined): HiveSt
     },
     limits: {
       maxSubagentsPerWorker: count(limits['max_subagents_per_worker'], 65_535),
-      maxParallelSubagents: count(limits['max_parallel_subagents'], 65_535)
+      maxParallelSubagents: count(limits['max_parallel_subagents'], 4_294_967_295)
     },
     budget: {
       provider: text(budget['provider'], 64),
@@ -1171,51 +1171,6 @@ function departmentLabel(role: string): string {
   return matchDepartmentCard(role)?.label ?? role
 }
 
-// Только подписи списка. Карта сопоставляет делегирования по исходному displayName.
-const AGENT_LIST_NAMES = [
-  'Марк', 'Кира', 'Артём', 'Алиса', 'Денис', 'Вера', 'Олег', 'Ника',
-  'Иван', 'Лиза', 'Глеб', 'Соня', 'Антон', 'Анна', 'Павел', 'Мария',
-  'Максим', 'Юлия', 'Лев', 'Ольга', 'Илья', 'Ирина', 'Данил', 'Елена',
-  'Борис', 'Дарья', 'Игорь', 'Алёна', 'Виктор', 'Алина', 'Пётр', 'Диана',
-  'Роман', 'Зоя', 'Вадим', 'Инна', 'Фёдор', 'Яна', 'Руслан', 'Тамара',
-  'Матвей', 'Нина', 'Семён', 'Лариса', 'Егор', 'Карина', 'Давид', 'Майя',
-  'Тимур', 'Полина', 'Юрий', 'Лидия', 'Кирилл', 'Валерия', 'Андрей', 'Люба',
-  'Степан', 'Влада', 'Ярослав', 'Марина', 'Лука', 'Света', 'Сергей', 'Таисия'
-]
-
-function useAgentListNames(agents: HiveStateView['activeAgents']): ReadonlyMap<string, string> {
-  const [previous, setPrevious] = useState<ReadonlyMap<string, string>>(() => new Map())
-  const names = useMemo(() => {
-    const ids = new Set(agents.map(({ id }) => id))
-    if (previous.size === ids.size && agents.every(({ id }) => previous.has(id))) return previous
-
-    const next = new Map<string, string>()
-    const available = new Set(AGENT_LIST_NAMES)
-    // Сначала сохраняем имена работающих агентов, даже если изменился порядок строк.
-    for (const { id } of agents) {
-      const name = previous.get(id)
-      if (name) {
-        next.set(id, name)
-        available.delete(name)
-      }
-    }
-    for (const { id, displayName } of agents) {
-      if (next.has(id)) continue
-      const personalName = displayName?.split(/\s+/).pop()
-      if (personalName && available.delete(personalName)) next.set(id, personalName)
-    }
-    const free = available.values()
-    for (const { id } of agents) {
-      if (!next.has(id)) next.set(id, free.next().value ?? `№${next.size + 1}`)
-    }
-    return next
-  }, [agents, previous])
-  useEffect(() => {
-    if (names !== previous) setPrevious(names)
-  }, [names, previous])
-  return names
-}
-
 const FINISHED_AGENT_ACTIONS = new Set([
   'completed', 'failed', 'rejected', 'aborted', 'timed out', 'cancelled'
 ])
@@ -1494,7 +1449,7 @@ const HIVE_ROLE_AGENT_LABELS: Readonly<Record<string, string>> = {
   coder: 'Разработчик',
   tester: 'Тестировщик',
   reviewer: 'Ревьюер',
-  releaser: 'Релизер',
+  releaser: 'Релиз-инженер',
   analyst: 'Аналитик',
   documenter: 'Документатор',
   integrator: 'Интегратор',
@@ -1514,26 +1469,64 @@ function parseDelegatedRoleFromTaskId(taskId: string): string | null {
   return (lastDash > 0 ? tail.slice(0, lastDash) : tail) || null
 }
 
+function agentNameFromTaskPrompt(prompt: unknown): string | undefined {
+  if (typeof prompt !== 'string') return undefined
+  const match = /^\[Hive Agent: ([^\]\r\n]+)\]/.exec(prompt.trimStart())
+  return match?.[1]?.trim() || undefined
+}
+
+function canonicalDelegatedAgentName(
+  parentTaskId: string,
+  role: string,
+  requestedName: string,
+  events: readonly CoreEvent[]
+): string | undefined {
+  if (!requestedName.trim()) return undefined
+  const prefix = `${parentTaskId}:role-${role.toLowerCase()}-`
+  const requested = requestedName.trim().replace(/\s+/g, ' ')
+  return events
+    .filter((event) => event.eventType === 'task.started' && event.taskId.startsWith(prefix))
+    .map((event) => agentNameFromTaskPrompt(eventBody(event)['prompt']))
+    .find((name) => name && (name === requested || name.startsWith(requested) || requested.startsWith(name)))
+}
+
 /** Имя субъекта события: «Королева Ева» для корневых событий Улья или имя/роль делегированного агента. */
 function resolveEventActorLabel(
   taskId: string,
-  activeAgents: HiveStateView['activeAgents'] = []
+  activeAgents: HiveStateView['activeAgents'] = [],
+  events: readonly CoreEvent[] = []
 ): string {
   const active = activeAgents.find((agent) => agent.id === taskId)
   if (active?.displayName?.trim()) return active.displayName.trim()
+  const taskPrompt = events.find((event) => event.taskId === taskId && event.eventType === 'task.started')
+  if (taskPrompt) {
+    const name = agentNameFromTaskPrompt(eventBody(taskPrompt)['prompt'])
+    if (name) return name
+  }
   const role = active?.role || parseDelegatedRoleFromTaskId(taskId)
   if (!role) return 'Королева Ева'
   const normalized = role.trim().toLowerCase()
   const known = HIVE_ROLE_AGENT_LABELS[normalized]
-  if (known) return known
-  const dept = departmentLabel(role)
-  return dept !== role ? dept : `Агент (${role})`
+  return `${known ?? role} задачи`
+}
+
+function promptForHiveTask(taskId: string, events: readonly CoreEvent[]): string | undefined {
+  const taskStarted = events.find((event) => event.taskId === taskId && event.eventType === 'task.started')
+  const prompt = taskStarted ? eventBody(taskStarted)['prompt'] : undefined
+  if (typeof prompt !== 'string') return undefined
+  const marker = '[Hive Task]\n'
+  const markerIndex = prompt.indexOf(marker)
+  return markerIndex >= 0 ? prompt.slice(markerIndex + marker.length).trim() : prompt
 }
 
 /** Человекочитаемая строка лога; незнакомое событие остаётся подписью по типу. */
-function describeHiveEvent(event: CoreEvent, activeAgents: HiveStateView['activeAgents'] = []): string {
+function describeHiveEvent(
+  event: CoreEvent,
+  activeAgents: HiveStateView['activeAgents'] = [],
+  events: readonly CoreEvent[] = []
+): string {
   const body = eventBody(event)
-  const actor = resolveEventActorLabel(event.taskId, activeAgents)
+  const actor = resolveEventActorLabel(event.taskId, activeAgents, events)
   if (event.eventType === 'task.failed' && !body['error_code'] && !body['error']) {
     return `Задача остановлена с ошибкой · ${event.taskId}`
   }
@@ -1543,7 +1536,7 @@ function describeHiveEvent(event: CoreEvent, activeAgents: HiveStateView['active
   switch (event.eventType) {
     case 'agent.message.delta': {
       const content = typeof body['content'] === 'string' ? body['content'].trim() : ''
-      if (content) return content
+      if (content) return `${actor}: ${content}`
       return actor === 'Королева Ева' ? 'Королева Ева делегирует задачи' : `${actor} отвечает`
     }
     case 'tool.started':
@@ -1587,7 +1580,7 @@ function queenCurrentActivity(
     if (!latestEvent || event.sequenceId > latestEvent.sequenceId) latestEvent = event
   }
   if (!latestEvent) return 'Обрабатывает запрос'
-  const actor = resolveEventActorLabel(latestEvent.taskId, activeAgents)
+  const actor = resolveEventActorLabel(latestEvent.taskId, activeAgents, events)
   const body = eventBody(latestEvent)
   if (latestEvent.eventType === 'tool.started') return `${actor} ${describeToolStart(body, actor)}`
   if (latestEvent.eventType === 'tool.output') return 'Анализирует результат инструмента'
@@ -1602,7 +1595,7 @@ function hiveActivityDescription(
   activeAgents: HiveStateView['activeAgents'] = []
 ): string {
   const body = eventBody(event)
-  const actor = resolveEventActorLabel(event.taskId, activeAgents)
+  const actor = resolveEventActorLabel(event.taskId, activeAgents, events)
   if (event.eventType === 'tool.started') {
     const tool = canonicalTool(typeof body['tool_name'] === 'string' ? body['tool_name'] : '')
     let args: Record<string, unknown> = {}
@@ -1612,7 +1605,12 @@ function hiveActivityDescription(
     } catch { /* Older events may not carry parseable arguments. */ }
     const detail = (key: string): string => typeof args[key] === 'string' ? shortText(args[key] as string, 240) : ''
     if (tool === 'hive_delegate_agent') {
-      const name = detail('agent_name') || detail('role')
+      const role = detail('role')
+      const requestedName = detail('agent_name')
+      const roleLabel = HIVE_ROLE_AGENT_LABELS[role.toLowerCase()] ?? role
+      const name = canonicalDelegatedAgentName(event.taskId, role, requestedName, events)
+        || requestedName
+        || `${roleLabel || 'Агент'} задачи`
       const goal = detail('prompt')
       const plan = detail('plan_summary')
       return [`Королева поручает задачу${name ? `: ${name}` : ''}`,
@@ -1623,8 +1621,7 @@ function hiveActivityDescription(
     return `${actor} ${action}${target ? `: ${target}` : ''}`
   }
   const prompt = prompts.find((item) => item.taskId === event.taskId)?.text
-    ?? events.filter((item) => item.taskId === event.taskId && item.eventType === 'task.started')
-      .map((item) => eventBody(item)['prompt']).find((value): value is string => typeof value === 'string' && value.trim().length > 0)
+    ?? promptForHiveTask(event.taskId, events)
   const goal = prompt && !/^\[redacted/i.test(prompt.trim()) ? shortText(prompt, 240) : ''
   const label = HIVE_LOG_LABELS[event.eventType] ?? event.eventType
   const subject = actor !== 'Королева Ева' ? ` · ${actor}` : ''
@@ -1692,7 +1689,7 @@ function hiveLogEntries(
         id: key,
         at: formatHiveEventClock(event, observedAt, observedAtMs),
         level: hiveLogLevel(event.eventType),
-        text: describeHiveEvent(event, activeAgents),
+        text: describeHiveEvent(event, activeAgents, events),
         reason: describeHiveFailure(event),
         taskId: event.taskId,
         eventType: event.eventType,
@@ -2298,6 +2295,10 @@ export function HiveDashboard({
   const [hiveLimitsBusy, setHiveLimitsBusy] = useState(false)
   const [hiveLimitsError, setHiveLimitsError] = useState<string | null>(null)
   const [hiveLimitsSaved, setHiveLimitsSaved] = useState(false)
+  const [hiveParallelLimitDraft, setHiveParallelLimitDraft] = useState('0')
+  const [hiveParallelLimitBusy, setHiveParallelLimitBusy] = useState(false)
+  const [hiveParallelLimitError, setHiveParallelLimitError] = useState<string | null>(null)
+  const [hiveParallelLimitSaved, setHiveParallelLimitSaved] = useState(false)
   const [proactiveEvolutionEnabled, setProactiveEvolutionEnabled] = useState(false)
   const [hiveReasoningEffort, setHiveReasoningEffort] = useState<'auto' | 'off' | 'low' | 'medium' | 'high'>('auto')
   const [hiveReasoningBusy, setHiveReasoningBusy] = useState(false)
@@ -2417,7 +2418,12 @@ export function HiveDashboard({
   const hiveEventSource = directHiveStateEvent ?? latest(events, 'hive_state.snapshot')
   const observationEventSource = directObservationEvent ?? latest(events, 'hive.observation_status')
   const hive = useMemo(() => parseHiveState(hiveEventSource), [hiveEventSource])
-  const agentListNames = useAgentListNames(hive?.activeAgents ?? EMPTY_ACTIVE_AGENTS)
+  const hiveParallelLimitFromSnapshot = hive?.limits.maxParallelSubagents
+  useEffect(() => {
+    if (typeof hiveParallelLimitFromSnapshot === 'number') {
+      setHiveParallelLimitDraft(String(hiveParallelLimitFromSnapshot))
+    }
+  }, [hiveParallelLimitFromSnapshot])
   const hasHiveSnapshot = hiveEventSource !== undefined
   const observationState = useMemo(() => parseHiveObservationState(observationEventSource), [observationEventSource])
   const hiveChatTaskIds = useMemo(
@@ -2722,7 +2728,17 @@ export function HiveDashboard({
         hive_reasoning_effort?: string | null
         hive_max_context_tokens?: number | null
         hive_context_compression_tokens?: number | null
+        max_parallel_subagents?: number
         error_code?: string
+      }
+      if (result.setting_key === 'max_parallel_subagents') {
+        setHiveParallelLimitBusy(false)
+        setHiveParallelLimitSaved(result.accepted === true)
+        setHiveParallelLimitError(result.accepted ? null : (result.error_code || 'Core отклонил лимит одновременных агентов.'))
+        if (result.accepted && typeof result.max_parallel_subagents === 'number') {
+          setHiveParallelLimitDraft(String(result.max_parallel_subagents))
+        }
+        return
       }
       if (result.setting_key === 'hive_request_limits') {
         setHiveLimitsBusy(false)
@@ -3330,6 +3346,35 @@ export function HiveDashboard({
       setDailyBudgetBusy(false)
     }
   }, [api, dailyBudgetDraft, requestSnapshot])
+
+  const saveHiveParallelLimit = useCallback(async (): Promise<void> => {
+    const value = Number(hiveParallelLimitDraft.trim())
+    if (!Number.isInteger(value) || value < 0 || value > 4_294_967_295) {
+      setHiveParallelLimitError('Укажи целое число от 0 до 4294967295.')
+      setHiveParallelLimitSaved(false)
+      return
+    }
+    setHiveParallelLimitBusy(true)
+    setHiveParallelLimitError(null)
+    setHiveParallelLimitSaved(false)
+    try {
+      const outcome = await api?.invoke('core.setHiveSetting', {
+        key: 'max_parallel_subagents',
+        value: String(value)
+      })
+      if (!outcome?.ok) {
+        setHiveParallelLimitBusy(false)
+        setHiveParallelLimitError(outcome?.message ?? 'Core не ответил на сохранение.')
+        return
+      }
+      setHiveParallelLimitBusy(false)
+      setHiveParallelLimitSaved(true)
+      requestSnapshot()
+    } catch {
+      setHiveParallelLimitBusy(false)
+      setHiveParallelLimitError('Не удалось сохранить лимит одновременных агентов.')
+    }
+  }, [api, hiveParallelLimitDraft, requestSnapshot])
 
   const saveHiveRequestLimits = useCallback(async (): Promise<void> => {
     if (!api) return
@@ -4336,16 +4381,20 @@ export function HiveDashboard({
                 </ul>
               ) : hive && hive.activeAgents.length > 0 ? (
                 <ul className="hive-agent-list">
-                  {hive.activeAgents.map((agent) => (
-                    <li key={agent.id}>
-                      <strong>{agentListNames.get(agent.id)}</strong>
-                      {!FINISHED_AGENT_ACTIONS.has(agent.currentAction.trim().toLowerCase()) && (
-                        <span className="hive-agent__eq" aria-hidden="true">
-                          <i /><i /><i /><i />
-                        </span>
-                      )}
-                    </li>
-                  ))}
+                  {hive.activeAgents.map((agent) => {
+                    const agentName = agent.displayName || agent.id || translate('Агент улья')
+                    const agentNameScale = 140 / Math.max(1, Array.from(agentName).length)
+                    return (
+                      <li key={agent.id}>
+                        <strong style={{ fontSize: `min(12px, ${agentNameScale}cqi)` }}>{agentName}</strong>
+                        {!FINISHED_AGENT_ACTIONS.has(agent.currentAction.trim().toLowerCase()) && (
+                          <span className="hive-agent__eq" aria-hidden="true">
+                            <i /><i /><i /><i />
+                          </span>
+                        )}
+                      </li>
+                    )
+                  })}
                 </ul>
               ) : (
                 <p className="hive-empty hive-hud-agents__empty">
@@ -5336,6 +5385,33 @@ export function HiveDashboard({
 
               {hiveSettingsTab === 'limits' ? (
                 <>
+                  <section className="hive-settings-section">
+                    <h3>{translate('Количество одновременных агентов')}</h3>
+                    <small className="hive-settings-hint">{translate('0 — Королева выбирает по сложности задачи и лимитам RPM. Положительное число задаёт ваш максимум.')}</small>
+                    <div className="hive-settings-modal__row">
+                      <input
+                        id="hive-max-parallel-agents-input"
+                        type="number"
+                        min={0}
+                        max={4_294_967_295}
+                        step={1}
+                        aria-label={translate('Максимум одновременных агентов')}
+                        value={hiveParallelLimitDraft}
+                        disabled={!connected || hiveParallelLimitBusy}
+                        onChange={(event) => {
+                          setHiveParallelLimitDraft(event.target.value)
+                          setHiveParallelLimitError(null)
+                          setHiveParallelLimitSaved(false)
+                        }}
+                      />
+                      <button type="button" disabled={!connected || hiveParallelLimitBusy} onClick={() => void saveHiveParallelLimit()}>
+                        {translate(hiveParallelLimitBusy ? 'Сохранение…' : 'Сохранить лимит агентов')}
+                      </button>
+                    </div>
+                    {hiveParallelLimitError ? <p role="alert" className="hive-console__error">{translate(hiveParallelLimitError)}</p> : null}
+                    {hiveParallelLimitSaved ? <small role="status" className="hive-settings-hint">✓ {translate('Лимит агентов сохранён')}</small> : null}
+                  </section>
+
                   <section className="hive-settings-section">
                     <h3>{translate('Лимиты запросов и токенов Улья')}</h3>
                     <small className="hive-settings-hint">{translate('Настройки действуют только на изолированные основной и резервный маршруты Улья. Ноль означает без ограничения.')}</small>

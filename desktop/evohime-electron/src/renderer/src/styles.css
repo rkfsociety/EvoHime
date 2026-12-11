@@ -9386,7 +9386,7 @@ body {
 .hive-agent-list strong {
   flex: 1;
   min-width: 0;
-  font: 600 min(12px, 11cqi)/1.4 var(--mono);
+  font: 600 12px/1.4 var(--mono);
   white-space: nowrap;
 }
 

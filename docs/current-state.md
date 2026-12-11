@@ -640,8 +640,7 @@ timeline `child.workflow` со статусом роли и кратким от�
 больше `max_parallel_subagents`. Потолок выбирает королева (явно или
 эвристикой `HiveSettings::choose_delegation_ceiling`), а расширить его может
 только queen-side `extend_delegation` по запросу рабочего и в пределах
-`HiveSettings` (16/4/64 по умолчанию; `0` — без отдельного потолка для
-per-worker и parallel, workflow-wide guard обязан быть положительным).
+`HiveSettings` (16/0/64 по умолчанию; ноль для параллельности включает автоматический выбор Королевы по независимым частям задачи и RPM активного провайдера, а положительное значение задаёт пользовательский максимум. Workflow-wide guard остаётся положительным).
 `parent_is_child` проверяется не только как поле запроса: executor
 устанавливает runtime-маркер `ChildExecutionContext` с глубиной вокруг
 воркера, поэтому claim без маркера отклоняется как `child_context_missing`, а

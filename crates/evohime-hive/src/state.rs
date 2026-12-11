@@ -544,7 +544,7 @@ fn bounded_u32(value: u64) -> u32 {
 fn limits_for(settings: &HiveSettings) -> HiveLimits {
     HiveLimits {
         max_subagents_per_worker: bounded_u16(settings.max_subagents_per_worker as usize),
-        max_parallel_subagents: bounded_u16(settings.max_parallel_subagents as usize),
+        max_parallel_subagents: settings.max_parallel_subagents,
     }
 }
 

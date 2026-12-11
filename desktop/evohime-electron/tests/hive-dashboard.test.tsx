@@ -163,6 +163,7 @@ function snapshot(overrides: Record<string, unknown> = {}): Record<string, unkno
     active_agents: [
       {
         id: 'run-1:dev-01',
+        display_name: 'Разработчик IPC · 1',
         role: 'developer',
         current_action: 'executing',
         depth: 1,
@@ -171,6 +172,7 @@ function snapshot(overrides: Record<string, unknown> = {}): Record<string, unkno
       },
       {
         id: 'run-1:worker:hop2',
+        display_name: 'Исследователь отчётов · 2',
         role: 'researcher',
         current_action: 'validating report',
         depth: 2,
@@ -179,7 +181,7 @@ function snapshot(overrides: Record<string, unknown> = {}): Record<string, unkno
       }
     ],
     task_flow: { processing: 2, analyzing: 1, generating_plan: 0 },
-    limits: { max_subagents_per_worker: 16, max_parallel_subagents: 4 },
+    limits: { max_subagents_per_worker: 16, max_parallel_subagents: 0 },
     budget: {
       provider: 'literouter',
       history_available: true,
@@ -507,7 +509,7 @@ describe('hive dashboard', () => {
     const agents = screen.getByRole('region', { name: 'Активные агенты' })
     expect(within(agents).queryByRole('button')).toBeNull()
     expect(within(agents).getAllByRole('listitem').map((row) => row.textContent))
-      .toEqual(['Марк', 'Кира'])
+      .toEqual(['Разработчик IPC · 1', 'Исследователь отчётов · 2'])
     expect(agents.querySelectorAll('.hive-agent__eq')).toHaveLength(2)
     expect(agents.textContent).not.toContain('Прогресс:')
     expect(screen.getAllByText('98%').length).toBeGreaterThan(0)
@@ -518,32 +520,21 @@ describe('hive dashboard', () => {
   })
 
   it('keeps individual names when agents share a role and the team changes', async () => {
-    const first = { id: 'a', display_name: 'Исследователь Кира', role: 'researcher', current_action: 'executing' }
-    const second = { ...first, id: 'b' }
-    const third = { ...first, id: 'c', role: 'tester', display_name: 'Кира', current_action: 'completed' }
+    const first = { id: 'a', display_name: 'Исследователь зависимостей · 3', role: 'researcher', current_action: 'executing' }
+    const second = { ...first, id: 'b', display_name: 'Исследователь отчётов · 4' }
+    const third = { ...first, id: 'c', display_name: 'Исследователь карты · 5', current_action: 'completed' }
     const dashboard = (agents: typeof first[]) => (
       <HiveDashboard connection="connected" events={[event('hive_state.snapshot', snapshot({ active_agents: agents }))]} />
     )
     const { rerender } = render(dashboard([first, second, third]))
     const list = within(await screen.findByRole('region', { name: 'Активные агенты' }))
     const names = () => list.getAllByRole('listitem').map((row) => row.textContent)
-    expect(names()).toEqual(['Кира', 'Марк', 'Артём'])
-    expect(list.getByText('Кира').closest('li')?.querySelector('.hive-agent__eq')).toBeTruthy()
-    expect(list.getByText('Артём').closest('li')?.querySelector('.hive-agent__eq')).toBeNull()
+    expect(names()).toEqual(['Исследователь зависимостей · 3', 'Исследователь отчётов · 4', 'Исследователь карты · 5'])
+    expect(list.getByText('Исследователь зависимостей · 3').closest('li')?.querySelector('.hive-agent__eq')).toBeTruthy()
+    expect(list.getByText('Исследователь карты · 5').closest('li')?.querySelector('.hive-agent__eq')).toBeNull()
 
     rerender(dashboard([third, second]))
-    await waitFor(() => expect(names()).toEqual(['Артём', 'Марк']))
-  })
-
-  it('uses distinct personal names for a full list of active researchers', async () => {
-    const agents = Array.from({ length: 64 }, (_, index) => ({
-      id: String(index), display_name: 'Исследователь Survey', role: 'researcher', current_action: 'executing'
-    }))
-    render(<HiveDashboard connection="connected" events={[event('hive_state.snapshot', snapshot({ active_agents: agents }))]} />)
-    const list = within(await screen.findByRole('region', { name: 'Активные агенты' }))
-    const names = list.getAllByRole('listitem').map((row) => row.textContent ?? '')
-    expect(new Set(names).size).toBe(64)
-    expect(names.every((name) => /^[А-ЯЁ][а-яё]{1,6}$/.test(name))).toBe(true)
+    await waitFor(() => expect(names()).toEqual(['Исследователь карты · 5', 'Исследователь отчётов · 4']))
   })
 
   it('shows only unanswered requests when Hive history lacks decision events', async () => {
@@ -722,6 +713,24 @@ describe('hive dashboard', () => {
       expect(calls.find((call) => call.command === 'core.setHiveSetting')?.payload).toEqual({
         key: 'watched_repositories',
         value: JSON.stringify(['D:/repo-two'])
+      })
+    })
+  })
+
+  it('ui_can_set_queen_parallel_agent_cap', async () => {
+    render(<HiveDashboard connection="connected" events={[event('hive_state.snapshot', snapshot())]} />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Настройки улья' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Настройки улья' })
+    await userEvent.click(within(dialog).getByRole('tab', { name: 'Лимиты и бюджет' }))
+    const input = await screen.findByRole('spinbutton', { name: 'Максимум одновременных агентов' })
+    expect(input).toHaveProperty('value', '0')
+    await userEvent.clear(input)
+    await userEvent.type(input, '12')
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Сохранить лимит агентов' }))
+    await waitFor(() => {
+      expect(calls).toContainEqual({
+        command: 'core.setHiveSetting',
+        payload: { key: 'max_parallel_subagents', value: '12' }
       })
     })
   })
@@ -933,19 +942,25 @@ describe('hive dashboard', () => {
       ({ ...event(kind, payload, taskId), timestampMs: time + offset })
     render(<HiveDashboard connection="connected" events={[
       event('hive_state.snapshot', snapshot()),
-      timed('task.started', 'eva-pulse-one:role-researcher-1', 0),
-      timed('task.started', 'eva-pulse-one:role-researcher-1', 100),
-      timed('task.started', 'eva-pulse-one:role-planner-2', 200),
+      timed('task.started', 'eva-pulse-one:role-researcher-1', 0, {
+        prompt: '[Hive Agent: Исследователь зависимостей]\n[Hive Role: researcher]\n[Hive Task]\nПроверь зависимости проекта.'
+      }),
+      timed('task.started', 'eva-pulse-one:role-researcher-1', 100, {
+        prompt: '[Hive Agent: Исследователь зависимостей]\n[Hive Role: researcher]\n[Hive Task]\nПроверь зависимости проекта.'
+      }),
+      timed('task.started', 'eva-pulse-one:role-planner-2', 200, {
+        prompt: '[Hive Agent: Планировщик релизов]\n[Hive Role: planner]\n[Hive Task]\nСоставь план релиза.'
+      }),
       timed('tool.output', 'eva-pulse-one:role-planner-2', 300, { tool_name: 'read', output: 'resource not found: missing' }),
       timed('task.completed', 'eva-pulse-one:role-researcher-1', 400),
       timed('task.completed', 'eva-pulse-one:role-planner-2', 500)
     ]} />)
 
     const activity = await screen.findByLabelText('Ход работы Королевы')
-    expect(within(activity).getByText('Задача запущена · Исследователь · цель не передана')).toBeTruthy()
-    expect(within(activity).getByText('Задача запущена · Планировщик · цель не передана')).toBeTruthy()
-    expect(within(activity).getByText('Задача завершена · Исследователь')).toBeTruthy()
-    expect(within(activity).getByText('Задача завершена · Планировщик')).toBeTruthy()
+    expect(within(activity).getByText('Задача запущена · Исследователь зависимостей · Проверь зависимости проекта.')).toBeTruthy()
+    expect(within(activity).getByText('Задача запущена · Планировщик релизов · Составь план релиза.')).toBeTruthy()
+    expect(within(activity).getByText('Задача завершена · Исследователь зависимостей')).toBeTruthy()
+    expect(within(activity).getByText('Задача завершена · Планировщик релизов')).toBeTruthy()
     expect(within(activity).getByText(/Ошибка инструмента read/)).toBeTruthy()
     await userEvent.click(within(activity).getAllByRole('button', { name: 'Очистить' })[0]!)
     expect(within(activity).queryByText(/Задача запущена/)).toBeNull()
@@ -1048,7 +1063,7 @@ describe('hive dashboard', () => {
 
     // v1 не содержит budget и части полей — отсутствующие значения заменяются
     // безопасными defaults, но проекция всё равно отображается.
-    expect(await screen.findByText('Марк')).toBeTruthy()
+    expect(await screen.findByText('legacy-worker')).toBeTruthy()
     expect(screen.getByText('Модель ещё не известна · лимиты запросов не настроены · история отправок недоступна')).toBeTruthy()
     expect(screen.getByText('1 / 4')).toBeTruthy()
   })
@@ -2725,8 +2740,8 @@ describe('hive dashboard', () => {
   it('ui_renders_department_scene_for_agent_filtering', async () => {
     render(<HiveDashboard connection="connected" events={[event('hive_state.snapshot', snapshot())]} />)
 
-    expect(await screen.findByText('Марк')).toBeTruthy()
-    expect(screen.getByText('Кира')).toBeTruthy()
+    expect(await screen.findByText('Разработчик IPC · 1')).toBeTruthy()
+    expect(screen.getByText('Исследователь отчётов · 2')).toBeTruthy()
     expect(screen.getByTestId('hive-city-scene')).toBeTruthy()
   })
 

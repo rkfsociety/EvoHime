@@ -794,6 +794,36 @@ impl IpcBridge {
         .map_err(|error| error.to_string())
     }
 
+    async fn save_max_parallel_subagents(&self, value: &str) -> Result<Vec<u8>, String> {
+        let key = "max_parallel_subagents";
+        let Ok(parsed) = value.trim().parse::<u32>() else {
+            return serde_json::to_vec(&serde_json::json!({
+                "accepted": false,
+                "setting_key": key,
+                "error_code": "Максимум агентов должен быть целым числом от 0 до 4294967295.",
+            }))
+            .map_err(|error| error.to_string());
+        };
+        let mut settings = self.journal.hive_settings().await?;
+        settings.max_parallel_subagents = parsed;
+        if let Err(error) = settings.validate() {
+            return serde_json::to_vec(&serde_json::json!({
+                "accepted": false,
+                "setting_key": key,
+                "error_code": error.to_string(),
+            }))
+            .map_err(|error| error.to_string());
+        }
+        self.journal.save_hive_settings(&settings).await?;
+        serde_json::to_vec(&serde_json::json!({
+            "accepted": true,
+            "setting_key": key,
+            key: parsed,
+            "error_code": "",
+        }))
+        .map_err(|error| error.to_string())
+    }
+
     /// Updates a named HiveSettings entry in Core durable storage.
     pub(crate) async fn set_hive_setting(&self, key: &str, value: &str) -> Result<Vec<u8>, String> {
         let normalized_key = key.trim();
@@ -826,6 +856,7 @@ impl IpcBridge {
             "hive_max_context_tokens" | "hive_context_compression_tokens" => {
                 self.save_hive_context_tokens_setting(key, value).await
             }
+            "max_parallel_subagents" => self.save_max_parallel_subagents(value).await,
             "hive_settings" => self.save_hive_settings_payload(value).await,
             other => serde_json::to_vec(&serde_json::json!({
                 "accepted": false,

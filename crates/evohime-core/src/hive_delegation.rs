@@ -4,6 +4,8 @@ use crate::persistent_agent_registry::{
     ResponsibilityKind, ResponsibilityScope, RoleProfileRef,
 };
 use evohime_tool_runtime::{ToolContext, ToolError, ToolResult};
+use std::collections::HashSet;
+use std::sync::Mutex;
 
 /// Tools of delegated Hive child agents gated on vehicle round trips: every
 /// workspace interaction (files, search, git, shell) physically drives the
@@ -35,6 +37,34 @@ pub(crate) const HIVE_FILE_GATE_TOOLS: &[&str] = &[
 const HIVE_CHILD_OUTPUT_BYTES: usize = 24 * 1024;
 const HIVE_CHILD_DEFAULT_STEPS: usize = 16;
 const HIVE_ARCHITECT_MIN_STEPS: usize = 8;
+const MAX_AGENT_DISPLAY_NAME_CHARS: usize = 128;
+static ACTIVE_AGENT_DISPLAY_NAMES: Mutex<HashSet<String>> = Mutex::new(HashSet::new());
+
+struct AgentDisplayNameReservation {
+    normalized_name: String,
+}
+
+impl AgentDisplayNameReservation {
+    fn reserve(name: &str) -> Option<Self> {
+        let normalized_name = name.to_lowercase();
+        let mut active_names = ACTIVE_AGENT_DISPLAY_NAMES
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !active_names.insert(normalized_name.clone()) {
+            return None;
+        }
+        Some(Self { normalized_name })
+    }
+}
+
+impl Drop for AgentDisplayNameReservation {
+    fn drop(&mut self) {
+        let mut active_names = ACTIVE_AGENT_DISPLAY_NAMES
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        active_names.remove(&self.normalized_name);
+    }
+}
 
 fn git_head(workspace_root: &std::path::Path) -> Option<String> {
     let output = std::process::Command::new("git")
@@ -385,39 +415,61 @@ fn validate_role_slug(raw: &str) -> Result<String, ToolError> {
     Ok(normalized)
 }
 
-fn resolve_agent_display_name(requested: Option<&str>, role: &str, identity: &str) -> String {
-    if let Some(custom) = requested.map(str::trim).filter(|name| !name.is_empty()) {
-        return custom.chars().take(64).collect();
-    }
-    const NAMES: [&str; 12] = [
-        "Артём",
-        "Алиса",
-        "Марк",
-        "Вера",
-        "Денис",
-        "Кира",
-        "Олег",
-        "Ника",
-        "Иван",
-        "Лиза",
-        "Глеб",
-        "Соня",
-    ];
+fn resolve_agent_display_name(requested: Option<&str>, role: &str) -> String {
     let role_ru = match role {
         "researcher" => "Исследователь",
         "planner" => "Планировщик",
         "architect" => "Архитектор",
         "implementer" => "Разработчик",
+        "developer" | "coder" => "Разработчик",
         "tester" => "Тестировщик",
         "reviewer" => "Ревьюер",
         "releaser" => "Релиз-инженер",
+        "analyst" => "Аналитик",
+        "documenter" => "Документатор",
+        "integrator" => "Интегратор",
+        "support" => "Поддержка",
         _ => role,
     };
-    let hash = identity.bytes().fold(0usize, |acc, byte| {
-        acc.wrapping_mul(31).wrapping_add(usize::from(byte))
+    let fallback = format!("{role_ru} задачи");
+    let requested = requested.unwrap_or_default();
+    let normalized = requested
+        .chars()
+        .map(|character| {
+            if character.is_control() || matches!(character, '[' | ']') {
+                ' '
+            } else {
+                character
+            }
+        })
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let label = if normalized.is_empty() {
+        fallback
+    } else {
+        normalized
+    };
+    let label_budget = MAX_AGENT_DISPLAY_NAME_CHARS;
+    let mut compact = String::new();
+    for word in label.split_whitespace() {
+        let separator = usize::from(!compact.is_empty());
+        if compact.chars().count() + separator + word.chars().count() > label_budget {
+            break;
+        }
+        if separator > 0 {
+            compact.push(' ');
+        }
+        compact.push_str(word);
+    }
+    if compact.is_empty() {
+        compact.extend(label.chars().take(label_budget));
+    }
+    let compact = compact.trim_end_matches(|character| {
+        matches!(character, '-' | '—' | ':' | ';' | ',' | '·' | ' ')
     });
-    let person = NAMES.get(hash % NAMES.len()).copied().unwrap_or("Агент");
-    format!("{role_ru} {person}")
+    compact.to_owned()
 }
 
 /// Derives the stable logical session of one Hive role agent.
@@ -672,8 +724,13 @@ impl ToolAgent {
         let workspace_id =
             hive_agent_workspace_id(project_id, project_root, &context.workspace_root);
         let child_task_id = format!("{parent_task_id}:role-{role}-{}", uuid::Uuid::new_v4());
-        let display_name =
-            resolve_agent_display_name(parsed.agent_name.as_deref(), &role, &agent_session_id);
+        let display_name = resolve_agent_display_name(parsed.agent_name.as_deref(), &role);
+        let Some(_display_name_reservation) = AgentDisplayNameReservation::reserve(&display_name)
+        else {
+            return Err(ToolError::Execution(format!(
+                "agent_name '{display_name}' is already used by an active Hive agent; retry with a different name describing this worker's responsibility"
+            )));
+        };
         write_model_trace(
             "hive.agent_session",
             serde_json::json!({
@@ -754,8 +811,9 @@ impl ToolAgent {
              bash для чтения или осмотра файлов."
         };
         let child_prompt = format!(
-            "[Hive Role: {role}]\nВыполни строго свою часть задачи в рамках назначенной роли ({role}). \
-             Не выходи за пределы доступных инструментов и верни точный фактический отчёт.{tool_guidance}\n\n{}",
+            "[Hive Agent: {display_name}]\n[Hive Role: {role}]\nТвоё имя — {display_name}. Оно одинаково используется на карте Улья, в списке и журналах. \
+             Выполни строго свою часть задачи в рамках назначенной роли ({role}). \
+             Не выходи за пределы доступных инструментов и верни точный фактический отчёт.{tool_guidance}\n\n[Hive Task]\n{}",
             parsed.prompt
         );
 
@@ -1227,14 +1285,14 @@ mod tests {
 
     #[test]
     fn default_hive_agent_name_is_stable_for_the_session() {
-        let session = hive_agent_session_id("project-a", "researcher");
+        let agent_name = "Исследователь зависимостей";
         assert_eq!(
-            resolve_agent_display_name(None, "researcher", &session),
-            resolve_agent_display_name(None, "researcher", &session)
+            resolve_agent_display_name(Some(agent_name), "researcher"),
+            resolve_agent_display_name(Some(agent_name), "researcher")
         );
         assert_ne!(
-            resolve_agent_display_name(None, "researcher", &session),
-            resolve_agent_display_name(None, "researcher", "other-session")
+            resolve_agent_display_name(Some(agent_name), "researcher"),
+            resolve_agent_display_name(Some("Исследователь отчётов"), "researcher")
         );
     }
 }

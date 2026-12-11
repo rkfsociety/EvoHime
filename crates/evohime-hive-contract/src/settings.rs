@@ -12,8 +12,8 @@
 //! Semantics of zero:
 //! - `max_subagents_per_worker = 0` means "no per-worker ceiling": the worker
 //!   ceiling is bounded by `max_total_subagents_per_workflow`;
-//! - `max_parallel_subagents = 0` means "no separate parallel ceiling": the
-//!   parallel limit is bounded by the effective worker ceiling;
+//! - `max_parallel_subagents = 0` lets the queen select concurrency from task
+//!   complexity and the active provider's configured request-rate budget;
 //! - `max_total_subagents_per_workflow = 0` is invalid. This value is the last
 //!   guard and must always stay positive.
 //!
@@ -105,12 +105,14 @@ pub struct HiveProject {
 pub const MAX_HIVE_PROJECTS_HARD_LIMIT: usize = 256;
 
 /// Version of the persisted [`HiveSettings`] contract.
-pub const HIVE_SETTINGS_SCHEMA_VERSION: u32 = 5;
+pub const HIVE_SETTINGS_SCHEMA_VERSION: u32 = 6;
 const HIVE_PROJECT_PERMISSIONS_SCHEMA_VERSION: u32 = 3;
 /// Default per-worker sub-agent ceiling.
 pub const DEFAULT_MAX_SUBAGENTS_PER_WORKER: u32 = 16;
-/// Default number of sub-agents a worker may keep in flight.
-pub const DEFAULT_MAX_PARALLEL_SUBAGENTS: u32 = 4;
+/// Default parallel cap. Zero lets the queen choose within the provider request budget.
+pub const DEFAULT_MAX_PARALLEL_SUBAGENTS: u32 = 0;
+/// Previous implicit default migrated to automatic mode by settings schema v6.
+const LEGACY_DEFAULT_MAX_PARALLEL_SUBAGENTS: u64 = 4;
 /// Default workflow-wide sub-agent guard.
 pub const DEFAULT_MAX_TOTAL_SUBAGENTS_PER_WORKFLOW: u32 = 64;
 /// Default maximum child delegation depth.
@@ -123,8 +125,6 @@ pub const MAX_DELEGATION_DEPTH_HARD_LIMIT: u8 = 8;
 /// not a product default. Every hop-2 sub-agent is a bounded read-only task,
 /// and the workflow-wide guard is normally much smaller than this limit.
 pub const MAX_SUBAGENT_HARD_LIMIT: u32 = 256;
-/// Hard upper bound accepted for the parallel sub-agent ceiling.
-pub const MAX_PARALLEL_HARD_LIMIT: u32 = 32;
 /// Storage scope used when persisting `HiveSettings` in the journal store.
 pub const HIVE_SETTINGS_SCOPE: &str = "hive";
 /// Default interval between Level 1 local observation cycles, in seconds.
@@ -269,8 +269,8 @@ pub struct HiveSettings {
     /// Per-worker ceiling. `0` means "no separate per-worker ceiling"; the
     /// workflow-wide guard still applies.
     pub max_subagents_per_worker: u32,
-    /// Maximum sub-agents one worker keeps in flight. `0` means "no separate
-    /// parallel ceiling"; the effective worker ceiling still applies.
+    /// User-selected maximum sub-agents kept in flight. Zero lets the queen
+    /// choose according to task complexity and active provider request limits.
     pub max_parallel_subagents: u32,
     /// Hard workflow-wide guard. Must be positive.
     pub max_total_subagents_per_workflow: u32,
@@ -957,12 +957,6 @@ impl HiveSettings {
                 limit: MAX_SUBAGENT_HARD_LIMIT,
             });
         }
-        if self.max_parallel_subagents > MAX_PARALLEL_HARD_LIMIT {
-            return Err(HiveSettingsError::ParallelAboveHardLimit {
-                value: self.max_parallel_subagents,
-                limit: MAX_PARALLEL_HARD_LIMIT,
-            });
-        }
         if self.max_total_subagents_per_workflow == 0 {
             return Err(HiveSettingsError::MissingWorkflowGuard);
         }
@@ -1418,18 +1412,29 @@ impl HiveSettings {
         .min(self.max_total_subagents_per_workflow)
     }
 
-    /// Returns the effective number of sub-agents kept in flight.
+    /// Returns the queen's available parallel capacity.
     ///
-    /// `0` means "no separate parallel ceiling"; the effective worker ceiling
-    /// is used instead. The result is always at least one so sequential work
-    /// remains possible even for a one-slot ceiling.
+    /// A positive setting is the user's preferred maximum. Zero is automatic.
+    /// Automatic capacity uses the active provider's tightest configured rate
+    /// window. When the provider has no configured limit, the queen's plan and
+    /// provider request scheduler determine how many workers can run.
     pub fn effective_parallel_limit(&self) -> u32 {
-        let parallel = if self.max_parallel_subagents == 0 {
-            self.effective_worker_ceiling()
+        let limits = self.active_provider_config(false).limits;
+        let provider_budget = [
+            (limits.rpm, 1_u32),
+            (limits.rph, 60),
+            (limits.rp4h, 240),
+            (limits.rpd, 1_440),
+        ]
+        .into_iter()
+        .filter_map(|(limit, window_minutes)| (limit > 0).then(|| (limit / window_minutes).max(1)))
+        .min()
+        .unwrap_or(u32::MAX);
+        if self.max_parallel_subagents > 0 {
+            self.max_parallel_subagents.min(provider_budget)
         } else {
-            self.max_parallel_subagents
-        };
-        parallel.max(1).min(self.effective_worker_ceiling())
+            provider_budget
+        }
     }
 
     /// Rejects a queen-authored ceiling that exceeds the safety guard.
@@ -1552,6 +1557,15 @@ impl HiveSettings {
                     .get("hive_limit_settings_by_model")
                     .and_then(serde_json::Value::as_bool)
                     != Some(true);
+            if source_schema_version < HIVE_SETTINGS_SCHEMA_VERSION
+                && source_schema_version < 6
+                && map
+                    .get("max_parallel_subagents")
+                    .and_then(serde_json::Value::as_u64)
+                    == Some(LEGACY_DEFAULT_MAX_PARALLEL_SUBAGENTS)
+            {
+                map.insert("max_parallel_subagents".to_owned(), serde_json::json!(0));
+            }
             if source_schema_version > 0 && source_schema_version < HIVE_SETTINGS_SCHEMA_VERSION {
                 map.insert(
                     "schema_version".to_owned(),
@@ -1592,7 +1606,7 @@ impl HiveSettings {
                 {"name": "project_permissions", "type": "map_of_project_path_to_explicit_permissions", "default": {}},
                 {"name": "project_permissions.git_push_policy", "type": "enum", "values": ["manual", "after_each_commit", "after_goal_completion"], "default": "manual"},
                 {"name": "max_subagents_per_worker", "type": "u32", "zero": "unbounded_up_to_total"},
-                {"name": "max_parallel_subagents", "type": "u32", "zero": "unbounded_up_to_worker_ceiling"},
+                {"name": "max_parallel_subagents", "type": "u32", "zero": "queen_decides_from_task_complexity_and_provider_limits"},
                 {"name": "max_total_subagents_per_workflow", "type": "u32", "zero": "invalid"},
                 {"name": "max_delegation_depth", "type": "u8", "default": DEFAULT_MAX_DELEGATION_DEPTH, "zero": "invalid"},
                 {"name": "local_observation_interval_secs", "type": "u64", "default": DEFAULT_LOCAL_OBSERVATION_INTERVAL_SECS, "min": MIN_LOCAL_OBSERVATION_INTERVAL_SECS, "max": MAX_LOCAL_OBSERVATION_INTERVAL_SECS},
@@ -1720,13 +1734,6 @@ pub enum HiveSettingsError {
         /// Hard implementation limit.
         limit: u32,
     },
-    /// The parallel ceiling exceeds the hard implementation limit.
-    ParallelAboveHardLimit {
-        /// Submitted value.
-        value: u32,
-        /// Hard implementation limit.
-        limit: u32,
-    },
     /// The workflow-wide guard was set to zero.
     MissingWorkflowGuard,
     /// The workflow-wide guard exceeds the hard implementation limit.
@@ -1806,9 +1813,6 @@ impl std::fmt::Display for HiveSettingsError {
             Self::PerWorkerAboveHardLimit { value, limit } => {
                 write!(f, "max_subagents_per_worker {value} exceeds {limit}")
             }
-            Self::ParallelAboveHardLimit { value, limit } => {
-                write!(f, "max_parallel_subagents {value} exceeds {limit}")
-            }
             Self::MissingWorkflowGuard => {
                 write!(f, "max_total_subagents_per_workflow must be positive")
             }
@@ -1866,6 +1870,34 @@ impl std::error::Error for HiveSettingsError {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn old_parallel_defaults_migrate_to_queen_managed_mode() {
+        let mut legacy = serde_json::to_value(HiveSettings::default()).unwrap();
+        legacy["schema_version"] = serde_json::json!(5);
+        legacy["max_parallel_subagents"] = serde_json::json!(4);
+        let migrated = HiveSettings::from_json(&serde_json::to_vec(&legacy).unwrap()).unwrap();
+        assert_eq!(migrated.schema_version, HIVE_SETTINGS_SCHEMA_VERSION);
+        assert_eq!(migrated.max_parallel_subagents, 0);
+        assert_eq!(migrated.effective_parallel_limit(), u32::MAX);
+    }
+
+    #[test]
+    fn automatic_parallel_capacity_uses_active_provider_windows() {
+        let mut settings = HiveSettings::default();
+        settings.hive_provider_limits = ProviderLimits {
+            rpm: 28,
+            rph: 600,
+            rp4h: 2_400,
+            rpd: 20_000,
+        };
+        assert_eq!(settings.effective_parallel_limit(), 10);
+        settings.max_parallel_subagents = 7;
+        assert_eq!(settings.effective_parallel_limit(), 7);
+        settings.max_parallel_subagents = 0;
+        settings.hive_provider_limits = ProviderLimits::default();
+        assert_eq!(settings.effective_parallel_limit(), u32::MAX);
+    }
 
     #[test]
     fn legacy_provider_limits_migrate_to_the_selected_model() {
