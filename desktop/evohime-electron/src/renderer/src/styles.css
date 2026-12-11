@@ -11428,13 +11428,19 @@ body {
   grid-row: 1;
 }
 
-.hive-activity-read-group summary {
+.hive-activity-details summary {
   cursor: pointer;
 }
 
-.hive-activity-read-group ul {
+.hive-activity-details ul {
   padding-inline-start: 16px;
   color: var(--fg-muted);
+}
+
+.hive-activity-details p {
+  margin: 6px 0 0;
+  color: var(--fg-muted);
+  white-space: pre-wrap;
 }
 
 .hive-work-panel .hive-technical-logs[open] {

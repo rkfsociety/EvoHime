@@ -1605,13 +1605,25 @@ function queenCurrentActivity(
   return `${actor} думает над следующим шагом`
 }
 
+interface HiveActivityDescription {
+  readonly text: string
+  readonly goal?: string
+  readonly plan?: string
+  readonly delegation?: 'detailed' | 'placeholder'
+}
+
+function visibleHiveGoal(value: string | undefined): string {
+  const prompt = value?.trim() ?? ''
+  return /^\[redacted/i.test(prompt) ? '' : prompt
+}
+
 /** Describes only details actually supplied by Core or the Hive conversation. */
 function hiveActivityDescription(
   event: CoreEvent,
   events: readonly CoreEvent[],
   prompts: readonly HiveUserPrompt[],
   activeAgents: HiveStateView['activeAgents'] = []
-): string {
+): HiveActivityDescription {
   const body = eventBody(event)
   const actor = resolveEventActorLabel(event.taskId, activeAgents, events)
   if (event.eventType === 'tool.started') {
@@ -1629,21 +1641,29 @@ function hiveActivityDescription(
       const name = canonicalDelegatedAgentName(event.taskId, role, requestedName, events)
         || requestedName
         || `${roleLabel || 'Агент'} задачи`
-      const goal = detail('prompt')
-      const plan = detail('plan_summary')
-      return [`Королева поручает задачу${name ? `: ${name}` : ''}`,
-        goal ? `Цель: ${goal}` : '', plan ? `План: ${plan}` : ''].filter(Boolean).join(' · ')
+      const goal = visibleHiveGoal(typeof args['prompt'] === 'string' ? args['prompt'] : undefined)
+      const plan = visibleHiveGoal(typeof args['plan_summary'] === 'string' ? args['plan_summary'] : undefined)
+      const detailed = Boolean(role || requestedName || goal || plan)
+      return {
+        text: detailed ? `Королева поручает задачу: ${name}` : 'Королева поручает задачу',
+        goal,
+        plan,
+        delegation: detailed ? 'detailed' : 'placeholder'
+      }
     }
     const action = TOOL_ACTION_LABELS[tool] ?? 'выполняет действие'
     const target = detail('path') || detail('file') || detail('query') || detail('pattern') || detail('url')
-    return `${actor} ${action}${target ? `: ${target}` : ''}`
+    return { text: `${actor} ${action}${target ? `: ${target}` : ''}` }
   }
   const prompt = prompts.find((item) => item.taskId === event.taskId)?.text
     ?? promptForHiveTask(event.taskId, events)
-  const goal = prompt && !/^\[redacted/i.test(prompt.trim()) ? shortText(prompt, 240) : ''
+  const goal = visibleHiveGoal(prompt)
   const label = HIVE_LOG_LABELS[event.eventType] ?? event.eventType
   const subject = actor !== 'Королева Ева' ? ` · ${actor}` : ''
-  return `${label}${subject}${goal ? ` · ${goal}` : event.eventType === 'task.started' ? ' · цель не передана' : ''}`
+  return {
+    text: `${label}${subject}${!goal && event.eventType === 'task.started' ? ' · цель не передана' : ''}`,
+    goal
+  }
 }
 
 function hiveEventTimestampMs(
@@ -1716,15 +1736,44 @@ function hiveLogEntries(
     })
 }
 
-interface HiveActivityEntry extends HiveLogEntry {
+interface HiveActivityEntry extends HiveLogEntry, HiveActivityDescription {
   readonly actor: string
   readonly isFileRead: boolean
+  readonly fromConversation: boolean
+}
+
+/** Coalesces the live and conversation copies while retaining separate calls within each stream. */
+function compactHiveDelegations(entries: readonly HiveActivityEntry[]): readonly HiveActivityEntry[] {
+  const delegations = entries.filter((entry) => entry.delegation !== undefined)
+  const hidden = new Set<string>()
+  const paired = new Set<string>()
+  const shownPlaceholders = new Set<string>()
+  for (const entry of delegations) {
+    const nearby = delegations.filter((other) => other.id !== entry.id && other.taskId === entry.taskId
+      && entry.timestampMs !== undefined && other.timestampMs !== undefined
+      && Math.abs(entry.timestampMs - other.timestampMs) <= 2_000)
+    if (entry.delegation === 'placeholder') {
+      if (nearby.some((other) => other.delegation === 'detailed' || shownPlaceholders.has(other.id))) {
+        hidden.add(entry.id)
+      } else {
+        shownPlaceholders.add(entry.id)
+      }
+    } else if (entry.fromConversation) {
+      const mirror = nearby.find((other) => !other.fromConversation && other.delegation === 'detailed'
+        && !paired.has(other.id) && other.text === entry.text && other.goal === entry.goal && other.plan === entry.plan)
+      if (mirror) {
+        paired.add(mirror.id)
+        hidden.add(entry.id)
+      }
+    }
+  }
+  return entries.filter((entry) => !hidden.has(entry.id))
 }
 
 /** Keeps distinct failures and tasks visible while collecting bursts of reads by the same agent. */
 function groupHiveActivity(entries: readonly HiveActivityEntry[]): { entry: HiveActivityEntry; reads: HiveActivityEntry[] }[] {
   const groups: { entry: HiveActivityEntry; reads: HiveActivityEntry[] }[] = []
-  for (const entry of entries) {
+  for (const entry of compactHiveDelegations(entries)) {
     const previous = groups[groups.length - 1]
     const lifecycle = entry.eventType === 'task.started' || entry.eventType === 'task.completed'
     if (previous?.entry.taskId === entry.taskId
@@ -1734,7 +1783,8 @@ function groupHiveActivity(entries: readonly HiveActivityEntry[]): { entry: Hive
         previous.reads.push(entry)
         continue
       }
-      if (lifecycle && previous.entry.eventType === entry.eventType && previous.entry.text === entry.text) continue
+      if (lifecycle && previous.entry.eventType === entry.eventType && previous.entry.text === entry.text
+        && previous.entry.goal === entry.goal) continue
     }
     groups.push({ entry, reads: entry.isFileRead ? [entry] : [] })
   }
@@ -4025,10 +4075,15 @@ export function HiveDashboard({
   )
   const activityEvents = [
     ...hiveEvents,
-    ...events.filter((event) => (event.taskId.startsWith('eva-pulse-')
-      || [...hiveChatTaskIds].some((id) => event.taskId.startsWith(`${id}:role-`)))
-      && !hiveEvents.some((projected) => projected.taskId === event.taskId
-        && projected.sequenceId === event.sequenceId && projected.eventType === event.eventType))
+    ...events.filter((event) => {
+      if (!event.taskId.startsWith('eva-pulse-')
+        && ![...hiveChatTaskIds].some((id) => event.taskId.startsWith(`${id}:role-`))) return false
+      // Delegation copies are matched below by their content, since stream sequences are independent.
+      if (event.eventType === 'tool.started'
+        && canonicalTool(String(eventBody(event)['tool_name'] ?? '')) === 'hive_delegate_agent') return true
+      return !hiveEvents.some((projected) => projected.taskId === event.taskId
+        && projected.sequenceId === event.sequenceId && projected.eventType === event.eventType)
+    })
   ]
   const rawActivity = hiveLogEntries(
     activityEvents.filter((event) => Boolean(event.taskId) && (
@@ -4044,13 +4099,15 @@ export function HiveDashboard({
     const tool = source && entry.eventType === 'tool.started'
       ? canonicalTool(String(eventBody(source)['tool_name'] ?? ''))
       : ''
+    const description = source && (QUEEN_ACTIVITY_EVENTS.has(entry.eventType) || entry.eventType === 'tool.started')
+      ? hiveActivityDescription(source, activityEvents, [...localPrompts, ...historyPrompts], hive?.activeAgents)
+      : { text: entry.text.replace(/ · (?:eva-pulse-[\w-]+|task-[\w-]+)$/, '') }
     return {
       ...entry,
+      ...description,
       actor: resolveEventActorLabel(entry.taskId, hive?.activeAgents, activityEvents),
       isFileRead: tool === 'read' || tool === 'eva_workspace_read_file',
-      text: source && (QUEEN_ACTIVITY_EVENTS.has(entry.eventType) || entry.eventType === 'tool.started')
-        ? hiveActivityDescription(source, activityEvents, [...localPrompts, ...historyPrompts], hive?.activeAgents)
-        : entry.text.replace(/ · (?:eva-pulse-[\w-]+|task-[\w-]+)$/, '')
+      fromConversation: source !== undefined && hiveEvents.includes(source)
     }
   })
 
@@ -4639,9 +4696,15 @@ export function HiveDashboard({
                   <li key={entry.id} className={`hive-activity-row hive-activity-row--${entry.level}`}>
                     <time>{entry.at}</time>
                     {reads.length > 1 ? (
-                      <details className="hive-activity-read-group">
+                      <details className="hive-activity-details">
                         <summary>{entry.actor} · {translate('Запросы на чтение файлов')} ×{reads.length}</summary>
                         <ul>{reads.map((read) => <li key={read.id}>{localizedHiveLogDescription(read)}</li>)}</ul>
+                      </details>
+                    ) : entry.goal || entry.plan ? (
+                      <details className="hive-activity-details">
+                        <summary>{localizedHiveLogDescription(entry)}</summary>
+                        {entry.goal ? <p><strong>{translate('Цель:')}</strong> {entry.goal}</p> : null}
+                        {entry.plan ? <p><strong>{translate('План:')}</strong> {entry.plan}</p> : null}
                       </details>
                     ) : <span>{localizedHiveLogDescription(entry)}</span>}
                   </li>

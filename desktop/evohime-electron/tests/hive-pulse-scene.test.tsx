@@ -112,6 +112,22 @@ describe('HivePulseScene (2D Canvas, пульсы)', () => {
     expect(fitted.y).toBeCloseTo(fittedToSmallViewport.y, 6)
   })
 
+  it('puts two agents on opposite sides of the Queen on the overview map', () => {
+    const world = buildHoneycombStudioWorld({
+      stage: 'pipeline',
+      paused: false,
+      primaryProjectConfigured: true,
+      projectCount: 1,
+      agentCount: 2,
+      remodelSeed: 0
+    })
+    const { primary } = buildPulseLayout(world, false, true)
+    expect(primary.agents).toHaveLength(2)
+    expect(primary.agents[0]!.x).toBeGreaterThan(primary.centerX)
+    expect(primary.agents[1]!.x).toBeLessThan(primary.centerX)
+    for (const agent of primary.agents) expect(agent.y).toBeCloseTo(primary.centerY)
+  })
+
   it('shows active work separately from EvaPulse waiting for limits', () => {
     const world = buildHoneycombStudioWorld({
       stage: 'pipeline',

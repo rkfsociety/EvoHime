@@ -942,7 +942,7 @@ describe('hive dashboard', () => {
       event('tool.started', { tool_name: 'read', arguments: '{"path":"other.txt"}' }, 'unrelated-task')
     ]} />)
     const activity = await screen.findByLabelText('Ход работы Королевы')
-    expect(within(activity).getByText('Задача запущена · Исследовать проект')).toBeTruthy()
+    expect(within(activity).getByText('Задача запущена', { selector: 'summary' })).toBeTruthy()
     expect(activity.textContent).toContain('Королева поручает задачу: Исследователь')
     expect(activity.textContent).toContain('Королева Ева читает файл: README.md')
     expect(activity.textContent).not.toContain('noise-model')
@@ -970,10 +970,10 @@ describe('hive dashboard', () => {
     ]} />)
 
     const activity = await screen.findByLabelText('Ход работы Королевы')
-    expect(within(activity).getByText('Задача запущена · Исследователь зависимостей · Проверь зависимости проекта.')).toBeTruthy()
-    expect(within(activity).getByText('Задача запущена · Планировщик релизов · Составь план релиза.')).toBeTruthy()
-    expect(within(activity).getByText('Задача завершена · Исследователь зависимостей · Проверь зависимости проекта.')).toBeTruthy()
-    expect(within(activity).getByText('Задача завершена · Планировщик релизов · Составь план релиза.')).toBeTruthy()
+    expect(within(activity).getByText('Задача запущена · Исследователь зависимостей')).toBeTruthy()
+    expect(within(activity).getByText('Задача запущена · Планировщик релизов')).toBeTruthy()
+    expect(within(activity).getByText('Задача завершена · Исследователь зависимостей')).toBeTruthy()
+    expect(within(activity).getByText('Задача завершена · Планировщик релизов')).toBeTruthy()
     expect(within(activity).getByText(/Ошибка инструмента read/)).toBeTruthy()
     await userEvent.click(within(activity).getAllByRole('button', { name: 'Очистить' })[0]!)
     expect(within(activity).queryByText(/Задача запущена/)).toBeNull()
@@ -992,9 +992,42 @@ describe('hive dashboard', () => {
     ]} />)
     const activity = await screen.findByLabelText('Ход работы Королевы')
     expect(within(activity).getByText('Задача запущена · цель не передана')).toBeTruthy()
-    expect(activity.textContent).toContain('Королева поручает задачу: Исследователь ядра · Цель: Изучить обработку задач · План: Проверить события и тесты')
+    const summary = within(activity).getByText('Королева поручает задачу: Исследователь ядра', { selector: 'summary' })
+    const detail = summary.closest('details')!
+    expect(detail.open).toBe(false)
+    await userEvent.click(summary)
+    expect(detail.open).toBe(true)
+    expect(detail.textContent).toContain('Цель: Изучить обработку задач')
+    expect(detail.textContent).toContain('План: Проверить события и тесты')
     expect(activity.textContent).toContain('Исследователь задачи читает файл: src/core.rs')
     expect(activity.textContent).not.toContain('[redacted message content]')
+  })
+
+  it('removes mirrored and empty delegations while retaining each named assignment', async () => {
+    const taskId = 'eva-pulse-delegation'
+    const time = Date.UTC(2026, 0, 1)
+    const delegation = (name: string, goal: string) => ({
+      tool_name: 'hive_delegate_agent',
+      arguments: JSON.stringify({ role: 'researcher', agent_name: name, prompt: goal })
+    })
+    const rules = delegation('Правила', 'Проверь правила.')
+    const history = delegation('История', 'Изучи журнал.')
+    const placeholder = { tool_name: 'hive_delegate_agent' }
+    const live = (payload: Record<string, unknown>, offset: number): CoreEvent =>
+      ({ ...event('tool.started', payload, taskId), timestampMs: time + offset })
+    render(<HiveDashboard connection="connected" events={[
+      event('hive_state.snapshot', snapshot()),
+      live(rules, 100), live(history, 150), live(placeholder, 200), live(placeholder, 250),
+      hiveConversationPage('history', [
+        { kind: 'tool_started', taskId, timestampMs: time + 600, payload: rules },
+        { kind: 'tool_started', taskId, timestampMs: time + 700, payload: history }
+      ], 100)
+    ]} />)
+
+    const activity = within(await screen.findByRole('region', { name: 'Ход работы Королевы' }))
+    expect(await activity.findByText('Королева поручает задачу: Правила')).toBeTruthy()
+    expect(activity.getByText('Королева поручает задачу: История')).toBeTruthy()
+    expect(activity.getAllByText(/Королева поручает задачу/)).toHaveLength(2)
   })
 
   it('includes live delegated actions for Hive chat tasks only', async () => {
@@ -1016,7 +1049,7 @@ describe('hive dashboard', () => {
       event('agent.message.delta', { content: '' }, 'eva-pulse-test')
     ]} />)
     const activity = await screen.findByLabelText('Ход работы Королевы')
-    expect(within(activity).getByText('Задача запущена · Исследовать проект')).toBeTruthy()
+    expect(within(activity).getByText('Задача запущена', { selector: 'summary' })).toBeTruthy()
     expect(activity.textContent).not.toContain('делегирует задачи')
     expect(activity.textContent).not.toContain('Ева отвечает')
   })

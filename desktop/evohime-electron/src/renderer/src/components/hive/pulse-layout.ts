@@ -342,9 +342,10 @@ export function buildPrimaryPulseLayout(
   const sectorLabelById = new Map(flatAgents.map(({ agent, sectorLabel }) => [agent.id, sectorLabel] as const))
   const slotCount = Math.max(spreadAgents ? 1 : 8, orderedAgentIds.length)
   const slotStep = (Math.PI * 2) / slotCount
+  const agentStartAngle = spreadAgents && orderedAgentIds.length === 2 ? 0 : -Math.PI / 2
   const angleById = new Map<string, number>()
   orderedAgentIds.forEach((agentId, index) => {
-    angleById.set(agentId, -Math.PI / 2 + index * slotStep)
+    angleById.set(agentId, agentStartAngle + index * slotStep)
   })
 
   const agents: PulseAgentNode[] = orderedAgentIds.map((agentId) => {
@@ -425,7 +426,7 @@ export function buildPrimaryPulseLayout(
       toClusterNode(group, angle, orbitRadius, agentsByGroup.get(groupId) ?? [], moduleRotation)
     )
     const memberSlots = (agentsByGroup.get(groupId) ?? []).map(
-      (id) => Math.round(((angleById.get(id) ?? 0) + Math.PI / 2) / slotStep)
+      (id) => Math.round(((angleById.get(id) ?? agentStartAngle) - agentStartAngle) / slotStep)
     )
     if (memberSlots.length > 1) {
       anchoredSlotSpans.push({
@@ -446,8 +447,8 @@ export function buildPrimaryPulseLayout(
     let placed = false
     for (let attempt = 0; attempt < floatingSlotCount; attempt += 1) {
       const slot = (cursor + attempt) % floatingSlotCount
-      const agentSlot = (slot * slotCount) / floatingSlotCount
-      const angle = -Math.PI / 2 + agentSlot * slotStep
+      const angle = -Math.PI / 2 + slot * (2 * Math.PI / floatingSlotCount)
+      const agentSlot = ((angle - agentStartAngle) / slotStep + slotCount) % slotCount
       const onArc = anchoredSlotSpans.some(
         (span) => agentSlot >= span.from && agentSlot <= span.to && span.to - span.from >= 2
       )

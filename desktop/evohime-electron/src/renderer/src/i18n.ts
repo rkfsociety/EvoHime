@@ -1730,6 +1730,8 @@ const ENGLISH: Readonly<Record<string, string>> = {
   'Фильтр по агенту': 'Filter by agent',
   'Все агенты': 'All agents',
   'Запросы на чтение файлов': 'File read requests',
+  'Цель:': 'Goal:',
+  'План:': 'Plan:',
   'Уменьшить масштаб': 'Zoom out',
   'Увеличить масштаб': 'Zoom in',
   'Лимиты': 'Limits',

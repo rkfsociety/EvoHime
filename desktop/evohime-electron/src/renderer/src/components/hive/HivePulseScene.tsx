@@ -471,7 +471,8 @@ function drawAgentLabel(
   value: string,
   zoom: number,
   color: string,
-  kind: 'name' | 'role'
+  kind: 'name' | 'role',
+  maxScreenWidth = 176
 ): void {
   const scale = Math.max(0.05, zoom)
   const hasRoleDot = kind === 'role'
@@ -479,7 +480,7 @@ function drawAgentLabel(
   const height = (hasRoleDot ? 17 : 19) / scale
   const paddingX = 8 / scale
   const dotSpace = hasRoleDot ? 8 / scale : 0
-  const maxWidth = 176 / scale
+  const maxWidth = maxScreenWidth / scale
   const maxTextWidth = maxWidth - paddingX * 2 - dotSpace
 
   ctx.save()
@@ -983,7 +984,14 @@ export function HivePulseScene({
             (hoveredRef.current?.kind === 'agent' && hoveredRef.current.id === agent.id) ||
             (selectedRef.current?.kind === 'agent' && selectedRef.current.id === agent.id)
           if (showLabels) {
-            drawAgentLabel(ctx, agent.x, agent.y - 25 / cam.zoom, agent.name, cam.zoom, color, 'name')
+            const screenX = width / 2 + (agent.x - cam.x) * cam.zoom
+            const wideLabel = overview && cityLayout.agents.length === 2 && screenX >= 0 && screenX <= width
+            const labelWidth = wideLabel ? Math.min(256, Math.max(48, width / 2 - 16)) : undefined
+            const inset = (labelWidth ?? 0) / 2 + 8
+            const labelX = wideLabel && width > inset * 2
+              ? cam.x + (Math.max(inset, Math.min(width - inset, screenX)) - width / 2) / cam.zoom
+              : agent.x
+            drawAgentLabel(ctx, labelX, agent.y - 25 / cam.zoom, agent.name, cam.zoom, color, 'name', labelWidth)
           }
           ctx.globalAlpha = dim
         }
@@ -1183,7 +1191,7 @@ export function HivePulseScene({
 
     rafId = requestAnimationFrame(renderFrame)
     return () => cancelAnimationFrame(rafId)
-  }, [])
+  }, [overview])
 
   // Пауза: прятать пульсы — journeys очищаются в stepPulseJourneys при paused.
 
