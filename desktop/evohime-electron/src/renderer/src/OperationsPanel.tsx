@@ -465,16 +465,18 @@ interface HiveModelTokenWeightsView {
   readonly cache_token_multiplier: number
 }
 
+interface HiveProviderModelSettingsView {
+  readonly limits: ProviderLimits
+  readonly dailyTokenQuota: number
+  readonly quotaResetUtcMidnight: boolean
+  readonly resetSchedule: LimitResetSchedule
+  readonly tokenQuotaConfigured: boolean
+}
+
 interface HiveProviderRouteSettingsView {
   readonly model: string | null
   readonly limits: ProviderLimits
-  readonly modelSettings?: Readonly<Record<string, {
-    readonly limits: ProviderLimits
-    readonly dailyTokenQuota: number
-    readonly quotaResetUtcMidnight: boolean
-    readonly resetSchedule: LimitResetSchedule
-    readonly tokenQuotaConfigured: boolean
-  }>>
+  readonly modelSettings?: Readonly<Record<string, HiveProviderModelSettingsView>>
   readonly dailyTokenQuota: number
   readonly quotaResetUtcMidnight: boolean
   readonly resetSchedule: LimitResetSchedule
@@ -977,6 +979,15 @@ function hiveLimitsDraftFromStored(limits: ProviderLimits): HiveRequestLimitsDra
     rp4h: (limits.rp4h ?? 0) === limits.rpm * 240 ? null : (limits.rp4h ?? null),
     rpd: limits.rpd === limits.rpm * 1440 ? null : limits.rpd
   }
+}
+
+function modelSettingsFor(
+  config: HiveProviderRouteSettingsView | null,
+  model: string
+): HiveProviderModelSettingsView | undefined {
+  const entries = Object.entries(config?.modelSettings ?? {})
+  const normalizedModel = model.trim().toLocaleLowerCase()
+  return entries.find(([key]) => key.trim().toLocaleLowerCase() === normalizedModel)?.[1]
 }
 
 type HiveResetScheduleDraft = {
@@ -2432,9 +2443,7 @@ export function HiveDashboard({
   }, [Boolean(hive), effectiveHiveProvider, savedPrimaryProviderConfigKey, hive?.hiveModel])
   const selectedPrimaryModel = hiveModelDraft.trim()
   const primaryLimitsDraftKey = JSON.stringify([effectiveHiveProvider, selectedPrimaryModel])
-  const selectedPrimaryModelSettings = selectedPrimaryModel
-    ? savedPrimaryProviderConfigBase?.modelSettings?.[selectedPrimaryModel]
-    : undefined
+  const selectedPrimaryModelSettings = modelSettingsFor(savedPrimaryProviderConfigBase, selectedPrimaryModel)
   const savedPrimaryProviderConfig: HiveProviderRouteSettingsView | null = savedPrimaryProviderConfigBase
     ? {
         ...savedPrimaryProviderConfigBase,
@@ -2510,9 +2519,7 @@ export function HiveDashboard({
     }
   }, [Boolean(hive), effectiveHiveFallbackProvider, savedFallbackProviderConfigKey, hive?.hiveFallbackModel])
   const selectedFallbackModel = hiveFallbackModelDraft.trim()
-  const selectedFallbackModelSettings = selectedFallbackModel
-    ? savedFallbackProviderConfigBase?.modelSettings?.[selectedFallbackModel]
-    : undefined
+  const selectedFallbackModelSettings = modelSettingsFor(savedFallbackProviderConfigBase, selectedFallbackModel)
   const savedFallbackProviderConfig: HiveProviderRouteSettingsView | null = savedFallbackProviderConfigBase
     ? {
         ...savedFallbackProviderConfigBase,
@@ -5126,15 +5133,14 @@ export function HiveDashboard({
                       <select
                         id="hive-model-input"
                         aria-label={translate('Модель Улья')}
+                        data-selected-model-rpm={selectedPrimaryModelSettings?.limits.rpm ?? ''}
                         value={hiveModelDraft}
                         disabled={!connected || hiveProviderBusy}
                         onChange={(changeEvent) => {
                           const nextModel = changeEvent.target.value
                           primaryModelDraftChangeRef.current = nextModel.trim()
                           setHiveModelDraft(nextModel)
-                          const modelSettings = nextModel
-                            ? savedPrimaryProviderConfigBase?.modelSettings?.[nextModel]
-                            : undefined
+                          const modelSettings = modelSettingsFor(savedPrimaryProviderConfigBase, nextModel)
                           const nextLimits = modelSettings?.limits ?? savedPrimaryProviderConfigBase?.limits
                           if (nextLimits) setHivePrimaryLimitsDraft(hiveLimitsDraftFromStored(nextLimits))
                           const nextQuotaConfigured = modelSettings?.tokenQuotaConfigured
@@ -5306,9 +5312,7 @@ export function HiveDashboard({
                           const nextModel = changeEvent.target.value
                           fallbackModelDraftChangeRef.current = nextModel.trim()
                           setHiveFallbackModelDraft(nextModel)
-                          const modelSettings = nextModel
-                            ? savedFallbackProviderConfigBase?.modelSettings?.[nextModel]
-                            : undefined
+                          const modelSettings = modelSettingsFor(savedFallbackProviderConfigBase, nextModel)
                           const nextLimits = modelSettings?.limits ?? savedFallbackProviderConfigBase?.limits
                           if (nextLimits) setHiveFallbackLimitsDraft(hiveLimitsDraftFromStored(nextLimits))
                           const nextQuotaConfigured = modelSettings?.tokenQuotaConfigured
