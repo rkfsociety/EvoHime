@@ -3,6 +3,40 @@ use super::*;
 const MAX_MODEL_HISTORY_MESSAGES: usize = 40;
 const MAX_MODEL_HISTORY_BYTES: usize = 64 * 1024;
 
+// Older Hive chats may contain the request without its decision. ResolveApproval
+// records the decision under the approval ID even without a task binding.
+// Annotate the renderer copy only. Dropping events would break sequence continuity.
+fn mark_resolved_hive_approvals(
+    connection: &rusqlite::Connection,
+    mut page: evohime_local_storage::domains::audit::ConversationEventPage,
+) -> Result<evohime_local_storage::domains::audit::ConversationEventPage, StorageError> {
+    for event in &mut page.events {
+        if event.kind != "approval_required"
+            || event.conversation_id != crate::conversation_event_log::HIVE_SYSTEM_CHAT_ID
+        {
+            continue;
+        }
+        let Ok(mut payload) = serde_json::from_slice::<serde_json::Value>(&event.renderer_payload)
+        else {
+            // Leave malformed events to the existing renderer validation.
+            continue;
+        };
+        let Some(id) = payload["approval_id"].as_str().filter(|id| !id.is_empty()) else {
+            continue;
+        };
+        let resolved: bool = connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM events WHERE task_id = ?1 AND event_type = 'approval.decision')",
+            [id],
+            |row| row.get(0),
+        )?;
+        if resolved {
+            payload["resolved"] = serde_json::Value::Bool(true);
+            event.renderer_payload = serde_json::to_vec(&payload)?;
+        }
+    }
+    Ok(page)
+}
+
 impl EventJournal {
     /// Очистка task-scoped scratchpad вместе с закреплениями задачи.
     pub async fn clear_task_scratchpad(&self, task_id: &str) -> Result<usize, StorageError> {
@@ -198,12 +232,13 @@ impl EventJournal {
         let database = lease
             .database()
             .ok_or_else(|| StorageError::InvalidInput("journal read lease is empty".into()))?;
-        Ok(evohime_local_storage::domains::audit::history_after(
+        let page = evohime_local_storage::domains::audit::history_after(
             database.connection(),
             conversation_id,
             after_sequence,
             limit,
-        )?)
+        )?;
+        mark_resolved_hive_approvals(database.connection(), page)
     }
 
     /// Reads bounded prior user and assistant messages for a new model task.
@@ -379,12 +414,14 @@ impl EventJournal {
         let database = lease
             .database()
             .ok_or_else(|| StorageError::InvalidInput("journal read lease is empty".into()))?;
-        Ok(evohime_local_storage::domains::audit::history_before(
+        let page = evohime_local_storage::domains::audit::history_before(
             database.connection(),
             conversation_id,
-            before_sequence,
+            // The latest-page sentinel u64::MAX must not wrap to -1 in SQLite.
+            before_sequence.min(i64::MAX as u64),
             limit,
-        )?)
+        )?;
+        mark_resolved_hive_approvals(database.connection(), page)
     }
 
     /// Запрос `summarize now` на текущую сборку контекста задачи.

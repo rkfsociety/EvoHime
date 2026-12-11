@@ -532,6 +532,25 @@ describe('hive dashboard', () => {
     expect(within(agents).getByText('Dev-01').closest('li')?.querySelector('.hive-agent__eq')).toBeNull()
   })
 
+  it('shows only unanswered requests when Hive history lacks decision events', async () => {
+    const history = hiveConversationPage('history', [
+      {
+        kind: 'approval_required',
+        taskId: 'eva-pulse-1',
+        payload: { approval_id: 'old', resolved: true, preview: { summary: 'Старая команда' } }
+      },
+      {
+        kind: 'approval_required',
+        taskId: 'eva-pulse-1',
+        payload: { approval_id: 'new', preview: { summary: 'Новая команда' } }
+      }
+    ])
+    render(<HiveDashboard connection="connected" events={[history]} />)
+
+    expect(await screen.findByText('Новая команда')).toBeTruthy()
+    expect(screen.queryByText('Старая команда')).toBeNull()
+  })
+
   it('approval_banner_shows_and_hides', async () => {
     const events = [
       hiveConversationPage('history', [{

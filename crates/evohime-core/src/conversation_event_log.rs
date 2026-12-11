@@ -1010,6 +1010,78 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn hive_history_marks_answered_requests_without_chat_decisions() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("hive-approvals.db");
+        let journal = crate::EventJournal::open(&path).unwrap();
+        let chat = super::HIVE_SYSTEM_CHAT_ID;
+        journal
+            .accept_conversation_message(chat, "workspace", "eva-pulse-1", "client", "hello")
+            .await
+            .unwrap();
+        for id in ["allowed", "denied", "pending"] {
+            journal
+                .record(&crate::CoreEvent::ApprovalRequired {
+                    task_id: "eva-pulse-1".into(),
+                    approval_id: id.into(),
+                    tool_name: "shell_execute".into(),
+                    permission: "ShellExecute".into(),
+                    scope: "workspace".into(),
+                    preview: evohime_permissions::ApprovalPreview {
+                        kind: "command".into(),
+                        summary: "Run command".into(),
+                        command: None,
+                        cwd: None,
+                        path: None,
+                        details: None,
+                        truncated: false,
+                    },
+                })
+                .await
+                .unwrap();
+        }
+        for (id, granted) in [("allowed", true), ("denied", false)] {
+            let payload = serde_json::json!({"approval_id": id, "granted": granted});
+            journal
+                .record_audit(
+                    id,
+                    "approval.decision",
+                    &serde_json::to_vec(&payload).unwrap(),
+                )
+                .await
+                .unwrap();
+        }
+        drop(journal);
+        let journal = crate::EventJournal::open(&path).unwrap();
+        let page = journal
+            .conversation_history_after(chat, 1, 2)
+            .await
+            .unwrap();
+        let resolved = |bytes: &[u8]| {
+            serde_json::from_slice::<serde_json::Value>(bytes).unwrap()["resolved"] == true
+        };
+        assert_eq!(page.events.len(), 2);
+        assert!(page
+            .events
+            .iter()
+            .all(|event| resolved(&event.renderer_payload)));
+        assert_eq!(page.newest_sequence, Some(3));
+        assert!(page.has_newer);
+        let page = journal
+            .conversation_history_before(chat, u64::MAX, 3)
+            .await
+            .unwrap();
+        assert_eq!(page.oldest_sequence, Some(2));
+        assert_eq!(page.events.len(), 3);
+        assert!(resolved(&page.events[0].renderer_payload));
+        assert!(resolved(&page.events[1].renderer_payload));
+        assert!(!resolved(&page.events[2].renderer_payload));
+        let payload: serde_json::Value =
+            serde_json::from_slice(&page.events[2].renderer_payload).unwrap();
+        assert_eq!(payload["approval_id"], "pending");
+    }
+
+    #[tokio::test]
     async fn event_journal_projects_bound_task_events_and_recovers_after_reopen() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("conversation.db");

@@ -1821,7 +1821,7 @@ function parseApprovalRequest(event: CoreEvent): ApprovalRequestView | null {
       : parsed
     const text = (key: string, fallback = ''): string => typeof root[key] === 'string' ? (root[key] as string).slice(0, 240) : fallback
     const approvalId = text('approval_id')
-    if (!approvalId) return null
+    if (!approvalId || root['resolved'] === true) return null
     // Core publishes `preview` as a structured object, so the human-readable
     // summary must be read from its own field instead of stringified.
     const preview = root['preview'] !== null && typeof root['preview'] === 'object' && !Array.isArray(root['preview'])
