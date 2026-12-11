@@ -2217,6 +2217,7 @@ export function HiveDashboard({
   const [hiveProviderProfile, setHiveProviderProfile] = useState('')
   const [hiveTier, setHiveTier] = useState<ModelTier>('free')
   const [hiveModelDraft, setHiveModelDraft] = useState('')
+  const primaryModelSelectionRef = useRef(false)
   const [hiveCatalogModels, setHiveCatalogModels] = useState<readonly string[]>([])
   const [hiveCatalogError, setHiveCatalogError] = useState<string | null>(null)
   const [hiveCatalogLoading, setHiveCatalogLoading] = useState(false)
@@ -2431,6 +2432,10 @@ export function HiveDashboard({
   const savedPrimaryProviderConfigKey = JSON.stringify(savedPrimaryProviderConfigBase)
   useEffect(() => {
     if (!hive) return
+    if (primaryModelSelectionRef.current) {
+      primaryModelSelectionRef.current = false
+      return
+    }
     const configuredModel = (
       savedPrimaryProviderConfigBase?.model
       ?? (effectiveHiveProvider === activeSnapshotPrimaryProfile ? hive.hiveModel : null)
@@ -5138,6 +5143,7 @@ export function HiveDashboard({
                         disabled={!connected || hiveProviderBusy}
                         onChange={(changeEvent) => {
                           const nextModel = changeEvent.target.value
+                          primaryModelSelectionRef.current = true
                           primaryModelDraftChangeRef.current = nextModel.trim()
                           setHiveModelDraft(nextModel)
                           const modelSettings = modelSettingsFor(savedPrimaryProviderConfigBase, nextModel)

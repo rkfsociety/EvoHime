@@ -2026,6 +2026,7 @@ describe('hive dashboard', () => {
 
     await userEvent.click(within(dialog).getByRole('tab', { name: 'Провайдеры' }))
     await userEvent.selectOptions(modelSelect, 'glm-5.3-flash-balanced:free')
+    expect(modelSelect.value).toBe('glm-5.3-flash-balanced:free')
     expect(modelSelect.getAttribute('data-selected-model-rpm')).toBe('3')
     await userEvent.click(within(dialog).getByRole('tab', { name: 'Лимиты и бюджет' }))
     await waitFor(() => expect(getPrimaryRpm().value).toBe('3'))
