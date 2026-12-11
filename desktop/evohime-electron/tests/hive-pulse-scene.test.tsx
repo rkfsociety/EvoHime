@@ -18,6 +18,7 @@ import {
   type PulseJourneyState
 } from '../src/renderer/src/components/hive'
 import { buildHoneycombStudioWorld } from '../src/renderer/src/hive-studio-simulation'
+import { placePulseLabel, wrapPulseLabel } from '../src/renderer/src/components/hive/pulse-label-layout'
 import type { HoneycombWorldState } from '../src/shared/hive-city-map'
 import { syncLiveHiveWorld } from '../src/shared/hive-city-map'
 
@@ -126,6 +127,37 @@ describe('HivePulseScene (2D Canvas, пульсы)', () => {
     expect(primary.agents[0]!.x).toBeGreaterThan(primary.centerX)
     expect(primary.agents[1]!.x).toBeLessThan(primary.centerX)
     for (const agent of primary.agents) expect(agent.y).toBeCloseTo(primary.centerY)
+  })
+
+  it('wraps full names without ellipses, even when a word is wider than one line', () => {
+    const measure = (value: string): number => Array.from(value).length
+    expect(wrapPulseLabel('Исследователь правил проекта', 16, measure))
+      .toEqual(['Исследователь', 'правил проекта'])
+    const word = 'АвтоматизированныйИсследователь'
+    const lines = wrapPulseLabel(word, 8, measure)
+    expect(lines.join('')).toBe(word)
+    expect(lines.every((line) => measure(line) <= 8)).toBe(true)
+  })
+
+  it('places a crowded group of labels within the viewport without overlaps', () => {
+    const viewport = { x: 8, y: 10, width: 352, height: 238 }
+    const anchor = { x: 182, y: 121, radius: 12 }
+    const occupied = [{ x: 170, y: 109, width: 24, height: 24 }]
+    for (let index = 0; index < 6; index += 1) {
+      const label = placePulseLabel(anchor, { width: 136, height: 27 }, viewport, occupied)
+      expect(label).not.toBeNull()
+      if (!label) throw new Error('No room for the label')
+      expect(label.x).toBeGreaterThanOrEqual(viewport.x)
+      expect(label.y).toBeGreaterThanOrEqual(viewport.y)
+      expect(label.x + label.width).toBeLessThanOrEqual(viewport.x + viewport.width)
+      expect(label.y + label.height).toBeLessThanOrEqual(viewport.y + viewport.height)
+      for (const box of occupied) {
+        const overlaps = label.x < box.x + box.width && label.x + label.width > box.x
+          && label.y < box.y + box.height && label.y + label.height > box.y
+        expect(overlaps).toBe(false)
+      }
+      occupied.push(label)
+    }
   })
 
   it('shows active work separately from EvaPulse waiting for limits', () => {

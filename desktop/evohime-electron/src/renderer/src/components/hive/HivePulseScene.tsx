@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { CityIsland, CityIslandUnavailableReason, HoneycombAgent, HoneycombModuleNode, HoneycombWorldState } from '@shared/hive-city-map'
 import { applyCityIslandToHoneycombCity } from '@shared/hive-city-map'
 import { translate } from '../../i18n'
+import { placePulseLabel, wrapPulseLabel, type LabelBox } from './pulse-label-layout'
 import {
   buildPulseLayout,
   clusterModuleOffset,
@@ -240,10 +241,10 @@ function addActiveAgentHints(
   world: HoneycombWorldState,
   activeAgents: readonly HiveCityAgentHint[] | undefined
 ): { world: HoneycombWorldState; liveIds: ReadonlyMap<string, string> } {
-  const liveIds = new Map<string, string>()
-  if (!activeAgents?.length) return { world, liveIds }
+  const liveIdsByNode = new Map<string, string>()
+  if (!activeAgents?.length) return { world, liveIds: liveIdsByNode }
   const cityIndex = world.cities.findIndex((city) => city.id === world.primaryCityId)
-  if (cityIndex < 0) return { world, liveIds }
+  if (cityIndex < 0) return { world, liveIds: liveIdsByNode }
   const city = world.cities[cityIndex]!
   const hints = [...new Map(activeAgents.map((agent, index) => [agent.id || `#${index}`, agent] as const)).values()]
   const idleNodeKeys = new Set<string>()
@@ -256,12 +257,12 @@ function addActiveAgentHints(
       }
     }
   }
-  const matchedNodeKeys = new Set<string>()
+  const matchedHints = new Map<string, HiveCityAgentHint>()
   const findNode = (predicate: (agent: HoneycombAgent) => boolean): string | undefined => {
     for (const [sectorIndex, sector] of city.sectors.entries()) {
       for (const [agentIndex, agent] of sector.agents.entries()) {
         const key = `${sectorIndex}:${agentIndex}`
-        if (!matchedNodeKeys.has(key) && !idleNodeKeys.has(key) && predicate(agent)) return key
+        if (!matchedHints.has(key) && !idleNodeKeys.has(key) && predicate(agent)) return key
       }
     }
     return undefined
@@ -281,8 +282,7 @@ function addActiveAgentHints(
       matched = findNode((candidate) => normalizeHintText(candidate.role) === role)
     }
     if (matched) {
-      matchedNodeKeys.add(matched)
-      liveIds.set(matched, agent.id)
+      matchedHints.set(matched, agent)
     } else {
       missing.push(agent)
     }
@@ -310,12 +310,16 @@ function addActiveAgentHints(
       activeTripId: null
     }))
   }))
+  for (const agent of missing) liveIdsByNode.set(agent.id, agent.id)
   const sectors = city.sectors.map((sector, sectorIndex) => ({
     ...sector,
     agents: sector.agents.map((agent, agentIndex) => {
       const key = `${sectorIndex}:${agentIndex}`
-      if (matchedNodeKeys.has(key)) {
-        return agent.busy ? agent : { ...agent, busy: true }
+      const hint = matchedHints.get(key)
+      if (hint) {
+        liveIdsByNode.set(agent.id, hint.id)
+        const name = hint.displayName?.trim() || agent.name
+        return agent.busy && agent.name === name ? agent : { ...agent, name, busy: true }
       }
       if (idleNodeKeys.has(key) && (agent.busy || agent.activeTripId !== null)) {
         return { ...agent, busy: false, activeTripId: null }
@@ -325,13 +329,6 @@ function addActiveAgentHints(
   }))
   const cities = [...world.cities]
   cities[cityIndex] = { ...city, sectors: [...sectors, ...addedSectors] }
-  const liveIdsByNode = new Map(missing.map((agent) => [agent.id, agent.id]))
-  for (const [sectorIndex, sector] of city.sectors.entries()) {
-    for (const [agentIndex, agent] of sector.agents.entries()) {
-      const liveId = liveIds.get(`${sectorIndex}:${agentIndex}`)
-      if (liveId !== undefined) liveIdsByNode.set(agent.id, liveId)
-    }
-  }
   return { world: { ...world, cities }, liveIds: liveIdsByNode }
 }
 
@@ -471,8 +468,7 @@ function drawAgentLabel(
   value: string,
   zoom: number,
   color: string,
-  kind: 'name' | 'role',
-  maxScreenWidth = 176
+  kind: 'name' | 'role'
 ): void {
   const scale = Math.max(0.05, zoom)
   const hasRoleDot = kind === 'role'
@@ -480,7 +476,7 @@ function drawAgentLabel(
   const height = (hasRoleDot ? 17 : 19) / scale
   const paddingX = 8 / scale
   const dotSpace = hasRoleDot ? 8 / scale : 0
-  const maxWidth = maxScreenWidth / scale
+  const maxWidth = 176 / scale
   const maxTextWidth = maxWidth - paddingX * 2 - dotSpace
 
   ctx.save()
@@ -538,6 +534,104 @@ function drawPulseDot(
 function screenFont(sizePx: number, worldScale: number, weight: 400 | 600 = 400): string {
   const scale = Math.max(0.05, worldScale)
   return `${weight} ${sizePx / scale}px "Segoe UI", sans-serif`
+}
+
+function drawOverviewLabels(
+  ctx: CanvasRenderingContext2D,
+  cities: readonly PulseCityLayout[],
+  poses: ReadonlyMap<string, AnimatedPose>,
+  camera: PulseCamera,
+  canvas: { readonly width: number; readonly height: number },
+  selected: SelectedTarget | null,
+  hovered: SelectedTarget | null
+): void {
+  const { width, height } = canvas
+  const viewport = { x: 8, y: 12, width: width - 16, height: height - 64 }
+  const maxTextWidth = Math.min(264, viewport.width - 16)
+  if (maxTextWidth < 32 || viewport.height < 26) return
+
+  const point = (x: number, y: number): { x: number; y: number } => ({
+    x: width / 2 + (x - camera.x) * camera.zoom,
+    y: height / 2 + (y - camera.y) * camera.zoom
+  })
+  const occupied: LabelBox[] = []
+  const reserveNode = (x: number, y: number, radius: number): void => {
+    occupied.push({ x: x - radius, y: y - radius, width: radius * 2, height: radius * 2 })
+  }
+  const reserveText = (text: string, x: number, baseline: number, size: number, weight: 400 | 600): void => {
+    ctx.font = screenFont(size, 1, weight)
+    const textWidth = ctx.measureText(text).width
+    occupied.push({ x: x - textWidth / 2, y: baseline - size, width: textWidth, height: size + 3 })
+  }
+
+  const agents = cities.flatMap((city) => city.agents.map((agent) => {
+    const isSelected = selected?.kind === 'agent' && selected.id === agent.id
+    const isHovered = hovered?.kind === 'agent' && hovered.id === agent.id
+    const radius = (isSelected ? 20 : 15) * camera.zoom
+    return { agent, ...point(agent.x, agent.y), radius, priority: isSelected ? 3 : isHovered ? 2 : agent.busy ? 1 : 0 }
+  })).filter(({ x, y }) => x >= 0 && x <= width && y >= 0 && y <= height)
+  if (agents.length === 0) return
+  for (const agent of agents) reserveNode(agent.x, agent.y, agent.radius)
+
+  for (const city of cities) {
+    const center = point(city.centerX, city.centerY)
+    const radius = city.queenRadius * camera.zoom
+    const queenLabel = cities.length > 1 ? `Королева · ${city.city.projectName}` : 'Королева'
+    reserveNode(center.x, center.y, radius)
+    reserveText(city.city.hasQueenCitadel ? queenLabel : city.city.projectName, center.x, center.y - radius - 10, 13, 600)
+    for (const cluster of city.clusters) {
+      const pose = poses.get(cluster.id)
+      if (!pose) continue
+      const center = point(pose.x, pose.y)
+      const radius = cluster.radius * pose.scale * camera.zoom
+      if (center.x + radius < 0 || center.x - radius > width || center.y + radius < 0 || center.y - radius - 34 > height) continue
+      reserveNode(center.x, center.y, radius)
+      reserveText(cluster.label, center.x, center.y - radius - 8, 12, 600)
+      if (camera.zoom > 0.9) reserveText(`${cluster.fileCount} файлов`, center.x, center.y - radius - 22, 10, 400)
+    }
+  }
+
+  const lineHeight = 15
+  ctx.font = screenFont(12, 1, 600)
+  ctx.textAlign = 'center'
+  ctx.textBaseline = 'middle'
+  const widths = maxTextWidth > 160 ? [maxTextWidth, 160] : [maxTextWidth]
+  const measure = (text: string): number => ctx.measureText(text).width
+  const labels = agents.sort((a, b) => b.priority - a.priority).flatMap((anchor) => {
+    for (const width of widths) {
+      const lines = wrapPulseLabel(anchor.agent.name, width, measure)
+      if (lines.length === 0) return []
+      const size = { width: Math.max(...lines.map(measure)) + 16, height: lines.length * lineHeight + 6 }
+      const box = placePulseLabel(anchor, size, viewport, occupied)
+      if (box) {
+        occupied.push(box)
+        return [{ anchor, box, lines, color: agentColor(anchor.agent.role) }]
+      }
+    }
+    return []
+  })
+
+  for (const { anchor, box, color } of labels) {
+    const x = Math.max(box.x, Math.min(box.x + box.width, anchor.x))
+    const y = Math.max(box.y, Math.min(box.y + box.height, anchor.y))
+    const distance = Math.hypot(x - anchor.x, y - anchor.y)
+    if (distance > anchor.radius + 7) {
+      const start = anchor.radius / distance
+      drawLine(ctx, anchor.x + (x - anchor.x) * start, anchor.y + (y - anchor.y) * start, x, y, `${color}99`, 1)
+    }
+  }
+  for (const { box, lines, color } of labels) {
+    roundedRectPath(ctx, box.x, box.y, box.width, box.height, 8)
+    ctx.fillStyle = 'rgba(7, 12, 24, 0.96)'
+    ctx.fill()
+    ctx.lineWidth = 1
+    ctx.strokeStyle = `${color}88`
+    ctx.stroke()
+    ctx.fillStyle = '#f1f5f9'
+    lines.forEach((line, index) => {
+      ctx.fillText(line, box.x + box.width / 2, box.y + 3 + lineHeight * (index + 0.5))
+    })
+  }
 }
 
 export function HivePulseScene({
@@ -983,15 +1077,8 @@ export function HivePulseScene({
             agent.busy ||
             (hoveredRef.current?.kind === 'agent' && hoveredRef.current.id === agent.id) ||
             (selectedRef.current?.kind === 'agent' && selectedRef.current.id === agent.id)
-          if (showLabels) {
-            const screenX = width / 2 + (agent.x - cam.x) * cam.zoom
-            const wideLabel = overview && cityLayout.agents.length === 2 && screenX >= 0 && screenX <= width
-            const labelWidth = wideLabel ? Math.min(256, Math.max(48, width / 2 - 16)) : undefined
-            const inset = (labelWidth ?? 0) / 2 + 8
-            const labelX = wideLabel && width > inset * 2
-              ? cam.x + (Math.max(inset, Math.min(width - inset, screenX)) - width / 2) / cam.zoom
-              : agent.x
-            drawAgentLabel(ctx, labelX, agent.y - 25 / cam.zoom, agent.name, cam.zoom, color, 'name', labelWidth)
+          if (!overview && showLabels) {
+            drawAgentLabel(ctx, agent.x, agent.y - 25 / cam.zoom, agent.name, cam.zoom, color, 'name')
           }
           ctx.globalAlpha = dim
         }
@@ -1185,6 +1272,13 @@ export function HivePulseScene({
 
       ctx.globalAlpha = 1
       ctx.restore()
+
+      if (overview) {
+        ctx.save()
+        ctx.scale(dpr, dpr)
+        drawOverviewLabels(ctx, allCities, poses, cam, { width, height }, selectedRef.current, hoveredRef.current)
+        ctx.restore()
+      }
 
       rafId = requestAnimationFrame(renderFrame)
     }
