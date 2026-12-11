@@ -747,20 +747,17 @@ impl IpcBridge {
     /// Validates and persists a full HiveSettings document (used by the Hive
     /// daemon to persist migrated settings on startup).
     pub(crate) async fn save_hive_settings_payload(&self, value: &str) -> Result<Vec<u8>, String> {
-        match crate::hive_settings::HiveSettings::from_json(value.trim().as_bytes()) {
-            Ok(settings) => {
-                self.journal.save_hive_settings(&settings).await?;
-                serde_json::to_vec(&serde_json::json!({
-                    "accepted": true,
-                    "setting_key": "hive_settings",
-                    "error_code": "",
-                }))
-                .map_err(|error| error.to_string())
-            }
+        match self.journal.save_hive_settings_payload(value).await {
+            Ok(_) => serde_json::to_vec(&serde_json::json!({
+                "accepted": true,
+                "setting_key": "hive_settings",
+                "error_code": "",
+            }))
+            .map_err(|error| error.to_string()),
             Err(error) => serde_json::to_vec(&serde_json::json!({
                 "accepted": false,
                 "setting_key": "hive_settings",
-                "error_code": error.to_string(),
+                "error_code": error,
             }))
             .map_err(|serialization_error| serialization_error.to_string()),
         }

@@ -2593,7 +2593,7 @@ export function HiveDashboard({
   }, [loadHiveFallbackCatalog])
   const hiveModelCatalogEvent = latest(events, 'hive.model.catalog')
   useEffect(() => {
-    if (!hiveModelCatalogEvent) return
+    if (!hiveSettingsOpen || !hiveModelCatalogEvent) return
     try {
       const parsed = JSON.parse(hiveModelCatalogEvent.payload) as { profile?: unknown; tier?: unknown; models?: unknown; error?: unknown }
       const trimmedProfile = hiveProviderProfile.trim()
@@ -2616,7 +2616,7 @@ export function HiveDashboard({
     } catch {
       // Ignore malformed catalog payload
     }
-  }, [hiveModelCatalogEvent, hiveProviderProfile, hiveTier])
+  }, [hiveModelCatalogEvent, hiveProviderProfile, hiveTier, hiveSettingsOpen])
   const hiveFallbackModelCatalogEvent = latest(events, 'hive.fallback_model.catalog')
   useEffect(() => {
     const trimmedProfile = hiveFallbackProviderProfile.trim()

@@ -225,7 +225,7 @@ pub struct HiveProviderRouteSettings {
 }
 
 /// Request and token quota overrides for one model on a Hive provider route.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub struct HiveProviderModelSettings {
     /// User-defined request caps for this model.
     #[serde(default)]
@@ -242,18 +242,6 @@ pub struct HiveProviderModelSettings {
     /// Whether a token quota was explicitly configured.
     #[serde(default)]
     pub token_quota_configured: bool,
-}
-
-impl Default for HiveProviderModelSettings {
-    fn default() -> Self {
-        Self {
-            limits: ProviderLimits::default(),
-            daily_token_quota: 0,
-            quota_reset_utc_midnight: false,
-            reset_schedule: evohime_model_gateway::config::LimitResetSchedule::default(),
-            token_quota_configured: false,
-        }
-    }
 }
 
 impl HiveProviderRouteSettings {
@@ -630,16 +618,9 @@ impl HiveSettings {
         let provider_config = configs.entry(key).or_default();
         provider_config.model = model.clone();
         if let Some(model) = model {
-            if provider_config.model_settings.contains_key(&model) {
-                provider_config.model_settings.insert(model, current);
-            } else if current.limits != provider_config.limits
-                || current.daily_token_quota != provider_config.daily_token_quota
-                || current.quota_reset_utc_midnight != provider_config.quota_reset_utc_midnight
-                || current.reset_schedule != provider_config.reset_schedule
-                || current.token_quota_configured != provider_config.token_quota_configured
-            {
-                provider_config.save_model_settings(&model, current);
-            }
+            // An explicit per-model override is kept in sync even when the
+            // current values match the provider defaults.
+            provider_config.save_model_settings(&model, current);
         } else {
             provider_config.limits = current.limits;
             provider_config.daily_token_quota = current.daily_token_quota;
@@ -740,7 +721,6 @@ impl HiveSettings {
                 self.hive_model.clone()
             };
         }
-        let mut config = config;
         if let Some(model_settings) = config
             .model
             .as_deref()

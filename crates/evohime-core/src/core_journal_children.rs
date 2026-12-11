@@ -347,6 +347,18 @@ impl EventJournal {
         }
         Ok(next)
     }
+
+    /// Validates and persists a serialized `HiveSettings` document (used by the
+    /// Hive daemon and older clients that post the whole settings snapshot).
+    ///
+    /// # Errors
+    ///
+    /// Returns a parse, validation, revision-conflict, or storage error string.
+    pub async fn save_hive_settings_payload(&self, value: &str) -> Result<u64, String> {
+        let settings = crate::hive_settings::HiveSettings::from_json(value.trim().as_bytes())
+            .map_err(|error| error.to_string())?;
+        self.save_hive_settings(&settings).await
+    }
 }
 
 impl evohime_hive_contract::HiveJournalProvider for EventJournal {
