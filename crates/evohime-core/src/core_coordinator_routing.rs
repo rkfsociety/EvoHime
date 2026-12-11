@@ -79,7 +79,12 @@ pub(super) async fn handle(state: Arc<Mutex<CoordinatorState>>, command: CoreCom
             }
             let events = state_guard.events.clone();
             let executor = state_guard.executor.clone();
-            if let (Some(executor), Some(binding)) = (&executor, &session_binding) {
+            let hive_route = matches!(
+                preferred_route_hint.as_deref(),
+                Some("hive" | "hive_fallback")
+            );
+            let routing_binding = session_binding.as_ref().filter(|_| !hive_route);
+            if let (Some(executor), Some(binding)) = (&executor, routing_binding) {
                 if let Err(error) = executor.resolve_session_route(
                     binding.provider.as_deref(),
                     binding.profile_id.as_deref(),
@@ -95,8 +100,6 @@ pub(super) async fn handle(state: Arc<Mutex<CoordinatorState>>, command: CoreCom
             // исходников из настроек Улья (или в первом добавленном проекте).
             // Откат на `current_dir()` запрещён: у установленного приложения
             // это каталог самой установки.
-            let hive_route = preferred_route_hint.as_deref() == Some("hive")
-                || preferred_route_hint.as_deref() == Some("hive_fallback");
             let loaded_hive_settings = if hive_route {
                 match &journal {
                     Some(journal) => journal.hive_settings().await.ok(),

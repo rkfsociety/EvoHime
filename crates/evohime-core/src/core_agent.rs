@@ -988,6 +988,7 @@ struct AssembleModelContextInput<'a> {
 }
 
 struct CallModelInput<'a> {
+    gateway: &'a ModelGateway,
     task_id: &'a str,
     messages: &'a [ChatMessage],
     specs: &'a [ToolSpec],
@@ -1184,12 +1185,11 @@ impl ToolAgent {
             .unwrap_or_else(|| Arc::clone(&self.gateway))
     }
 
-    /// Snapshots the latest configured gateway for a single task/episode so
-    /// subsequent settings updates never mutate an in-flight execution.
+    /// Snapshots the gateway for the task and retains access to live Hive routes.
     fn clone_for_task(&self) -> Self {
         Self {
             gateway: self.latest_gateway(),
-            gateway_slot: None,
+            gateway_slot: self.gateway_slot.clone(),
             tools: Arc::clone(&self.tools),
             max_iterations: self.max_iterations,
             approvals: self.approvals.clone(),

@@ -775,7 +775,7 @@ impl ToolAgent {
         let child_file_gate = Arc::new(HiveChildPulseGate::new());
         let agent = Self {
             gateway: Arc::clone(&self.gateway),
-            gateway_slot: None,
+            gateway_slot: self.gateway_slot.clone(),
             tools: Arc::clone(&self.tools),
             max_iterations: max_steps,
             approvals: self.approvals.clone(),

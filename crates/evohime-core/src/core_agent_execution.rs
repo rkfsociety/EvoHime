@@ -1147,7 +1147,7 @@ impl ToolAgent {
         };
         let agent = Self {
             gateway: Arc::clone(&self.gateway),
-            gateway_slot: None,
+            gateway_slot: self.gateway_slot.clone(),
             tools: Arc::clone(&self.tools),
             max_iterations: max_steps,
             approvals: self.approvals.clone(),
@@ -1739,20 +1739,21 @@ impl ToolAgent {
             context_session_id,
             stabilized_tool_catalog,
         } = execution_context;
-        let session_route_pin = if let Some(binding) = session_binding.as_ref() {
+        // Hive routing is owned by the isolated gateway routes, including for
+        // children that inherit a conversation binding from their parent.
+        let hive_world = matches!(preferred_route.as_deref(), Some("hive" | "hive_fallback"));
+        let routing_binding = session_binding.as_ref().filter(|_| !hive_world);
+        let session_route_pin = if let Some(binding) = routing_binding {
             self.gateway
                 .resolve_route(binding.provider.as_deref(), binding.profile_id.as_deref())
                 .map_err(AgentRunError::Provider)?
         } else {
             None
         };
-        // World boundary: Hive and chat tasks never share memory scopes.
-        let hive_world = matches!(preferred_route.as_deref(), Some("hive" | "hive_fallback"));
         let enforce_project_permission_session =
             hive_world && (hive_project_id.is_some() || hive_project_root.is_some());
         let project_permission_session = hive_project_id.is_some() || hive_project_root.is_some();
-        let pinned_selected_model = session_binding
-            .as_ref()
+        let pinned_selected_model = routing_binding
             .and_then(|binding| binding.model.as_deref())
             .map(str::trim)
             .filter(|model| !model.is_empty())
@@ -1769,15 +1770,6 @@ impl ToolAgent {
                 }
             });
         let ledger_route = session_route_pin.as_deref().or(preferred_route.as_deref());
-        let route_default_model = ledger_route
-            .and_then(|route| self.gateway.route_model_name(route).ok())
-            .unwrap_or_else(|| self.gateway.model_name())
-            .to_owned();
-        let route_provider_name = ledger_route
-            .and_then(|route| self.gateway.route_provider_kind(route).ok())
-            .unwrap_or_else(|| self.gateway.provider_kind())
-            .as_str()
-            .to_owned();
         let is_hive_queen = hive_world && agent_depth == 0 && child_role.is_none();
         let task_id = task_id.into();
         let context_session_id = context_session_id.unwrap_or_else(|| task_id.clone());
@@ -3126,8 +3118,22 @@ impl ToolAgent {
                     }),
                 );
             }
+            // Keep context assembly, provenance, and all attempts in this step
+            // on one gateway. The next Hive step reads any settings change.
+            let step_gateway = if hive_world {
+                self.latest_gateway()
+            } else {
+                Arc::clone(&self.gateway)
+            };
+            let route_default_model = ledger_route
+                .and_then(|route| step_gateway.route_model_name(route).ok())
+                .unwrap_or_else(|| step_gateway.model_name());
+            let route_provider_name = ledger_route
+                .and_then(|route| step_gateway.route_provider_kind(route).ok())
+                .unwrap_or_else(|| step_gateway.provider_kind())
+                .as_str();
             let effective_model =
-                effective_model_name(&route_default_model, pinned_selected_model.as_deref());
+                effective_model_name(route_default_model, pinned_selected_model.as_deref());
             write_model_trace(
                 "model.request",
                 serde_json::json!({
@@ -3182,8 +3188,8 @@ impl ToolAgent {
                     intent_prompt: &user_prompt,
                     mutation_authorized,
                     selected_model: pinned_selected_model.as_deref(),
-                    route_provider: Some(&route_provider_name),
-                    route_default_model: Some(&route_default_model),
+                    route_provider: Some(route_provider_name),
+                    route_default_model: Some(route_default_model),
                 })
                 .await;
             if few_shot_message.as_ref().is_some_and(|expected| {
@@ -3254,7 +3260,7 @@ impl ToolAgent {
                     phase: "request".into(),
                     iteration,
                     model: effective_model.clone(),
-                    route: Some(route_provider_name.clone()),
+                    route: Some(route_provider_name.to_owned()),
                     message_count: request_messages.len(),
                     tool_count: specs.len(),
                     tool_call_count: 0,
@@ -3272,6 +3278,7 @@ impl ToolAgent {
             let provenance_result = tokio::select! {
                 _ = cancellation.cancelled() => return Err(AgentRunError::Cancelled),
                 result = self.call_model_with_strategy(CallModelInput {
+                    gateway: &step_gateway,
                     task_id: &task_id,
                     messages: &request_messages,
                     specs: &specs,
@@ -5930,6 +5937,7 @@ mod tests {
     };
     use crate::logging::redact_boundary_text;
     use crate::sensitive_data_guardrails;
+    use crate::EventSink;
     use evohime_permissions::{
         Permission, PermissionCheck, PermissionDecision, PermissionEngine, PermissionMode,
     };
@@ -6597,6 +6605,139 @@ mod tests {
         assert_eq!(result.structured["summary"], serde_json::json!("found it"));
         assert_eq!(result.structured["read_only"], serde_json::json!(true));
         assert_eq!(result.structured["depth"], serde_json::json!(1));
+    }
+
+    #[test]
+    fn active_hive_agent_switches_model_between_steps() {
+        std::thread::Builder::new()
+            .stack_size(32 * 1024 * 1024)
+            .spawn(|| {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .expect("test runtime builds")
+                    .block_on(active_hive_agent_switches_model_between_steps_inner());
+            })
+            .expect("test thread starts")
+            .join()
+            .expect("test thread completes");
+    }
+
+    async fn active_hive_agent_switches_model_between_steps_inner() {
+        use crate::core_agent::{ConversationExecutionContext, TaskExecutor};
+        use evohime_model_gateway::{
+            providers::{
+                mock::MockProvider, ChatFuture, ChatMessage, ModelProvider, ProviderKind,
+                TokenStream,
+            },
+            ChatResult, ModelGateway, NativeToolCall, ToolSpec,
+        };
+        use std::sync::{RwLock, Weak};
+
+        struct SwitchingProvider {
+            slot: Weak<RwLock<Arc<ModelGateway>>>,
+            replacement: Arc<ModelGateway>,
+        }
+
+        impl ModelProvider for SwitchingProvider {
+            fn kind(&self) -> ProviderKind {
+                ProviderKind::Mock
+            }
+
+            fn model_name(&self) -> &str {
+                "previous-hive-model"
+            }
+
+            fn base_url(&self) -> &str {
+                "mock://old-hive-provider"
+            }
+
+            fn supports_tool_calls(&self) -> bool {
+                true
+            }
+
+            fn stream_chat(&self, _messages: &[ChatMessage]) -> TokenStream {
+                Box::pin(futures_util::stream::empty())
+            }
+
+            fn chat_with_tools(
+                &self,
+                model: Option<&str>,
+                _messages: &[ChatMessage],
+                _tools: &[ToolSpec],
+            ) -> ChatFuture {
+                assert!(model.is_none_or(|model| model == self.model_name()));
+                let slot = self.slot.upgrade().expect("gateway slot is live");
+                let mut gateway = slot.write().expect("replace live gateway");
+                assert_eq!(gateway.model_name(), self.model_name());
+                *gateway = Arc::clone(&self.replacement);
+                Box::pin(async {
+                    Ok(ChatResult {
+                        tool_calls: vec![NativeToolCall {
+                            id: "hive-search".into(),
+                            name: "grep".into(),
+                            arguments: r#"{"query":"needle"}"#.into(),
+                        }],
+                        ..ChatResult::default()
+                    })
+                })
+            }
+        }
+
+        let hive_gateway = |provider: Arc<dyn ModelProvider>| {
+            Arc::new(
+                ModelGateway::from_routes("hive", [("hive".into(), provider)].into())
+                    .expect("Hive gateway"),
+            )
+        };
+        let replacement = hive_gateway(Arc::new(MockProvider::with_tool_call_sequence(
+            "current-hive-model",
+            vec![ChatResult {
+                content: "answer from the current Hive model".into(),
+                ..ChatResult::default()
+            }],
+        )));
+        let slot = Arc::new(RwLock::new(Arc::clone(&replacement)));
+        let original = hive_gateway(Arc::new(SwitchingProvider {
+            slot: Arc::downgrade(&slot),
+            replacement,
+        }));
+        *slot.write().expect("install old gateway") = Arc::clone(&original);
+
+        let agent =
+            ToolAgent::new(original, Arc::new(ToolRegistry::bootstrap())).with_shared_gateway(slot);
+        let workspace = tempfile::tempdir().expect("workspace tempdir");
+        std::fs::write(workspace.path().join("needle.txt"), "needle in a file").expect("fixture");
+        let (tx, mut rx) = tokio::sync::mpsc::channel(64);
+        let result = agent
+            .execute_in_conversation(
+                uuid::Uuid::new_v4().to_string(),
+                "find needle".into(),
+                workspace.path().to_path_buf(),
+                ConversationExecutionContext {
+                    preferred_route_hint: Some("hive".into()),
+                    read_only_subagent: true,
+                    agent_depth: 1,
+                    session_binding: Some(crate::core_protocol::SessionBinding {
+                        provider: Some("stale-session-provider".into()),
+                        model: Some("stale-session-model".into()),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+                tokio_util::sync::CancellationToken::new(),
+                EventSink::new(tx),
+            )
+            .await
+            .expect("Hive task completes on the replacement gateway");
+        assert_eq!(result, "answer from the current Hive model");
+        let mut models = Vec::new();
+        while let Ok(event) = rx.try_recv() {
+            if let crate::CoreEvent::ModelContext { model, .. } = event {
+                models.push(model);
+            }
+        }
+        assert_eq!(models, ["previous-hive-model", "current-hive-model"]);
     }
 
     #[tokio::test]

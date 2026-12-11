@@ -843,8 +843,7 @@ impl IpcBridge {
     }
 
     /// Reapplies durable Hive route, model, limit, and weight overrides onto
-    /// the live gateway configuration and swaps the shared gateway for new
-    /// tasks without restarting Core.
+    /// the live gateway configuration for upcoming Hive steps.
     pub(crate) async fn refresh_hive_gateway_routes(
         &self,
         hive_settings: &crate::hive_settings::HiveSettings,
@@ -908,7 +907,7 @@ impl IpcBridge {
             hive_model = ?hive_settings.hive_model,
             hive_fallback_provider_profile = ?hive_settings.hive_fallback_provider_profile,
             hive_fallback_model = ?hive_settings.hive_fallback_model,
-            "live Hive gateway routes refreshed for upcoming tasks"
+            "live Hive gateway routes refreshed for upcoming steps"
         );
     }
 }

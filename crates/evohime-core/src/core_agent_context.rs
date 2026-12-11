@@ -759,6 +759,7 @@ impl ToolAgent {
             })?;
             let sample = self
                 .call_model_with_resilience(CallModelInput {
+                    gateway: input.gateway,
                     task_id: input.task_id,
                     messages: input.messages,
                     specs: input.specs,
@@ -866,6 +867,7 @@ impl ToolAgent {
         })?;
         let planning = self
             .call_model_with_resilience(CallModelInput {
+                gateway: input.gateway,
                 task_id: input.task_id,
                 messages: &planning_messages,
                 specs: &[],
@@ -936,6 +938,7 @@ impl ToolAgent {
             })?;
             let child = self
                 .call_model_with_resilience(CallModelInput {
+                    gateway: input.gateway,
                     task_id: input.task_id,
                     messages: &messages,
                     specs: &[],
@@ -1401,6 +1404,7 @@ impl ToolAgent {
         input: CallModelInput<'_>,
     ) -> Result<ProvenancedModelResult, AgentRunError> {
         let CallModelInput {
+            gateway,
             task_id,
             messages,
             specs,
@@ -1545,7 +1549,7 @@ impl ToolAgent {
             // before rejecting the request.
             let (route_snapshot_hash, pre_redacted_messages) =
                 resolve_route_snapshot_with_redaction_fallback(
-                    &self.gateway,
+                    gateway,
                     task_id,
                     messages,
                     &mut routing_request,
@@ -1642,24 +1646,22 @@ impl ToolAgent {
                 }),
                 _ => None,
             };
-            let model_request = self
-                .gateway
-                .chat_with_tools_with_policy_and_route_hook_options(
-                    RoutingMode::Balanced,
-                    &routing_request,
-                    selected_model,
-                    &provider_messages,
-                    effective_specs,
-                    strategy_hook
-                        .as_ref()
-                        .map(|hook| hook as &dyn RouteAttemptHook),
-                    evohime_model_gateway::ChatRequestOptions {
-                        max_output_tokens,
-                        max_retries: max_output_tokens.map(|_| 0),
-                        reasoning_effort,
-                    },
-                    effective_route_pin,
-                );
+            let model_request = gateway.chat_with_tools_with_policy_and_route_hook_options(
+                RoutingMode::Balanced,
+                &routing_request,
+                selected_model,
+                &provider_messages,
+                effective_specs,
+                strategy_hook
+                    .as_ref()
+                    .map(|hook| hook as &dyn RouteAttemptHook),
+                evohime_model_gateway::ChatRequestOptions {
+                    max_output_tokens,
+                    max_retries: max_output_tokens.map(|_| 0),
+                    reasoning_effort,
+                },
+                effective_route_pin,
+            );
             let result: Result<evohime_model_gateway::PolicyChatResult, ProviderError> =
                 match await_with_optional_timeout(timeout_duration, model_request).await {
                     Ok(Ok(result)) => Ok(result),
