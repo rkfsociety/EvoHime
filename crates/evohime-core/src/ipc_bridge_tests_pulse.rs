@@ -460,23 +460,28 @@ async fn hive_limits_are_saved_per_provider_and_model() {
     let legacy_directory = tempfile::tempdir().expect("legacy data directory");
     let legacy_journal = EventJournal::open(legacy_directory.path().join("legacy-hive-limits.db"))
         .expect("legacy journal opens");
-    let mut legacy_settings = crate::hive_settings::HiveSettings::default();
-    legacy_settings.hive_provider_profile = Some("rout".into());
-    legacy_settings.hive_model = Some("legacy-model".into());
-    legacy_settings.hive_provider_limits.rpm = 13;
-    legacy_settings.hive_daily_token_quota = 500;
-    legacy_settings.hive_provider_configs.insert(
-        "rout".into(),
-        crate::hive_settings::HiveProviderRouteSettings {
-            model: Some("legacy-model".into()),
-            limits: evohime_model_gateway::ProviderLimits {
-                rpm: 11,
-                ..evohime_model_gateway::ProviderLimits::default()
-            },
-            daily_token_quota: 400,
-            ..crate::hive_settings::HiveProviderRouteSettings::default()
+    let legacy_settings = crate::hive_settings::HiveSettings {
+        hive_provider_profile: Some("rout".into()),
+        hive_model: Some("legacy-model".into()),
+        hive_provider_limits: evohime_model_gateway::ProviderLimits {
+            rpm: 13,
+            ..evohime_model_gateway::ProviderLimits::default()
         },
-    );
+        hive_daily_token_quota: 500,
+        hive_provider_configs: std::collections::BTreeMap::from([(
+            "rout".into(),
+            crate::hive_settings::HiveProviderRouteSettings {
+                model: Some("legacy-model".into()),
+                limits: evohime_model_gateway::ProviderLimits {
+                    rpm: 11,
+                    ..evohime_model_gateway::ProviderLimits::default()
+                },
+                daily_token_quota: 400,
+                ..crate::hive_settings::HiveProviderRouteSettings::default()
+            },
+        )]),
+        ..crate::hive_settings::HiveSettings::default()
+    };
     let mut legacy_payload = serde_json::to_value(legacy_settings).expect("legacy settings value");
     legacy_payload["schema_version"] = serde_json::json!(5);
     legacy_payload
