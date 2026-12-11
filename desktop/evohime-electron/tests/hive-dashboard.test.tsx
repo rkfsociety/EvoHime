@@ -1038,7 +1038,7 @@ describe('hive dashboard', () => {
     const logList = within(logSection).getByRole('list')
     expect(within(logList).getByText('Королева Ева поручает задачу агенту')).toBeTruthy()
     expect(within(logList).getByText('Исследователь ядра читает файл: AGENTS.md')).toBeTruthy()
-    expect(within(logList).getByText('Разработчик читает файл: docs/architecture.md')).toBeTruthy()
+    expect(within(logList).getByText('Разработчик задачи читает файл: docs/architecture.md')).toBeTruthy()
     expect(logList.textContent).not.toContain('Королева Ева читает файл: AGENTS.md')
     expect(logList.textContent).not.toContain('Королева Ева читает файл: docs/architecture.md')
   })
