@@ -1073,24 +1073,25 @@ describe('hive dashboard', () => {
 
     const activity = within(await screen.findByRole('region', { name: 'Ход работы Королевы' }))
     const filter = await activity.findByRole('combobox', { name: 'Фильтр по агенту' }) as HTMLSelectElement
+    const readEntry = await activity.findByText(/package\.json/, { selector: '.hive-activity-row > span' })
+    const feed = within(readEntry.closest('ol')!)
     const agentList = within(screen.getByRole('region', { name: 'Активные агенты' }))
     const agent = agentList.getByRole('button', { name: /Поиск правил/ })
     expect(filter.value).toBe('')
-    expect(await activity.findByText(/package\.json/)).toBeTruthy()
     await userEvent.click(agent)
     expect(filter.value).toBe(researcher)
     expect(agent.getAttribute('aria-pressed')).toBe('true')
-    expect(activity.queryByText(/package\.json/)).toBeNull()
+    expect(feed.queryByText(/package\.json/)).toBeNull()
 
-    const grouped = await activity.findByText('Поиск правил · Запросы на чтение файлов ×2')
+    const grouped = await feed.findByText('Поиск правил · Запросы на чтение файлов ×2')
     await userEvent.click(grouped)
     expect(grouped.closest('details')?.open).toBe(true)
-    expect(activity.getByText(/README\.md/)).toBeTruthy()
-    expect(activity.getByText(/AGENTS\.md/)).toBeTruthy()
+    expect(feed.getByText(/README\.md/)).toBeTruthy()
+    expect(feed.getByText(/AGENTS\.md/)).toBeTruthy()
 
     await userEvent.selectOptions(filter, '')
     expect(agent.getAttribute('aria-pressed')).toBe('false')
-    expect(activity.getByText(/package\.json/)).toBeTruthy()
+    expect(feed.getByText(/package\.json/)).toBeTruthy()
   })
 
   it('читает опубликованную проекцию старой версии', async () => {
