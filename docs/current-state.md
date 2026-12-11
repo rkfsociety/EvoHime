@@ -912,7 +912,7 @@ runtime переиспользует canonical hash, ограничивает г
 ## Execution trace contract (план 184, этапы 1–2)
 
 Versioned redacted contract живёт в
-`crates/evohime-evals-service/src/execution_trace_evaluation.rs`: trace schema v1,
+`crates/evohime-service-contract/src/execution_trace_evaluation.rs`: trace schema v1,
 evaluation contract v1, максимум 4096 events, 128 assertions, 256 элементов
 в assertion list и 128 символов на identifier. Raw prompts, tool arguments,
 provider output и reasoning не являются полями trace. Canonical hash имеет
@@ -930,26 +930,15 @@ EffectCommitted. Пустой trace классифицируется как inco
 Exact-SHA baseline `f034f3d82a07176fa17d58688b5b9e0f76ebd5b8` прошёл Core
 tests/lint/release build, Linux CLI/IPC, Rust documentation/doc-tests, UI
 bundle tests/build, module-router и compatible manifest; run IDs и scope
-проверок записаны в `release-evidence.md`. В текущем изменении добавлены
-regression tests для пустого trace и повторного effect id; Core marker
-`0.0.000412` ожидает post-push CI. Локальные Rust tests/build/lint и точный
-`git diff --check` в этой среде не запускались: локального checkout нет,
-а clone недоступен из-за DNS. Stage 184.1 остаётся активным до exact-SHA CI и
-whitespace gate.
+проверок записаны в `release-evidence.md`. Этап 184.1 закрыт на уровне контракта.
 
-Runtime capture, partition по run/attempt, persistence и lifecycle ещё не
-подключены. Audit текущего checkout показывает, что обычный ToolAgent loop
-публикует Core tool events, но не записывает typed `ExecutionEventV1` для
-каждого model tool call. Receipt-tracked terminal path записывает typed
-events в Standalone scope без attempt id. Workflow attempt projection хранит
-attempt ids и поддерживает link на ledger, но production call site для
-`append_ledger_event_with_node_transition` не найден — сейчас он используется
-в storage tests. Поэтому следующий этап 184.2 должен сначала связать
-существующую Core tool/effect boundary с authoritative typed ledger и
-redaction-before-hash. Нельзя выводить approval/effect/attempt ids из
-неструктурированных payloads, синтезировать их или создавать второй trace
-store. Неполный и неоднозначный исход должен оставаться partial/unknown и
-не давать passing verdict.
+Этап 184.2 частично подключён. В Core после записи успешной квитанции
+терминала проверяется цепочка событий одного действия в пределах запуска.
+Снимок хранится в памяти. Записи без идентификатора попытки, одобрения
+при обязательном подтверждении, наблюдения или подписанной квитанции
+не дают положительной оценки. Повторное чтение после удаления исходных
+записей может вернуть IncompleteTrace. Оценка не меняет разрешения.
+Обычный ToolAgent, попытки Benchmark Matrix и workflow пока вне этого пути.
 
 ## Declared analysis kernel tool (план 192, этап 1)
 

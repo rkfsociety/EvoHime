@@ -144,7 +144,8 @@ impl LocalDatabase {
                 failure_id: None,
                 workflow_run_id: row.workflow_run_id,
                 node_id: None,
-                attempt_id: None,
+                attempt_id: (run_scope == execution_ledger::RunScope::ReceiptAttempt)
+                    .then(|| row.action_id.clone()),
                 effect_id: Some(effect_id),
                 model_request_id: None,
                 body: execution_ledger::ExecutionEventBody::RecoveryDecision {

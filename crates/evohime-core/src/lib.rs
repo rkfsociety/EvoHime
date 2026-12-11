@@ -251,6 +251,7 @@ pub use provider_resilience::{
     default_tool_specs, filter_readonly_tools, handle_provider_error, is_retriable_error,
     ProviderResilienceConfig,
 };
+pub(crate) mod receipt_trace;
 pub(crate) mod recovery;
 pub mod run_policy;
 /// Replay-safe termination condition algebra re-exported from `evohime-hive-contract`.

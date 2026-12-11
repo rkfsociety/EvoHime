@@ -439,3 +439,23 @@ fn reconcile_action_state_only_flags_open_dispatch_marker() {
         None
     );
 }
+
+#[test]
+fn receipt_attempt_is_bound_to_its_action_and_cannot_impersonate_a_workflow() {
+    let mut event = sample_event();
+    event.run_scope = RunScope::ReceiptAttempt;
+    event.workflow_run_id = None;
+    event.node_id = None;
+    assert!(event.validate().is_err());
+    event.attempt_id = event.action_id.clone();
+    assert_eq!(
+        RunScope::parse(event.run_scope.as_str()),
+        Some(event.run_scope)
+    );
+    event.validate().unwrap();
+    event.node_id = Some("node".into());
+    assert!(event.validate().is_err());
+    event.node_id = None;
+    event.attempt_id = None;
+    assert!(event.validate().is_err());
+}

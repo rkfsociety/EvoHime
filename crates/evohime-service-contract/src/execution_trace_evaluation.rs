@@ -124,6 +124,11 @@ pub enum TraceAssertionRule {
         /// Expected stable tool identifiers in observed order.
         tool_ids: Vec<String>,
     },
+    /// Match canonical call digests in observed order, including tool and scope.
+    ExactCallDigests {
+        /// One lowercase SHA-256 digest per tool invocation.
+        digests: Vec<String>,
+    },
     /// Require the listed tool calls to occur in order; other calls may intervene.
     ToolSubsequence {
         /// Expected stable tool identifiers in observed order.
@@ -480,6 +485,14 @@ impl TraceEvaluationContract {
                         return Err(TraceEvaluationError::InvalidAssertions);
                     }
                 }
+                TraceAssertionRule::ExactCallDigests { digests } => {
+                    if digests.is_empty()
+                        || digests.len() > MAX_ASSERTION_ITEMS
+                        || digests.iter().any(|digest| !valid_digest(digest))
+                    {
+                        return Err(TraceEvaluationError::InvalidAssertions);
+                    }
+                }
                 TraceAssertionRule::MaxEvents { maximum } => {
                     if *maximum == 0 || *maximum > MAX_TRACE_EVENTS {
                         return Err(TraceEvaluationError::InvalidAssertions);
@@ -527,6 +540,17 @@ fn evaluate_assertion(trace: &ExecutionTrace, assertion: &TraceAssertion) -> Tra
                 .filter_map(|event| event.tool_id.as_deref())
                 .collect::<Vec<_>>();
             if actual == tool_ids.iter().map(String::as_str).collect::<Vec<_>>() {
+                TraceAssertionReason::Passed
+            } else {
+                TraceAssertionReason::ConditionFailed
+            }
+        }
+        TraceAssertionRule::ExactCallDigests { digests } => {
+            if tool_calls(trace)
+                .into_iter()
+                .map(|event| event.args_digest.as_ref())
+                .eq(digests.iter().map(Some))
+            {
                 TraceAssertionReason::Passed
             } else {
                 TraceAssertionReason::ConditionFailed

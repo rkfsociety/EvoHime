@@ -27,7 +27,7 @@
 
 | План | Тема | Состояние |
 | --- | --- | --- |
-| 184 | [Core-owned Execution-Trace Evaluation](184-0-core-execution-trace-evaluation.md) | active; trace contract/legacy digest есть, 184.2 capture не подключён |
+| 184 | [Core-owned Execution-Trace Evaluation](184-0-core-execution-trace-evaluation.md) | 184.2 частично подключён для терминала с квитанциями. Остались workflow, Benchmark Matrix и проверки CI |
 | 185 | [Core-owned Behavioral Simulation Harness](185-0-core-behavioral-simulation-harness.md) | active; исторический источник issue #161; blocking dependency 184 |
 | 186 | [Core-owned Local Typed-Decision Fast Path](186-0-core-local-typed-decision-fast-path.md) | active; исторический источник issue #162 |
 | 187 | [Core-owned Windows Native Computer Use](187-0-core-windows-native-computer-use.md) | active; исторический источник issue #163; blocking dependencies 184–185 |

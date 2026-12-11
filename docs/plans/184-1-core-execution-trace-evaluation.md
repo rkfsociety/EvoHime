@@ -1,6 +1,6 @@
 # План 184.1 — trace contract, normalization и assertions
 
-Статус: completed (contract stage). Schema, assertions и legacy digest подтверждены; этап 184.2 capture ещё не подключён.
+Статус: completed (contract stage). Schema, assertions и legacy digest подтверждены; текущий статус подключения см. в 184.2.
 
 ## Scope и изменяемые контракты
 

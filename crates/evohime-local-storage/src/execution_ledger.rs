@@ -140,6 +140,8 @@ pub enum RunScope {
     WorkItem,
     /// Run has an independent owner in a standalone execution context.
     Standalone,
+    /// One standalone receipt action, partitioned by its durable action ID.
+    ReceiptAttempt,
     /// Event is system-scoped and does not require a session identifier.
     System,
     /// Event was mapped from a legacy event row.
@@ -153,6 +155,7 @@ impl RunScope {
             RunScope::Workflow => "workflow",
             RunScope::WorkItem => "work_item",
             RunScope::Standalone => "standalone",
+            RunScope::ReceiptAttempt => "receipt_attempt",
             RunScope::System => "system",
             RunScope::Legacy => "legacy",
         }
@@ -164,6 +167,7 @@ impl RunScope {
             "workflow" => RunScope::Workflow,
             "work_item" => RunScope::WorkItem,
             "standalone" => RunScope::Standalone,
+            "receipt_attempt" => RunScope::ReceiptAttempt,
             "system" => RunScope::System,
             "legacy" => RunScope::Legacy,
             _ => return None,
@@ -655,7 +659,7 @@ pub struct ExecutionEventV1 {
     pub workflow_run_id: Option<String>,
     /// Workflow node identifier, present only for workflow scope.
     pub node_id: Option<String>,
-    /// Workflow attempt identifier, present only for workflow scope.
+    /// Workflow node attempt or standalone receipt action identifier.
     pub attempt_id: Option<String>,
     /// Optional externally visible effect identifier.
     pub effect_id: Option<String>,
@@ -704,10 +708,22 @@ impl ExecutionEventV1 {
         bounded_opt("effect_id", &self.effect_id, MAX_ID_BYTES)?;
         bounded_opt("model_request_id", &self.model_request_id, MAX_ID_BYTES)?;
 
+        if self.run_scope == RunScope::ReceiptAttempt
+            && (self
+                .action_id
+                .as_deref()
+                .is_none_or(|id| id.trim().is_empty())
+                || self.attempt_id != self.action_id)
+        {
+            return Err(LedgerContractError::ScopeMismatch {
+                field: "attempt_id",
+                run_scope: self.run_scope,
+            });
+        }
         if self.run_scope != RunScope::Workflow
             && (self.workflow_run_id.is_some()
                 || self.node_id.is_some()
-                || self.attempt_id.is_some())
+                || (self.run_scope != RunScope::ReceiptAttempt && self.attempt_id.is_some()))
         {
             return Err(LedgerContractError::ScopeMismatch {
                 field: "workflow_run_id/node_id/attempt_id",

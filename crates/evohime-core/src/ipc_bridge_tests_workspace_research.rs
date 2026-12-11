@@ -618,6 +618,48 @@ async fn approved_terminal_execute_links_ledger_receipt_to_signed_receipts_v1_in
         )
         .expect("receipt_hash resolves to a real receipt_records row");
     assert_eq!(signed_action_id, receipt_action_id);
+    use crate::receipt_trace::{freeze_terminal_attempt, terminal_contract};
+    use evohime_service_contract::execution_trace_evaluation::{
+        TraceAssertionRule, TraceEvaluationError, TraceEvaluationOutcome,
+    };
+    let frozen = freeze_terminal_attempt(&database, &task_id, &receipt_action_id).unwrap();
+    let mut contract = terminal_contract();
+    let report = frozen.evaluate(&contract).unwrap();
+    assert_eq!(report.outcome, TraceEvaluationOutcome::Passed);
+    assert_eq!(report, frozen.evaluate(&contract).unwrap());
+    assert!(!serde_json::to_string(&report).unwrap().contains("git"));
+    assert_eq!(
+        freeze_terminal_attempt(&database, "unrelated", &receipt_action_id).unwrap_err(),
+        TraceEvaluationError::IncompleteTrace
+    );
+    contract.assertions[0].rule = TraceAssertionRule::ExactCallDigests {
+        digests: vec!["0".repeat(64)],
+    };
+    assert_eq!(
+        frozen.evaluate(&contract).unwrap().outcome,
+        TraceEvaluationOutcome::Failed
+    );
+    contract.assertions[0].rule = TraceAssertionRule::ExactToolSequence {
+        tool_ids: vec!["read".into()],
+    };
+    assert_eq!(
+        frozen.evaluate(&contract).unwrap().outcome,
+        TraceEvaluationOutcome::Failed
+    );
+
+    // Loss of a decision must invalidate a fresh capture, never mutate a frozen one.
+    database
+        .connection()
+        .execute(
+            "DELETE FROM events WHERE event_type='ledger.approval_decision' AND action_id=?1",
+            [&receipt_action_id],
+        )
+        .unwrap();
+    assert_eq!(
+        freeze_terminal_attempt(&database, &task_id, &receipt_action_id).unwrap_err(),
+        TraceEvaluationError::ApprovalEffectOrderViolation
+    );
+    assert_eq!(report, frozen.evaluate(&terminal_contract()).unwrap());
     drop(database);
 
     let _ = std::fs::remove_dir_all(root);
@@ -2004,4 +2046,90 @@ async fn run_research_fetch_fails_when_research_service_unavailable() {
     assert!(records.is_empty(), "no evidence should be persisted");
 
     let _ = std::fs::remove_file(path);
+}
+
+#[tokio::test]
+async fn receipt_trace_partitions_interleaved_attempts_and_rejects_missing_receipts() {
+    use crate::receipt_trace::{freeze_terminal_attempt, terminal_contract};
+    use evohime_receipts::runtime::{ActionRequest, PolicyDecision, ReceiptRuntime};
+    use evohime_service_contract::execution_trace_evaluation::{
+        TraceAssertionRule, TraceEvaluationError, TraceEvaluationOutcome,
+    };
+
+    let root = tempfile::tempdir().unwrap();
+    let keys = ReceiptKeyManager::new(root.path());
+    keys.initialize().unwrap();
+    let signer = crate::CoreReceiptSigner(Arc::new(keys));
+    let journal = EventJournal::open(root.path().join("events.db")).unwrap();
+    let mut database = journal.database().lock().await;
+    let run_id = uuid::Uuid::new_v4().to_string();
+    let requests = ["one", "two"].map(|arg| ActionRequest {
+        action_id: uuid::Uuid::now_v7(),
+        task_id: run_id.clone(),
+        run_id: run_id.clone(),
+        tool_name: "bash".into(),
+        policy_id: "permission:ShellExecute".into(),
+        normalized_scope: "workspace".into(),
+        input: serde_json::json!({"program":"echo","args":[arg]}),
+        policy_decision: PolicyDecision::Allow,
+        approval_id: None,
+        parent_approval_ref: None,
+        preview: "echo".into(),
+    });
+    for request in &requests {
+        let mut runtime = ReceiptRuntime::new(database.connection_mut(), &signer).unwrap();
+        runtime.prepare(request.clone()).unwrap();
+        runtime.mark_started(request.action_id).unwrap();
+        record_ledger_tool_call(&database, request, None);
+    }
+    for request in requests.iter().rev() {
+        let id = request.action_id.to_string();
+        let digest = evohime_receipts::sha256_hex(b"observed");
+        let mut runtime = ReceiptRuntime::new(database.connection_mut(), &signer).unwrap();
+        runtime.mark_returned(request.action_id).unwrap();
+        let receipt_hash = runtime
+            .complete(request, "succeeded", &digest, None)
+            .unwrap();
+        record_ledger_tool_outcome(
+            &database,
+            request,
+            None,
+            execution_ledger::ActionState::Running,
+            execution_ledger::ExecutionEventBody::Observation {
+                summary_digest: digest,
+                artifact_refs: vec![],
+            },
+        );
+        assert_eq!(
+            freeze_terminal_attempt(&database, &run_id, &id).unwrap_err(),
+            TraceEvaluationError::IncompleteTrace
+        );
+        record_ledger_tool_outcome(
+            &database,
+            request,
+            None,
+            execution_ledger::ActionState::Succeeded,
+            execution_ledger::ExecutionEventBody::ToolReceipt {
+                receipt_action_id: id.clone(),
+                receipt_hash,
+            },
+        );
+        let frozen = freeze_terminal_attempt(&database, &run_id, &id).unwrap();
+        let mut contract = terminal_contract();
+        for candidate in &requests {
+            let digest = evohime_receipts::runtime::canonical_call_hash(
+                &candidate.tool_name,
+                &candidate.normalized_scope,
+                &candidate.input,
+            )
+            .unwrap();
+            contract.assertions[0].rule = TraceAssertionRule::ExactCallDigests {
+                digests: vec![digest],
+            };
+            assert_eq!(
+                frozen.evaluate(&contract).unwrap().outcome == TraceEvaluationOutcome::Passed,
+                candidate.action_id == request.action_id
+            );
+        }
+    }
 }

@@ -86,7 +86,7 @@ metadata-only `AgentBenchmarkMatrixPanel`, а deterministic PR gate
 
 ### Core-Owned Execution Trace Evaluation v1 (plan 184)
 
-`crates/evohime-evals-service/src/execution_trace_evaluation.rs` defines the
+`crates/evohime-service-contract/src/execution_trace_evaluation.rs` defines the
 metadata-only trace and deterministic evaluator contracts consumed by the
 existing Agent Benchmark Matrix. Schema v1 and evaluation-contract v1 bind
 run/attempt identity, terminal state, ordered event ids, tool ids, canonical
@@ -105,13 +105,18 @@ Canonical SHA-256 is prefixed with `sha256:`; the legacy digest adapter returns
 the same bytes as 64 lowercase hex for the existing
 `AttemptResult::tool_trace_digest` field. No second trace store is introduced.
 
-The current boundary is still contract/evaluator only: runtime capture,
-partition by run/attempt, frozen-report lifecycle and recovery are not wired.
-The generic ToolAgent event stream is not a typed trace source, and receipt
-ledger events currently lack the attempt identity required for safe partition.
-Stage 184.2 must connect the existing Core tool/effect boundary to the existing
-EventJournal/execution-ledger owner, with redaction before hashing; it must not
-infer identifiers from untyped payloads or add another persistence owner.
+The evals service re-exports the shared evaluator. Core's receipt_trace reads
+one SQLite snapshot ordered by ledger sequence for each successful standalone
+terminal receipt. ReceiptAttempt binds attempt_id to receipt_actions.action_id.
+A claimed approval (when required) must precede the call. Core checks the call
+fingerprint, observed result digest and signed post-action record before
+attaching its receipt ID as evidence. ExactCallDigests compares the ordered
+canonical call fingerprints including tool and scope. Secret-marked chains
+are excluded. Evaluation emits diagnostic hashes and outcome only. Missing
+records prevent a fresh pass. Frozen snapshots are immutable in memory.
+
+This does not assert a workflow effect or a benchmark attempt. The ordinary
+ToolAgent loop has no such typed source and retains its digest-only path.
 
 ## Code Diagnostics Feedback Loop v1 (план 70)
 

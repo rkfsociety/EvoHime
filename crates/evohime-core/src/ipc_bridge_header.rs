@@ -450,7 +450,7 @@ fn record_ledger_tool_call(
         schema_version: 1,
         event_id: uuid::Uuid::now_v7().to_string(),
         sequence_id: None,
-        run_scope: execution_ledger::RunScope::Standalone,
+        run_scope: execution_ledger::RunScope::ReceiptAttempt,
         run_id: request.run_id.clone(),
         session_id: Some(session_id.unwrap_or_else(|| request.task_id.clone())),
         task_id: request.task_id.clone(),
@@ -463,7 +463,7 @@ fn record_ledger_tool_call(
         failure_id: None,
         workflow_run_id: None,
         node_id: None,
-        attempt_id: None,
+        attempt_id: Some(request.action_id.to_string()),
         effect_id: None,
         model_request_id: None,
         body: execution_ledger::ExecutionEventBody::ToolCall {
@@ -503,7 +503,7 @@ fn record_ledger_tool_outcome(
         schema_version: 1,
         event_id: uuid::Uuid::now_v7().to_string(),
         sequence_id: None,
-        run_scope: execution_ledger::RunScope::Standalone,
+        run_scope: execution_ledger::RunScope::ReceiptAttempt,
         run_id: request.run_id.clone(),
         session_id: Some(session_id.unwrap_or_else(|| request.task_id.clone())),
         task_id: request.task_id.clone(),
@@ -516,7 +516,7 @@ fn record_ledger_tool_outcome(
         failure_id: None,
         workflow_run_id: None,
         node_id: None,
-        attempt_id: None,
+        attempt_id: Some(request.action_id.to_string()),
         effect_id: None,
         model_request_id: None,
         body,
@@ -528,6 +528,15 @@ fn record_ledger_tool_outcome(
             action_id = %request.action_id,
             error = %error,
             "typed ledger event failed to publish"
+        );
+    } else if matches!(
+        event.body,
+        execution_ledger::ExecutionEventBody::ToolReceipt { .. }
+    ) {
+        crate::receipt_trace::check_terminal_completion(
+            database,
+            &request.run_id,
+            &request.action_id.to_string(),
         );
     }
 }

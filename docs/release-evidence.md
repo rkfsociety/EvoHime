@@ -3653,12 +3653,17 @@ effect ids are rejected. Core marker advances to `0.0.000412`; exact-SHA Core
 and rustdoc CI for this follow-up remain pending until the new main commit is
 processed. No release for `0.0.000412` is claimed here.
 
-The capture audit also found that the ordinary ToolAgent loop does not yet
+The original capture audit also found that the ordinary ToolAgent loop does not yet
 write typed execution-ledger rows for every tool call; receipt-tracked terminal
 events have no attempt id, while workflow attempt ids are not yet connected to
 production typed-ledger writes. Stage 184.2 therefore remains blocked on
 authoritative Core capture wiring, not on evaluator schema. No raw event payload
 is copied into the trace and no second trace store is introduced.
+
+184.2 follow-up (Core 0.0.000723, evals 0.0.6): standalone receipt capture
+only. CI evidence pending for approved_terminal_execute_links_ledger_receipt_to_signed_receipts_v1
+and receipt_trace_partitions_interleaved_attempts_and_rejects_missing_receipts.
+These checks do not establish workflow or benchmark coverage.
 
 No local Rust tests, build, lint or literal `git diff --check` ran in this
 execution: the runtime has no repository checkout and the public clone attempt

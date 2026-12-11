@@ -7,7 +7,7 @@
 //! Isolated `evals` service module implementing `evohime-service-contract`.
 
 pub(crate) mod deterministic_review_execution_plan;
-pub mod execution_trace_evaluation;
+pub use evohime_service_contract::execution_trace_evaluation;
 #[allow(dead_code)]
 pub(crate) mod extension_conformance_kit;
 /// Multi-reviewer ensemble validation and conservative finding reconciliation.
