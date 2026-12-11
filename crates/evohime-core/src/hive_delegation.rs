@@ -531,21 +531,18 @@ pub(super) async fn run_read_batch<F: std::future::Future>(
 ) -> Vec<F::Output> {
     use futures_util::StreamExt;
     let cancellation = cancellation.clone();
-    let pending = jobs.map(move |job| {
-        let cancellation = cancellation.clone();
-        async move {
-            if cancellation.is_cancelled() {
-                None
-            } else {
-                Some(job.await)
-            }
+    let mut jobs = jobs;
+    let pending = std::iter::from_fn(move || {
+        if cancellation.is_cancelled() {
+            None
+        } else {
+            jobs.next()
         }
     });
-    let completed: Vec<Option<F::Output>> = futures_util::stream::iter(pending)
+    futures_util::stream::iter(pending)
         .buffer_unordered(limit.max(1))
         .collect()
-        .await;
-    completed.into_iter().flatten().collect()
+        .await
 }
 
 /// Only independent, built-in read-only roles can bypass sequential dispatch.
