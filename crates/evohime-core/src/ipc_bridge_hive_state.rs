@@ -505,6 +505,9 @@ impl IpcBridge {
             .hive_provider_configs
             .insert(target_primary_key.clone(), primary_entry.clone());
         if primary_route_is_active {
+            if update.primary_profile.is_some() {
+                settings.hive_provider_profile = Some(target_primary_key.clone());
+            }
             if primary_model_provided {
                 settings.hive_model = primary_model.clone();
             }

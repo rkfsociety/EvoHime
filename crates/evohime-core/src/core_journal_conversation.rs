@@ -83,7 +83,7 @@ impl EventJournal {
         conversation_id: &str,
     ) -> Result<Vec<evohime_model_gateway::providers::ChatMessage>, StorageError> {
         match self
-            .model_conversation_history_before(conversation_id, u64::MAX)
+            .model_conversation_history_before(conversation_id, i64::MAX as u64)
             .await
         {
             Ok(history) => Ok(history),
