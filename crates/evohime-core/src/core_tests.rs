@@ -1183,23 +1183,25 @@ mod tests {
         );
         assert!(mutation_step.contains("edit"));
         assert!(!mutation_step.contains("Не вызывай read"));
-        assert!(super::delivery_next_step(
-            super::DeliveryRequirements {
-                research: true,
-                ..requirements
-            },
-            super::DeliveryProgress {
-                research_done: false,
-                mutation_done: false,
-                verification_done: false,
-                commit_done: false,
-                research_observations: 1,
-                research_has_overview: true,
-                research_has_content: false,
-                research_has_search: false,
-            },
-        )
-        .contains("Cargo.toml"));
+        let mut progress = super::DeliveryProgress {
+            research_done: false,
+            mutation_done: false,
+            verification_done: false,
+            commit_done: false,
+            research_observations: 1,
+            research_has_overview: true,
+            research_has_content: false,
+            research_has_search: false,
+        };
+        // A successful search covers both content and search in a single call.
+        let search = super::delivery_next_step(requirements, progress);
+        assert!(search.contains("grep") && search.contains("query"));
+        assert!(!search.contains("TODO"));
+        // With no search tool, request a known file instead.
+        progress.research_has_search = true;
+        let read = super::delivery_next_step(requirements, progress);
+        assert!(read.contains("read") && read.contains("путь"));
+        assert!(!read.contains("Cargo.toml"));
 
         let queen_step = super::delivery_next_step_for_agent(
             requirements,

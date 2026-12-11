@@ -951,10 +951,9 @@ impl Inner {
                 local_interval
             }
             ObservationDecision::AllGood => {
-                tracing::debug!("Hive observation cycle: all good");
                 self.log(
                     "debug",
-                    "hive.observation_all_good",
+                    idle_cycle_event(&report),
                     serde_json::json!({ "cycles": self.cycle_counter.load(Ordering::SeqCst) }),
                 );
                 let status = if report.proactive_evolution_enabled {
@@ -1176,6 +1175,16 @@ pub(crate) fn decide(report: &ObservationCycleReport, now_ms: i64) -> Observatio
         };
     }
     ObservationDecision::AllGood
+}
+
+fn idle_cycle_event(report: &ObservationCycleReport) -> &'static str {
+    if report.evolution_in_flight {
+        "hive.observation_in_flight"
+    } else if report.proactive_evolution_enabled && report.project_root.is_none() {
+        "hive.observation_no_ready_project"
+    } else {
+        "hive.observation_all_good"
+    }
 }
 
 fn is_all_models_exhausted_error(error: &str) -> bool {
@@ -2707,7 +2716,7 @@ fn initial_survey_prompt(previous_summary: Option<&str>) -> String {
     format!(
         "{header}\n\n\
          Изучи проект и построй город Улья, не выполняя работу по улучшению продукта:\n\
-         1. В первом ответе вызови `hive_delegate_agent` дважды параллельно с ролью `researcher` и разными именами. Один исследователь проверяет структуру, ключевые файлы и границы модулей, второй — правила проекта, планы и историю Git. При обновлении оба проверяют только изменения. После получения отчётов передай встроенному `architect` отдельную задачу на проектирование карты города по найденным фактам. В вызове `hive_delegate_agent` для архитектора укажи `max_steps: 8`, чтобы он успел свести отчёты и проверить корни модулей. Архитектор выбирает реальные границы модулей, имена и типы зданий, порядок и подтверждённые связи; не копирует список каталогов без анализа.\n\
+         1. В каждом вызове, включая повторные, передавай поля role и prompt. Для исследования используй `\"role\":\"researcher\"`, для карты — `\"role\":\"architect\"`. В первом ответе вызови `hive_delegate_agent` дважды параллельно с ролью `researcher` и разными именами. Один исследователь проверяет структуру, ключевые файлы и границы модулей, второй — правила проекта, планы и историю Git. При обновлении оба проверяют только изменения. После получения отчётов передай встроенному `architect` отдельную задачу на проектирование карты города по найденным фактам. В вызове `hive_delegate_agent` для архитектора укажи `max_steps: 8`, чтобы он успел свести отчёты и проверить корни модулей. Архитектор выбирает реальные границы модулей, имена и типы зданий, порядок и подтверждённые связи; не копирует список каталогов без анализа.\n\
          2. Передай архитектору контракт результата: один блок `<hive_city_blueprint>...</hive_city_blueprint>` с JSON без Markdown-ограждений: `schema_version: 2`, `modules: [{{path, name, kind, sector_id, language}}]`, `sectors: [{{id, label, accent_hue}}]`, `worker_groups: [{{role_id, label, objective, module_paths, capacity}}]`, `edges: [{{from, to, kind}}]`. Архитектор сам выбирает полезные для этого проекта виды модулей, визуальные районы, связи и специализации рабочих; не ограничивай его заранее заданным каталогом типов или ролей. `role_id` — короткий slug из строчных латинских букв, цифр, `_` и `-`; `accent_hue` — число от 0 до 359; `capacity` — желаемое число параллельных работников. В `sector_id` укажи район каждого модуля; в `module_paths` каждой рабочей группы перечисли точные пути модулей, за которые она отвечает. Передай архитектору ограничения: objective до {objective_limit} символов, названия и подписи до 128 символов, без управляющих символов. Попроси использовать только существующие корни и подтверждённые связи. Не выдумывай пути и связи. Если надёжные границы модулей определить нельзя, не создавай блок.\n\
          3. Включи в финальный ответ сам блок карты ровно один раз, без упоминания тегов в пояснениях. Сама оцени предложение архитектора по отчётам исследователей и утверди итоговую карту. Не завершай Survey без блока карты, если исследовательские отчёты и манифесты содержат подтверждённые корни модулей. Каждый `modules[].path` обязан указывать на существующий каталог проекта, а не на файл; для исходников, лежащих прямо в корне, используй каталог `.`. Для остальных модулей перечисляй только существующие каталоги.\n\
          4. Делегируй только `researcher` и `architect`. Не запускай `planner`, `implementer`, `tester`, `reviewer` или `releaser`, не вызывай инструмент `goal_create` и не продолжай в автономное улучшение проекта. Не меняй файлы, не запускай команды и тесты, не создавай коммиты и не используй инструменты изменения состояния.\n\
@@ -3989,6 +3998,20 @@ mod tests {
     }
 
     #[test]
+    fn idle_cycle_distinguishes_busy_and_deferred_projects() {
+        let mut report = healthy_report();
+        report.proactive_evolution_enabled = true;
+        report.project_root = None;
+        report.evolution_in_flight = true;
+        assert_eq!(idle_cycle_event(&report), "hive.observation_in_flight");
+        report.evolution_in_flight = false;
+        assert_eq!(
+            idle_cycle_event(&report),
+            "hive.observation_no_ready_project"
+        );
+    }
+
+    #[test]
     fn survey_failure_defers_project_with_exponential_backoff() {
         let dir = tempfile::tempdir().expect("workspace");
         let path = dir.path().to_string_lossy().into_owned();
@@ -4496,6 +4519,8 @@ mod tests {
         assert!(prompt.contains("hive_delegate_agent") || prompt.contains("researcher"));
         assert!(prompt.starts_with(evohime_hive_contract::pulse_boundary::SURVEY_PROMPT_HEADER));
         assert!(prompt.contains("дважды параллельно"));
+        assert!(prompt.contains(r#""role":"researcher""#));
+        assert!(prompt.contains(r#""role":"architect""#));
         assert!(prompt.contains("встроенному `architect`"));
         assert!(prompt.contains("<hive_city_blueprint>"));
         assert!(prompt.contains("Город строится по утверждённому JSON-блоку"));

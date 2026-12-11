@@ -2497,6 +2497,12 @@ impl ToolAgent {
         {
             system_prompt.push_str("\n\nПолитикой Git-публикации проекта управляет Королева Улья. Не выполняй `git_push` из дочерней роли; верни проверенный результат Королеве для коммита и публикации согласно настройке Улья.");
         }
+        if hive_world && child_role.is_some() && delivery_requirements.research {
+            system_prompt.push_str("\n\nДля отчёта собери минимум три успешных наблюдения в пределах поручения. Получи обзор через list_dir или glob, изучи содержимое найденных файлов. Не повторяй уже выполненные проверки.");
+            if tool_names.iter().any(|name| name == TOOL_GREP) {
+                system_prompt.push_str(" Включи в эти наблюдения grep по значимому для поручения имени или фразе из проекта. Поиск также подтверждает содержимое.");
+            }
+        }
         let user_prompt = prompt.clone();
         let mut messages = initial_agent_messages(
             system_prompt.clone(),
@@ -3784,7 +3790,7 @@ impl ToolAgent {
                                     research_observations,
                                     research_has_overview,
                                     research_has_content,
-                                    research_has_search,
+                                    research_has_search: research_has_search || !has_grep_tool,
                                 },
                                 is_hive_queen,
                             )
@@ -5721,7 +5727,15 @@ impl ToolAgent {
                         retry_examples
                             .push("grep={\"query\":\"нужный текст\",\"path\":\".\"}".into());
                     }
-                    let retry_hint = if retry_examples.is_empty() {
+                    let retry_hint = if pulse_survey
+                        && call.name == delegate_name
+                        && tool_call_arguments(&call.arguments)
+                            .get("role")
+                            .and_then(serde_json::Value::as_str)
+                            .is_none_or(|role| role.trim().is_empty())
+                    {
+                        r#"Для исследования передай "role":"researcher", для карты — "role":"architect". В каждом вызове нужны role и prompt. Исправь только отклонённое поручение, сохрани его agent_name и не дублируй успешные вызовы."#.to_string()
+                    } else if retry_examples.is_empty() {
                         "Для другого инструмента укажи все его обязательные поля.".to_string()
                     } else {
                         format!(

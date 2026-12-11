@@ -1694,12 +1694,12 @@ pub(crate) fn delivery_next_step_for_agent(
     if requirements.research && !progress.research_done {
         if !progress.research_has_overview {
             "НЕМЕДЛЕННО вызови read-only list_dir с полным JSON {\"path\":\".\"}. Не пиши отчёт."
-        } else if !progress.research_has_content {
-            "НЕМЕДЛЕННО прочитай один из ключевых файлов: read с JSON {\"path\":\"Cargo.toml\"} или {\"path\":\"README.md\"}. Не повторяй list_dir и не пиши отчёт."
         } else if !progress.research_has_search {
-            "НЕМЕДЛЕННО вызови grep с полным JSON {\"query\":\"TODO\",\"path\":\".\"} или найди по коду ключевой компонент. Не используй предположения о структуре вроде crates; путь должен существовать в текущем workspace. Не повторяй уже выполненное чтение и не пиши отчёт."
+            "НЕМЕДЛЕННО вызови grep по имени компонента или фразе из уже полученных данных. В query укажи искомый текст, в path — существующий каталог в пределах поручения."
+        } else if !progress.research_has_content {
+            "НЕМЕДЛЕННО через read прочитай относящийся к задаче файл. Возьми точный путь из полученного списка. Не повторяй list_dir."
         } else if progress.research_observations < 3 {
-            "НЕМЕДЛЕННО прочитай ещё один конкретный архитектурный файл через read, например docs/architecture.md или docs/current-state.md. Не пиши отчёт."
+            "НЕМЕДЛЕННО через read проверь ещё один относящийся к задаче файл по найденному пути. Не повторяй чтение."
         } else {
             "НЕМЕДЛЕННО подготовь итоговый отчёт по уже собранным данным. Не вызывай инструменты."
         }
