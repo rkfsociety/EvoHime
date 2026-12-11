@@ -2025,9 +2025,10 @@ describe('hive dashboard', () => {
     expect(getPrimaryRpm().value).toBe('10')
 
     await userEvent.click(within(dialog).getByRole('tab', { name: 'Провайдеры' }))
-    await userEvent.selectOptions(modelSelect, 'glm-5.3-flash-balanced:free')
-    expect(modelSelect.value).toBe('glm-5.3-flash-balanced:free')
-    expect(modelSelect.getAttribute('data-selected-model-rpm')).toBe('3')
+    const balancedModelSelect = within(dialog).getByLabelText('Модель Улья') as HTMLSelectElement
+    await userEvent.selectOptions(balancedModelSelect, 'glm-5.3-flash-balanced:free')
+    expect(balancedModelSelect.value).toBe('glm-5.3-flash-balanced:free')
+    expect(balancedModelSelect.getAttribute('data-selected-model-rpm')).toBe('3')
     await userEvent.click(within(dialog).getByRole('tab', { name: 'Лимиты и бюджет' }))
     await waitFor(() => expect(getPrimaryRpm().value).toBe('3'))
 
@@ -2050,7 +2051,7 @@ describe('hive dashboard', () => {
     expect(getPrimaryRpm().value).toBe('10')
 
     await userEvent.click(within(dialog).getByRole('tab', { name: 'Провайдеры' }))
-    await userEvent.selectOptions(modelSelect, 'glm-5.3-flash-balanced:free')
+    await userEvent.selectOptions(within(dialog).getByLabelText('Модель Улья'), 'glm-5.3-flash-balanced:free')
     await userEvent.click(within(dialog).getByRole('tab', { name: 'Лимиты и бюджет' }))
     await waitFor(() => expect(getPrimaryRpm().value).toBe('3'))
   })
