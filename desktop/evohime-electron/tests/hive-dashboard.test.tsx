@@ -1114,7 +1114,8 @@ describe('hive dashboard', () => {
 
     // v1 не содержит budget и части полей — отсутствующие значения заменяются
     // безопасными defaults, но проекция всё равно отображается.
-    expect(await screen.findByText('legacy-worker')).toBeTruthy()
+    const agents = within(screen.getByRole('region', { name: 'Активные агенты' }))
+    expect(await agents.findByRole('button', { name: /legacy-worker/ })).toBeTruthy()
     expect(screen.getByText('Модель ещё не известна')).toBeTruthy()
     await userEvent.click(screen.getByText('Лимиты', { selector: 'summary' }))
     expect(screen.getByText('лимиты запросов не настроены')).toBeTruthy()
@@ -2794,8 +2795,9 @@ describe('hive dashboard', () => {
   it('ui_renders_department_scene_for_agent_filtering', async () => {
     render(<HiveDashboard connection="connected" events={[event('hive_state.snapshot', snapshot())]} />)
 
-    expect(await screen.findByText('Разработчик IPC · 1')).toBeTruthy()
-    expect(screen.getByText('Исследователь отчётов · 2')).toBeTruthy()
+    const agents = within(screen.getByRole('region', { name: 'Активные агенты' }))
+    expect(await agents.findByRole('button', { name: /Разработчик IPC · 1/ })).toBeTruthy()
+    expect(agents.getByRole('button', { name: /Исследователь отчётов · 2/ })).toBeTruthy()
     expect(screen.getByTestId('hive-city-scene')).toBeTruthy()
   })
 
@@ -2807,6 +2809,7 @@ describe('hive dashboard', () => {
 
     render(<HiveDashboard connection="connected" events={events} />)
 
+    await userEvent.click(screen.getByText('Подробные логи'))
     const logSection = screen.getByRole('region', { name: 'Логи улья' })
     expect(within(logSection).getByText(/hive\.evolution_dispatched/)).toBeTruthy()
     await userEvent.click(within(logSection).getByRole('button', { name: 'Очистить' }))
