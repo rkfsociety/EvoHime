@@ -504,14 +504,32 @@ describe('hive dashboard', () => {
     // участвуют в расчёте узлов и подписей карты.
     expect(screen.getByTestId('hive-city-scene')).toBeTruthy()
     expect(screen.getByText('2 / 16')).toBeTruthy()
-    expect(screen.getByText('run-1:dev-01')).toBeTruthy()
-    expect(screen.queryByText('executing')).toBeNull()
-    expect(screen.getByText('проверяет отчёт')).toBeTruthy()
+    const agents = screen.getByRole('region', { name: 'Активные агенты' })
+    expect(within(agents).queryByRole('button')).toBeNull()
+    expect(within(agents).getAllByRole('listitem').map((row) => row.textContent))
+      .toEqual(['run-1:dev-01', 'run-1:worker:hop2'])
+    expect(agents.querySelectorAll('.hive-agent__eq')).toHaveLength(2)
+    expect(agents.textContent).not.toContain('Прогресс:')
     expect(screen.getAllByText('98%').length).toBeGreaterThan(0)
     // Snapshot запрашивается у Core, а не берётся из мока.
     await waitFor(() => {
       expect(calls.some((call) => call.command === 'core.getHiveState')).toBe(true)
     })
+  })
+
+  it('shows the full agent name and animates only working agents', async () => {
+    const name = 'Исследователь Surveyor — анализ зависимостей проекта и проверка совместимости модулей'
+    const state = snapshot({
+      active_agents: [
+        { id: 'a', display_name: name, role: 'researcher', current_action: 'executing' },
+        { id: 'b', display_name: 'Dev-01', role: 'developer', current_action: 'completed' }
+      ]
+    })
+    render(<HiveDashboard connection="connected" events={[event('hive_state.snapshot', state)]} />)
+
+    const agents = await screen.findByRole('region', { name: 'Активные агенты' })
+    expect(within(agents).getByText(name).closest('li')?.querySelector('.hive-agent__eq')).toBeTruthy()
+    expect(within(agents).getByText('Dev-01').closest('li')?.querySelector('.hive-agent__eq')).toBeNull()
   })
 
   it('approval_banner_shows_and_hides', async () => {
