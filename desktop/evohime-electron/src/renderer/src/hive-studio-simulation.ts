@@ -42,6 +42,10 @@ const ROLE_SEQUENCE: readonly StudioAgentRole[] = [
   'decision_coordinator'
 ]
 
+const AGENT_NAMES = [
+  'Индексатор', 'Аналитик связей', 'Архитектор', 'Координатор', 'Разработчик IPC', 'Исследователь SQLite'
+]
+
 const AGENT_TOPICS: readonly string[] = [
   'Индексация модулей',
   'Анализ зависимостей',
@@ -281,8 +285,8 @@ export function buildHoneycombStudioWorld(options: HoneycombStudioOptions): Hone
     options.stage === 'zero'
       ? 0
       : options.stage === 'scouting'
-        ? Math.min(3, Math.max(1, options.agentCount))
-        : Math.max(1, options.agentCount)
+        ? Math.min(3, Math.max(0, options.agentCount))
+        : Math.max(0, options.agentCount)
 
   const primaryProjectName = options.primaryProjectConfigured
     ? 'EvoHime'
@@ -315,7 +319,7 @@ export function buildHoneycombStudioWorld(options: HoneycombStudioOptions): Hone
     const agentsInSector: HoneycombAgent[] = spec.indices.map((globalIdx) => {
       const agent: HoneycombAgent = {
         id: `agent-${globalIdx + 1}`,
-        name: `Агент #${globalIdx + 1}`,
+        name: `${AGENT_NAMES[globalIdx % AGENT_NAMES.length]} · ${globalIdx + 1}`,
         role: spec.role,
         sectorId,
         topic: AGENT_TOPICS[globalIdx % AGENT_TOPICS.length]!,
@@ -411,14 +415,15 @@ export function buildHoneycombStudioWorld(options: HoneycombStudioOptions): Hone
   const activeDispatches: HoneycombPulseDispatch[] = []
   if (!options.paused && options.stage !== 'zero') {
     allAgents.forEach((agent, idx) => {
-      const targetModules = cities.flatMap((c) => c.modules)
+      if (!agent.activeTripId) return
+      const targetModules = primaryLayout.modules
       const moduleTarget = targetModules[idx % Math.max(1, targetModules.length)]
       const queenHubId = `${primaryCityId}:citadel`
 
       if (options.stage !== 'scouting' && moduleTarget && idx % 3 === 2) {
         // Файловое обращение: пульс «агент → кластер → агент».
         activeDispatches.push({
-          id: `trip-${idx + 1}`,
+          id: agent.activeTripId,
           cityId: primaryCityId,
           agentId: agent.id,
           role: agent.role,
@@ -433,7 +438,7 @@ export function buildHoneycombStudioWorld(options: HoneycombStudioOptions): Hone
         const pulseKind = PULSE_KIND_BY_ROLE[agent.role as StudioAgentRole]
         const isTaskDispatch = pulseKind === 'task'
         activeDispatches.push({
-          id: `trip-${idx + 1}`,
+          id: agent.activeTripId,
           cityId: primaryCityId,
           agentId: agent.id,
           role: agent.role,

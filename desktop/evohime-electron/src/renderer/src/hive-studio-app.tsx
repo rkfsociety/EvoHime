@@ -7,9 +7,9 @@
 
 import { useMemo, useState } from 'react'
 
-import { selectHoneycombCityWorld } from '@shared/hive-city-map'
 import { BrandLotus } from './BrandLotus'
-import { HivePulseScene } from './components/hive'
+import { HiveDashboard } from './OperationsPanel'
+import { ProviderStateProvider } from './provider-state'
 import {
   buildHoneycombStudioWorld,
   type StudioGrowthStage
@@ -26,12 +26,11 @@ const STAGE_OPTIONS: readonly { value: StudioGrowthStage; label: string }[] = [
 
 /** Экспортирован для smoke-тестов стенда (tests/hive-studio.test.tsx). */
 export function StudioApp(): React.JSX.Element {
-  const [panelOpen, setPanelOpen] = useState(true)
+  const [panelOpen, setPanelOpen] = useState(false)
   const [stage, setStage] = useState<StudioGrowthStage>('pipeline')
   const [paused, setPaused] = useState(false)
   const [primaryProjectConfigured, setEvaSourceConfigured] = useState(true)
   const [projectCount, setProjectCount] = useState(2)
-  const [selectedProjectCityId, setSelectedProjectCityId] = useState<string | null>(null)
   const [agentCount, setAgentCount] = useState(5)
   const [remodelSeed, setRemodelSeed] = useState(0)
   const [timeScale, setTimeScale] = useState<1 | 10 | 100>(1)
@@ -50,12 +49,44 @@ export function StudioApp(): React.JSX.Element {
   )
 
   const primaryCity = world.cities[0]
-  const selectedCityId = world.cities.find((city) => city.id === selectedProjectCityId)?.id
-    ?? world.primaryCityId
-  const sceneWorld = useMemo(
-    () => selectHoneycombCityWorld(world, selectedCityId) ?? world,
-    [world, selectedCityId]
-  )
+  const primaryAgents = primaryCity?.sectors.flatMap((sector) => sector.agents) ?? []
+  const events = useMemo(() => {
+    const city = world.cities[0]!
+    const agents = city.sectors.flatMap((sector) => sector.agents.filter((agent) => agent.busy))
+    return [{
+      sequenceId: 1,
+      taskId: '',
+      eventType: 'hive_state.snapshot',
+      payload: JSON.stringify({
+        schema_version: 9,
+        metrics: { total_agents_online: agents.length, active_tasks: agents.length },
+        limits: { max_subagents_per_worker: 15 },
+        queen: { status: paused ? 'paused' : 'active', name: 'EvoHime' },
+        proactive_evolution_enabled: !paused,
+        pulse_status: paused ? 'paused' : 'active',
+        projects: world.cities.map((project) => ({
+          project_id: project.id,
+          name: project.projectName,
+          path: `D:/Repos/${project.projectName}`,
+          queen: { status: paused ? 'paused' : 'active' },
+          active_agents_count: project.id === city.id ? agents.length : 0
+        })),
+        active_agents: agents.map((agent) => ({
+          project_id: city.id, id: `eva-pulse-studio-${agent.id}`, display_name: agent.name, role: agent.role,
+          current_action: agent.topic, depth: 1
+        }))
+      })
+    }, ...agents.map((agent, index) => ({
+      sequenceId: index + 2,
+      taskId: `eva-pulse-studio-${agent.id}`,
+      eventType: 'tool.started',
+      timestampMs: Date.now() - (agents.length - index) * 1000,
+      payload: JSON.stringify({
+        tool_name: 'hive_delegate_agent',
+        arguments: JSON.stringify({ role: agent.role, agent_name: agent.name, prompt: agent.topic })
+      })
+    }))]
+  }, [world, paused])
 
   return (
     <div className="hive-studio">
@@ -66,7 +97,7 @@ export function StudioApp(): React.JSX.Element {
         aria-label={panelOpen ? 'Скрыть пульт' : 'Открыть пульт'}
         onClick={() => setPanelOpen((open) => !open)}
       >
-        {panelOpen ? '×' : 'Пульт'}
+        {panelOpen ? '× Закрыть' : 'Пульт симуляции'}
       </button>
 
       <div className="hive-studio__speed" role="group" aria-label="Скорость симуляции">
@@ -89,7 +120,7 @@ export function StudioApp(): React.JSX.Element {
             <BrandLotus size={18} />
             <div>
               <h1>Hive Studio · Пульсы</h1>
-              <p>Стенд Плана 200 · пульсы королева ⇄ агенты ⇄ кластеры</p>
+              <p>Королева ⇄ агенты ⇄ модули проекта</p>
             </div>
           </div>
 
@@ -140,7 +171,7 @@ export function StudioApp(): React.JSX.Element {
                 − агент
               </button>
               <span className="hive-studio__count" data-testid="studio-agent-summary">
-                агентов: {agentCount} · секторов: {primaryCity?.sectors.length ?? 0}
+                агентов: {primaryAgents.length} · секторов: {primaryCity?.sectors.length ?? 0}
               </span>
               <button
                 type="button"
@@ -179,34 +210,16 @@ export function StudioApp(): React.JSX.Element {
                 + проект
               </button>
             </div>
-            <label className="hive-studio__row">
-              <span>Карта проекта</span>
-              <select
-                aria-label="Проект на карте"
-                value={selectedCityId}
-                onChange={(event) => setSelectedProjectCityId(event.target.value)}
-              >
-                {world.cities.map((city) => (
-                  <option key={city.id} value={city.id}>{city.projectName}</option>
-                ))}
-              </select>
-            </label>
             <p className="hive-studio__hint">
-              Сейчас открыт город: <strong>{sceneWorld.cities[0]?.projectName ?? '—'}</strong> · СКМ — перемещение,
-              колёсико — зум.
+              Проект выбирается на верхней панели Улья. СКМ — перемещение, колёсико — зум.
             </p>
           </fieldset>
         </aside>
       ) : null}
 
-      <main className={`hive-stage hive-stage--studio${panelOpen ? ' hive-stage--studio-panel-open' : ''}`}>
-        <HivePulseScene
-          status={paused ? 'disabled' : 'active'}
-          world={sceneWorld}
-          queenWorking={sceneWorld.queenWorking}
-          timeScale={timeScale}
-        />
-      </main>
+      <ProviderStateProvider>
+        <HiveDashboard connection="connected" events={events} simulation={{ world, timeScale }} />
+      </ProviderStateProvider>
     </div>
   )
 }

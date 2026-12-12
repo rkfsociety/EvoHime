@@ -509,6 +509,53 @@ function drawAgentLabel(
   ctx.restore()
 }
 
+function hexagon(ctx: CanvasRenderingContext2D, x: number, y: number, radius: number): void {
+  ctx.beginPath()
+  for (let i = 0; i < 6; i++) {
+    const angle = i * Math.PI / 3 - Math.PI / 2
+    const px = x + radius * Math.cos(angle)
+    const py = y + radius * Math.sin(angle)
+    if (i === 0) ctx.moveTo(px, py)
+    else ctx.lineTo(px, py)
+  }
+  ctx.closePath()
+}
+
+function drawQueen(ctx: CanvasRenderingContext2D, radius: number, working: boolean, now: number): void {
+  const color = working ? '#ffca69' : '#a59aff'
+  const glow = ctx.createRadialGradient(0, 0, 0, 0, 0, radius * 3)
+  glow.addColorStop(0, color + '88')
+  glow.addColorStop(1, color + '00')
+  ctx.fillStyle = glow
+  ctx.fillRect(-radius * 3, -radius * 3, radius * 6, radius * 6)
+  ctx.beginPath()
+  ctx.arc(0, 0, radius, 0, Math.PI * 2)
+  ctx.fillStyle = '#17182e'
+  ctx.fill()
+  ctx.strokeStyle = color
+  ctx.lineWidth = 2
+  ctx.stroke()
+  // Венец вращается только во время работы Королевы.
+  for (let i = 0; i < 6; i++) {
+    const angle = i * Math.PI / 3 + (working ? now / 4000 : 0)
+    ctx.beginPath()
+    ctx.arc(0, 0, radius + 5, angle, angle + 0.72)
+    ctx.stroke()
+  }
+  ctx.fillStyle = color
+  for (let i = 0; i < 6; i++) {
+    ctx.rotate(Math.PI / 3)
+    ctx.beginPath()
+    ctx.moveTo(0, -23)
+    ctx.quadraticCurveTo(11, -13, 0, -6)
+    ctx.quadraticCurveTo(-11, -13, 0, -23)
+    ctx.fill()
+  }
+  hexagon(ctx, 0, 0, 4)
+  ctx.fillStyle = '#fff6db'
+  ctx.fill()
+}
+
 function drawPulseDot(
   ctx: CanvasRenderingContext2D,
   x: number,
@@ -765,7 +812,7 @@ export function HivePulseScene({
       resizeObserver?.disconnect()
       window.removeEventListener('resize', fitWhenPristine)
     }
-  }, [fitCamera, autoFitLayout, hasAvailableWorld])
+  }, [fitCamera, autoFitLayout, hasAvailableWorld, layout.primary.clusters.length])
 
   const applyZoom = useCallback(
     (nextZoom: number, anchorScreenX?: number, anchorScreenY?: number): void => {
@@ -979,7 +1026,7 @@ export function HivePulseScene({
         height / 2,
         Math.max(width, height) * 0.75
       )
-      bgGrad.addColorStop(0, 'rgba(15, 23, 42, 0.14)')
+      bgGrad.addColorStop(0, 'rgba(59, 58, 122, 0.26)')
       bgGrad.addColorStop(1, 'rgba(6, 10, 20, 0.34)')
       ctx.fillStyle = bgGrad
       ctx.fillRect(0, 0, width, height)
@@ -1000,7 +1047,7 @@ export function HivePulseScene({
         for (const radius of [190, 380]) {
           ctx.beginPath()
           ctx.arc(cityLayout.centerX, cityLayout.centerY, radius, 0, Math.PI * 2)
-          ctx.strokeStyle = 'rgba(148, 163, 184, 0.07)'
+          ctx.strokeStyle = 'rgba(156, 173, 241, 0.15)'
           ctx.lineWidth = 1
           ctx.stroke()
         }
@@ -1025,7 +1072,7 @@ export function HivePulseScene({
           )
         }
 
-        // Постоянные линии связи «агент ↔ кластер»: ведут к кружку целевого
+        // Постоянные линии связи «агент ↔ кластер»: ведут к соте целевого
         // модуля (тот же маршрут, что и у пульса), в цвете агента; видно,
         // какой агент к какому кластеру и модулю подключён.
         for (const cluster of cityLayout.clusters) {
@@ -1046,7 +1093,52 @@ export function HivePulseScene({
             ctx.stroke()
           }
         }
+      }
 
+      // Активные линии пульсов и сами пульсы (цвет — роль агента-отправителя).
+      const journeys = journeysRef.current.journeys
+      for (const journey of journeys.values()) {
+        // Статичная линия соединения: весь путь направления «туда».
+        if (journey.path.length >= 2) {
+          ctx.beginPath()
+          ctx.moveTo(journey.path[0]!.x, journey.path[0]!.y)
+          for (let i = 1; i < journey.path.length; i += 1) {
+            ctx.lineTo(journey.path[i]!.x, journey.path[i]!.y)
+          }
+          ctx.strokeStyle = `${agentColor(journey.role)}30`
+          ctx.lineWidth = 2
+          ctx.stroke()
+        }
+        const line = journeyActiveLine(journey)
+        if (line) {
+          drawLine(ctx, line.x1, line.y1, line.x2, line.y2, `${agentColor(journey.role)}66`, 2.4)
+        }
+      }
+      for (const journey of journeys.values()) {
+        const pose = journeyPulsePose(journey)
+        if (!pose) continue
+        const color = agentColor(journey.role)
+        const dx = pose.x - pose.from.x
+        const dy = pose.y - pose.from.y
+        const length = Math.hypot(dx, dy)
+        if (length > 1) {
+          const tail = Math.min(1, 48 / length)
+          const x = pose.x - dx * tail
+          const y = pose.y - dy * tail
+          const trail = ctx.createLinearGradient(x, y, pose.x, pose.y)
+          trail.addColorStop(0, color + '00')
+          trail.addColorStop(1, color)
+          ctx.beginPath()
+          ctx.moveTo(x, y)
+          ctx.lineTo(pose.x, pose.y)
+          ctx.strokeStyle = trail
+          ctx.lineWidth = 4
+          ctx.stroke()
+        }
+        drawPulseDot(ctx, pose.x, pose.y, color, 7)
+      }
+
+      for (const cityLayout of allCities) {
         // Узлы агентов.
         for (const agent of cityLayout.agents) {
           const color = agentColor(agent.role)
@@ -1060,16 +1152,14 @@ export function HivePulseScene({
             ctx.arc(agent.x, agent.y, 34, 0, Math.PI * 2)
             ctx.fill()
           }
-          ctx.beginPath()
-          ctx.arc(agent.x, agent.y, 13, 0, Math.PI * 2)
+          hexagon(ctx, agent.x, agent.y, 15)
           ctx.fillStyle = '#0b1220'
           ctx.fill()
           ctx.lineWidth = 3
           ctx.strokeStyle = color
           ctx.stroke()
           ctx.fillStyle = color
-          ctx.beginPath()
-          ctx.arc(agent.x, agent.y, 5, 0, Math.PI * 2)
+          hexagon(ctx, agent.x, agent.y, 7)
           ctx.fill()
 
           const showLabels =
@@ -1087,29 +1177,10 @@ export function HivePulseScene({
         if (cityLayout.city.hasQueenCitadel) {
           const q = { x: cityLayout.centerX, y: cityLayout.centerY }
           const cityQueenWorking = cityLayout.city.queenWorking ?? currentWorld.queenWorking
-          const queenGlow = ctx.createRadialGradient(q.x, q.y, 0, q.x, q.y, 60)
-          const queenColor = cityQueenWorking ? '#fbbf24' : '#818cf8'
-          queenGlow.addColorStop(0, `${queenColor}55`)
-          queenGlow.addColorStop(1, 'transparent')
-          ctx.fillStyle = queenGlow
-          ctx.beginPath()
-          ctx.arc(q.x, q.y, 60, 0, Math.PI * 2)
-          ctx.fill()
-          ctx.beginPath()
-          ctx.arc(q.x, q.y, cityLayout.queenRadius, 0, Math.PI * 2)
-          ctx.fillStyle = '#111a2e'
-          ctx.fill()
-          ctx.lineWidth = 3.5
-          ctx.strokeStyle = queenColor
-          ctx.stroke()
-          // Шесть ячеек-сот внутри Королевы.
-          for (let i = 0; i < 6; i += 1) {
-            const angle = (i * Math.PI) / 3 + Math.PI / 6
-            ctx.beginPath()
-            ctx.arc(q.x + Math.cos(angle) * 11, q.y + Math.sin(angle) * 11, 5.5, 0, Math.PI * 2)
-            ctx.fillStyle = cityQueenWorking ? `${queenColor}aa` : `${queenColor}55`
-            ctx.fill()
-          }
+          ctx.save()
+          ctx.translate(q.x, q.y)
+          drawQueen(ctx, cityLayout.queenRadius, cityQueenWorking && !paused, now)
+          ctx.restore()
           ctx.font = screenFont(13, cam.zoom, 600)
           ctx.textAlign = 'center'
           ctx.fillStyle = '#f8fafc'
@@ -1148,15 +1219,25 @@ export function HivePulseScene({
           ctx.scale(scale, scale)
           ctx.beginPath()
           ctx.arc(0, 0, cluster.radius, 0, Math.PI * 2)
-          ctx.fillStyle = anchored
-            ? 'rgba(251, 146, 60, 0.08)'
-            : `hsla(${cluster.accentHue}, 55%, 30%, 0.2)`
+          const hue = anchored ? 34 : cluster.accentHue
+          const tint = (alpha: number): string => `hsla(${hue}, 82%, 70%, ${alpha})`
+          const field = ctx.createRadialGradient(0, 0, 0, 0, 0, cluster.radius)
+          field.addColorStop(0, tint(0.18))
+          field.addColorStop(0.8, tint(0.035))
+          field.addColorStop(1, tint(0.12))
+          ctx.fillStyle = field
           ctx.fill()
-          ctx.lineWidth = anchored ? 2 : 1.2
-          ctx.strokeStyle = anchored
-            ? 'rgba(251, 146, 60, 0.68)'
-            : `hsl(${cluster.accentHue}, 72%, 62%)`
+          ctx.lineWidth = 1.4
+          ctx.strokeStyle = tint(0.42)
           ctx.stroke()
+          ctx.lineWidth = 3
+          ctx.strokeStyle = tint(anchored ? 1 : 0.65)
+          for (let i = 0; i < 6; i++) {
+            const angle = i * Math.PI / 3 + (anchored && !paused ? now / 3200 : 0)
+            ctx.beginPath()
+            ctx.arc(0, 0, cluster.radius - 4, angle - 0.14, angle + 0.14)
+            ctx.stroke()
+          }
 
           // Модули кластера — соты-чипы внутри (позиции — clusterModuleOffset).
           const modules = cluster.modules
@@ -1164,14 +1245,17 @@ export function HivePulseScene({
             const offset = clusterModuleOffset(cluster, index)
             const mx = offset.x
             const my = offset.y
-            ctx.beginPath()
-            ctx.arc(mx, my, 12, 0, Math.PI * 2)
-            ctx.fillStyle = `hsl(${cluster.accentHue}, 48%, 20%)`
+            hexagon(ctx, mx, my, 14)
+            ctx.fillStyle = `hsl(${hue}, 48%, 21%)`
             ctx.fill()
             ctx.lineWidth = 2
-            ctx.strokeStyle = anchored ? '#fb923c' : `hsl(${cluster.accentHue}, 76%, 66%)`
+            ctx.strokeStyle = tint(0.9)
             ctx.stroke()
-            if (cam.zoom > 1.15) {
+            if (cam.zoom <= 1.15) {
+              hexagon(ctx, mx, my, 6)
+              ctx.fillStyle = tint(0.85)
+              ctx.fill()
+            } else {
               const text = String(module.fileCount)
               ctx.font = screenFont(text.length > 2 ? 8 : 10, cam.zoom * scale)
               ctx.textAlign = 'center'
@@ -1192,31 +1276,6 @@ export function HivePulseScene({
           }
           ctx.restore()
         }
-      }
-
-      // Активные линии пульсов и сами пульсы (цвет — роль агента-отправителя).
-      const journeys = journeysRef.current.journeys
-      for (const journey of journeys.values()) {
-        // Статичная линия соединения: весь путь направления «туда».
-        if (journey.path.length >= 2) {
-          ctx.beginPath()
-          ctx.moveTo(journey.path[0]!.x, journey.path[0]!.y)
-          for (let i = 1; i < journey.path.length; i += 1) {
-            ctx.lineTo(journey.path[i]!.x, journey.path[i]!.y)
-          }
-          ctx.strokeStyle = `${agentColor(journey.role)}44`
-          ctx.lineWidth = 2
-          ctx.stroke()
-        }
-        const line = journeyActiveLine(journey)
-        if (line) {
-          drawLine(ctx, line.x1, line.y1, line.x2, line.y2, `${agentColor(journey.role)}88`, 2.4)
-        }
-      }
-      for (const journey of journeys.values()) {
-        const pose = journeyPulsePose(journey)
-        if (!pose) continue
-        drawPulseDot(ctx, pose.x, pose.y, agentColor(journey.role), 7)
       }
 
       // Подсветка выбранного узла: кольцо вокруг Королевы, агента, кластера

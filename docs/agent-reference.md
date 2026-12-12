@@ -77,8 +77,9 @@ $env:EVOHIME_UPDATE_E2E='1'; npx vitest run tests/e2e/source-update.e2e.test.ts 
 npm run build; npm run check:bundle   # статические security-проверки production bundles
 npm run dev              # dev-запуск оболочки
 npm run studio           # dev-стенд сцены Улья в браузере: http://localhost:5178/hive-studio.html
-                         # (настоящая HivePulseScene с HMR; источники — симуляция
-                         # или live-канал наблюдательного pipe демона)
+                         # HiveDashboard из Евы с симуляцией состояния и событий.
+                         # Проект выбирается в Улье, сценарий — в «Пульте симуляции».
+                         # Стенд повторяет импульсы, Ева показывает каждое событие один раз.
 npm run package          # распакованный Windows package в release\win-unpacked
 
 # Карта проекта для сцены Улья по любому репозиторию (детерминированный сканер,

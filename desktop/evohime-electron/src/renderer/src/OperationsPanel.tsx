@@ -42,6 +42,10 @@ interface Props {
 }
 
 interface HiveDashboardProps extends Pick<Props, 'connection' | 'events' | 'resolvedApprovalIds' | 'onApprovalResolved'> {
+  readonly simulation?: {
+    readonly world: import('@shared/hive-city-map').HoneycombWorldState
+    readonly timeScale: number
+  }
   readonly onChatOpened?: (chatId: string) => void
   readonly onChatTouched?: () => void
 }
@@ -2252,6 +2256,7 @@ function isQueenThinking(
  * уходят в Core, режим авто-обновления принадлежит оболочке.
  */
 export function HiveDashboard({
+  simulation,
   connection,
   events,
   onChatOpened,
@@ -2878,7 +2883,8 @@ export function HiveDashboard({
   // Мир Улья (города/кластеры/dispatch-пульсы) синхронизируется дельтами
   // напрямую у evohime-hive-daemon: демонирующий клиент сам деградирует
   // любой сбой до available:false.
-  const [honeycombWorld, setHoneycombWorld] = useState<import('@shared/hive-city-map').HoneycombWorldState | null>(null)
+  const [liveWorld, setHoneycombWorld] = useState<import('@shared/hive-city-map').HoneycombWorldState | null>(null)
+  const honeycombWorld = simulation?.world ?? liveWorld
   const honeycombWorldRef = useRef<import('@shared/hive-city-map').HoneycombWorldState | null>(null)
   const [projectCityMapSnapshot, setProjectCityMapSnapshot] = useState<HiveCityMapSnapshot | null>(null)
   const projectCityMapSnapshotRef = useRef<HiveCityMapSnapshot | null>(null)
@@ -4464,8 +4470,9 @@ export function HiveDashboard({
             projectMap={liveProjectMap}
             projectName={selectedHiveProject?.name}
             mapUnavailableReason={selectedProjectMap?.source === 'live_workspace' ? selectedProjectMap.reason : null}
-            oneShotDispatches
-            mapAvailability={cityMapAvailability}
+            oneShotDispatches={!simulation}
+            timeScale={simulation?.timeScale}
+            mapAvailability={simulation ? 'available' : cityMapAvailability}
             queenWorking={queenWorking}
             activeAgents={selectedHiveActiveAgents}
             projectActiveAgentsCount={selectedHiveProject?.activeAgentsCount}

@@ -45,6 +45,8 @@ describe('buildHoneycombStudioWorld (пульсы)', () => {
     })
 
     const primary = world.cities[0]!
+    const agents = primary.sectors.flatMap((sector) => sector.agents)
+    expect(activeHoneycombDispatches(world, agents)).toHaveLength(7)
     expect(primary.sectors.length).toBe(4)
     for (const sector of primary.sectors) {
       expect(sector.agents.length).toBeGreaterThan(0)
@@ -615,12 +617,16 @@ describe('Hive Studio app (2D)', () => {
   it('renders 2D canvas scene and updates sectors when adding/removing agents', async () => {
     const user = userEvent.setup()
     render(<StudioApp />)
+    expect(screen.getByRole('button', { name: 'Увеличить масштаб' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Активность' })).toBeTruthy()
+    await user.click(screen.getByRole('button', { name: 'Открыть пульт' }))
 
     const scene = screen.getByTestId('hive-city-scene')
+    expect(scene.getAttribute('data-visible-active-agents')).toBe('5')
     expect(scene.getAttribute('data-mode')).toBe('2d-canvas')
     expect(screen.getByTestId('hive-city-canvas')).toBeTruthy()
     expect(screen.getByTestId('studio-agent-summary').textContent).toContain('агентов: 5 · секторов: 4')
-    const projectSelector = screen.getByRole('combobox', { name: 'Проект на карте' })
+    const projectSelector = screen.getByRole('combobox', { name: 'Выбор проекта Улья' })
     const initialCityId = screen.getByTestId('hive-city-scene').getAttribute('data-city-id')
     expect(initialCityId).toBeTruthy()
 
