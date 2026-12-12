@@ -26,7 +26,7 @@ import { applyAppearance, loadAppearance, saveAppearance, type AppearanceSetting
 import { setAppLocale, translate, useT } from './i18n'
 import { REASON_TEXTS, STATE_TITLES } from './listening-labels'
 import { prependCoreEvents } from './core-event-buffer'
-import { collectRecoveryBlockedTaskIds, collectResolvedApprovalIds } from './approval-state'
+import { collectRecoveryBlockedTaskIds, collectResolvedApprovalIds, collectSessionStartSequence } from './approval-state'
 
 const SettingsModal = lazy(() => import('./SettingsModal').then((module) => ({ default: module.SettingsModal })))
 const ScheduledPanel = lazy(() => import('./ScheduledPanel').then((module) => ({ default: module.ScheduledPanel })))
@@ -705,24 +705,26 @@ const TERMINAL_APP_EVENT_TYPES = new Set([
   'task.cancelled'
 ])
 
-function isAppBusy(events: readonly CoreEvent[], repair: RepairStatus | null): boolean {
+export function isAppBusy(events: readonly CoreEvent[], repair: RepairStatus | null): boolean {
   if (repair && ['diagnosing', 'repairing', 'committing', 'pushing'].includes(repair.phase)) {
     return true
   }
-  const recoveryBlocked = collectRecoveryBlockedTaskIds(events)
-  const latestActive = new Map<string, number>()
+  const start = collectSessionStartSequence(events)
+  const current = start === 0 ? events : events.filter((event) => event.sequenceId === 0 || event.sequenceId > start)
+  const recoveryBlocked = collectRecoveryBlockedTaskIds(current)
   const latestTerminal = new Map<string, number>()
-  for (const event of events) {
-    if (!event.taskId || recoveryBlocked.has(event.taskId)) continue
+  for (const event of current) {
+    if (!event.taskId || !TERMINAL_APP_EVENT_TYPES.has(event.eventType)) continue
     const key = `${event.sessionEpoch ?? 0}:${event.taskId}`
-    if (ACTIVE_APP_EVENT_TYPES.has(event.eventType)) {
-      latestActive.set(key, Math.max(latestActive.get(key) ?? -1, event.sequenceId))
-    } else if (TERMINAL_APP_EVENT_TYPES.has(event.eventType)) {
-      latestTerminal.set(key, Math.max(latestTerminal.get(key) ?? -1, event.sequenceId))
-    }
+    latestTerminal.set(key, Math.max(latestTerminal.get(key) ?? -1, event.sequenceId))
   }
-  for (const [key, activeSeq] of latestActive.entries()) {
-    if (activeSeq > (latestTerminal.get(key) ?? -1)) return true
-  }
-  return false
+  return current.some(({ taskId, eventType, sessionEpoch = 0, sequenceId }) => {
+    if (!taskId || !ACTIVE_APP_EVENT_TYPES.has(eventType)) return false
+    const finished = (id: string): boolean =>
+      recoveryBlocked.has(id) || sequenceId <= (latestTerminal.get(`${sessionEpoch}:${id}`) ?? -1)
+    if (finished(taskId)) return false
+    // Hive role tools are journaled under a child ID, but the parent owns task completion.
+    const role = taskId.indexOf(':role-')
+    return role < 0 || !finished(taskId.slice(0, role))
+  })
 }

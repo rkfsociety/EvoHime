@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 
 import { disabledUpdateStatus, initialUpdateSteps, updateProgress, type UpdateStatus } from '@shared/update'
+import { isAppBusy } from '../src/renderer/src/App'
 import { UpdateIndicator } from '../src/renderer/src/UpdateIndicator'
 import { UpdaterApp } from '../src/renderer/src/UpdaterApp'
 import { updaterUiStatus, type UpdaterUiStatus } from '../src/shared/updater'
@@ -53,6 +54,34 @@ afterEach(() => {
   cleanup()
   delete (window as unknown as { evohime?: unknown }).evohime
   delete (window as unknown as { evohimeUpdater?: unknown }).evohimeUpdater
+})
+
+describe('update availability', () => {
+  const child = { taskId: 'pulse:role-reviewer-1', eventType: 'tool.started', sequenceId: 2, payload: '{}' }
+  const parent = { taskId: 'pulse', eventType: 'task.stopped', sequenceId: 3, payload: '{}' }
+
+  it.each(['task.completed', 'task.stopped', 'task.failed', 'task.cancelled', 'run.recovery.blocked'])(
+    'releases Hive tool activity after parent %s',
+    (eventType) => {
+      expect(isAppBusy([{ ...parent, eventType }, child], null)).toBe(false)
+    }
+  )
+
+  it('keeps live, newer and unrelated activity blocking updates', () => {
+    expect(isAppBusy([child], null)).toBe(true)
+    expect(isAppBusy([{ ...child, sequenceId: 4 }, parent], null)).toBe(true)
+    expect(isAppBusy([parent, { ...child, taskId: 'other' }], null)).toBe(true)
+    expect(isAppBusy([parent, { ...child, sessionEpoch: 1 }], null)).toBe(true)
+  })
+
+  it('ignores replayed activity before Core startup but keeps new approvals', () => {
+    const start = {
+      taskId: 'core', eventType: 'ledger.recovery_decision', sequenceId: 3,
+      payload: JSON.stringify({ body: { decision: 'core_start' } })
+    }
+    expect(isAppBusy([start, child], null)).toBe(false)
+    expect(isAppBusy([{ ...child, sequenceId: 4, eventType: 'approval.required' }, start, child], null)).toBe(true)
+  })
 })
 
 describe('update progress', () => {
