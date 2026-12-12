@@ -9404,6 +9404,7 @@ body {
 
 .hive-activity-list {
   display: grid;
+  grid-auto-rows: max-content;
   align-content: start;
   gap: 6px;
   max-height: 150px;

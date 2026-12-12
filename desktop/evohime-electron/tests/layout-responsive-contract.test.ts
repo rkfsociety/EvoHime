@@ -67,6 +67,12 @@ describe('responsive shell layout contract', () => {
     expect(compactHiveBlock).not.toContain('height: 580px;')
   })
 
+  it('keeps hive activity cards at full content height when the list scrolls', () => {
+    const list = stylesheet.match(/^\.hive-activity-list\s*\{([^}]*)\}/m)?.[1]
+    expect(list).toContain('grid-auto-rows: max-content;')
+    expect(list).toContain('overflow-y: auto;')
+  })
+
   it('reduces sidebar pressure at the supported minimum window width', () => {
     expect(stylesheet).toContain('@media (max-width: 1080px) {\n  :root {\n    --sidebar-width: 200px;')
   })
