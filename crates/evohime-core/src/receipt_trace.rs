@@ -17,6 +17,18 @@ use evohime_service_contract::execution_trace_evaluation::{
 use rusqlite::OptionalExtension;
 use std::collections::{BTreeMap, HashSet};
 
+type ReceiptRow = (
+    String,
+    String,
+    String,
+    String,
+    Option<String>,
+    Option<String>,
+    String,
+    String,
+    Vec<u8>,
+);
+
 /// An immutable snapshot. Evaluation cannot dispatch tools or change approvals.
 #[derive(Debug)]
 pub struct FrozenReceiptTrace(ExecutionTrace);
@@ -289,17 +301,7 @@ pub fn freeze_benchmark_attempt(
             &serde_json::json!({"status":"succeeded","output_digest":summary_digest}),
         )
         .map_err(|_| Error::InvalidEventShape)?;
-        let receipt_row: Option<(
-            String,
-            String,
-            String,
-            String,
-            Option<String>,
-            Option<String>,
-            String,
-            String,
-            Vec<u8>,
-        )> = database
+        let receipt_row: Option<ReceiptRow> = database
             .connection()
             .query_row(
                 "SELECT a.task_id,a.tool_name,a.tool_args_hash,a.result_hash,

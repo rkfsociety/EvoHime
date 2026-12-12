@@ -35,6 +35,16 @@ struct CapturedBenchmarkAttempt {
     trace: evohime_service_contract::execution_trace_evaluation::ExecutionTrace,
 }
 
+struct BenchmarkAttemptRequest<'a> {
+    run_id: &'a str,
+    attempt_id: u32,
+    challenge: &'a BenchmarkChallenge,
+    agent_profile: &'a AgentProfile,
+    max_steps: u32,
+    max_output_tokens: u32,
+    timeout_ms: u64,
+}
+
 struct TemporaryBenchmarkRoot(PathBuf);
 
 impl Drop for TemporaryBenchmarkRoot {
@@ -125,14 +135,17 @@ impl LocalBenchmarkRuntime {
 
     async fn execute_attempt(
         &self,
-        run_id: &str,
-        attempt_id: u32,
-        challenge: &BenchmarkChallenge,
-        agent_profile: &AgentProfile,
-        max_steps: u32,
-        max_output_tokens: u32,
-        timeout_ms: u64,
+        request: BenchmarkAttemptRequest<'_>,
     ) -> Result<CapturedBenchmarkAttempt, &'static str> {
+        let BenchmarkAttemptRequest {
+            run_id,
+            attempt_id,
+            challenge,
+            agent_profile,
+            max_steps,
+            max_output_tokens,
+            timeout_ms,
+        } = request;
         let workspace = self.root.join(format!("workspace-{attempt_id}"));
         std::fs::create_dir(&workspace).map_err(|_| "benchmark_workspace_unavailable")?;
         let started = tokio::time::Instant::now();
@@ -370,7 +383,7 @@ pub async fn run_local_model_matrix(
                         .chain(model.max_output_tokens)
                         .min()
                         .unwrap_or(256);
-                    let mut result = if let Some(fixture) = challenge.trace_fixture.as_ref() {
+                    let result = if let Some(fixture) = challenge.trace_fixture.as_ref() {
                         let Some(runtime) = tool_runtime.as_ref() else {
                             return Err(BenchmarkValidationError::InvalidField(
                                 "real_executor".into(),
@@ -378,15 +391,15 @@ pub async fn run_local_model_matrix(
                         };
                         let contract = &fixture.contract;
                         match runtime
-                            .execute_attempt(
+                            .execute_attempt(BenchmarkAttemptRequest {
                                 run_id,
                                 attempt_id,
                                 challenge,
-                                agent,
-                                challenge.max_steps,
-                                max_tokens,
-                                challenge.timeout_ms,
-                            )
+                                agent_profile: agent,
+                                max_steps: challenge.max_steps,
+                                max_output_tokens: max_tokens,
+                                timeout_ms: challenge.timeout_ms,
+                            })
                             .await
                         {
                             Ok(captured) => {
