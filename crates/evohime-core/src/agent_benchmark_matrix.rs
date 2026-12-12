@@ -487,7 +487,7 @@ mod tests {
                     TraceAssertion {
                         id: "args-digest".into(),
                         rule: TraceAssertionRule::ExactCallDigests {
-                            digests: vec![args_digest.into()],
+                            digests: vec![args_digest],
                         },
                     },
                 ],

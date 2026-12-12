@@ -791,7 +791,7 @@ mod tests {
     fn static_mode_evaluates_observed_trace_and_redacts_prompt() {
         let verdict = execute(&fixture(), "static").expect("valid cassette");
         assert_eq!(verdict.verdict, "pass");
-        let report = verdict.trace_evaluation.expect("bounded report");
+        let report = verdict.trace_evaluation.as_ref().expect("bounded report");
         assert_eq!(report.outcome, TraceEvaluationOutcome::Passed);
         assert!(report
             .trace_hash
