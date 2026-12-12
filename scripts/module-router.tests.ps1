@@ -33,10 +33,26 @@ $coreWorkflow = Get-Content -LiteralPath (Join-Path $root '.github\workflows\cor
 if ($coreWorkflow -notmatch "crates/model-gateway/\*\*") { throw 'Core workflow does not watch the model-gateway crate.' }
 if ($coreWorkflow -notmatch "crates/permissions/\*\*") { throw 'Core workflow does not watch the permissions crate.' }
 if ($coreWorkflow -match 'crates/evohime-model-gateway|crates/evohime-permissions') { throw 'Core workflow contains stale crate paths.' }
-# Тесты ядра разделены на независимые job'ы (unit, integration, lint), поэтому
-# каждая пара «сборка тестовых бинарников → прогон» проверяется отдельно. В
-# прогоне должен участвовать тот же набор пакетов и target'ов, что и в сборке,
-# иначе Cargo пересоберёт пакеты из-за другой унификации features.
+function Get-CoreJob([string]$job) {
+    $pattern = '(?ms)^  ' + [regex]::Escape($job) + ':\r?\n(?<body>.*?)(?=^  [a-z][a-z0-9-]*:|\z)'
+    $match = [regex]::Match($coreWorkflow, $pattern)
+    if (-not $match.Success) { throw "core.yml has no job '$job'." }
+    return $match.Groups['body'].Value
+}
+$publishNeeds = [regex]::Match((Get-CoreJob 'publish'), '(?m)^    needs: \[([^\]]+)\]').Groups[1].Value -split ',\s*'
+$testJobs = @{
+    'core-unit' = 'Core unit tests'
+    'core-integration' = 'Core integration tests'
+    'core-support' = 'Support crate tests'
+}
+foreach ($job in $testJobs.Keys) {
+    $body = Get-CoreJob $job
+    if ($body -match '(?m)^    needs:' -or -not $body.Contains("- name: $($testJobs[$job])")) {
+        throw "Core tests must run independently in '$job'."
+    }
+    if ($publishNeeds -notcontains $job) { throw "Core publication must require '$job'." }
+}
+# Сборка и запуск должны использовать одинаковые пакеты, чтобы Cargo не пересобирал их.
 function Get-CoreStep([string]$name) {
     $pattern = '(?ms)^[ \t]+- name: ' + [regex]::Escape($name) + '[ \t]*\r?\n(?<body>.*?)(?=\r?\n[ \t]+- name:|\r?\n {2}[a-z][a-z0-9-]*:|\z)'
     $match = [regex]::Match($coreWorkflow, $pattern)

@@ -120,6 +120,27 @@ jobs:
         run: >-
           cargo test --locked --no-run --bins --test '*' --examples
           -p evohime-core
+      - name: Core integration tests
+        timeout-minutes: 30
+        # Keep storage measurements visible without rerunning the test.
+        run: cargo test --locked --bins --test '*' --no-fail-fast -p evohime-core -- --show-output
+
+  core-support:
+    name: Core — support library tests
+    runs-on: windows-latest
+    timeout-minutes: 40
+    env:
+      RUST_MIN_STACK: 33554432
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable-x86_64-pc-windows-msvc
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: rust-windows-core-test-support-${{ runner.arch }}
+          cache-on-failure: true
       - name: Support crate test build
         run: >-
           cargo test --locked --no-run --lib
@@ -128,10 +149,6 @@ jobs:
           -p evohime-model-gateway
           -p evohime-permissions
           -p evohime-tool-runtime
-      - name: Core integration tests
-        timeout-minutes: 30
-        # Keep storage measurements visible without rerunning the test.
-        run: cargo test --locked --bins --test '*' --no-fail-fast -p evohime-core -- --show-output
       - name: Support crate tests
         timeout-minutes: 30
         run: >-
@@ -189,7 +206,7 @@ jobs:
 
   publish:
     name: Core — stable module release
-    needs: [core-unit, core-integration, core-lint, release, linux-cli-runtime]
+    needs: [core-unit, core-integration, core-support, core-lint, release, linux-cli-runtime]
     if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
     runs-on: windows-latest
     permissions:
