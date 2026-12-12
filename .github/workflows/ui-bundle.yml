@@ -10,6 +10,7 @@ on:
       - 'desktop/evohime-electron/src/shared/**'
       - 'desktop/evohime-electron/package*.json'
       - 'desktop/evohime-electron/vite.config.*'
+      - 'desktop/evohime-electron/vitest.config.ts'
       - 'release-versions/ui-bundle.txt'
       - '.github/workflows/ui-bundle.yml'
 
@@ -22,7 +23,10 @@ permissions:
 
 jobs:
   build:
-    name: UI bundle — tests and build
+    name: UI bundle — Vitest ${{ matrix.shard }}/${{ strategy.job-total }}
+    strategy:
+      matrix:
+        shard: [1, 2]
     runs-on: windows-latest
     defaults:
       run:
@@ -36,17 +40,23 @@ jobs:
           cache-dependency-path: desktop/evohime-electron/package-lock.json
       - run: npm ci --ignore-scripts
       - run: node scripts/postinstall-allowlist.mjs
+      - run: npm test -- --shard=${{ matrix.shard }}/${{ strategy.job-total }}
+      # The second shard has fewer slow suites. Build and upload exactly once.
       - run: npm run check:protocol
+        if: matrix.shard == 2
       - run: npm run typecheck
-      - run: npm test
+        if: matrix.shard == 2
       - run: npm run build
+        if: matrix.shard == 2
       - name: Package UI bundle
+        if: matrix.shard == 2
         shell: pwsh
         run: |
           $source = Join-Path $env:GITHUB_WORKSPACE 'desktop\evohime-electron\out\ui-bundle'
           if (-not (Test-Path $source)) { throw "UI bundle output missing: $source" }
           Compress-Archive -Path (Join-Path $source '*') -DestinationPath (Join-Path $env:GITHUB_WORKSPACE 'ui-bundle.zip') -Force
       - uses: actions/upload-artifact@v7
+        if: matrix.shard == 2
         with:
           name: module-ui-bundle
           path: ui-bundle.zip

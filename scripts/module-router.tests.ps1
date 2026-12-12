@@ -43,6 +43,17 @@ function Get-PublishNeeds([string]$workflow) {
     $publish = Get-WorkflowJob $workflow 'publish'
     return [regex]::Match($publish, '(?m)^    needs: \[([^\]]+)\]').Groups[1].Value -split ',\s*'
 }
+$uiWorkflow = Get-Content -LiteralPath (Join-Path $root '.github\workflows\ui-bundle.yml') -Raw
+$uiBuild = Get-WorkflowJob $uiWorkflow 'build'
+if ($uiBuild -notmatch 'shard: \[1, 2\]' -or -not $uiBuild.Contains('npm test -- --shard=${{ matrix.shard }}/${{ strategy.job-total }}')) {
+    throw 'UI bundle must run both Vitest shards.'
+}
+if ((Get-WorkflowJob $uiWorkflow 'publish') -notmatch '(?m)^    needs: build\s*$') {
+    throw 'UI publication must wait for the complete build matrix.'
+}
+if ($uiBuild -notmatch 'uses: actions/upload-artifact@\S+\s+if: matrix\.shard == 2\s') {
+    throw 'Only the second UI shard may upload the bundle.'
+}
 $moduleTemplate = Get-Content -LiteralPath (Join-Path $root '.github\workflows\module-native.yml') -Raw
 $moduleNeeds = Get-PublishNeeds $moduleTemplate
 $moduleJobs = @{ test = 'cargo test --locked'; build = 'cargo build --locked --release'; lint = 'cargo clippy --locked' }
