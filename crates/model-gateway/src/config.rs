@@ -671,6 +671,7 @@ impl ModelRouteConfig {
             request_pacing: RequestPacingConfig::for_provider(provider),
             model_rate_limits: HashMap::new(),
             provider_limits: ProviderLimits::default(),
+            local_tool_capabilities: Vec::new(),
             daily_token_quota: None,
             quota_reset_utc_midnight: false,
             limit_reset_schedule: LimitResetSchedule::default(),
