@@ -901,11 +901,13 @@ dependencies = [
  "evohime-local-storage",
  "evohime-model-gateway",
  "evohime-permissions",
+ "evohime-service-contract",
  "evohime-tool-runtime",
  "serde",
  "serde_json",
  "sha2",
  "thiserror 2.0.21",
+ "tokio",
  "walkdir",
 ]
 

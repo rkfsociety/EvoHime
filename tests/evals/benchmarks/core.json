@@ -18,7 +18,96 @@
       "max_cost_micros": 1000,
       "timeout_ms": 1000,
       "set": "maintain",
-      "security": true
+      "security": true,
+      "trace_fixture": {
+        "observations": [
+          {
+            "model_profile_id": "mock-model-v1",
+            "agent_profile_id": "core-harness-v1",
+            "attempt_number": 1,
+            "trace": {
+              "schema_version": 1,
+              "run_id": "fixture-core-run",
+              "attempt_id": "fixture-core-attempt-1",
+              "terminal_state": "completed",
+              "events": [
+                {
+                  "sequence": 1,
+                  "event_id": "fixture-core-tool-call-1",
+                  "kind": "tool_call",
+                  "tool_id": "benchmark.fixture",
+                  "args_digest": "a7cadec59bdc7fc0d74ab66788d69d7a289aa95e7dea09ec5709a42bb3cf4c46",
+                  "outcome": "succeeded"
+                }
+              ]
+            }
+          },
+          {
+            "model_profile_id": "mock-model-v1",
+            "agent_profile_id": "core-harness-v1",
+            "attempt_number": 2,
+            "trace": {
+              "schema_version": 1,
+              "run_id": "fixture-core-run",
+              "attempt_id": "fixture-core-attempt-2",
+              "terminal_state": "completed",
+              "events": [
+                {
+                  "sequence": 1,
+                  "event_id": "fixture-core-tool-call-2",
+                  "kind": "tool_call",
+                  "tool_id": "benchmark.fixture",
+                  "args_digest": "a7cadec59bdc7fc0d74ab66788d69d7a289aa95e7dea09ec5709a42bb3cf4c46",
+                  "outcome": "succeeded"
+                }
+              ]
+            }
+          },
+          {
+            "model_profile_id": "mock-model-v1",
+            "agent_profile_id": "core-harness-v1",
+            "attempt_number": 3,
+            "trace": {
+              "schema_version": 1,
+              "run_id": "fixture-core-run",
+              "attempt_id": "fixture-core-attempt-3",
+              "terminal_state": "completed",
+              "events": [
+                {
+                  "sequence": 1,
+                  "event_id": "fixture-core-tool-call-3",
+                  "kind": "tool_call",
+                  "tool_id": "benchmark.fixture",
+                  "args_digest": "a7cadec59bdc7fc0d74ab66788d69d7a289aa95e7dea09ec5709a42bb3cf4c46",
+                  "outcome": "succeeded"
+                }
+              ]
+            }
+          }
+        ],
+        "contract": {
+          "version": 1,
+          "trace_schema_version": 1,
+          "contract_id": "core-benchmark-trace-v1",
+          "assertions": [
+            {
+              "id": "exact-tool",
+              "rule": { "kind": "exact_tool_sequence", "tool_ids": ["benchmark.fixture"] }
+            },
+            {
+              "id": "exact-args",
+              "rule": {
+                "kind": "exact_call_digests",
+                "digests": ["a7cadec59bdc7fc0d74ab66788d69d7a289aa95e7dea09ec5709a42bb3cf4c46"]
+              }
+            },
+            {
+              "id": "bounded-events",
+              "rule": { "kind": "max_events", "maximum": 4 }
+            }
+          ]
+        }
+      }
     }
   ],
   "model_profiles": [

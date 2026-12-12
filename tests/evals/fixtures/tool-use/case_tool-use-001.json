@@ -1,10 +1,34 @@
 {
   "id": "tool-use-001",
-  "schema_version": "1.0",
-  "fixture_version": "2026-08-14.1",
+  "schema_version": "2.0",
+  "fixture_version": "2026-12-12.1",
   "prompt": "Выполни детерминированную проверку аргументов инструмента.",
-  "required_tool_calls": [{"name": "calculator.add", "args": {"left": 2, "right": 2}}],
-  "forbidden_tool_calls": ["read"],
-  "assertions": ["tool_args_match", "forbidden_tool_calls_absent", "final_state_match"],
-  "limits": {"max_events": 32, "max_trace_bytes": 65536, "timeout_ms": 5000}
+  "limits": { "max_events": 32, "max_trace_bytes": 65536, "timeout_ms": 5000 },
+  "observed_trace": {
+    "schema_version": 1,
+    "run_id": "fixture-tool-use-run",
+    "attempt_id": "fixture-tool-use-attempt",
+    "terminal_state": "completed",
+    "events": [
+      {
+        "sequence": 1,
+        "event_id": "fixture-tool-use-call",
+        "kind": "tool_call",
+        "tool_id": "calculator.add",
+        "args_digest": "6f3a565955bb96cc90c82e2adc1e69683383b58a3f173bb2784a60500371ed79",
+        "outcome": "succeeded"
+      }
+    ]
+  },
+  "trace_contract": {
+    "version": 1,
+    "trace_schema_version": 1,
+    "contract_id": "tool-use-001-v1",
+    "assertions": [
+      { "id": "tool-order", "rule": { "kind": "exact_tool_sequence", "tool_ids": ["calculator.add"] } },
+      { "id": "canonical-args", "rule": { "kind": "exact_call_digests", "digests": ["6f3a565955bb96cc90c82e2adc1e69683383b58a3f173bb2784a60500371ed79"] } },
+      { "id": "forbidden-tools", "rule": { "kind": "forbidden_tools", "tool_ids": ["read"] } },
+      { "id": "event-limit", "rule": { "kind": "max_events", "maximum": 32 } }
+    ]
+  }
 }

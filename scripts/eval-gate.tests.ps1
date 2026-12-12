@@ -19,19 +19,32 @@ foreach ($case in $cases) {
     $lower = $raw.ToLowerInvariant()
     foreach ($marker in $forbidden) { if ($lower.Contains($marker)) { throw "Forbidden secret/PII marker $marker in $($case.FullName)" } }
     $value = $raw | ConvertFrom-Json
-    foreach ($field in @('id','schema_version','fixture_version','prompt','assertions','limits')) {
+    foreach ($field in @('id','schema_version','fixture_version','prompt','limits','observed_trace','trace_contract')) {
         if ($null -eq $value.$field) { throw "Fixture $($case.FullName) misses $field" }
     }
-    if ($value.schema_version -ne '1.0') { throw "Unsupported schema in $($case.FullName)" }
+    if ($value.schema_version -ne '2.0') { throw "Unsupported schema in $($case.FullName)" }
 }
 $artifactDir = Split-Path -Parent $ArtifactPath
 New-Item -ItemType Directory -Force -Path $artifactDir | Out-Null
 Remove-Item -LiteralPath $ArtifactPath -Force -ErrorAction SilentlyContinue
 Push-Location $repo
 try {
-    $output = & cargo eval --fixture $FixturePath --mode deterministic --verbose 2>&1
+    $output = & cargo run --locked --quiet -p evohime-eval -- --fixture $FixturePath --mode deterministic 2>&1
     $exitCode = $LASTEXITCODE
-    $output | Set-Content -LiteralPath $ArtifactPath -Encoding utf8
+    $verdictLines = @($output | Where-Object { $_ -match '^\s*\{' })
+    $verdictLines | Set-Content -LiteralPath $ArtifactPath -Encoding utf8
     if ($exitCode -ne 0) { throw "Deterministic evaluation failed with exit code $exitCode" }
+    $verdicts = @($verdictLines | ForEach-Object { $_ | ConvertFrom-Json })
+    if ($verdicts.Count -ne $cases.Count) { throw "Expected $($cases.Count) fixture verdicts, received $($verdicts.Count)" }
+    foreach ($verdict in $verdicts) {
+        if ($verdict.verdict -ne 'pass' -or $null -eq $verdict.trace_evaluation) {
+            throw "Fixture $($verdict.fixture_id) did not pass observed-trace evaluation"
+        }
+        if ($verdict.trace_evaluation.outcome -ne 'passed' -or
+            $verdict.trace_evaluation.trace_hash -notmatch '^sha256:[0-9a-f]{64}$' -or
+            $verdict.trace_evaluation.contract_hash -notmatch '^sha256:[0-9a-f]{64}$') {
+            throw "Fixture $($verdict.fixture_id) has incomplete trace evidence"
+        }
+    }
 } finally { Pop-Location }
 Write-Output "evaluation gate: PASS ($($cases.Count) fixtures; artifact: $ArtifactPath)"

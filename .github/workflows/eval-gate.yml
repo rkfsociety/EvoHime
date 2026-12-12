@@ -1,0 +1,79 @@
+name: execution trace evaluation gates
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'crates/evohime-eval/**'
+      - 'crates/evohime-workflow/src/agent_benchmark_matrix.rs'
+      - 'crates/evohime-core/src/agent_benchmark_matrix.rs'
+      - 'crates/evohime-core/src/receipt_trace.rs'
+      - 'crates/evohime-core/src/workflow_trace.rs'
+      - 'crates/evohime-local-storage/src/execution_ledger.rs'
+      - 'crates/evohime-local-storage/src/ledger_store.rs'
+      - 'crates/evohime-service-contract/src/execution_trace_evaluation.rs'
+      - 'tests/evals/**'
+      - 'scripts/eval-gate.tests.ps1'
+      - 'scripts/security-eval-gate.tests.ps1'
+      - 'scripts/benchmark-matrix.tests.ps1'
+      - '.github/workflows/eval-gate.yml'
+  pull_request:
+    paths:
+      - 'crates/evohime-eval/**'
+      - 'crates/evohime-workflow/src/agent_benchmark_matrix.rs'
+      - 'crates/evohime-core/src/agent_benchmark_matrix.rs'
+      - 'crates/evohime-core/src/receipt_trace.rs'
+      - 'crates/evohime-core/src/workflow_trace.rs'
+      - 'crates/evohime-local-storage/src/execution_ledger.rs'
+      - 'crates/evohime-local-storage/src/ledger_store.rs'
+      - 'crates/evohime-service-contract/src/execution_trace_evaluation.rs'
+      - 'tests/evals/**'
+      - 'scripts/eval-gate.tests.ps1'
+      - 'scripts/security-eval-gate.tests.ps1'
+      - 'scripts/benchmark-matrix.tests.ps1'
+      - '.github/workflows/eval-gate.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: eval-gate-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  evaluation:
+    name: Redacted trace and benchmark reports
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      CARGO_BUILD_JOBS: 2
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable-x86_64-pc-windows-msvc
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: eval-gate-${{ runner.arch }}
+          cache-on-failure: true
+      - name: Run evaluation CLI tests
+        shell: pwsh
+        run: cargo test --locked -p evohime-eval --all-targets
+      - name: Run fixture observed-trace gate
+        shell: pwsh
+        run: ./scripts/eval-gate.tests.ps1
+      - name: Run independent security fixture gate
+        shell: pwsh
+        run: ./scripts/security-eval-gate.tests.ps1
+      - name: Run benchmark attempt evidence gate
+        shell: pwsh
+        run: ./scripts/benchmark-matrix.tests.ps1
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: redacted-execution-trace-evidence
+          path: artifacts/eval-gate/summary.jsonl
+          if-no-files-found: ignore

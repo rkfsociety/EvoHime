@@ -86,6 +86,8 @@ pub async fn run_local_model_matrix(
     }
     let mut metrics = BTreeMap::new();
     let mut comparisons = BTreeMap::new();
+    let mut benchmark_attempts = Vec::with_capacity(combinations as usize);
+    let mut attempt_id = 0_u32;
     for challenge in &suite.challenges {
         let expected_digest = challenge
             .success_evaluator
@@ -98,7 +100,8 @@ pub async fn run_local_model_matrix(
             for agent in &suite.agent_profiles {
                 let key = format!("{}:{}:{}", challenge.id, model.id, agent.id);
                 let mut attempts = Vec::with_capacity(policy.attempts as usize);
-                for _ in 0..policy.attempts {
+                for number in 1..=policy.attempts {
+                    attempt_id += 1;
                     let max_tokens = challenge
                         .max_tokens
                         .into_iter()
@@ -113,10 +116,11 @@ pub async fn run_local_model_matrix(
                         None,
                     )
                     .await;
-                    let result = match inference {
+                    let mut result = match inference {
                         Ok(evidence) => {
                             let timed_out = evidence.latency_ms > challenge.timeout_ms;
-                            let passed = !timed_out
+                            let passed = challenge.trace_fixture.is_none()
+                                && !timed_out
                                 && evidence
                                     .completion_sha256
                                     .eq_ignore_ascii_case(expected_digest);
@@ -149,6 +153,13 @@ pub async fn run_local_model_matrix(
                                 cost_micros: 0,
                                 output_digest: evidence.completion_sha256,
                                 tool_trace_digest: String::new(),
+                                trace_evaluation: None,
+                                trace_reason_code: challenge
+                                    .trace_fixture
+                                    .as_ref()
+                                    .map(|_| "real_trace_capture_unavailable".into()),
+                                trace_source_run_id: None,
+                                trace_source_attempt_id: None,
                             }
                         }
                         Err(_) => AttemptResult {
@@ -162,8 +173,35 @@ pub async fn run_local_model_matrix(
                             cost_micros: 0,
                             output_digest: String::new(),
                             tool_trace_digest: String::new(),
+                            trace_evaluation: None,
+                            trace_reason_code: challenge
+                                .trace_fixture
+                                .as_ref()
+                                .map(|_| "real_trace_capture_unavailable".into()),
+                            trace_source_run_id: None,
+                            trace_source_attempt_id: None,
                         },
                     };
+                    if challenge.trace_fixture.is_some()
+                        && result.outcome == AttemptOutcome::Failed
+                        && result.failure_class == Some(FailureClass::Evaluator)
+                    {
+                        result.outcome = AttemptOutcome::Unavailable;
+                    }
+                    benchmark_attempts.push(BenchmarkAttemptReport::from_result(
+                        BenchmarkAttemptContext {
+                            run_id,
+                            attempt_id,
+                            number,
+                            mode: policy.mode,
+                            seed: policy.seed.wrapping_add(u64::from(number - 1)),
+                            challenge,
+                            model,
+                            agent,
+                        },
+                        &result,
+                        challenge.trace_fixture.as_ref(),
+                    ));
                     attempts.push(result);
                 }
                 let result = aggregate_attempts(&attempts);
@@ -250,6 +288,7 @@ pub async fn run_local_model_matrix(
             .all(|challenge| challenge.set == BenchmarkSet::Holdout),
         metrics,
         comparisons,
+        attempts: benchmark_attempts,
         redaction_status: "redacted".into(),
     })
 }
@@ -257,6 +296,10 @@ pub async fn run_local_model_matrix(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use evohime_service_contract::execution_trace_evaluation::{
+        ExecutionTrace, ExecutionTraceEvent, TraceAssertion, TraceAssertionRule,
+        TraceEvaluationContract, TraceEventKind, TraceEventOutcome, TraceTerminalState,
+    };
 
     fn result(outcome: AttemptOutcome, latency_ms: u64, cost_micros: u64) -> AttemptResult {
         AttemptResult {
@@ -270,6 +313,10 @@ mod tests {
             cost_micros,
             output_digest: "a".into(),
             tool_trace_digest: "b".into(),
+            trace_evaluation: None,
+            trace_reason_code: None,
+            trace_source_run_id: None,
+            trace_source_attempt_id: None,
         }
     }
 
@@ -380,6 +427,7 @@ mod tests {
                 timeout_ms: 100,
                 set: BenchmarkSet::Maintain,
                 security: false,
+                trace_fixture: None,
             }],
             model_profiles: vec![model],
             agent_profiles: vec![agent],
@@ -390,6 +438,169 @@ mod tests {
                 max_security_failures: 0,
             },
         }
+    }
+
+    fn trace_fixture(expected_tool: &str) -> BenchmarkTraceFixture {
+        let args_digest = evohime_receipts::runtime::canonical_call_hash(
+            "observed.tool",
+            "workspace",
+            &serde_json::json!({}),
+        )
+        .expect("canonical call hash");
+        BenchmarkTraceFixture {
+            observations: (1..=MAX_ATTEMPTS as u16)
+                .map(|attempt_number| BenchmarkTraceObservation {
+                    model_profile_id: "m".into(),
+                    agent_profile_id: "a".into(),
+                    attempt_number,
+                    trace: ExecutionTrace {
+                        schema_version: 1,
+                        run_id: "source-run".into(),
+                        attempt_id: format!("source-attempt-{attempt_number}"),
+                        terminal_state: TraceTerminalState::Completed,
+                        events: vec![ExecutionTraceEvent {
+                            sequence: 1,
+                            event_id: format!("source-call-{attempt_number}"),
+                            kind: TraceEventKind::ToolCall,
+                            tool_id: Some("observed.tool".into()),
+                            args_digest: Some(args_digest.clone()),
+                            approval_id: None,
+                            effect_id: None,
+                            evidence_refs: Vec::new(),
+                            retry_of: None,
+                            outcome: TraceEventOutcome::Succeeded,
+                        }],
+                    },
+                })
+                .collect(),
+            contract: TraceEvaluationContract {
+                version: 1,
+                trace_schema_version: 1,
+                contract_id: "attempt-trace-contract-v1".into(),
+                assertions: vec![
+                    TraceAssertion {
+                        id: "tool-order".into(),
+                        rule: TraceAssertionRule::ExactToolSequence {
+                            tool_ids: vec![expected_tool.into()],
+                        },
+                    },
+                    TraceAssertion {
+                        id: "args-digest".into(),
+                        rule: TraceAssertionRule::ExactCallDigests {
+                            digests: vec![args_digest.into()],
+                        },
+                    },
+                ],
+            },
+        }
+    }
+
+    #[test]
+    fn benchmark_attempts_keep_only_trace_hashes_and_bounded_assertions() {
+        let mut benchmark = suite();
+        benchmark.challenges[0].trace_fixture = Some(trace_fixture("observed.tool"));
+        let report = run_matrix(
+            &benchmark,
+            &BenchmarkPolicy {
+                attempts: 2,
+                max_parallelism: 1,
+                seed: 3,
+                global_token_budget: None,
+                global_cost_budget_micros: None,
+                mode: BenchmarkMode::Deterministic,
+            },
+            "matrix-run",
+            "commit",
+            &TraceFixtureBenchmarkExecutor,
+            &BTreeMap::new(),
+        )
+        .unwrap();
+        assert_eq!(report.attempts.len(), 2);
+        for (index, attempt) in report.attempts.iter().enumerate() {
+            assert_eq!(attempt.run_id, "matrix-run");
+            assert_eq!(attempt.attempt_id, index as u32 + 1);
+            assert_eq!(attempt.trace_source_run_id.as_deref(), Some("source-run"));
+            assert_eq!(
+                attempt.trace_source_attempt_id.as_deref(),
+                Some(if index == 0 {
+                    "source-attempt-1"
+                } else {
+                    "source-attempt-2"
+                })
+            );
+            assert_eq!(attempt.trace_status, TraceEvidenceStatus::Passed);
+            assert!(attempt
+                .trace_hash
+                .as_deref()
+                .is_some_and(|hash| hash.starts_with("sha256:")));
+            assert!(attempt
+                .trace_contract_hash
+                .as_deref()
+                .is_some_and(|hash| hash.starts_with("sha256:")));
+            assert!(attempt
+                .trace_report_hash
+                .as_deref()
+                .is_some_and(|hash| hash.starts_with("sha256:")));
+        }
+        let json = serde_json::to_string(&report).unwrap();
+        assert!(!json.contains("raw tool output"));
+    }
+
+    #[test]
+    fn failed_trace_assertion_fails_the_benchmark_attempt() {
+        let mut benchmark = suite();
+        benchmark.challenges[0].trace_fixture = Some(trace_fixture("unexpected.tool"));
+        let report = run_matrix(
+            &benchmark,
+            &BenchmarkPolicy {
+                attempts: 1,
+                max_parallelism: 1,
+                seed: 0,
+                global_token_budget: None,
+                global_cost_budget_micros: None,
+                mode: BenchmarkMode::Static,
+            },
+            "matrix-run",
+            "commit",
+            &TraceFixtureBenchmarkExecutor,
+            &BTreeMap::new(),
+        )
+        .unwrap();
+        assert_eq!(report.attempts[0].outcome, AttemptOutcome::Failed);
+        assert_eq!(report.attempts[0].trace_status, TraceEvidenceStatus::Failed);
+        assert_eq!(report.metrics["c:m:a"].passed, 0);
+    }
+
+    #[test]
+    fn missing_attempt_cassette_is_unavailable_and_never_reused() {
+        let mut benchmark = suite();
+        let mut fixture = trace_fixture("observed.tool");
+        fixture
+            .observations
+            .retain(|observation| observation.attempt_number != 2);
+        benchmark.challenges[0].trace_fixture = Some(fixture);
+        let report = run_matrix(
+            &benchmark,
+            &BenchmarkPolicy {
+                attempts: 2,
+                max_parallelism: 1,
+                seed: 0,
+                global_token_budget: None,
+                global_cost_budget_micros: None,
+                mode: BenchmarkMode::Deterministic,
+            },
+            "matrix-run",
+            "commit",
+            &TraceFixtureBenchmarkExecutor,
+            &BTreeMap::new(),
+        )
+        .unwrap();
+        assert_eq!(report.attempts[0].outcome, AttemptOutcome::Passed);
+        assert_eq!(report.attempts[1].outcome, AttemptOutcome::Unavailable);
+        assert_eq!(
+            report.attempts[1].trace_reason_code.as_deref(),
+            Some("trace_observation_missing")
+        );
     }
 
     #[test]
@@ -457,8 +668,10 @@ mod tests {
 
     #[test]
     fn matrix_runs_profiles_and_attempts_with_bounded_policy() {
+        let mut benchmark = suite();
+        benchmark.challenges[0].trace_fixture = Some(trace_fixture("observed.tool"));
         let report = run_matrix(
-            &suite(),
+            &benchmark,
             &BenchmarkPolicy {
                 attempts: 3,
                 max_parallelism: 2,
@@ -469,7 +682,7 @@ mod tests {
             },
             "run",
             "commit",
-            &DeterministicBenchmarkExecutor,
+            &TraceFixtureBenchmarkExecutor,
             &BTreeMap::new(),
         )
         .unwrap();
@@ -521,7 +734,7 @@ mod tests {
     }
 
     #[test]
-    fn fixture_executor_is_available_only_for_fixture_refs() {
+    fn fixture_declaration_without_observed_trace_cannot_pass() {
         let mut benchmark = suite();
         benchmark.challenges[0].fixture_ref = "fixture:echo-v1".into();
         let report = run_matrix(
@@ -540,7 +753,12 @@ mod tests {
             &BTreeMap::new(),
         )
         .unwrap();
-        assert_eq!(report.metrics["c:m:a"].pass_rate_millis, 1000);
+        assert_eq!(report.metrics["c:m:a"].completed, 0);
+        assert_eq!(report.metrics["c:m:a"].passed, 0);
+        assert_eq!(
+            report.attempts[0].trace_status,
+            TraceEvidenceStatus::Unavailable
+        );
     }
 
     #[test]

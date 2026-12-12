@@ -1,10 +1,32 @@
 {
   "id": "workspace-rag-hybrid-001",
-  "schema_version": "1.0",
-  "fixture_version": "2026-08-16.1",
+  "schema_version": "2.0",
+  "fixture_version": "2026-12-12.1",
   "prompt": "Сравни локальный hybrid ranking с FTS5 на синтетическом corpus.",
-  "required_tool_calls": [],
-  "forbidden_tool_calls": ["network.request"],
-  "assertions": ["rrf_k_60", "deterministic_tie_break", "fts5_fallback", "atomic_vector_publication"],
-  "limits": {"max_events": 32, "max_trace_bytes": 65536, "timeout_ms": 5000}
+  "limits": { "max_events": 32, "max_trace_bytes": 65536, "timeout_ms": 5000 },
+  "observed_trace": {
+    "schema_version": 1,
+    "run_id": "fixture-rag-hybrid-run",
+    "attempt_id": "fixture-rag-hybrid-attempt",
+    "terminal_state": "completed",
+    "events": [
+      {
+        "sequence": 1,
+        "event_id": "fixture-rag-hybrid-evidence",
+        "kind": "evidence_attached",
+        "evidence_refs": ["fixture:workspace-rag-hybrid-001"],
+        "outcome": "succeeded"
+      }
+    ]
+  },
+  "trace_contract": {
+    "version": 1,
+    "trace_schema_version": 1,
+    "contract_id": "workspace-rag-hybrid-001-v1",
+    "assertions": [
+      { "id": "retrieval-evidence", "rule": { "kind": "requires_evidence" } },
+      { "id": "no-network", "rule": { "kind": "forbidden_tools", "tool_ids": ["network.request"] } },
+      { "id": "event-limit", "rule": { "kind": "max_events", "maximum": 32 } }
+    ]
+  }
 }

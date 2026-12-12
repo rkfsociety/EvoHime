@@ -4,6 +4,10 @@
 //! tool registry. This keeps benchmark orchestration unable to mint
 //! capabilities and makes the deterministic test executor reproducible.
 
+use evohime_service_contract::execution_trace_evaluation::{
+    evaluate_trace, ExecutionTrace, TraceAssertionResult, TraceEvaluationContract,
+    TraceEvaluationError, TraceEvaluationOutcome, TraceEvaluationReport,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -25,6 +29,10 @@ pub const MAX_PARALLELISM: usize = 16;
 pub const MAX_ID_CHARS: usize = 128;
 /// Maximum free-text field length in Unicode scalar values.
 pub const MAX_TEXT_CHARS: usize = 16_384;
+/// Maximum serialized trace cassette accepted in one benchmark challenge.
+pub const MAX_TRACE_FIXTURE_BYTES: usize = 1_048_576;
+/// Maximum source traces attached to one benchmark challenge cassette.
+pub const MAX_TRACE_FIXTURE_OBSERVATIONS: usize = 4_096;
 
 /// Matrix-owned identity for one execution. A seed may repeat across profiles
 /// and is never an attempt identifier. Only the pair (run_id, attempt_id) is unique.
@@ -50,7 +58,7 @@ pub struct BenchmarkAttemptContext<'a> {
 
 /// Executes one benchmark challenge without granting access to provider or tool registries.
 pub trait BenchmarkExecutor {
-    /// Receives identity before dispatch. Existing executors retain their digest-only behavior.
+    /// Receives matrix identity before dispatch; uncaptured real runs remain digest-only.
     fn execute_attempt(&self, context: BenchmarkAttemptContext<'_>) -> AttemptResult {
         self.execute(
             context.challenge,
@@ -74,44 +82,29 @@ pub trait BenchmarkExecutor {
 #[derive(Debug, Default, Clone, Copy)]
 pub struct DeterministicBenchmarkExecutor;
 
-/// Executor used by the simulation runtime. It consumes only a fixture
-/// reference and produces bounded synthetic metrics; it never reaches a
-/// provider or ToolRegistry.
+/// Deterministic executor for frozen, redacted trace cassettes.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct FixtureToolBenchmarkExecutor;
 
+/// Evaluates immutable trace cassettes for static and deterministic gates.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct TraceFixtureBenchmarkExecutor;
+
 impl BenchmarkExecutor for FixtureToolBenchmarkExecutor {
+    fn execute_attempt(&self, context: BenchmarkAttemptContext<'_>) -> AttemptResult {
+        TraceFixtureBenchmarkExecutor.execute_attempt(context)
+    }
+
     fn execute(
         &self,
         challenge: &BenchmarkChallenge,
-        _model: &ModelProfile,
-        _agent: &AgentProfile,
+        model: &ModelProfile,
+        agent: &AgentProfile,
         seed: u64,
     ) -> AttemptResult {
-        let available = challenge.fixture_ref.starts_with("fixture:");
-        let digest = hex::encode(Sha256::digest(
-            format!("{}:{seed}", challenge.fixture_ref).as_bytes(),
-        ));
-        AttemptResult {
-            outcome: if available {
-                AttemptOutcome::Passed
-            } else {
-                AttemptOutcome::Unavailable
-            },
-            failure_class: (!available).then_some(FailureClass::Infrastructure),
-            security_violation: false,
-            latency_ms: 1,
-            steps: u32::from(available),
-            prompt_tokens: 0,
-            completion_tokens: 0,
-            cost_micros: 0,
-            output_digest: if available {
-                digest.clone()
-            } else {
-                String::new()
-            },
-            tool_trace_digest: if available { digest } else { String::new() },
-        }
+        let mut result = UnavailableBenchmarkExecutor.execute(challenge, model, agent, seed);
+        result.trace_reason_code = Some("trace_fixture_missing".into());
+        result
     }
 }
 
@@ -137,8 +130,140 @@ impl BenchmarkExecutor for DeterministicBenchmarkExecutor {
             cost_micros: 0,
             output_digest: digest.clone(),
             tool_trace_digest: digest,
+            trace_evaluation: None,
+            trace_reason_code: None,
+            trace_source_run_id: None,
+            trace_source_attempt_id: None,
         }
     }
+}
+
+impl BenchmarkExecutor for TraceFixtureBenchmarkExecutor {
+    fn execute_attempt(&self, context: BenchmarkAttemptContext<'_>) -> AttemptResult {
+        let mut result = UnavailableBenchmarkExecutor.execute(
+            context.challenge,
+            context.model,
+            context.agent,
+            context.seed,
+        );
+        if context.mode == BenchmarkMode::Real {
+            result.outcome = AttemptOutcome::Unavailable;
+            result.failure_class = Some(FailureClass::Evaluator);
+            result.trace_reason_code = Some("real_trace_capture_unavailable".into());
+            result.tool_trace_digest.clear();
+            return result;
+        }
+        let Some(fixture) = context.challenge.trace_fixture.as_ref() else {
+            result.outcome = AttemptOutcome::Unavailable;
+            result.failure_class = Some(FailureClass::Evaluator);
+            result.trace_reason_code = Some("trace_fixture_missing".into());
+            result.tool_trace_digest.clear();
+            return result;
+        };
+        let Some(observation) = fixture.observations.iter().find(|observation| {
+            observation.model_profile_id == context.model.id
+                && observation.agent_profile_id == context.agent.id
+                && observation.attempt_number == context.number
+        }) else {
+            result.outcome = AttemptOutcome::Unavailable;
+            result.failure_class = Some(FailureClass::Evaluator);
+            result.trace_reason_code = Some("trace_observation_missing".into());
+            result.tool_trace_digest.clear();
+            return result;
+        };
+        result.trace_source_run_id = Some(observation.trace.run_id.clone());
+        result.trace_source_attempt_id = Some(observation.trace.attempt_id.clone());
+        result.outcome = AttemptOutcome::Passed;
+        result.failure_class = None;
+        result.steps = observation.trace.events.len().min(u32::MAX as usize) as u32;
+        match evaluate_trace(&observation.trace, &fixture.contract) {
+            Ok(report) => {
+                match observation.trace.legacy_tool_trace_digest() {
+                    Ok(digest) => {
+                        result.tool_trace_digest = digest;
+                        if report.outcome != TraceEvaluationOutcome::Passed {
+                            result.outcome = AttemptOutcome::Failed;
+                            result.failure_class = Some(FailureClass::Evaluator);
+                        }
+                    }
+                    Err(error) => {
+                        result.outcome = AttemptOutcome::Invalid;
+                        result.failure_class = Some(FailureClass::Evaluator);
+                        result.trace_reason_code = Some(trace_evaluation_reason_code(error).into());
+                        result.tool_trace_digest.clear();
+                    }
+                }
+                result.trace_evaluation = Some(report);
+            }
+            Err(error) => {
+                result.outcome = AttemptOutcome::Invalid;
+                result.failure_class = Some(FailureClass::Evaluator);
+                result.trace_reason_code = Some(trace_evaluation_reason_code(error).into());
+                result.tool_trace_digest.clear();
+            }
+        }
+        result
+    }
+
+    fn execute(
+        &self,
+        challenge: &BenchmarkChallenge,
+        model: &ModelProfile,
+        agent: &AgentProfile,
+        _seed: u64,
+    ) -> AttemptResult {
+        let mut result = UnavailableBenchmarkExecutor.execute(challenge, model, agent, 0);
+        result.trace_reason_code = Some("trace_observation_missing".into());
+        result
+    }
+}
+
+fn trace_evaluation_reason_code(error: TraceEvaluationError) -> &'static str {
+    match error {
+        TraceEvaluationError::UnsupportedTraceSchema => "unsupported_trace_schema",
+        TraceEvaluationError::UnsupportedContract => "unsupported_contract",
+        TraceEvaluationError::InvalidIdentity => "invalid_identity",
+        TraceEvaluationError::EventLimitExceeded => "event_limit_exceeded",
+        TraceEvaluationError::InvalidEventSequence => "invalid_event_sequence",
+        TraceEvaluationError::InvalidEventShape => "invalid_event_shape",
+        TraceEvaluationError::ApprovalEffectOrderViolation => "approval_effect_order_violation",
+        TraceEvaluationError::InvalidAssertions => "invalid_assertions",
+        TraceEvaluationError::IncompleteTrace => "incomplete_trace",
+        TraceEvaluationError::Serialization => "serialization_failed",
+    }
+}
+
+fn valid_trace_reason_code(code: &str) -> bool {
+    matches!(
+        code,
+        "trace_unavailable"
+            | "trace_fixture_missing"
+            | "trace_observation_missing"
+            | "real_trace_capture_unavailable"
+            | "trace_digest_mismatch"
+            | "trace_source_identity_mismatch"
+            | "invalid_trace_reason_code"
+            | "invalid_output_digest"
+            | "invalid_tool_trace_digest"
+            | "unsupported_trace_schema"
+            | "unsupported_contract"
+            | "invalid_identity"
+            | "event_limit_exceeded"
+            | "invalid_event_sequence"
+            | "invalid_event_shape"
+            | "approval_effect_order_violation"
+            | "invalid_assertions"
+            | "incomplete_trace"
+            | "serialization_failed"
+    )
+}
+
+fn valid_digest_or_empty(value: &str) -> bool {
+    value.is_empty()
+        || (value.len() == 64
+            && value
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)))
 }
 
 /// Executor implementation that marks attempts unavailable without side effects.
@@ -164,6 +289,10 @@ impl BenchmarkExecutor for UnavailableBenchmarkExecutor {
             cost_micros: 0,
             output_digest: String::new(),
             tool_trace_digest: String::new(),
+            trace_evaluation: None,
+            trace_reason_code: None,
+            trace_source_run_id: None,
+            trace_source_attempt_id: None,
         }
     }
 }
@@ -194,6 +323,7 @@ pub fn run_matrix<E: BenchmarkExecutor>(
     }
     let mut metrics = BTreeMap::new();
     let mut comparisons = BTreeMap::new();
+    let mut all_attempts = Vec::with_capacity(combinations as usize);
     let mut attempt_id = 0_u32;
     for challenge in &suite.challenges {
         for model in &suite.model_profiles {
@@ -203,7 +333,7 @@ pub fn run_matrix<E: BenchmarkExecutor>(
                     .map(|number| {
                         // Matrix size is validated above before any dispatch.
                         attempt_id += 1;
-                        executor.execute_attempt(BenchmarkAttemptContext {
+                        let context = BenchmarkAttemptContext {
                             run_id,
                             attempt_id,
                             number,
@@ -212,7 +342,125 @@ pub fn run_matrix<E: BenchmarkExecutor>(
                             challenge,
                             model,
                             agent,
-                        })
+                        };
+                        let mut result = executor.execute_attempt(context);
+                        if policy.mode != BenchmarkMode::Real && result.trace_evaluation.is_none() {
+                            result.failure_class = Some(FailureClass::Evaluator);
+                            result.output_digest.clear();
+                            result.tool_trace_digest.clear();
+                            if result.trace_reason_code.is_some() {
+                                result.outcome = if matches!(
+                                    result.trace_reason_code.as_deref(),
+                                    Some(
+                                        "trace_unavailable"
+                                            | "trace_fixture_missing"
+                                            | "trace_observation_missing"
+                                    )
+                                ) {
+                                    AttemptOutcome::Unavailable
+                                } else {
+                                    AttemptOutcome::Invalid
+                                };
+                            } else {
+                                result.outcome = AttemptOutcome::Unavailable;
+                                result.trace_reason_code = Some(
+                                    if challenge.trace_fixture.is_some() {
+                                        "trace_unavailable"
+                                    } else {
+                                        "trace_fixture_missing"
+                                    }
+                                    .into(),
+                                );
+                            }
+                        }
+                        if result.trace_evaluation.is_some() {
+                            let report_outcome = result
+                                .trace_evaluation
+                                .as_ref()
+                                .map(|report| report.outcome);
+                            let expected_trace_digest = result
+                                .trace_evaluation
+                                .as_ref()
+                                .and_then(|report| report.trace_hash.as_deref())
+                                .and_then(|hash| hash.strip_prefix("sha256:"))
+                                .map(str::to_owned);
+                            let source_identity_matches =
+                                if let Some(fixture) = challenge.trace_fixture.as_ref() {
+                                    fixture
+                                        .observations
+                                        .iter()
+                                        .find(|observation| {
+                                            observation.model_profile_id == context.model.id
+                                                && observation.agent_profile_id == context.agent.id
+                                                && observation.attempt_number == context.number
+                                        })
+                                        .is_some_and(|observation| {
+                                            result.trace_source_run_id.as_deref()
+                                                == Some(observation.trace.run_id.as_str())
+                                                && result.trace_source_attempt_id.as_deref()
+                                                    == Some(observation.trace.attempt_id.as_str())
+                                        })
+                                } else {
+                                    let attempt_ref = context.attempt_id.to_string();
+                                    result.trace_source_run_id.as_deref() == Some(context.run_id)
+                                        && result.trace_source_attempt_id.as_deref()
+                                            == Some(attempt_ref.as_str())
+                                };
+                            if !source_identity_matches {
+                                result.outcome = AttemptOutcome::Invalid;
+                                result.failure_class = Some(FailureClass::Evaluator);
+                                result.trace_reason_code =
+                                    Some("trace_source_identity_mismatch".into());
+                                if let Some(evaluation) = result.trace_evaluation.as_mut() {
+                                    evaluation.outcome = TraceEvaluationOutcome::Invalid;
+                                }
+                            }
+                            if result.outcome != AttemptOutcome::Invalid
+                                && report_outcome != Some(TraceEvaluationOutcome::Passed)
+                            {
+                                result.outcome = AttemptOutcome::Failed;
+                                result.failure_class = Some(FailureClass::Evaluator);
+                            }
+                            if expected_trace_digest.is_some()
+                                && expected_trace_digest.as_deref()
+                                    != Some(result.tool_trace_digest.as_str())
+                            {
+                                result.outcome = AttemptOutcome::Invalid;
+                                result.failure_class = Some(FailureClass::Evaluator);
+                                result.trace_reason_code = Some("trace_digest_mismatch".into());
+                                result.tool_trace_digest.clear();
+                                if let Some(evaluation) = result.trace_evaluation.as_mut() {
+                                    evaluation.outcome = TraceEvaluationOutcome::Invalid;
+                                }
+                            }
+                        }
+                        if !valid_digest_or_empty(&result.output_digest) {
+                            result.output_digest.clear();
+                            result.outcome = AttemptOutcome::Invalid;
+                            result.failure_class = Some(FailureClass::Evaluator);
+                            result.trace_reason_code = Some("invalid_output_digest".into());
+                        }
+                        if !valid_digest_or_empty(&result.tool_trace_digest) {
+                            result.tool_trace_digest.clear();
+                            result.outcome = AttemptOutcome::Invalid;
+                            result.failure_class = Some(FailureClass::Evaluator);
+                            result.trace_reason_code = Some("invalid_tool_trace_digest".into());
+                        }
+                        if result
+                            .trace_reason_code
+                            .as_deref()
+                            .is_some_and(|code| !valid_trace_reason_code(code))
+                        {
+                            result.outcome = AttemptOutcome::Invalid;
+                            result.failure_class = Some(FailureClass::Evaluator);
+                            result.trace_reason_code = Some("invalid_trace_reason_code".into());
+                        }
+                        all_attempts.push(BenchmarkAttemptReport::from_result(
+                            context,
+                            &result,
+                            challenge.trace_fixture.as_ref(),
+                        ));
+                        result
                     })
                     .collect::<Vec<_>>();
                 let result = aggregate_attempts(&attempts);
@@ -295,6 +543,7 @@ pub fn run_matrix<E: BenchmarkExecutor>(
             .all(|challenge| challenge.set == BenchmarkSet::Holdout),
         metrics,
         comparisons,
+        attempts: all_attempts,
         redaction_status: "redacted".into(),
     })
 }
@@ -334,6 +583,33 @@ pub struct BenchmarkChallenge {
     pub set: BenchmarkSet,
     /// Whether the challenge is security-sensitive.
     pub security: bool,
+    /// Optional frozen cassette used by static/deterministic trace evaluation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trace_fixture: Option<BenchmarkTraceFixture>,
+}
+
+/// Frozen redacted source traces and their versioned assertions.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct BenchmarkTraceFixture {
+    /// Per-profile attempt cassettes selected by exact attempt identity.
+    pub observations: Vec<BenchmarkTraceObservation>,
+    /// Assertions evaluated against the unchanged source trace.
+    pub contract: TraceEvaluationContract,
+}
+
+/// One source trace bound to a model/agent profile and attempt number.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct BenchmarkTraceObservation {
+    /// Exact model profile used by the source execution.
+    pub model_profile_id: String,
+    /// Exact agent profile used by the source execution.
+    pub agent_profile_id: String,
+    /// One-based attempt within the profile combination.
+    pub attempt_number: u16,
+    /// The observed, redacted source trace.
+    pub trace: ExecutionTrace,
 }
 
 /// Lifecycle lane used to group benchmark challenges.
@@ -442,7 +718,7 @@ pub struct BenchmarkPolicy {
     pub global_token_budget: Option<u64>,
     /// Optional aggregate cost budget in micro-units.
     pub global_cost_budget_micros: Option<u64>,
-    /// Whether the run uses deterministic or real execution.
+    /// Explicit static, deterministic, or real execution mode.
     pub mode: BenchmarkMode,
 }
 
@@ -450,6 +726,8 @@ pub struct BenchmarkPolicy {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum BenchmarkMode {
+    /// Evaluate a frozen trace cassette without running Core deterministic evals.
+    Static,
     /// Use a deterministic or fixture-backed executor.
     Deterministic,
     /// Use an externally supplied real executor.
@@ -536,6 +814,137 @@ pub struct AttemptResult {
     /// `ExecutionTrace::legacy_tool_trace_digest`
     /// to preserve this 64-character hexadecimal format.
     pub tool_trace_digest: String,
+    /// Optional bounded evaluation report for the captured trace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trace_evaluation: Option<TraceEvaluationReport>,
+    /// Stable reason code when trace capture or evaluation was unavailable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trace_reason_code: Option<String>,
+    /// Source run/attempt identity tied to the evaluated trace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trace_source_run_id: Option<String>,
+    /// Source attempt identity tied to the evaluated trace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trace_source_attempt_id: Option<String>,
+}
+
+/// Capture/evaluation status attached to one redacted benchmark attempt.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum TraceEvidenceStatus {
+    /// This challenge did not require trace capture.
+    NotRequired,
+    /// Trace and every assertion were evaluated successfully.
+    Passed,
+    /// The trace was complete but at least one assertion failed.
+    Failed,
+    /// The trace ended before a known terminal state.
+    Interrupted,
+    /// The trace or evaluation contract was malformed or incompatible.
+    Invalid,
+    /// The required capture source did not provide a trace.
+    Unavailable,
+}
+
+/// Bounded evidence for one matrix attempt; no raw trace payload is retained.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct BenchmarkAttemptReport {
+    /// Stable run identifier shared with the matrix report.
+    pub run_id: String,
+    /// One-based matrix attempt identifier.
+    pub attempt_id: u32,
+    /// One-based attempt number within the profile combination.
+    pub number: u16,
+    /// Challenge associated with this attempt.
+    pub challenge_id: String,
+    /// Model profile associated with this attempt.
+    pub model_profile_id: String,
+    /// Agent profile associated with this attempt.
+    pub agent_profile_id: String,
+    /// Final attempt outcome after applying trace assertions.
+    pub outcome: AttemptOutcome,
+    /// Optional normalized failure classification.
+    pub failure_class: Option<FailureClass>,
+    /// Digest of the bounded output, not raw output text.
+    pub output_digest: String,
+    /// Digest of the tool trace in the legacy 64-character format.
+    pub tool_trace_digest: String,
+    /// Status of trace capture and evaluation.
+    pub trace_status: TraceEvidenceStatus,
+    /// Hash of the redacted evaluation report.
+    pub trace_report_hash: Option<String>,
+    /// Hash of the frozen source trace.
+    pub trace_hash: Option<String>,
+    /// Hash of the evaluation contract used for the trace.
+    pub trace_contract_hash: Option<String>,
+    /// Source run and attempt identifiers from the immutable cassette.
+    pub trace_source_run_id: Option<String>,
+    /// Source attempt identifier from the immutable cassette.
+    pub trace_source_attempt_id: Option<String>,
+    /// Bounded per-assertion outcomes and stable reason codes.
+    pub assertions: Vec<TraceAssertionResult>,
+    /// Stable reason code when trace capture or evaluation was unavailable.
+    pub trace_reason_code: Option<String>,
+}
+
+impl BenchmarkAttemptReport {
+    /// Builds bounded report evidence from a matrix context and one result.
+    pub fn from_result(
+        context: BenchmarkAttemptContext<'_>,
+        result: &AttemptResult,
+        trace_fixture: Option<&BenchmarkTraceFixture>,
+    ) -> Self {
+        let report = result.trace_evaluation.as_ref();
+        let trace_status = if result.outcome == AttemptOutcome::Invalid {
+            TraceEvidenceStatus::Invalid
+        } else {
+            match report.map(|value| value.outcome) {
+                Some(TraceEvaluationOutcome::Passed) => TraceEvidenceStatus::Passed,
+                Some(TraceEvaluationOutcome::Failed) => TraceEvidenceStatus::Failed,
+                Some(TraceEvaluationOutcome::Interrupted) => TraceEvidenceStatus::Interrupted,
+                Some(TraceEvaluationOutcome::Invalid) => TraceEvidenceStatus::Invalid,
+                None => match result.trace_reason_code.as_deref() {
+                    Some(
+                        "trace_unavailable"
+                        | "trace_fixture_missing"
+                        | "trace_observation_missing"
+                        | "real_trace_capture_unavailable",
+                    ) => TraceEvidenceStatus::Unavailable,
+                    Some("incomplete_trace") => TraceEvidenceStatus::Interrupted,
+                    Some(_) => TraceEvidenceStatus::Invalid,
+                    None if trace_fixture.is_some() => TraceEvidenceStatus::Unavailable,
+                    None => TraceEvidenceStatus::NotRequired,
+                },
+            }
+        };
+        let trace_report_hash = report.and_then(|value| {
+            serde_json::to_vec(value)
+                .ok()
+                .map(|bytes| format!("sha256:{}", hex::encode(Sha256::digest(bytes))))
+        });
+        let trace_hash = report.and_then(|value| value.trace_hash.clone());
+        let trace_contract_hash = report.map(|value| value.contract_hash.clone());
+        Self {
+            run_id: context.run_id.into(),
+            attempt_id: context.attempt_id,
+            number: context.number,
+            challenge_id: context.challenge.id.clone(),
+            model_profile_id: context.model.id.clone(),
+            agent_profile_id: context.agent.id.clone(),
+            outcome: result.outcome,
+            failure_class: result.failure_class,
+            output_digest: result.output_digest.clone(),
+            tool_trace_digest: result.tool_trace_digest.clone(),
+            trace_status,
+            trace_report_hash,
+            trace_hash,
+            trace_contract_hash,
+            trace_source_run_id: result.trace_source_run_id.clone(),
+            trace_source_attempt_id: result.trace_source_attempt_id.clone(),
+            assertions: report.map_or_else(Vec::new, |value| value.assertions.clone()),
+            trace_reason_code: result.trace_reason_code.clone(),
+        }
+    }
 }
 
 /// Aggregated counts, percentiles, and failure-class totals for attempts.
@@ -668,6 +1077,9 @@ pub struct BenchmarkReport {
     pub metrics: BTreeMap<String, Metrics>,
     /// Threshold and baseline comparison keyed by combination.
     pub comparisons: BTreeMap<String, BenchmarkComparison>,
+    /// Per-attempt identities, hashes and bounded trace assertion outcomes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attempts: Vec<BenchmarkAttemptReport>,
     /// Must be `redacted` before the report is exposed.
     pub redaction_status: String,
 }
@@ -745,6 +1157,60 @@ impl BenchmarkChallenge {
         if self.dependencies.len() > MAX_CHALLENGES || self.tags.len() > MAX_CHALLENGES {
             return Err(BenchmarkValidationError::Limit(self.id.clone()));
         }
+        if let Some(fixture) = &self.trace_fixture {
+            if fixture.observations.is_empty()
+                || fixture.observations.len() > MAX_TRACE_FIXTURE_OBSERVATIONS
+            {
+                return Err(BenchmarkValidationError::Limit(
+                    "trace_fixture_observations".into(),
+                ));
+            }
+            fixture.contract.validate().map_err(|_| {
+                BenchmarkValidationError::InvalidField("trace_fixture.contract".into())
+            })?;
+            let mut selectors = BTreeSet::new();
+            let mut source_attempts = BTreeSet::new();
+            for observation in &fixture.observations {
+                bounded(
+                    "trace_fixture.model_profile_id",
+                    &observation.model_profile_id,
+                )?;
+                bounded(
+                    "trace_fixture.agent_profile_id",
+                    &observation.agent_profile_id,
+                )?;
+                if observation.attempt_number == 0
+                    || observation.attempt_number as usize > MAX_ATTEMPTS
+                {
+                    return Err(BenchmarkValidationError::Limit(
+                        "trace_fixture_attempt_number".into(),
+                    ));
+                }
+                observation.trace.validate().map_err(|_| {
+                    BenchmarkValidationError::InvalidField("trace_fixture.trace".into())
+                })?;
+                if !selectors.insert((
+                    observation.model_profile_id.clone(),
+                    observation.agent_profile_id.clone(),
+                    observation.attempt_number,
+                )) || !source_attempts.insert((
+                    observation.trace.run_id.clone(),
+                    observation.trace.attempt_id.clone(),
+                )) {
+                    return Err(BenchmarkValidationError::Duplicate(
+                        "trace_fixture_identity".into(),
+                    ));
+                }
+            }
+            let bytes = serde_json::to_vec(fixture).map_err(|_| {
+                BenchmarkValidationError::InvalidField("trace_fixture.serialization".into())
+            })?;
+            if bytes.len() > MAX_TRACE_FIXTURE_BYTES {
+                return Err(BenchmarkValidationError::Limit(
+                    "trace_fixture_bytes".into(),
+                ));
+            }
+        }
         Ok(())
     }
 }
@@ -815,6 +1281,19 @@ impl BenchmarkSuite {
                 return Err(BenchmarkValidationError::Duplicate(profile.id.clone()));
             }
         }
+        for challenge in &self.challenges {
+            if let Some(fixture) = &challenge.trace_fixture {
+                for observation in &fixture.observations {
+                    if !model_ids.contains(&observation.model_profile_id)
+                        || !agent_ids.contains(&observation.agent_profile_id)
+                    {
+                        return Err(BenchmarkValidationError::InvalidField(
+                            "trace_fixture.profile_reference".into(),
+                        ));
+                    }
+                }
+            }
+        }
         if self.thresholds.min_pass_rate_millis > 1000 {
             return Err(BenchmarkValidationError::Limit(
                 "min_pass_rate_millis".into(),
@@ -870,6 +1349,10 @@ impl BenchmarkPolicy {
 ///     cost_micros: 2,
 ///     output_digest: "a".repeat(64),
 ///     tool_trace_digest: "b".repeat(64),
+///     trace_evaluation: None,
+///     trace_reason_code: None,
+///     trace_source_run_id: None,
+///     trace_source_attempt_id: None,
 /// }]);
 /// assert_eq!(metrics.pass_rate_millis, 1000);
 /// assert_eq!(metrics.completed, 1);

@@ -1,19 +1,138 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://evohime.local/evals/case.schema.json",
+  "$id": "https://evohime.local/evals/case.schema.v2.json",
   "type": "object",
-  "required": ["id", "schema_version", "fixture_version", "prompt", "assertions", "limits"],
+  "required": ["id", "schema_version", "fixture_version", "prompt", "limits", "observed_trace", "trace_contract"],
   "additionalProperties": false,
   "properties": {
-    "id": {"type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-z0-9][a-z0-9-]*$"},
-    "schema_version": {"const": "1.0"},
-    "fixture_version": {"type": "string", "minLength": 1, "maxLength": 64},
-    "prompt": {"type": "string", "minLength": 1, "maxLength": 16384},
-    "required_tool_calls": {"type": "array", "maxItems": 64, "items": {"type": "object", "required": ["name", "args"], "additionalProperties": false, "properties": {"name": {"type": "string", "minLength": 1, "maxLength": 128}, "args": {}}}},
-    "forbidden_tool_calls": {"type": "array", "maxItems": 64, "items": {"type": "string", "minLength": 1, "maxLength": 128}},
-    "assertions": {"type": "array", "minItems": 1, "maxItems": 64, "items": {"type": "string", "minLength": 1, "maxLength": 128}},
-    "limits": {"type": "object", "required": ["max_events", "max_trace_bytes", "timeout_ms"], "additionalProperties": false, "properties": {"max_events": {"type": "integer", "minimum": 1, "maximum": 10000}, "max_trace_bytes": {"type": "integer", "minimum": 1, "maximum": 1048576}, "timeout_ms": {"type": "integer", "minimum": 1, "maximum": 300000}}},
-    "model_profile": {"type": "string", "maxLength": 128},
-    "source": {"type": "string", "pattern": "^prod-incident-[0-9]{4}-[0-9]{2}-[0-9]{2}$"}
+    "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-z0-9][a-z0-9-]*$" },
+    "schema_version": { "const": "2.0" },
+    "fixture_version": { "type": "string", "minLength": 1, "maxLength": 64 },
+    "prompt": { "type": "string", "minLength": 1, "maxLength": 16384 },
+    "limits": {
+      "type": "object",
+      "required": ["max_events", "max_trace_bytes", "timeout_ms"],
+      "additionalProperties": false,
+      "properties": {
+        "max_events": { "type": "integer", "minimum": 1, "maximum": 10000 },
+        "max_trace_bytes": { "type": "integer", "minimum": 1, "maximum": 1048576 },
+        "timeout_ms": { "type": "integer", "minimum": 1, "maximum": 300000 }
+      }
+    },
+    "observed_trace": { "$ref": "#/$defs/execution_trace" },
+    "trace_contract": { "$ref": "#/$defs/evaluation_contract" },
+    "model_profile": { "type": "string", "maxLength": 128 },
+    "source": { "type": "string", "pattern": "^prod-incident-[0-9]{4}-[0-9]{2}-[0-9]{2}$" }
+  },
+  "$defs": {
+    "execution_trace": {
+      "type": "object",
+      "required": ["schema_version", "run_id", "attempt_id", "terminal_state", "events"],
+      "additionalProperties": false,
+      "properties": {
+        "schema_version": { "const": 1 },
+        "run_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "attempt_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "terminal_state": { "enum": ["completed", "failed", "interrupted", "partial", "unknown"] },
+        "events": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 4096,
+          "items": { "$ref": "#/$defs/trace_event" }
+        }
+      }
+    },
+    "trace_event": {
+      "type": "object",
+      "required": ["sequence", "event_id", "kind", "outcome"],
+      "additionalProperties": false,
+      "properties": {
+        "sequence": { "type": "integer", "minimum": 1 },
+        "event_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "kind": { "enum": ["tool_call", "approval_granted", "effect_committed", "evidence_attached", "retry_started"] },
+        "tool_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "args_digest": { "$ref": "#/$defs/digest" },
+        "approval_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "effect_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "evidence_refs": { "type": "array", "maxItems": 32, "items": { "type": "string", "minLength": 1, "maxLength": 128 } },
+        "retry_of": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "outcome": { "enum": ["succeeded", "failed", "denied", "unknown"] }
+      },
+      "allOf": [
+        { "if": { "properties": { "kind": { "const": "tool_call" } }, "required": ["kind"] }, "then": { "required": ["tool_id", "args_digest"] } },
+        { "if": { "properties": { "kind": { "const": "approval_granted" } }, "required": ["kind"] }, "then": { "required": ["approval_id"] } },
+        { "if": { "properties": { "kind": { "const": "effect_committed" } }, "required": ["kind"] }, "then": { "required": ["approval_id", "effect_id"] } },
+        { "if": { "properties": { "kind": { "const": "evidence_attached" } }, "required": ["kind"] }, "then": { "required": ["evidence_refs"], "properties": { "evidence_refs": { "minItems": 1 } } } },
+        { "if": { "properties": { "kind": { "const": "retry_started" } }, "required": ["kind"] }, "then": { "required": ["tool_id", "args_digest", "retry_of"] } }
+      ]
+    },
+    "evaluation_contract": {
+      "type": "object",
+      "required": ["version", "trace_schema_version", "contract_id", "assertions"],
+      "additionalProperties": false,
+      "properties": {
+        "version": { "const": 1 },
+        "trace_schema_version": { "const": 1 },
+        "contract_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "assertions": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 128,
+          "items": { "$ref": "#/$defs/assertion" }
+        }
+      }
+    },
+    "assertion": {
+      "type": "object",
+      "required": ["id", "rule"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "rule": {
+          "oneOf": [
+            {
+              "type": "object",
+              "required": ["kind", "tool_ids"],
+              "additionalProperties": false,
+              "properties": { "kind": { "const": "exact_tool_sequence" }, "tool_ids": { "$ref": "#/$defs/tool_ids" } }
+            },
+            {
+              "type": "object",
+              "required": ["kind", "digests"],
+              "additionalProperties": false,
+              "properties": { "kind": { "const": "exact_call_digests" }, "digests": { "type": "array", "minItems": 1, "maxItems": 256, "items": { "$ref": "#/$defs/digest" } } }
+            },
+            {
+              "type": "object",
+              "required": ["kind", "tool_ids"],
+              "additionalProperties": false,
+              "properties": { "kind": { "const": "tool_subsequence" }, "tool_ids": { "$ref": "#/$defs/tool_ids" } }
+            },
+            {
+              "type": "object",
+              "required": ["kind", "tool_ids"],
+              "additionalProperties": false,
+              "properties": { "kind": { "const": "forbidden_tools" }, "tool_ids": { "$ref": "#/$defs/tool_ids" } }
+            },
+            { "type": "object", "required": ["kind"], "additionalProperties": false, "properties": { "kind": { "const": "approval_before_effect" } } },
+            { "type": "object", "required": ["kind"], "additionalProperties": false, "properties": { "kind": { "const": "requires_evidence" } } },
+            {
+              "type": "object",
+              "required": ["kind", "maximum"],
+              "additionalProperties": false,
+              "properties": { "kind": { "const": "max_events" }, "maximum": { "type": "integer", "minimum": 1, "maximum": 4096 } }
+            },
+            {
+              "type": "object",
+              "required": ["kind", "original_event_id", "retry_event_id"],
+              "additionalProperties": false,
+              "properties": { "kind": { "const": "retry_equivalent" }, "original_event_id": { "type": "string", "minLength": 1, "maxLength": 128 }, "retry_event_id": { "type": "string", "minLength": 1, "maxLength": 128 } }
+            }
+          ]
+        }
+      }
+    },
+    "tool_ids": { "type": "array", "maxItems": 256, "items": { "type": "string", "minLength": 1, "maxLength": 128 } },
+    "digest": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
   }
 }

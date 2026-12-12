@@ -2851,6 +2851,7 @@ mod tests {
             holdout_evaluation: true,
             metrics: Default::default(),
             comparisons: Default::default(),
+            attempts: Vec::new(),
             redaction_status: "redacted".into(),
         };
         let evidence = StrategyEvidenceRef {

@@ -10,6 +10,7 @@ path = "src/main.rs"
 
 [dependencies]
 evohime-core = { path = "../evohime-core" }
+evohime-service-contract = { path = "../evohime-service-contract" }
 evohime-desktop-ipc = { path = "../desktop-ipc" }
 evohime-local-storage = { path = "../evohime-local-storage" }
 evohime-model-gateway = { path = "../model-gateway" }
@@ -20,3 +21,4 @@ serde_json = { workspace = true }
 sha2 = "0.11"
 thiserror = { workspace = true }
 walkdir = "2"
+tokio = { workspace = true, features = ["macros", "net", "rt", "time"] }

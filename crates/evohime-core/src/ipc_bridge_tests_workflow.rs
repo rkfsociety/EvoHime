@@ -188,6 +188,7 @@ async fn prompt_strategy_compare_requires_and_projects_exact_holdout_evidence() 
         )]
         .into_iter()
         .collect(),
+        attempts: Vec::new(),
         redaction_status: "redacted".into(),
     };
     let evidence = crate::prompt_strategy::StrategyEvidenceRef {
