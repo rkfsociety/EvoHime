@@ -66,3 +66,9 @@ jobs:
     uses: ./.github/workflows/module-native.yml
     permissions: { contents: write }
     with: { module: cli, package: evohime-cli, artifact: eva.exe, version_file: release-versions/cli.txt }
+
+  performance:
+    needs: module
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' }}
+    permissions: { actions: read, contents: read }
+    uses: ./.github/workflows/ci-performance.yml

@@ -78,3 +78,9 @@ jobs:
         run: |
           $version = (Get-Content -LiteralPath 'release-versions/shell-host.txt' -Raw).Trim()
           ./scripts/module-release.ps1 -Module shell-host -Version $version -Artifact (Join-Path $env:GITHUB_WORKSPACE 'shell-output\shell-host.zip')
+
+  performance:
+    needs: publish
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' }}
+    permissions: { actions: read, contents: read }
+    uses: ./.github/workflows/ci-performance.yml

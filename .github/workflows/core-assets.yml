@@ -57,3 +57,9 @@ jobs:
         run: |
           $version = (Get-Content -LiteralPath (Join-Path $env:GITHUB_WORKSPACE 'release-versions\core-assets.txt') -Raw).Trim()
           ./scripts/module-release.ps1 -Module core-assets -Version $version -Artifact (Join-Path $env:GITHUB_WORKSPACE 'assets-output\core-assets.zip')
+
+  performance:
+    needs: publish
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' }}
+    permissions: { actions: read, contents: read }
+    uses: ./.github/workflows/ci-performance.yml

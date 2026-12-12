@@ -24,3 +24,9 @@ jobs:
       package: evohime-model-router
       artifact: evohime-model-router.exe
       version_file: release-versions/model-router.txt
+
+  performance:
+    needs: module
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' }}
+    permissions: { actions: read, contents: read }
+    uses: ./.github/workflows/ci-performance.yml

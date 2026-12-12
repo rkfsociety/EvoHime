@@ -35,3 +35,9 @@ jobs:
     uses: ./.github/workflows/module-native.yml
     permissions: { contents: write }
     with: { module: verifier, package: evohime-receipts, artifact: evohime-verify.exe, version_file: release-versions/verifier.txt }
+
+  performance:
+    needs: module
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' }}
+    permissions: { actions: read, contents: read }
+    uses: ./.github/workflows/ci-performance.yml

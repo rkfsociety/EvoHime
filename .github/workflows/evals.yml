@@ -24,3 +24,9 @@ jobs:
       package: evohime-evals-service
       artifact: evohime-evals.exe
       version_file: release-versions/evals.txt
+
+  performance:
+    needs: module
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' }}
+    permissions: { actions: read, contents: read }
+    uses: ./.github/workflows/ci-performance.yml

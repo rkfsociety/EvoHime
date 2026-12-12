@@ -100,3 +100,9 @@ jobs:
             gh api --method DELETE "repos/$env:GITHUB_REPOSITORY/git/refs/tags/$oldTag" 2>$null
           }
           ./scripts/mark-installer-release-latest.ps1 -Repository $env:GITHUB_REPOSITORY
+
+  performance:
+    needs: publish
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' }}
+    permissions: { actions: read, contents: read }
+    uses: ./.github/workflows/ci-performance.yml

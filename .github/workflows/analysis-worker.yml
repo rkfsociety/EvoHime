@@ -14,3 +14,9 @@ jobs:
     uses: ./.github/workflows/module-native.yml
     permissions: { contents: write }
     with: { module: analysis-worker, package: evohime-supervisor, artifact: evohime-analysis-worker.exe, version_file: release-versions/analysis-worker.txt }
+
+  performance:
+    needs: module
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' }}
+    permissions: { actions: read, contents: read }
+    uses: ./.github/workflows/ci-performance.yml

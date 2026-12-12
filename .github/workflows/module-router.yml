@@ -187,12 +187,15 @@ jobs:
   dispatch:
     name: Запустить отдельные workflow модулей
     needs: changes
+    outputs:
+      children: ${{ toJSON(steps.route.outputs) }}
     runs-on: windows-latest
     permissions:
       actions: write
       contents: read
     steps:
       - name: Dispatch selected module workflows
+        id: route
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -271,6 +274,7 @@ jobs:
                 [int64]$_.id -gt $baselineRunId
               } | Sort-Object created_at -Descending)
               if ($runs.Count -gt 0) {
+                "$($item.Module)=$($runs[0].id)" >> $env:GITHUB_OUTPUT
                 return [PSCustomObject]@{
                   Module = $item.Module
                   Workflow = $item.Workflow
@@ -362,3 +366,31 @@ jobs:
           if ($workflowFailures.Count -gt 0) {
             throw "Ошибки дочерних workflow после публикации актуального совместимого комплекта:`n$($workflowFailures -join "`n")"
           }
+
+  performance:
+    name: CI performance
+    needs: dispatch
+    if: ${{ !cancelled() && needs.dispatch.outputs.children != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    continue-on-error: true
+    permissions: { actions: read, contents: read }
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+      - name: Сводка выбранных модулей
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CI_CHILDREN: ${{ needs.dispatch.outputs.children }}
+        run: python3 scripts/ci_performance.py
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ci-performance-${{ github.run_attempt }}
+          path: ci-performance.json
+          retention-days: 30
+          if-no-files-found: error
+      - name: Проверить расчёт показателей
+        if: ${{ !cancelled() }}
+        run: python3 scripts/test_ci_performance.py

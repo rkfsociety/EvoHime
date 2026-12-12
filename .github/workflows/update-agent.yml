@@ -110,3 +110,9 @@ jobs:
         run: |
           $version = (Get-Content -LiteralPath 'release-versions/updater.txt' -Raw).Trim()
           ./scripts/module-release.ps1 -Module updater -Version $version -Artifact (Join-Path $env:GITHUB_WORKSPACE 'updater-output\updater.zip') -Summary 'Самостоятельный модуль обновления: Rust worker с встроенной транзакцией и Electron-интерфейс EvoHimeUpdater.'
+
+  performance:
+    needs: publish
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' }}
+    permissions: { actions: read, contents: read }
+    uses: ./.github/workflows/ci-performance.yml

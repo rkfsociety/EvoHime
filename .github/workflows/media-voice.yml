@@ -24,3 +24,9 @@ jobs:
       package: evohime-media-voice
       artifact: evohime-media-voice.exe
       version_file: release-versions/media-voice.txt
+
+  performance:
+    needs: module
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' }}
+    permissions: { actions: read, contents: read }
+    uses: ./.github/workflows/ci-performance.yml

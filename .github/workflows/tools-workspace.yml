@@ -24,3 +24,9 @@ jobs:
       package: evohime-tools-workspace
       artifact: evohime-tools-workspace.exe
       version_file: release-versions/tools-workspace.txt
+
+  performance:
+    needs: module
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' }}
+    permissions: { actions: read, contents: read }
+    uses: ./.github/workflows/ci-performance.yml

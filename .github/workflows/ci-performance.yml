@@ -1,0 +1,29 @@
+name: CI performance
+on:
+  workflow_call:
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  report:
+    name: CI performance
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+      - name: Сводка сборки модуля
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/ci_performance.py
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ci-performance-${{ github.run_attempt }}
+          path: ci-performance.json
+          retention-days: 30
+          if-no-files-found: error

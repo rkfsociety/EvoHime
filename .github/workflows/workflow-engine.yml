@@ -24,3 +24,9 @@ jobs:
       package: evohime-workflow
       artifact: evohime-workflow.exe
       version_file: release-versions/workflow-engine.txt
+
+  performance:
+    needs: module
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' }}
+    permissions: { actions: read, contents: read }
+    uses: ./.github/workflows/ci-performance.yml

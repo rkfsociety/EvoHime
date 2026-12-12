@@ -24,3 +24,9 @@ jobs:
       package: evohime-computer-use
       artifact: evohime-computer-use.exe
       version_file: release-versions/computer-use.txt
+
+  performance:
+    needs: module
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' }}
+    permissions: { actions: read, contents: read }
+    uses: ./.github/workflows/ci-performance.yml

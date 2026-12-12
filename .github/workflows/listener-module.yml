@@ -28,3 +28,9 @@ jobs:
       version_file: release-versions/listener.txt
       artifact: evohime-listener.exe
     secrets: inherit
+
+  performance:
+    needs: listener
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' }}
+    permissions: { actions: read, contents: read }
+    uses: ./.github/workflows/ci-performance.yml

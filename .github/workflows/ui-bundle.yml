@@ -82,3 +82,9 @@ jobs:
         run: |
           $version = (Get-Content -LiteralPath 'release-versions/ui-bundle.txt' -Raw).Trim()
           ./scripts/module-release.ps1 -Module ui-bundle -Version $version -Artifact (Join-Path $env:GITHUB_WORKSPACE 'ui-output\ui-bundle.zip')
+
+  performance:
+    needs: publish
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' }}
+    permissions: { actions: read, contents: read }
+    uses: ./.github/workflows/ci-performance.yml
