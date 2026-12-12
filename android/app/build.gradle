@@ -1,0 +1,24 @@
+plugins { id 'com.android.application' version '8.7.3' }
+android {
+    namespace 'com.evohime.android'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'com.evohime.android'
+        minSdk 29
+        targetSdk 35
+        versionCode 1
+        versionName '0.0.1'
+    }
+    buildFeatures { buildConfig true }
+    signingConfigs {
+        release {
+            if (System.getenv('ANDROID_KEYSTORE')) {
+                storeFile file(System.getenv('ANDROID_KEYSTORE'))
+                storePassword System.getenv('ANDROID_STORE_PASSWORD')
+                keyAlias System.getenv('ANDROID_KEY_ALIAS')
+                keyPassword System.getenv('ANDROID_KEY_PASSWORD')
+            }
+        }
+    }
+    buildTypes { release { signingConfig signingConfigs.release } }
+}
