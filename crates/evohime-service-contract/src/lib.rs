@@ -13,9 +13,9 @@
 //! them uniformly without compile-time coupling to module internals.
 
 mod auth;
-pub mod execution_trace_evaluation;
 /// Durable lifecycle state machine for remote tool operations.
 pub mod durable_remote_task_bridge;
+pub mod execution_trace_evaluation;
 /// Authenticated, bounded remote conversation channel contract.
 pub mod remote_conversation_channels;
 /// Out-of-band blob transfer for payloads larger than one contract frame.
