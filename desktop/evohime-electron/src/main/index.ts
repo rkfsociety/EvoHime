@@ -1,5 +1,5 @@
 import { app, BrowserWindow, dialog, globalShortcut, Notification, powerMonitor, safeStorage, session } from 'electron'
-import { existsSync, mkdirSync, unlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { execFile, execFileSync, spawn, type ChildProcess } from 'node:child_process'
 
@@ -45,6 +45,7 @@ import { runBrowserBackend } from './browser-backend'
  * security decision (plan 0, target architecture).
  */
 
+let lastWindowTheme: string | undefined
 const logger = new JsonlLogger({ directory: logDirectory(), stream: 'main' })
 const log: HardeningOptions['log'] = (level, event, fields) => logger.write(level, event, fields)
 
@@ -378,7 +379,20 @@ if (process.argv.includes('--evohime-browser-backend')) {
         shellLocale = locale
         tray?.setLocale(locale)
       },
-      setTheme: applyWindowTheme,
+      setTheme: (theme, palette) => {
+        applyWindowTheme(theme)
+        if (!palette) return
+        const json = JSON.stringify({ theme, ...palette })
+        if (lastWindowTheme === json) return
+        const path = join(dataDirectory(), 'window-theme.json')
+        try {
+          writeFileSync(path + '.tmp', json, 'utf8')
+          renameSync(path + '.tmp', path)
+          lastWindowTheme = json
+        } catch {
+          log('warn', 'shell.window_theme_save_failed', {})
+        }
+      },
       exportDiagnostics: async () => {
         const window = BrowserWindow.getFocusedWindow()
         const save = window

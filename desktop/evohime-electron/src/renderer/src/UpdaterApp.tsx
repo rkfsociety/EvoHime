@@ -1,10 +1,11 @@
 import { translate } from './i18n'
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
 import type { UpdaterUiModule, UpdaterUiStatus } from '@shared/updater'
 import { isDownloadPhaseMessage, isInstallPhaseMessage } from '@shared/updater'
 
-import updaterEvaHeroUrl from './assets/updater-eva-hero.jpg'
+import { BrandLotus } from './BrandLotus'
+import './window-theme.css'
 import './UpdaterSurface.css'
 
 const fallback: UpdaterUiStatus = {
@@ -169,33 +170,6 @@ function StatusSpinner({ percent }: { readonly percent: number | null }): React.
   )
 }
 
-function UpdaterLotusLogo(): React.JSX.Element {
-  const gradientId = useId()
-  const centerId = `${gradientId}-center`
-  const wingId = `${gradientId}-wing`
-
-  return (
-    <svg viewBox="0 0 48 48" fill="none">
-      <defs>
-        <linearGradient id={centerId} x1="24" y1="7" x2="24" y2="39" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#ffffff" />
-          <stop offset="55%" stopColor="#ddd6fe" />
-          <stop offset="100%" stopColor="#93c5fd" />
-        </linearGradient>
-        <linearGradient id={wingId} x1="8" y1="16" x2="40" y2="38" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#e9d5ff" stopOpacity="0.92" />
-          <stop offset="100%" stopColor="#a7f3d0" stopOpacity="0.72" />
-        </linearGradient>
-      </defs>
-      <path d="M24 7C28.5 14 30 22 24 34C18 22 19.5 14 24 7Z" fill={`url(#${centerId})`} />
-      <path d="M12 16C18.5 18 22 24.5 23.5 34.5C15.5 31.5 11.5 24.5 12 16Z" fill={`url(#${wingId})`} />
-      <path d="M36 16C29.5 18 26 24.5 24.5 34.5C32.5 31.5 36.5 24.5 36 16Z" fill={`url(#${wingId})`} />
-      <path d="M7 25.5C13.5 25.5 18.5 29.5 23 35.5C15 36.5 9.5 32.5 7 25.5Z" fill="#ddd6fe" fillOpacity="0.68" />
-      <path d="M41 25.5C34.5 25.5 29.5 29.5 25 35.5C33 36.5 38.5 32.5 41 25.5Z" fill="#93c5fd" fillOpacity="0.68" />
-    </svg>
-  )
-}
-
 export function UpdaterApp(): React.JSX.Element {
   const [status, setStatus] = useState<UpdaterUiStatus>(fallback)
   const rightColumnRef = useRef<HTMLDivElement | null>(null)
@@ -273,7 +247,7 @@ export function UpdaterApp(): React.JSX.Element {
       <header className="updater-titlebar">
         <div className="updater-titlebar__drag">
           <span className="updater-brand-mark" aria-hidden="true">
-            <UpdaterLotusLogo />
+            <BrandLotus />
           </span>
           <span className="updater-brand-copy">
             <strong>EvoHime</strong>
@@ -289,13 +263,9 @@ export function UpdaterApp(): React.JSX.Element {
       <section className={`updater-content updater-content--${status.phase}`} aria-labelledby="updater-heading">
         <div className="updater-hero-column">
           <div className="updater-hero" aria-hidden="true">
-            <img
-              className="updater-hero-art"
-              src={updaterEvaHeroUrl}
-              alt=""
-              draggable={false}
-              data-testid="updater-hero-art"
-            />
+            <div className="updater-hero-art lotus-stage" data-testid="updater-hero-art">
+              <BrandLotus className="hero-lotus" size={240} />
+            </div>
             <div className="updater-hero-particles" data-testid="updater-hero-particles">
               <span /><span /><span /><span /><span /><span /><span /><span />
             </div>

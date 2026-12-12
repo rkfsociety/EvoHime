@@ -6,7 +6,7 @@ export interface BrandLotusProps {
 }
 
 /**
- * Единый 5-лепестковый брендовый знак EvoHime.
+ * Компактный знак EvoHime и детализированный лотос для крупных поверхностей.
  * Использует уникальные gradient IDs через `useId()`, чтобы не конфликтовать
  * при одновременном рендере в сайдбаре, Улье и других поверхностях.
  */
@@ -15,6 +15,35 @@ export function BrandLotus({ size = 22, className = '' }: BrandLotusProps): Reac
   const centerId = `${gradientId}-center`
   const wingId = `${gradientId}-wing`
   const classes = className.length > 0 ? `brand-lotus ${className}` : 'brand-lotus'
+
+  if (size >= 80) {
+    return (
+      <svg className={classes} viewBox="0 0 160 120" width={size} height={size * .75} fill="none" aria-hidden="true">
+        <defs>
+          <linearGradient id={centerId} x1="0%" y1="0%" x2="0%" y2="100%">
+            <stop stopColor="#fff" stopOpacity=".87" />
+            <stop offset=".43" stopColor="var(--tint)" stopOpacity=".48" />
+            <stop offset="1" stopColor="#fff" />
+          </linearGradient>
+          <radialGradient id={wingId} cx=".5" cy=".94" r=".88">
+            <stop stopColor="#fff" />
+            <stop offset=".55" stopColor="var(--tint)" stopOpacity=".28" />
+            <stop offset="1" stopColor="var(--tint)" stopOpacity=".85" />
+          </radialGradient>
+        </defs>
+        <g transform="translate(80 91)">
+          {[-70, 70, -45, 45, -23, 23, 0].map(angle => (
+            <g key={angle} transform={`rotate(${angle}) scale(${1 - Math.abs(angle) / 310})`}>
+              <path d="M0 0 Q-43 -31 0 -83 Q43 -31 0 0Z" fill={`url(#${centerId})`} />
+              <path d="M0 0 Q-33 -28 0 -79 Q33 -28 0 0Z" fill={`url(#${wingId})`} />
+              <path d="M0 0 Q-11 -43 0 -79 Q9 -36 0 0Z" fill="#fff" opacity=".16" />
+            </g>
+          ))}
+          <path d="M0 1 Q-24 -8 0 -35 Q24 -8 0 1Z" fill={`url(#${centerId})`} />
+        </g>
+      </svg>
+    )
+  }
 
   return (
     <svg className={classes} viewBox="0 0 48 48" width={size} height={size} fill="none" aria-hidden="true">

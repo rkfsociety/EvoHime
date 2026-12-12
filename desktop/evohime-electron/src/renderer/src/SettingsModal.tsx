@@ -16,7 +16,9 @@ import { PromptStrategyPanel } from './PromptStrategyPanel'
 import { ImageGenerationSettingsPanel } from './ImageGenerationSettingsPanel'
 
 import type { ConnectionState, CoreEvent } from '@shared/api'
-import { DEFAULT_APPEARANCE, type AppearanceSettings } from './appearance'
+import { AppearanceSettingsPanel } from './AppearanceSettingsPanel'
+import { UiIcon, type UiIconName } from './UiIcon'
+import type { AppearanceSettings } from './appearance'
 import { translate, useT } from './i18n'
 
 export type SettingsTab = 'provider' | 'image_generation' | 'agents' | 'integrations' | 'triggers' | 'speech' | 'skills' | 'tools' | 'diagnostics' | 'appearance' | 'security'
@@ -27,11 +29,19 @@ interface SettingsModalProps {
   readonly events: readonly CoreEvent[]
   readonly appearance: AppearanceSettings
   readonly onAppearanceChange: (settings: AppearanceSettings) => void
+  readonly saveFailed?: boolean
   readonly initialTab?: SettingsTab
   readonly onClose: () => void
 }
 
+const icons: Record<SettingsTab, UiIconName> = {
+  appearance: 'panel-right', provider: 'box', image_generation: 'sparkles', agents: 'workflow',
+  integrations: 'link', triggers: 'pulse', speech: 'mic', skills: 'compass', tools: 'terminal',
+  diagnostics: 'activity', security: 'lock'
+}
+
 const TABS: readonly { readonly id: SettingsTab; readonly label: string }[] = [
+  { id: 'appearance', label: 'Внешний вид' },
   { id: 'provider', label: 'Провайдер и модели' },
   { id: 'image_generation', label: 'Генерация изображений' },
   { id: 'agents', label: 'Внешние агенты' },
@@ -41,13 +51,21 @@ const TABS: readonly { readonly id: SettingsTab; readonly label: string }[] = [
   { id: 'skills', label: 'Agent Skills' },
   { id: 'tools', label: 'Каталог tools' },
   { id: 'diagnostics', label: 'Диагностика' },
-  { id: 'appearance', label: 'Внешний вид' },
   { id: 'security', label: 'Безопасность' }
 ]
 
-export function SettingsModal({ workspace, connection, events, appearance, onAppearanceChange, initialTab = 'provider', onClose }: SettingsModalProps): React.JSX.Element {
+export function SettingsModal({ workspace, connection, events, appearance, onAppearanceChange, saveFailed, initialTab = 'provider', onClose }: SettingsModalProps): React.JSX.Element {
   const t = useT()
   const [tab, setTab] = useState<SettingsTab>(initialTab)
+  const [search, setSearch] = useState('')
+  const query = search.trim().toLowerCase()
+  const matches = TABS.filter(item => {
+    const labels = item.id === 'appearance'
+      ? [item.label, 'Тема', 'Язык', 'Размер интерфейса', 'Цвет акцента', 'Плотность', 'Уменьшить анимацию', 'Фон окна', 'Свечение лотоса', 'Анимация лотоса', 'Прозрачность панелей', 'Мои темы']
+      : [item.label]
+    return labels.some(label => t(label).toLowerCase().includes(query))
+  })
+  const focusTab = matches.find(item => item.id === tab) ?? matches[0]
   const [providerSurface, setProviderSurface] = useState<'api' | 'codex'>('api')
 
   useEffect(() => {
@@ -74,40 +92,53 @@ export function SettingsModal({ workspace, connection, events, appearance, onApp
         </header>
 
         <div className="settings-modal__body">
-          <nav className="settings-tabs" aria-label={t('Разделы настроек')} role="tablist" aria-orientation="vertical">
-            {TABS.map((item, index) => (
-              <button
-                key={item.id}
-                id={`settings-tab-${item.id}`}
-                type="button"
-                className="settings-tabs__item"
-                aria-selected={tab === item.id}
-                aria-controls="settings-panel"
-                tabIndex={tab === item.id ? 0 : -1}
-                role="tab"
-                onClick={() => setTab(item.id)}
-                onKeyDown={(event) => {
-                  const direction = event.key === 'ArrowDown' || event.key === 'ArrowRight' ? 1 : event.key === 'ArrowUp' || event.key === 'ArrowLeft' ? -1 : 0
-                  if (direction === 0) return
-                  event.preventDefault()
-                  const nextTab = TABS[(index + direction + TABS.length) % TABS.length]
-                  if (!nextTab) return
-                  setTab(nextTab.id)
-                  document.getElementById(`settings-tab-${nextTab.id}`)?.focus()
-                }}
-              >
-                {t(item.label)}
-              </button>
-            ))}
-          </nav>
+          <div className="settings-directory">
+            <input autoFocus type="search" placeholder={t('Поиск настроек')} aria-label={t('Поиск настроек')}
+              value={search} onChange={event => setSearch(event.target.value)}
+              onKeyDown={event => {
+                if (event.key === 'Enter' && focusTab) {
+                  setTab(focusTab.id)
+                  document.getElementById(`settings-tab-${focusTab.id}`)?.focus()
+                }
+              }} />
+            {matches.length === 0 && <p role="status">{t('Ничего не найдено')}</p>}
+            <nav className="settings-tabs" aria-label={t('Разделы настроек')} role="tablist" aria-orientation="vertical">
+              {matches.map((item, index) => (
+                <button
+                  key={item.id}
+                  id={`settings-tab-${item.id}`}
+                  type="button"
+                  className="settings-tabs__item"
+                  aria-selected={tab === item.id}
+                  aria-controls="settings-panel"
+                  tabIndex={focusTab?.id === item.id ? 0 : -1}
+                  role="tab"
+                  onClick={() => setTab(item.id)}
+                  onKeyDown={(event) => {
+                    const direction = event.key === 'ArrowDown' || event.key === 'ArrowRight' ? 1 : event.key === 'ArrowUp' || event.key === 'ArrowLeft' ? -1 : 0
+                    if (direction === 0) return
+                    event.preventDefault()
+                    const nextTab = matches[(index + direction + matches.length) % matches.length]
+                    if (!nextTab) return
+                    setTab(nextTab.id)
+                    document.getElementById(`settings-tab-${nextTab.id}`)?.focus()
+                  }}
+                >
+                  <UiIcon name={icons[item.id]} size={17} /> {t(item.label)}
+                </button>
+              ))}
+            </nav>
+          </div>
 
           <div
             id="settings-panel"
             className="settings-modal__content"
             role="tabpanel"
-            aria-labelledby={`settings-tab-${tab}`}
+            aria-label={t(TABS.find(item => item.id === tab)?.label ?? 'Настройки')}
+            key={tab}
             tabIndex={0}
           >
+            {saveFailed && <p role="alert">{t('Оформление не сохранено. Убери фон или освободи место в хранилище.')}</p>}
             {tab === 'provider' ? (
               <section className="provider-hub" aria-label={translate("Провайдер и модели")}>
                 <div className="provider-hub__tabs" role="tablist" aria-label={translate("Источник моделей")}>
@@ -134,26 +165,5 @@ export function SettingsModal({ workspace, connection, events, appearance, onApp
         </div>
       </section>
     </div>
-  )
-}
-
-function AppearanceSettingsPanel({ settings, onChange }: { readonly settings: AppearanceSettings; readonly onChange: (settings: AppearanceSettings) => void }): React.JSX.Element {
-  const t = useT()
-  return (
-    <section className="settings-info appearance-settings" aria-label={t('Внешний вид')}>
-      <div className="appearance-settings__heading">
-        <div><h3>{t('Внешний вид')}</h3><p>{t('Настройте оформление и читаемость приложения. Изменения применяются сразу и сохраняются на этом компьютере.')}</p></div>
-        <button type="button" onClick={() => onChange({ ...DEFAULT_APPEARANCE, locale: settings.locale })}>{t('Сбросить')}</button>
-      </div>
-      <div className="appearance-settings__grid">
-        <label>{t('Тема')} <select value={settings.theme} onChange={event => onChange({ ...settings, theme: event.target.value as AppearanceSettings['theme'] })}><option value="system">{t('Как в Windows')}</option><option value="dark">{t('Тёмная')}</option><option value="light">{t('Светлая')}</option></select></label>
-        <label>{t('Размер интерфейса')} <select value={settings.scale} onChange={event => onChange({ ...settings, scale: event.target.value as AppearanceSettings['scale'] })}><option value="90">{t('Меньше')}</option><option value="100">{t('Стандартный')}</option><option value="110">{t('Крупнее')}</option></select></label>
-        <label>{t('Плотность')} <select value={settings.density} onChange={event => onChange({ ...settings, density: event.target.value as AppearanceSettings['density'] })}><option value="comfortable">{t('Комфортная')}</option><option value="compact">{t('Компактная')}</option></select></label>
-        <label>{t('Цвет акцента')} <select value={settings.accent} onChange={event => onChange({ ...settings, accent: event.target.value as AppearanceSettings['accent'] })}><option value="violet">{t('Фиолетовый')}</option><option value="blue">{t('Синий')}</option><option value="teal">{t('Бирюзовый')}</option><option value="rose">{t('Розовый')}</option></select></label>
-        <label>{t('Язык')} <select value={settings.locale} onChange={event => onChange({ ...settings, locale: event.target.value as AppearanceSettings['locale'] })}><option value="ru">{t('Русский')}</option><option value="en">{t('Английский')}</option></select></label>
-      </div>
-      <label className="appearance-settings__motion"><input type="checkbox" checked={settings.reduceMotion} onChange={event => onChange({ ...settings, reduceMotion: event.target.checked })} /> {t('Уменьшить анимацию')}</label>
-      <p className="appearance-settings__note">{t('Настройки относятся к основному окну EvoHime.')}</p>
-    </section>
   )
 }

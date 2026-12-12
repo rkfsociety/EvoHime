@@ -398,7 +398,7 @@ describe('standalone updater window', () => {
     expect(document.querySelector('[data-module-id="ui-bundle"]')?.getAttribute('data-module-state')).toBe('pending')
     expect(screen.queryByText(/[♢ϟ♡]/)).toBeNull()
     expect(screen.queryByText(/РАЗВИВАЕМСЯ ВМЕСТЕ/)).toBeNull()
-    expect(screen.getByTestId('updater-hero-art')).toBeTruthy()
+    expect(screen.getByTestId('updater-hero-art').querySelector('svg.hero-lotus')).toBeTruthy()
     expect(screen.getByText('Центр обновлений')).toBeTruthy()
     expect(screen.queryByText(/AI COMPANION FOR A BRIGHTER YOU/)).toBeNull()
     expect(document.querySelector('.updater-hero-glow')).toBeNull()

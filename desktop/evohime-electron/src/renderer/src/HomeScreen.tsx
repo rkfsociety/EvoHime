@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 
 import type { ChatSummary } from '@shared/api'
 
-import updaterEvaHeroUrl from './assets/updater-eva-hero.jpg'
+import { BrandLotus } from './BrandLotus'
 import { useShellApi } from './shell-api'
 import { translate, useAppLocale, useT } from './i18n'
 import { UiIcon, type UiIconName } from './UiIcon'
@@ -30,6 +30,8 @@ const SUGGESTIONS: readonly HomeSuggestion[] = [
 
 export interface HomeScreenProps {
   readonly workspace: string | null
+  readonly pendingApprovals: number
+  readonly onOpenApprovals: (() => void) | undefined
   readonly identityName: string | null
   readonly onOpenChat: (chatId: string) => void
   readonly onPickSuggestion: (prompt: string) => void
@@ -40,6 +42,8 @@ export interface HomeScreenProps {
 export function HomeScreen({
   workspace,
   identityName,
+  pendingApprovals,
+  onOpenApprovals,
   onOpenChat,
   onPickSuggestion,
   revision
@@ -64,8 +68,8 @@ export function HomeScreen({
 
   return (
     <div className="home">
-      <span className="home__logo">
-        <img className="home__avatar" src={updaterEvaHeroUrl} alt="" aria-hidden="true" draggable={false} />
+      <span className="home__logo lotus-stage">
+        <BrandLotus size={160} className="hero-lotus" />
       </span>
       <h2 className="home__greeting">
         {translate(identityName ? t('Чем займёмся, {name}?').replace('{name}', identityName) : t('Чем займёмся?'))}
@@ -76,43 +80,51 @@ export function HomeScreen({
           : t('Проект {name}. Опиши задачу внизу — я создам чат и возьмусь за неё.').replace('{name}', projectName(workspace)))}
       </p>
 
-      {recent.length > 0 ? (
-        <section className="home__section" aria-label={t('Недавние чаты')}>
-          <h3>{t('Продолжить')}</h3>
-          <ul className="home__chats">
-            {recent.map((chat) => (
-              <li key={chat.id}>
-                <button type="button" onClick={() => onOpenChat(chat.id)}>
-                  <span className="home__chat-title">{chat.title}</span>
-                  <span className="home__chat-meta">
-                    {translate(chat.messageCount > 0 ? plural(chat.messageCount, locale) : t('пусто'))}
-                  </span>
-                </button>
-              </li>
-            ))}
-          </ul>
-        </section>
-      ) : null}
+      {pendingApprovals > 0 && onOpenApprovals && (
+        <button type="button" className="home-attention" onClick={onOpenApprovals}>
+          <UiIcon name="alert-triangle" /> {t('Ожидают разрешения')} · {pendingApprovals}
+          <UiIcon name="chevron-right" />
+        </button>
+      )}
+      <div className="home__cards">
+        {recent.length > 0 ? (
+          <section className="home__section" aria-label={t('Недавние чаты')}>
+            <h3>{t('Продолжить')}</h3>
+            <ul className="home__chats">
+              {recent.map((chat) => (
+                <li key={chat.id}>
+                  <button type="button" onClick={() => onOpenChat(chat.id)}>
+                    <span className="home__chat-title">{chat.title}</span>
+                    <span className="home__chat-meta">
+                      {translate(chat.messageCount > 0 ? plural(chat.messageCount, locale) : t('пусто'))}
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </section>
+        ) : null}
 
-      {workspace !== null ? (
-        <section className="home__section" aria-label={t('С чего начать')}>
-          <h3>{t('С чего начать')}</h3>
-          <ul className="home__suggestions">
-            {SUGGESTIONS.map((suggestion) => (
-              <li key={suggestion.ru}>
-                <button type="button" onClick={() => onPickSuggestion(locale === 'en' ? suggestion.en : suggestion.ru)}>
-                  <span className="home__suggestion-icon" aria-hidden="true">
-                    <UiIcon name={suggestion.icon} size={16} />
-                  </span>
-                  <span className="home__suggestion-text">
-                    {translate(locale === 'en' ? suggestion.en : suggestion.ru)}
-                  </span>
-                </button>
-              </li>
-            ))}
-          </ul>
-        </section>
-      ) : null}
+        {workspace !== null ? (
+          <section className="home__section" aria-label={t('С чего начать')}>
+            <h3>{t('С чего начать')}</h3>
+            <ul className="home__suggestions">
+              {SUGGESTIONS.map((suggestion) => (
+                <li key={suggestion.ru}>
+                  <button type="button" onClick={() => onPickSuggestion(locale === 'en' ? suggestion.en : suggestion.ru)}>
+                    <span className="home__suggestion-icon" aria-hidden="true">
+                      <UiIcon name={suggestion.icon} size={16} />
+                    </span>
+                    <span className="home__suggestion-text">
+                      {translate(locale === 'en' ? suggestion.en : suggestion.ru)}
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </section>
+        ) : null}
+      </div>
     </div>
   )
 }

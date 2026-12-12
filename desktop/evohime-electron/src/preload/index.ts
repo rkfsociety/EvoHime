@@ -60,8 +60,8 @@ const api: EvoHimeApiV1 = {
     ipcRenderer.send(SET_LOCALE_CHANNEL, locale)
   },
 
-  setTheme(theme: AppTheme): void {
-    ipcRenderer.send(SET_THEME_CHANNEL, theme)
+  setTheme(theme: AppTheme, palette?: import('@shared/window-theme').WindowPalette): void {
+    ipcRenderer.send(SET_THEME_CHANNEL, theme, palette)
   },
 
   // Единственное место, где renderer вообще узнаёт путь: имя папки нужно, чтобы

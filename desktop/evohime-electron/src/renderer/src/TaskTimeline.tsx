@@ -173,6 +173,8 @@ export interface TaskTimelineProps {
   /** A chat created from the composer becomes the open one. */
   readonly onChatOpened: (chatId: string) => void
   readonly identityName: string | null
+  readonly pendingApprovals?: number
+  readonly onOpenApprovals?: () => void
   readonly chatRevision: number
   readonly resolvedApprovalIds?: readonly string[]
   readonly onApprovalResolved?: (approvalId: string) => void
@@ -188,6 +190,8 @@ export function TaskTimeline({
   onChatOpened,
   identityName,
   chatRevision,
+  pendingApprovals = 0,
+  onOpenApprovals,
   resolvedApprovalIds = [],
   onApprovalResolved
 }: TaskTimelineProps): React.JSX.Element {
@@ -1194,6 +1198,8 @@ export function TaskTimeline({
         {empty ? (
           <>
             <HomeScreen
+              pendingApprovals={pendingApprovals}
+              onOpenApprovals={onOpenApprovals}
               workspace={workspace}
               identityName={identityName}
               onOpenChat={onChatOpened}

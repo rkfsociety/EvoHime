@@ -58,6 +58,8 @@ export function ProjectSidebar({
   const [renamingChatId, setRenamingChatId] = useState<string | null>(null)
   const [renameDraft, setRenameDraft] = useState('')
   /** Lowercase project paths (or '' for standalone chats) with visible chat lists. */
+  const [search, setSearch] = useState('')
+  const [collapsedResults, setCollapsedResults] = useState<ReadonlySet<string>>(new Set())
   const [expandedGroups, setExpandedGroups] = useState<ReadonlySet<string>>(new Set())
   const projectsRef = useRef<HTMLElement | null>(null)
   const treeRef = useRef<HTMLUListElement | null>(null)
@@ -202,13 +204,14 @@ export function ProjectSidebar({
   }, [api])
 
   const toggleGroup = useCallback((key: string) => {
-    setExpandedGroups((current) => {
+    const update = search.trim() ? setCollapsedResults : setExpandedGroups
+    update((current) => {
       const next = new Set(current)
       if (next.has(key)) next.delete(key)
       else next.add(key)
       return next
     })
-  }, [])
+  }, [search])
 
   const startNewChatInGroup = useCallback(
     async (path: string | null) => {
@@ -283,7 +286,13 @@ export function ProjectSidebar({
 
   const connected = CONNECTED_STATES.includes(connection)
   const activeProject = projects.find((project) => workspace !== null && samePath(project.path, workspace))
+  const query = search.trim().toLowerCase()
   const chatGroups = useMemo(() => buildChatGroups(projects, chats), [projects, chats])
+  const results = query ? chatGroups.flatMap(group => {
+    if ((group.path ?? t('Без проекта')).toLowerCase().includes(query)) return [group]
+    const matching = group.chats.filter(chat => chat.title.toLowerCase().includes(query))
+    return matching.length ? [{ ...group, chats: matching }] : []
+  }) : chatGroups
   const openProjectTarget = openProjectMenu
     ? chatGroups.find((group) => samePath(openProjectMenu.key, group.path ?? '')) ?? null
     : null
@@ -330,6 +339,8 @@ export function ProjectSidebar({
           </button>
         </div>
 
+        <input type="search" className="project-search" value={search} aria-label={t('Поиск проектов и чатов')}
+          placeholder={t('Поиск проектов и чатов')} onChange={event => { setSearch(event.target.value); setCollapsedResults(new Set()) }} />
         {activeProject?.available === false ? (
           <p role="alert" className="chat-rail__warning">
             {t('Папка недоступна: её переименовали, удалили или диск не подключён.')}
@@ -347,9 +358,10 @@ export function ProjectSidebar({
               if (openChatMenu) setOpenChatMenu(null)
             }}
           >
-            {chatGroups.map((group) => {
+            {results.length === 0 && <li role="status">{t('Ничего не найдено')}</li>}
+            {results.map((group) => {
               const active = group.path !== null && workspace !== null && samePath(group.path, workspace)
-              const expanded = expandedGroups.has(group.key)
+              const expanded = query ? !collapsedResults.has(group.key) : expandedGroups.has(group.key)
               const name = group.path === null ? t('Без проекта') : basename(group.path)
               const menuOpen = openProjectMenu !== null && group.path !== null && samePath(openProjectMenu.key, group.path)
               return (

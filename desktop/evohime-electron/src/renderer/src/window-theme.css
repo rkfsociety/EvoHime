@@ -1,0 +1,51 @@
+/* Both Electron entry points use the same surface and contrast rules. */
+:root[data-theme] {
+  color-scheme: light dark;
+  --canvas: light-dark(#f8f5fc, #14111d);
+  --paper: light-dark(#fff, #251e30);
+  --ink: light-dark(#251b32, #faf6ff);
+  --secondary: light-dark(#65576e, #c7bbd3);
+  --line: color-mix(in srgb, var(--ink) 15%, transparent);
+  --tint: var(--chosen-color, #a278eb);
+  --accent: light-dark(oklch(from var(--tint) clamp(.32, l, .52) c h), oklch(from var(--tint) clamp(.74, l, .9) c h));
+  --accent-fg: light-dark(white, #14111d);
+  --accent-soft: color-mix(in srgb, var(--tint) 19%, transparent);
+  --glass: color-mix(in srgb, var(--paper) var(--surface-opacity, 89%), transparent);
+  --wash: radial-gradient(ellipse at 65% -20%, var(--accent-soft), transparent 65%);
+  --glow: color-mix(in srgb, var(--tint) var(--lotus-glow, 50%), transparent);
+}
+:root[data-theme='dark'] { color-scheme: dark; }
+:root[data-theme='light'] { color-scheme: light; }
+
+.hero-lotus {
+  overflow: visible;
+  filter: drop-shadow(0 0 12px var(--glow)) drop-shadow(0 6px 32px var(--glow));
+}
+.hero-lotus path, .theme-preview .brand-lotus path {
+  stroke: color-mix(in srgb, var(--tint) 50%, white);
+  stroke-width: .32;
+}
+.lotus-stage {
+  isolation: isolate;
+  position: relative;
+  display: grid;
+  place-items: center;
+}
+.lotus-stage::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  width: 95%;
+  height: 14%;
+  top: 68%;
+  border: 1px solid var(--glow);
+  border-radius: 50%;
+  background: radial-gradient(ellipse, var(--glow), transparent 70%);
+  box-shadow: 0 0 16px var(--glow), inset 0 0 12px var(--glow);
+}
+@media (prefers-reduced-motion: no-preference) {
+  [data-reduce-motion='false'][data-lotus='breathe'] .hero-lotus { animation: lotus-breathe 5s ease-in-out infinite alternate; }
+  [data-reduce-motion='false'][data-lotus='float'] .hero-lotus { animation: lotus-float 4s ease-in-out infinite alternate; }
+}
+@keyframes lotus-breathe { to { transform: scale(1.06); } }
+@keyframes lotus-float { to { transform: translateY(-7px); } }

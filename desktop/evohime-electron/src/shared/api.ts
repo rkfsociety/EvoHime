@@ -3010,7 +3010,7 @@ export interface EvoHimeApiV1 {
   /** Updates the native tray language using a validated locale value. */
   setLocale(locale: AppLocale): void
   /** Updates the native window theme and titlebar overlay colors. */
-  setTheme(theme: AppTheme): void
+  setTheme(theme: AppTheme, palette?: import('./window-theme').WindowPalette): void
   /**
    * Путь файла, брошенного в окно. Нужен ровно затем, чтобы следующий диалог
    * открылся в той же папке: у объекта `File` в renderer пути нет. Возвращает

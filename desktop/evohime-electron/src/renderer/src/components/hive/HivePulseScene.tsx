@@ -522,7 +522,10 @@ function hexagon(ctx: CanvasRenderingContext2D, x: number, y: number, radius: nu
 }
 
 function drawQueen(ctx: CanvasRenderingContext2D, radius: number, working: boolean, now: number): void {
-  const color = working ? '#ffca69' : '#a59aff'
+  const root = document.documentElement
+  const accent = root.style.getPropertyValue('--chosen-color')
+  const color = working ? '#ffca69' : accent || '#a59aff'
+  const animate = working && root.dataset['reduceMotion'] !== 'true' && root.dataset['lotus'] !== 'still'
   const glow = ctx.createRadialGradient(0, 0, 0, 0, 0, radius * 3)
   glow.addColorStop(0, color + '88')
   glow.addColorStop(1, color + '00')
@@ -537,23 +540,31 @@ function drawQueen(ctx: CanvasRenderingContext2D, radius: number, working: boole
   ctx.stroke()
   // Венец вращается только во время работы Королевы.
   for (let i = 0; i < 6; i++) {
-    const angle = i * Math.PI / 3 + (working ? now / 4000 : 0)
+    const angle = i * Math.PI / 3 + (animate ? now / 4000 : 0)
     ctx.beginPath()
     ctx.arc(0, 0, radius + 5, angle, angle + 0.72)
     ctx.stroke()
   }
-  ctx.fillStyle = color
-  for (let i = 0; i < 6; i++) {
-    ctx.rotate(Math.PI / 3)
+  const petal = ctx.createLinearGradient(0, -radius * .8, 0, radius * .45)
+  petal.addColorStop(0, '#ffffff')
+  petal.addColorStop(0.55, color)
+  petal.addColorStop(1, '#f6eaff')
+  ctx.translate(0, radius * .42)
+  ctx.fillStyle = petal
+  ctx.strokeStyle = '#ffffffaa'
+  ctx.lineWidth = .8
+  for (const angle of [-1.16, 1.16, -.6, .6, 0]) {
+    ctx.save()
+    ctx.rotate(angle)
+    const length = radius * (1.16 - Math.abs(angle) * .3)
     ctx.beginPath()
-    ctx.moveTo(0, -23)
-    ctx.quadraticCurveTo(11, -13, 0, -6)
-    ctx.quadraticCurveTo(-11, -13, 0, -23)
+    ctx.moveTo(0, 0)
+    ctx.quadraticCurveTo(length * .37, -length * .5, 0, -length)
+    ctx.quadraticCurveTo(-length * .37, -length * .5, 0, 0)
     ctx.fill()
+    ctx.stroke()
+    ctx.restore()
   }
-  hexagon(ctx, 0, 0, 4)
-  ctx.fillStyle = '#fff6db'
-  ctx.fill()
 }
 
 function drawPulseDot(

@@ -87,7 +87,6 @@ const USER_VIEWS: readonly ViewDescriptor[] = [
 const VIEWS: readonly ViewDescriptor[] = [{ id: 'scheduled', label: 'Запланировано', icon: 'history' }, ...USER_VIEWS]
 const PRIMARY_VIEWS: readonly ViewDescriptor[] = [{ id: 'chat', label: 'Чат', icon: 'chat' }, ...VIEWS]
 
-/** Settings remain under the account menu to keep the main navigation focused. */
 const SETTINGS_LABEL = 'Настройки'
 
 export function App(): React.JSX.Element {
@@ -101,6 +100,7 @@ export function App(): React.JSX.Element {
 function AppContent(): React.JSX.Element {
   const t = useT()
   const { loading: providerLoading } = useProviderState()
+  const [saveFailed, setSaveFailed] = useState(false)
   const [appearance, setAppearance] = useState<AppearanceSettings>(() => loadAppearance())
   const [state, setState] = useState<ShellState | null>(null)
   const [events, setEvents] = useState<readonly CoreEvent[]>([])
@@ -143,6 +143,7 @@ function AppContent(): React.JSX.Element {
       if (!(event.ctrlKey || event.metaKey) || event.altKey) return
       if (event.key.toLowerCase() === 'k') {
         event.preventDefault()
+        setSettingsOpen(false)
         setView('chat')
         setChatId(null)
         setAccountMenuOpen(false)
@@ -161,7 +162,7 @@ function AppContent(): React.JSX.Element {
 
   useEffect(() => {
     applyAppearance(appearance)
-    saveAppearance(appearance)
+    setSaveFailed(!saveAppearance(appearance))
     setAppLocale(appearance.locale)
   }, [appearance])
 
@@ -267,6 +268,8 @@ function AppContent(): React.JSX.Element {
     }
   }, [accountMenuOpen])
 
+  const pendingApprovals = useMemo(() => countPendingApprovals(events, resolvedApprovalIds), [events, resolvedApprovalIds])
+
   if (apiMissing) {
     return (
       <main className="shell shell--recovery">
@@ -313,7 +316,7 @@ function AppContent(): React.JSX.Element {
       </div>
     ) : null}
     <div className={`shell${traceOpen ? ' shell--trace-open' : ''}${sidebarCollapsed || view !== 'chat' ? ' shell--sidebar-collapsed' : ''}${view === 'hive' ? ' shell--hive' : ''}${accountMenuOpen ? ' shell--account-menu-open' : ''}${showBootSplash ? ' shell--booting' : ''}`}>
-      <nav className="sidebar" aria-label={t('Чаты и навигация')}>
+      <nav inert={settingsOpen} className="sidebar" aria-label={t('Чаты и навигация')}>
         <div className="sidebar__brand">
           <button
             type="button"
@@ -330,18 +333,29 @@ function AppContent(): React.JSX.Element {
         </div>
 
         <nav className="sidebar__nav" aria-label={t('Основная навигация')}>
+          <button type="button" className="nav-item" title={t('Главная')} aria-label={t('Главная')}
+            aria-current={view === 'chat' && !chatId && !settingsOpen ? 'page' : undefined}
+            onClick={() => { setChatId(null); setView('chat'); setAccountMenuOpen(false) }}>
+            <UiIcon name="sparkles" size={19} />
+          </button>
           {translate(PRIMARY_VIEWS.map((item) => (
             <NavItem
               key={item.id}
               view={item}
-              active={item.id === view}
-              badge={item.id === 'hive' ? countPendingApprovals(events, resolvedApprovalIds) : 0}
+              active={!settingsOpen && item.id === view && (view !== 'chat' || !!chatId)}
+              badge={item.id === 'hive' ? pendingApprovals : 0}
               onSelect={(id) => {
+                if (id === 'chat') setSidebarCollapsed(false)
                 setView(id)
                 setAccountMenuOpen(false)
               }}
             />
           )))}
+          <button type="button" className="nav-item nav-settings" title={t(SETTINGS_LABEL)} aria-label={t(SETTINGS_LABEL)}
+            aria-current={settingsOpen ? 'page' : undefined}
+            onClick={() => { setSettingsTab('appearance'); setSettingsOpen(true); setAccountMenuOpen(false) }}>
+            <UiIcon name="settings" size={20} />
+          </button>
         </nav>
 
         <div className="sidebar__projects">
@@ -401,7 +415,7 @@ function AppContent(): React.JSX.Element {
         </div>
       </nav>
 
-      <main className="main">
+      <main className="main" inert={settingsOpen}>
         <header className="topbar">
           <h2 className="topbar__title">{translate(title)}</h2>
           <span className="topbar__path" title={workspace ?? undefined}>{workspace ?? t('папка не выбрана')}</span>
@@ -461,6 +475,8 @@ function AppContent(): React.JSX.Element {
               >
                 <div className="conversation-chat-column">
                   <TaskTimeline
+                    pendingApprovals={pendingApprovals}
+                    onOpenApprovals={() => setView('hive')}
                     connection={connection}
                     everConnected={everConnected}
                     events={events}
@@ -557,6 +573,7 @@ function AppContent(): React.JSX.Element {
           connection={connection}
           events={events}
           appearance={appearance}
+          saveFailed={saveFailed}
           onAppearanceChange={setAppearance}
           initialTab={settingsTab}
           onClose={() => setSettingsOpen(false)}

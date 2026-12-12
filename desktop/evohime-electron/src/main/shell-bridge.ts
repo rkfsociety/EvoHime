@@ -1,3 +1,4 @@
+import { windowPalette, type WindowPalette } from '@shared/window-theme'
 import { BrowserWindow, clipboard, dialog, ipcMain, shell } from 'electron'
 import { mkdir, readFile, realpath, stat, writeFile } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
@@ -117,7 +118,7 @@ export interface ShellBridgeOptions {
   /** Applies the renderer's validated appearance language to native shell UI. */
   readonly setLocale: (locale: AppLocale) => void
   /** Applies the renderer's validated theme mode to the native window chrome. */
-  readonly setTheme?: (theme: AppTheme) => void
+  readonly setTheme?: (theme: AppTheme, palette?: WindowPalette) => void
   readonly exportDiagnostics: () => Promise<{ cancelled: boolean; path: string }>
   readonly submitDiagnostics?: () => Promise<{ url: string }>
   readonly log: ShellLog
@@ -159,12 +160,12 @@ export function registerShellBridge(options: ShellBridgeOptions): void {
     options.setLocale(locale)
   })
 
-  ipcMain.on(SET_THEME_CHANNEL, (_event, theme: unknown) => {
+  ipcMain.on(SET_THEME_CHANNEL, (_event, theme: unknown, palette: unknown) => {
     if (theme !== 'system' && theme !== 'dark' && theme !== 'light') {
       log('warn', 'shell.invalid_theme', {})
       return
     }
-    options.setTheme?.(theme)
+    options.setTheme?.(theme, windowPalette(palette))
   })
 }
 

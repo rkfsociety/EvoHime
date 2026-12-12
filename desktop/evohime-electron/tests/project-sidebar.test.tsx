@@ -86,6 +86,19 @@ describe('project sidebar', () => {
     await waitFor(() => expect(screen.getByRole('button', { name: 'Изучи проект' })).toBeTruthy())
   })
 
+  it('finds a chat in a collapsed project and restores the tree after clearing search', async () => {
+    renderSidebar()
+    await screen.findByRole('button', { name: 'Изучи проект' })
+    await userEvent.click(screen.getByRole('button', { name: 'Свернуть чаты проекта repo' }))
+    const search = screen.getByRole('searchbox', { name: 'Поиск проектов и чатов' })
+    await userEvent.type(search, 'ИЗУЧИ')
+    expect(screen.getByRole('button', { name: 'Изучи проект' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'other' })).toBeNull()
+    await userEvent.clear(search)
+    expect(screen.queryByRole('button', { name: 'Изучи проект' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'other' })).toBeTruthy()
+  })
+
   it('nests chats of the selected project inside its tree node', async () => {
     renderSidebar()
     const tree = await screen.findByRole('list', { name: 'Список проектов' })

@@ -1,5 +1,6 @@
+import { parseWindowTheme } from '@shared/window-theme'
 import { app, BrowserWindow, ipcMain, Menu, nativeImage, screen, Tray } from 'electron'
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync, statSync } from 'node:fs'
 import { release } from 'node:os'
 import { join, resolve } from 'node:path'
 import { spawn } from 'node:child_process'
@@ -305,11 +306,23 @@ export async function runUpdaterApplication(options: UpdaterWindowOptions): Prom
     if (!shuttingDown) app.quit()
   })
 
+  const themePath = join(dataDirectory(), 'window-theme.json')
+  const query: Record<string, string> = {}
+  try {
+    if (existsSync(themePath) && statSync(themePath).size <= 512) {
+      const theme = parseWindowTheme(readFileSync(themePath, 'utf8'))
+      if (theme) query['appearance'] = JSON.stringify(theme)
+    }
+  } catch {
+    options.log('warn', 'updater.window_theme_read_failed', {})
+  }
   const devServerUrl = process.env['ELECTRON_RENDERER_URL']
   if (!isProduction() && devServerUrl) {
-    await updaterWindow.loadURL(new URL('updater.html', devServerUrl).toString())
+    const url = new URL('updater.html', devServerUrl)
+    url.search = new URLSearchParams(query).toString()
+    await updaterWindow.loadURL(url.toString())
   } else {
-    await updaterWindow.loadFile(join(__dirname, '../updater-renderer/updater.html'))
+    await updaterWindow.loadFile(join(__dirname, '../updater-renderer/updater.html'), { query })
   }
 
   if (crashGuard.blocked) {

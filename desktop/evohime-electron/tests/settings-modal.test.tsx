@@ -14,7 +14,7 @@ afterEach(() => {
 
 describe('settings modal', () => {
   it('does not show the redundant workspace tab', async () => {
-    render(<SettingsModal workspace={'C:\\work\\repo'} onClose={vi.fn()} appearance={DEFAULT_APPEARANCE} onAppearanceChange={vi.fn()} />)
+    render(<SettingsModal connection="connected" events={[]} workspace={'C:\\work\\repo'} onClose={vi.fn()} appearance={DEFAULT_APPEARANCE} onAppearanceChange={vi.fn()} />)
 
     expect(screen.getByRole('dialog', { name: 'Настройки' })).toBeTruthy()
     expect(screen.getByText('Доступ к моделям')).toBeTruthy()
@@ -23,7 +23,7 @@ describe('settings modal', () => {
 
   it('closes from the close button and Escape', async () => {
     const onClose = vi.fn()
-    render(<SettingsModal workspace={null} onClose={onClose} appearance={DEFAULT_APPEARANCE} onAppearanceChange={vi.fn()} />)
+    render(<SettingsModal connection="connected" events={[]} workspace={null} onClose={onClose} appearance={DEFAULT_APPEARANCE} onAppearanceChange={vi.fn()} />)
 
     await userEvent.click(screen.getByRole('button', { name: 'Закрыть настройки' }))
     expect(onClose).toHaveBeenCalledTimes(1)
@@ -34,16 +34,31 @@ describe('settings modal', () => {
 
   it('shows live appearance controls and applies reset through the owner', async () => {
     const onAppearanceChange = vi.fn()
-    render(<SettingsModal workspace={null} onClose={vi.fn()} initialTab="appearance" appearance={{ ...DEFAULT_APPEARANCE, theme: 'light' }} onAppearanceChange={onAppearanceChange} />)
+    render(<SettingsModal connection="connected" events={[]} workspace={null} onClose={vi.fn()} initialTab="appearance" appearance={{ ...DEFAULT_APPEARANCE, theme: 'light' }} onAppearanceChange={onAppearanceChange} />)
 
-    expect(screen.getByRole('combobox', { name: 'Тема' })).toHaveProperty('value', 'light')
+    expect(screen.getByRole('button', { name: 'Светлая', pressed: true })).toBeTruthy()
+    await userEvent.click(screen.getByRole('button', { name: 'Тёмная' }))
+    expect(onAppearanceChange).toHaveBeenLastCalledWith({ ...DEFAULT_APPEARANCE, theme: 'dark' })
+    await userEvent.click(screen.getByRole('button', { name: 'Синий' }))
+    expect(onAppearanceChange).toHaveBeenLastCalledWith({ ...DEFAULT_APPEARANCE, theme: 'light', accent: 'blue' })
     await userEvent.click(screen.getByRole('button', { name: 'Сбросить' }))
     expect(onAppearanceChange).toHaveBeenCalledWith(DEFAULT_APPEARANCE)
   })
 
+  it('finds appearance by setting name and keeps keyboard navigation scoped to matches', async () => {
+    render(<SettingsModal connection="connected" events={[]} workspace={null} onClose={vi.fn()}
+      appearance={DEFAULT_APPEARANCE} onAppearanceChange={vi.fn()} />)
+    await userEvent.type(screen.getByRole('searchbox', { name: 'Поиск настроек' }), 'анимация{Enter}')
+    const selected = screen.getByRole('tab', { name: 'Внешний вид', selected: true })
+    expect(document.activeElement).toBe(selected)
+    await userEvent.keyboard('{ArrowDown}')
+    expect(document.activeElement).toBe(selected)
+    expect(screen.getByRole('switch', { name: 'Уменьшить анимацию' })).toBeTruthy()
+  })
+
   it('stores the selected interface language in appearance settings', async () => {
     const onAppearanceChange = vi.fn()
-    render(<SettingsModal workspace={null} onClose={vi.fn()} initialTab="appearance" appearance={DEFAULT_APPEARANCE} onAppearanceChange={onAppearanceChange} />)
+    render(<SettingsModal connection="connected" events={[]} workspace={null} onClose={vi.fn()} initialTab="appearance" appearance={DEFAULT_APPEARANCE} onAppearanceChange={onAppearanceChange} />)
 
     await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Язык' }), 'en')
 

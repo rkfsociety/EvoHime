@@ -5,6 +5,8 @@ import { App } from './App'
 import { applyAppearance, loadAppearance } from './appearance'
 import { setAppLocale } from './i18n'
 import './styles.css'
+import './window-theme.css'
+import './workspace-theme.css'
 
 const appearance = loadAppearance()
 applyAppearance(appearance)
