@@ -1326,6 +1326,34 @@ const HIVE_LOG_ICONS: Record<HiveLogLevel, UiIconName> = {
   info: 'circle'
 }
 
+function hiveActivityEventIcon(eventType: string, level: HiveLogLevel): UiIconName {
+  switch (eventType) {
+    case 'approval.required': return 'lock'
+    case 'task.started': return 'workflow'
+    case 'task.completed': return 'check-circle'
+    case 'task.failed': return 'alert-triangle'
+    case 'task.stopped': return 'stop'
+    case 'tool.started': return 'terminal'
+    case 'tool.output': return 'activity'
+    default: return HIVE_LOG_ICONS[level]
+  }
+}
+
+function hiveAgentMonogram(actor: string): string {
+  const initials = actor.trim().split(/\s+/).filter(Boolean).slice(0, 2)
+    .map((part) => Array.from(part)[0] ?? '')
+    .join('')
+  return initials.toLocaleUpperCase('ru-RU') || 'Е'
+}
+
+function hiveAgentColorIndex(actor: string): number {
+  let hash = 0
+  for (const character of actor.toLocaleLowerCase('ru-RU')) {
+    hash = (hash * 31 + character.charCodeAt(0)) | 0
+  }
+  return Math.abs(hash % 6)
+}
+
 /** Понятные подписи для частых событий; незнакомый тип показывается как есть. */
 const HIVE_LOG_LABELS: Record<string, string> = {
   'task.started': 'Задача запущена',
@@ -4487,7 +4515,7 @@ export function HiveDashboard({
               </button>
             ))}
           </div>
-          <div className="hive-work-panel__body" hidden={hivePanel !== 'summary'}>
+          <div className="hive-work-panel__body hive-work-panel__body--summary" hidden={hivePanel !== 'summary'}>
             <section className="hive-summary-card" aria-label={translate('Сводка работы Улья')}>
               <div className="hive-summary-card__heading">
                 <div>
@@ -4575,45 +4603,52 @@ export function HiveDashboard({
                   </section>
                 </>
               ) : (
-                <p className="hive-summary-card__empty">
-                  {selectedHiveProject
-                    ? connected ? translate('Сводка загружается или за период ещё нет задач.') : translate('Ожидается подключение Core.')
-                    : translate('Зарегистрируй проект, чтобы увидеть его сводку.')}
-                </p>
+                <div className="hive-summary-card__empty-state">
+                  <span className="hive-summary-card__empty-mark" aria-hidden="true">
+                    <UiIcon name="activity" size={22} />
+                  </span>
+                  <p className="hive-summary-card__empty">
+                    {selectedHiveProject
+                      ? connected ? translate('Сводка загружается или за период ещё нет задач.') : translate('Ожидается подключение Core.')
+                      : translate('Зарегистрируй проект, чтобы увидеть его сводку.')}
+                  </p>
+                </div>
               )}
             </section>
           </div>
-          <div className="hive-work-panel__body" hidden={hivePanel !== 'settings'}>
-            <label className="hive-settings-toggle" htmlFor="queen-autonomy-toggle">
-              <span>{translate('Автономность Королевы')}</span>
-              <input
-                id="queen-autonomy-toggle"
-                type="checkbox"
-                role="switch"
-                aria-label={translate('Автономность Королевы')}
-                checked={proactiveEvolutionEnabled}
-                disabled={!connected || proactiveEvolutionBusy}
-                onChange={(changeEvent) => void toggleProactiveEvolution(changeEvent.target.checked)}
-              />
-            </label>
-            <label className="hive-settings-toggle" htmlFor="hive-reasoning-effort-select">
-              <span>{translate('Уровень рассуждений')}</span>
-              <select
-                id="hive-reasoning-effort-select"
-                aria-label={translate('Уровень рассуждений Улья')}
-                value={hiveReasoningEffort}
-                disabled={!connected || hiveReasoningBusy}
-                onChange={(changeEvent) =>
-                  void changeHiveReasoningEffort(changeEvent.target.value as 'auto' | 'off' | 'low' | 'medium' | 'high')
-                }
-              >
-                <option value="auto">{translate('Авто')}</option>
-                <option value="off">{translate('Выкл')}</option>
-                <option value="low">{translate('Низкий')}</option>
-                <option value="medium">{translate('Средний')}</option>
-                <option value="high">{translate('Высокий')}</option>
-              </select>
-            </label>
+          <div className="hive-work-panel__body hive-work-panel__body--settings" hidden={hivePanel !== 'settings'}>
+            <div className="hive-settings-quick-controls">
+              <label className="hive-settings-toggle" htmlFor="queen-autonomy-toggle">
+                <span>{translate('Автономность Королевы')}</span>
+                <input
+                  id="queen-autonomy-toggle"
+                  type="checkbox"
+                  role="switch"
+                  aria-label={translate('Автономность Королевы')}
+                  checked={proactiveEvolutionEnabled}
+                  disabled={!connected || proactiveEvolutionBusy}
+                  onChange={(changeEvent) => void toggleProactiveEvolution(changeEvent.target.checked)}
+                />
+              </label>
+              <label className="hive-settings-toggle" htmlFor="hive-reasoning-effort-select">
+                <span>{translate('Уровень рассуждений')}</span>
+                <select
+                  id="hive-reasoning-effort-select"
+                  aria-label={translate('Уровень рассуждений Улья')}
+                  value={hiveReasoningEffort}
+                  disabled={!connected || hiveReasoningBusy}
+                  onChange={(changeEvent) =>
+                    void changeHiveReasoningEffort(changeEvent.target.value as 'auto' | 'off' | 'low' | 'medium' | 'high')
+                  }
+                >
+                  <option value="auto">{translate('Авто')}</option>
+                  <option value="off">{translate('Выкл')}</option>
+                  <option value="low">{translate('Низкий')}</option>
+                  <option value="medium">{translate('Средний')}</option>
+                  <option value="high">{translate('Высокий')}</option>
+                </select>
+              </label>
+            </div>
             <button type="button" className="hive-link-button" onClick={() => setHiveSettingsOpen(true)}>{translate('Все настройки Улья')}</button>
           </div>
           <section
@@ -4664,7 +4699,23 @@ export function HiveDashboard({
               <ol className="hive-activity-list">
                 {activity.map(({ entry, reads }) => (
                   <li key={entry.id} className={`hive-activity-row hive-activity-row--${entry.level}`}>
-                    <time>{entry.at}</time>
+                    <div className="hive-activity-row__meta">
+                      <span
+                        className="hive-activity-row__kind"
+                        title={HIVE_LOG_LABELS[entry.eventType] ?? entry.eventType}
+                        aria-hidden="true"
+                      >
+                        <UiIcon name={hiveActivityEventIcon(entry.eventType, entry.level)} size={13} />
+                      </span>
+                      <span
+                        className={`hive-activity-row__agent hive-activity-row__agent--${hiveAgentColorIndex(entry.actor)}`}
+                        title={entry.actor}
+                        aria-hidden="true"
+                      >
+                        {hiveAgentMonogram(entry.actor)}
+                      </span>
+                      <time>{entry.at}</time>
+                    </div>
                     {reads.length > 1 ? (
                       <details className="hive-activity-details">
                         <summary>{entry.actor} · {translate('Запросы на чтение файлов')} ×{reads.length}</summary>
