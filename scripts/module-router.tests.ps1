@@ -33,20 +33,34 @@ $coreWorkflow = Get-Content -LiteralPath (Join-Path $root '.github\workflows\cor
 if ($coreWorkflow -notmatch "crates/model-gateway/\*\*") { throw 'Core workflow does not watch the model-gateway crate.' }
 if ($coreWorkflow -notmatch "crates/permissions/\*\*") { throw 'Core workflow does not watch the permissions crate.' }
 if ($coreWorkflow -match 'crates/evohime-model-gateway|crates/evohime-permissions') { throw 'Core workflow contains stale crate paths.' }
-function Get-CoreJob([string]$job) {
+function Get-WorkflowJob([string]$workflow, [string]$job) {
     $pattern = '(?ms)^  ' + [regex]::Escape($job) + ':\r?\n(?<body>.*?)(?=^  [a-z][a-z0-9-]*:|\z)'
-    $match = [regex]::Match($coreWorkflow, $pattern)
-    if (-not $match.Success) { throw "core.yml has no job '$job'." }
+    $match = [regex]::Match($workflow, $pattern)
+    if (-not $match.Success) { throw "Workflow has no job '$job'." }
     return $match.Groups['body'].Value
 }
-$publishNeeds = [regex]::Match((Get-CoreJob 'publish'), '(?m)^    needs: \[([^\]]+)\]').Groups[1].Value -split ',\s*'
+function Get-PublishNeeds([string]$workflow) {
+    $publish = Get-WorkflowJob $workflow 'publish'
+    return [regex]::Match($publish, '(?m)^    needs: \[([^\]]+)\]').Groups[1].Value -split ',\s*'
+}
+$moduleTemplate = Get-Content -LiteralPath (Join-Path $root '.github\workflows\module-native.yml') -Raw
+$moduleNeeds = Get-PublishNeeds $moduleTemplate
+$moduleJobs = @{ test = 'cargo test --locked'; build = 'cargo build --locked --release'; lint = 'cargo clippy --locked' }
+foreach ($job in $moduleJobs.Keys) {
+    $body = Get-WorkflowJob $moduleTemplate $job
+    if ($body -match '(?m)^    needs:' -or -not $body.Contains($moduleJobs[$job])) {
+        throw "Native module job '$job' must run independently."
+    }
+    if ($moduleNeeds -notcontains $job) { throw "Native module publication must require '$job'." }
+}
+$publishNeeds = Get-PublishNeeds $coreWorkflow
 $testJobs = @{
     'core-unit' = 'Core unit tests'
     'core-integration' = 'Core integration tests'
     'core-support' = 'Support crate tests'
 }
 foreach ($job in $testJobs.Keys) {
-    $body = Get-CoreJob $job
+    $body = Get-WorkflowJob $coreWorkflow $job
     if ($body -match '(?m)^    needs:' -or -not $body.Contains("- name: $($testJobs[$job])")) {
         throw "Core tests must run independently in '$job'."
     }
