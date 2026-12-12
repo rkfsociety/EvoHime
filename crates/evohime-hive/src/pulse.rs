@@ -217,9 +217,7 @@ pub trait ProjectSurveyStore: Send + Sync {
     fn load(&self, workspace_path: &str) -> Result<Option<ProjectSurveyRecord>, String>;
 
     /// Loads the survey record for a registered `project_id`.
-    fn load_by_project(&self, project_id: &str) -> Result<Option<ProjectSurveyRecord>, String> {
-        self.load(project_id)
-    }
+    fn load_by_project(&self, project_id: &str) -> Result<Option<ProjectSurveyRecord>, String>;
 
     /// Builds and persists the approved city plan before accepting the survey.
     fn save(&self, record: &ProjectSurveyRecord) -> Result<(), String>;
@@ -251,6 +249,7 @@ pub trait ObservationProbe: Send + Sync {
     fn mark_initial_survey_dispatched(
         &self,
         _task_id: &str,
+        _project_id: &str,
         _project_root: Option<&str>,
         _fingerprint: Option<&str>,
     ) {
@@ -803,6 +802,14 @@ impl Inner {
                 local_interval
             }
             ObservationDecision::Survey => {
+                let Some(project_id) = report.active_project_id.as_deref() else {
+                    self.log(
+                        "warning",
+                        "hive.survey_missing_project_id",
+                        serde_json::json!({}),
+                    );
+                    return local_interval;
+                };
                 if !report.route_is_primary {
                     self.publish(
                         HIVE_OBSERVATION_WAITING_FOR_LIMITS,
@@ -828,6 +835,7 @@ impl Inner {
                         self.mark_llm_dispatched();
                         self.probe.mark_initial_survey_dispatched(
                             &task_id,
+                            project_id,
                             report.project_root.as_deref(),
                             report.project_fingerprint.as_deref(),
                         );
@@ -1320,7 +1328,7 @@ struct PendingEvolution {
 }
 
 struct CompletedSurvey {
-    project_id: Option<String>,
+    project_id: String,
     workspace: String,
     fingerprint: String,
     summary: String,
@@ -1354,6 +1362,15 @@ struct ObservationChildProjection {
     project_id: Option<String>,
 }
 
+const MAX_SURVEY_FAILURES: u32 = 3;
+
+#[derive(Default)]
+struct SurveyBackoff {
+    fingerprint: Option<String>,
+    failures: u32,
+    retry_at_ms: i64,
+}
+
 /// Production probe backed by the journal and the active route configuration.
 pub(crate) struct JournalObservationProbe {
     journal: Arc<dyn HiveJournalProvider>,
@@ -1367,7 +1384,7 @@ pub(crate) struct JournalObservationProbe {
     first_scan: AtomicBool,
     observation_cursor: std::sync::atomic::AtomicUsize,
     project_backoffs: std::sync::Mutex<HashMap<String, (u32, i64)>>,
-    survey_backoffs: std::sync::Mutex<HashMap<String, (u32, i64)>>,
+    survey_backoffs: std::sync::Mutex<HashMap<String, SurveyBackoff>>,
 }
 
 fn defer_project(backoffs: &mut HashMap<String, (u32, i64)>, key: &str, now_ms: i64) {
@@ -1424,28 +1441,40 @@ impl JournalObservationProbe {
         handled.insert(item_key.to_owned());
     }
 
-    fn defer_survey(&self, path: &str, now_ms: i64) {
+    fn defer_survey(&self, id: &str, fingerprint: Option<&str>, now_ms: i64) {
         let mut backoffs = self
             .survey_backoffs
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        defer_project(&mut backoffs, path, now_ms);
+        let state = backoffs.entry(id.to_owned()).or_default();
+        if state.fingerprint.as_deref() != fingerprint {
+            state.fingerprint = fingerprint.map(str::to_owned);
+            state.failures = 0;
+        }
+        state.failures = state.failures.saturating_add(1);
+        state.retry_at_ms = now_ms.saturating_add(60_000 * i64::from(state.failures));
+        if state.failures >= MAX_SURVEY_FAILURES {
+            tracing::warn!(
+                project_id = id,
+                "survey retries exhausted for current revision"
+            );
+        }
     }
 
     fn reconcile_pending_evolutions(
         &self,
         records: &[HiveEventRecord],
         now_ms: i64,
-    ) -> (Option<CompletedSurvey>, Option<String>) {
+    ) -> (Vec<CompletedSurvey>, Option<String>) {
         let mut pending = self
             .pending_evolutions
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if pending.is_empty() {
-            return (None, None);
+            return (Vec::new(), None);
         }
         let mut still_pending = Vec::with_capacity(pending.len());
-        let mut completed_survey = None;
+        let mut completed_surveys = Vec::new();
         let mut survey_rejection = None;
         for entry in pending.drain(..) {
             let outcome = evolution_task_outcome(records, &entry.task_id);
@@ -1455,18 +1484,20 @@ impl JournalObservationProbe {
                         let summary = survey_summary_for_task(records, &entry.task_id);
                         match check_survey_summary(&summary) {
                             Ok(()) => {
-                                if let (Some(workspace), Some(fingerprint)) =
-                                    (entry.workspace.clone(), entry.fingerprint.clone())
-                                {
-                                    completed_survey = Some(CompletedSurvey {
-                                        project_id: entry.project_id.clone(),
+                                if let (Some(project_id), Some(workspace), Some(fingerprint)) = (
+                                    entry.project_id.clone(),
+                                    entry.workspace.clone(),
+                                    entry.fingerprint.clone(),
+                                ) {
+                                    completed_surveys.push(CompletedSurvey {
+                                        project_id,
                                         workspace,
                                         fingerprint,
                                         summary,
                                     });
                                 } else {
-                                    if let Some(path) = entry.workspace.as_deref() {
-                                        self.defer_survey(path, now_ms);
+                                    if let Some(id) = entry.project_id.as_deref() {
+                                        self.defer_survey(id, entry.fingerprint.as_deref(), now_ms);
                                     }
                                     survey_rejection = Some(format!(
                                         "completed Survey {} has no workspace or fingerprint",
@@ -1475,8 +1506,8 @@ impl JournalObservationProbe {
                                 }
                             }
                             Err(reason) => {
-                                if let Some(path) = entry.workspace.as_deref() {
-                                    self.defer_survey(path, now_ms);
+                                if let Some(id) = entry.project_id.as_deref() {
+                                    self.defer_survey(id, entry.fingerprint.as_deref(), now_ms);
                                 }
                                 let summary_chars = summary.chars().count();
                                 let has_blueprint = summary.contains("<hive_city_blueprint>");
@@ -1501,13 +1532,14 @@ impl JournalObservationProbe {
                         for item in &entry.items {
                             self.record_handled_evolution(&item.item_key);
                         }
+                    } else if let Some(id) = entry.project_id.as_deref() {
+                        self.defer_survey(id, entry.fingerprint.as_deref(), now_ms);
                     }
-                    // A skipped survey is not a successful study; retry next cycle.
                 }
                 Some(EvolutionOutcome::Failed(details)) => {
                     if entry.kind == PendingEvolutionKind::Survey {
-                        if let Some(path) = entry.workspace.as_deref() {
-                            self.defer_survey(path, now_ms);
+                        if let Some(id) = entry.project_id.as_deref() {
+                            self.defer_survey(id, entry.fingerprint.as_deref(), now_ms);
                         }
                     }
                     if entry.kind == PendingEvolutionKind::Work {
@@ -1547,7 +1579,7 @@ impl JournalObservationProbe {
             }
         }
         *pending = still_pending;
-        (completed_survey, survey_rejection)
+        (completed_surveys, survey_rejection)
     }
 
     fn select_next_autonomous_project(
@@ -1576,7 +1608,7 @@ impl JournalObservationProbe {
             .project_backoffs
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let surveys = self
+        let mut surveys = self
             .survey_backoffs
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1600,11 +1632,13 @@ impl JournalObservationProbe {
                 continue;
             }
             backoffs.remove(&project.project_id);
-            if surveys
-                .get(&project.path)
-                .is_some_and(|(_, until)| now_ms < *until)
-            {
-                continue;
+            if let Some(state) = surveys.get(&project.project_id) {
+                let fingerprint = compute_project_fingerprint(Path::new(&project.path));
+                if fingerprint.is_some() && fingerprint != state.fingerprint {
+                    surveys.remove(&project.project_id);
+                } else if state.failures >= MAX_SURVEY_FAILURES || now_ms < state.retry_at_ms {
+                    continue;
+                }
             }
             self.observation_cursor
                 .store((idx + 1) % len, std::sync::atomic::Ordering::Relaxed);
@@ -1800,6 +1834,7 @@ impl ObservationProbe for JournalObservationProbe {
     fn mark_initial_survey_dispatched(
         &self,
         task_id: &str,
+        project_id: &str,
         project_root: Option<&str>,
         fingerprint: Option<&str>,
     ) {
@@ -1813,7 +1848,7 @@ impl ObservationProbe for JournalObservationProbe {
         pending.push(PendingEvolution {
             task_id: task_id.to_owned(),
             kind: PendingEvolutionKind::Survey,
-            project_id: None,
+            project_id: Some(project_id.to_owned()),
             workspace: project_root.map(str::to_owned),
             fingerprint: fingerprint.map(str::to_owned),
             items: Vec::new(),
@@ -1927,24 +1962,23 @@ impl ObservationProbe for JournalObservationProbe {
                 &observation,
             );
             let in_flight = self.reconcile_pending_recoveries(&records);
-            let (completed_survey, mut survey_rejection) =
+            let (completed_surveys, mut survey_rejection) =
                 self.reconcile_pending_evolutions(&records, now_ms);
             let failed_workers = self.new_failures(&projections, &in_flight);
             let failed_worker_contexts =
                 build_failed_worker_contexts(&failed_workers, &projections, &records);
             // Apply persistence failures before selecting a project for this cycle.
-            if let Some(completed) = completed_survey {
+            for completed in completed_surveys {
                 if let Some(store) = self.survey_store.as_ref() {
-                    let resolved_id = completed
-                        .project_id
-                        .or_else(|| {
-                            settings
-                                .project_by_path(&completed.workspace)
-                                .map(|project| project.project_id.clone())
-                        })
-                        .unwrap_or_else(|| completed.workspace.clone());
+                    let Some(project) = settings.projects().iter().find(|project| {
+                        project.project_id == completed.project_id
+                            && project.path == completed.workspace
+                    }) else {
+                        survey_rejection = Some("survey project registration changed".to_owned());
+                        continue;
+                    };
                     let record = ProjectSurveyRecord {
-                        project_id: resolved_id,
+                        project_id: project.project_id.clone(),
                         workspace_path: completed.workspace,
                         fingerprint: completed.fingerprint,
                         summary: completed.summary,
@@ -1957,10 +1991,14 @@ impl ObservationProbe for JournalObservationProbe {
                             self.survey_backoffs
                                 .lock()
                                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                                .remove(&record.workspace_path);
+                                .remove(&record.project_id);
                         }
                         Err(error) => {
-                            self.defer_survey(&record.workspace_path, now_ms);
+                            self.defer_survey(
+                                &record.project_id,
+                                Some(&record.fingerprint),
+                                now_ms,
+                            );
                             survey_rejection =
                                 Some(format!("failed to persist durable project survey: {error}"));
                             tracing::warn!(
@@ -2002,20 +2040,10 @@ impl ObservationProbe for JournalObservationProbe {
             let project_fingerprint = project_root
                 .as_deref()
                 .and_then(|path| compute_project_fingerprint(Path::new(path)));
-            let survey_record = match (
-                self.survey_store.as_ref(),
-                active_project_id.as_deref(),
-                project_root.as_deref(),
-            ) {
-                (Some(store), Some(project_id), Some(path)) => store
-                    .load_by_project(project_id)
-                    .ok()
-                    .flatten()
-                    .or_else(|| store.load(path).ok().flatten()),
-                (Some(store), Some(project_id), None) => {
-                    store.load_by_project(project_id).ok().flatten()
-                }
-                (Some(store), None, Some(path)) => store.load(path).ok().flatten(),
+            // A missing record is a new registration. A read error must never
+            // start a paid Survey or fall through to a different registration.
+            let survey_record = match (&self.survey_store, active_project_id.as_deref()) {
+                (Some(store), Some(id)) => store.load_by_project(id)?,
                 _ => None,
             };
             let initial_survey_required = self.survey_store.is_some()
@@ -4012,7 +4040,7 @@ mod tests {
     }
 
     #[test]
-    fn survey_failure_defers_project_with_exponential_backoff() {
+    fn survey_retries_stop_after_three_failures_until_the_revision_changes() {
         let dir = tempfile::tempdir().expect("workspace");
         let path = dir.path().to_string_lossy().into_owned();
         let mut settings = HiveSettings::default();
@@ -4034,24 +4062,56 @@ mod tests {
             None,
             Arc::new(MockWorkspaceProvider::default()),
         );
-        for (id, now, delay) in [("first", 0, 60_000), ("second", 60_000, 120_000)] {
-            probe.mark_initial_survey_dispatched(id, Some(&path), Some("rev"));
-            journal.record_event(
-                "task.failed",
+        let project_id = &settings.projects()[0].project_id;
+        let fingerprint = compute_project_fingerprint(Path::new(&path));
+        for (id, now, delay) in [
+            ("first", 0, 60_000),
+            ("second", 60_000, 120_000),
+            ("third", 180_000, 240_000),
+        ] {
+            probe.mark_initial_survey_dispatched(
                 id,
-                serde_json::json!({
-                    "task_id": id, "error_code":"provider_unavailable", "http_status":503
-                }),
+                project_id,
+                Some(&path),
+                fingerprint.as_deref(),
             );
+            if id == "third" {
+                journal.record_event(
+                    "task.completed",
+                    id,
+                    serde_json::json!({
+                        "task_id": id, "TaskCompleted": {"task_id": id, "final_message": "SKIP"}
+                    }),
+                );
+            } else {
+                journal.record_event(
+                    "task.failed",
+                    id,
+                    serde_json::json!({
+                        "task_id": id, "error_code":"provider_unavailable", "http_status":503
+                    }),
+                );
+            }
             let _ =
                 probe.reconcile_pending_evolutions(&journal.events.lock().expect("events"), now);
             assert!(probe
                 .select_next_autonomous_project(&settings, now + delay - 1)
                 .is_none());
-            assert!(probe
-                .select_next_autonomous_project(&settings, now + delay)
-                .is_some());
+            assert_eq!(
+                probe
+                    .select_next_autonomous_project(&settings, now + delay)
+                    .is_some(),
+                id != "third"
+            );
         }
+        assert!(probe
+            .select_next_autonomous_project(&settings, i64::MAX)
+            .is_none());
+        std::fs::write(Path::new(&path).join("README.md"), "revision").expect("write revision");
+        init_git_repo_with_commit(Path::new(&path));
+        assert!(probe
+            .select_next_autonomous_project(&settings, 180_001)
+            .is_some());
     }
 
     #[tokio::test]
@@ -4061,6 +4121,11 @@ mod tests {
         std::fs::create_dir_all(repo_dir.join("docs")).expect("docs dir");
         std::fs::write(repo_dir.join("docs/architecture.md"), "# Architecture\n")
             .expect("write architecture");
+        std::fs::write(
+            repo_dir.join("docs/development-plan.md"),
+            "- [ ] Improve startup\n",
+        )
+        .expect("write roadmap");
         init_git_repo_with_commit(&repo_dir);
         let repo_path = repo_dir.to_string_lossy().into_owned();
 
@@ -4090,7 +4155,19 @@ mod tests {
         )
         .with_survey_store(store.clone());
 
+        store
+            .save(&ProjectSurveyRecord {
+                project_id: "previous-registration".into(),
+                workspace_path: settings.projects()[0].path.clone(),
+                fingerprint: "obsolete".into(),
+                summary: "obsolete survey".into(),
+                updated_at_ms: 1,
+                revision: 1,
+                archived: false,
+            })
+            .expect("save obsolete registration");
         let report = probe.observe().await.expect("observe");
+        assert!(report.survey_summary.is_none());
         assert!(report.initial_survey_required);
         assert_eq!(decide(&report, now_millis()), ObservationDecision::Survey);
         let fingerprint = report
@@ -4101,7 +4178,13 @@ mod tests {
 
         let long_summary = survey_summary.replace("Разрабатывать приложение", &"я".repeat(340));
         let survey_summary = long_summary.as_str();
-        probe.mark_initial_survey_dispatched("survey-task", Some(&repo_path), Some(&fingerprint));
+        let project_id = report.active_project_id.as_deref().expect("project ID");
+        probe.mark_initial_survey_dispatched(
+            "survey-task",
+            project_id,
+            report.project_root.as_deref(),
+            Some(&fingerprint),
+        );
         journal.record_event(
             "task.completed",
             "survey-task",
@@ -4126,6 +4209,7 @@ mod tests {
         }));
         rejecting_probe.mark_initial_survey_dispatched(
             "survey-task",
+            project_id,
             report.project_root.as_deref(),
             Some(&fingerprint),
         );
@@ -4137,8 +4221,18 @@ mod tests {
         let report = probe.observe().await.expect("observe after survey");
         assert!(!report.initial_survey_required);
         assert_eq!(report.survey_summary.as_deref(), Some(survey_summary));
+        assert_eq!(
+            decide(&report, now_millis()),
+            ObservationDecision::Evolve {
+                items: vec![RoadmapItem {
+                    file_path: "docs/development-plan.md".into(),
+                    line: 1,
+                    text: "Improve startup".into(),
+                }],
+            }
+        );
         let stored = store
-            .load(&repo_path)
+            .load_by_project(project_id)
             .expect("load survey")
             .expect("stored survey");
         assert_eq!(stored.summary, survey_summary);
@@ -4146,6 +4240,10 @@ mod tests {
 
         // A second unchanged cycle reuses the durable record instead of re-studying.
         let report = probe.observe().await.expect("observe unchanged project");
+        assert!(matches!(
+            decide(&report, now_millis()),
+            ObservationDecision::Evolve { .. }
+        ));
         assert!(!report.initial_survey_required);
         assert_eq!(report.survey_summary.as_deref(), Some(survey_summary));
 
@@ -4214,6 +4312,7 @@ mod tests {
             .expect("project fingerprint");
         probe.mark_initial_survey_dispatched(
             "survey-bad",
+            report.active_project_id.as_deref().expect("project ID"),
             report.project_root.as_deref(),
             Some(&fingerprint),
         );

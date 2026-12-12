@@ -2351,6 +2351,17 @@ impl ProjectSurveyStore for HoneycombRuntime {
             .map_err(|error| error.to_string())
     }
 
+    fn load_by_project(&self, project_id: &str) -> Result<Option<ProjectSurveyRecord>, String> {
+        let guard = self
+            .engine
+            .lock()
+            .map_err(|_| "hive_survey_store_lock_poisoned".to_owned())?;
+        guard
+            .database()
+            .load_project_survey_by_id(project_id)
+            .map_err(|error| error.to_string())
+    }
+
     fn save(&self, record: &ProjectSurveyRecord) -> Result<(), String> {
         let mut guard = self
             .engine
@@ -2916,6 +2927,57 @@ async fn run_observation_control_server(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn runtime_loads_only_the_registered_projects_survey() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let db = evohime_hive::honeycomb_db::HiveDatabase::open(&dir.path().join("hive.db"))
+            .expect("open db");
+        let path = dir.path().to_string_lossy().into_owned();
+        for (id, timestamp) in [("old", 1), ("current", 2)] {
+            db.save_project_survey(&ProjectSurveyRecord {
+                project_id: id.into(),
+                workspace_path: path.clone(),
+                fingerprint: id.into(),
+                summary: id.into(),
+                updated_at_ms: timestamp,
+                revision: 1,
+                archived: false,
+            })
+            .expect("save survey");
+        }
+        let engine =
+            evohime_hive::honeycomb_engine::HoneycombEngine::open(db, std::slice::from_ref(&path))
+                .expect("open engine");
+        let runtime = HoneycombRuntime {
+            engine: Arc::new(std::sync::Mutex::new(engine)),
+        };
+        assert_eq!(
+            runtime
+                .load_by_project("current")
+                .expect("read")
+                .expect("current")
+                .fingerprint,
+            "current"
+        );
+        assert_eq!(
+            runtime
+                .load_by_project("old")
+                .expect("read")
+                .expect("old")
+                .fingerprint,
+            "old"
+        );
+        assert!(runtime.load_by_project("new").expect("read").is_none());
+        assert_eq!(
+            runtime
+                .load(&path)
+                .expect("read path")
+                .expect("latest")
+                .project_id,
+            "current"
+        );
+    }
 
     #[test]
     fn survey_city_gate_requires_the_approved_modules_to_be_present() {

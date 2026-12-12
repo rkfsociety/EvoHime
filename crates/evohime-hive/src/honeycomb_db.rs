@@ -135,7 +135,7 @@ impl HiveDatabase {
         }
     }
 
-    /// Loads the durable non-archived survey record for one workspace path, if present.
+    /// Loads the most recently updated non-archived survey for a workspace path.
     pub fn load_project_survey(
         &self,
         workspace_path: &str,
@@ -144,6 +144,7 @@ impl HiveDatabase {
             "SELECT project_id, workspace_path, fingerprint, summary, updated_at_ms, revision, archived
              FROM hive_project_surveys
              WHERE workspace_path = ?1 AND archived = 0
+             ORDER BY updated_at_ms DESC, revision DESC, project_id
              LIMIT 1",
         )?;
         let mut rows = stmt.query_map([workspace_path], |row| {
@@ -236,43 +237,38 @@ impl HiveDatabase {
 
         let tx = self.conn.transaction()?;
         for record in rows {
-            if let Some(matched) = projects.iter().find(|project| {
-                project.project_id == record.project_id
-                    || evohime_hive_contract::settings::paths_refer_to_same_repo(
+            if let Some(project) = projects.iter().find(|p| p.project_id == record.project_id) {
+                if project.path != record.workspace_path {
+                    tx.execute(
+                        "UPDATE hive_project_surveys SET workspace_path = ?1 WHERE project_id = ?2",
+                        params![project.path, record.project_id],
+                    )?;
+                }
+                continue;
+            }
+            // Only schema v3 rows used a path as their key. A previous registration
+            // of the same checkout must never replace the current project's map.
+            let legacy_target = projects.iter().find(|project| {
+                record.project_id == record.workspace_path
+                    && evohime_hive_contract::settings::paths_refer_to_same_repo(
                         &project.path,
                         &record.workspace_path,
                     )
-            }) {
-                if record.project_id != matched.project_id
-                    || !evohime_hive_contract::settings::paths_refer_to_same_repo(
-                        &record.workspace_path,
-                        &matched.path,
-                    )
-                {
-                    tx.execute(
-                        "DELETE FROM hive_project_surveys WHERE project_id = ?1",
-                        [record.project_id.as_str()],
-                    )?;
-                    tx.execute(
-                        "INSERT OR REPLACE INTO hive_project_surveys (
-                            project_id, workspace_path, fingerprint, summary, updated_at_ms, revision, archived
-                         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 0)",
-                        params![
-                            matched.project_id.as_str(),
-                            matched.path.as_str(),
-                            record.fingerprint.as_str(),
-                            record.summary.as_str(),
-                            record.updated_at_ms,
-                            record.revision.min(i64::MAX as u64) as i64,
-                        ],
-                    )?;
-                }
-            } else {
+            });
+            if let Some(project) = legacy_target {
                 tx.execute(
-                    "UPDATE hive_project_surveys SET archived = 1 WHERE project_id = ?1",
-                    [record.project_id.as_str()],
+                    "UPDATE hive_project_surveys SET project_id = ?1, workspace_path = ?2
+                     WHERE project_id = ?3 AND NOT EXISTS (
+                         SELECT 1 FROM hive_project_surveys WHERE project_id = ?1
+                     )",
+                    params![project.project_id, project.path, record.project_id],
                 )?;
             }
+            // A successful rebind changed the key, so this only archives orphans.
+            tx.execute(
+                "UPDATE hive_project_surveys SET archived = 1 WHERE project_id = ?1",
+                [record.project_id.as_str()],
+            )?;
         }
         tx.commit()?;
         Ok(())
@@ -1253,6 +1249,42 @@ mod tests {
         assert_eq!(second.fingerprint, "commit-2:clean");
         assert_eq!(second.summary, "Обновлённый обзор проекта");
         assert_eq!(second.revision, 2);
+    }
+
+    #[test]
+    fn migration_never_overwrites_a_registered_survey_with_an_old_or_legacy_row() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut db = HiveDatabase::open(&dir.path().join("hive.db")).expect("open");
+        let path = dir.path().to_string_lossy().into_owned();
+        let project = evohime_hive_contract::settings::HiveProject {
+            project_id: "current".into(),
+            path: path.clone(),
+            name: "Current".into(),
+            permissions: Default::default(),
+        };
+        for id in ["current", "old", path.as_str()] {
+            db.save_project_survey(&ProjectSurveyRecord {
+                project_id: id.into(),
+                workspace_path: path.clone(),
+                fingerprint: id.into(),
+                summary: id.into(),
+                updated_at_ms: 1,
+                revision: 1,
+                archived: false,
+            })
+            .expect("save");
+        }
+        db.migrate_surveys_to_projects(&[project]).expect("migrate");
+        assert_eq!(
+            db.load_project_survey_by_id("current")
+                .expect("load")
+                .expect("current")
+                .fingerprint,
+            "current"
+        );
+        for id in ["old", path.as_str()] {
+            assert!(db.load_project_survey_by_id(id).expect("read").is_none());
+        }
     }
 
     #[test]
