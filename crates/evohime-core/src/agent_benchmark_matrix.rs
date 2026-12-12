@@ -186,26 +186,27 @@ impl LocalBenchmarkRuntime {
             agent_profile.id, challenge.objective
         );
         let agent = self.agent.as_ref().ok_or("real_tool_runtime_unavailable")?;
-        let execution = agent.run_once_with_cancellation(
-            task_id,
-            prompt,
-            workspace.clone(),
-            &events,
-            cancellation.clone(),
-            execution_context,
-        );
-        tokio::pin!(execution);
-        let timeout = tokio::time::sleep(Duration::from_millis(timeout_ms));
-        tokio::pin!(timeout);
-        let execution_result = tokio::select! {
-            result = &mut execution => result.map_err(|_| "real_tool_attempt_failed"),
-            _ = &mut timeout => {
-                cancellation.cancel();
-                let _ = (&mut execution).await;
-                Err("benchmark_timeout")
+        let execution_result = {
+            let execution = agent.run_once_with_cancellation(
+                task_id,
+                prompt,
+                workspace.clone(),
+                &events,
+                cancellation.clone(),
+                execution_context,
+            );
+            tokio::pin!(execution);
+            let timeout = tokio::time::sleep(Duration::from_millis(timeout_ms));
+            tokio::pin!(timeout);
+            tokio::select! {
+                result = &mut execution => result.map_err(|_| "real_tool_attempt_failed"),
+                _ = &mut timeout => {
+                    cancellation.cancel();
+                    let _ = execution.await;
+                    Err("benchmark_timeout")
+                }
             }
         };
-        drop(execution);
         drop(events);
         let (steps, prompt_tokens, completion_tokens) =
             drain.await.map_err(|_| "benchmark_event_drain_failed")?;

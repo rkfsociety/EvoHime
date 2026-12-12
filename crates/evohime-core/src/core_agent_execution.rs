@@ -4367,7 +4367,7 @@ impl ToolAgent {
                     );
                 }
                 if call.name == "mcp_call" {
-                    input = match resolve_model_mcp_input(self.tools.mcp_servers(), input) {
+                    input = match resolve_model_mcp_input(self.tools.mcp_servers(), input.clone()) {
                         Ok(value) => value,
                         Err(error) => {
                             if self.benchmark_attempt.is_some() {
