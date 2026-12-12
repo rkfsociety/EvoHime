@@ -586,10 +586,119 @@ fn split_survey(input: &serde_json::Value) -> Option<[serde_json::Value; 2]> {
     }))
 }
 
+// Role sessions are durable and shared by agents of the same specialty.
+// Only recent, complete exchanges with this named worker belong in its prompt.
+fn worker_history(history: &[ChatMessage], name: &str) -> Vec<ChatMessage> {
+    let prefix = format!("[Hive Agent: {name}]\n");
+    let mut pairs = history
+        .windows(2)
+        .rev()
+        .filter(|pair| {
+            pair[0].role == ChatRole::User
+                && pair[0].content.starts_with(&prefix)
+                && pair[1].role == ChatRole::Assistant
+        })
+        .take(2)
+        .collect::<Vec<_>>();
+    pairs.reverse();
+    pairs
+        .into_iter()
+        .flatten()
+        .map(|message| {
+            ChatMessage::text(
+                message.role,
+                super::execution::bounded_tool_output(&message.content, 3072),
+            )
+        })
+        .collect()
+}
+
+/// Scoped to one Queen run. Only successful tool outcomes supply evidence.
+#[derive(Debug, Default)]
+pub(super) struct HiveDelivery {
+    pub(super) state: tokio::sync::Mutex<HiveEvidence>,
+}
+
+#[derive(Debug, Default)]
+pub(super) struct HiveEvidence {
+    pub(super) observations: usize,
+    pub(super) overview: bool,
+    pub(super) content: bool,
+    pub(super) search: bool,
+    pub(super) mutated_by: Option<String>,
+    pub(super) revision: Option<String>,
+    pub(super) verified: bool,
+    pub(super) diff_checked: bool,
+    pub(super) committed_checks: Option<(bool, bool)>,
+}
+
+impl HiveEvidence {
+    pub(super) fn observe(&mut self, tool: &str) {
+        match tool {
+            "list_dir" | "glob" => self.overview = true,
+            "grep" => {
+                self.search = true;
+                self.content = true;
+            }
+            "read" | "read_many" | "sqlite_inspect" | "sqlite_schema" | "sqlite_query"
+            | "archive_read" => self.content = true,
+            _ => return,
+        }
+        self.observations += 1;
+    }
+
+    pub(super) fn record_check(
+        &mut self,
+        before: Option<String>,
+        after: Option<String>,
+        test: Option<bool>,
+        diff: Option<bool>,
+    ) {
+        self.reconcile(after);
+        if self.revision.is_none() || self.revision != before {
+            self.invalidate();
+            return;
+        }
+        if let Some(ok) = test {
+            self.verified = ok;
+        }
+        if let Some(ok) = diff {
+            self.diff_checked = ok;
+        }
+    }
+
+    pub(super) fn invalidate(&mut self) {
+        self.verified = false;
+        self.diff_checked = false;
+        self.revision = None;
+        self.committed_checks = None;
+    }
+
+    pub(super) fn reconcile(&mut self, revision: Option<String>) {
+        if revision.is_none() || revision != self.revision {
+            self.invalidate();
+        }
+        self.revision = revision;
+    }
+}
+
+impl HiveDelivery {
+    pub(super) async fn current(&self, root: &std::path::Path) -> (bool, bool) {
+        if self.state.lock().await.revision.is_none() {
+            return (false, false);
+        }
+        let revision = crate::agent_git_change_sets::verification_revision(root).await;
+        let mut state = self.state.lock().await;
+        state.reconcile(revision);
+        (state.verified, state.diff_checked)
+    }
+}
+
 /// Parameters for [`ToolAgent::execute_hive_delegate_agent`].
 #[derive(Clone)]
 pub(super) struct HiveDelegateRequest<'a> {
     pub context: &'a ToolContext,
+    pub delivery: &'a Arc<HiveDelivery>,
     pub parent_task_id: &'a str,
     pub project_root: Option<&'a std::path::Path>,
     pub project_id: Option<&'a str>,
@@ -703,6 +812,7 @@ impl ToolAgent {
         let HiveDelegateRequest {
             context,
             parent_task_id,
+            delivery,
             project_root,
             project_id,
             parent_binding,
@@ -755,7 +865,7 @@ impl ToolAgent {
         );
         let agent_history = match self.journal.as_ref() {
             Some(journal) => match journal.hive_agent_history(&agent_session_id).await {
-                Ok(history) => history,
+                Ok(history) => worker_history(&history, &display_name),
                 Err(error) => {
                     tracing::warn!(
                         error = %error,
@@ -794,6 +904,7 @@ impl ToolAgent {
             workflow_registry: Arc::clone(&self.workflow_registry),
             workflow_state: Arc::clone(&self.workflow_state),
             module_registry: self.module_registry.clone(),
+            hive_delivery: Some(Arc::clone(delivery)),
             hive_child_file_gate: Arc::clone(&child_file_gate),
             selection_cache: Arc::clone(&self.selection_cache),
             benchmark_attempt: None,
@@ -936,13 +1047,32 @@ impl ToolAgent {
                         ),
                     }
                 }
-                let researched = matches!(role.as_str(), "researcher" | "planner" | "architect");
-                let mutated = role == "implementer";
-                let verified = role == "tester";
-                let diff_checked = role == "tester";
+                let researched = {
+                    let state = delivery.state.lock().await;
+                    state.observations >= 3 && state.overview && state.content
+                };
+                let mutated = delivery.state.lock().await.mutated_by.as_deref()
+                    == Some(child_task_id.as_str());
+                let (verified, diff_checked) = if committed {
+                    delivery
+                        .state
+                        .lock()
+                        .await
+                        .committed_checks
+                        .unwrap_or_default()
+                } else if read_only {
+                    (false, false)
+                } else {
+                    delivery.current(&context.workspace_root).await
+                };
+                let commit = commit_head_after
+                    .as_deref()
+                    .filter(|_| committed)
+                    .unwrap_or("-");
+                let evidence = format!("Core: mutated={mutated}, verified={verified}, diff_checked={diff_checked}, commit={commit}");
                 Ok(ToolResult {
                     output: format!(
-                        "hive_delegate_agent ({display_name}, role={role}, status=accepted):\n{bounded}"
+                        "hive_delegate_agent ({display_name}, role={role}, status=accepted):\n{evidence}\n{bounded}"
                     ),
                     structured: serde_json::json!({
                         "role": role,
@@ -957,6 +1087,7 @@ impl ToolAgent {
                         "verified": verified,
                         "diff_checked": diff_checked,
                         "committed": committed,
+                        "commit_head": commit_head_after.filter(|_| committed),
                         "step_budget": max_steps,
                     }),
                 })
@@ -1223,6 +1354,44 @@ mod tests {
     }
 
     #[test]
+    fn hive_checks_require_success_on_a_stable_revision() {
+        let mut state = HiveEvidence::default();
+        let rev = || Some("snapshot".to_owned());
+        state.record_check(rev(), rev(), Some(true), None);
+        assert!(state.verified && !state.diff_checked);
+        state.record_check(rev(), rev(), None, Some(true));
+        assert!(state.verified && state.diff_checked);
+        state.record_check(rev(), rev(), Some(false), None);
+        assert!(!state.verified && state.diff_checked);
+        state.record_check(rev(), Some("changed".into()), Some(true), None);
+        assert!(!state.verified && !state.diff_checked);
+        state.record_check(None, None, Some(true), Some(true));
+        assert!(!state.verified && !state.diff_checked);
+        state.observe("git_commit");
+        assert_eq!(state.observations, 0);
+        for tool in ["list_dir", "grep", "read"] {
+            state.observe(tool);
+        }
+        assert!(state.overview && state.content && state.search);
+        assert_eq!(state.observations, 3);
+    }
+
+    #[test]
+    fn hive_checks_expire_on_change_or_missing_revision() {
+        let mut evidence = HiveEvidence::default();
+        evidence.reconcile(Some("a".into()));
+        evidence.verified = true;
+        evidence.diff_checked = true;
+        evidence.reconcile(Some("a".into()));
+        assert!(evidence.verified && evidence.diff_checked);
+        evidence.reconcile(Some("b".into()));
+        assert!(!evidence.verified && !evidence.diff_checked);
+        evidence.verified = true;
+        evidence.reconcile(None);
+        assert!(!evidence.verified);
+    }
+
+    #[test]
     fn git_head_detects_actual_child_commit_changes() {
         let repo = tempfile::tempdir().expect("temporary repo");
         let run_git = |args: &[&str]| {
@@ -1282,6 +1451,27 @@ mod tests {
 
         assert_eq!(agent.role_profile_ref.content_hash.len(), 64);
         assert!(persistent_agent_registry::validate_agent(&agent).is_ok());
+    }
+
+    #[test]
+    fn worker_history_is_bounded_and_excludes_peers_and_unfinished_turns() {
+        let mut history = Vec::new();
+        for name in ["A", "A", "B", "A"] {
+            history.push(ChatMessage::text(
+                ChatRole::User,
+                format!("[Hive Agent: {name}]\nrequest"),
+            ));
+            history.push(ChatMessage::text(ChatRole::Assistant, name.repeat(5000)));
+        }
+        history.push(ChatMessage::text(
+            ChatRole::User,
+            "[Hive Agent: A]\npending",
+        ));
+        let selected = worker_history(&history, "A");
+        assert_eq!(selected.len(), 4);
+        assert!(selected[1].content.starts_with('A'));
+        assert!(selected[3].content.len() < 4000);
+        assert!(worker_history(&history, "C").is_empty());
     }
 
     #[test]

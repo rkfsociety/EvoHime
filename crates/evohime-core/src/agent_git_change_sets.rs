@@ -932,6 +932,63 @@ fn validate_workspace_root(value: &str) -> Result<PathBuf, ChangeSetError> {
         .map_err(|_| ChangeSetError::InvalidWorkspace)
 }
 
+/// Exact Git state for reusing a check within one Hive task. Do not reuse
+/// evidence for ambiguous paths, nested repositories or unavailable Git data.
+pub(crate) async fn verification_revision(root: &Path) -> Option<String> {
+    let prefix = run_git(root, &["rev-parse", "--show-prefix"], None)
+        .await
+        .ok()?;
+    if !prefix.iter().all(u8::is_ascii_whitespace) {
+        return None;
+    }
+    let head = current_head(root).await.ok()??;
+    let status = run_git(
+        root,
+        &[
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--no-renames",
+            "--untracked-files=all",
+            "--ignore-submodules=none",
+        ],
+        None,
+    )
+    .await
+    .ok()?;
+    if status.len() > MAX_DIFF_SUMMARY_BYTES || status.split(|b| *b == 0).count() > MAX_PATHS + 1 {
+        return None;
+    }
+    let mut hashes = vec![head, sha256(&status)];
+    for entry in status.split(|b| *b == 0).filter(|e| !e.is_empty()) {
+        let path = std::str::from_utf8(entry.get(3..)?).ok()?;
+        validate_path(path).ok()?;
+        match std::fs::symlink_metadata(root.join(path)) {
+            Ok(meta) if meta.is_file() => hashes.push(hash_path(root, path).ok()?),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && entry[..2].contains(&b'D') => {
+                hashes.push("deleted".into())
+            }
+            _ => return None,
+        }
+    }
+    let index = run_git(
+        root,
+        &[
+            "diff",
+            "--cached",
+            "--raw",
+            "--no-abbrev",
+            "-z",
+            "--no-renames",
+        ],
+        None,
+    )
+    .await
+    .ok()?;
+    hashes.push(sha256(&index));
+    Some(sha256(hashes.join(":").as_bytes()))
+}
+
 async fn capture_snapshot(root: PathBuf, now_ms: i64) -> Result<GitSnapshot, ChangeSetError> {
     let top = run_git(&root, &["rev-parse", "--show-toplevel"], None).await?;
     let reported = PathBuf::from(String::from_utf8_lossy(&top).trim());
@@ -1272,6 +1329,25 @@ mod tests {
             build_candidate(&s, "я".repeat(MAX_MESSAGE_BYTES), 1),
             Err(ChangeSetError::LimitExceeded("message"))
         );
+    }
+
+    #[tokio::test]
+    async fn verification_tracks_untracked_contents_and_index() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        git(root, &["init"]).await;
+        git(root, &["config", "user.email", "test@example.invalid"]).await;
+        git(root, &["config", "user.name", "EvoHime Test"]).await;
+        git(root, &["commit", "--allow-empty", "-m", "initial"]).await;
+        let file = root.join("tests.txt");
+        std::fs::write(&file, "one").unwrap();
+        let first = verification_revision(root).await.unwrap();
+        assert_eq!(verification_revision(root).await.as_ref(), Some(&first));
+        std::fs::write(&file, "two").unwrap();
+        let second = verification_revision(root).await.unwrap();
+        assert_ne!(first, second);
+        git(root, &["add", "tests.txt"]).await;
+        assert_ne!(verification_revision(root).await.unwrap(), second);
     }
 
     #[tokio::test]

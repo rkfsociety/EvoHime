@@ -1176,6 +1176,7 @@ impl ToolAgent {
             workflow_registry: Arc::clone(&self.workflow_registry),
             workflow_state: Arc::clone(&self.workflow_state),
             module_registry: self.module_registry.clone(),
+            hive_delivery: self.hive_delivery.clone(),
             hive_child_file_gate: Arc::clone(&self.hive_child_file_gate),
             selection_cache: Arc::clone(&self.selection_cache),
             benchmark_attempt: self.benchmark_attempt.clone(),
@@ -1812,6 +1813,12 @@ impl ToolAgent {
         let task_id = task_id.into();
         let context_session_id = context_session_id.unwrap_or_else(|| task_id.clone());
         let prompt = prompt.into();
+        let pulse_task = hive_world
+            && task_id.starts_with(evohime_hive_contract::pulse_boundary::EVA_PULSE_TASK_PREFIX);
+        let pulse_queen = pulse_task
+            && is_hive_queen
+            && prompt.starts_with("Ты — Королева Ева. Ты работаешь в автономном режиме 24/7");
+        let hive_delivery = Arc::new(super::hive_delegation::HiveDelivery::default());
         let pulse_survey =
             is_hive_queen && super::hive_delegation::is_pulse_survey(&task_id, &prompt);
         let explicit_user_push_request = prompt_explicitly_requests_git_push(&prompt);
@@ -2016,7 +2023,8 @@ impl ToolAgent {
                 continue;
             }
             if is_hive_queen
-                && super::hive_delegation::queen_excluded_direct_tool(tool.name, pulse_survey)
+                && (super::hive_delegation::queen_excluded_direct_tool(tool.name, pulse_survey)
+                    || (pulse_queen && tool.name == "goal_create"))
             {
                 // Queen is a pure router/orchestrator and delegates workspace,
                 // shell, git and browser work to specialized child roles.
@@ -2109,7 +2117,15 @@ impl ToolAgent {
         };
         let router_mutation_intent = request_allows_mutation(&prompt);
         let mutation_intent = router_mutation_intent || mutation_authorized;
-        let mut delivery_requirements = DeliveryRequirements::from_prompt(&prompt);
+        // Role instructions are not requested deliverables.
+        let assignment = if hive_world && child_role.is_some() {
+            prompt
+                .split_once("[Hive Task]\n")
+                .map_or(prompt.as_str(), |(_, task)| task)
+        } else {
+            &prompt
+        };
+        let mut delivery_requirements = DeliveryRequirements::from_prompt(assignment);
         if automatic_git_push_enabled && delivery_requirements.mutation {
             delivery_requirements.commit = true;
             delivery_requirements.verification = true;
@@ -2192,7 +2208,10 @@ impl ToolAgent {
         // permission preflight can be appended here.
         let active_goal_id = active_goal_id_from_prompt(&prompt);
         let has_active_goal = active_goal_id.is_some();
+        // A Pulse delegate reports one step. Review the entire delivery once at
+        // the Queen boundary; explicit goal reviews and tool gates still apply.
         let delivery_review_required = self.journal.is_some()
+            && (!pulse_task || is_hive_queen || has_active_goal)
             && (has_active_goal
                 || delivery_requirements.research
                 || delivery_requirements.mutation
@@ -2223,7 +2242,7 @@ impl ToolAgent {
         {
             required_ids.extend_from_slice(&["mcp_discover", "mcp_call"]);
         }
-        if !has_active_goal {
+        if !has_active_goal && !pulse_queen {
             required_ids.push("goal_create");
         }
         required_ids.push("goal_verify");
@@ -2469,6 +2488,15 @@ impl ToolAgent {
                 ));
             }
         }
+        let inherited =
+            if let Some(delivery) = self.hive_delivery.as_ref().filter(|_| !read_only_subagent) {
+                delivery.current(&context.workspace_root).await
+            } else {
+                (false, false)
+            };
+        if inherited.0 || inherited.1 {
+            system_prompt.push_str(&format!("\nCore подтвердил для текущего состояния файлов: verified={}, diff_checked={}. Не повторяй уже выполненные проверки. Выполни дополнительные проверки, если поручение требует другого набора тестов.", inherited.0, inherited.1));
+        }
         if hive_world && is_hive_queen {
             if let Some(settings) = hive_settings_loaded.as_ref() {
                 let request_limits = settings.active_provider_config(false).limits;
@@ -2482,7 +2510,12 @@ impl ToolAgent {
                 ));
             }
         }
-        if hive_world && project_permission_session && is_hive_queen {
+        if pulse_queen
+            && !has_active_goal
+            && hive_git_push_policy == crate::hive_settings::HiveGitPushPolicy::AfterGoalCompletion
+        {
+            system_prompt.push_str("\nАвтономный цикл без активной цели чата. Не создавай цель и не инициируй публикацию по завершении цели. Заверши цикл отчётом о результате в worktree.");
+        } else if hive_world && project_permission_session && is_hive_queen {
             let policy_text = match hive_git_push_policy {
                 crate::hive_settings::HiveGitPushPolicy::Manual => {
                     "Режим публикации: только вручную. Не выполняй `git_push` автоматически, даже если инструкции файлов проекта требуют push; жди прямого запроса пользователя."
@@ -3000,8 +3033,7 @@ impl ToolAgent {
         let mut commit_done = false;
         let mut delivery_gate_repeats = 0u32;
         let mut last_delivery_missing: Option<Vec<&'static str>> = None;
-        let mut verification_test_passed = false;
-        let mut diff_check_passed = false;
+        let (mut verification_test_passed, mut diff_check_passed) = inherited;
         let mut research_observations = 0usize;
         let mut research_has_overview = false;
         let mut research_has_content = false;
@@ -4228,6 +4260,7 @@ impl ToolAgent {
                         .all(|(_, _, input)| super::hive_delegation::parallel_read_only(input))
                 {
                     let context_ref = &context;
+                    let delivery_ref = &hive_delivery;
                     let task_id_ref = &task_id;
                     let project_root_ref = hive_project_root.as_deref();
                     let project_id_ref = resolved_project_id.as_deref();
@@ -4255,6 +4288,7 @@ impl ToolAgent {
                                 .execute_hive_delegate_agent(
                                     super::hive_delegation::HiveDelegateRequest {
                                         context: context_ref,
+                                        delivery: delivery_ref,
                                         parent_task_id: task_id_ref,
                                         project_root: project_root_ref,
                                         project_id: project_id_ref,
@@ -4420,7 +4454,27 @@ impl ToolAgent {
                         &observed_file_revisions,
                     );
                 }
+                let check_revision = if self.hive_delivery.is_some()
+                    && matches!(
+                        call.name.as_str(),
+                        TOOL_BASH
+                            | "run_script"
+                            | "cargo_test"
+                            | "cargo_check"
+                            | "cargo_clippy"
+                            | "cargo_build"
+                            | "cargo_fmt"
+                    ) {
+                    crate::agent_git_change_sets::verification_revision(&context.workspace_root)
+                        .await
+                } else {
+                    None
+                };
                 let commit_block_message = if call.name == "git_commit" {
+                    if let Some(delivery) = &self.hive_delivery {
+                        (verification_test_passed, diff_check_passed) =
+                            delivery.current(&context.workspace_root).await;
+                    }
                     commit_block_reason(
                         delivery_requirements,
                         verification_test_passed,
@@ -4849,6 +4903,7 @@ impl ToolAgent {
                         } else {
                             let request = super::hive_delegation::HiveDelegateRequest {
                                 context: &context,
+                                delivery: &hive_delivery,
                                 parent_task_id: &task_id,
                                 project_root: hive_project_root.as_deref(),
                                 project_id: resolved_project_id.as_deref(),
@@ -5450,6 +5505,9 @@ impl ToolAgent {
                         )
                         .await;
                 }
+                if let Some(delivery) = self.hive_delivery.as_ref().filter(|_| outcome.ok) {
+                    delivery.state.lock().await.observe(&call.name);
+                }
                 if delivery_requirements.research && outcome.ok {
                     research_observations += 1;
                     research_has_overview |=
@@ -5472,10 +5530,11 @@ impl ToolAgent {
                         .and_then(serde_json::Value::as_bool)
                         == Some(true)
                     {
-                        research_observations += 1;
-                        research_has_overview = true;
-                        research_has_content = true;
-                        research_has_search = true;
+                        let evidence = hive_delivery.state.lock().await;
+                        research_observations = evidence.observations;
+                        research_has_overview = evidence.overview;
+                        research_has_content = evidence.content;
+                        research_has_search = evidence.search;
                     }
                     if structured
                         .get("mutated")
@@ -5483,20 +5542,22 @@ impl ToolAgent {
                         == Some(true)
                     {
                         mutation_done = true;
+                        verification_test_passed = false;
+                        diff_check_passed = false;
                     }
                     if structured
-                        .get("verified")
+                        .get("read_only")
                         .and_then(serde_json::Value::as_bool)
-                        == Some(true)
+                        == Some(false)
                     {
-                        verification_test_passed = true;
-                    }
-                    if structured
-                        .get("diff_checked")
-                        .and_then(serde_json::Value::as_bool)
-                        == Some(true)
-                    {
-                        diff_check_passed = true;
+                        verification_test_passed = structured
+                            .get("verified")
+                            .and_then(serde_json::Value::as_bool)
+                            == Some(true);
+                        diff_check_passed = structured
+                            .get("diff_checked")
+                            .and_then(serde_json::Value::as_bool)
+                            == Some(true);
                     }
                     if structured
                         .get("committed")
@@ -5541,7 +5602,13 @@ impl ToolAgent {
                         escalation_remaining.insert(call.name.clone(), 2);
                     }
                 }
-                let mutated = outcome.ok && DELIVERY_MUTATION_TOOLS.contains(&call.name.as_str());
+                let mutated = outcome.ok
+                    && (DELIVERY_MUTATION_TOOLS.contains(&call.name.as_str())
+                        || (self.hive_delivery.is_some()
+                            && matches!(
+                                call.name.as_str(),
+                                "file_move" | "file_copy" | "file_delete"
+                            )));
                 mutation_done |= mutated;
                 let committed = outcome.ok && call.name == DELIVERY_COMMIT_TOOL;
                 if mutated || committed {
@@ -5621,6 +5688,33 @@ impl ToolAgent {
                     }
                     if let Some(value) = actual_diff {
                         diff_check_passed = value;
+                    }
+                }
+                if let Some(delivery) = &self.hive_delivery {
+                    if mutated {
+                        let mut state = delivery.state.lock().await;
+                        state.mutated_by = Some(task_id.clone());
+                        state.invalidate();
+                        verification_test_passed = false;
+                        diff_check_passed = false;
+                    } else if commit_created {
+                        let mut state = delivery.state.lock().await;
+                        state.invalidate();
+                        state.committed_checks =
+                            Some((verification_test_passed, diff_check_passed));
+                    } else {
+                        let (test, diff) =
+                            classify_tool_verification(&call.name, &call.arguments, &outcome);
+                        if test.is_some() || diff.is_some() {
+                            let after = crate::agent_git_change_sets::verification_revision(
+                                &context.workspace_root,
+                            )
+                            .await;
+                            let mut state = delivery.state.lock().await;
+                            state.record_check(check_revision, after, test, diff);
+                            verification_test_passed = state.verified;
+                            diff_check_passed = state.diff_checked;
+                        }
                     }
                 }
                 let lightweight_verification_passed = diff_check_passed || commit_done;

@@ -930,6 +930,8 @@ pub struct ToolAgent {
     /// workflow-узлов (план 203.5). `None` означает деградацию: узлы с
     /// сервисной логикой честно помечаются unavailable-ошибкой.
     module_registry: Option<crate::module_registry::ModuleRegistry>,
+    /// Evidence shared only by delegates of the same Queen run.
+    hive_delivery: Option<Arc<hive_delegation::HiveDelivery>>,
     /// File-access pulse gate of the currently delegated Hive child agent.
     /// Empty when the run is not a Hive delegated child: file tools execute
     /// immediately. Bound by `hive_delegate_agent` before the child run.
@@ -1219,6 +1221,7 @@ impl ToolAgent {
             workflow_registry: Arc::clone(&self.workflow_registry),
             workflow_state: Arc::clone(&self.workflow_state),
             module_registry: self.module_registry.clone(),
+            hive_delivery: self.hive_delivery.clone(),
             hive_child_file_gate: Arc::clone(&self.hive_child_file_gate),
             selection_cache: Arc::clone(&self.selection_cache),
             benchmark_attempt: self.benchmark_attempt.clone(),
