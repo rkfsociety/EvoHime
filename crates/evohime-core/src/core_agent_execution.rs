@@ -6196,6 +6196,7 @@ mod tests {
         delivery_review_contract, delivery_review_messages,
         exempt_from_repeated_failure_escalation, file_gate_target, goal_criteria_review_messages,
         grant_session_plan_execution_permissions, hive_auto_push_due, hive_project_read_allowed,
+        grant_hive_auto_push_continuation, hive_auto_push_due_after_delivery_review,
         hive_project_tool_permission, inject_observed_expected_hash, is_tool_evidence_reference,
         model_tool_observation, observed_file_revision_for, parse_delivery_review,
         pending_delivery_step, pending_goal_criteria, planned_read_target,
