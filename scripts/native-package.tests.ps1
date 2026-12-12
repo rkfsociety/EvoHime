@@ -33,7 +33,10 @@ Set-Content -LiteralPath (Join-Path $packageRoot 'evohime-listener.exe') -Value 
 Set-Content -LiteralPath (Join-Path $packageRoot 'evohime-transaction.exe') -Value 'updater'
 Set-Content -LiteralPath (Join-Path $packageRoot 'evohime-updater.exe') -Value 'update-agent'
 Set-Content -LiteralPath (Join-Path $packageRoot 'evohime-verify.exe') -Value 'verifier'
-Set-Content -LiteralPath (Join-Path $packageRoot 'ui-bundle.zip') -Value 'ui-archive-fixture'
+$uiFixture = Join-Path $packageRoot 'index.html'
+Set-Content -LiteralPath $uiFixture -Value 'ui-archive-fixture'
+Compress-Archive -LiteralPath $uiFixture -DestinationPath (Join-Path $packageRoot 'ui-bundle.zip')
+Remove-Item -LiteralPath $uiFixture
 New-Item -ItemType Directory -Force -Path (Join-Path $packageRoot 'resources') | Out-Null
 Set-Content -LiteralPath (Join-Path $packageRoot 'resources\app.asar') -Value 'electron-shell-fixture'
 New-Item -ItemType Directory -Force -Path (Join-Path $packageRoot 'updater\resources') | Out-Null
@@ -55,6 +58,10 @@ if (Test-Path -LiteralPath (Join-Path $packageRoot 'EvoHimeUpdater.exe')) {
 $componentMarkerPath = Join-Path $packageRoot 'evohime.components.json'
 if (-not (Test-Path -LiteralPath $componentMarkerPath)) { throw 'component manifest was not written' }
 $componentMarker = Get-Content -LiteralPath $componentMarkerPath -Raw | ConvertFrom-Json
+$uiVersion = ($componentMarker.components | Where-Object id -eq 'ui-bundle').version
+if (-not (Test-Path -LiteralPath (Join-Path $packageRoot "ui-bundles\$uiVersion\index.html"))) {
+    throw 'Standalone package is missing the installed renderer'
+}
 if ($componentMarker.schema -ne 'evohime.component-manifest.v1') { throw 'component manifest schema mismatch' }
 if ($componentMarker.components.Count -ne 10) { throw 'component manifest inventory mismatch' }
 if ($componentMarker.components[0].sha256.Length -ne 64) { throw 'component manifest hash is missing' }
@@ -89,7 +96,7 @@ Set-Content -LiteralPath (Join-Path $electronInput 'updater\EvoHimeUpdater.exe')
 Set-Content -LiteralPath (Join-Path $electronInput 'updater\resources\app.asar') -Value 'electron-input-updater-asar'
 $inputPackage = Join-Path $PSScriptRoot '..\artifacts\native-input-package-test'
 New-Item -ItemType Directory -Force -Path $inputPackage | Out-Null
-Set-Content -LiteralPath (Join-Path $inputPackage 'ui-bundle.zip') -Value 'ui-input'
+Copy-Item -LiteralPath (Join-Path $packageRoot 'ui-bundle.zip') -Destination $inputPackage
 & (Join-Path $PSScriptRoot 'build-windows-native.ps1') -SkipBuild -NativeInputPath $nativeInput -ElectronInputPath $electronInput -OutputPath $inputPackage -Commit $commit | Out-Null
 if ((Get-Content -LiteralPath (Join-Path $inputPackage 'evohime-core.exe') -Raw).Trim() -ne 'native-input') { throw 'Native CI artifact was not reused.' }
 if ((Get-Content -LiteralPath (Join-Path $inputPackage 'resources\app.asar') -Raw).Trim() -ne 'electron-input-asar') { throw 'Electron CI artifact was not reused.' }

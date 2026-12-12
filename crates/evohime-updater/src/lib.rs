@@ -420,13 +420,6 @@ pub fn apply_component_set_staged(options: ComponentSetApply<'_>) -> io::Result<
     } else {
         UpdateTransaction::prepare_selected(install_dir, state_dir, native_selected)?
     };
-    if let Some(version) = ui_version {
-        transaction.record_ui(
-            install_dir.join("ui-bundles").join(version),
-            old_pointer.clone(),
-        )?;
-    }
-    let mut new_ui_target = None;
     let mut relaunched = None;
     let outcome = (|| {
         if shell_host {
@@ -448,6 +441,7 @@ pub fn apply_component_set_staged(options: ComponentSetApply<'_>) -> io::Result<
             let temporary = bundles.join(format!(".{version}.staging-{}", std::process::id()));
             let _ = fs::remove_dir_all(&temporary);
             copy_tree(&staging.join("ui-bundle"), &temporary)?;
+            transaction.record_ui(target.clone(), old_pointer)?;
             fs::rename(&temporary, &target)?;
             let active = install_dir.join("ui-active.json");
             let tmp = active.with_extension("json.tmp");
@@ -457,7 +451,6 @@ pub fn apply_component_set_staged(options: ComponentSetApply<'_>) -> io::Result<
                     .map_err(io::Error::other)?,
             )?;
             fs::rename(&tmp, &active)?;
-            new_ui_target = Some(target);
         }
         if let Some(executable) = relaunch {
             let mut command = Command::new(executable);
@@ -477,18 +470,6 @@ pub fn apply_component_set_staged(options: ComponentSetApply<'_>) -> io::Result<
         },
         Err(error) => {
             stop_relaunched_process(&mut relaunched);
-            if let Some(target) = new_ui_target {
-                let _ = fs::remove_dir_all(target);
-            }
-            let active = install_dir.join("ui-active.json");
-            match old_pointer {
-                Some(bytes) => {
-                    let _ = fs::write(&active, bytes);
-                }
-                None => {
-                    let _ = fs::remove_file(&active);
-                }
-            }
             rollback_after_failure(transaction, error)
         }
     }

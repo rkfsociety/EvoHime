@@ -640,6 +640,8 @@ fn bootstrap_transaction_accepts_missing_components_and_rolls_back_new_files() {
     let state = root.join("state");
     fs::create_dir_all(&install).unwrap();
     fs::write(install.join("user-data.txt"), "keep").unwrap();
+    let pointer = install.join("ui-active.json");
+    fs::write(&pointer, r#"{"version":"old"}"#).unwrap();
     fs::create_dir_all(&staging).unwrap();
     fs::write(staging.join("EvoHime.exe"), "new-shell").unwrap();
     let selected = vec!["EvoHime.exe".to_owned()];
@@ -657,6 +659,7 @@ fn bootstrap_transaction_accepts_missing_components_and_rolls_back_new_files() {
         health_file: None,
     })
     .expect_err("failed bootstrap must roll back");
+    assert_eq!(fs::read_to_string(pointer).unwrap(), r#"{"version":"old"}"#);
     assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
     assert!(!install.join("EvoHime.exe").exists());
     assert_eq!(

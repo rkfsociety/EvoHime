@@ -149,6 +149,14 @@ if (-not (Test-Path -LiteralPath $uiBundleArchive)) { throw "UI bundle archive �
 Write-NativePackageManifest -OutputPath (Join-Path $resolvedOutput 'evohime.manifest.json') -Manifest $manifest
 Write-ComponentManifest -OutputPath (Join-Path $resolvedOutput 'evohime.components.json') -PackageRoot $resolvedOutput -Commit $(if ($Commit) { $Commit } else { (& git -C $repoRoot rev-parse HEAD).Trim() }) -Version $(if ($Version) { $Version } else { '0.1.0' })
 
+# The standalone native package needs the same versioned renderer as the web installer.
+$components = Get-Content -LiteralPath (Join-Path $resolvedOutput 'evohime.components.json') -Raw | ConvertFrom-Json
+$uiVersion = ($components.components | Where-Object id -eq 'ui-bundle').version
+if ($uiVersion -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$') { throw 'Invalid UI version in component manifest' }
+$uiTarget = Join-Path $resolvedOutput "ui-bundles\$uiVersion"
+Expand-Archive -LiteralPath $uiBundleArchive -DestinationPath $uiTarget -Force
+if (-not (Test-Path -LiteralPath (Join-Path $uiTarget 'index.html') -PathType Leaf)) { throw 'Missing UI entry' }
+
 # Маркер сборки: установленный клиент по нему знает свой коммит и понимает,
 # отстал ли он от отслеживаемой ветки. Без маркера версия считается неизвестной
 # и клиент пересобирает себя при первом запуске.

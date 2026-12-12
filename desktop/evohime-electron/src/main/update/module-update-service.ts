@@ -4,6 +4,7 @@ import { join, win32 } from 'node:path'
 
 import { disabledUpdateStatus, initialUpdateSteps, type UpdateStatus } from '@shared/update'
 import { parsePercent } from '@shared/updater'
+import { readInstalledModules } from './installed-modules'
 
 export interface ModuleUpdaterStatus {
   readonly schema?: string
@@ -510,23 +511,6 @@ export class ModuleUpdateService {
       this.options.quitForApply?.()
     }
     return parsed
-  }
-}
-
-function readInstalledModules(installDirectory: string): Readonly<Record<string, string>> {
-  try {
-    const value = JSON.parse(readFileSync(join(installDirectory, 'evohime.components.json'), 'utf8')) as {
-      components?: Array<{ id?: unknown; version?: unknown }>
-    }
-    const result: Record<string, string> = {}
-    for (const component of value.components ?? []) {
-      if (typeof component.id === 'string' && typeof component.version === 'string') {
-        result[component.id] = component.version
-      }
-    }
-    return result
-  } catch {
-    return {}
   }
 }
 

@@ -1,13 +1,13 @@
 import { release } from 'node:os'
 import { join } from 'node:path'
 
-import { BrowserWindow, nativeTheme, screen, type TitleBarOverlay } from 'electron'
+import { app, BrowserWindow, dialog, nativeTheme, screen, type TitleBarOverlay } from 'electron'
 
 import type { AppLocale, AppTheme } from '../shared/api'
 import { attachContextMenu } from './context-menu'
 import { hardenWebContents, isProduction, type HardeningOptions } from './security'
-import { resourcePath } from './paths'
-import { resolveUiEntry } from './ui-bundle'
+import { dataDirectory, resourcePath } from './paths'
+import { pruneOldUiBundles, resolveUiEntry } from './ui-bundle'
 import type { WindowBounds, WindowState } from './window-state'
 
 /**
@@ -176,7 +176,7 @@ export function createMainWindow(options: WindowOptions): BrowserWindow {
     options.log('warn', 'shell.renderer_unresponsive', {})
   })
 
-  void loadRenderer(window)
+  void loadRenderer(window, options.log)
   return window
 }
 
@@ -192,17 +192,29 @@ function isWindowBoundsVisible(bounds: WindowBounds): boolean {
   })
 }
 
-export function loadRenderer(window: BrowserWindow): Promise<void> {
+export async function loadRenderer(window: BrowserWindow, log?: WindowOptions['log']): Promise<void> {
   const devServerUrl = process.env['ELECTRON_RENDERER_URL']
   if (!isProduction() && devServerUrl) {
     return window.loadURL(devServerUrl)
   }
-  const bundledRoot = join(__dirname, '..')
-  const installRoot = isProduction() ? join(process.resourcesPath, '..') : bundledRoot
-  return window.loadFile(resolveUiEntry({
-    root: installRoot,
-    fallback: join(bundledRoot, 'ui-bundle/index.html')
-  }))
+  if (!isProduction()) return window.loadFile(join(__dirname, '../ui-bundle/index.html'))
+  const root = join(process.resourcesPath, '..')
+  let entry: string
+  try {
+    const resolved = resolveUiEntry(root)
+    if (!resolved) throw new Error('Missing installed UI bundle')
+    entry = resolved
+    await window.loadFile(entry)
+  } catch (error) {
+    if (window.isDestroyed()) return
+    log?.('error', 'shell.ui_load_failed', { error })
+    dialog.showErrorBox('EvoHime', 'Не удалось открыть интерфейс. Запустите установщик Евы для восстановления.')
+    app.exit(1)
+    return
+  }
+  void pruneOldUiBundles(root, dataDirectory(), entry).catch((error: unknown) => {
+    log?.('warn', 'shell.ui_cleanup_failed', { error })
+  })
 }
 
 /** Focuses the existing window for the single-instance handoff. */
