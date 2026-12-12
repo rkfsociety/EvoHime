@@ -230,6 +230,7 @@ impl IpcBridge {
                     &database,
                     &request,
                     context.session_id.map(|id| id.to_string()),
+                    None,
                 );
                 drop(database);
                 gate.recheck_before_effect(
@@ -274,6 +275,7 @@ impl IpcBridge {
                             &database,
                             &request,
                             context.session_id.map(|id| id.to_string()),
+                            None,
                             execution_ledger::ActionState::Running,
                             execution_ledger::ExecutionEventBody::Observation {
                                 summary_digest: digest.clone(),
@@ -284,11 +286,18 @@ impl IpcBridge {
                             &database,
                             &request,
                             context.session_id.map(|id| id.to_string()),
+                            None,
                             execution_ledger::ActionState::Succeeded,
                             execution_ledger::ExecutionEventBody::ToolReceipt {
                                 receipt_action_id: request.action_id.to_string(),
                                 receipt_hash,
                             },
+                        );
+                        crate::receipt_trace::check_terminal_completion(
+                            database,
+                            &self.receipt_keys,
+                            &request.run_id,
+                            &request.action_id.to_string(),
                         );
                     }
                     Err(error) => {
@@ -310,6 +319,7 @@ impl IpcBridge {
                                 &database,
                                 &request,
                                 context.session_id.map(|id| id.to_string()),
+                                None,
                                 execution_ledger::ActionState::Failed,
                                 execution_ledger::ExecutionEventBody::TypedFailure {
                                     error_class: bounded_tool_error_code(error).to_string(),
@@ -563,7 +573,7 @@ impl IpcBridge {
                 &receipt_request.normalized_scope,
             )
             .map_err(|error| FrameError::Io(error.to_string()))?;
-            {
+            let effect_id = {
                 let mut database = self.journal.database().lock().await;
                 let signer = super::CoreReceiptSigner(Arc::clone(&self.receipt_keys));
                 let mut runtime = evohime_receipts::runtime::ReceiptRuntime::new(
@@ -585,6 +595,7 @@ impl IpcBridge {
                         record_ledger_tool_outcome(
                             &database,
                             &receipt_request,
+                            None,
                             None,
                             execution_ledger::ActionState::TimedOut,
                             execution_ledger::ExecutionEventBody::ApprovalDecision {
@@ -622,11 +633,12 @@ impl IpcBridge {
                         |_| true,
                     )
                     .map_err(|error| FrameError::Io(error.to_string()))?;
-                runtime
-                    .mark_started(action_id)
+                let effect_id = runtime
+                    .start_approved_terminal(action_id, approval_id)
                     .map_err(|error| FrameError::Io(error.to_string()))?;
-                record_ledger_tool_call(&database, &receipt_request, None);
-            }
+                record_ledger_tool_call(&database, &receipt_request, None, Some(effect_id));
+                effect_id
+            };
             match tools
                 .execute_after_durable_approval(&context, "bash", input, cancellation)
                 .await
@@ -652,6 +664,7 @@ impl IpcBridge {
                         &database,
                         &receipt_request,
                         None,
+                        Some(effect_id),
                         execution_ledger::ActionState::Running,
                         execution_ledger::ExecutionEventBody::Observation {
                             summary_digest: output_digest.clone(),
@@ -662,11 +675,18 @@ impl IpcBridge {
                         &database,
                         &receipt_request,
                         None,
+                        Some(effect_id),
                         execution_ledger::ActionState::Succeeded,
                         execution_ledger::ExecutionEventBody::ToolReceipt {
                             receipt_action_id: action_id.to_string(),
                             receipt_hash,
                         },
+                    );
+                    crate::receipt_trace::check_terminal_completion(
+                        database,
+                        &self.receipt_keys,
+                        &receipt_request.run_id,
+                        &receipt_request.action_id.to_string(),
                     );
                     result
                 }
@@ -688,6 +708,7 @@ impl IpcBridge {
                         &database,
                         &receipt_request,
                         None,
+                        Some(effect_id),
                         execution_ledger::ActionState::UnknownOutcome,
                         execution_ledger::ExecutionEventBody::TypedFailure {
                             error_class: "external_error".into(),

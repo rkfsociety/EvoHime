@@ -3670,7 +3670,12 @@ Workflow engine 0.0.14 and Core 0.0.000723 add retry and approval checks.
 CI pending for retry_requires_the_entire_ordered_chain_and_matching_approval,
 unknown_outcome_overrides_an_adapter_retry_hint and
 composite_run_and_node_ids_cannot_share_approval.
-No benchmark or external effect verdict is claimed.
+Pending CI for approved_terminal_effect_is_unique_and_reopening_cannot_reissue_it,
+run_effect_reconciliation_leaves_receipt_dispatch_to_its_owner and
+matrix_assigns_distinct_attempts_before_dispatch_even_when_seeds_repeat.
+The terminal linkage test also checks mismatched dispatch identities and
+corrupt receipt envelopes. No evidence of remote mutations or observed
+benchmark tool execution is claimed.
 
 No local Rust tests, build, lint or literal `git diff --check` ran in this
 execution: the runtime has no repository checkout and the public clone attempt

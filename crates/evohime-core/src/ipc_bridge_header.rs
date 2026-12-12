@@ -445,6 +445,7 @@ fn record_ledger_tool_call(
     database: &LocalDatabase,
     request: &evohime_receipts::runtime::ActionRequest,
     session_id: Option<String>,
+    effect_id: Option<uuid::Uuid>,
 ) {
     let event = execution_ledger::ExecutionEventV1 {
         schema_version: 1,
@@ -464,7 +465,7 @@ fn record_ledger_tool_call(
         workflow_run_id: None,
         node_id: None,
         attempt_id: Some(request.action_id.to_string()),
-        effect_id: None,
+        effect_id: effect_id.map(|id| id.to_string()),
         model_request_id: None,
         body: execution_ledger::ExecutionEventBody::ToolCall {
             tool_name: request.tool_name.clone(),
@@ -496,6 +497,7 @@ fn record_ledger_tool_outcome(
     database: &LocalDatabase,
     request: &evohime_receipts::runtime::ActionRequest,
     session_id: Option<String>,
+    effect_id: Option<uuid::Uuid>,
     state_after: execution_ledger::ActionState,
     body: execution_ledger::ExecutionEventBody,
 ) {
@@ -517,7 +519,7 @@ fn record_ledger_tool_outcome(
         workflow_run_id: None,
         node_id: None,
         attempt_id: Some(request.action_id.to_string()),
-        effect_id: None,
+        effect_id: effect_id.map(|id| id.to_string()),
         model_request_id: None,
         body,
         redaction: tool_request_redaction(request),
@@ -528,15 +530,6 @@ fn record_ledger_tool_outcome(
             action_id = %request.action_id,
             error = %error,
             "typed ledger event failed to publish"
-        );
-    } else if matches!(
-        event.body,
-        execution_ledger::ExecutionEventBody::ToolReceipt { .. }
-    ) {
-        crate::receipt_trace::check_terminal_completion(
-            database,
-            &request.run_id,
-            &request.action_id.to_string(),
         );
     }
 }

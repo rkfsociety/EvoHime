@@ -393,6 +393,69 @@ mod tests {
     }
 
     #[test]
+    fn matrix_assigns_distinct_attempts_before_dispatch_even_when_seeds_repeat() {
+        type Dispatch = (String, u32, u16, u64, String);
+        #[derive(Default)]
+        struct Recorder(std::cell::RefCell<Vec<Dispatch>>);
+        impl BenchmarkExecutor for Recorder {
+            fn execute_attempt(&self, context: BenchmarkAttemptContext<'_>) -> AttemptResult {
+                assert_eq!(context.mode, BenchmarkMode::Deterministic);
+                self.0.borrow_mut().push((
+                    context.run_id.to_owned(),
+                    context.attempt_id,
+                    context.number,
+                    context.seed,
+                    context.challenge.id.clone(),
+                ));
+                result(AttemptOutcome::Unavailable, 0, 0)
+            }
+
+            fn execute(
+                &self,
+                _: &BenchmarkChallenge,
+                _: &ModelProfile,
+                _: &AgentProfile,
+                _: u64,
+            ) -> AttemptResult {
+                panic!("run_matrix must pass the attempt context")
+            }
+        }
+        let mut benchmark = suite();
+        let mut another = benchmark.challenges[0].clone();
+        another.id = "other".into();
+        benchmark.challenges.push(another);
+        let executor = Recorder::default();
+        let policy = BenchmarkPolicy {
+            attempts: 2,
+            max_parallelism: 1,
+            seed: u64::MAX,
+            global_token_budget: None,
+            global_cost_budget_micros: None,
+            mode: BenchmarkMode::Deterministic,
+        };
+        for run in ["one", "two"] {
+            run_matrix(
+                &benchmark,
+                &policy,
+                run,
+                "commit",
+                &executor,
+                &BTreeMap::new(),
+            )
+            .unwrap();
+            assert_eq!(
+                executor.0.take(),
+                vec![
+                    (run.into(), 1, 1, u64::MAX, "c".into()),
+                    (run.into(), 2, 2, 0, "c".into()),
+                    (run.into(), 3, 1, u64::MAX, "other".into()),
+                    (run.into(), 4, 2, 0, "other".into()),
+                ]
+            );
+        }
+    }
+
+    #[test]
     fn matrix_runs_profiles_and_attempts_with_bounded_policy() {
         let report = run_matrix(
             &suite(),

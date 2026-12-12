@@ -74,6 +74,12 @@ typed `unavailable`. На каждую комбинацию считаются p
 classes и P50/P95/P99 latency/cost. Unknown, skipped и unavailable не считаются
 успешными и не продвигают baseline.
 
+В run_matrix исполнитель получает BenchmarkAttemptContext до вызова.
+Идентификатор попытки уникален в пределах запуска и назначается в порядке
+обхода матрицы. Номер внутри комбинации и seed могут повторяться.
+Исполнители без наблюдаемых действий сохраняют прежний путь оценки.
+Контекст попытки сам по себе не служит доказательством вызова инструмента.
+
 `benchmark_store` добавляет schema v42 с immutable suite/run/attempt/baseline
 metadata и idempotent keys. В report входят contract/suite/profile hashes,
 bounded metrics, comparison verdict и `redacted` status; raw prompt/output,
@@ -110,7 +116,11 @@ one SQLite snapshot ordered by ledger sequence for each successful standalone
 terminal receipt. ReceiptAttempt binds attempt_id to receipt_actions.action_id.
 A claimed approval (when required) must precede the call. Core checks the call
 fingerprint, observed result digest and signed post-action record before
-attaching its receipt ID as evidence. ExactCallDigests compares the ordered
+attaching its receipt ID as evidence. For an approved terminal call,
+terminal-receipt-v2 requires the same dispatch effect ID on the call,
+observation and receipt. The observed return becomes EffectCommitted only
+after the envelope hash, local signature and signed fields match. This
+attests the terminal dispatch and return, not changes in a remote system. ExactCallDigests compares the ordered
 canonical call fingerprints including tool and scope. Secret-marked chains
 are excluded. Evaluation emits diagnostic hashes and outcome only. Missing
 records prevent a fresh pass. Frozen snapshots are immutable in memory.

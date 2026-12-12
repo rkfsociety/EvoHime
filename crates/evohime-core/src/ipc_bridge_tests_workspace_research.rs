@@ -622,14 +622,26 @@ async fn approved_terminal_execute_links_ledger_receipt_to_signed_receipts_v1_in
     use evohime_service_contract::execution_trace_evaluation::{
         TraceAssertionRule, TraceEvaluationError, TraceEvaluationOutcome,
     };
-    let frozen = freeze_terminal_attempt(&database, &task_id, &receipt_action_id).unwrap();
+    let frozen = freeze_terminal_attempt(
+        &*database,
+        &bridge.receipt_keys,
+        &task_id,
+        &receipt_action_id,
+    )
+    .unwrap();
     let mut contract = terminal_contract();
     let report = frozen.evaluate(&contract).unwrap();
     assert_eq!(report.outcome, TraceEvaluationOutcome::Passed);
     assert_eq!(report, frozen.evaluate(&contract).unwrap());
     assert!(!serde_json::to_string(&report).unwrap().contains("git"));
     assert_eq!(
-        freeze_terminal_attempt(&database, "unrelated", &receipt_action_id).unwrap_err(),
+        freeze_terminal_attempt(
+            &*database,
+            &bridge.receipt_keys,
+            "unrelated",
+            &receipt_action_id
+        )
+        .unwrap_err(),
         TraceEvaluationError::IncompleteTrace
     );
     contract.assertions[0].rule = TraceAssertionRule::ExactCallDigests {
@@ -647,6 +659,74 @@ async fn approved_terminal_execute_links_ledger_receipt_to_signed_receipts_v1_in
         TraceEvaluationOutcome::Failed
     );
 
+    let connection = database.connection();
+    let effect: String = connection
+        .query_row(
+            "SELECT dispatch_effect_id FROM receipt_actions WHERE action_id=?1",
+            [&receipt_action_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_ne!(effect, receipt_action_id);
+    assert_eq!(receipt_event.effect_id.as_deref(), Some(effect.as_str()));
+    assert_eq!(
+        observation_event.effect_id.as_deref(),
+        Some(effect.as_str())
+    );
+    assert_eq!(report.assertions.len(), 3);
+
+    let capture = || {
+        freeze_terminal_attempt(
+            &*database,
+            &bridge.receipt_keys,
+            &task_id,
+            &receipt_action_id,
+        )
+    };
+    connection
+        .execute(
+            "UPDATE receipt_actions SET dispatch_effect_id=?1 WHERE action_id=?2",
+            [uuid::Uuid::now_v7().to_string(), receipt_action_id.clone()],
+        )
+        .unwrap();
+    assert_eq!(
+        capture().unwrap_err(),
+        TraceEvaluationError::InvalidEventShape
+    );
+    connection
+        .execute(
+            "UPDATE receipt_actions SET dispatch_effect_id=?1 WHERE action_id=?2",
+            [&effect, &receipt_action_id],
+        )
+        .unwrap();
+    let envelope: Vec<u8> = connection
+        .query_row(
+            "SELECT canonical_envelope FROM receipt_records WHERE receipt_hash=?1",
+            [&receipt_hash],
+            |row| row.get(0),
+        )
+        .unwrap();
+    connection
+        .execute(
+            "UPDATE receipt_records SET canonical_envelope=?1 WHERE receipt_hash=?2",
+            rusqlite::params![b"{}".as_slice(), receipt_hash],
+        )
+        .unwrap();
+    assert_eq!(
+        capture().unwrap_err(),
+        TraceEvaluationError::InvalidEventShape
+    );
+    connection
+        .execute(
+            "UPDATE receipt_records SET canonical_envelope=?1 WHERE receipt_hash=?2",
+            rusqlite::params![envelope, receipt_hash],
+        )
+        .unwrap();
+    assert_eq!(
+        capture().unwrap().evaluate(&terminal_contract()).unwrap(),
+        report
+    );
+
     // Loss of a decision must invalidate a fresh capture, never mutate a frozen one.
     database
         .connection()
@@ -656,7 +736,13 @@ async fn approved_terminal_execute_links_ledger_receipt_to_signed_receipts_v1_in
         )
         .unwrap();
     assert_eq!(
-        freeze_terminal_attempt(&database, &task_id, &receipt_action_id).unwrap_err(),
+        freeze_terminal_attempt(
+            &*database,
+            &bridge.receipt_keys,
+            &task_id,
+            &receipt_action_id
+        )
+        .unwrap_err(),
         TraceEvaluationError::ApprovalEffectOrderViolation
     );
     assert_eq!(report, frozen.evaluate(&terminal_contract()).unwrap());
@@ -2080,7 +2166,7 @@ async fn receipt_trace_partitions_interleaved_attempts_and_rejects_missing_recei
         let mut runtime = ReceiptRuntime::new(database.connection_mut(), &signer).unwrap();
         runtime.prepare(request.clone()).unwrap();
         runtime.mark_started(request.action_id).unwrap();
-        record_ledger_tool_call(&database, request, None);
+        record_ledger_tool_call(&database, request, None, None);
     }
     for request in requests.iter().rev() {
         let id = request.action_id.to_string();
@@ -2094,6 +2180,7 @@ async fn receipt_trace_partitions_interleaved_attempts_and_rejects_missing_recei
             &database,
             request,
             None,
+            None,
             execution_ledger::ActionState::Running,
             execution_ledger::ExecutionEventBody::Observation {
                 summary_digest: digest,
@@ -2101,12 +2188,13 @@ async fn receipt_trace_partitions_interleaved_attempts_and_rejects_missing_recei
             },
         );
         assert_eq!(
-            freeze_terminal_attempt(&database, &run_id, &id).unwrap_err(),
+            freeze_terminal_attempt(&*database, &signer.0, &run_id, &id).unwrap_err(),
             TraceEvaluationError::IncompleteTrace
         );
         record_ledger_tool_outcome(
             &database,
             request,
+            None,
             None,
             execution_ledger::ActionState::Succeeded,
             execution_ledger::ExecutionEventBody::ToolReceipt {
@@ -2114,7 +2202,7 @@ async fn receipt_trace_partitions_interleaved_attempts_and_rejects_missing_recei
                 receipt_hash,
             },
         );
-        let frozen = freeze_terminal_attempt(&database, &run_id, &id).unwrap();
+        let frozen = freeze_terminal_attempt(&*database, &signer.0, &run_id, &id).unwrap();
         let mut contract = terminal_contract();
         for candidate in &requests {
             let digest = evohime_receipts::runtime::canonical_call_hash(

@@ -231,6 +231,7 @@ pub fn install_schema(connection: &Connection) -> Result<(), RuntimeError> {
         ("receipt_actions", "parent_approval_ref", "TEXT"),
         ("receipt_actions", "legacy_approval_ref", "TEXT"),
         ("receipt_actions", "session_id", "TEXT"),
+        ("receipt_actions", "dispatch_effect_id", "TEXT"),
         ("receipt_actions", "snapshot_id", "TEXT"),
         ("receipt_actions", "snapshot_hash", "TEXT"),
         ("receipt_actions", "policy_version", "INTEGER"),
@@ -259,6 +260,10 @@ pub fn install_schema(connection: &Connection) -> Result<(), RuntimeError> {
             )?;
         }
     }
+    connection.execute_batch(
+        "CREATE UNIQUE INDEX IF NOT EXISTS idx_receipt_dispatch_effect
+         ON receipt_actions(dispatch_effect_id) WHERE dispatch_effect_id IS NOT NULL;",
+    )?;
     // SQLite cannot alter a CHECK constraint in place. Rebuild only the
     // legacy receipt table when it predates request_commit; all existing
     // signed action receipts are copied byte-for-byte.

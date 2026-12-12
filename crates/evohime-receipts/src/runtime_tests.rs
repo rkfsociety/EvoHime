@@ -1232,3 +1232,33 @@ fn request_commit_receipt_allows_provider_selected_model() {
             .unwrap();
     assert!(model.is_empty());
 }
+
+#[test]
+fn approved_terminal_effect_is_unique_and_reopening_cannot_reissue_it() {
+    let mut db = Connection::open_in_memory().unwrap();
+    let signer = TestSigner;
+    let mut req = request(PolicyDecision::ApprovalRequired);
+    req.tool_name = "bash".into();
+    req.policy_id = "permission:ShellExecute".into();
+    let id = req.action_id;
+    let mut runtime = ReceiptRuntime::new(&mut db, &signer).unwrap();
+    let PrepareOutcome::ApprovalRequired { approval_id, .. } =
+        runtime.prepare(req.clone()).unwrap()
+    else {
+        panic!("expected approval")
+    };
+    assert!(runtime.start_approved_terminal(id, approval_id).is_err());
+    runtime.grant_approval(approval_id).unwrap();
+    runtime.claim_approval(&req, approval_id).unwrap();
+    assert!(runtime.start_approved_terminal(id, Uuid::now_v7()).is_err());
+    let effect = runtime.start_approved_terminal(id, approval_id).unwrap();
+    assert_ne!(effect, id);
+    assert_ne!(effect, approval_id);
+    let runtime = ReceiptRuntime::new(&mut db, &signer).unwrap();
+    assert!(runtime.start_approved_terminal(id, approval_id).is_err());
+    let stored: (String, String, Option<String>) = db.query_row(
+        "SELECT dispatch_effect_id,dispatch_state,terminal_receipt_hash FROM receipt_actions WHERE action_id=?1",
+        [id.to_string()], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?)),
+    ).unwrap();
+    assert_eq!(stored, (effect.to_string(), "started".into(), None));
+}

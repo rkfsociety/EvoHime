@@ -1849,3 +1849,22 @@ fn workflow_dispatch_rejects_stale_duplicate_and_cross_node_links_atomically() {
         ]
     );
 }
+
+#[test]
+fn run_effect_reconciliation_leaves_receipt_dispatch_to_its_owner() {
+    let directory = tempfile::tempdir().unwrap();
+    let database = LocalDatabase::open(directory.path().join("events.db")).unwrap();
+    let mut event = sample_ledger_event(
+        "dispatch",
+        "run-1",
+        "action-1",
+        crate::execution_ledger::ActionState::Running,
+    );
+    event.run_scope = crate::execution_ledger::RunScope::ReceiptAttempt;
+    event.workflow_run_id = None;
+    event.node_id = None;
+    event.attempt_id = event.action_id.clone();
+    event.effect_id = Some(uuid::Uuid::now_v7().to_string());
+    database.append_ledger_event(&event).unwrap();
+    assert!(database.reconcile_ledger_on_startup().unwrap().is_empty());
+}

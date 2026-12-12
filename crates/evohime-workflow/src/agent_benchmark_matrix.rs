@@ -26,8 +26,40 @@ pub const MAX_ID_CHARS: usize = 128;
 /// Maximum free-text field length in Unicode scalar values.
 pub const MAX_TEXT_CHARS: usize = 16_384;
 
+/// Matrix-owned identity for one execution. A seed may repeat across profiles
+/// and is never an attempt identifier. Only the pair (run_id, attempt_id) is unique.
+#[derive(Debug, Clone, Copy)]
+pub struct BenchmarkAttemptContext<'a> {
+    /// Caller-supplied identity of the validated matrix run.
+    pub run_id: &'a str,
+    /// One-based ordinal across all combinations in this run.
+    pub attempt_id: u32,
+    /// One-based attempt number within the current profile combination.
+    pub number: u16,
+    /// Execution mode requested by the policy, not evidence of an observed call.
+    pub mode: BenchmarkMode,
+    /// Original repeatable execution seed.
+    pub seed: u64,
+    /// Challenge selected by the matrix.
+    pub challenge: &'a BenchmarkChallenge,
+    /// Model selected by the matrix.
+    pub model: &'a ModelProfile,
+    /// Agent selected by the matrix.
+    pub agent: &'a AgentProfile,
+}
+
 /// Executes one benchmark challenge without granting access to provider or tool registries.
 pub trait BenchmarkExecutor {
+    /// Receives identity before dispatch. Existing executors retain their digest-only behavior.
+    fn execute_attempt(&self, context: BenchmarkAttemptContext<'_>) -> AttemptResult {
+        self.execute(
+            context.challenge,
+            context.model,
+            context.agent,
+            context.seed,
+        )
+    }
+
     /// Runs one seeded attempt for the supplied challenge and profile pair.
     fn execute(
         &self,
@@ -162,13 +194,25 @@ pub fn run_matrix<E: BenchmarkExecutor>(
     }
     let mut metrics = BTreeMap::new();
     let mut comparisons = BTreeMap::new();
+    let mut attempt_id = 0_u32;
     for challenge in &suite.challenges {
         for model in &suite.model_profiles {
             for agent in &suite.agent_profiles {
                 let key = format!("{}:{}:{}", challenge.id, model.id, agent.id);
-                let attempts = (0..policy.attempts as u64)
-                    .map(|attempt| {
-                        executor.execute(challenge, model, agent, policy.seed.wrapping_add(attempt))
+                let attempts = (1..=policy.attempts)
+                    .map(|number| {
+                        // Matrix size is validated above before any dispatch.
+                        attempt_id += 1;
+                        executor.execute_attempt(BenchmarkAttemptContext {
+                            run_id,
+                            attempt_id,
+                            number,
+                            mode: policy.mode,
+                            seed: policy.seed.wrapping_add(u64::from(number - 1)),
+                            challenge,
+                            model,
+                            agent,
+                        })
                     })
                     .collect::<Vec<_>>();
                 let result = aggregate_attempts(&attempts);

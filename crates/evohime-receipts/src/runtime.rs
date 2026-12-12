@@ -529,8 +529,39 @@ impl<'a> ReceiptRuntime<'a> {
 
     /// Records that dispatch began for a prepared action.
     pub fn mark_started(&self, action_id: Uuid) -> Result<(), RuntimeError> {
+        self.start_dispatch(action_id, None)
+    }
+
+    /// Reserve the identity of an approved terminal dispatch in the same write
+    /// as its start marker. Only a later signed completion proves a return.
+    pub fn start_approved_terminal(
+        &self,
+        action_id: Uuid,
+        approval_id: Uuid,
+    ) -> Result<Uuid, RuntimeError> {
+        let effect_id = Uuid::now_v7();
+        self.start_dispatch(action_id, Some((approval_id, effect_id)))?;
+        Ok(effect_id)
+    }
+
+    fn start_dispatch(
+        &self,
+        action_id: Uuid,
+        protected: Option<(Uuid, Uuid)>,
+    ) -> Result<(), RuntimeError> {
         require_ready(self.connection)?;
-        let changed = self.connection.execute("UPDATE receipt_actions SET dispatch_state='started',tool_started_at_ms=?2 WHERE action_id=?1 AND state='prepared' AND dispatch_state='not_started'", params![action_id.to_string(), now_ms()])?;
+        let changed = self.connection.execute(
+            "UPDATE receipt_actions SET dispatch_state='started',tool_started_at_ms=?2,dispatch_effect_id=?3
+             WHERE action_id=?1 AND state='prepared' AND dispatch_state='not_started'
+               AND dispatch_effect_id IS NULL AND (?3 IS NULL OR (
+                   tool_name='bash' AND policy_decision='approval_required' AND approval_id=?4
+                   AND EXISTS (SELECT 1 FROM receipt_approval_intents i
+                     WHERE i.action_id=?1 AND i.approval_id=?4 AND i.state='claimed'
+                       AND i.call_hash=receipt_actions.tool_args_hash
+                       AND i.run_id=receipt_actions.run_id AND i.task_id=receipt_actions.task_id)))",
+            params![action_id.to_string(), now_ms(), protected.map(|(_, id)| id.to_string()),
+                protected.map(|(id, _)| id.to_string())],
+        )?;
         if changed != 1 {
             return Err(RuntimeError::Code("action_id_conflict"));
         }

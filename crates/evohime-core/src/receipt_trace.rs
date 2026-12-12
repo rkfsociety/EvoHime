@@ -7,6 +7,7 @@ use evohime_local_storage::{
     },
     LocalDatabase,
 };
+use evohime_receipts::key_lifecycle::{key_id, public_key_bytes, ReceiptKeyManager};
 use evohime_service_contract::execution_trace_evaluation::{
     evaluate_trace, ExecutionTrace, ExecutionTraceEvent, TraceAssertion, TraceAssertionRule,
     TraceEvaluationContract, TraceEvaluationError as Error, TraceEvaluationReport,
@@ -30,16 +31,78 @@ impl FrozenReceiptTrace {
 
 struct Completion {
     approval: Option<String>,
+    effect: Option<String>,
     args: String,
     result: String,
     receipt_hash: String,
     receipt_id: String,
 }
 
+impl Completion {
+    // Verify the receipt against the local signer history. This checks the
+    // individual signature, not the trust root of an exported chain.
+    fn verify(
+        &self,
+        keys: &ReceiptKeyManager,
+        run: &str,
+        action: &str,
+        bytes: &[u8],
+    ) -> Result<(), Error> {
+        let invalid = Error::InvalidEventShape;
+        let canonical = evohime_receipts::canonicalize_json(bytes).map_err(|_| invalid)?;
+        let envelope: evohime_receipts::Envelope =
+            serde_json::from_slice(&canonical).map_err(|_| invalid)?;
+        if canonical != bytes
+            || evohime_receipts::receipt_hash(&envelope).map_err(|_| invalid)? != self.receipt_hash
+        {
+            return Err(invalid);
+        }
+        let history = keys.load_history().map_err(|_| Error::IncompleteTrace)?;
+        let signer = history
+            .iter()
+            .find(|item| item.new_key_id == envelope.key_id)
+            .ok_or(Error::IncompleteTrace)?;
+        let public = public_key_bytes(&signer.new_public_key).map_err(|_| invalid)?;
+        if key_id(&public) != envelope.key_id {
+            return Err(invalid);
+        }
+        evohime_receipts::verify_runtime_signature(&envelope, &public).map_err(|_| invalid)?;
+        let payload = &envelope.payload;
+        for (field, expected) in [
+            ("receipt_id", self.receipt_id.as_str()),
+            ("action_id", action),
+            ("run_id", run),
+            ("task_id", run),
+            ("tool_name", "bash"),
+            ("receipt_kind", "post_action"),
+            ("action_status", "succeeded"),
+            ("tool_args_hash", self.args.as_str()),
+            ("result_hash", self.result.as_str()),
+            (
+                "policy_decision",
+                if self.approval.is_some() {
+                    "approval_required"
+                } else {
+                    "allow"
+                },
+            ),
+        ] {
+            if payload[field].as_str() != Some(expected) {
+                return Err(invalid);
+            }
+        }
+        if payload["approval_id"].as_str() != self.approval.as_deref() {
+            return Err(Error::ApprovalEffectOrderViolation);
+        }
+        Ok(())
+    }
+}
+
 /// Freeze a completed standalone terminal attempt in one SQLite read snapshot.
 /// Missing, interrupted, redacted or pruned chains are never eligible for a pass.
 pub fn freeze_terminal_attempt(
-    database: &LocalDatabase,
+    database: impl std::ops::Deref<Target = LocalDatabase>,
+    keys: &ReceiptKeyManager,
     run_id: &str,
     action_id: &str,
 ) -> Result<FrozenReceiptTrace, Error> {
@@ -48,7 +111,7 @@ pub fn freeze_terminal_attempt(
         "SELECT e.payload, e.event_id, e.event_type, e.state_after,
                 a.approval_id, a.tool_args_hash, a.result_hash, r.receipt_hash, r.receipt_id,
                 e.run_id=a.run_id AND e.task_id=a.task_id AND e.run_scope='receipt_attempt'
-                AND e.schema_version=1 AND e.effect_id IS NULL
+                AND e.schema_version=1, e.effect_id, a.dispatch_effect_id, r.canonical_envelope
          FROM events e JOIN receipt_actions a ON a.action_id=e.action_id
          JOIN receipt_records r ON r.action_id=a.action_id AND r.receipt_hash=a.terminal_receipt_hash
          WHERE a.run_id=?1 AND a.action_id=?2 AND a.tool_name='bash'
@@ -80,7 +143,7 @@ pub fn freeze_terminal_attempt(
             || event.body.kind_str() != row.get::<_, String>(2).map_err(unavailable)?
             || event.state_after.map(|s| s.as_str())
                 != Some(row.get::<_, String>(3).map_err(unavailable)?.as_str())
-            || event.effect_id.is_some()
+            || event.effect_id != row.get::<_, Option<String>>(10).map_err(unavailable)?
         {
             return Err(Error::InvalidEventShape);
         }
@@ -88,22 +151,27 @@ pub fn freeze_terminal_attempt(
             return Err(Error::IncompleteTrace);
         }
         if completion.is_none() {
-            completion = Some(Completion {
+            let completed = Completion {
+                effect: row.get(11).map_err(unavailable)?,
                 approval: row.get(4).map_err(unavailable)?,
                 args: row.get(5).map_err(unavailable)?,
                 result: row.get(6).map_err(unavailable)?,
                 receipt_hash: row.get(7).map_err(unavailable)?,
                 receipt_id: row.get(8).map_err(unavailable)?,
-            });
+            };
+            let envelope: Vec<u8> = row.get(12).map_err(unavailable)?;
+            completion = Some((completed, envelope));
         }
         chain.push(event);
     }
-    normalize(
-        run_id,
-        action_id,
-        &chain,
-        completion.ok_or(Error::IncompleteTrace)?,
-    )
+    // Production passes the journal guard by value. Release it and the read
+    // snapshot before accessing the key history or doing signature work.
+    drop(rows);
+    drop(statement);
+    drop(database);
+    let (completed, envelope) = completion.ok_or(Error::IncompleteTrace)?;
+    completed.verify(keys, run_id, action_id, &envelope)?;
+    normalize(run_id, action_id, &chain, completed)
 }
 
 fn normalize(
@@ -126,17 +194,18 @@ fn normalize(
         outcome: TraceEventOutcome::Succeeded,
     };
     let mut remaining = chain;
-    if let Some(id) = completed.approval {
+    if let Some(id) = &completed.approval {
         let Some((first, rest)) = chain.split_first() else {
             return Err(Error::IncompleteTrace);
         };
-        if first.state_after != Some(ActionState::Running)
-            || !matches!(&first.body, Body::ApprovalDecision { approval_intent_id, decision: ApprovalOutcome::Approved, .. } if approval_intent_id == &id)
+        if first.effect_id.is_some()
+            || first.state_after != Some(ActionState::Running)
+            || !matches!(&first.body, Body::ApprovalDecision { approval_intent_id, decision: ApprovalOutcome::Approved, .. } if approval_intent_id == id)
         {
             return Err(Error::ApprovalEffectOrderViolation);
         }
         events.push(ExecutionTraceEvent {
-            approval_id: Some(id),
+            approval_id: Some(id.clone()),
             ..marker(first, 1, Kind::ApprovalGranted)
         });
         remaining = rest;
@@ -182,7 +251,27 @@ fn normalize(
         args_digest: Some(completed.args),
         ..marker(call, events.len() as u64 + 1, Kind::ToolCall)
     });
-    // A signed receipt is evidence of dispatch completion. It is not a workflow effect ID.
+    // The observed return is the effect boundary. Only a linked successful
+    // signed receipt can establish it, never a start marker alone.
+    if remaining
+        .iter()
+        .any(|event| event.effect_id != completed.effect)
+    {
+        return Err(Error::InvalidEventShape);
+    }
+    match (completed.approval, completed.effect) {
+        (Some(approval), Some(effect))
+            if uuid::Uuid::parse_str(&effect).is_ok_and(|id| id.get_version_num() == 7) =>
+        {
+            events.push(ExecutionTraceEvent {
+                approval_id: Some(approval),
+                effect_id: Some(effect),
+                ..marker(observation, events.len() as u64 + 1, Kind::EffectCommitted)
+            });
+        }
+        (None, None) => {}
+        _ => return Err(Error::IncompleteTrace),
+    }
     events.push(ExecutionTraceEvent {
         evidence_refs: vec![completed.receipt_id],
         ..marker(receipt, events.len() as u64 + 1, Kind::EvidenceAttached)
@@ -202,7 +291,7 @@ pub(crate) fn terminal_contract() -> TraceEvaluationContract {
     TraceEvaluationContract {
         version: EVALUATION_CONTRACT_VERSION,
         trace_schema_version: TRACE_SCHEMA_VERSION,
-        contract_id: "terminal-receipt-v1".into(),
+        contract_id: "terminal-receipt-v2".into(),
         assertions: vec![
             TraceAssertion {
                 id: "terminal-call".into(),
@@ -214,13 +303,22 @@ pub(crate) fn terminal_contract() -> TraceEvaluationContract {
                 id: "signed-receipt".into(),
                 rule: TraceAssertionRule::RequiresEvidence,
             },
+            TraceAssertion {
+                id: "approval-before-dispatch".into(),
+                rule: TraceAssertionRule::ApprovalBeforeEffect,
+            },
         ],
     }
 }
 
 /// Diagnostic only. Receipt and permission owners already decided the outcome.
-pub(crate) fn check_terminal_completion(database: &LocalDatabase, run_id: &str, action_id: &str) {
-    match freeze_terminal_attempt(database, run_id, action_id)
+pub(crate) fn check_terminal_completion(
+    database: impl std::ops::Deref<Target = LocalDatabase>,
+    keys: &ReceiptKeyManager,
+    run_id: &str,
+    action_id: &str,
+) {
+    match freeze_terminal_attempt(database, keys, run_id, action_id)
         .and_then(|trace| trace.evaluate(&terminal_contract()))
     {
         Ok(report) => tracing::debug!(
