@@ -69,6 +69,14 @@ cache-hit counts in the append-only `context_ledger_usage` row, and the Hive
 budget projection prices the current UTC day with peak/off-peak tariffs. A
 missing cache-hit count is treated as a cache miss, never as a discount.
 
+Chat and Hive keep tool declarations in stable ID order and place fresh
+retrievals after conversation history. Scratchpad observations follow complete
+tool batches, before a pending user turn. For `gpt-*` and `openai/gpt-*` the
+gateway sends `prompt_cache_key` derived from the model and the first 4096
+bytes of system policy. A 400/422 naming this parameter disables the hint for
+that model on the provider instance and retries without it. This is routing
+affinity only; the provider determines hits. Missing usage is not a measured zero.
+
 DeepSeek also exposes an Anthropic-format endpoint at
 `https://api.deepseek.com/anthropic`. EvoHime currently talks to DeepSeek only
 through the OpenAI-compatible chat transport.

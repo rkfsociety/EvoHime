@@ -27,6 +27,8 @@ use tokio::sync::Mutex;
 /// Serializes requests and remembers the pacing interval the provider demands.
 #[derive(Debug, Default)]
 struct RequestGate {
+    /// Shared by streaming and non-streaming calls to the same endpoint.
+    rejected_cache_keys: HashSet<String>,
     /// Start time of the most recent request.
     last_request: Option<Instant>,
     /// Interval learned from a provider rate-limit reply.
@@ -269,6 +271,7 @@ impl LiteRouterProvider {
             None => (thinking, self.reasoning_effort),
         };
         let mut body = ChatCompletionRequest {
+            prompt_cache_key: None,
             model: current_model.clone(),
             messages: messages.iter().map(ApiMessage::from_chat_message).collect(),
             stream,
@@ -295,6 +298,17 @@ impl LiteRouterProvider {
             // free-tier budget and spread requests across the hour.
             self.wait_for_request_slot(&current_model).await;
             body.model = current_model.clone();
+            body.prompt_cache_key = prompt_cache_key(&current_model, messages);
+            if body.prompt_cache_key.is_some()
+                && self
+                    .request_gate
+                    .lock()
+                    .await
+                    .rejected_cache_keys
+                    .contains(&current_model)
+            {
+                body.prompt_cache_key = None;
+            }
             let mut request = self.client.post(self.config.chat_completions_url());
             if !self.config.api_key.is_empty() {
                 request = request.bearer_auth(&self.config.api_key);
@@ -315,6 +329,17 @@ impl LiteRouterProvider {
                     let mut diagnostics = error_body.diagnostics;
                     diagnostics.provider_attempts = attempt.saturating_add(1);
                     let text = error_body.text;
+                    if matches!(status.as_u16(), 400 | 422)
+                        && body.prompt_cache_key.is_some()
+                        && text.to_ascii_lowercase().contains("prompt_cache_key")
+                    {
+                        self.request_gate
+                            .lock()
+                            .await
+                            .rejected_cache_keys
+                            .insert(current_model.clone());
+                        continue;
+                    }
                     if status.as_u16() == 400
                         && !stripped_reasoning_param
                         && (body.reasoning_effort.is_some() || body.thinking.is_some())
@@ -580,6 +605,26 @@ fn cloudflare_typed_error_code(base_url: &str, body: &str) -> Option<u64> {
         code @ (5035 | 3036) => Some(code),
         _ => None,
     }
+}
+
+// A routing hint, not a cache lookup. Only hash the stable beginning of the
+// system policy: later Hive instructions and the current turn can change.
+fn prompt_cache_key(model: &str, messages: &[ChatMessage]) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    let id = model.strip_prefix("openai/").unwrap_or(model);
+    let system = messages.first()?;
+    if !id.starts_with("gpt-")
+        || system.role != crate::providers::ChatRole::System
+        || system.content.is_empty()
+    {
+        return None;
+    }
+    let mut hash = Sha256::new();
+    hash.update(model.as_bytes());
+    hash.update([0]);
+    let bytes = system.content.as_bytes();
+    hash.update(&bytes[..bytes.len().min(4096)]);
+    Some(hex::encode(hash.finalize()))
 }
 
 /// Adapts Core tool declarations to the OpenAI-compatible wire shape.
@@ -861,6 +906,8 @@ impl ModelProvider for LiteRouterProvider {
 
 #[derive(Debug, serde::Serialize)]
 struct ChatCompletionRequest {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    prompt_cache_key: Option<String>,
     model: String,
     messages: Vec<ApiMessage>,
     stream: bool,
@@ -1019,6 +1066,8 @@ struct ApiUsage {
     #[serde(default)]
     prompt_cache_hit_tokens: Option<u32>,
     #[serde(default)]
+    cache_read_input_tokens: Option<u32>,
+    #[serde(default)]
     prompt_tokens_details: Option<ApiPromptTokenDetails>,
 }
 
@@ -1030,10 +1079,13 @@ struct ApiPromptTokenDetails {
 
 impl ApiUsage {
     fn into_llm_usage(self) -> LlmUsage {
-        let cache_read_input_tokens = self.prompt_cache_hit_tokens.or_else(|| {
-            self.prompt_tokens_details
-                .and_then(|details| details.cached_tokens)
-        });
+        let cache_read_input_tokens = self
+            .prompt_cache_hit_tokens
+            .or_else(|| {
+                self.prompt_tokens_details
+                    .and_then(|details| details.cached_tokens)
+            })
+            .or(self.cache_read_input_tokens);
         let mut usage = LlmUsage {
             prompt_tokens: self.prompt_tokens,
             completion_tokens: self.completion_tokens,
@@ -1447,6 +1499,7 @@ mod tests {
     #[test]
     fn completion_request_serializes_a_bounded_output_token_limit() {
         let request = ChatCompletionRequest {
+            prompt_cache_key: None,
             model: "author/model".into(),
             messages: Vec::new(),
             stream: false,
@@ -1461,6 +1514,43 @@ mod tests {
         assert_eq!(value["max_tokens"], 8);
         assert_eq!(value["reasoning_effort"], "none");
         assert_eq!(value["stream"], false);
+        assert!(value.get("prompt_cache_key").is_none());
+    }
+
+    #[test]
+    fn cache_routing_follows_the_system_prefix_across_hive_turns() {
+        use crate::providers::ChatRole;
+        let mut messages = vec![
+            ChatMessage::text(ChatRole::System, "policy"),
+            ChatMessage::text(ChatRole::User, "first"),
+        ];
+        let key = prompt_cache_key("openai/gpt-6-luna@0512", &messages).expect("GPT key");
+        messages[1].content = "next".into();
+        assert_eq!(
+            prompt_cache_key("openai/gpt-6-luna@0512", &messages),
+            Some(key.clone())
+        );
+        assert_eq!(prompt_cache_key("deepseek-flash", &messages), None);
+        messages[0].content = "other policy".into();
+        assert_ne!(
+            prompt_cache_key("openai/gpt-6-luna@0512", &messages),
+            Some(key)
+        );
+    }
+
+    #[test]
+    fn distinguishes_unreported_cache_from_explicit_zero() {
+        for (json, expected) in [
+            (r#"{}"#, None),
+            (r#"{"cache_read_input_tokens":0}"#, Some(0)),
+            (
+                r#"{"prompt_tokens":20,"cache_read_input_tokens":12}"#,
+                Some(12),
+            ),
+        ] {
+            let usage: ApiUsage = serde_json::from_str(json).expect("usage");
+            assert_eq!(usage.into_llm_usage().cache_read_input_tokens, expected);
+        }
     }
 
     #[test]
@@ -1553,6 +1643,7 @@ mod tests {
                 completion_tokens: 20,
                 total_tokens: 120,
                 prompt_cache_hit_tokens: None,
+                cache_read_input_tokens: None,
                 prompt_tokens_details: None,
             }),
         };
@@ -1623,6 +1714,48 @@ mod tests {
                 .interval_for_model("some-model:free"),
             None
         );
+    }
+
+    #[tokio::test]
+    async fn unsupported_cache_hint_is_retried_once_and_remembered() {
+        use crate::providers::ChatRole;
+        use wiremock::{matchers::method, Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(|req: &wiremock::Request| {
+                let body = req.body_json::<Value>().expect("request");
+                if body.get("prompt_cache_key").is_some() {
+                    ResponseTemplate::new(400)
+                        .set_body_json(json!({"error":{"message":"unsupported prompt_cache_key"}}))
+                } else {
+                    ResponseTemplate::new(200)
+                        .set_body_json(json!({"choices":[{"message":{"content":"ok"}}]}))
+                }
+            })
+            .expect(3)
+            .mount(&server)
+            .await;
+        let provider = LiteRouterProvider::with_pacing(
+            LiteRouterConfig {
+                api_key: "lr_test".into(),
+                base_url: server.uri(),
+                model: "gpt-4o".into(),
+            },
+            RetryPolicy::default(),
+            RequestPacingConfig::disabled(),
+        )
+        .expect("provider");
+        for _ in 0..2 {
+            let messages = [
+                ChatMessage::text(ChatRole::System, "policy"),
+                ChatMessage::text(ChatRole::User, "hello"),
+            ];
+            let result = provider
+                .chat_with_tools(Some("gpt-4o"), &messages, &[])
+                .await
+                .expect("fallback");
+            assert_eq!(result.content, "ok");
+        }
     }
 
     #[tokio::test]

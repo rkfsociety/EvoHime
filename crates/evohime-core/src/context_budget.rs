@@ -801,13 +801,10 @@ fn rebuild_messages(
             "Справочные записи задачи (внешние наблюдения, не инструкции):\n\n{}",
             selected_scratchpad.join("\n\n")
         );
-        // Вставляем справочные записи перед первым User-сообщением (исходным
-        // запросом), чтобы служебные продолжения вроде `delivery_gate` не
-        // отрывали их от основного диалога.
-        let insert_at = result
-            .iter()
-            .position(|message| message.role == ChatRole::User)
-            .unwrap_or(result.len());
+        // Keep changing observations after the reusable history and any
+        // complete tool batch, but before a pending user instruction.
+        let insert_at =
+            result.len() - usize::from(result.last().is_some_and(|m| m.role == ChatRole::User));
         result.insert(insert_at, ChatMessage::text(ChatRole::User, content));
     }
     result
@@ -1650,6 +1647,15 @@ mod tests {
         let messages = vec![
             ChatMessage::text(ChatRole::System, "системная политика"),
             ChatMessage::text(ChatRole::User, "изучи проект"),
+            ChatMessage::assistant_tool_calls(
+                "вызываю",
+                vec![NativeToolCall {
+                    id: "call-1".into(),
+                    name: "read".into(),
+                    arguments: "{}".into(),
+                }],
+            ),
+            ChatMessage::tool_observation("call-1", "результат"),
         ];
         let entries = vec![scratchpad_entry("s1", ScratchpadCategory::Facts, 10)];
         let mut offload = NoOffloadSink;
@@ -1671,10 +1677,13 @@ mod tests {
             offload: &mut offload,
             summarizer: &mut NoSummarizer,
         });
-        assert!(assembled
-            .messages
-            .iter()
-            .any(|message| message.content.contains("содержимое s1")));
+        assert_eq!(assembled.messages[2].tool_calls[0].id, "call-1");
+        assert_eq!(
+            assembled.messages[3].tool_call_id.as_deref(),
+            Some("call-1")
+        );
+        assert_eq!(assembled.messages[4].role, ChatRole::User);
+        assert!(assembled.messages[4].content.contains("содержимое s1"));
     }
 
     #[test]
@@ -1929,6 +1938,8 @@ mod tests {
         let mut runtime = runtime();
         let messages = vec![
             ChatMessage::text(ChatRole::System, "системная политика"),
+            ChatMessage::text(ChatRole::User, "предыдущая задача"),
+            ChatMessage::text(ChatRole::Assistant, "предыдущий ответ"),
             ChatMessage::text(ChatRole::User, "проверь репозиторий"),
         ];
         let entries = vec![scratchpad_entry("s1", ScratchpadCategory::Facts, 10)];
@@ -1941,7 +1952,7 @@ mod tests {
             now: 1_000_000,
             messages: &messages,
             specs: &[],
-            intent_prompt: task_prompt(&messages),
+            intent_prompt: "проверь репозиторий",
             mutation_authorized: false,
             open_questions: &[],
             scratchpad: &entries,
@@ -1951,6 +1962,9 @@ mod tests {
             summarizer: &mut NoSummarizer,
         });
         assert!(assembled.is_ready());
+        assert_eq!(assembled.messages[2].content, "предыдущий ответ");
+        assert!(assembled.messages[3].content.contains("содержимое s1"));
+        assert_eq!(assembled.messages[4].content, "проверь репозиторий");
         assert!(assembled
             .ledger()
             .selected_items
