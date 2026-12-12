@@ -4337,6 +4337,9 @@ export function HiveDashboard({
                 ? `${translate('Агенты работают')} · ${workingAgentCount}`
                 : translate(paused ? 'Ожидает (лимиты)' : observationStatusLabel)}
             </span>
+            {workingAgentCount > 0 && !paused && !waitingApproval && observationStatus ? (
+              <span className="hive-toolbar__indicator">{translate(observationStatusLabel)}</span>
+            ) : null}
             <span className="hive-toolbar__workers" title={translate('Воркеры')}>
               <span>{workerSummaryLabel}</span> {translate('слотов')}
             </span>
