@@ -201,7 +201,7 @@ impl LocalBenchmarkRuntime {
             result = &mut execution => result.map_err(|_| "real_tool_attempt_failed"),
             _ = &mut timeout => {
                 cancellation.cancel();
-                let _ = execution.await;
+                let _ = (&mut execution).await;
                 Err("benchmark_timeout")
             }
         };
@@ -374,11 +374,7 @@ pub async fn run_local_model_matrix(
                                 "real_executor".into(),
                             ));
                         };
-                        let Some(contract) = fixture.contract.as_ref() else {
-                            return Err(BenchmarkValidationError::InvalidField(
-                                "trace_contract_missing".into(),
-                            ));
-                        };
+                        let contract = &fixture.contract;
                         match runtime
                             .execute_attempt(
                                 run_id,

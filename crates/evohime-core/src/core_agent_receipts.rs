@@ -631,7 +631,7 @@ impl ToolAgent {
             })
     }
 
-    async fn record_benchmark_dispatch_rejection(
+    pub(super) async fn record_benchmark_dispatch_rejection(
         &self,
         context: &ToolContext,
         tool_call_id: &str,

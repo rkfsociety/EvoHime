@@ -235,8 +235,6 @@ pub fn freeze_benchmark_attempt(
             .or_default()
             .push((sequence, event));
     }
-    drop(rows);
-    drop(statement);
     if actions.is_empty() {
         return Err(Error::IncompleteTrace);
     }
