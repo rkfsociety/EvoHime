@@ -851,10 +851,10 @@ describe('hive dashboard', () => {
     expect(screen.queryByText(/hive\.observation_status/)).toBeNull()
   })
 
-  it('shows zero task metrics when snapshot has no completed-task history', async () => {
+  it('shows active task count and average time from the snapshot', async () => {
     render(<HiveDashboard connection="connected" events={[event('hive_state.snapshot', snapshot())]} />)
     const activity = within(screen.getByRole('region', { name: 'Ход работы Королевы' }))
-    expect(activity.getByText('Задач в работе').parentElement?.querySelector('dd')?.textContent).toBe('0')
+    expect(activity.getByText('Задач в работе').parentElement?.querySelector('dd')?.textContent).toBe('3')
     expect(activity.getByText('Среднее время').parentElement?.querySelector('dd')?.textContent).toBe('0с')
   })
 
