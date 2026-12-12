@@ -167,6 +167,7 @@ button { font: inherit; }
 }
 
 .updater-content {
+  --updater-hero-width: clamp(248px, 28%, 312px);
   position: relative;
   display: flex;
   width: 100%;
@@ -181,9 +182,9 @@ button { font: inherit; }
 .updater-hero-column {
   position: relative;
   display: flex;
-  width: 28%;
+  width: var(--updater-hero-width);
   min-width: 248px;
-  max-width: 312px;
+  max-width: none;
   flex: 0 0 auto;
   flex-direction: column;
   overflow: hidden;
@@ -273,7 +274,7 @@ button { font: inherit; }
   gap: 10px;
   align-self: flex-start;
   width: 100%;
-  padding: 54px 16px 14px 6px;
+  padding: 54px 16px 68px 6px;
 }
 
 .updater-panel {
@@ -599,7 +600,7 @@ button { font: inherit; }
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  padding: 12px 14px;
+  padding: 14px 16px;
   border: 1px solid rgb(141 130 232 / 28%);
   border-radius: 16px;
   background: var(--glass);
@@ -650,8 +651,8 @@ button { font: inherit; }
   position: relative;
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  padding: 6px 10px;
+  gap: 4px;
+  padding: 9px 12px;
   border: 1px solid transparent;
   border-radius: 10px;
   transition: border-color 200ms ease, background-color 200ms ease, box-shadow 200ms ease;
@@ -835,14 +836,17 @@ button { font: inherit; }
 }
 
 .updater-steps {
-  position: relative;
+  position: absolute;
   z-index: 3;
   display: grid;
-  width: 100%;
+  right: 14px;
+  bottom: 0;
+  left: var(--updater-hero-width);
+  width: auto;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px;
+  gap: 12px;
   margin: 0;
-  padding: 10px 14px 16px;
+  padding: 10px 22px 16px;
   list-style: none;
   background: linear-gradient(180deg, transparent, var(--canvas) 38%);
 }
@@ -852,9 +856,11 @@ button { font: inherit; }
   display: flex;
   min-width: 0;
   align-items: center;
-  justify-content: center;
-  gap: 5px;
-  padding-bottom: 4px;
+  justify-content: flex-start;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  background: var(--glass);
   color: var(--secondary);
   font-size: 11px;
   font-weight: 500;

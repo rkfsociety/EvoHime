@@ -271,22 +271,23 @@ export function UpdaterApp(): React.JSX.Element {
             </div>
           </div>
 
-          <ol className="updater-steps" aria-label={translate("Этапы обновления")}>
-            {steps.map((step) => (
-              <li
-                key={step.id}
-                className={`updater-step updater-step--${step.state}`}
-                data-step-id={step.id}
-                data-step-state={step.state}
-              >
-                <span className="updater-step__icon" aria-hidden="true">
-                  <StepIcon id={step.id} state={step.state} />
-                </span>
-                <span className="updater-step__label">{translate(step.label)}</span>
-              </li>
-            ))}
-          </ol>
         </div>
+
+        <ol className="updater-steps" aria-label={translate("Этапы обновления")}>
+          {steps.map((step) => (
+            <li
+              key={step.id}
+              className={`updater-step updater-step--${step.state}`}
+              data-step-id={step.id}
+              data-step-state={step.state}
+            >
+              <span className="updater-step__icon" aria-hidden="true">
+                <StepIcon id={step.id} state={step.state} />
+              </span>
+              <span className="updater-step__label">{translate(step.label)}</span>
+            </li>
+          ))}
+        </ol>
 
         <div className="updater-right-column" ref={rightColumnRef}>
           <div className="updater-panel">
