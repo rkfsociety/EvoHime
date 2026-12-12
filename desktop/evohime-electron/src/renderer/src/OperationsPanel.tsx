@@ -1233,14 +1233,13 @@ function departmentView(departments: HiveStateView['departments']): readonly Dep
   return cards
 }
 
-const HIVE_INTERVALS = [1000, 2000, 5000, 10000] as const
+const HIVE_REFRESH_INTERVAL_MS = 2000
 const HIVE_PREFERENCE_KEY = 'evohime.hive.dashboard.v1'
 const QUEEN_TYPING_WATCHDOG_MS = 60_000
 
 const MAX_CLEARED_UI_IDS = 200
 
 interface HivePreference {
-  readonly intervalMs: number
   readonly clearedLogIds?: readonly string[]
   readonly clearedChatMessageIds?: readonly string[]
 }
@@ -1256,21 +1255,17 @@ function loadHivePreference(): HivePreference {
   try {
     const stored: unknown = JSON.parse(window.localStorage.getItem(HIVE_PREFERENCE_KEY) ?? 'null')
     if (stored === null || typeof stored !== 'object' || Array.isArray(stored)) {
-      return { intervalMs: 2000 }
+      return {}
     }
     const record = stored as Record<string, unknown>
-    const interval = typeof record['intervalMs'] === 'number' && (HIVE_INTERVALS as readonly number[]).includes(record['intervalMs'])
-      ? record['intervalMs']
-      : 2000
     const clearedLogIds = normalizeClearedIds(record['clearedLogIds'])
     const clearedChatMessageIds = normalizeClearedIds(record['clearedChatMessageIds'])
     return {
-      intervalMs: interval,
       ...(clearedLogIds ? { clearedLogIds } : {}),
       ...(clearedChatMessageIds ? { clearedChatMessageIds } : {})
     }
   } catch {
-    return { intervalMs: 2000 }
+    return {}
   }
 }
 
@@ -1847,37 +1842,6 @@ function formatHiveLogsForClipboard(
   }
   const suffix = '\n… (обрезано по лимиту буфера обмена)'
   return `${joined.slice(0, MAX_HIVE_LOGS_CLIPBOARD_CHARS - suffix.length)}${suffix}`
-}
-
-/** Круговой индикатор эффективности: только SVG, без сторонних библиотек. */
-function EfficiencyRing({ percent }: { readonly percent: number }): React.JSX.Element {
-  const bounded = Math.max(0, Math.min(100, Math.round(percent)))
-  const radius = 34
-  const circumference = 2 * Math.PI * radius
-  return (
-    <svg className="hive-ring" viewBox="0 0 88 88" role="img" aria-label={`${translate('Эффективность')} ${bounded}%`}>
-      <defs>
-        <linearGradient id="hive-ring-grad" x1="0%" y1="0%" x2="100%" y2="100%">
-          <stop offset="0%" stopColor="var(--hive-blue)" />
-          <stop offset="55%" stopColor="var(--hive-violet)" />
-          <stop offset="100%" stopColor="var(--hive-green)" />
-        </linearGradient>
-      </defs>
-      <circle className="hive-ring__track" cx="44" cy="44" r={radius} />
-      <circle
-        className="hive-ring__value"
-        cx="44"
-        cy="44"
-        r={radius}
-        stroke="url(#hive-ring-grad)"
-        strokeDasharray={circumference}
-        strokeDashoffset={circumference * (1 - bounded / 100)}
-        transform="rotate(-90 44 44)"
-      />
-      <text className="hive-ring__label" x="44" y="45" textAnchor="middle">{bounded}%</text>
-      <text className="hive-ring__sublabel" x="44" y="58" textAnchor="middle">{translate('Эффективность')}</text>
-    </svg>
-  )
 }
 
 function HiveSkeleton({ className = '' }: { readonly className?: string }): React.JSX.Element {
@@ -2902,14 +2866,14 @@ export function HiveDashboard({
       .catch(() => api.invoke('core.getHiveObservationStatus', {}).catch(() => undefined))
   }, [api])
 
-  // Snapshot polling is read-only and bounded by the chosen interval. The autonomous
-  // observation cycle runs independently inside Core/daemon.
+  // Snapshot polling uses a fixed read-only interval. Autonomous observation
+  // runs independently inside Core/daemon.
   useEffect(() => {
     if (!api || !connected) return
     requestSnapshot()
-    const timer = window.setInterval(requestSnapshot, preference.intervalMs)
+    const timer = window.setInterval(requestSnapshot, HIVE_REFRESH_INTERVAL_MS)
     return () => window.clearInterval(timer)
-  }, [api, connected, preference.intervalMs, requestSnapshot])
+  }, [api, connected, requestSnapshot])
 
   // Мир Улья (города/кластеры/dispatch-пульсы) синхронизируется дельтами
   // напрямую у evohime-hive-daemon: демонирующий клиент сам деградирует
@@ -2943,9 +2907,9 @@ export function HiveDashboard({
   useEffect(() => {
     if (!api || !connected) return
     requestProjectCityMap()
-    const timer = window.setInterval(requestProjectCityMap, preference.intervalMs)
+    const timer = window.setInterval(requestProjectCityMap, HIVE_REFRESH_INTERVAL_MS)
     return () => window.clearInterval(timer)
-  }, [api, connected, preference.intervalMs, requestProjectCityMap])
+  }, [api, connected, requestProjectCityMap])
   const cityMapInFlightRef = useRef(false)
   const requestCityMap = useCallback((): void => {
     if (!api || cityMapInFlightRef.current) return
@@ -3030,17 +2994,12 @@ export function HiveDashboard({
     }
   }, [])
 
-  const hasActiveHiveAgents = (hive?.activeAgents.length ?? 0) > 0
-  const cityMapPollIntervalMs = hasActiveHiveAgents
-    ? Math.min(preference.intervalMs, 500)
-    : preference.intervalMs
-
   useEffect(() => {
     if (!api || !connected) return
     requestCityMap()
-    const timer = window.setInterval(requestCityMap, cityMapPollIntervalMs)
+    const timer = window.setInterval(requestCityMap, HIVE_REFRESH_INTERVAL_MS)
     return () => window.clearInterval(timer)
-  }, [api, connected, cityMapPollIntervalMs, requestCityMap])
+  }, [api, connected, requestCityMap])
 
   useEffect(() => {
     if (!api) {
@@ -3299,11 +3258,6 @@ export function HiveDashboard({
       })
     }
   }, [api, onApprovalResolved, resolvingApprovalIds])
-
-  const updatePreference = useCallback((next: HivePreference): void => {
-    setPreference(next)
-    saveHivePreference(next)
-  }, [])
 
   const saveDailyBudget = useCallback(async (): Promise<void> => {
     if (!api) return
@@ -3977,7 +3931,6 @@ export function HiveDashboard({
   const departments = useMemo(() => departmentView(hive?.departments ?? []), [hive])
   const agentsOnline = hive?.metrics.totalAgentsOnline ?? 0
   const activeTasks = hive?.metrics.activeTasks ?? 0
-  const efficiency = hive?.metrics.efficiencyPercent ?? 0
   const hiveCapacity = Math.max(
     0,
     ...departments.map((department) => department.maxCapacity),
@@ -4393,21 +4346,6 @@ export function HiveDashboard({
                 {translate(HIVE_CONNECTION_LABELS[connection])}
               </span>
             ) : null}
-            <label className="hive-interval">
-              <span>{translate('Обновление')}</span>
-              <select
-                aria-label={translate('Интервал обновления')}
-                value={preference.intervalMs}
-                onChange={(changeEvent) => updatePreference({ ...preference, intervalMs: Number(changeEvent.target.value) })}
-              >
-                {HIVE_INTERVALS.map((value) => (
-                  <option key={value} value={value}>{value / 1000}с</option>
-                ))}
-              </select>
-            </label>
-            <button type="button" className="hive-console__refresh" onClick={requestSnapshot} disabled={!connected}>
-              {translate('Обновить сейчас')}
-            </button>
             <button
               type="button"
               className={`hive-settings-trigger hive-chat-icon-btn${hiveChatOpen ? ' is-active' : ''}`}
@@ -4539,33 +4477,9 @@ export function HiveDashboard({
             ))}
           </div>
           <div className="hive-work-panel__body" hidden={hivePanel !== 'summary'}>
-            <aside className="hive-hud-status" aria-label={translate('Метрики улья')}>
-              <div className="hive-panel__head">
-                <h2>{translate('Метрики улья')}</h2>
-                <span className="hive-hud-status__badge">{translate(paused ? 'Ожидает (лимиты)' : observationStatusLabel)}</span>
-              </div>
-              <div className="hive-metrics-summary">
-                <div className="hive-metrics">
-                  <EfficiencyRing percent={efficiency} />
-                </div>
-                <ul className="hive-stat-list">
-                  <li><span>{translate('Агентов онлайн')}</span><strong>{hiveLoading ? <HiveSkeleton className="hive-skeleton--number" /> : agentsOnline}</strong></li>
-                  <li><span>{translate('Задач в работе')}</span><strong>{hiveLoading ? <HiveSkeleton className="hive-skeleton--number" /> : activeTasks}</strong></li>
-                  <li>
-                    <span>{translate('Задач сегодня')}</span>
-                    <strong>{hiveLoading ? <HiveSkeleton className="hive-skeleton--number" /> : hive?.metrics.tasksToday ?? 0}</strong>
-                  </li>
-                  <li>
-                    <span>{translate('Среднее время')}</span>
-                    <strong>{hiveLoading ? <HiveSkeleton className="hive-skeleton--number" /> : averageTimeLabel}</strong>
-                  </li>
-                </ul>
-              </div>
-            </aside>
             <section className="hive-summary-card" aria-label={translate('Сводка работы Улья')}>
               <div className="hive-summary-card__heading">
                 <div>
-                  <span className="hive-summary-card__eyebrow">{translate('Сводка работы')}</span>
                   <strong>{selectedHiveProject?.name ?? translate('Проект не выбран')}</strong>
                 </div>
                 <span className="hive-summary-card__scope">{translate('по проекту')}</span>
@@ -4588,17 +4502,67 @@ export function HiveDashboard({
                 ))}
               </div>
               {periodSummary ? (
-                <div className="hive-summary-card__metrics">
-                  <div><strong>{periodSummary.tasks_started}</strong><span>{translate('Задач начато')}</span></div>
-                  <div><strong>{periodSummary.read_calls}</strong><span>{translate('Чтений и поисков')}</span></div>
-                  <div><strong>{periodSummary.file_write_calls}</strong><span>{translate('Попыток записи')}</span></div>
-                  <div><strong>{periodSummary.tasks_completed}</strong><span>{translate('Задач завершено')}</span></div>
-                  <div><strong>{periodSummary.tasks_failed}</strong><span>{translate('С ошибкой')}</span></div>
-                  <div><strong>{periodSummary.files_targeted}</strong><span>{translate('Целей записи')}</span></div>
-                  <div><strong>{periodSummary.successful_file_writes}</strong><span>{translate('Успешных записей')}</span></div>
-                  <div><strong>{periodSummary.delegated_agents}</strong><span>{translate('Подзадач агентам')}</span></div>
-                  <div><strong>{periodSummary.command_calls}</strong><span>{translate('Команд запущено')}</span></div>
-                </div>
+                <>
+                  <div className="hive-summary-card__metrics hive-summary-card__metrics--outcomes"
+                    role="group"
+                    aria-label={translate('Результаты за период')}
+                  >
+                    <div>
+                      <strong>{periodSummary.tasks_started}</strong>
+                      <span>{translate('Начато')}</span>
+                    </div>
+                    <div>
+                      <strong>{periodSummary.tasks_completed}</strong>
+                      <span>{translate('Завершено')}</span>
+                    </div>
+                    <div className="is-warning">
+                      <strong>{periodSummary.tasks_failed}</strong>
+                      <span>{translate('С ошибкой')}</span>
+                    </div>
+                  </div>
+                  <section className="hive-summary-group" aria-label={translate('Работа агентов')}>
+                    <h3>{translate('Работа агентов')}</h3>
+                    <div className="hive-summary-group__row">
+                      <div>
+                        <strong>{periodSummary.delegated_agents}</strong>
+                        <span>{translate('подзадач')}</span>
+                      </div>
+                      <div>
+                        <strong>{periodSummary.read_calls}</strong>
+                        <span>{translate('Чтений и поисков')}</span>
+                      </div>
+                      <div>
+                        <strong>{periodSummary.command_calls}</strong>
+                        <span>{translate('Команд запущено')}</span>
+                      </div>
+                    </div>
+                  </section>
+                  <section className="hive-summary-group" aria-label={translate('Запись файлов')}>
+                    <h3>{translate('Запись файлов')}</h3>
+                    <div className="hive-summary-group__row">
+                      <div>
+                        <strong>{periodSummary.file_write_calls}</strong>
+                        <span>{translate('Попыток записи')}</span>
+                      </div>
+                      <div>
+                        <strong>{periodSummary.files_targeted}</strong>
+                        <span>{translate('Целей записи')}</span>
+                      </div>
+                      <div>
+                        <strong>{periodSummary.successful_file_writes}</strong>
+                        <span>{translate('Успешных записей')}</span>
+                      </div>
+                    </div>
+                    <details className="hive-summary-card__details">
+                      <summary>{translate('Подробнее')}</summary>
+                      <p className="hive-summary-card__note">
+                        {hiveActivitySummary?.truncated
+                          ? translate('Журнал большой: показаны данные из последних записей.')
+                          : translate('Число файлов считается по целям вызовов записи; история до обновления может быть неполной.')}
+                      </p>
+                    </details>
+                  </section>
+                </>
               ) : (
                 <p className="hive-summary-card__empty">
                   {selectedHiveProject
@@ -4606,11 +4570,6 @@ export function HiveDashboard({
                     : translate('Зарегистрируй проект, чтобы увидеть его сводку.')}
                 </p>
               )}
-              <small className="hive-summary-card__note">
-                {hiveActivitySummary?.truncated
-                  ? translate('Журнал большой: показаны данные из последних записей.')
-                  : translate('Число файлов считается по целям вызовов записи; история до обновления может быть неполной.')}
-              </small>
             </section>
           </div>
           <div className="hive-work-panel__body" hidden={hivePanel !== 'settings'}>

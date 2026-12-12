@@ -462,6 +462,11 @@ describe('hive dashboard', () => {
     ]} />)
     await userEvent.click(screen.getByRole('button', { name: 'Сводка' }))
     const summary = await screen.findByRole('region', { name: 'Сводка работы Улья' })
+    const outcomes = within(summary).getByRole('group', { name: 'Результаты за период' })
+    expect(within(outcomes).getByText('Начато').parentElement?.textContent).toContain('1')
+    expect(within(outcomes).getByText('Завершено').parentElement?.textContent).toContain('0')
+    expect(within(summary).getByRole('region', { name: 'Работа агентов' })).toBeTruthy()
+    expect(within(summary).getByRole('region', { name: 'Запись файлов' })).toBeTruthy()
     expect(within(summary).getByText('Чтений и поисков').parentElement?.textContent).toContain('4')
     expect(within(summary).getByText('Попыток записи').parentElement?.textContent).toContain('2')
     await userEvent.click(within(summary).getByRole('button', { name: 'Неделя' }))
@@ -517,8 +522,9 @@ describe('hive dashboard', () => {
     expect(agents.querySelectorAll('.hive-agent__eq')).toHaveLength(2)
     expect(agents.textContent).not.toContain('Прогресс:')
     await userEvent.click(screen.getByRole('button', { name: 'Сводка' }))
-    expect(screen.getByRole('heading', { name: 'Метрики улья' })).toBeTruthy()
-    expect(screen.getAllByText('98%').length).toBeGreaterThan(0)
+    const summary = screen.getByRole('region', { name: 'Сводка работы Улья' })
+    expect(within(summary).queryByText('Агентов онлайн')).toBeNull()
+    expect(within(summary).queryByText('Метрики улья')).toBeNull()
     // Snapshot запрашивается у Core, а не берётся из мока.
     await waitFor(() => {
       expect(calls.some((call) => call.command === 'core.getHiveState')).toBe(true)
@@ -847,12 +853,9 @@ describe('hive dashboard', () => {
 
   it('shows zero task metrics when snapshot has no completed-task history', async () => {
     render(<HiveDashboard connection="connected" events={[event('hive_state.snapshot', snapshot())]} />)
-    await userEvent.click(screen.getByRole('button', { name: 'Сводка' }))
-    const metrics = within(screen.getByRole('complementary', { name: 'Метрики улья' }))
-    expect(await screen.findByText('Задач сегодня')).toBeTruthy()
-    const list = screen.getByText('Задач сегодня').closest('li')
-    expect(list?.querySelector('strong')?.textContent).toBe('0')
-    expect(metrics.getByText('Среднее время').closest('li')?.querySelector('strong')?.textContent).toBe('0с')
+    const activity = within(screen.getByRole('region', { name: 'Ход работы Королевы' }))
+    expect(activity.getByText('Задач в работе').parentElement?.querySelector('dd')?.textContent).toBe('0')
+    expect(activity.getByText('Среднее время').parentElement?.querySelector('dd')?.textContent).toBe('0с')
   })
 
   it('показывает спящую Королеву с точным моментом сброса лимита', async () => {
@@ -916,7 +919,7 @@ describe('hive dashboard', () => {
     expect((screen.getByText('Подробные логи').closest('details') as HTMLDetailsElement).open).toBe(false)
   })
 
-  it('сохраняет выбранный интервал обновления и показывает время получения событий', async () => {
+  it('скрывает управление фиксированным обновлением и показывает время событий', async () => {
     render(<HiveDashboard connection="connected" events={[
       hiveConversationPage('history', [
         { kind: 'task_completed', taskId: 'task-timestamp', payload: { status: 'completed' } }
@@ -924,9 +927,8 @@ describe('hive dashboard', () => {
       event('hive_state.snapshot', snapshot())
     ]} />)
 
-    const interval = screen.getByLabelText('Интервал обновления')
-    await userEvent.selectOptions(interval, '5000')
-    expect(JSON.parse(window.localStorage.getItem('evohime.hive.dashboard.v1') ?? '{}')).toMatchObject({ intervalMs: 5000 })
+    expect(screen.queryByLabelText('Интервал обновления')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Обновить сейчас' })).toBeNull()
     await waitFor(() => {
       expect(within(screen.getByLabelText('Ход работы Королевы')).getAllByText(/\d{2}:\d{2}:\d{2}/).length).toBeGreaterThan(0)
     })

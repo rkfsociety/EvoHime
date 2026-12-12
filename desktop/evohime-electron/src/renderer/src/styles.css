@@ -11528,3 +11528,138 @@ body {
     }
   }
 }
+
+/* Project summary gives task outcomes and groups tool activity by purpose. */
+.hive-work-panel .hive-summary-card {
+  gap: 16px;
+  padding: 4px 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+.hive-work-panel .hive-summary-card__heading strong {
+  font-size: 20px;
+}
+
+.hive-work-panel .hive-summary-card__scope {
+  align-self: center;
+}
+
+.hive-work-panel .hive-summary-card__periods button {
+  padding: 8px 5px;
+  font-size: 12px;
+}
+
+.hive-work-panel .hive-summary-card__metrics--outcomes {
+  gap: 10px;
+}
+
+.hive-work-panel .hive-summary-card__metrics--outcomes > div {
+  align-items: center;
+  min-height: 88px;
+  padding: 12px 8px;
+  text-align: center;
+}
+
+.hive-work-panel .hive-summary-card__metrics--outcomes strong {
+  font-size: 32px;
+  line-height: 1;
+}
+
+.hive-work-panel .hive-summary-card__metrics--outcomes span {
+  margin-top: 8px;
+  color: var(--hive-hud-fg);
+  font-size: 12px;
+  white-space: normal;
+}
+
+.hive-work-panel .hive-summary-card__metrics--outcomes .is-warning {
+  border-color: rgb(224 179 65 / 40%);
+  background: rgb(224 179 65 / 8%);
+}
+
+.hive-work-panel .hive-summary-card__metrics--outcomes .is-warning strong,
+.hive-work-panel .hive-summary-card__metrics--outcomes .is-warning span {
+  color: #e7b84d;
+}
+
+.hive-summary-group {
+  display: grid;
+  gap: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--hive-hud-border);
+}
+
+.hive-summary-group h3 {
+  margin: 0;
+  color: var(--hive-hud-fg);
+  font-size: 14px;
+  font-weight: 650;
+}
+
+.hive-summary-group__row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  padding: 9px 0;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: rgb(16 21 40 / 38%);
+}
+
+.hive-summary-group__row > div {
+  display: flex;
+  align-items: baseline;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+  padding: 0 6px;
+  text-align: center;
+}
+
+.hive-summary-group__row > div + div {
+  border-left: 1px solid var(--border);
+}
+
+.hive-summary-group__row strong {
+  color: var(--hive-hud-fg);
+  font-size: 16px;
+  font-variant-numeric: tabular-nums;
+}
+
+.hive-summary-group__row span {
+  color: var(--hive-hud-muted);
+  font-size: 11px;
+}
+
+.hive-summary-card__details {
+  color: var(--hive-hud-muted);
+  font-size: 11px;
+}
+
+.hive-summary-card__details summary {
+  padding: 7px 0 2px;
+  cursor: pointer;
+}
+
+.hive-summary-card__details .hive-summary-card__note {
+  padding: 4px 0;
+}
+
+@container (max-width: 580px) {
+  .hive-summary-group__row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .hive-summary-group__row > div {
+    justify-content: space-between;
+    padding: 6px 10px;
+    text-align: start;
+  }
+
+  .hive-summary-group__row > div + div {
+    border-top: 1px solid var(--border);
+    border-left: 0;
+  }
+}
