@@ -35,7 +35,7 @@ jobs:
           components: rustfmt
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: rust-windows-${{ runner.arch }}
+          shared-key: rust-windows-native-${{ inputs.module }}-build-${{ runner.arch }}
           cache-on-failure: true
       - name: Add Windows SDK resource compiler to PATH
         if: inputs.module == 'supervisor'
@@ -74,7 +74,7 @@ jobs:
           components: clippy
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: rust-windows-${{ runner.arch }}
+          shared-key: rust-windows-native-${{ inputs.module }}-lint-${{ runner.arch }}
           cache-on-failure: true
       - run: cargo clippy --locked -p ${{ inputs.package }} --all-targets -- -D warnings
 

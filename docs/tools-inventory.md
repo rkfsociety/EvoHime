@@ -1930,7 +1930,7 @@ jobs:
       - name: Cache Rust build
         uses: Swatinem/rust-cache@v2
         with:
-          shared-key: rust-linux-${{ runner.arch }}
+          shared-key: rust-linux-core-runtime-${{ runner.arch }}
           cache-on-failure: true
       - run: cargo fmt --all -- --check
       - run: cargo test --locked -p evohime-desktop-ipc

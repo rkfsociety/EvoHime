@@ -48,7 +48,7 @@ jobs:
       - name: Cache Rust build
         uses: Swatinem/rust-cache@v2
         with:
-          shared-key: rust-linux-${{ runner.arch }}
+          shared-key: rust-linux-core-runtime-${{ runner.arch }}
           cache-on-failure: true
       - run: cargo fmt --all -- --check
       - run: cargo test --locked -p evohime-desktop-ipc
@@ -86,7 +86,7 @@ jobs:
       - name: Cache Rust build
         uses: Swatinem/rust-cache@v2
         with:
-          shared-key: rust-windows-${{ runner.arch }}
+          shared-key: rust-windows-core-test-unit-${{ runner.arch }}
           cache-on-failure: true
       - name: Core unit test build
         # Only the lib test harness of `evohime-core` is compiled here. The
@@ -116,7 +116,7 @@ jobs:
       - name: Cache Rust build
         uses: Swatinem/rust-cache@v2
         with:
-          shared-key: rust-windows-${{ runner.arch }}
+          shared-key: rust-windows-core-test-integration-${{ runner.arch }}
           cache-on-failure: true
       - name: Core integration test build
         run: >-
@@ -158,7 +158,7 @@ jobs:
       - name: Cache Rust build
         uses: Swatinem/rust-cache@v2
         with:
-          shared-key: rust-windows-${{ runner.arch }}
+          shared-key: rust-windows-core-lint-${{ runner.arch }}
           cache-on-failure: true
       - name: Core format
         run: cargo fmt --all -- --check
@@ -180,7 +180,7 @@ jobs:
       - name: Cache Rust build
         uses: Swatinem/rust-cache@v2
         with:
-          shared-key: rust-windows-${{ runner.arch }}
+          shared-key: rust-windows-core-release-${{ runner.arch }}
           cache-on-failure: true
       - name: Core release build
         run: cargo build --locked --release -p evohime-core

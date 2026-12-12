@@ -32,7 +32,7 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: rust-linux-${{ runner.arch }}
+          shared-key: rust-linux-cli-contract-${{ runner.arch }}
           cache-on-failure: true
       - run: cargo fmt --all -- --check
       - run: cargo test --locked -p evohime-cli-contract -p evohime-cli-protocol

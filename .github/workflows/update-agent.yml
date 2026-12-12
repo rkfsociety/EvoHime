@@ -50,7 +50,7 @@ jobs:
           toolchain: stable-x86_64-pc-windows-msvc
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: rust-windows-${{ runner.arch }}
+          shared-key: rust-windows-update-agent-build-${{ runner.arch }}
           cache-on-failure: true
       - uses: actions/setup-node@v7
         with:
