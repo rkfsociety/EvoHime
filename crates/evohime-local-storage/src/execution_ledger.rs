@@ -129,8 +129,8 @@ impl PartialEq for LedgerContractError {
 }
 
 /// Владелец `run_id`. Пара `(run_scope, run_id)` однозначно указывает на
-/// существующего владельца — `runs.id` (`work_item`) или
-/// `workflow_runs.run_id` (`workflow`), а не на новое пространство имён.
+/// существующего владельца — `runs.id` (`work_item`),
+/// `workflow_runs.run_id` (`workflow`) или `benchmark_runs.run_id`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RunScope {
@@ -142,6 +142,8 @@ pub enum RunScope {
     Standalone,
     /// One standalone receipt action, partitioned by its durable action ID.
     ReceiptAttempt,
+    /// A tool action observed inside one matrix-owned benchmark attempt.
+    BenchmarkAttempt,
     /// Event is system-scoped and does not require a session identifier.
     System,
     /// Event was mapped from a legacy event row.
@@ -156,6 +158,7 @@ impl RunScope {
             RunScope::WorkItem => "work_item",
             RunScope::Standalone => "standalone",
             RunScope::ReceiptAttempt => "receipt_attempt",
+            RunScope::BenchmarkAttempt => "benchmark_attempt",
             RunScope::System => "system",
             RunScope::Legacy => "legacy",
         }
@@ -168,6 +171,7 @@ impl RunScope {
             "work_item" => RunScope::WorkItem,
             "standalone" => RunScope::Standalone,
             "receipt_attempt" => RunScope::ReceiptAttempt,
+            "benchmark_attempt" => RunScope::BenchmarkAttempt,
             "system" => RunScope::System,
             "legacy" => RunScope::Legacy,
             _ => return None,
@@ -720,10 +724,34 @@ impl ExecutionEventV1 {
                 run_scope: self.run_scope,
             });
         }
+        if self.run_scope == RunScope::BenchmarkAttempt
+            && (self
+                .attempt_id
+                .as_deref()
+                .is_none_or(|id| id.trim().is_empty())
+                || !(self
+                    .action_id
+                    .as_deref()
+                    .is_some_and(|id| !id.trim().is_empty())
+                    || (self
+                        .tool_call_id
+                        .as_deref()
+                        .is_some_and(|id| !id.trim().is_empty())
+                        && self.state_after == Some(ActionState::Failed)
+                        && matches!(&self.body, ExecutionEventBody::TypedFailure { .. }))))
+        {
+            return Err(LedgerContractError::ScopeMismatch {
+                field: "attempt_id/action_id",
+                run_scope: self.run_scope,
+            });
+        }
         if self.run_scope != RunScope::Workflow
             && (self.workflow_run_id.is_some()
                 || self.node_id.is_some()
-                || (self.run_scope != RunScope::ReceiptAttempt && self.attempt_id.is_some()))
+                || (!matches!(
+                    self.run_scope,
+                    RunScope::ReceiptAttempt | RunScope::BenchmarkAttempt
+                ) && self.attempt_id.is_some()))
         {
             return Err(LedgerContractError::ScopeMismatch {
                 field: "workflow_run_id/node_id/attempt_id",

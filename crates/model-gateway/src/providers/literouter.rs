@@ -110,6 +110,21 @@ impl LiteRouterProvider {
         )
     }
 
+    /// Creates a loopback-only local adapter without attaching an API credential.
+    pub(crate) fn with_pacing_without_auth(
+        config: LiteRouterConfig,
+        retry: RetryPolicy,
+        pacing: RequestPacingConfig,
+        model_rate_limits: HashMap<String, ModelRateLimitConfig>,
+    ) -> Result<Self, ProviderError> {
+        if !config.api_key.is_empty() {
+            return Err(ProviderError::Config(
+                "unauthenticated local route must not contain a credential".into(),
+            ));
+        }
+        Self::build(config, retry, None, pacing, model_rate_limits)
+    }
+
     fn build(
         config: LiteRouterConfig,
         retry: RetryPolicy,

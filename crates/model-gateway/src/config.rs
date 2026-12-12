@@ -605,6 +605,9 @@ pub struct ModelRouteConfig {
     pub provider: ProviderKind,
     /// Endpoint, model, and credential values consumed by the provider adapter.
     pub literouter: LiteRouterConfig,
+    /// Explicit local-provider tool capabilities. Empty for regular local routes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub local_tool_capabilities: Vec<crate::providers::local::LocalToolCapability>,
     /// Explicit vendor identity, independent from `provider` transport.
     #[serde(default)]
     pub provider_profile_id: Option<ProviderProfileId>,
@@ -660,6 +663,7 @@ impl ModelRouteConfig {
                 base_url: normalize_base_url(&base_url.into()),
                 model: model.into(),
             },
+            local_tool_capabilities: Vec::new(),
             provider_profile_id: None,
             provider_account_id: None,
             provider_credential_binding: None,
@@ -957,6 +961,11 @@ impl ModelRouteConfig {
 
     /// Validates that an explicit profile uses its trusted transport endpoint.
     pub fn validate_provider_profile(&self) -> Result<(), ProviderError> {
+        if !self.local_tool_capabilities.is_empty() && self.provider != ProviderKind::Local {
+            return Err(ProviderError::Config(
+                "local tool capabilities require the local provider".into(),
+            ));
+        }
         if self
             .provider_credential_binding
             .as_deref()
@@ -1035,6 +1044,33 @@ impl ModelRouteConfig {
         Self::with_provider(ProviderKind::Local, session_capability, base_url, model)
     }
 
+    /// Builds a loopback-only local benchmark route with no reusable credential.
+    ///
+    /// Requests are safe only with the adapter's explicit read-only tool
+    /// capabilities; the local provider validates the endpoint and every tool
+    /// declaration/call before Core dispatches it.
+    pub fn local_benchmark(
+        base_url: impl Into<String>,
+        model: impl Into<String>,
+        tools: Vec<crate::providers::local::LocalToolCapability>,
+    ) -> Self {
+        Self::with_provider(ProviderKind::Local, String::new(), base_url, model)
+            .with_local_tool_capabilities(tools)
+    }
+
+    /// Adds a fixed tool capability allowlist to a local-only benchmark route.
+    ///
+    /// The provider still receives the ordinary tool schemas selected by Core;
+    /// this list independently rejects any tool declaration or call outside
+    /// the explicitly granted local capability set.
+    pub fn with_local_tool_capabilities(
+        mut self,
+        capabilities: Vec<crate::providers::local::LocalToolCapability>,
+    ) -> Self {
+        self.local_tool_capabilities = capabilities;
+        self
+    }
+
     /// Builds a local Ollama route without an API credential.
     pub fn ollama(base_url: impl Into<String>, model: impl Into<String>) -> Self {
         Self::with_provider(ProviderKind::Ollama, String::new(), base_url, model)
@@ -1110,6 +1146,7 @@ impl ModelGatewayConfig {
             ProviderKind::LiteRouter => ModelRouteConfig {
                 provider,
                 literouter,
+                local_tool_capabilities: Vec::new(),
                 provider_profile_id: None,
                 provider_account_id: None,
                 provider_credential_binding: None,

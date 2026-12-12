@@ -145,6 +145,7 @@ impl ToolAgent {
             selection_cache: Arc::new(std::sync::Mutex::new(
                 adaptive_tool_catalog::SelectionCache::new(),
             )),
+            benchmark_attempt: None,
         }
     }
 

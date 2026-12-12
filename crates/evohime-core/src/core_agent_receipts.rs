@@ -1,5 +1,48 @@
 use super::*;
 
+fn benchmark_ledger_event(
+    context: &ToolContext,
+    request: &ReceiptActionRequest,
+    scope: &crate::core_agent::BenchmarkAttemptScope,
+    state_after: evohime_local_storage::execution_ledger::ActionState,
+    body: evohime_local_storage::execution_ledger::ExecutionEventBody,
+) -> evohime_local_storage::execution_ledger::ExecutionEventV1 {
+    use evohime_local_storage::execution_ledger::{ExecutionEventV1, RedactionMeta, RunScope};
+
+    ExecutionEventV1 {
+        schema_version: 1,
+        event_id: Uuid::now_v7().to_string(),
+        sequence_id: None,
+        run_scope: RunScope::BenchmarkAttempt,
+        run_id: scope.run_id.clone(),
+        session_id: Some(
+            context
+                .session_id
+                .map(|id| id.to_string())
+                .unwrap_or_else(|| request.task_id.clone()),
+        ),
+        task_id: request.task_id.clone(),
+        created_at_ms: task_memory::now_millis() as i64,
+        state_after: Some(state_after),
+        action_id: Some(request.action_id.to_string()),
+        tool_call_id: None,
+        observation_id: None,
+        receipt_id: None,
+        failure_id: None,
+        workflow_run_id: None,
+        node_id: None,
+        attempt_id: Some(scope.attempt_id.clone()),
+        effect_id: None,
+        model_request_id: None,
+        body,
+        redaction: RedactionMeta {
+            secrets_present: crate::audit::sensitive_tool_input(&request.input)
+                || crate::audit::contains_secret(&request.preview),
+            digest: None,
+        },
+    }
+}
+
 impl ToolAgent {
     pub(super) async fn receipt_prepare_approval(
         &self,
@@ -281,11 +324,21 @@ impl ToolAgent {
     pub(super) async fn execute_tool_with_receipt(
         &self,
         context: &ToolContext,
+        tool_call_id: &str,
         name: &str,
         input: serde_json::Value,
         cancellation: CancellationToken,
     ) -> Result<evohime_tool_runtime::ToolResult, evohime_tool_runtime::ToolError> {
-        let preflight = self.tools.preflight(context, name, &input).await?;
+        let preflight = match self.tools.preflight(context, name, &input).await {
+            Ok(preflight) => preflight,
+            Err(error) => {
+                if self.benchmark_attempt.is_some() {
+                    self.record_benchmark_dispatch_rejection(context, tool_call_id, &input)
+                        .await?;
+                }
+                return Err(error);
+            }
+        };
         match preflight {
             evohime_tool_runtime::ToolPreflightDecision::Denied(permission) => {
                 if let (Some(journal), Some(keys)) = (&self.journal, &self.receipt_keys) {
@@ -314,11 +367,22 @@ impl ToolAgent {
                         }
                     }
                 }
+                if self.benchmark_attempt.is_some() {
+                    self.record_benchmark_dispatch_rejection(context, tool_call_id, &input)
+                        .await?;
+                }
                 Err(evohime_tool_runtime::ToolError::PermissionDenied(
                     permission,
                 ))
             }
             evohime_tool_runtime::ToolPreflightDecision::ApprovalRequired { .. } => {
+                if self.benchmark_attempt.is_some() {
+                    self.record_benchmark_dispatch_rejection(context, tool_call_id, &input)
+                        .await?;
+                    return Err(evohime_tool_runtime::ToolError::Execution(
+                        "benchmark_approval_unavailable".into(),
+                    ));
+                }
                 // A preflight approval request must never fall through to the
                 // effect implementation. Re-entering the ordinary execute
                 // path creates the approval intent and returns NeedsApproval.
@@ -350,7 +414,7 @@ impl ToolAgent {
                         | "workspace.read"
                         | "workspace.search"
                 );
-                if read_only {
+                if read_only && self.benchmark_attempt.is_none() {
                     let candidate_id = Uuid::now_v7();
                     if let Some((false, policy_version)) =
                         self.receipt_sampling_decision(candidate_id, name).await
@@ -386,7 +450,7 @@ impl ToolAgent {
                                     evohime_tool_runtime::ToolError::Execution(error.to_string()),
                                 ),
                             };
-                            self.receipt_complete(&request, &outcome).await;
+                            let _ = self.receipt_complete(&request, &outcome).await;
                         }
                         return result;
                     }
@@ -399,8 +463,33 @@ impl ToolAgent {
                         &input,
                         &preview,
                     )
-                    .await
-                    .map_err(evohime_tool_runtime::ToolError::Execution)?;
+                    .await;
+                let request = match request {
+                    Ok(Some(request)) => Some(request),
+                    Ok(None) if self.benchmark_attempt.is_some() => {
+                        self.record_benchmark_dispatch_rejection(context, tool_call_id, &input)
+                            .await?;
+                        return Err(evohime_tool_runtime::ToolError::Execution(
+                            "benchmark_receipt_unavailable".into(),
+                        ));
+                    }
+                    Ok(None) => None,
+                    Err(error) => {
+                        if self.benchmark_attempt.is_some() {
+                            self.record_benchmark_dispatch_rejection(context, tool_call_id, &input)
+                                .await?;
+                        }
+                        return Err(evohime_tool_runtime::ToolError::Execution(error));
+                    }
+                };
+                if self.benchmark_attempt.is_some() {
+                    let Some(request) = request.as_ref() else {
+                        return Err(evohime_tool_runtime::ToolError::Execution(
+                            "benchmark_receipt_unavailable".into(),
+                        ));
+                    };
+                    self.record_benchmark_tool_call(context, request).await?;
+                }
                 let result = self
                     .execute_tool_effect(context, name, input, cancellation)
                     .await;
@@ -420,11 +509,181 @@ impl ToolAgent {
                             evohime_tool_runtime::ToolError::Execution(error.to_string()),
                         ),
                     };
-                    self.receipt_complete(&request, &outcome).await;
+                    let receipt_hash = self.receipt_complete(&request, &outcome).await;
+                    if self.benchmark_attempt.is_some() {
+                        let Some(receipt_hash) = receipt_hash else {
+                            return Err(evohime_tool_runtime::ToolError::Execution(
+                                "benchmark_receipt_unavailable".into(),
+                            ));
+                        };
+                        self.record_benchmark_tool_outcome(
+                            context,
+                            &request,
+                            &outcome,
+                            &receipt_hash,
+                        )
+                        .await?;
+                    }
                 }
                 result
             }
         }
+    }
+
+    async fn record_benchmark_tool_call(
+        &self,
+        context: &ToolContext,
+        request: &ReceiptActionRequest,
+    ) -> Result<(), evohime_tool_runtime::ToolError> {
+        let Some(scope) = self.benchmark_attempt.as_ref() else {
+            return Ok(());
+        };
+        let journal = self.journal.as_ref().ok_or_else(|| {
+            evohime_tool_runtime::ToolError::Execution("benchmark_trace_unavailable".into())
+        })?;
+        let tool_call_hash = evohime_receipts::runtime::canonical_call_hash(
+            &request.tool_name,
+            &request.normalized_scope,
+            &request.input,
+        )
+        .map_err(|_| {
+            evohime_tool_runtime::ToolError::Execution("benchmark_trace_invalid".into())
+        })?;
+        let event = benchmark_ledger_event(
+            context,
+            request,
+            scope,
+            evohime_local_storage::execution_ledger::ActionState::Running,
+            evohime_local_storage::execution_ledger::ExecutionEventBody::ToolCall {
+                tool_name: request.tool_name.clone(),
+                tool_call_hash,
+                manifest_hash: None,
+            },
+        );
+        let database = journal.database().lock().await;
+        database
+            .append_ledger_event(&event)
+            .map(|_| ())
+            .map_err(|_| {
+                evohime_tool_runtime::ToolError::Execution("benchmark_trace_publish_failed".into())
+            })
+    }
+
+    async fn record_benchmark_tool_outcome(
+        &self,
+        context: &ToolContext,
+        request: &ReceiptActionRequest,
+        outcome: &recovery::ToolOutcome,
+        receipt_hash: &str,
+    ) -> Result<(), evohime_tool_runtime::ToolError> {
+        let Some(scope) = self.benchmark_attempt.as_ref() else {
+            return Ok(());
+        };
+        let journal = self.journal.as_ref().ok_or_else(|| {
+            evohime_tool_runtime::ToolError::Execution("benchmark_trace_unavailable".into())
+        })?;
+        let mut events = Vec::with_capacity(2);
+        if outcome.ok {
+            let output_digest = outcome
+                .structured
+                .get("output_digest")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned)
+                .unwrap_or_else(|| evohime_receipts::sha256_hex(outcome.output.as_bytes()));
+            events.push(benchmark_ledger_event(
+                context,
+                request,
+                scope,
+                evohime_local_storage::execution_ledger::ActionState::Running,
+                evohime_local_storage::execution_ledger::ExecutionEventBody::Observation {
+                    summary_digest: output_digest,
+                    artifact_refs: Vec::new(),
+                },
+            ));
+            events.push(benchmark_ledger_event(
+                context,
+                request,
+                scope,
+                evohime_local_storage::execution_ledger::ActionState::Succeeded,
+                evohime_local_storage::execution_ledger::ExecutionEventBody::ToolReceipt {
+                    receipt_action_id: request.action_id.to_string(),
+                    receipt_hash: receipt_hash.to_owned(),
+                },
+            ));
+        } else {
+            events.push(benchmark_ledger_event(
+                context,
+                request,
+                scope,
+                evohime_local_storage::execution_ledger::ActionState::Failed,
+                evohime_local_storage::execution_ledger::ExecutionEventBody::TypedFailure {
+                    error_class: "tool_failed".into(),
+                    provider_error_id: None,
+                },
+            ));
+        }
+        let database = journal.database().lock().await;
+        database
+            .append_ledger_events(&events)
+            .map(|_| ())
+            .map_err(|_| {
+                evohime_tool_runtime::ToolError::Execution("benchmark_trace_publish_failed".into())
+            })
+    }
+
+    async fn record_benchmark_dispatch_rejection(
+        &self,
+        context: &ToolContext,
+        tool_call_id: &str,
+        input: &serde_json::Value,
+    ) -> Result<(), evohime_tool_runtime::ToolError> {
+        let Some(scope) = self.benchmark_attempt.as_ref() else {
+            return Ok(());
+        };
+        let journal = self.journal.as_ref().ok_or_else(|| {
+            evohime_tool_runtime::ToolError::Execution("benchmark_trace_unavailable".into())
+        })?;
+        let event = evohime_local_storage::execution_ledger::ExecutionEventV1 {
+            schema_version: 1,
+            event_id: Uuid::now_v7().to_string(),
+            sequence_id: None,
+            run_scope: evohime_local_storage::execution_ledger::RunScope::BenchmarkAttempt,
+            run_id: scope.run_id.clone(),
+            session_id: Some(
+                context
+                    .session_id
+                    .map(|id| id.to_string())
+                    .unwrap_or_else(|| context.task_id.to_string()),
+            ),
+            task_id: context.task_id.to_string(),
+            created_at_ms: task_memory::now_millis() as i64,
+            state_after: Some(evohime_local_storage::execution_ledger::ActionState::Failed),
+            action_id: None,
+            tool_call_id: Some(tool_call_id.to_owned()),
+            observation_id: None,
+            receipt_id: None,
+            failure_id: Some(Uuid::now_v7().to_string()),
+            workflow_run_id: None,
+            node_id: None,
+            attempt_id: Some(scope.attempt_id.clone()),
+            effect_id: None,
+            model_request_id: None,
+            body: evohime_local_storage::execution_ledger::ExecutionEventBody::TypedFailure {
+                error_class: "tool_dispatch_rejected".into(),
+                provider_error_id: None,
+            },
+            redaction: evohime_local_storage::execution_ledger::RedactionMeta {
+                secrets_present: crate::audit::sensitive_tool_input(input),
+                digest: None,
+            },
+        };
+        let database = journal.database().lock().await;
+        database
+            .append_ledger_event(&event)
+            .map(|_| ())
+            .map_err(|_| {
+                evohime_tool_runtime::ToolError::Execution("benchmark_trace_publish_failed".into())
+            })
     }
 
     pub(super) async fn execute_tool_effect(
@@ -579,9 +838,9 @@ impl ToolAgent {
         &self,
         request: &ReceiptActionRequest,
         outcome: &recovery::ToolOutcome,
-    ) {
+    ) -> Option<String> {
         let (Some(journal), Some(keys)) = (&self.journal, &self.receipt_keys) else {
-            return;
+            return None;
         };
         let output_digest = outcome
             .structured
@@ -593,7 +852,7 @@ impl ToolAgent {
         let signer = CoreReceiptSigner(Arc::clone(keys));
         let mut runtime = match ReceiptRuntime::new(database.connection_mut(), &signer) {
             Ok(value) => value,
-            Err(_) => return,
+            Err(_) => return None,
         };
         let status = if outcome.ok { "succeeded" } else { "failed" };
         runtime.mark_returned(request.action_id).ok();
@@ -603,78 +862,84 @@ impl ToolAgent {
             &output_digest,
             (!outcome.ok).then_some("tool_error"),
         );
-        if let Ok(terminal_receipt_hash) = completion {
-            let _ = evohime_local_storage::domains::receipts::ModelProvenanceRepository::new(
-                database.connection(),
-            )
-            .link_tool_receipt(
-                &request.task_id,
-                &request.tool_name,
-                &request.action_id.to_string(),
-                &terminal_receipt_hash,
-            );
-        } else {
-            let mut recovery_code = "signature_failed";
-            let pre_hash = runtime
-                .action(request.action_id)
-                .ok()
-                .flatten()
-                .and_then(|row| row.pre_receipt_hash)
-                .unwrap_or_default();
-            let key_id = match keys.storage_key_id() {
-                Ok(value) => value,
-                Err(_) => {
-                    recovery_code = "storage_key_unavailable";
-                    "unavailable".to_owned()
-                }
-            };
-            let row = ProtectedActionRow {
-                schema_version: 1,
-                action_id: request.action_id.to_string(),
-                pre_receipt_hash: pre_hash,
-                tool_args_hash: evohime_receipts::runtime::canonical_call_hash(
-                    &request.tool_name,
-                    &request.normalized_scope,
-                    &request.input,
-                )
-                .unwrap_or_default(),
-                result_status: status.to_owned(),
-                result_hash: match evohime_receipts::result_hash(&if outcome.ok {
-                    serde_json::json!({"status":"succeeded","output_digest":output_digest})
-                } else {
-                    serde_json::json!({"status":"failed","error_category":"tool_error"})
-                }) {
-                    Ok(hash) => hash,
-                    Err(error) => {
-                        tracing::warn!(%error, "tool result hash serialization failed");
-                        evohime_receipts::sha256_hex(b"tool_error")
+        let terminal_receipt_hash = match completion {
+            Ok(hash) => hash,
+            Err(_) => {
+                let mut recovery_code = "signature_failed";
+                let pre_hash = runtime
+                    .action(request.action_id)
+                    .ok()
+                    .flatten()
+                    .and_then(|row| row.pre_receipt_hash)
+                    .unwrap_or_default();
+                let key_id = match keys.storage_key_id() {
+                    Ok(value) => value,
+                    Err(_) => {
+                        recovery_code = "storage_key_unavailable";
+                        "unavailable".to_owned()
                     }
-                },
-                recovery_code: recovery_code.to_owned(),
-                created_at_ms: SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|value| value.as_millis() as i64)
+                };
+                let row = ProtectedActionRow {
+                    schema_version: 1,
+                    action_id: request.action_id.to_string(),
+                    pre_receipt_hash: pre_hash,
+                    tool_args_hash: evohime_receipts::runtime::canonical_call_hash(
+                        &request.tool_name,
+                        &request.normalized_scope,
+                        &request.input,
+                    )
                     .unwrap_or_default(),
-                key_id,
-            };
-            if let Ok(plain) = serde_json::to_vec(&row) {
-                match keys.protect_storage(&plain) {
-                    Ok(envelope) => {
-                        if runtime.store_protected_envelope(&row, envelope).is_err() {
-                            recovery_code = "storage_key_unavailable";
+                    result_status: status.to_owned(),
+                    result_hash: match evohime_receipts::result_hash(&if outcome.ok {
+                        serde_json::json!({"status":"succeeded","output_digest":output_digest})
+                    } else {
+                        serde_json::json!({"status":"failed","error_category":"tool_error"})
+                    }) {
+                        Ok(hash) => hash,
+                        Err(error) => {
+                            tracing::warn!(%error, "tool result hash serialization failed");
+                            evohime_receipts::sha256_hex(b"tool_error")
                         }
+                    },
+                    recovery_code: recovery_code.to_owned(),
+                    created_at_ms: SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|value| value.as_millis() as i64)
+                        .unwrap_or_default(),
+                    key_id,
+                };
+                if let Ok(plain) = serde_json::to_vec(&row) {
+                    match keys.protect_storage(&plain) {
+                        Ok(envelope) => {
+                            if runtime.store_protected_envelope(&row, envelope).is_err() {
+                                recovery_code = "storage_key_unavailable";
+                            }
+                        }
+                        Err(_) => recovery_code = "storage_key_unavailable",
                     }
-                    Err(_) => recovery_code = "storage_key_unavailable",
+                } else {
+                    recovery_code = "storage_key_unavailable";
                 }
-            } else {
-                recovery_code = "storage_key_unavailable";
+                if recovery_code == "storage_key_unavailable" {
+                    let _ = runtime.store_unsigned_runtime_marker(
+                        request.action_id,
+                        "storage_key_unavailable",
+                    );
+                }
+                let _ = runtime.mark_pending_recovery(request.action_id, recovery_code);
+                return None;
             }
-            if recovery_code == "storage_key_unavailable" {
-                let _ = runtime
-                    .store_unsigned_runtime_marker(request.action_id, "storage_key_unavailable");
-            }
-            let _ = runtime.mark_pending_recovery(request.action_id, recovery_code);
-        }
+        };
+        let _ = evohime_local_storage::domains::receipts::ModelProvenanceRepository::new(
+            database.connection(),
+        )
+        .link_tool_receipt(
+            &request.task_id,
+            &request.tool_name,
+            &request.action_id.to_string(),
+            &terminal_receipt_hash,
+        );
+        Some(terminal_receipt_hash)
     }
 
     pub(super) async fn receipt_pending(&self, request: &ReceiptActionRequest, code: &str) {

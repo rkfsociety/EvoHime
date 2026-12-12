@@ -459,3 +459,32 @@ fn receipt_attempt_is_bound_to_its_action_and_cannot_impersonate_a_workflow() {
     event.attempt_id = None;
     assert!(event.validate().is_err());
 }
+
+#[test]
+fn benchmark_attempt_uses_matrix_identity_and_keeps_action_identity_separate() {
+    let mut event = sample_event();
+    event.run_scope = RunScope::BenchmarkAttempt;
+    event.run_id = "benchmark-run".into();
+    event.workflow_run_id = None;
+    event.node_id = None;
+    event.attempt_id = Some("17".into());
+    assert_eq!(
+        RunScope::parse(event.run_scope.as_str()),
+        Some(RunScope::BenchmarkAttempt)
+    );
+    event.validate().unwrap();
+
+    event.attempt_id = None;
+    assert!(event.validate().is_err());
+    event.attempt_id = Some("17".into());
+    event.action_id = None;
+    event.tool_call_id = Some("provider-call-1".into());
+    event.state_after = Some(ActionState::Failed);
+    event.body = ExecutionEventBody::TypedFailure {
+        error_class: "tool_dispatch_rejected".into(),
+        provider_error_id: None,
+    };
+    event.validate().unwrap();
+    event.state_after = Some(ActionState::Running);
+    assert!(event.validate().is_err());
+}

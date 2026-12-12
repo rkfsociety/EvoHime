@@ -110,7 +110,11 @@ impl LocalDatabase {
             };
             // ReceiptRuntime alone reconciles terminal dispatches. Their IDs
             // do not reference run_effects, even after an interrupted call.
-            if run_scope == execution_ledger::RunScope::ReceiptAttempt {
+            if matches!(
+                run_scope,
+                execution_ledger::RunScope::ReceiptAttempt
+                    | execution_ledger::RunScope::BenchmarkAttempt
+            ) {
                 continue;
             }
             let marker: Option<(Option<String>, Option<String>)> = self

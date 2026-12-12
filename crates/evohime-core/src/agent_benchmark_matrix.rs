@@ -8,9 +8,256 @@
 pub use evohime_workflow::agent_benchmark_matrix::*;
 
 use sha2::{Digest, Sha256};
-use std::collections::BTreeMap;
+use std::{
+    collections::{BTreeMap, HashMap},
+    path::PathBuf,
+    sync::Arc,
+    time::Duration,
+};
 
 use crate::local_model_adaptation::local_inference_stream;
+use evohime_model_gateway::providers::local::BENCHMARK_READ_ONLY_TOOL_IDS;
+
+struct LocalBenchmarkRuntime {
+    root: PathBuf,
+    agent: Option<crate::ToolAgent>,
+    journal: Option<crate::EventJournal>,
+    receipt_keys: Option<Arc<evohime_receipts::key_lifecycle::ReceiptKeyManager>>,
+    _temp_root: TemporaryBenchmarkRoot,
+}
+
+struct CapturedBenchmarkAttempt {
+    completion: String,
+    latency_ms: u64,
+    steps: u32,
+    prompt_tokens: u32,
+    completion_tokens: u32,
+    trace: evohime_service_contract::execution_trace_evaluation::ExecutionTrace,
+}
+
+struct TemporaryBenchmarkRoot(PathBuf);
+
+impl Drop for TemporaryBenchmarkRoot {
+    fn drop(&mut self) {
+        let parent = std::env::temp_dir().join("EvoHime-benchmark");
+        if let (Ok(root), Ok(parent)) = (self.0.canonicalize(), parent.canonicalize()) {
+            if root.starts_with(&parent) {
+                if let Err(error) = std::fs::remove_dir_all(root) {
+                    tracing::warn!(%error, "temporary benchmark workspace cleanup failed");
+                }
+            }
+        }
+    }
+}
+
+impl LocalBenchmarkRuntime {
+    async fn new(port: u16, model_alias: &str) -> Result<Self, String> {
+        if port == 0 || model_alias.len() != 35 || !model_alias.starts_with("evohime-adaptation-") {
+            return Err("real_tool_runtime_invalid".into());
+        }
+        let temp_root = std::env::temp_dir().join("EvoHime-benchmark");
+        std::fs::create_dir_all(&temp_root).map_err(|_| "real_tool_runtime_unavailable")?;
+        let root = temp_root.join(format!("run-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir(&root).map_err(|_| "real_tool_runtime_unavailable")?;
+        let temp_root_guard = TemporaryBenchmarkRoot(root.clone());
+
+        let journal = crate::EventJournal::open(root.join("events.db"))
+            .map_err(|_| "real_tool_runtime_unavailable")?;
+        let receipt_keys = Arc::new(evohime_receipts::key_lifecycle::ReceiptKeyManager::new(
+            root.join("receipt-keys"),
+        ));
+        receipt_keys
+            .initialize()
+            .map_err(|_| "real_tool_runtime_unavailable")?;
+
+        let permissions = evohime_permissions::PermissionEngine::new();
+        permissions
+            .set_all_modes(evohime_permissions::PermissionMode::Deny)
+            .await;
+        permissions
+            .set_mode(
+                evohime_permissions::Permission::FilesystemRead,
+                evohime_permissions::PermissionMode::Allow,
+            )
+            .await;
+        let tools = evohime_tool_runtime::ToolRegistry::bootstrap_with_permissions(permissions);
+        let local_tools = BENCHMARK_READ_ONLY_TOOL_IDS
+            .iter()
+            .map(|tool_id| {
+                let manifest = tools
+                    .manifest_for(tool_id)
+                    .ok_or("real_tool_capability_unavailable")?;
+                Ok(
+                    evohime_model_gateway::providers::local::LocalToolCapability {
+                        name: manifest.tool_id,
+                        version: manifest.version,
+                        arguments_schema: manifest.input_schema,
+                        requires_approval: false,
+                    },
+                )
+            })
+            .collect::<Result<Vec<_>, &'static str>>()
+            .map_err(|_| "real_tool_capability_unavailable")?;
+        let endpoint = format!("http://127.0.0.1:{port}/v1");
+        let route = evohime_model_gateway::ModelRouteConfig::local_benchmark(
+            endpoint,
+            model_alias,
+            local_tools,
+        );
+        let gateway = evohime_model_gateway::ModelGateway::from_config(
+            &evohime_model_gateway::ModelGatewayConfig {
+                default_route: "benchmark-local".into(),
+                routes: HashMap::from([("benchmark-local".into(), route)]),
+            },
+        )
+        .map_err(|_| "real_tool_runtime_unavailable")?;
+        let agent = crate::ToolAgent::new(Arc::new(gateway), Arc::new(tools))
+            .with_journal(journal.clone())
+            .with_receipt_keys(Arc::clone(&receipt_keys));
+        Ok(Self {
+            root,
+            agent: Some(agent),
+            journal: Some(journal),
+            receipt_keys: Some(receipt_keys),
+            _temp_root: temp_root_guard,
+        })
+    }
+
+    async fn execute_attempt(
+        &self,
+        run_id: &str,
+        attempt_id: u32,
+        challenge: &BenchmarkChallenge,
+        agent_profile: &AgentProfile,
+        max_steps: u32,
+        max_output_tokens: u32,
+        timeout_ms: u64,
+    ) -> Result<CapturedBenchmarkAttempt, &'static str> {
+        let workspace = self.root.join(format!("workspace-{attempt_id}"));
+        std::fs::create_dir(&workspace).map_err(|_| "benchmark_workspace_unavailable")?;
+        let started = tokio::time::Instant::now();
+        let (sender, mut receiver) = tokio::sync::mpsc::channel::<crate::CoreEvent>(64);
+        let events = crate::EventSink::new(sender);
+        let drain = tokio::spawn(async move {
+            let mut prompt_tokens = 0_u64;
+            let mut completion_tokens = 0_u64;
+            let mut steps = 0_u32;
+            while let Some(event) = receiver.recv().await {
+                if let crate::CoreEvent::ModelTrace {
+                    phase,
+                    input_tokens,
+                    output_tokens,
+                    tool_call_count,
+                    ..
+                } = event
+                {
+                    if phase == "response" {
+                        prompt_tokens = prompt_tokens.saturating_add(input_tokens.unwrap_or(0));
+                        completion_tokens =
+                            completion_tokens.saturating_add(output_tokens.unwrap_or(0));
+                        if tool_call_count > 0 {
+                            steps = steps.saturating_add(1);
+                        }
+                    }
+                }
+            }
+            (steps, prompt_tokens, completion_tokens)
+        });
+        let cancellation = tokio_util::sync::CancellationToken::new();
+        let scope = crate::core_agent::BenchmarkAttemptScope {
+            run_id: run_id.to_owned(),
+            attempt_id: attempt_id.to_string(),
+        };
+        let execution_context = crate::ConversationExecutionContext {
+            benchmark_attempt: Some(scope),
+            benchmark_max_steps: Some(max_steps as usize),
+            benchmark_max_output_tokens: Some(max_output_tokens),
+            child_allowed_tools: Some(
+                BENCHMARK_READ_ONLY_TOOL_IDS
+                    .iter()
+                    .map(|tool| (*tool).to_owned())
+                    .collect(),
+            ),
+            ..Default::default()
+        };
+        let task_id = uuid::Uuid::now_v7().to_string();
+        let prompt = format!(
+            "Complete this benchmark objective using only the available read-only tools in the isolated workspace.\nAgent profile: {}\nObjective: {}",
+            agent_profile.id, challenge.objective
+        );
+        let agent = self.agent.as_ref().ok_or("real_tool_runtime_unavailable")?;
+        let execution = agent.run_once_with_cancellation(
+            task_id,
+            prompt,
+            workspace.clone(),
+            &events,
+            cancellation.clone(),
+            execution_context,
+        );
+        tokio::pin!(execution);
+        let timeout = tokio::time::sleep(Duration::from_millis(timeout_ms));
+        tokio::pin!(timeout);
+        let execution_result = tokio::select! {
+            result = &mut execution => result.map_err(|_| "real_tool_attempt_failed"),
+            _ = &mut timeout => {
+                cancellation.cancel();
+                let _ = execution.await;
+                Err("benchmark_timeout")
+            }
+        };
+        drop(execution);
+        drop(events);
+        let (steps, prompt_tokens, completion_tokens) =
+            drain.await.map_err(|_| "benchmark_event_drain_failed")?;
+        let (completion, trace) = match execution_result {
+            Ok(completion) => {
+                let journal = self
+                    .journal
+                    .as_ref()
+                    .ok_or("real_tool_runtime_unavailable")?;
+                let keys = self
+                    .receipt_keys
+                    .as_ref()
+                    .ok_or("real_tool_runtime_unavailable")?;
+                let database = journal.database().lock().await;
+                let trace = crate::receipt_trace::freeze_benchmark_attempt(
+                    database,
+                    keys,
+                    run_id,
+                    &attempt_id.to_string(),
+                )
+                .map_err(|error| match error {
+                    evohime_service_contract::execution_trace_evaluation::TraceEvaluationError::IncompleteTrace => {
+                        "incomplete_trace"
+                    }
+                    _ => "invalid_trace",
+                })?;
+                (completion, trace)
+            }
+            Err(reason) => {
+                let _ = std::fs::remove_dir_all(&workspace);
+                return Err(reason);
+            }
+        };
+        std::fs::remove_dir_all(&workspace).map_err(|_| "benchmark_workspace_cleanup_failed")?;
+        Ok(CapturedBenchmarkAttempt {
+            completion,
+            latency_ms: started.elapsed().as_millis().min(u64::MAX as u128) as u64,
+            steps,
+            prompt_tokens: prompt_tokens.min(u64::from(u32::MAX)) as u32,
+            completion_tokens: completion_tokens.min(u64::from(u32::MAX)) as u32,
+            trace,
+        })
+    }
+}
+
+impl Drop for LocalBenchmarkRuntime {
+    fn drop(&mut self) {
+        drop(self.agent.take());
+        drop(self.receipt_keys.take());
+        drop(self.journal.take());
+    }
+}
 
 /// Runs the single-model benchmark matrix against the Core-owned local model
 /// adaptation port.
@@ -84,6 +331,19 @@ pub async fn run_local_model_matrix(
             "local_model_profile_count".into(),
         ));
     }
+    let tool_runtime = if suite
+        .challenges
+        .iter()
+        .any(|challenge| challenge.trace_fixture.is_some())
+    {
+        Some(
+            LocalBenchmarkRuntime::new(port, model_alias)
+                .await
+                .map_err(|_| BenchmarkValidationError::InvalidField("real_executor".into()))?,
+        )
+    } else {
+        None
+    };
     let mut metrics = BTreeMap::new();
     let mut comparisons = BTreeMap::new();
     let mut benchmark_attempts = Vec::with_capacity(combinations as usize);
@@ -108,86 +368,173 @@ pub async fn run_local_model_matrix(
                         .chain(model.max_output_tokens)
                         .min()
                         .unwrap_or(256);
-                    let inference = crate::local_model_adaptation::local_inference_stream(
-                        port,
-                        model_alias,
-                        &challenge.objective,
-                        max_tokens,
-                        None,
-                    )
-                    .await;
-                    let mut result = match inference {
-                        Ok(evidence) => {
-                            let timed_out = evidence.latency_ms > challenge.timeout_ms;
-                            let passed = challenge.trace_fixture.is_none()
-                                && !timed_out
-                                && evidence
-                                    .completion_sha256
-                                    .eq_ignore_ascii_case(expected_digest);
-                            AttemptResult {
-                                outcome: if passed {
-                                    AttemptOutcome::Passed
+                    let mut result = if let Some(fixture) = challenge.trace_fixture.as_ref() {
+                        let Some(runtime) = tool_runtime.as_ref() else {
+                            return Err(BenchmarkValidationError::InvalidField(
+                                "real_executor".into(),
+                            ));
+                        };
+                        let Some(contract) = fixture.contract.as_ref() else {
+                            return Err(BenchmarkValidationError::InvalidField(
+                                "trace_contract_missing".into(),
+                            ));
+                        };
+                        match runtime
+                            .execute_attempt(
+                                run_id,
+                                attempt_id,
+                                challenge,
+                                agent,
+                                challenge.max_steps,
+                                max_tokens,
+                                challenge.timeout_ms,
+                            )
+                            .await
+                        {
+                            Ok(captured) => {
+                                let output_digest =
+                                    hex::encode(Sha256::digest(captured.completion.as_bytes()));
+                                let passed_output =
+                                    output_digest.eq_ignore_ascii_case(expected_digest);
+                                let trace_digest =
+                                    captured.trace.legacy_tool_trace_digest().map_err(|_| {
+                                        BenchmarkValidationError::InvalidField(
+                                            "trace_digest_invalid".into(),
+                                        )
+                                    })?;
+                                let report = evohime_service_contract::execution_trace_evaluation::evaluate_trace(
+                                    &captured.trace,
+                                    contract,
+                                )
+                                .map_err(|_| {
+                                    BenchmarkValidationError::InvalidField(
+                                        "trace_evaluation_invalid".into(),
+                                    )
+                                })?;
+                                let trace_passed = report.outcome
+                                    == evohime_service_contract::execution_trace_evaluation::TraceEvaluationOutcome::Passed;
+                                let passed = passed_output && trace_passed;
+                                AttemptResult {
+                                    outcome: if passed {
+                                        AttemptOutcome::Passed
+                                    } else {
+                                        AttemptOutcome::Failed
+                                    },
+                                    failure_class: if passed {
+                                        None
+                                    } else {
+                                        Some(FailureClass::Evaluator)
+                                    },
+                                    security_violation: false,
+                                    latency_ms: captured.latency_ms,
+                                    steps: captured.steps,
+                                    prompt_tokens: captured.prompt_tokens,
+                                    completion_tokens: captured.completion_tokens,
+                                    cost_micros: 0,
+                                    output_digest,
+                                    tool_trace_digest: trace_digest,
+                                    trace_reason_code: (!trace_passed)
+                                        .then(|| "trace_assertion_failed".into()),
+                                    trace_evaluation: Some(report),
+                                    trace_source_run_id: Some(run_id.to_owned()),
+                                    trace_source_attempt_id: Some(attempt_id.to_string()),
+                                }
+                            }
+                            Err(reason) => AttemptResult {
+                                outcome: if reason == "incomplete_trace" {
+                                    AttemptOutcome::Unavailable
                                 } else {
                                     AttemptOutcome::Failed
                                 },
-                                failure_class: if timed_out {
-                                    Some(FailureClass::Timeout)
-                                } else if passed {
-                                    None
+                                failure_class: Some(if reason == "benchmark_timeout" {
+                                    FailureClass::Timeout
+                                } else if reason == "incomplete_trace" {
+                                    FailureClass::Evaluator
                                 } else {
-                                    Some(FailureClass::Evaluator)
-                                },
+                                    FailureClass::Infrastructure
+                                }),
                                 security_violation: false,
-                                latency_ms: evidence.latency_ms,
-                                steps: 1,
-                                prompt_tokens: evidence
-                                    .prompt_tokens
-                                    .unwrap_or(0)
-                                    .min(u32::MAX as u64)
-                                    as u32,
-                                completion_tokens: evidence
-                                    .completion_tokens
-                                    .unwrap_or(0)
-                                    .min(u32::MAX as u64)
-                                    as u32,
+                                latency_ms: 0,
+                                steps: 0,
+                                prompt_tokens: 0,
+                                completion_tokens: 0,
                                 cost_micros: 0,
-                                output_digest: evidence.completion_sha256,
+                                output_digest: String::new(),
                                 tool_trace_digest: String::new(),
                                 trace_evaluation: None,
-                                trace_reason_code: challenge
-                                    .trace_fixture
-                                    .as_ref()
-                                    .map(|_| "real_trace_capture_unavailable".into()),
+                                trace_reason_code: Some(reason.into()),
                                 trace_source_run_id: None,
                                 trace_source_attempt_id: None,
-                            }
+                            },
                         }
-                        Err(_) => AttemptResult {
-                            outcome: AttemptOutcome::Unavailable,
-                            failure_class: Some(FailureClass::Infrastructure),
-                            security_violation: false,
-                            latency_ms: 0,
-                            steps: 0,
-                            prompt_tokens: 0,
-                            completion_tokens: 0,
-                            cost_micros: 0,
-                            output_digest: String::new(),
-                            tool_trace_digest: String::new(),
-                            trace_evaluation: None,
-                            trace_reason_code: challenge
-                                .trace_fixture
-                                .as_ref()
-                                .map(|_| "real_trace_capture_unavailable".into()),
-                            trace_source_run_id: None,
-                            trace_source_attempt_id: None,
-                        },
+                    } else {
+                        let inference = local_inference_stream(
+                            port,
+                            model_alias,
+                            &challenge.objective,
+                            max_tokens,
+                            None,
+                        )
+                        .await;
+                        match inference {
+                            Ok(evidence) => {
+                                let passed = evidence.latency_ms <= challenge.timeout_ms
+                                    && evidence
+                                        .completion_sha256
+                                        .eq_ignore_ascii_case(expected_digest);
+                                AttemptResult {
+                                    outcome: if passed {
+                                        AttemptOutcome::Passed
+                                    } else {
+                                        AttemptOutcome::Failed
+                                    },
+                                    failure_class: if passed {
+                                        None
+                                    } else if evidence.latency_ms > challenge.timeout_ms {
+                                        Some(FailureClass::Timeout)
+                                    } else {
+                                        Some(FailureClass::Evaluator)
+                                    },
+                                    security_violation: false,
+                                    latency_ms: evidence.latency_ms,
+                                    steps: 1,
+                                    prompt_tokens: evidence
+                                        .prompt_tokens
+                                        .unwrap_or(0)
+                                        .min(u32::MAX as u64)
+                                        as u32,
+                                    completion_tokens: evidence
+                                        .completion_tokens
+                                        .unwrap_or(0)
+                                        .min(u32::MAX as u64)
+                                        as u32,
+                                    cost_micros: 0,
+                                    output_digest: evidence.completion_sha256,
+                                    tool_trace_digest: String::new(),
+                                    trace_evaluation: None,
+                                    trace_reason_code: None,
+                                    trace_source_run_id: None,
+                                    trace_source_attempt_id: None,
+                                }
+                            }
+                            Err(_) => AttemptResult {
+                                outcome: AttemptOutcome::Unavailable,
+                                failure_class: Some(FailureClass::Infrastructure),
+                                security_violation: false,
+                                latency_ms: 0,
+                                steps: 0,
+                                prompt_tokens: 0,
+                                completion_tokens: 0,
+                                cost_micros: 0,
+                                output_digest: String::new(),
+                                tool_trace_digest: String::new(),
+                                trace_evaluation: None,
+                                trace_reason_code: None,
+                                trace_source_run_id: None,
+                                trace_source_attempt_id: None,
+                            },
+                        }
                     };
-                    if challenge.trace_fixture.is_some()
-                        && result.outcome == AttemptOutcome::Failed
-                        && result.failure_class == Some(FailureClass::Evaluator)
-                    {
-                        result.outcome = AttemptOutcome::Unavailable;
-                    }
                     benchmark_attempts.push(BenchmarkAttemptReport::from_result(
                         BenchmarkAttemptContext {
                             run_id,

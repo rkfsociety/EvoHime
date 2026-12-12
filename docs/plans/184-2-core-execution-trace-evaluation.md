@@ -50,16 +50,17 @@ append_ledger_event_with_node_transition. Узел уже переведён в 
 Подтверждается возврат команды, но нет свидетельства изменений на стороне
 внешних сервисов. Адаптер интеграций пока поддерживает только fixture.echo.
 
-В run_matrix добавлен BenchmarkAttemptContext с run_id, номером попытки
-в запуске и номером внутри комбинации. Остаётся провести этот контекст
-через исполнитель с реальными наблюдаемыми вызовами. Встроенные исполнители
-synthetic/fixture не вызывают ToolRegistry, а run_local_model_matrix вызывает
-модель без инструментов. Сейчас только
-TerminalExecute вызывает execute_terminal_with_receipt. Вызов
-append_ledger_event_with_node_transition требует существующего узла и
-изменяет его состояние, поэтому неприменим к отдельной команде терминала.
-Не подменять benchmark attempt идентификатором действия. Этап 184.3
-остаётся заблокированным до выполнения критериев выхода.
+Для live matrix с `trace_fixture` Core запускает attempt через `ToolAgent`.
+Локальный маршрут объявляет только `read`, `read_many`, `glob`, `grep` и
+`file_stat`; endpoint loopback-only и без credential. На каждый attempt
+создаётся отдельный временный workspace, разрешён только `FilesystemRead`, а
+Core ограничивает число tool-шагов и output tokens настройками challenge/model.
+Attempt/run identity проходит через receipt-tracked путь в существующий typed
+ledger; snapshot собирается из записанных событий и подписанных квитанций.
+Обычные ToolAgent runs остаются вне capture, а challenges без trace fixture
+сохраняют прежний digest-only путь. Локальные build/test запрещены правилами
+проекта; CI-проверка ещё не подтверждена, поэтому этап остаётся active до
+проверки критериев выхода.
 
 ## Исходный аудит (2026-11-14)
 

@@ -14,6 +14,8 @@ use evohime_service_contract::execution_trace_evaluation::{
     TraceEventKind as Kind, TraceEventOutcome, TraceTerminalState, EVALUATION_CONTRACT_VERSION,
     TRACE_SCHEMA_VERSION,
 };
+use rusqlite::OptionalExtension;
+use std::collections::{BTreeMap, HashSet};
 
 /// An immutable snapshot. Evaluation cannot dispatch tools or change approvals.
 #[derive(Debug)]
@@ -46,6 +48,7 @@ impl Completion {
         keys: &ReceiptKeyManager,
         run: &str,
         action: &str,
+        tool_name: &str,
         bytes: &[u8],
     ) -> Result<(), Error> {
         let invalid = Error::InvalidEventShape;
@@ -73,7 +76,7 @@ impl Completion {
             ("action_id", action),
             ("run_id", run),
             ("task_id", run),
-            ("tool_name", "bash"),
+            ("tool_name", tool_name),
             ("receipt_kind", "post_action"),
             ("action_status", "succeeded"),
             ("tool_args_hash", self.args.as_str()),
@@ -170,8 +173,259 @@ pub fn freeze_terminal_attempt(
     drop(statement);
     drop(database);
     let (completed, envelope) = completion.ok_or(Error::IncompleteTrace)?;
-    completed.verify(keys, run_id, action_id, &envelope)?;
+    completed.verify(keys, run_id, action_id, "bash", &envelope)?;
     normalize(run_id, action_id, &chain, completed)
+}
+
+/// Freezes all successful read-only tool calls captured for one real matrix attempt.
+/// Every call must have an observed result and a locally signed receipt.
+pub fn freeze_benchmark_attempt(
+    database: impl std::ops::Deref<Target = LocalDatabase>,
+    keys: &ReceiptKeyManager,
+    run_id: &str,
+    attempt_id: &str,
+) -> Result<ExecutionTrace, Error> {
+    let unavailable = |_| Error::IncompleteTrace;
+    let mut statement = database
+        .connection()
+        .prepare(
+            "SELECT payload,event_id,event_type,state_after,sequence_id
+             FROM events
+             WHERE run_scope='benchmark_attempt' AND run_id=?1
+             ORDER BY sequence_id",
+        )
+        .map_err(unavailable)?;
+    let mut rows = statement.query([run_id]).map_err(unavailable)?;
+    let mut actions: BTreeMap<String, Vec<(i64, ExecutionEventV1)>> = BTreeMap::new();
+    let mut event_ids = HashSet::new();
+    let mut last_sequence = 0_i64;
+    while let Some(row) = rows.next().map_err(unavailable)? {
+        let payload: Vec<u8> = row.get(0).map_err(unavailable)?;
+        let event: ExecutionEventV1 =
+            serde_json::from_slice(&payload).map_err(|_| Error::InvalidEventShape)?;
+        event.validate().map_err(|_| Error::InvalidEventShape)?;
+        let event_id: String = row.get(1).map_err(unavailable)?;
+        let event_type: String = row.get(2).map_err(unavailable)?;
+        let state_after: Option<String> = row.get(3).map_err(unavailable)?;
+        let sequence: i64 = row.get(4).map_err(unavailable)?;
+        if event.run_scope != RunScope::BenchmarkAttempt || event.run_id != run_id {
+            return Err(Error::InvalidEventShape);
+        }
+        if event.attempt_id.as_deref() != Some(attempt_id) {
+            continue;
+        }
+        if event.task_id.trim().is_empty()
+            || event.event_id != event_id
+            || event.body.kind_str() != event_type
+            || event.state_after.map(|state| state.as_str()) != state_after.as_deref()
+            || !event_ids.insert(event_id)
+            || sequence <= last_sequence
+        {
+            return Err(Error::InvalidEventShape);
+        }
+        last_sequence = sequence;
+        if event.redaction.secrets_present {
+            return Err(Error::IncompleteTrace);
+        }
+        let Some(action_id) = event.action_id.clone() else {
+            return Err(Error::InvalidEventShape);
+        };
+        actions
+            .entry(action_id)
+            .or_default()
+            .push((sequence, event));
+    }
+    drop(rows);
+    drop(statement);
+    if actions.is_empty() {
+        return Err(Error::IncompleteTrace);
+    }
+    let mut ordered_trace_events = Vec::with_capacity(actions.len().saturating_mul(2));
+    let mut completions = Vec::with_capacity(actions.len());
+    for (action_id, mut chain) in actions {
+        chain.sort_by_key(|(sequence, _)| *sequence);
+        let call_sequence = chain
+            .first()
+            .map(|(sequence, _)| *sequence)
+            .unwrap_or_default();
+        let events = chain
+            .iter()
+            .map(|(_, event)| event.clone())
+            .collect::<Vec<_>>();
+        if events.len() != 3 {
+            return Err(Error::IncompleteTrace);
+        }
+        let [call, observation, receipt] = events.as_slice() else {
+            return Err(Error::IncompleteTrace);
+        };
+        let Body::ToolCall {
+            tool_name,
+            tool_call_hash,
+            ..
+        } = &call.body
+        else {
+            return Err(Error::InvalidEventSequence);
+        };
+        let Body::Observation { summary_digest, .. } = &observation.body else {
+            return Err(Error::InvalidEventSequence);
+        };
+        let Body::ToolReceipt {
+            receipt_action_id,
+            receipt_hash,
+        } = &receipt.body
+        else {
+            return Err(Error::IncompleteTrace);
+        };
+        if call.state_after != Some(ActionState::Running)
+            || observation.state_after != Some(ActionState::Running)
+            || receipt.state_after != Some(ActionState::Succeeded)
+            || call.action_id.as_deref() != Some(action_id.as_str())
+            || observation.action_id.as_deref() != Some(action_id.as_str())
+            || receipt.action_id.as_deref() != Some(action_id.as_str())
+            || receipt_action_id != &action_id
+        {
+            return Err(Error::InvalidEventShape);
+        }
+
+        let output_hash = evohime_receipts::result_hash(
+            &serde_json::json!({"status":"succeeded","output_digest":summary_digest}),
+        )
+        .map_err(|_| Error::InvalidEventShape)?;
+        let receipt_row: Option<(
+            String,
+            String,
+            String,
+            String,
+            Option<String>,
+            Option<String>,
+            String,
+            String,
+            Vec<u8>,
+        )> = database
+            .connection()
+            .query_row(
+                "SELECT a.task_id,a.tool_name,a.tool_args_hash,a.result_hash,
+                        a.approval_id,a.dispatch_effect_id,r.receipt_hash,r.receipt_id,
+                        r.canonical_envelope
+                 FROM receipt_actions a
+                 JOIN receipt_records r ON r.action_id=a.action_id
+                   AND r.receipt_hash=a.terminal_receipt_hash
+                 WHERE a.action_id=?1 AND a.state='succeeded'
+                   AND a.dispatch_state='returned' AND a.completion_source='execution'
+                   AND a.policy_decision='allow' AND a.approval_id IS NULL
+                   AND a.dispatch_effect_id IS NULL
+                   AND r.source='signed' AND r.receipt_kind='post_action'
+                   AND r.action_status='succeeded' AND r.run_id=a.run_id
+                   AND r.task_id=a.task_id",
+                [action_id.as_str()],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                        row.get(6)?,
+                        row.get(7)?,
+                        row.get(8)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(unavailable)?;
+        let Some((
+            task_id,
+            recorded_tool,
+            args,
+            result,
+            approval,
+            effect,
+            recorded_hash,
+            receipt_id,
+            envelope,
+        )) = receipt_row
+        else {
+            return Err(Error::IncompleteTrace);
+        };
+        if recorded_tool != *tool_name
+            || args != *tool_call_hash
+            || result != output_hash
+            || recorded_hash != *receipt_hash
+            || approval.is_some()
+            || effect.is_some()
+            || task_id != call.task_id
+        {
+            return Err(Error::InvalidEventShape);
+        }
+        let completed = Completion {
+            approval,
+            effect,
+            args,
+            result,
+            receipt_hash: recorded_hash,
+            receipt_id: receipt_id.clone(),
+        };
+        completions.push((
+            completed,
+            task_id,
+            action_id.clone(),
+            tool_name.clone(),
+            envelope,
+        ));
+        let call_trace = ExecutionTraceEvent {
+            sequence: 0,
+            event_id: call.event_id.clone(),
+            kind: Kind::ToolCall,
+            tool_id: Some(tool_name.clone()),
+            args_digest: Some(tool_call_hash.clone()),
+            approval_id: None,
+            effect_id: None,
+            evidence_refs: Vec::new(),
+            retry_of: None,
+            outcome: TraceEventOutcome::Succeeded,
+        };
+        let evidence_trace = ExecutionTraceEvent {
+            sequence: 0,
+            event_id: receipt.event_id.clone(),
+            kind: Kind::EvidenceAttached,
+            tool_id: None,
+            args_digest: None,
+            approval_id: None,
+            effect_id: None,
+            evidence_refs: vec![receipt_id],
+            retry_of: None,
+            outcome: TraceEventOutcome::Succeeded,
+        };
+        ordered_trace_events.push((call_sequence, call_trace));
+        ordered_trace_events.push((chain[2].0, evidence_trace));
+    }
+
+    drop(rows);
+    drop(statement);
+    drop(database);
+    for (completed, task_id, action_id, tool_name, envelope) in completions {
+        completed.verify(keys, &task_id, &action_id, &tool_name, &envelope)?;
+    }
+    ordered_trace_events.sort_by_key(|(sequence, _)| *sequence);
+    let normalized = ordered_trace_events
+        .into_iter()
+        .enumerate()
+        .map(|(index, (_, mut event))| {
+            event.sequence = index as u64 + 1;
+            event
+        })
+        .collect();
+
+    let trace = ExecutionTrace {
+        schema_version: TRACE_SCHEMA_VERSION,
+        run_id: run_id.to_owned(),
+        attempt_id: attempt_id.to_owned(),
+        terminal_state: TraceTerminalState::Completed,
+        events: normalized,
+    };
+    trace.validate()?;
+    Ok(trace)
 }
 
 fn normalize(

@@ -108,6 +108,20 @@ pub struct ConversationExecutionContext {
     /// system prompt and tool schemas stay identical across every request of a
     /// delegated Hive agent session.
     pub stabilized_tool_catalog: bool,
+    /// Matrix-owned attempt identity for an explicitly isolated benchmark run.
+    pub(crate) benchmark_attempt: Option<BenchmarkAttemptScope>,
+    /// Strict maximum number of tool-capable steps for a benchmark attempt.
+    pub(crate) benchmark_max_steps: Option<usize>,
+    /// Per-request output token cap for a benchmark attempt.
+    pub(crate) benchmark_max_output_tokens: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct BenchmarkAttemptScope {
+    /// Matrix run that owns the observed tool actions.
+    pub run_id: String,
+    /// Unique one-based attempt identity within that matrix run.
+    pub attempt_id: String,
 }
 
 /// Coordinates one-shot user approvals for protected agent actions.
@@ -923,6 +937,8 @@ pub struct ToolAgent {
     /// Process-local adaptive tool catalog selection cache (keyed by registry,
     /// policy, grant, query, and limit hashes).
     selection_cache: Arc<std::sync::Mutex<adaptive_tool_catalog::SelectionCache>>,
+    /// Explicit matrix identity for the isolated benchmark tool dispatcher.
+    pub(crate) benchmark_attempt: Option<BenchmarkAttemptScope>,
 }
 
 /// Жёсткий предел циклов `model -> tool` для одной задачи.
@@ -1205,6 +1221,7 @@ impl ToolAgent {
             module_registry: self.module_registry.clone(),
             hive_child_file_gate: Arc::clone(&self.hive_child_file_gate),
             selection_cache: Arc::clone(&self.selection_cache),
+            benchmark_attempt: self.benchmark_attempt.clone(),
         }
     }
 }

@@ -1178,6 +1178,7 @@ impl ToolAgent {
             module_registry: self.module_registry.clone(),
             hive_child_file_gate: Arc::clone(&self.hive_child_file_gate),
             selection_cache: Arc::clone(&self.selection_cache),
+            benchmark_attempt: self.benchmark_attempt.clone(),
         };
         let execution_context = ConversationExecutionContext {
             preferred_route_hint: hive_world.then(|| "hive".to_owned()),
@@ -1545,7 +1546,7 @@ impl ToolAgent {
         .await
     }
 
-    pub(super) async fn run_once_with_cancellation(
+    pub(crate) async fn run_once_with_cancellation(
         &self,
         task_id: impl Into<String>,
         prompt: impl Into<String>,
@@ -1554,6 +1555,7 @@ impl ToolAgent {
         cancellation: CancellationToken,
         execution_context: ConversationExecutionContext,
     ) -> Result<String, AgentRunError> {
+        let benchmark_max_steps = execution_context.benchmark_max_steps;
         let hive_world = matches!(
             execution_context.preferred_route_hint.as_deref(),
             Some("hive" | "hive_fallback")
@@ -1706,8 +1708,25 @@ impl ToolAgent {
                 }
                 Some(session_id)
             };
-        let result = self
-            .run_once_inner(
+        let result = if let Some(scope) = execution_context.benchmark_attempt.clone() {
+            let mut scoped_agent = self.clone_for_task();
+            scoped_agent.benchmark_attempt = Some(scope);
+            if let Some(max_steps) = benchmark_max_steps {
+                scoped_agent.max_iterations = max_steps.max(1);
+            }
+            scoped_agent
+                .run_once_inner(
+                    task_id,
+                    prompt,
+                    workspace_root,
+                    events,
+                    cancellation,
+                    execution_context,
+                    run_permission_session_id,
+                )
+                .await
+        } else {
+            self.run_once_inner(
                 task_id,
                 prompt,
                 workspace_root,
@@ -1716,7 +1735,8 @@ impl ToolAgent {
                 execution_context,
                 run_permission_session_id,
             )
-            .await;
+            .await
+        };
         if owns_permission_session {
             if let Some(session_id) = run_permission_session_id {
                 self.tools.permissions().clear_session(session_id).await;
@@ -1753,6 +1773,9 @@ impl ToolAgent {
             hive_project_id,
             context_session_id,
             stabilized_tool_catalog,
+            benchmark_attempt: _,
+            benchmark_max_steps: _,
+            benchmark_max_output_tokens,
         } = execution_context;
         // Hive routing is owned by the isolated gateway routes, including for
         // children that inherit a conversation binding from their parent.
@@ -3038,7 +3061,8 @@ impl ToolAgent {
                 })
                 .unwrap_or_default(),
         );
-        let unbounded_steps = step_budget_is_unbounded(self.max_iterations, agent_depth);
+        let unbounded_steps = self.benchmark_attempt.is_none()
+            && step_budget_is_unbounded(self.max_iterations, agent_depth);
         let mut next_iteration: usize = 0;
         let mut previous_window_delivery_step = None;
         loop {
@@ -3317,7 +3341,7 @@ impl ToolAgent {
                     estimated_input_tokens: assembled.ledger().estimated_prompt_tokens,
                     sample_index: None,
                     total_token_budget: assembled.plan.profile.hard_limit_tokens,
-                    max_output_tokens: None,
+                    max_output_tokens: benchmark_max_output_tokens,
                     route_pin: session_route_pin.as_deref(),
                     selected_model: pinned_selected_model.as_deref(),
                     reasoning_effort: session_binding
@@ -4346,6 +4370,15 @@ impl ToolAgent {
                     input = match resolve_model_mcp_input(self.tools.mcp_servers(), input) {
                         Ok(value) => value,
                         Err(error) => {
+                            if self.benchmark_attempt.is_some() {
+                                self.record_benchmark_dispatch_rejection(
+                                    &context, &call.id, &input,
+                                )
+                                .await
+                                .map_err(|_| {
+                                    AgentRunError::Internal("benchmark_trace_publish_failed".into())
+                                })?;
+                            }
                             let _ = events
                                 .send(CoreEvent::ToolOutput {
                                     task_id: task_id.clone(),
@@ -4397,6 +4430,18 @@ impl ToolAgent {
                     None
                 };
                 let commit_blocked = commit_block_message.is_some();
+                if self.benchmark_attempt.is_some()
+                    && (guardrail_blocked
+                        || session_miss.is_some()
+                        || loadout_miss.is_some()
+                        || commit_blocked)
+                {
+                    self.record_benchmark_dispatch_rejection(&context, &call.id, &input)
+                        .await
+                        .map_err(|_| {
+                            AgentRunError::Internal("benchmark_trace_publish_failed".into())
+                        })?;
+                }
                 // Plan 193.2: a re-read of an already covered range at the
                 // same revision is a no-progress step. Core answers it with a
                 // short pointer to the previous result instead of reading the
@@ -5164,7 +5209,7 @@ impl ToolAgent {
                         }
                         tokio::select! {
                             _ = cancellation.cancelled() => return Err(AgentRunError::Cancelled),
-                            result = self.execute_tool_with_receipt(&context, &call.name, input, cancellation.clone()) => result,
+                            result = self.execute_tool_with_receipt(&context, &call.id, &call.name, input, cancellation.clone()) => result,
                         }
                     } {
                         Ok(result) => {
@@ -5317,7 +5362,8 @@ impl ToolAgent {
                                                 }
                                             };
                                             if action_id != Uuid::nil() {
-                                                self.receipt_complete(&request, &outcome).await;
+                                                let _ =
+                                                    self.receipt_complete(&request, &outcome).await;
                                             }
                                             outcome
                                         }
@@ -6583,6 +6629,147 @@ mod tests {
             .await
             .expect_err("nested subagent must be rejected");
         assert!(error.to_string().contains("nested subagent"));
+    }
+
+    #[tokio::test]
+    async fn benchmark_receipt_capture_partitions_interleaved_read_only_attempts() {
+        use crate::core_agent::BenchmarkAttemptScope;
+        use evohime_model_gateway::{providers::mock::MockProvider, ModelGateway};
+        use evohime_service_contract::execution_trace_evaluation::{
+            evaluate_trace, TraceAssertion, TraceAssertionRule, TraceEvaluationContract,
+            TraceEvaluationOutcome, TraceEventKind, EVALUATION_CONTRACT_VERSION,
+            TRACE_SCHEMA_VERSION,
+        };
+
+        let state = tempfile::tempdir().expect("benchmark state");
+        let workspace_one = tempfile::tempdir().expect("workspace one");
+        let workspace_two = tempfile::tempdir().expect("workspace two");
+        std::fs::write(workspace_one.path().join("one.txt"), "one").expect("fixture one");
+        std::fs::write(workspace_two.path().join("two.txt"), "two").expect("fixture two");
+        let journal = crate::EventJournal::open(state.path().join("events.db"))
+            .expect("benchmark event journal");
+        let keys = Arc::new(evohime_receipts::key_lifecycle::ReceiptKeyManager::new(
+            state.path().join("receipt-keys"),
+        ));
+        keys.initialize().expect("receipt signing key");
+        let gateway = Arc::new(ModelGateway::from_provider(Arc::new(MockProvider::new(
+            "mock",
+            Vec::new(),
+        ))));
+        let mut agent_one =
+            ToolAgent::new(Arc::clone(&gateway), Arc::new(ToolRegistry::bootstrap()))
+                .with_journal(journal.clone())
+                .with_receipt_keys(Arc::clone(&keys));
+        agent_one.benchmark_attempt = Some(BenchmarkAttemptScope {
+            run_id: "benchmark-run".into(),
+            attempt_id: "1".into(),
+        });
+        let mut agent_two = ToolAgent::new(gateway, Arc::new(ToolRegistry::bootstrap()))
+            .with_journal(journal.clone())
+            .with_receipt_keys(Arc::clone(&keys));
+        agent_two.benchmark_attempt = Some(BenchmarkAttemptScope {
+            run_id: "benchmark-run".into(),
+            attempt_id: "2".into(),
+        });
+        let run_id = "benchmark-run";
+        let context_one = ToolContext {
+            workspace_root: workspace_one.path().to_path_buf(),
+            task_id: uuid::Uuid::now_v7(),
+            session_id: None,
+            progress_tx: None,
+            eva_workspace_root: None,
+            self_development_profile: None,
+            agent_depth: 0,
+            self_development_test_gate: Default::default(),
+        };
+        let context_two = ToolContext {
+            workspace_root: workspace_two.path().to_path_buf(),
+            task_id: uuid::Uuid::now_v7(),
+            session_id: None,
+            progress_tx: None,
+            eva_workspace_root: None,
+            self_development_profile: None,
+            agent_depth: 0,
+            self_development_test_gate: Default::default(),
+        };
+        let (one, two) = tokio::join!(
+            agent_one.execute_tool_with_receipt(
+                &context_one,
+                "read-one",
+                "read",
+                serde_json::json!({"path":"one.txt"}),
+                tokio_util::sync::CancellationToken::new(),
+            ),
+            agent_two.execute_tool_with_receipt(
+                &context_two,
+                "read-two",
+                "read",
+                serde_json::json!({"path":"two.txt"}),
+                tokio_util::sync::CancellationToken::new(),
+            )
+        );
+        assert!(one.expect("attempt one executes").output.contains("one"));
+        assert!(two.expect("attempt two executes").output.contains("two"));
+
+        let trace_one = crate::receipt_trace::freeze_benchmark_attempt(
+            journal.database().lock().await,
+            &keys,
+            run_id,
+            "1",
+        )
+        .expect("attempt one trace");
+        let trace_two = crate::receipt_trace::freeze_benchmark_attempt(
+            journal.database().lock().await,
+            &keys,
+            run_id,
+            "2",
+        )
+        .expect("attempt two trace");
+        assert_eq!(trace_one.attempt_id, "1");
+        assert_eq!(trace_two.attempt_id, "2");
+        assert_eq!(trace_one.events.len(), 2);
+        assert_eq!(trace_two.events.len(), 2);
+        for trace in [&trace_one, &trace_two] {
+            assert!(trace.events.iter().any(|event| {
+                event.kind == TraceEventKind::ToolCall && event.tool_id.as_deref() == Some("read")
+            }));
+        }
+        let contract = TraceEvaluationContract {
+            version: EVALUATION_CONTRACT_VERSION,
+            trace_schema_version: TRACE_SCHEMA_VERSION,
+            contract_id: "read-only-benchmark-v1".into(),
+            assertions: vec![
+                TraceAssertion {
+                    id: "read-sequence".into(),
+                    rule: TraceAssertionRule::ExactToolSequence {
+                        tool_ids: vec!["read".into()],
+                    },
+                },
+                TraceAssertion {
+                    id: "signed-evidence".into(),
+                    rule: TraceAssertionRule::RequiresEvidence,
+                },
+            ],
+        };
+        assert_eq!(
+            evaluate_trace(&trace_one, &contract).unwrap().outcome,
+            TraceEvaluationOutcome::Passed
+        );
+        assert_eq!(
+            evaluate_trace(&trace_two, &contract).unwrap().outcome,
+            TraceEvaluationOutcome::Passed
+        );
+        let trace_ids_one = trace_one
+            .events
+            .iter()
+            .map(|event| event.event_id.as_str())
+            .collect::<std::collections::HashSet<_>>();
+        let trace_ids_two = trace_two
+            .events
+            .iter()
+            .map(|event| event.event_id.as_str())
+            .collect::<std::collections::HashSet<_>>();
+        assert!(trace_ids_one.is_disjoint(&trace_ids_two));
     }
 
     #[test]

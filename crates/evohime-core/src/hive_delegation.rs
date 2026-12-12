@@ -814,6 +814,9 @@ impl ToolAgent {
             child_plan_summary: parsed.plan_summary.clone(),
             context_session_id: Some(agent_session_id.clone()),
             stabilized_tool_catalog: true,
+            benchmark_attempt: None,
+            benchmark_max_steps: None,
+            benchmark_max_output_tokens: None,
         };
         let tool_guidance = if read_only {
             ""

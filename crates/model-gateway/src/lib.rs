@@ -2031,7 +2031,18 @@ fn build_provider(route: &ModelRouteConfig) -> Result<Arc<dyn ModelProvider>, Pr
         )?)),
         ProviderKind::Local => {
             LocalProvider::validate_loopback(&route.literouter.base_url)?;
-            Ok(Arc::new(LocalProvider::new(route.literouter.clone())?))
+            let provider = if route.literouter.api_key.is_empty() {
+                LocalProvider::with_benchmark_tool_capabilities(
+                    route.literouter.clone(),
+                    route.local_tool_capabilities.clone(),
+                )?
+            } else {
+                LocalProvider::with_tool_capabilities(
+                    route.literouter.clone(),
+                    route.local_tool_capabilities.clone(),
+                )?
+            };
+            Ok(Arc::new(provider))
         }
         ProviderKind::Mock => Ok(Arc::new(MockProvider::new(
             route.literouter.model.clone(),
