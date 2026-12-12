@@ -54,7 +54,13 @@ function Assert-CoreTestPair([string]$buildStep, [string]$runStep, [string]$buil
     if ($run -notmatch '(?m)^\s+timeout-minutes: \d+') { throw "core.yml step '$runStep' has no explicit step timeout." }
 }
 Assert-CoreTestPair 'Core unit test build' 'Core unit tests' '--lib' '--lib'
-Assert-CoreTestPair 'Core integration test build' 'Core integration tests' '--bins --tests --examples' '--bins --tests'
+Assert-CoreTestPair 'Core integration test build' 'Core integration tests' "--bins --test '*' --examples" "--bins --test '*'"
+foreach ($step in @('Core integration test build', 'Core integration tests')) {
+    if ((Get-CoreStep $step) -match '--(tests|lib|all-targets)\b') { throw "$step includes the Core library tests already owned by core-unit." }
+}
+if ((Get-CoreStep 'Core integration tests') -notmatch '-- --show-output' -or $coreWorkflow -match '--test\s+workspace_storage_measurement') {
+    throw 'Core storage measurements must be reported in the integration run without a second invocation.'
+}
 Assert-CoreTestPair 'Support crate test build' 'Support crate tests' '--lib' '--lib'
 $windowsWorkflow = Get-Content -LiteralPath (Join-Path $root '.github\workflows\windows.yml') -Raw
 if ($windowsWorkflow -notmatch 'function Invoke-BoundedCargoTest\(\[string\]\$package, \[int\]\$timeoutMinutes\)') { throw 'windows.yml hides the bounded test timeout behind an implicit default.' }

@@ -89,10 +89,7 @@ jobs:
           shared-key: rust-windows-core-test-unit-${{ runner.arch }}
           cache-on-failure: true
       - name: Core unit test build
-        # Only the lib test harness of `evohime-core` is compiled here. The
-        # largest test binary (1039 tests) then runs alone in this job, while
-        # integration targets and the other crates are tested in parallel in
-        # `core-integration`.
+        # Only this job builds and runs the Core library test harness.
         run: cargo test --locked --no-run --lib -p evohime-core
       - name: Core unit tests
         # Compilation happens in the previous step, so the step timeout bounds
@@ -118,9 +115,10 @@ jobs:
         with:
           shared-key: rust-windows-core-test-integration-${{ runner.arch }}
           cache-on-failure: true
+      # --tests includes the library harness. Select integration targets by name instead.
       - name: Core integration test build
         run: >-
-          cargo test --locked --no-run --bins --tests --examples
+          cargo test --locked --no-run --bins --test '*' --examples
           -p evohime-core
       - name: Support crate test build
         run: >-
@@ -132,7 +130,8 @@ jobs:
           -p evohime-tool-runtime
       - name: Core integration tests
         timeout-minutes: 30
-        run: cargo test --locked --bins --tests --no-fail-fast -p evohime-core
+        # Keep storage measurements visible without rerunning the test.
+        run: cargo test --locked --bins --test '*' --no-fail-fast -p evohime-core -- --show-output
       - name: Support crate tests
         timeout-minutes: 30
         run: >-
@@ -142,8 +141,6 @@ jobs:
           -p evohime-model-gateway
           -p evohime-permissions
           -p evohime-tool-runtime
-      - name: Measure workspace storage on synthetic data
-        run: cargo test --locked -p evohime-core --test workspace_storage_measurement -- --nocapture
 
   core-lint:
     name: Core — lint
