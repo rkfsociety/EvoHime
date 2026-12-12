@@ -187,11 +187,12 @@ impl LocalBenchmarkRuntime {
         );
         let agent = self.agent.as_ref().ok_or("real_tool_runtime_unavailable")?;
         let execution_result = {
+            let execution_events = events.clone();
             let execution = agent.run_once_with_cancellation(
                 task_id,
                 prompt,
                 workspace.clone(),
-                &events,
+                &execution_events,
                 cancellation.clone(),
                 execution_context,
             );
