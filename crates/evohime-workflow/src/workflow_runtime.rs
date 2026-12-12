@@ -168,6 +168,12 @@ pub type ApprovalFuture<'a> =
 pub trait WorkflowApprovalGate: Send + Sync {
     /// Resolves the approval outcome for one node of a run.
     fn decide<'a>(&'a self, run_id: &'a str, node: &'a WorkflowNode) -> ApprovalFuture<'a>;
+
+    /// Confirms a previously issued grant for trace capture without creating a request.
+    /// Gates without durable request identity cannot attest a matching decision.
+    fn confirms_grant(&self, _run_id: &str, _node_id: &str, _approval_id: &str) -> bool {
+        false
+    }
 }
 
 /// Реестр подтверждений workflow.
@@ -180,7 +186,7 @@ pub trait WorkflowApprovalGate: Send + Sync {
 /// другом случае, но состояния это разные.
 #[derive(Default)]
 pub struct WorkflowApprovalRegistry {
-    pending: std::sync::Mutex<BTreeMap<String, String>>,
+    pending: std::sync::Mutex<BTreeMap<(String, String), String>>,
     decisions: std::sync::Mutex<BTreeMap<String, bool>>,
 }
 
@@ -194,7 +200,7 @@ impl WorkflowApprovalRegistry {
     /// обращении. Повторный вызов даёт тот же идентификатор, поэтому
     /// перезапуск драйвера не плодит карточки.
     pub fn approval_id(&self, run_id: &str, node_id: &str) -> String {
-        let key = format!("{run_id}:{node_id}");
+        let key = (run_id.to_owned(), node_id.to_owned());
         let mut pending = match self.pending.lock() {
             Ok(guard) => guard,
             Err(error) => {
@@ -243,14 +249,14 @@ impl WorkflowApprovalRegistry {
             Ok(pending) => pending
                 .iter()
                 .find(|(_, value)| value.as_str() == approval_id)
-                .and_then(|(key, _)| key.split(':').next().map(str::to_string)),
+                .map(|((run_id, _), _)| run_id.clone()),
             Err(error) => {
                 tracing::error!("workflow approval registry lock poisoned: recovering state");
                 error
                     .into_inner()
                     .iter()
                     .find(|(_, value)| value.as_str() == approval_id)
-                    .and_then(|(key, _)| key.split(':').next().map(str::to_string))
+                    .map(|((run_id, _), _)| run_id.clone())
             }
         }
     }
@@ -268,6 +274,16 @@ impl WorkflowApprovalRegistry {
 }
 
 impl WorkflowApprovalGate for WorkflowApprovalRegistry {
+    fn confirms_grant(&self, run_id: &str, node_id: &str, approval_id: &str) -> bool {
+        let Ok(pending) = self.pending.lock() else {
+            return false;
+        };
+        pending
+            .get(&(run_id.to_owned(), node_id.to_owned()))
+            .is_some_and(|id| id == approval_id)
+            && self.decision(approval_id) == Some(true)
+    }
+
     fn decide<'a>(&'a self, run_id: &'a str, node: &'a WorkflowNode) -> ApprovalFuture<'a> {
         let approval_id = self.approval_id(run_id, &node.id);
         let decision = self.decision(&approval_id);
@@ -742,7 +758,7 @@ pub fn check_acceptance(node: &WorkflowNode, success: &NodeSuccess) -> Result<()
 /// узел не сузил список классов ошибок.
 /// Разрешён ли повтор попытки. Чистая функция.
 pub fn is_retryable(node: &WorkflowNode, error: &NodeError) -> bool {
-    if !error.retryable {
+    if !error.retryable || error.code == "unknown_outcome" {
         return false;
     }
     let classes = &node.acceptance.retryable_error_classes;
@@ -756,4 +772,24 @@ pub fn is_retryable(node: &WorkflowNode, error: &NodeError) -> bool {
     patterns.iter().any(|pattern| {
         error.code.contains(pattern.as_str()) || error.message.contains(pattern.as_str())
     })
+}
+
+#[cfg(test)]
+mod approval_binding_tests {
+    use super::{WorkflowApprovalGate, WorkflowApprovalRegistry};
+
+    #[test]
+    fn composite_run_and_node_ids_cannot_share_approval() {
+        let registry = WorkflowApprovalRegistry::new();
+        let first = registry.approval_id("run:part", "node");
+        let second = registry.approval_id("run", "part:node");
+        assert_ne!(first, second);
+        assert_eq!(registry.run_for(&first).as_deref(), Some("run:part"));
+        assert!(!registry.confirms_grant("run:part", "node", &first));
+        assert!(registry.resolve(&first, true));
+        assert!(registry.resolve(&second, false));
+        assert!(registry.confirms_grant("run:part", "node", &first));
+        assert!(!registry.confirms_grant("run", "part:node", &first));
+        assert!(!registry.confirms_grant("run", "part:node", &second));
+    }
 }

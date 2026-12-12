@@ -676,7 +676,30 @@ impl WorkflowRuntime {
 
         if node.execution.approval.required {
             match self.approvals.decide(run_id, node).await {
-                ApprovalOutcome::Approved => {}
+                ApprovalOutcome::Approved => {
+                    // Only a previously parked node has an authoritative request ID.
+                    // Missing evidence must not change the gate's decision.
+                    if let Some(record) = states.get(&node.id).filter(|record| {
+                        record.state == NodeState::WaitingApproval
+                            && self
+                                .approvals
+                                .confirms_grant(run_id, &node.id, &record.approval_id)
+                    }) {
+                        if let Err(error) = self
+                            .journal
+                            .append_workflow_event(
+                                run_id,
+                                &node.id,
+                                "",
+                                "workflow.node_approved",
+                                &json!({"approval_id": record.approval_id}),
+                            )
+                            .await
+                        {
+                            tracing::warn!(event = "workflow.approval_capture_unavailable", %error);
+                        }
+                    }
+                }
                 ApprovalOutcome::Denied => {
                     self.terminate_node(
                         run_id,
@@ -904,7 +927,9 @@ impl WorkflowRuntime {
         // которую повторять нельзя, — обычный отказ. Смешивать их нельзя:
         // первая говорит «внешняя система не отвечает», вторая — «так делать
         // нельзя».
-        let state = if error.retryable && attempt_number >= max_attempts && max_attempts > 1 {
+        let state = if error.code == "unknown_outcome" {
+            NodeState::UnknownOutcome
+        } else if error.retryable && attempt_number >= max_attempts && max_attempts > 1 {
             NodeState::DeadLetter
         } else if error.code == "timeout" {
             NodeState::TimedOut

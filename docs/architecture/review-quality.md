@@ -121,12 +121,16 @@ in one transaction against the current open attempt. The node is already
 running at this point. Workflow runtime retains ownership of its transitions.
 Simulation and sensitive inputs do not produce a dispatch trace.
 
-After node acceptance, workflow_trace requires one linked call, a closed
-successful attempt and the matching successful node. It compares the tool
-and canonical arguments against the graph and resolved inputs, including
-the registered endpoint and method for MCP. This diagnostic does not attest
-external effects, approvals, retry chains or benchmark completion. The ordinary
-ToolAgent loop retains its digest-only path.
+After node acceptance, workflow-tool-dispatch-v2 checks the complete ordered
+chain ending at that attempt. Each attempt needs one linked action. Predecessors
+must be closed execution_failed calls, with unchanged input fingerprints and
+strictly increasing workflow and ledger sequences. A gap, duplicate action,
+timeout or unknown outcome cannot pass. Each call must match the graph-derived
+tool and arguments, including the registered endpoint and method for MCP.
+The policy bounds the number of calls. For protected nodes the trace includes
+the registry-confirmed grant after a matching request and before the first
+dispatch. This establishes node permission, not a committed external effect.
+Benchmark runs and ordinary ToolAgent calls retain their digest-only path.
 
 ## Code Diagnostics Feedback Loop v1 (план 70)
 

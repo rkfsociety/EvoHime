@@ -1168,12 +1168,10 @@ mod tests {
         assert_eq!(result.output["out"], json!(true));
     }
 
-    #[tokio::test]
-    async fn workflow_dispatch_requires_a_linked_accepted_attempt() {
-        use crate::workflow_trace::evaluate;
+    async fn dispatch_fixture(
+        approved: bool,
+    ) -> (CoreNodeAdapter, tempfile::TempDir, NodeExecutionContext) {
         use evohime_local_storage::workflow_store as store;
-        use evohime_service_contract::execution_trace_evaluation::TraceEvaluationOutcome;
-
         let (adapter, directory) = adapter();
         let adapter = adapter.with_tools(Arc::new(ToolRegistry::bootstrap()));
         std::fs::write(directory.path().join("input.txt"), "private output").unwrap();
@@ -1221,6 +1219,21 @@ mod tests {
                 }],
             )
             .unwrap();
+            if approved {
+                store::set_node_approval(connection, "run-1", "node", "approval-1", 1).unwrap();
+                for kind in ["workflow.node_waiting_approval", "workflow.node_approved"] {
+                    store::append_event(
+                        connection,
+                        "run-1",
+                        "node",
+                        "",
+                        kind,
+                        &json!({"approval_id":"approval-1"}).to_string(),
+                        1,
+                    )
+                    .unwrap();
+                }
+            }
             store::begin_attempt(
                 connection,
                 &store::WorkflowAttemptRecord {
@@ -1238,6 +1251,16 @@ mod tests {
             )
             .unwrap();
         }
+        (adapter, directory, context)
+    }
+
+    #[tokio::test]
+    async fn workflow_dispatch_requires_a_linked_accepted_attempt() {
+        use crate::workflow_trace::evaluate;
+        use evohime_local_storage::workflow_store as store;
+        use evohime_service_contract::execution_trace_evaluation::TraceEvaluationOutcome;
+
+        let (adapter, _directory, context) = dispatch_fixture(false).await;
         adapter
             .run_tool(&context, "read", json!({"path":"input.txt"}))
             .await
@@ -1253,6 +1276,7 @@ mod tests {
                 &context.attempt_id,
                 tool,
                 &expected,
+                &policy(),
             )
         };
         assert!(check("read").is_err());
@@ -1293,7 +1317,8 @@ mod tests {
             "node",
             "run-1:node:2",
             "read",
-            &expected
+            &expected,
+            &policy()
         )
         .is_err());
         let wrong = evaluate(
@@ -1303,6 +1328,7 @@ mod tests {
             &context.attempt_id,
             "read",
             &json!({"path":"other.txt"}),
+            &policy(),
         )
         .unwrap();
         assert_eq!(wrong.outcome, TraceEvaluationOutcome::Failed);
@@ -1314,6 +1340,111 @@ mod tests {
             )
             .unwrap();
         assert!(check("read").is_err());
+    }
+
+    #[tokio::test]
+    async fn retry_requires_the_entire_ordered_chain_and_matching_approval() {
+        use crate::workflow_trace::evaluate;
+        use evohime_local_storage::workflow_store as store;
+        use evohime_service_contract::execution_trace_evaluation::{
+            TraceEvaluationError, TraceEvaluationOutcome,
+        };
+
+        let (adapter, _directory, mut context) = dispatch_fixture(true).await;
+        let input = json!({"path":"input.txt"});
+        adapter
+            .run_tool(&context, "read", input.clone())
+            .await
+            .unwrap();
+        {
+            let database = adapter.journal.database().lock().await;
+            let connection = database.connection();
+            let mut retry = store::list_attempts(connection, "run-1").unwrap().remove(0);
+            store::finish_attempt(
+                connection,
+                &context.attempt_id,
+                "failed",
+                "execution_failed",
+                3,
+            )
+            .unwrap();
+            context.attempt_id = "run-1:node:2".into();
+            retry.attempt_id = context.attempt_id.clone();
+            retry.attempt = 2;
+            retry.dispatched_at_ms = 4;
+            store::begin_attempt(connection, &retry).unwrap();
+        }
+        adapter
+            .run_tool(&context, "read", input.clone())
+            .await
+            .unwrap();
+        let database = adapter.journal.database().lock().await;
+        let connection = database.connection();
+        store::finish_attempt(connection, &context.attempt_id, "succeeded", "", 5).unwrap();
+        store::update_node_state(
+            connection,
+            store::UpdateNodeStateInput {
+                run_id: "run-1",
+                node_id: "node",
+                state: store::NodeState::Succeeded,
+                attempts: 2,
+                output_json: "{}",
+                error_code: "",
+                error_message: "",
+                now_ms: 6,
+            },
+        )
+        .unwrap();
+        let check = |limit| {
+            let mut execution = policy();
+            execution.approval.required = true;
+            execution.retry.max_attempts = limit;
+            evaluate(
+                &database,
+                "run-1",
+                "node",
+                &context.attempt_id,
+                "read",
+                &input,
+                &execution,
+            )
+        };
+        let accepted = check(2).unwrap();
+        assert_eq!(accepted.outcome, TraceEvaluationOutcome::Passed);
+        assert_eq!(accepted, check(2).unwrap());
+        assert_eq!(check(1).unwrap().outcome, TraceEvaluationOutcome::Failed);
+        for code in ["timeout", "unknown_outcome", "approval_denied"] {
+            connection
+                .execute(
+                    "UPDATE workflow_node_attempts SET error_code=?1 WHERE attempt=1",
+                    [code],
+                )
+                .unwrap();
+            assert_eq!(check(2).unwrap_err(), TraceEvaluationError::IncompleteTrace);
+        }
+        connection
+            .execute(
+                "UPDATE workflow_node_attempts SET error_code='execution_failed' WHERE attempt=1",
+                [],
+            )
+            .unwrap();
+        connection
+            .execute("UPDATE workflow_run_nodes SET approval_id='other'", [])
+            .unwrap();
+        assert_eq!(
+            check(2).unwrap_err(),
+            TraceEvaluationError::ApprovalEffectOrderViolation
+        );
+        connection
+            .execute("UPDATE workflow_run_nodes SET approval_id='approval-1'", [])
+            .unwrap();
+        connection
+            .execute(
+                "DELETE FROM workflow_run_events WHERE attempt_id='run-1:node:1'",
+                [],
+            )
+            .unwrap();
+        assert!(check(2).is_err());
     }
 
     #[tokio::test]

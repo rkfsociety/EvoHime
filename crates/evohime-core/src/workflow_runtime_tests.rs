@@ -596,6 +596,27 @@ async fn the_same_approval_id_resolves_the_parked_node_and_the_run_continues() {
     assert!(!approvals.resolve("unknown-approval", true));
 
     let outcome = runtime.drive("run-1").await.expect("drive after approval");
+    let events = journal
+        .list_workflow_events("run-1", -1, 100)
+        .await
+        .unwrap();
+    let sequence = |kind: &str| {
+        events
+            .iter()
+            .find(|event| event.event_type == kind)
+            .unwrap()
+            .run_sequence
+    };
+    assert!(sequence("workflow.node_waiting_approval") < sequence("workflow.node_approved"));
+    assert!(sequence("workflow.node_approved") < sequence("workflow.node_started"));
+    let grant = events
+        .iter()
+        .find(|event| event.event_type == "workflow.node_approved")
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&grant.payload_json).unwrap()["approval_id"],
+        approval_id
+    );
     assert_eq!(outcome.state, RunState::Completed);
     assert_eq!(*adapter.calls.lock().unwrap(), vec!["a"]);
 }
@@ -686,4 +707,33 @@ async fn runtime_exposes_bounded_dispatch_metrics() {
     assert_eq!(metrics.dispatch_batches_total, 1);
     assert_eq!(metrics.dispatched_nodes_total, 1);
     assert_eq!(metrics.max_ready_nodes, 1);
+}
+
+#[tokio::test]
+async fn unknown_outcome_overrides_an_adapter_retry_hint() {
+    struct Uncertain(AtomicU32);
+    impl NodeAdapter for Uncertain {
+        fn execute<'a>(&'a self, _: NodeInvocation<'a>) -> NodeFuture<'a> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Err(NodeError::transient("unknown_outcome", "unknown")) })
+        }
+    }
+    let (journal, _dir) = journal();
+    let adapter = Arc::new(Uncertain(AtomicU32::new(0)));
+    let runtime = runtime(&journal, adapter.clone(), Arc::new(ApprovedGate));
+    let mut node = transform("a");
+    node.execution = policy(3, false);
+    runtime
+        .start(request("run-1", graph(vec![node], vec![], "a")))
+        .await
+        .unwrap();
+    assert_eq!(
+        runtime.drive("run-1").await.unwrap().state,
+        RunState::Failed
+    );
+    assert_eq!(adapter.0.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        runtime.projection("run-1").await.unwrap().unwrap().nodes[0].state,
+        "unknown_outcome"
+    );
 }
