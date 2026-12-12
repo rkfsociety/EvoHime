@@ -109,6 +109,76 @@ impl LocalDatabase {
                 node_id: node_id.to_string(),
             });
         }
+        Self::commit_linked_event(transaction, event, run_id, node_id, now_ms)
+    }
+
+    /// Link a dispatch to an already running node without repeating its state transition.
+    /// The current attempt and its graph must still match at insertion time.
+    pub fn append_workflow_dispatch(
+        &self,
+        event: &execution_ledger::ExecutionEventV1,
+        graph_hash: &str,
+    ) -> Result<i64, StorageError> {
+        use execution_ledger::{ActionState, ExecutionEventBody, RunScope};
+        event.validate()?;
+        let run_id = event.run_id.as_str();
+        let node_id = event.node_id.as_deref().unwrap_or_default();
+        let conflict = || StorageError::LedgerNodeTransitionConflict {
+            run_id: run_id.into(),
+            node_id: node_id.into(),
+        };
+        if event.run_scope != RunScope::Workflow
+            || event.workflow_run_id.as_deref() != Some(run_id)
+            || event.state_after != Some(ActionState::Running)
+            || !matches!(&event.body, ExecutionEventBody::ToolCall { .. })
+            || event
+                .action_id
+                .as_deref()
+                .is_none_or(|id| id.trim().is_empty())
+            || event.effect_id.is_some()
+            || event.schema_version != 1
+            || event.redaction.secrets_present
+        {
+            return Err(conflict());
+        }
+        let transaction = self.connection.unchecked_transaction()?;
+        let active: bool = transaction.query_row(
+            "SELECT EXISTS (
+                SELECT 1 FROM workflow_node_attempts a
+                JOIN workflow_run_nodes n ON n.run_id=a.run_id AND n.node_id=a.node_id
+                JOIN workflow_runs r ON r.run_id=a.run_id
+                WHERE a.run_id=?1 AND a.node_id=?2 AND a.attempt_id=?3
+                  AND a.graph_hash=?4 AND r.graph_hash=a.graph_hash AND r.task_id=?5
+                  AND a.completed_at_ms IS NULL AND a.attempt=n.attempts
+                  AND n.state='running' AND r.state='running' AND r.cancel_requested=0
+                  AND NOT EXISTS (SELECT 1 FROM workflow_run_events w
+                    WHERE w.run_id=a.run_id AND w.attempt_id=a.attempt_id
+                      AND w.event_type='ledger.tool_call')
+                  AND NOT EXISTS (SELECT 1 FROM events WHERE action_id=?6)
+            )",
+            rusqlite::params![
+                run_id,
+                node_id,
+                event.attempt_id,
+                graph_hash,
+                event.task_id,
+                event.action_id
+            ],
+            |row| row.get(0),
+        )?;
+        if !active {
+            return Err(conflict());
+        }
+        Self::commit_linked_event(transaction, event, run_id, node_id, event.created_at_ms)
+    }
+
+    fn commit_linked_event(
+        transaction: rusqlite::Transaction<'_>,
+        event: &execution_ledger::ExecutionEventV1,
+        run_id: &str,
+        node_id: &str,
+        now_ms: i64,
+    ) -> Result<i64, StorageError> {
         let sequence_id = insert_ledger_event_row(&transaction, event)?;
         // План 08-2/08-4: связывает per-run bounded projection
         // (`workflow_run_events.run_sequence`) с только что записанной

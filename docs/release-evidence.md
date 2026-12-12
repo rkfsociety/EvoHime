@@ -3663,7 +3663,10 @@ is copied into the trace and no second trace store is introduced.
 184.2 follow-up (Core 0.0.000723, evals 0.0.6): standalone receipt capture
 only. CI evidence pending for approved_terminal_execute_links_ledger_receipt_to_signed_receipts_v1
 and receipt_trace_partitions_interleaved_attempts_and_rejects_missing_receipts.
-These checks do not establish workflow or benchmark coverage.
+Workflow dispatch checks pending CI in the same Core release:
+workflow_dispatch_requires_a_linked_accepted_attempt and
+workflow_dispatch_rejects_stale_duplicate_and_cross_node_links_atomically.
+No benchmark, effect or retry-chain verdict is claimed.
 
 No local Rust tests, build, lint or literal `git diff --check` ran in this
 execution: the runtime has no repository checkout and the public clone attempt

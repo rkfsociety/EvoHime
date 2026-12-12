@@ -200,6 +200,18 @@ fn redact_value(name: &str, value: &str) -> String {
     value.to_owned()
 }
 
+/// Apply the audit field and value rules before retaining a call fingerprint.
+pub(crate) fn sensitive_tool_input(input: &serde_json::Value) -> bool {
+    match input {
+        serde_json::Value::Object(fields) => fields.iter().any(|(name, value)| {
+            is_sensitive_name(name) || contains_secret(name) || sensitive_tool_input(value)
+        }),
+        serde_json::Value::Array(items) => items.iter().any(sensitive_tool_input),
+        serde_json::Value::String(value) => contains_secret(value),
+        _ => false,
+    }
+}
+
 fn is_sensitive_name(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     [
@@ -246,6 +258,19 @@ mod tests {
     fn record(sequence: u64, fields: impl IntoIterator<Item = (String, String)>) -> AuditRecord {
         AuditRecord::new(sequence, "event", AuditKind::ToolCall, "core", fields)
             .expect("valid audit record")
+    }
+
+    #[test]
+    fn tool_fingerprints_exclude_sensitive_nested_fields_and_values() {
+        assert!(sensitive_tool_input(
+            &serde_json::json!({"args":[{"api_key":"opaque"}]})
+        ));
+        assert!(sensitive_tool_input(
+            &serde_json::json!({"header":"Bearer opaque"})
+        ));
+        assert!(!sensitive_tool_input(
+            &serde_json::json!({"path":"task-list.md"})
+        ));
     }
 
     #[test]

@@ -551,8 +551,7 @@ fn record_ledger_tool_outcome(
 fn tool_request_redaction(
     request: &evohime_receipts::runtime::ActionRequest,
 ) -> execution_ledger::RedactionMeta {
-    let input_text = request.input.to_string();
-    let secrets_present = crate::audit::contains_secret(&input_text)
+    let secrets_present = crate::audit::sensitive_tool_input(&request.input)
         || crate::audit::contains_secret(&request.preview);
     execution_ledger::RedactionMeta {
         secrets_present,

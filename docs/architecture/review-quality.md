@@ -115,8 +115,18 @@ canonical call fingerprints including tool and scope. Secret-marked chains
 are excluded. Evaluation emits diagnostic hashes and outcome only. Missing
 records prevent a fresh pass. Frozen snapshots are immutable in memory.
 
-This does not assert a workflow effect or a benchmark attempt. The ordinary
-ToolAgent loop has no such typed source and retains its digest-only path.
+For Tool and McpTool nodes, Core records the policy-bound call immediately
+before real dispatch. The global event and its workflow sequence link commit
+in one transaction against the current open attempt. The node is already
+running at this point. Workflow runtime retains ownership of its transitions.
+Simulation and sensitive inputs do not produce a dispatch trace.
+
+After node acceptance, workflow_trace requires one linked call, a closed
+successful attempt and the matching successful node. It compares the tool
+and canonical arguments against the graph and resolved inputs, including
+the registered endpoint and method for MCP. This diagnostic does not attest
+external effects, approvals, retry chains or benchmark completion. The ordinary
+ToolAgent loop retains its digest-only path.
 
 ## Code Diagnostics Feedback Loop v1 (план 70)
 

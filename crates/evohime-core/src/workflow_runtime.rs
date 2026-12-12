@@ -848,6 +848,16 @@ impl WorkflowRuntime {
                                 now_ms,
                             },
                         )?;
+                        if state == NodeState::Succeeded {
+                            crate::workflow_trace::check_dispatch(
+                                &database,
+                                run_id,
+                                node,
+                                &attempt_id,
+                                &inputs,
+                                &self.registry,
+                            );
+                        }
                     }
                     self.emit(
                         run_id,

@@ -1790,3 +1790,62 @@ fn read_recent_events_by_types_keeps_child_workflow_beyond_tail_noise() {
     drop(database);
     let _ = std::fs::remove_file(&path);
 }
+
+#[test]
+fn workflow_dispatch_rejects_stale_duplicate_and_cross_node_links_atomically() {
+    use crate::execution_ledger::ActionState;
+    use crate::workflow_store::{begin_attempt, finish_attempt, WorkflowAttemptRecord};
+
+    let directory = tempfile::tempdir().unwrap();
+    let database = LocalDatabase::open(directory.path().join("events.db")).unwrap();
+    let connection = database.connection();
+    insert_workflow_fixture(&database, "run-1", "node-1");
+    let mut attempt = WorkflowAttemptRecord {
+        run_id: "run-1".into(),
+        node_id: "node-1".into(),
+        attempt_id: "attempt-1".into(),
+        attempt: 1,
+        graph_hash: "graph-hash".into(),
+        input_hash: String::new(),
+        dispatched_at_ms: 1,
+        completed_at_ms: None,
+        outcome: String::new(),
+        error_code: String::new(),
+    };
+    begin_attempt(connection, &attempt).unwrap();
+    let mut event = sample_ledger_event("dispatch-1", "run-1", "action-1", ActionState::Running);
+    event.attempt_id = Some(attempt.attempt_id.clone());
+    let publish = |event: &crate::execution_ledger::ExecutionEventV1| {
+        database.append_workflow_dispatch(event, "graph-hash")
+    };
+    assert!(database.append_workflow_dispatch(&event, "stale").is_err());
+    event.node_id = Some("node-2".into());
+    assert!(publish(&event).is_err());
+    event.node_id = Some("node-1".into());
+    let first = publish(&event).unwrap();
+    event.action_id = Some("action-2".into());
+    event.event_id = "dispatch-2".into();
+    assert!(publish(&event).is_err());
+    finish_attempt(connection, "attempt-1", "failed", "transient", 2).unwrap();
+    attempt.attempt = 2;
+    attempt.attempt_id = "attempt-2".into();
+    attempt.dispatched_at_ms = 3;
+    begin_attempt(connection, &attempt).unwrap();
+    assert!(publish(&event).is_err());
+    event.attempt_id = Some(attempt.attempt_id);
+    let second = publish(&event).unwrap();
+    assert!(second > first);
+    let links: Vec<(String, i64, i64)> = connection
+        .prepare("SELECT attempt_id,run_sequence,ledger_sequence_id FROM workflow_run_events ORDER BY run_sequence")
+        .unwrap()
+        .query_map([], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?)))
+        .unwrap()
+        .collect::<Result<_,_>>().unwrap();
+    assert_eq!(
+        links,
+        vec![
+            ("attempt-1".into(), 0, first),
+            ("attempt-2".into(), 1, second)
+        ]
+    );
+}

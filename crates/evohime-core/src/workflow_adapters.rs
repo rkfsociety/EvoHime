@@ -284,7 +284,12 @@ impl CoreNodeAdapter {
         }
     }
 
-    async fn run_tool(&self, tool_name: &str, input: Value) -> Result<Value, NodeError> {
+    async fn run_tool(
+        &self,
+        attempt: &crate::workflow::NodeExecutionContext,
+        tool_name: &str,
+        input: Value,
+    ) -> Result<Value, NodeError> {
         self.adapter_descriptor
             .validate()
             .map_err(|error| NodeError::permanent("adapter_unavailable", error.to_string()))?;
@@ -306,12 +311,7 @@ impl CoreNodeAdapter {
             input: input_bytes,
         })
         .map_err(|error| NodeError::permanent("adapter_input_rejected", error.to_string()))?;
-        let scope = input
-            .get("path")
-            .or_else(|| input.get("cwd"))
-            .or_else(|| input.get("url"))
-            .and_then(Value::as_str)
-            .unwrap_or("workspace");
+        let scope = crate::workflow_trace::call_scope(&input);
         let action_id = uuid::Uuid::now_v7();
         let snapshot = crate::policy_gate::default_snapshot(
             action_id,
@@ -361,6 +361,18 @@ impl CoreNodeAdapter {
                     NodeError::permanent(error.code(), "simulation result unavailable")
                 })?;
             return Ok(result.output);
+        }
+        if !crate::audit::sensitive_tool_input(&input) && !crate::audit::contains_secret(tool_name)
+        {
+            let database = self.journal.database().lock().await;
+            if let Err(error) = crate::workflow_trace::record_dispatch(
+                &database,
+                attempt,
+                &binding,
+                context.session_id.map(|id| id.to_string()),
+            ) {
+                tracing::warn!(event = "workflow.dispatch_capture_unavailable", %error);
+            }
         }
         match tools.execute(&context, tool_name, input).await {
             Ok(result) => {
@@ -499,7 +511,9 @@ impl NodeAdapter for CoreNodeAdapter {
                             "сервис вернул не tool-план для tool-узла",
                         ));
                     };
-                    let output = self.run_tool(&tool_name, arguments).await?;
+                    let output = self
+                        .run_tool(&invocation.context, &tool_name, arguments)
+                        .await?;
                     Ok(NodeSuccess::new(json!({ "out": output, "result": output })))
                 }
                 NodeType::McpTool { .. } => {
@@ -538,6 +552,7 @@ impl NodeAdapter for CoreNodeAdapter {
                     }
                     let output = self
                         .run_tool(
+                            &invocation.context,
                             crate::workflow_registry::MCP_TOOL_NAME,
                             json!({
                                 "url": entry.endpoint,
@@ -1151,6 +1166,154 @@ mod tests {
             .await
             .expect("any");
         assert_eq!(result.output["out"], json!(true));
+    }
+
+    #[tokio::test]
+    async fn workflow_dispatch_requires_a_linked_accepted_attempt() {
+        use crate::workflow_trace::evaluate;
+        use evohime_local_storage::workflow_store as store;
+        use evohime_service_contract::execution_trace_evaluation::TraceEvaluationOutcome;
+
+        let (adapter, directory) = adapter();
+        let adapter = adapter.with_tools(Arc::new(ToolRegistry::bootstrap()));
+        std::fs::write(directory.path().join("input.txt"), "private output").unwrap();
+        let context = NodeExecutionContext {
+            workflow_run_id: "run-1".into(),
+            node_id: "node".into(),
+            attempt_id: "run-1:node:1".into(),
+            graph_hash: "hash".into(),
+        };
+        {
+            let database = adapter.journal.database().lock().await;
+            let connection = database.connection();
+            store::insert_run(
+                connection,
+                &store::WorkflowRunRecord {
+                    run_id: "run-1".into(),
+                    task_id: "task".into(),
+                    template_id: "template".into(),
+                    template_version: 1,
+                    graph_id: "graph".into(),
+                    graph_version: 1,
+                    graph_hash: "hash".into(),
+                    graph_json: "{}".into(),
+                    inputs_json: "{}".into(),
+                    policy_json: "{}".into(),
+                    state: store::RunState::Running,
+                    created_at_ms: 1,
+                    updated_at_ms: 1,
+                    terminal_reason: String::new(),
+                    cancel_requested: false,
+                    lease_owner: String::new(),
+                    lease_expires_at_ms: 0,
+                },
+                &[store::WorkflowNodeRecord {
+                    run_id: "run-1".into(),
+                    node_id: "node".into(),
+                    action_kind: "tool".into(),
+                    state: store::NodeState::Ready,
+                    attempts: 0,
+                    output_json: String::new(),
+                    error_code: String::new(),
+                    error_message: String::new(),
+                    approval_id: String::new(),
+                    updated_at_ms: 1,
+                }],
+            )
+            .unwrap();
+            store::begin_attempt(
+                connection,
+                &store::WorkflowAttemptRecord {
+                    attempt_id: context.attempt_id.clone(),
+                    run_id: "run-1".into(),
+                    node_id: "node".into(),
+                    attempt: 1,
+                    graph_hash: "hash".into(),
+                    input_hash: String::new(),
+                    dispatched_at_ms: 2,
+                    completed_at_ms: None,
+                    outcome: String::new(),
+                    error_code: String::new(),
+                },
+            )
+            .unwrap();
+        }
+        adapter
+            .run_tool(&context, "read", json!({"path":"input.txt"}))
+            .await
+            .unwrap();
+        let database = adapter.journal.database().lock().await;
+        let connection = database.connection();
+        let expected = json!({"path":"input.txt"});
+        let check = |tool: &str| {
+            evaluate(
+                &database,
+                "run-1",
+                "node",
+                &context.attempt_id,
+                tool,
+                &expected,
+            )
+        };
+        assert!(check("read").is_err());
+        let payload: String = connection
+            .query_row(
+                "SELECT payload_json FROM workflow_run_events WHERE attempt_id=?1",
+                [&context.attempt_id],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(!payload.contains("input.txt") && !payload.contains("private output"));
+        store::finish_attempt(connection, &context.attempt_id, "succeeded", "", 3).unwrap();
+        assert!(check("read").is_err());
+        store::update_node_state(
+            connection,
+            store::UpdateNodeStateInput {
+                run_id: "run-1",
+                node_id: "node",
+                state: store::NodeState::Succeeded,
+                attempts: 1,
+                output_json: "{}",
+                error_code: "",
+                error_message: "",
+                now_ms: 4,
+            },
+        )
+        .unwrap();
+        let report = check("read").unwrap();
+        assert_eq!(report.outcome, TraceEvaluationOutcome::Passed);
+        assert_eq!(report, check("read").unwrap());
+        assert_eq!(
+            check("write").unwrap().outcome,
+            TraceEvaluationOutcome::Failed
+        );
+        assert!(evaluate(
+            &database,
+            "run-1",
+            "node",
+            "run-1:node:2",
+            "read",
+            &expected
+        )
+        .is_err());
+        let wrong = evaluate(
+            &database,
+            "run-1",
+            "node",
+            &context.attempt_id,
+            "read",
+            &json!({"path":"other.txt"}),
+        )
+        .unwrap();
+        assert_eq!(wrong.outcome, TraceEvaluationOutcome::Failed);
+        assert!(wrong.assertions[0].passed && !wrong.assertions[1].passed);
+        connection
+            .execute(
+                "UPDATE workflow_run_events SET ledger_event_id=NULL WHERE attempt_id=?1",
+                [&context.attempt_id],
+            )
+            .unwrap();
+        assert!(check("read").is_err());
     }
 
     #[tokio::test]

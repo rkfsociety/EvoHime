@@ -307,6 +307,7 @@ pub mod workflow_runner {
 }
 /// Workflow runtime stepping primitives exercised by the eval suite.
 pub mod workflow_runtime;
+mod workflow_trace;
 /// Bounded built-in workflow templates exercised by the eval suite.
 pub mod workflow_templates {
     pub use evohime_workflow::workflow_templates::*;
