@@ -4188,6 +4188,7 @@ export function HiveDashboard({
     () => isQueenThinking(hiveChatEvents, pendingTaskIds, sendingMessage, activeApprovalTaskIds, typingWatchdogExpiredTaskIds, recoveryBlockedTaskIds),
     [activeApprovalTaskIds, hiveChatEvents, pendingTaskIds, recoveryBlockedTaskIds, sendingMessage, typingWatchdogExpiredTaskIds]
   )
+  const hasActiveHiveAgents = (hive?.activeAgents.length ?? 0) > 0
   const queenWorking = (queenTyping || hasActiveHiveAgents) && !paused && !waitingApproval
   const workingAgentCount = hive?.activeAgents.filter(
     (agent) => !FINISHED_AGENT_ACTIONS.has(agent.currentAction.trim().toLowerCase())
