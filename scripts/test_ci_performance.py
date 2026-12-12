@@ -56,7 +56,7 @@ class PerformanceTests(unittest.TestCase):
             self.assertEqual(ci.history(dict(RUN, run_attempt=2)), [])
 
     def test_baseline_matches_job_names_and_handles_missing_values(self):
-        data = ci.metrics(RUN, [job("build", 2, 32), job("new", 3, 5)])
+        data = ci.metrics(RUN, [job("build", 2, 30), job("new", 3, 5)])
         prior = [ci.metrics(RUN, [job("build", 2, end)]) for end in (10, 34, 24)]
         with patch.object(ci, "artifacts", return_value=[]):
             ci.module_report(data, prior)
