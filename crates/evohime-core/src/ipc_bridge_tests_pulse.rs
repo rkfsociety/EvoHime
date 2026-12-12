@@ -163,6 +163,7 @@ async fn adds_plain_directory_as_project_without_git_and_saves_permissions() {
     let bridge = IpcBridge::new(journal.clone());
     let project = tempfile::tempdir().expect("plain project directory");
     let path = project.path().to_string_lossy().into_owned();
+    let canonical_path = crate::hive_settings::canonicalize_project_path(&path);
 
     let saved = bridge
         .save_watched_repositories(&serde_json::json!([path.clone()]).to_string())
@@ -170,7 +171,10 @@ async fn adds_plain_directory_as_project_without_git_and_saves_permissions() {
         .expect("plain project is accepted");
     let saved: serde_json::Value = serde_json::from_slice(&saved).expect("saved payload");
     assert_eq!(saved["accepted"], true);
-    assert_eq!(saved["watched_repositories"], serde_json::json!([path]));
+    assert_eq!(
+        saved["watched_repositories"],
+        serde_json::json!([canonical_path.clone()])
+    );
 
     let permissions = serde_json::json!({
         (path.clone()): { "read": true, "edit": false, "run_commands": false, "commit": false, "push": false }
@@ -197,7 +201,7 @@ async fn adds_plain_directory_as_project_without_git_and_saves_permissions() {
         .await
         .expect("Hive snapshot");
     assert_eq!(snapshot.watched_repositories.len(), 1);
-    assert_eq!(snapshot.watched_repositories[0].path, path);
+    assert_eq!(snapshot.watched_repositories[0].path, canonical_path);
     assert_eq!(snapshot.projects.len(), 1);
 
     bridge
