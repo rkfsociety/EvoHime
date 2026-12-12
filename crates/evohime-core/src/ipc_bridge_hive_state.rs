@@ -109,6 +109,7 @@ impl IpcBridge {
             }
         }
         settings.projects = next_projects;
+        settings.sync_legacy_fields_from_projects();
         if let Err(error) = settings.validate() {
             return serde_json::to_vec(&serde_json::json!({
                 "accepted": false,
@@ -120,7 +121,7 @@ impl IpcBridge {
         }
         self.journal.save_hive_settings(&settings).await?;
         self.notify_observation_settings_changed();
-        let hive_state_snapshot = self.hive_state_snapshot_with_options(true).await;
+        let hive_state_snapshot = self.snapshot_from_settings(&settings).await;
         serde_json::to_vec(&serde_json::json!({
             "accepted": true,
             "setting_key": "watched_repositories",
@@ -955,10 +956,10 @@ impl IpcBridge {
     /// Builds the read-only hive snapshot from the durable child projection
     /// window and the validated hive settings.
     ///
-    /// Every read is bounded and fallible input degrades to a safe default:
-    /// an unreadable journal produces an empty snapshot instead of an error,
-    /// because the panel polls this command on a timer.
-    pub(super) async fn hive_state_snapshot(&self) -> crate::hive_state::HiveStateSnapshot {
+    /// A failed settings read must not replace the last known project list.
+    pub(super) async fn hive_state_snapshot(
+        &self,
+    ) -> Result<crate::hive_state::HiveStateSnapshot, String> {
         self.hive_state_snapshot_with_options(false).await
     }
 
@@ -969,17 +970,24 @@ impl IpcBridge {
     pub(super) async fn hive_state_snapshot_with_options(
         &self,
         skip_daemon_proxy: bool,
-    ) -> crate::hive_state::HiveStateSnapshot {
+    ) -> Result<crate::hive_state::HiveStateSnapshot, String> {
         if !skip_daemon_proxy {
             if let Some(proxy) = self.pulse.as_ref() {
                 if let Ok(snapshot) = proxy.hive_state_snapshot().await {
-                    return snapshot;
+                    return Ok(snapshot);
                 }
             }
         }
+        let settings = self.journal.hive_settings().await?;
+        Ok(self.snapshot_from_settings(&settings).await)
+    }
+
+    async fn snapshot_from_settings(
+        &self,
+        settings: &crate::hive_settings::HiveSettings,
+    ) -> crate::hive_state::HiveStateSnapshot {
         use evohime_hive_contract::HiveJournalProvider as _;
 
-        let settings = self.journal.hive_settings().await.unwrap_or_default();
         let mut active_by_project: std::collections::HashMap<
             String,
             std::collections::HashSet<String>,
@@ -1175,6 +1183,11 @@ impl IpcBridge {
                 total_agents_online: total_active_agents,
                 active_tasks: total_active_agents,
                 ..Default::default()
+            },
+            limits: crate::hive_state::HiveLimits {
+                max_subagents_per_worker: settings.effective_worker_ceiling().min(u16::MAX as u32)
+                    as u16,
+                max_parallel_subagents: settings.max_parallel_subagents,
             },
             daily_budget_usd: settings.daily_budget_usd,
             watched_repositories: settings

@@ -526,12 +526,11 @@ impl IpcBridge {
                 let snapshot = self
                     .hive_state_snapshot_with_options(serve_without_proxy)
                     .await;
-                self.write_response(
-                    writer,
-                    "hive_state.snapshot",
-                    serde_json::to_vec(&snapshot)?,
-                )
-                .await?;
+                let (event, payload) = match snapshot {
+                    Ok(state) => ("hive_state.snapshot", serde_json::to_vec(&state)?),
+                    Err(error) => ("hive_state.unavailable", error_response_payload(error)),
+                };
+                self.write_response(writer, event, payload).await?;
             }
             Some(generated::command_envelope::Command::HiveObservationStatus(_)) => {
                 let payload = self.hive_observation_status_payload().await?;

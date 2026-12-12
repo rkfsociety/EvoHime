@@ -143,6 +143,13 @@ where
     ) -> Result<generated::EventEnvelope, HiveContractError> {
         for _ in 0..=MAX_INTERLEAVED_EVENTS {
             let event = self.read_event().await?;
+            if expected_event_type == "hive_state.snapshot"
+                && event.event_type == "hive_state.unavailable"
+            {
+                return Err(HiveContractError::Unavailable(
+                    "Core could not read Hive settings".into(),
+                ));
+            }
             if event.event_type == expected_event_type {
                 return Ok(event);
             }
@@ -727,6 +734,8 @@ fn snapshot_to_settings(snapshot: &HiveStateSnapshot) -> HiveSettings {
         }
     }
     HiveSettings {
+        max_parallel_subagents: snapshot.limits.max_parallel_subagents,
+        max_subagents_per_worker: u32::from(snapshot.limits.max_subagents_per_worker),
         local_observation_interval_secs: snapshot.local_observation_interval_secs,
         llm_dispatch_interval_secs: snapshot.llm_dispatch_interval_secs,
         daily_budget_usd: snapshot.daily_budget_usd,
@@ -1840,9 +1849,21 @@ async fn run_city_map_maintenance(
     daemon: HiveObservationDaemon,
 ) {
     loop {
-        let state =
-            build_hive_state_snapshot_in_daemon(journal.as_ref(), gateway_config.as_ref(), &daemon)
-                .await;
+        let state = match build_hive_state_snapshot_in_daemon(
+            journal.as_ref(),
+            gateway_config.as_ref(),
+            &daemon,
+        )
+        .await
+        {
+            Ok(state) => state,
+            Err(error) => {
+                tracing::warn!(%error, "skipping city maintenance without Hive settings");
+                let retry = evohime_hive::settings::DEFAULT_LOCAL_OBSERVATION_INTERVAL_SECS;
+                city_map.idle_wait(Duration::from_secs(retry)).await;
+                continue;
+            }
+        };
         let settings = snapshot_to_settings(&state);
         let now_ms = unix_now_ms();
         let idle_poll = Duration::from_secs(settings.local_observation_interval_secs.max(1));
@@ -2513,10 +2534,11 @@ async fn build_hive_state_snapshot_in_daemon(
     journal: &dyn HiveJournalProvider,
     gateway_config: Option<&ModelGatewayConfig>,
     daemon: &HiveObservationDaemon,
-) -> HiveStateSnapshot {
-    let settings = match journal.load_hive_settings_json().await {
-        Ok(Some(value)) => serde_json::from_value::<HiveSettings>(value).unwrap_or_default(),
-        _ => HiveSettings::default(),
+) -> Result<HiveStateSnapshot, HiveContractError> {
+    let settings = match journal.load_hive_settings_json().await? {
+        Some(value) => serde_json::from_value::<HiveSettings>(value)
+            .map_err(|error| HiveContractError::Serialization(error.to_string()))?,
+        None => HiveSettings::default(),
     };
     let projections = evohime_hive::observation::replay_hive_projections(journal).await;
     let roles = evohime_hive::observation::persistent_agent_roles(journal).await;
@@ -2569,7 +2591,12 @@ async fn build_hive_state_snapshot_in_daemon(
     let status = daemon.status();
     observation.observation_status = status.status;
     observation.next_observation_at_ms = status.next_wake_at_ms;
-    HiveStateSnapshot::from_observation(&settings, &projections, &roles, &observation)
+    Ok(HiveStateSnapshot::from_observation(
+        &settings,
+        &projections,
+        &roles,
+        &observation,
+    ))
 }
 
 async fn handle_observation_control_connection<S>(mut stream: S, ctx: ControlServerContext)
@@ -2801,12 +2828,19 @@ where
             }
         }
         HiveObservationControlRequest::GetHiveStateSnapshot => {
-            let snapshot = build_hive_state_snapshot_in_daemon(
+            let snapshot = match build_hive_state_snapshot_in_daemon(
                 ctx.journal.as_ref(),
                 ctx.gateway_config.as_ref(),
                 &daemon,
             )
-            .await;
+            .await
+            {
+                Ok(snapshot) => snapshot,
+                Err(error) => {
+                    tracing::warn!(%error, "Hive state unavailable");
+                    return;
+                }
+            };
             let response_bytes = match serde_json::to_vec(&snapshot) {
                 Ok(bytes) => bytes,
                 Err(error) => {
@@ -3004,6 +3038,18 @@ mod tests {
             "eva-pulse-12345678-1234-1234-1234-1234567890ab"
         );
         assert_eq!(start.preferred_route_hint, "hive_fallback");
+    }
+
+    #[test]
+    fn snapshot_to_settings_preserves_agent_limits() {
+        let settings = HiveSettings {
+            max_parallel_subagents: 7,
+            max_subagents_per_worker: 3,
+            ..HiveSettings::default()
+        };
+        let restored = snapshot_to_settings(&HiveStateSnapshot::empty(&settings));
+        assert_eq!(restored.max_parallel_subagents, 7);
+        assert_eq!(restored.max_subagents_per_worker, 3);
     }
 
     #[test]

@@ -125,7 +125,7 @@ async fn observation_daemon_reports_status_and_wakes_on_settings_change_via_ipc(
         "settings change must notify external hive daemon"
     );
 
-    let snapshot = bridge.hive_state_snapshot().await;
+    let snapshot = bridge.hive_state_snapshot().await.expect("Hive snapshot");
     assert!(
         snapshot.observation_status == HIVE_OBSERVATION_WAITING_FOR_TASKS
             || snapshot.observation_status == HIVE_OBSERVATION_OBSERVING
@@ -192,10 +192,38 @@ async fn adds_plain_directory_as_project_without_git_and_saves_permissions() {
     let reloaded = journal.hive_settings().await.expect("settings reload");
     assert_eq!(reloaded.projects.len(), 1);
     assert!(reloaded.projects[0].permissions.read);
-    let snapshot = bridge.hive_state_snapshot_with_options(false).await;
+    let snapshot = bridge
+        .hive_state_snapshot_with_options(false)
+        .await
+        .expect("Hive snapshot");
     assert_eq!(snapshot.watched_repositories.len(), 1);
     assert_eq!(snapshot.watched_repositories[0].path, path);
     assert_eq!(snapshot.projects.len(), 1);
+
+    bridge
+        .save_watched_repositories("[]")
+        .await
+        .expect("remove project");
+    let removed = journal.hive_settings().await.expect("reload after removal");
+    assert!(removed.projects.is_empty());
+    assert!(removed.watched_repositories.is_empty());
+    assert!(removed.project_permissions.is_empty());
+}
+
+#[tokio::test]
+async fn hive_snapshot_preserves_saved_parallel_limit() {
+    let directory = tempfile::tempdir().expect("data directory");
+    let journal = EventJournal::open(directory.path().join("limits.db")).expect("journal opens");
+    let bridge = IpcBridge::new(journal);
+    bridge
+        .set_hive_setting("max_parallel_subagents", "7")
+        .await
+        .expect("save agent limit");
+    let snapshot = bridge
+        .hive_state_snapshot_with_options(true)
+        .await
+        .expect("Hive snapshot");
+    assert_eq!(snapshot.limits.max_parallel_subagents, 7);
 }
 
 #[tokio::test]
@@ -691,7 +719,10 @@ async fn two_projects_snapshot_counters_isolation_and_removal_drain() {
         .await
         .expect("audit B");
 
-    let snapshot = bridge.hive_state_snapshot_with_options(true).await;
+    let snapshot = bridge
+        .hive_state_snapshot_with_options(true)
+        .await
+        .expect("Hive snapshot");
     assert_eq!(snapshot.projects.len(), 2);
     let snap_a = snapshot
         .projects
@@ -806,7 +837,10 @@ async fn two_projects_snapshot_counters_isolation_and_removal_drain() {
         .expect("drained array");
     assert!(drained.iter().any(|v| v.as_str() == Some("task-a-1")));
 
-    let after_snapshot = bridge.hive_state_snapshot_with_options(true).await;
+    let after_snapshot = bridge
+        .hive_state_snapshot_with_options(true)
+        .await
+        .expect("Hive snapshot");
     assert_eq!(after_snapshot.projects.len(), 1);
     assert_eq!(after_snapshot.projects[0].project_id, id_b);
     assert_eq!(after_snapshot.projects[0].attention_count, 1);
@@ -853,7 +887,10 @@ async fn hive_state_snapshot_retains_active_agents_beyond_512_noise_events() {
     }
 
     let bridge = IpcBridge::new(journal.clone());
-    let snapshot = bridge.hive_state_snapshot_with_options(true).await;
+    let snapshot = bridge
+        .hive_state_snapshot_with_options(true)
+        .await
+        .expect("Hive snapshot");
     assert_eq!(snapshot.metrics.total_agents_online, 1);
     assert_eq!(snapshot.active_agents.len(), 1);
     assert_eq!(snapshot.active_agents[0].id, "child-long-1");
