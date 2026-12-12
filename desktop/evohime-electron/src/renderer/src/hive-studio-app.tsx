@@ -57,6 +57,7 @@ export function StudioApp(): React.JSX.Element {
       sequenceId: 1,
       taskId: '',
       eventType: 'hive_state.snapshot',
+      executionEvent: null,
       payload: JSON.stringify({
         schema_version: 9,
         metrics: { total_agents_online: agents.length, active_tasks: agents.length },
@@ -80,6 +81,7 @@ export function StudioApp(): React.JSX.Element {
       sequenceId: index + 2,
       taskId: `eva-pulse-studio-${agent.id}`,
       eventType: 'tool.started',
+      executionEvent: null,
       timestampMs: Date.now() - (agents.length - index) * 1000,
       payload: JSON.stringify({
         tool_name: 'hive_delegate_agent',
