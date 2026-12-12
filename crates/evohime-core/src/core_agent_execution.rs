@@ -531,6 +531,37 @@ fn hive_auto_push_due(
     }
 }
 
+fn hive_auto_push_due_after_delivery_review(
+    automatic_enabled: bool,
+    policy: crate::hive_settings::HiveGitPushPolicy,
+    successful_commits: u32,
+    successful_pushes: u32,
+    is_hive_queen: bool,
+    has_formal_goal: bool,
+    delivery_review_complete: bool,
+) -> bool {
+    automatic_enabled
+        && policy == crate::hive_settings::HiveGitPushPolicy::AfterGoalCompletion
+        && is_hive_queen
+        && !has_formal_goal
+        && delivery_review_complete
+        && hive_auto_push_due(policy, successful_commits, successful_pushes, true)
+}
+
+fn grant_hive_auto_push_continuation(
+    iteration: usize,
+    has_next_step: &mut bool,
+    extension_until: &mut Option<usize>,
+) {
+    if *has_next_step {
+        return;
+    }
+    let extension_end = iteration.saturating_add(2);
+    let current_end = (*extension_until).unwrap_or(extension_end);
+    *extension_until = Some(current_end.max(extension_end));
+    *has_next_step = true;
+}
+
 fn hive_git_push_policy_name(policy: crate::hive_settings::HiveGitPushPolicy) -> &'static str {
     match policy {
         crate::hive_settings::HiveGitPushPolicy::Manual => "manual",
@@ -3063,9 +3094,11 @@ impl ToolAgent {
         let mut auto_git_push_due_logged = false;
         let mut goal_pending_nudges = 0u8;
         let mut delivery_review_attempts = 0u8;
+        let mut delivery_review_complete_in_run = false;
         let mut delivery_review_missing = Vec::<String>::new();
         let mut delivery_review_unavailable = false;
         let mut empty_final_recovery_attempted = false;
+        let mut hive_auto_push_extension_until = None;
         let max_reroutes = 1_u32;
         let mut provenance_source_refs = project_instruction_refs;
         provenance_source_refs.extend(strategy_example_refs);
@@ -3100,7 +3133,10 @@ impl ToolAgent {
         loop {
             let iteration = next_iteration;
             next_iteration = next_iteration.saturating_add(1);
-            if !unbounded_steps && iteration > self.max_iterations {
+            if !unbounded_steps
+                && iteration > self.max_iterations
+                && hive_auto_push_extension_until.is_none_or(|until| iteration > until)
+            {
                 break;
             }
             let step_window_elapsed =
@@ -3157,12 +3193,18 @@ impl ToolAgent {
                     _ = cancellation.cancelled() => return Err(AgentRunError::Cancelled),
                 }
             }
+            let hive_auto_push_extension_turn =
+                hive_auto_push_extension_until.is_some_and(|until| iteration < until);
             let final_iteration = (!unbounded_steps
-                && iteration_limit_final_answer(iteration, self.max_iterations))
+                && iteration_limit_final_answer(iteration, self.max_iterations)
+                && !hive_auto_push_extension_turn)
                 || force_final_answer_next
                 || stalled_delivery_step.is_some();
-            let has_next_step =
-                !final_iteration && (unbounded_steps || iteration + 1 < self.max_iterations);
+            let mut has_next_step = !final_iteration
+                && (unbounded_steps
+                    || iteration + 1 < self.max_iterations
+                    || hive_auto_push_extension_until
+                        .is_some_and(|until| iteration.saturating_add(1) <= until));
             if final_iteration {
                 // Дополнительный tool-free шаг сверх лимита: инструменты
                 // убираются из запроса, а модель обязана превратить уже
@@ -3786,6 +3828,13 @@ impl ToolAgent {
                         goal_completed_in_run,
                     );
                 if auto_git_push_due {
+                    grant_hive_auto_push_continuation(
+                        iteration,
+                        &mut has_next_step,
+                        &mut hive_auto_push_extension_until,
+                    );
+                }
+                if auto_git_push_due {
                     missing.push("опубликовать коммит по настройке Улья");
                     if !auto_git_push_due_logged {
                         write_model_trace(
@@ -3936,6 +3985,7 @@ impl ToolAgent {
                 }
                 if (delivery_review_required || created_goal_id_in_run.is_some())
                     && delivery_review_attempts < MAX_DELIVERY_REVIEW_ATTEMPTS
+                    && !delivery_review_complete_in_run
                 {
                     delivery_review_attempts += 1;
                     let review = async {
@@ -3979,6 +4029,7 @@ impl ToolAgent {
                         Ok(review) if review.complete && review.missing_requirements.is_empty() => {
                             delivery_review_missing.clear();
                             delivery_review_unavailable = false;
+                            delivery_review_complete_in_run = true;
                             write_model_trace(
                                 "task.delivery_review",
                                 serde_json::json!({
@@ -4050,6 +4101,40 @@ impl ToolAgent {
                             }
                         }
                     }
+                }
+                if hive_auto_push_due_after_delivery_review(
+                    automatic_git_push_enabled,
+                    hive_git_push_policy,
+                    successful_hive_commits,
+                    successful_hive_pushes,
+                    is_hive_queen,
+                    active_goal_id.is_some() || created_goal_id_in_run.is_some(),
+                    delivery_review_complete_in_run,
+                ) {
+                    goal_completed_in_run = true;
+                    grant_hive_auto_push_continuation(
+                        iteration,
+                        &mut has_next_step,
+                        &mut hive_auto_push_extension_until,
+                    );
+                    write_model_trace(
+                        "task.git_push_policy_due",
+                        serde_json::json!({
+                            "task_id": task_id,
+                            "policy": hive_git_push_policy_name(hive_git_push_policy),
+                            "successful_commits": successful_hive_commits,
+                            "successful_pushes": successful_hive_pushes,
+                            "goal_completed": true,
+                            "completion_source": "delivery_review",
+                        }),
+                    );
+                    auto_git_push_due_logged = true;
+                    messages.push(ChatMessage::text(ChatRole::Assistant, final_message));
+                    messages.push(ChatMessage::text(
+                        ChatRole::User,
+                        "Core подтвердил завершение цели и проверил изменения. По политике Улья немедленно вызови `git_push` для настроенной upstream-ветки; не выполняй другие изменения до успешной публикации. Если remote отклонит push, сообщи точный блокер.",
+                    ));
+                    continue;
                 }
                 if let (Some(journal), Some((search, initial_context))) =
                     (&self.journal, rag_validation.take())
@@ -4347,6 +4432,13 @@ impl ToolAgent {
                         successful_hive_pushes,
                         goal_completed_in_run,
                     );
+                if auto_git_push_due {
+                    grant_hive_auto_push_continuation(
+                        iteration,
+                        &mut has_next_step,
+                        &mut hive_auto_push_extension_until,
+                    );
+                }
                 if auto_git_push_due && !auto_git_push_due_logged {
                     write_model_trace(
                         "task.git_push_policy_due",
@@ -5639,6 +5731,7 @@ impl ToolAgent {
                 if outcome.ok && call.name == "git_push" && auto_git_push_due {
                     successful_hive_pushes = successful_hive_pushes.saturating_add(1);
                     auto_git_push_due_logged = false;
+                    force_final_answer_next = true;
                 }
                 if call.name == TOOL_BASH {
                     let arguments = call.arguments.to_lowercase();
@@ -6568,6 +6661,90 @@ mod tests {
             1,
             true
         ));
+    }
+
+    #[test]
+    fn hive_after_goal_push_uses_completed_pulse_delivery_review() {
+        use crate::hive_settings::HiveGitPushPolicy;
+
+        assert!(hive_auto_push_due_after_delivery_review(
+            true,
+            HiveGitPushPolicy::AfterGoalCompletion,
+            1,
+            0,
+            true,
+            false,
+            true,
+        ));
+        assert!(!hive_auto_push_due_after_delivery_review(
+            true,
+            HiveGitPushPolicy::AfterGoalCompletion,
+            0,
+            0,
+            true,
+            false,
+            true,
+        ));
+        assert!(!hive_auto_push_due_after_delivery_review(
+            true,
+            HiveGitPushPolicy::AfterGoalCompletion,
+            1,
+            0,
+            true,
+            true,
+            true,
+        ));
+        assert!(!hive_auto_push_due_after_delivery_review(
+            true,
+            HiveGitPushPolicy::AfterGoalCompletion,
+            1,
+            0,
+            true,
+            false,
+            false,
+        ));
+        assert!(!hive_auto_push_due_after_delivery_review(
+            true,
+            HiveGitPushPolicy::AfterGoalCompletion,
+            1,
+            0,
+            false,
+            false,
+            true,
+        ));
+        assert!(!hive_auto_push_due_after_delivery_review(
+            false,
+            HiveGitPushPolicy::AfterGoalCompletion,
+            1,
+            0,
+            true,
+            false,
+            true,
+        ));
+        assert!(!hive_auto_push_due_after_delivery_review(
+            true,
+            HiveGitPushPolicy::AfterEachCommit,
+            1,
+            0,
+            true,
+            false,
+            true,
+        ));
+    }
+
+    #[test]
+    fn hive_auto_push_reserves_a_bounded_step_when_the_iteration_limit_is_reached() {
+        let mut has_next_step = false;
+        let mut extension_until = None;
+
+        grant_hive_auto_push_continuation(8, &mut has_next_step, &mut extension_until);
+
+        assert!(has_next_step);
+        assert_eq!(extension_until, Some(10));
+
+        let mut has_next_step = true;
+        grant_hive_auto_push_continuation(9, &mut has_next_step, &mut extension_until);
+        assert_eq!(extension_until, Some(10));
     }
 
     #[test]
