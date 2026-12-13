@@ -502,6 +502,7 @@ dependencies = [
  "evohime-local-storage",
  "evohime-model-gateway",
  "jni 0.21.1",
+ "serde_json",
  "tempfile",
  "tokio",
 ]
