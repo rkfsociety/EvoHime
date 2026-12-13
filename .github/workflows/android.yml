@@ -67,10 +67,10 @@ jobs:
             done
           }
           if [[ "${{ steps.signing.outputs.signed }}" == true ]]; then
-            build_with_retry :app:assembleRelease :app:lintRelease
+            build_with_retry :app:assembleRelease :app:lintRelease :app:testDebugUnitTest
             cp app/build/outputs/apk/release/app-release.apk ../EvoHime-Android.apk
           else
-            build_with_retry :app:assembleDebug :app:lintDebug
+            build_with_retry :app:assembleDebug :app:lintDebug :app:testDebugUnitTest
             cp app/build/outputs/apk/debug/app-debug.apk ../EvoHime-Android.apk
           fi
       - uses: actions/upload-artifact@v4

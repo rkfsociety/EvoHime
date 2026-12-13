@@ -26,4 +26,8 @@ final class ProviderSecret {
         String[] parts=value.split(":",2);Cipher cipher=Cipher.getInstance("AES/GCM/NoPadding");cipher.init(Cipher.DECRYPT_MODE,key(),new GCMParameterSpec(128,Base64.decode(parts[0],Base64.NO_WRAP)));
         return new String(cipher.doFinal(Base64.decode(parts[1],Base64.NO_WRAP)),java.nio.charset.StandardCharsets.UTF_8);
     }
+    static synchronized boolean isSaved(Context c) {
+        String value=c.getSharedPreferences("provider_secret",0).getString("key","");
+        return value!=null && !value.isEmpty();
+    }
 }

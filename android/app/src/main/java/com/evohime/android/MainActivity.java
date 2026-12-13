@@ -9,10 +9,16 @@ import android.widget.*;
 import android.view.View;
 import android.graphics.drawable.GradientDrawable;
 import android.view.WindowInsets;
+import android.text.Editable;
+import android.text.TextWatcher;
 import org.json.*;
 import java.net.*;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.List;
 
 public final class MainActivity extends Activity {
     private TextView status, nativeStatus, homeState, hiveState, agentsState, modulesState;
@@ -20,6 +26,15 @@ public final class MainActivity extends Activity {
     private final java.util.ArrayList<View> screens=new java.util.ArrayList<>();
     private final java.util.ArrayList<TextView> tabs=new java.util.ArrayList<>();
     private Button check, download;
+    private EditText apiKeyInput, modelInput;
+    private Spinner modelTierPicker, modelPicker;
+    private TextView providerKeyState, modelCatalogState;
+    private Button fetchModels;
+    private final ArrayList<String> modelCatalog = new ArrayList<>();
+    private final ArrayList<String> filteredModels = new ArrayList<>();
+    private boolean providerKeySaved;
+    private boolean modelCatalogLoaded;
+    private boolean modelCatalogBusy;
     private String asset;
     private long assetSize;
     private String assetDigest;
@@ -56,10 +71,50 @@ public final class MainActivity extends Activity {
         LinearLayout.LayoutParams panelParams = new LinearLayout.LayoutParams(-1,-2); panelParams.topMargin=p; settingsScroll.addView(panel,new ScrollView.LayoutParams(-1,-2));
         panel.addView(label("Настройки",24,0xfff1f5ff));
         panel.addView(label("LiteRouter",18,0xfff1f5ff));
-        EditText key=new EditText(this);key.setHint("API-ключ");key.setInputType(129);key.setSaveEnabled(false);panel.addView(key);
-        EditText model=new EditText(this);model.setHint("Идентификатор модели");model.setSingleLine(true);model.setText(getPreferences(0).getString("model",""));panel.addView(model);
-        Button save=new Button(this);save.setText("Сохранить настройки ИИ");panel.addView(save);
-        save.setOnClickListener(v->{try{if(key.length()>0) ProviderSecret.save(this,key.getText().toString().trim());getPreferences(0).edit().putString("model",model.getText().toString().trim()).apply();key.setText("");Toast.makeText(this,"Настройки сохранены",Toast.LENGTH_SHORT).show();}catch(Exception e){Toast.makeText(this,"Ошибка защищённого хранилища",Toast.LENGTH_LONG).show();}});
+        apiKeyInput=new EditText(this);apiKeyInput.setHint("Новый API-ключ LiteRouter");apiKeyInput.setInputType(129);apiKeyInput.setSaveEnabled(false);panel.addView(apiKeyInput);
+        providerKeyState=label("",13,0xffa5b4cf);panel.addView(providerKeyState);
+        try { providerKeySaved=ProviderSecret.isSaved(this); } catch(Exception e) { providerKeySaved=false; }
+        renderProviderKeyState();
+        apiKeyInput.addTextChangedListener(new TextWatcher(){
+            @Override public void beforeTextChanged(CharSequence s,int start,int count,int after){}
+            @Override public void onTextChanged(CharSequence s,int start,int before,int count){renderProviderKeyState();}
+            @Override public void afterTextChanged(Editable s){}
+        });
+        panel.addView(label("Фильтр моделей LiteRouter",14,0xffa5b4cf));
+        modelTierPicker=new Spinner(this);
+        ArrayAdapter<String> tierAdapter=new ArrayAdapter<>(this,android.R.layout.simple_spinner_item,new String[]{"Бесплатные (:free)","Платные (без :free)"});
+        tierAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        modelTierPicker.setAdapter(tierAdapter);panel.addView(modelTierPicker);
+        modelCatalogState=label("",13,0xffa5b4cf);panel.addView(modelCatalogState);
+        fetchModels=new Button(this);fetchModels.setText("Загрузить модели из LiteRouter");fetchModels.setEnabled(providerKeySaved);panel.addView(fetchModels);
+        fetchModels.setOnClickListener(v->loadModelCatalog());
+        modelPicker=new Spinner(this);
+        modelPicker.setAdapter(modelPickerAdapter("Сначала загрузите модели из API",new ArrayList<>()));panel.addView(modelPicker);
+        modelTierPicker.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){
+            @Override public void onItemSelected(android.widget.AdapterView<?> parent,View view,int position,long id){refreshFilteredModels();}
+            @Override public void onNothingSelected(android.widget.AdapterView<?> parent){}
+        });
+        modelPicker.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){
+            @Override public void onItemSelected(android.widget.AdapterView<?> parent,View view,int position,long id){
+                if(position<=0 || position>filteredModels.size())return;
+                String selected=filteredModels.get(position-1);
+                if(!selected.equals(modelInput.getText().toString().trim()))modelInput.setText(selected);
+                modelCatalogState.setText("Выбрана модель из API. Нажмите «Сохранить ключ и модель».");
+            }
+            @Override public void onNothingSelected(android.widget.AdapterView<?> parent){}
+        });
+        modelInput=new EditText(this);modelInput.setHint("ID модели (можно ввести вручную)");modelInput.setSingleLine(true);modelInput.setText(getPreferences(0).getString("model",""));panel.addView(modelInput);
+        Button save=new Button(this);save.setText("Сохранить ключ и модель");panel.addView(save);
+        save.setOnClickListener(v->{try{
+            String enteredKey=apiKeyInput.getText().toString().trim();
+            if(!enteredKey.isEmpty())ProviderSecret.save(this,enteredKey);
+            getPreferences(0).edit().putString("model",modelInput.getText().toString().trim()).apply();
+            providerKeySaved=ProviderSecret.isSaved(this);apiKeyInput.setText("");renderProviderKeyState();
+            fetchModels.setEnabled(providerKeySaved && !modelCatalogBusy);
+            String message=!enteredKey.isEmpty()?"API-ключ сохранён в Android Keystore.":providerKeySaved?"Модель сохранена. Сохранённый ключ оставлен без изменений.":"Модель сохранена. API-ключ пока не задан.";
+            Toast.makeText(this,message,Toast.LENGTH_LONG).show();
+        }catch(Exception e){Toast.makeText(this,"Не удалось сохранить настройки. Проверьте Android Keystore.",Toast.LENGTH_LONG).show();}});
+        refreshFilteredModels();
         panel.addView(label("Ядро и обновления",13,0xffa5b4cf));
         status = new TextView(this); status.setTextColor(Color.WHITE); status.setTextSize(16);
         status.setText("Android " + BuildConfig.VERSION_NAME);
@@ -115,6 +170,72 @@ public final class MainActivity extends Activity {
     private int currentPage;
     @Override protected void onSaveInstanceState(Bundle out){super.onSaveInstanceState(out);out.putInt("page",currentPage);}
     private int dp(int value){return Math.round(value*getResources().getDisplayMetrics().density);}
+    private void renderProviderKeyState(){
+        if(providerKeyState==null)return;
+        providerKeyState.setText(ProviderKeyStatus.label(providerKeySaved,apiKeyInput!=null && apiKeyInput.length()>0));
+        if(fetchModels!=null)fetchModels.setEnabled(providerKeySaved && !modelCatalogBusy);
+    }
+    private ArrayAdapter<String> modelPickerAdapter(String placeholder,List<String> models){
+        ArrayList<String> options=new ArrayList<>();options.add(placeholder);options.addAll(models);
+        ArrayAdapter<String> adapter=new ArrayAdapter<>(this,android.R.layout.simple_spinner_item,options);
+        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);return adapter;
+    }
+    private void refreshFilteredModels(){
+        if(modelPicker==null || modelTierPicker==null)return;
+        ModelTierFilter.Tier tier=modelTierPicker.getSelectedItemPosition()==1?ModelTierFilter.Tier.PAID:ModelTierFilter.Tier.FREE;
+        filteredModels.clear();filteredModels.addAll(ModelTierFilter.filter(modelCatalog,tier));
+        String current=modelInput==null?getPreferences(0).getString("model",""):modelInput.getText().toString().trim();
+        String placeholder=!modelCatalogLoaded?"Сначала загрузите модели из API":filteredModels.isEmpty()?"В этой категории моделей нет":"Выберите модель из списка";
+        modelPicker.setAdapter(modelPickerAdapter(placeholder,filteredModels));
+        int selected=filteredModels.indexOf(current);modelPicker.setSelection(selected<0?0:selected+1,false);
+        if(modelCatalogLoaded){
+            if(filteredModels.isEmpty())modelCatalogState.setText("LiteRouter не вернул модели для этого фильтра.");
+            else if(!current.isEmpty() && !filteredModels.contains(current))modelCatalogState.setText("Получено моделей: "+filteredModels.size()+". Текущая модель сохранена, но не входит в этот фильтр.");
+            else modelCatalogState.setText("Получено моделей в выбранном фильтре: "+filteredModels.size()+".");
+        }
+    }
+    private void loadModelCatalog(){
+        if(modelCatalogBusy)return;
+        modelCatalogBusy=true;fetchModels.setEnabled(false);modelCatalogState.setText("Запрашиваю список моделей LiteRouter…");
+        new Thread(()->{
+            HttpURLConnection connection=null;
+            try{
+                String key=ProviderSecret.load(this);
+                if(key.isEmpty())throw new IOException("Сначала сохраните API-ключ LiteRouter.");
+                connection=(HttpURLConnection)new URL("https://api.literouter.com/v1/models").openConnection();
+                connection.setRequestMethod("GET");connection.setConnectTimeout(10000);connection.setReadTimeout(15000);connection.setInstanceFollowRedirects(false);
+                connection.setRequestProperty("Authorization","Bearer "+key);connection.setRequestProperty("Accept","application/json");
+                int code=connection.getResponseCode();
+                if(code!=200)throw new IOException(code==401?"LiteRouter отклонил API-ключ (HTTP 401). Проверьте его и сохраните заново.":code==403?"У ключа нет доступа к списку моделей (HTTP 403).":"LiteRouter вернул HTTP "+code+" при запросе списка моделей.");
+                String body=readModelCatalogBody(connection.getInputStream());
+                JSONObject payload=new JSONObject(body);JSONArray data=payload.optJSONArray("data");
+                if(data==null || data.length()>4096)throw new IOException("LiteRouter вернул неверный список моделей.");
+                HashSet<String> unique=new HashSet<>();
+                for(int i=0;i<data.length();i++){
+                    JSONObject item=data.optJSONObject(i);if(item==null)throw new IOException("LiteRouter вернул неверный список моделей.");
+                    Object rawId=item.opt("id");if(!(rawId instanceof String))throw new IOException("LiteRouter вернул неверный список моделей.");
+                    String id=((String)rawId).trim();if(id.isEmpty())continue;
+                    if(id.codePointCount(0,id.length())>256 || id.chars().anyMatch(Character::isISOControl))throw new IOException("LiteRouter вернул неверный идентификатор модели.");
+                    unique.add(id);
+                }
+                ArrayList<String> result=new ArrayList<>(unique);Collections.sort(result);
+                runOnUiThread(()->{if(isFinishing()||isDestroyed())return;modelCatalog.clear();modelCatalog.addAll(result);modelCatalogLoaded=true;refreshFilteredModels();});
+            }catch(Exception e){
+                String message=e instanceof IOException?e.getMessage():"Не удалось прочитать ответ LiteRouter.";
+                runOnUiThread(()->{if(!isFinishing()&&!isDestroyed())modelCatalogState.setText(message==null?"Не удалось загрузить модели.":message);});
+            }finally{
+                if(connection!=null)connection.disconnect();
+                runOnUiThread(()->{modelCatalogBusy=false;if(!isFinishing()&&!isDestroyed())fetchModels.setEnabled(providerKeySaved);});
+            }
+        }).start();
+    }
+    private String readModelCatalogBody(InputStream input)throws IOException{
+        try(InputStream in=input;ByteArrayOutputStream out=new ByteArrayOutputStream()){
+            byte[] buffer=new byte[8192];int count;
+            while((count=in.read(buffer))!=-1){if(out.size()+count>4*1024*1024)throw new IOException("Список моделей LiteRouter слишком велик.");out.write(buffer,0,count);}
+            return out.toString(StandardCharsets.UTF_8.name());
+        }
+    }
     private GradientDrawable glass(){GradientDrawable d=new GradientDrawable(GradientDrawable.Orientation.TL_BR,new int[]{0xff29334c,0xff202438});d.setCornerRadius(dp(22));d.setStroke(dp(1),0xff414b68);return d;}
     private TextView label(String value,int size,int color){TextView t=new TextView(this);t.setText(value);t.setTextSize(size);t.setTextColor(color);return t;}
     private TextView screen(String title,String eyebrow,String description){

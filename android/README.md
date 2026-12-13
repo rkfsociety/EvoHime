@@ -11,3 +11,5 @@ Independent Android shell. Signed CI releases use android-latest with EvoHime-An
 0.0.9 initializes the shared HoneycombEngine and its private single-writer Hive database in the Android worker. No watched repositories or model dispatch are enabled. The reported count is persisted city agents, not active Core tasks. The observation daemon and Core coordinator transport remain future integration work.
 
 0.0.12 adds a single-turn JNI provider probe/chat using the shared LiteRouter adapter, with Android Keystore encrypted credentials. It does not yet use Core task dispatch or persist conversation history.
+
+0.0.13 shows whether the LiteRouter key is saved, loads the model catalog from the authenticated API, and filters models by LiteRouter's `:free` identifier suffix. Models without that suffix appear in the paid filter.
