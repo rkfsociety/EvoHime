@@ -48,7 +48,7 @@ public final class MainActivity extends Activity {
     private boolean tlsVerifierReady;
     private final String tlsVerifierError = "Не удалось настроить защищённое соединение.";
     private boolean modelCatalogLoaded;
-    private boolean modelCatalogBusy;
+    private final ModelCatalogRequests catalogRequests=new ModelCatalogRequests();
     private String asset;
     private long assetSize;
     private String assetDigest;
@@ -104,10 +104,10 @@ public final class MainActivity extends Activity {
         tierAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
         modelTierPicker.setAdapter(tierAdapter);panel.addView(modelTierPicker);
         modelCatalogState=label("",13,0xffa5b4cf);modelCatalogState.setVisibility(View.GONE);panel.addView(modelCatalogState);modelCatalogState.addTextChangedListener(new TextWatcher(){public void beforeTextChanged(CharSequence s,int start,int count,int after){} public void onTextChanged(CharSequence s,int start,int before,int count){modelCatalogState.setVisibility(s.length()==0?View.GONE:View.VISIBLE);}public void afterTextChanged(Editable s){}});
-        fetchModels=new Button(this);fetchModels.setText("Загрузить модели из LiteRouter");fetchModels.setEnabled(providerKeySaved);panel.addView(fetchModels);
+        fetchModels=new Button(this);fetchModels.setText("Обновить список моделей");fetchModels.setEnabled(providerKeySaved);panel.addView(fetchModels);
         fetchModels.setOnClickListener(v->loadModelCatalog());
         modelPicker=new Spinner(this);
-        modelPicker.setAdapter(modelPickerAdapter("Сначала загрузите модели из API",new ArrayList<>()));panel.addView(modelPicker);
+        modelPicker.setAdapter(modelPickerAdapter("Модели появятся после загрузки",new ArrayList<>()));panel.addView(modelPicker);
         modelTierPicker.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){
             @Override public void onItemSelected(android.widget.AdapterView<?> parent,View view,int position,long id){refreshFilteredModels();}
             @Override public void onNothingSelected(android.widget.AdapterView<?> parent){}
@@ -116,7 +116,8 @@ public final class MainActivity extends Activity {
             @Override public void onItemSelected(android.widget.AdapterView<?> parent,View view,int position,long id){
                 if(position<=0 || position>filteredModels.size())return;
                 String selected=filteredModels.get(position-1);
-                if(!selected.equals(modelInput.getText().toString().trim()))modelInput.setText(selected);
+                if(modelInput==null||selected.equals(modelInput.getText().toString().trim()))return;
+                modelInput.setText(selected);
                 modelCatalogState.setText("Выбрана модель из API. Нажмите «Сохранить ключ и модель».");
             }
             @Override public void onNothingSelected(android.widget.AdapterView<?> parent){}
@@ -128,7 +129,11 @@ public final class MainActivity extends Activity {
             if(!enteredKey.isEmpty())ProviderSecret.save(this,enteredKey);
             getPreferences(0).edit().putString("model",modelInput.getText().toString().trim()).apply();
             providerKeySaved=ProviderSecret.isSaved(this);apiKeyInput.setText("");renderProviderKeyState();
-            fetchModels.setEnabled(providerKeySaved && !modelCatalogBusy);
+            if(!enteredKey.isEmpty()){
+                catalogRequests.keyChanged();modelCatalog.clear();modelCatalogLoaded=false;refreshFilteredModels();
+                modelCatalogState.setText("Обновляю список для сохранённого ключа…");
+            }
+            if(providerKeySaved&&!modelCatalogLoaded)loadModelCatalog();
             String message=!enteredKey.isEmpty()?"API-ключ сохранён в Android Keystore.":providerKeySaved?"Модель сохранена. Сохранённый ключ оставлен без изменений.":"Модель сохранена. API-ключ пока не задан.";
             Toast.makeText(this,message,Toast.LENGTH_LONG).show();
         }catch(Exception e){Toast.makeText(this,"Не удалось сохранить настройки. Проверьте Android Keystore.",Toast.LENGTH_LONG).show();}});
@@ -160,6 +165,7 @@ public final class MainActivity extends Activity {
         String[] names={"Ева","Улей","Агенты","Модули","Настройки"}; String[] symbols={"◇","⬡","◎","▦","⚙"};
         for(int i=0;i<names.length;i++){final int index=i;TextView tab=label(names[i],11,0xffa5b4cf); tab.setCompoundDrawablesWithIntrinsicBounds(null,new NavIcon(i),null,null);tab.setCompoundDrawablePadding(dp(3));tab.setGravity(android.view.Gravity.CENTER);tab.setPadding(0,dp(3),0,dp(3)); tab.setMinHeight(dp(48));tab.setContentDescription(names[i]);tab.setOnClickListener(v->selectPage(index));tabs.add(tab);nav.addView(tab,new LinearLayout.LayoutParams(0,-2,1));}
         LinearLayout.LayoutParams navParams=new LinearLayout.LayoutParams(-1,-2); navParams.topMargin=dp(6); layout.addView(nav,navParams); selectPage(state==null?0:state.getInt("page",0)); setContentView(layout);
+        if(providerKeySaved)loadModelCatalog();
     }
     private final class NavIcon extends android.graphics.drawable.Drawable {
         private final int kind;
@@ -186,7 +192,7 @@ public final class MainActivity extends Activity {
     private void renderProviderKeyState(){
         if(providerKeyState==null)return;
         providerKeyState.setText(ProviderKeyStatus.label(providerKeySaved,apiKeyInput!=null && apiKeyInput.length()>0));
-        if(fetchModels!=null)fetchModels.setEnabled(providerKeySaved && !modelCatalogBusy);
+        if(fetchModels!=null)fetchModels.setEnabled(providerKeySaved && !catalogRequests.busy());
     }
     private ArrayAdapter<String> modelPickerAdapter(String placeholder,List<String> models){
         ArrayList<String> options=new ArrayList<>();options.add(placeholder);options.addAll(models);
@@ -198,8 +204,9 @@ public final class MainActivity extends Activity {
         ModelTierFilter.Tier tier=modelTierPicker.getSelectedItemPosition()==1?ModelTierFilter.Tier.PAID:ModelTierFilter.Tier.FREE;
         filteredModels.clear();filteredModels.addAll(ModelTierFilter.filter(modelCatalog,tier));
         String current=modelInput==null?getPreferences(0).getString("model",""):modelInput.getText().toString().trim();
-        String placeholder=!modelCatalogLoaded?"Сначала загрузите модели из API":filteredModels.isEmpty()?"В этой категории моделей нет":"Выберите модель из списка";
+        String placeholder=!modelCatalogLoaded?(catalogRequests.busy()?"Загрузка моделей…":providerKeySaved?"Ожидание списка моделей":"Сначала сохраните API-ключ"):filteredModels.isEmpty()?"В этой категории моделей нет":"Выберите модель из списка";
         modelPicker.setAdapter(modelPickerAdapter(placeholder,filteredModels));
+        modelPicker.setEnabled(modelCatalogLoaded&&!filteredModels.isEmpty());
         int selected=filteredModels.indexOf(current);modelPicker.setSelection(selected<0?0:selected+1,false);
         if(modelCatalogLoaded){
             if(filteredModels.isEmpty())modelCatalogState.setText("LiteRouter не вернул модели для этого фильтра.");
@@ -208,8 +215,9 @@ public final class MainActivity extends Activity {
         }
     }
     private void loadModelCatalog(){
-        if(modelCatalogBusy)return;
-        modelCatalogBusy=true;fetchModels.setEnabled(false);modelCatalogState.setText("Запрашиваю список моделей LiteRouter…");
+        if(!providerKeySaved||catalogRequests.busy())return;
+        final int request=catalogRequests.begin();fetchModels.setEnabled(false);fetchModels.setText("Загрузка моделей…");
+        refreshFilteredModels();modelCatalogState.setText("Запрашиваю список моделей LiteRouter…");
         new Thread(()->{
             HttpURLConnection connection=null;
             try{
@@ -232,13 +240,19 @@ public final class MainActivity extends Activity {
                     unique.add(id);
                 }
                 ArrayList<String> result=new ArrayList<>(unique);Collections.sort(result);
-                runOnUiThread(()->{if(isFinishing()||isDestroyed())return;modelCatalog.clear();modelCatalog.addAll(result);modelCatalogLoaded=true;refreshFilteredModels();});
+                runOnUiThread(()->{if(isFinishing()||isDestroyed()||!catalogRequests.isCurrent(request))return;modelCatalog.clear();modelCatalog.addAll(result);modelCatalogLoaded=true;refreshFilteredModels();});
             }catch(Exception e){
                 String message=e instanceof IOException?e.getMessage():"Не удалось прочитать ответ LiteRouter.";
-                runOnUiThread(()->{if(!isFinishing()&&!isDestroyed())modelCatalogState.setText(message==null?"Не удалось загрузить модели.":message);});
+                runOnUiThread(()->{if(!isFinishing()&&!isDestroyed()&&catalogRequests.isCurrent(request))modelCatalogState.setText(message==null?"Не удалось загрузить модели.":message);});
             }finally{
                 if(connection!=null)connection.disconnect();
-                runOnUiThread(()->{modelCatalogBusy=false;if(!isFinishing()&&!isDestroyed())fetchModels.setEnabled(providerKeySaved);});
+                runOnUiThread(()->{
+                    boolean reload=catalogRequests.finish();
+                    if(isFinishing()||isDestroyed())return;
+                    fetchModels.setText("Обновить список моделей");fetchModels.setEnabled(providerKeySaved);
+                    if(reload&&providerKeySaved)loadModelCatalog();
+                    else if(!modelCatalogLoaded){modelPicker.setAdapter(modelPickerAdapter(providerKeySaved?"Список недоступен · обновите":"Сначала сохраните API-ключ",new ArrayList<>()));modelPicker.setEnabled(false);}
+                });
             }
         }).start();
     }
