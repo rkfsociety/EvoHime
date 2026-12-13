@@ -46,7 +46,7 @@ public final class MainActivity extends Activity {
         subtitle.setText("Локальный экземпляр"); subtitle.setTextColor(Color.rgb(150,180,210)); subtitle.setTextSize(12);
         layout.addView(subtitle);
         pages=new LinearLayout(this); pages.setOrientation(LinearLayout.VERTICAL); layout.addView(pages,new LinearLayout.LayoutParams(-1,0,1));
-        homeState=screen("Ева","Локальный интеллект","Чат пока не подключён. Здесь появится диалог с Евой.");
+        homeState=screen("Ева","Локальный интеллект","Текстовый диалог через LiteRouter. Настройте ключ и модель.");
         hiveState=screen("Улей","Honeycomb","Диспетчеризация задач пока отключена.");
         agentsState=screen("Агенты","Реестр мира Hive","Активность агентов пока не подключена.");
         modulesState=screen("Модули","Состояние компонентов","Диагностика общего Rust runtime.");
@@ -55,6 +55,11 @@ public final class MainActivity extends Activity {
         GradientDrawable surface = new GradientDrawable(); surface.setColor(Color.rgb(31,40,56)); surface.setCornerRadius(p); panel.setBackground(surface);
         LinearLayout.LayoutParams panelParams = new LinearLayout.LayoutParams(-1,-2); panelParams.topMargin=p; settingsScroll.addView(panel,new ScrollView.LayoutParams(-1,-2));
         panel.addView(label("Настройки",24,0xfff1f5ff));
+        panel.addView(label("LiteRouter",18,0xfff1f5ff));
+        EditText key=new EditText(this);key.setHint("API-ключ");key.setInputType(129);key.setSaveEnabled(false);panel.addView(key);
+        EditText model=new EditText(this);model.setHint("Идентификатор модели");model.setSingleLine(true);model.setText(getPreferences(0).getString("model",""));panel.addView(model);
+        Button save=new Button(this);save.setText("Сохранить настройки ИИ");panel.addView(save);
+        save.setOnClickListener(v->{try{if(key.length()>0) ProviderSecret.save(this,key.getText().toString().trim());getPreferences(0).edit().putString("model",model.getText().toString().trim()).apply();key.setText("");Toast.makeText(this,"Настройки сохранены",Toast.LENGTH_SHORT).show();}catch(Exception e){Toast.makeText(this,"Ошибка защищённого хранилища",Toast.LENGTH_LONG).show();}});
         panel.addView(label("Ядро и обновления",13,0xffa5b4cf));
         status = new TextView(this); status.setTextColor(Color.WHITE); status.setTextSize(16);
         status.setText("Android " + BuildConfig.VERSION_NAME);
@@ -117,7 +122,8 @@ public final class MainActivity extends Activity {
         content.addView(label(eyebrow,13,0xffa5b4fc));content.addView(label(title,26,0xfff1f5ff));
         LinearLayout card=new LinearLayout(this);card.setOrientation(LinearLayout.VERTICAL);card.setPadding(dp(20),dp(20),dp(20),dp(20));card.setBackground(glass());LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.topMargin=dp(20);content.addView(card,lp);
         TextView state=label("Подключение…",18,0xffdbeafe);card.addView(state);TextView desc=label(description,15,0xffa5b4cf);desc.setPadding(0,dp(16),0,0);card.addView(desc);
-        if(title.equals("Ева")){EditText input=new EditText(this);input.setHint("Сообщение Еве");input.setEnabled(false);input.setHintTextColor(0xff778197);content.addView(input);TextView note=label("Отправка станет доступна после подключения модели",12,0xffa5b4cf);content.addView(note);}
+        if(title.equals("Ева")){EditText input=new EditText(this);input.setHint("Сообщение Еве");input.setHintTextColor(0xffa5b4cf);input.setTextColor(0xfff1f5ff);content.addView(input);Button send=new Button(this);send.setText("Отправить");content.addView(send);TextView answer=label("",16,0xffe6edff);answer.setTextIsSelectable(true);content.addView(answer);
+        send.setOnClickListener(v->{String prompt=input.getText().toString().trim();if(prompt.isEmpty())return;send.setEnabled(false);answer.setText("Ожидание ответа…");new Thread(()->{String result;try{result=NativeBridge.chat(ProviderSecret.load(this),getPreferences(0).getString("model",""),prompt);}catch(Exception | LinkageError e){result="ERR\nНе удалось выполнить запрос";}final String reply=result;runOnUiThread(()->{if(!isDestroyed()){answer.setText(reply==null?"Ошибка JNI":reply.replaceFirst("^(OK|ERR)\\n",""));send.setEnabled(true);}});}).start();});}
         if(title.equals("Улей")){ImageView diagram=new ImageView(this);diagram.setImageDrawable(new NavIcon(1));diagram.setScaleType(ImageView.ScaleType.FIT_CENTER);diagram.setContentDescription("Символ улья, не карта активных агентов");content.addView(diagram,new LinearLayout.LayoutParams(-1,dp(160)));}
         return state;
     }

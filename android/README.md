@@ -9,3 +9,5 @@ Independent Android shell. Signed CI releases use android-latest with EvoHime-An
 0.0.8 keeps the journal runtime alive in the Android process, with explicit start/stop and shared recovery and retention tasks. Android may terminate the process; no foreground service or full agent runtime is provided yet.
 
 0.0.9 initializes the shared HoneycombEngine and its private single-writer Hive database in the Android worker. No watched repositories or model dispatch are enabled. The reported count is persisted city agents, not active Core tasks. The observation daemon and Core coordinator transport remain future integration work.
+
+0.0.12 adds a single-turn JNI provider probe/chat using the shared LiteRouter adapter, with Android Keystore encrypted credentials. It does not yet use Core task dispatch or persist conversation history.

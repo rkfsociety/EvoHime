@@ -119,3 +119,27 @@ mod tests {
         stop_worker().unwrap();
     }
 }
+
+#[no_mangle]
+pub extern "system" fn Java_com_evohime_android_NativeBridge_chat(
+    mut env: JNIEnv, _class: JClass, key: JString, model: JString, prompt: JString,
+) -> jstring {
+    let result = (|| -> Result<String, String> {
+        use evohime_model_gateway::{config::LiteRouterConfig, providers::{ChatMessage, ChatRole, ModelProvider, literouter::LiteRouterProvider}};
+        let key: String = env.get_string(&key).map_err(|_| "JNI credential error")?.into();
+        let model: String = env.get_string(&model).map_err(|_| "JNI model error")?.into();
+        let prompt: String = env.get_string(&prompt).map_err(|_| "JNI message error")?.into();
+        if key.trim().is_empty() || model.trim().is_empty() || prompt.trim().is_empty() || prompt.len()>65536 {
+            return Err("Заполните ключ, модель и сообщение".into());
+        }
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|_| "Runtime unavailable")?;
+        runtime.block_on(async {
+            let provider = LiteRouterProvider::new(LiteRouterConfig { api_key: key, model: model.clone(), base_url: "https://api.literouter.com/v1".into() }).map_err(|_| "Provider configuration error")?;
+            let messages = [ChatMessage::text(ChatRole::User, prompt)];
+            let response = tokio::time::timeout(std::time::Duration::from_secs(120), provider.chat_with_tools(Some(&model), &messages, &[])).await.map_err(|_| "Provider timeout")?.map_err(|_| "Provider request failed")?;
+            Ok(response.content)
+        })
+    })();
+    let value = match result { Ok(text) => format!("OK\n{text}"), Err(error) => format!("ERR\n{error}") };
+    env.new_string(value).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut())
+}
