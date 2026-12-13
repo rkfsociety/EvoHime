@@ -52,7 +52,7 @@ jobs:
           rustup update stable
           rustup target add aarch64-linux-android --toolchain stable
           cargo +stable install cargo-ndk --locked
-          cargo +stable ndk -t arm64-v8a -p 29 -o android/app/src/main/jniLibs build --release --manifest-path android/native/Cargo.toml
+          cargo +stable ndk -t arm64-v8a --platform 29 -o android/app/src/main/jniLibs build --release --manifest-path android/native/Cargo.toml
           cargo +stable test --manifest-path android/native/Cargo.toml
           test -s android/app/src/main/jniLibs/arm64-v8a/libevohime_android.so
       - name: Build APK
