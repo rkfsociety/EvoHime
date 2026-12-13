@@ -502,6 +502,8 @@ dependencies = [
  "evohime-local-storage",
  "evohime-model-gateway",
  "jni 0.21.1",
+ "jni 0.22.4",
+ "rustls-platform-verifier",
  "serde_json",
  "tempfile",
  "tokio",

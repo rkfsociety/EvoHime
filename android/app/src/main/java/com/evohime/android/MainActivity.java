@@ -33,6 +33,8 @@ public final class MainActivity extends Activity {
     private final ArrayList<String> modelCatalog = new ArrayList<>();
     private final ArrayList<String> filteredModels = new ArrayList<>();
     private boolean providerKeySaved;
+    private boolean tlsVerifierReady;
+    private final String tlsVerifierError = "Не удалось настроить защищённое соединение.";
     private boolean modelCatalogLoaded;
     private boolean modelCatalogBusy;
     private String asset;
@@ -44,6 +46,11 @@ public final class MainActivity extends Activity {
     private static final String REPO = "https://github.com/rkfsociety/EvoHime/releases/download/";
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        try {
+            tlsVerifierReady = NativeBridge.initialize(getApplicationContext());
+        } catch (LinkageError | RuntimeException e) {
+            tlsVerifierReady = false;
+        }
         LinearLayout layout = new LinearLayout(this);
         layout.setOrientation(LinearLayout.VERTICAL);
         int p = dp(16);
@@ -249,9 +256,9 @@ public final class MainActivity extends Activity {
             TextView chatStatus=label("",13,0xffa5b4cf);content.addView(chatStatus);
             EditText input=new EditText(this);input.setHint("Сообщение Еве");input.setHintTextColor(0xffa5b4cf);input.setTextColor(0xfff1f5ff);input.setMaxLines(5);input.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEND);content.addView(input);
             Button send=new Button(this);send.setText("Отправить");styleChatButton(send);content.addView(send);send.setEnabled(false);
-            Runnable refresh=()->{send.setEnabled(false);chatStatus.setText("Загрузка истории…");new Thread(()->{String result;try{result=NativeBridge.history(getFilesDir().getAbsolutePath());}catch(Exception|LinkageError e){result=null;}final String reply=result;runOnUiThread(()->{if(isDestroyed())return;try{if(reply==null||!reply.startsWith("OK\n"))throw new IOException();JSONArray rows=new JSONArray(reply.substring(3));messages.removeAllViews();for(int i=0;i<rows.length();i++){JSONObject row=rows.getJSONObject(i);String role=row.optString("role");Object raw=row.opt("content");String body=raw instanceof String?(String)raw:"";if(!body.isEmpty())addBubble(messages,body,role.equalsIgnoreCase("user"));}chatStatus.setText("");scroll.post(()->scroll.fullScroll(View.FOCUS_DOWN));}catch(Exception e){chatStatus.setText("История пока недоступна");}send.setEnabled(true);});}).start();};
+            Runnable refresh=()->{send.setEnabled(false);chatStatus.setText("Загрузка истории…");new Thread(()->{String result;try{result=NativeBridge.history(getFilesDir().getAbsolutePath());}catch(Exception|LinkageError e){result=null;}final String reply=result;runOnUiThread(()->{if(isDestroyed())return;try{if(reply==null||!reply.startsWith("OK\n"))throw new IOException();JSONArray rows=new JSONArray(reply.substring(3));messages.removeAllViews();for(int i=0;i<rows.length();i++){JSONObject row=rows.getJSONObject(i);String role=row.optString("role");Object raw=row.opt("content");String body=raw instanceof String?(String)raw:"";if(!body.isEmpty())addBubble(messages,body,role.equalsIgnoreCase("user"));}chatStatus.setText(tlsVerifierReady?"":tlsVerifierError);scroll.post(()->scroll.fullScroll(View.FOCUS_DOWN));}catch(Exception e){chatStatus.setText("История пока недоступна");}send.setEnabled(tlsVerifierReady);});}).start();};
             refresh.run();
-            Runnable submit=()->{String prompt=input.getText().toString().trim();if(prompt.isEmpty()||!send.isEnabled())return;send.setEnabled(false);chatStatus.setText("Ева готовит ответ…");new Thread(()->{String result;try{result=NativeBridge.chat(ProviderSecret.load(this),getPreferences(0).getString("model",""),prompt,getFilesDir().getAbsolutePath(),java.util.UUID.randomUUID().toString());}catch(Exception|LinkageError e){result=null;}final String reply=result;runOnUiThread(()->{if(isDestroyed())return;if(reply!=null&&reply.startsWith("OK\n")){input.setText("");refresh.run();}else{chatStatus.setText(reply==null?"Ошибка запроса":reply.replaceFirst("^ERR\\n",""));send.setEnabled(true);}});}).start();};
+            Runnable submit=()->{String prompt=input.getText().toString().trim();if(prompt.isEmpty()||!send.isEnabled())return;send.setEnabled(false);chatStatus.setText("Ева готовит ответ…");new Thread(()->{String result;try{result=NativeBridge.chat(ProviderSecret.load(this),getPreferences(0).getString("model",""),prompt,getFilesDir().getAbsolutePath(),java.util.UUID.randomUUID().toString());}catch(Exception|LinkageError e){result=null;}final String reply=result;runOnUiThread(()->{if(isDestroyed())return;if(reply!=null&&reply.startsWith("OK\n")){input.setText("");refresh.run();}else{chatStatus.setText(reply==null?"Ошибка запроса":reply.replaceFirst("^ERR\\n",""));send.setEnabled(tlsVerifierReady);}});}).start();};
             send.setOnClickListener(v->submit.run());
             input.setOnEditorActionListener((view,actionId,event)->{if(actionId==android.view.inputmethod.EditorInfo.IME_ACTION_SEND){submit.run();return true;}return false;});
         }

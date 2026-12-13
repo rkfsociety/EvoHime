@@ -96,6 +96,24 @@ fn stop_worker() -> Result<(), String> {
     Ok(())
 }
 
+/// Initializes the Android system certificate verifier before network requests.
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_com_evohime_android_NativeBridge_initialize<'local>(
+    mut unowned_env: jni22::EnvUnowned<'local>,
+    _class: jni22::objects::JClass<'local>,
+    context: jni22::objects::JObject<'local>,
+) -> jni22::sys::jboolean {
+    use jni22::errors::ThrowRuntimeExAndDefault;
+
+    unowned_env
+        .with_env(|env| -> Result<_, jni22::errors::Error> {
+            rustls_platform_verifier::android::init_with_env(env, context)?;
+            Ok(jni22::sys::JNI_TRUE)
+        })
+        .resolve::<ThrowRuntimeExAndDefault>()
+}
+
 #[no_mangle]
 pub extern "system" fn Java_com_evohime_android_NativeBridge_stop(
     env: JNIEnv, _class: JClass,
@@ -152,14 +170,9 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_chat(
     let value = match result {
         Ok(Ok(text)) => format!("OK\n{text}"),
         Ok(Err(error)) => format!("ERR\n{error}"),
-        Err(payload) => {
+        Err(_) => {
             CHAT_LOCK.clear_poison();
-            let detail = payload
-                .downcast_ref::<String>()
-                .map(String::as_str)
-                .or_else(|| payload.downcast_ref::<&str>().copied())
-                .unwrap_or("неизвестная внутренняя ошибка");
-            format!("ERR\nСбой при отправке сообщения: {detail}")
+            "ERR\nВнутренняя ошибка при отправке сообщения.".to_owned()
         }
     };
     env.new_string(value).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut())
