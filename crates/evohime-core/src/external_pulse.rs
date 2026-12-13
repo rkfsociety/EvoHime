@@ -187,7 +187,10 @@ impl ExternalHiveObservationProxy {
             }
             #[cfg(not(target_os = "linux"))]
             {
-                return Err("observation_unavailable: explicit Hive socket required on this platform".to_owned());
+                return Err(
+                    "observation_unavailable: explicit Hive socket required on this platform"
+                        .to_owned(),
+                );
             }
         };
 
