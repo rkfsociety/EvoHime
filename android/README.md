@@ -11,3 +11,5 @@ The Android workflow is independent of the existing Windows module router for
 this bootstrap. No native ARM64 code is bundled yet.
 
 CI verifies the signing certificate against the published 0.0.1 APK before publishing a new version.
+
+If the public API fails, the app reads the stable android-update/latest.json release asset, published after the signed APK. The fallback validates version, size and SHA-256; no credentials are embedded.

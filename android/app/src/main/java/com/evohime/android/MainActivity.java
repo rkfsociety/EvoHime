@@ -65,16 +65,7 @@ public final class MainActivity extends Activity {
                 long best = version(BuildConfig.VERSION_NAME);
                 for (int page = 1; page <= 20; page++) {
                     URL url = new URL("https://api.github.com/repos/rkfsociety/EvoHime/releases?per_page=100&page=" + page);
-                    HttpURLConnection conn = (HttpURLConnection) url.openConnection();
-                    conn.setConnectTimeout(15000); conn.setReadTimeout(15000);
-                    conn.setRequestProperty("Accept","application/vnd.github+json");
-                    conn.setRequestProperty("User-Agent","EvoHime-Android/"+BuildConfig.VERSION_NAME);
-                    JSONArray releases;
-                    try (InputStream in = conn.getInputStream(); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
-                        byte[] buf = new byte[8192]; int n;
-                        while ((n = in.read(buf)) != -1) { if(out.size()+n > 16000000) throw new IOException("Response too large"); out.write(buf,0,n); }
-                        releases = new JSONArray(out.toString(StandardCharsets.UTF_8.name()));
-                    } finally { conn.disconnect(); }
+                    JSONArray releases = new JSONArray(readText(url.toString(), true));
                     for (int i=0;i<releases.length();i++) {
                         JSONObject release = releases.getJSONObject(i);
                         String tag = release.optString("tag_name");
@@ -92,10 +83,50 @@ public final class MainActivity extends Activity {
                     if(page==20) throw new IOException("Release pagination limit");
                 }
                 message = candidate == null ? "Обновлений нет" : "Доступно обновление: "+available;
-            } catch(Exception e) { message = "Ошибка проверки: " + e.getClass().getSimpleName() + (e.getMessage()==null ? "" : "\\n"+e.getMessage()); candidate=null; }
+             } catch(Exception e) {
+                try {
+                    JSONObject fallback = new JSONObject(readText("https://github.com/rkfsociety/EvoHime/releases/download/android-update/latest.json", false));
+                    String v=fallback.getString("version");
+                    if (!v.matches("[0-9]+\\.[0-9]+\\.[0-9]+")) throw new IOException("Invalid update version");
+                    if(version(v)>version(BuildConfig.VERSION_NAME)) {
+                        size=fallback.getLong("size"); digest=fallback.getString("digest");
+                        if(size<=0 || size>536870912L || !digest.matches("sha256:[0-9a-fA-F]{64}")) throw new IOException("Invalid update metadata");
+                        candidate=REPO+"android-v"+v+"/EvoHime-Android.apk";
+                        message="Доступно обновление: "+v+" (резервный канал)";
+                    } else { candidate=null; message="Обновлений нет (резервный канал)"; }
+                } catch(Exception fallbackError) {
+                    candidate=null; message="Ошибка проверки GitHub: "+e.getMessage()+"\nРезервный канал: "+fallbackError.getMessage();
+                }
+            }
             final String result=message, link=candidate, hash=digest; final long bytes=size;
             runOnUiThread(() -> { if(isFinishing() || isDestroyed()) return; asset=link; assetSize=bytes; assetDigest=hash; status.setText(result+"\nУстановлено: "+BuildConfig.VERSION_NAME); check.setEnabled(true); download.setEnabled(link!=null); });
         }).start();
+    }
+    private String readText(String address, boolean api) throws Exception {
+        IOException last=null;
+        for(int attempt=0;attempt<3;attempt++) {
+            HttpURLConnection conn=(HttpURLConnection)new URL(address).openConnection();
+            try {
+                conn.setConnectTimeout(12000); conn.setReadTimeout(15000);
+                conn.setRequestProperty("User-Agent","EvoHime-Android/"+BuildConfig.VERSION_NAME);
+                conn.setRequestProperty("Accept",api?"application/vnd.github+json":"application/json");
+                if(api) conn.setRequestProperty("X-GitHub-Api-Version","2022-11-28");
+                int code=conn.getResponseCode();
+                if(code!=200) {
+                    IOException error=new IOException("HTTP "+code+" ("+new URL(address).getHost()+")");
+                    if(code==404 || code==401 || code==403) throw error;
+                    throw error;
+                }
+                try(InputStream in=conn.getInputStream(); ByteArrayOutputStream out=new ByteArrayOutputStream()) {
+                    byte[] buf=new byte[8192]; int n;
+                    while((n=in.read(buf))!=-1) {if(out.size()+n>16000000) throw new IOException("Response too large"); out.write(buf,0,n);}
+                    return out.toString(StandardCharsets.UTF_8.name());
+                }
+            } catch(IOException e) {last=e; if(e.getMessage()!=null && e.getMessage().matches("HTTP (401|403|404).*")) break;}
+            finally {conn.disconnect();}
+            if(attempt<2) Thread.sleep(1000L*(attempt+1));
+        }
+        throw last==null?new IOException("Network error"):last;
     }
     private void fetchApk() {
         if (busy) return;

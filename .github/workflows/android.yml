@@ -86,9 +86,16 @@ jobs:
           test "$old_cert" = "$new_cert"
           if gh release view "$tag" >/dev/null 2>&1; then
             echo "Version already published; refusing replacement."
+            gh release download "$tag" --pattern EvoHime-Android.apk --dir "$RUNNER_TEMP/published-apk"
+            cp "$RUNNER_TEMP/published-apk/EvoHime-Android.apk" EvoHime-Android.apk
           else
             gh release create "$tag" EvoHime-Android.apk --target "$GITHUB_SHA" --title "EvoHime Android $version" --notes "Android update test, improved interface and CI resilience." --latest=false
           fi
+          python3 -c 'import hashlib,json,os,sys; p="EvoHime-Android.apk"; print(json.dumps({"version":sys.argv[1],"size":os.path.getsize(p),"digest":"sha256:"+hashlib.file_digest(open(p,"rb"),"sha256").hexdigest()}))' "$version" > latest.json
+          if ! gh release view android-update >/dev/null 2>&1; then
+            gh release create android-update --target "$GITHUB_SHA" --title "Android update metadata" --notes "Stable Android update metadata endpoint" --latest=false
+          fi
+          gh release upload android-update latest.json --clobber
       - name: Remove signing material
         if: always()
         run: rm -f "$RUNNER_TEMP/evohime.jks"
