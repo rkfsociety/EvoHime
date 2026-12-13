@@ -168,6 +168,7 @@ public final class MainActivity extends Activity {
         @Override public int getOpacity(){return android.graphics.PixelFormat.TRANSLUCENT;}
     }
     private int currentPage;
+    @Override public void onBackPressed(){if(currentPage!=0)selectPage(0);else super.onBackPressed();}
     @Override protected void onSaveInstanceState(Bundle out){super.onSaveInstanceState(out);out.putInt("page",currentPage);}
     private int dp(int value){return Math.round(value*getResources().getDisplayMetrics().density);}
     private void renderProviderKeyState(){

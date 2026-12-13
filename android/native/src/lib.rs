@@ -125,7 +125,7 @@ mod tests {
 pub extern "system" fn Java_com_evohime_android_NativeBridge_chat(
     mut env: JNIEnv, _class: JClass, key: JString, model: JString, prompt: JString, root: JString, turn: JString,
 ) -> jstring {
-    let result = (|| -> Result<String, String> {
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<String, String> {
         use evohime_model_gateway::{config::LiteRouterConfig, providers::{ChatMessage, ChatRole, ModelProvider, literouter::LiteRouterProvider}};
         let _guard = CHAT_LOCK.try_lock().map_err(|_| "Другой запрос уже выполняется")?;
         let root: String = env.get_string(&root).map_err(|_| "JNI path error")?.into();
@@ -148,8 +148,20 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_chat(
             journal.append_hive_agent_result("android-eva-chat", "android-local", &turn, &response.content).await.map_err(|_| "Не удалось сохранить ответ")?;
             Ok(response.content)
         })
-    })();
-    let value = match result { Ok(text) => format!("OK\n{text}"), Err(error) => format!("ERR\n{error}") };
+    }));
+    let value = match result {
+        Ok(Ok(text)) => format!("OK\n{text}"),
+        Ok(Err(error)) => format!("ERR\n{error}"),
+        Err(payload) => {
+            CHAT_LOCK.clear_poison();
+            let detail = payload
+                .downcast_ref::<String>()
+                .map(String::as_str)
+                .or_else(|| payload.downcast_ref::<&str>().copied())
+                .unwrap_or("неизвестная внутренняя ошибка");
+            format!("ERR\nСбой при отправке сообщения: {detail}")
+        }
+    };
     env.new_string(value).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut())
 }
 
