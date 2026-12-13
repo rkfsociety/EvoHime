@@ -13,5 +13,6 @@ evohime-model-gateway = { path = "../../crates/model-gateway" }
 evohime-hive = { path = "../../crates/evohime-hive" }
 evohime-core = { path = "../../crates/evohime-core" }
 tokio = { version = "1", features = ["rt", "net", "time", "sync"] }
+serde_json = "1"
 [dev-dependencies]
 tempfile = "3"
