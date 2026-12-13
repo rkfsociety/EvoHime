@@ -9,6 +9,7 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 evohime-local-storage = { path = "../../crates/evohime-local-storage" }
 jni = "0.21"
+evohime-hive = { path = "../../crates/evohime-hive" }
 evohime-core = { path = "../../crates/evohime-core" }
 tokio = { version = "1", features = ["rt", "net", "time", "sync"] }
 [dev-dependencies]
