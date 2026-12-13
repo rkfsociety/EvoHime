@@ -75,27 +75,45 @@ jobs:
           set -euo pipefail
           version=$(sed -n "s/^[[:space:]]*versionName '\([^']*\)'.*/\1/p" android/app/build.gradle)
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          tag="android-v$version"
+          tag=android-latest
           sdk="${ANDROID_HOME:?}"
           signer=$(find "$sdk/build-tools" -name apksigner | sort -V | tail -1)
           test -x "$signer"
           "$signer" verify --print-certs EvoHime-Android.apk
-          gh release download android-v0.0.1 --pattern EvoHime-Android.apk --dir "$RUNNER_TEMP/previous-apk"
+          previous=android-v0.0.4
+          if gh release view "$tag" >/dev/null 2>&1; then previous="$tag"; fi
+          gh release download "$previous" --pattern EvoHime-Android.apk --dir "$RUNNER_TEMP/previous-apk"
           old_cert=$("$signer" verify --print-certs "$RUNNER_TEMP/previous-apk/EvoHime-Android.apk" | grep 'certificate SHA-256 digest:')
           new_cert=$("$signer" verify --print-certs EvoHime-Android.apk | grep 'certificate SHA-256 digest:')
           test "$old_cert" = "$new_cert"
-          if gh release view "$tag" >/dev/null 2>&1; then
-            echo "Version already published; refusing replacement."
-            gh release download "$tag" --pattern EvoHime-Android.apk --dir "$RUNNER_TEMP/published-apk"
-            cp "$RUNNER_TEMP/published-apk/EvoHime-Android.apk" EvoHime-Android.apk
-          else
-            gh release create "$tag" EvoHime-Android.apk --target "$GITHUB_SHA" --title "EvoHime Android $version" --notes "Android update test, improved interface and CI resilience." --latest=false
-          fi
           python3 -c 'import hashlib,json,os,sys; p="EvoHime-Android.apk"; print(json.dumps({"version":sys.argv[1],"size":os.path.getsize(p),"digest":"sha256:"+hashlib.file_digest(open(p,"rb"),"sha256").hexdigest()}))' "$version" > latest.json
-          if ! gh release view android-update >/dev/null 2>&1; then
-            gh release create android-update --target "$GITHUB_SHA" --title "Android update metadata" --notes "Stable Android update metadata endpoint" --latest=false
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release download "$tag" --pattern latest.json --dir "$RUNNER_TEMP/previous-apk"
+            old_version=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$RUNNER_TEMP/previous-apk/latest.json")
+            if [[ "$old_version" == "$version" ]]; then
+              echo "Version already published; verifying existing files."
+              cp "$RUNNER_TEMP/previous-apk/"{EvoHime-Android.apk,latest.json} .
+            else
+              python3 -c 'import sys; assert tuple(map(int,sys.argv[1].split("."))) > tuple(map(int,sys.argv[2].split(".")))' "$version" "$old_version"
+              if ! gh release upload "$tag" EvoHime-Android.apk latest.json --clobber || ! gh release edit "$tag" --title "EvoHime Android $version" --latest=false; then
+                gh release upload "$tag" "$RUNNER_TEMP/previous-apk/EvoHime-Android.apk" "$RUNNER_TEMP/previous-apk/latest.json" --clobber
+                gh release edit "$tag" --title "EvoHime Android $old_version" --latest=false
+                exit 1
+              fi
+            fi
+          else
+            gh release create "$tag" EvoHime-Android.apk latest.json --target "$GITHUB_SHA" --title "EvoHime Android $version" --notes "Current Android release" --latest=false
           fi
-          gh release upload android-update latest.json --clobber
+          gh release download "$tag" --pattern EvoHime-Android.apk --pattern latest.json --dir "$RUNNER_TEMP/verify-apk"
+          cmp EvoHime-Android.apk "$RUNNER_TEMP/verify-apk/EvoHime-Android.apk"
+          cmp latest.json "$RUNNER_TEMP/verify-apk/latest.json"
+          "$signer" verify "$RUNNER_TEMP/verify-apk/EvoHime-Android.apk"
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name' > "$RUNNER_TEMP/release-tags.txt"
+          while IFS= read -r old_tag; do
+            if [[ "$old_tag" =~ ^android-v[0-9]+\.[0-9]+\.[0-9]+$ || "$old_tag" == android-update ]]; then
+              gh release delete "$old_tag" --cleanup-tag --yes
+            fi
+          done < "$RUNNER_TEMP/release-tags.txt"
       - name: Remove signing material
         if: always()
         run: rm -f "$RUNNER_TEMP/evohime.jks"

@@ -60,44 +60,33 @@ public final class MainActivity extends Activity {
         check.setEnabled(false); download.setEnabled(false); asset = null; readyApk = null; download.setText("Скачать APK");
         status.setText("Проверка GitHub…");
         new Thread(() -> {
-            String message; String candidate = null; String available = null; long size = 0; String digest = "";
+            String message; String candidate=null; long size=0; String digest="";
             try {
-                long best = version(BuildConfig.VERSION_NAME);
-                for (int page = 1; page <= 20; page++) {
-                    URL url = new URL("https://api.github.com/repos/rkfsociety/EvoHime/releases?per_page=100&page=" + page);
-                    JSONArray releases = new JSONArray(readText(url.toString(), true));
-                    for (int i=0;i<releases.length();i++) {
-                        JSONObject release = releases.getJSONObject(i);
-                        String tag = release.optString("tag_name");
-                        if (!tag.matches("android-v[0-9]+\\.[0-9]+\\.[0-9]+") || release.optBoolean("draft") || release.optBoolean("prerelease")) continue;
-                        long code = version(tag.substring(9));
-                        if(code <= best) continue;
-                        JSONArray assets = release.getJSONArray("assets");
-                        for(int k=0;k<assets.length();k++) {
-                            JSONObject a = assets.getJSONObject(k);
-                            String expected = REPO + tag + "/EvoHime-Android.apk";
-                            if(a.optString("browser_download_url").equals(expected)) { best=code; candidate=expected; available=tag.substring(9); size=a.optLong("size"); digest=a.optString("digest", ""); break; }
+                JSONObject metadata;
+                try {
+                    metadata=new JSONObject(readText(REPO+"android-latest/latest.json",false));
+                } catch(Exception directError) {
+                    JSONObject release=new JSONObject(readText("https://api.github.com/repos/rkfsociety/EvoHime/releases/tags/android-latest",true));
+                    if(release.optBoolean("draft") || release.optBoolean("prerelease")) throw new IOException("Unpublished release");
+                    String v=release.getString("name").replace("EvoHime Android ","");
+                    JSONArray assets=release.getJSONArray("assets");
+                    metadata=new JSONObject().put("version",v);
+                    for(int i=0;i<assets.length();i++) {
+                        JSONObject asset=assets.getJSONObject(i);
+                        if(asset.optString("name").equals("EvoHime-Android.apk")) {
+                            metadata.put("size",asset.getLong("size")); metadata.put("digest",asset.getString("digest")); break;
                         }
                     }
-                    if(releases.length()<100) break;
-                    if(page==20) throw new IOException("Release pagination limit");
                 }
-                message = candidate == null ? "Обновлений нет" : "Доступно обновление: "+available;
-             } catch(Exception e) {
-                try {
-                    JSONObject fallback = new JSONObject(readText("https://github.com/rkfsociety/EvoHime/releases/download/android-update/latest.json", false));
-                    String v=fallback.getString("version");
-                    if (!v.matches("[0-9]+\\.[0-9]+\\.[0-9]+")) throw new IOException("Invalid update version");
-                    if(version(v)>version(BuildConfig.VERSION_NAME)) {
-                        size=fallback.getLong("size"); digest=fallback.getString("digest");
-                        if(size<=0 || size>536870912L || !digest.matches("sha256:[0-9a-fA-F]{64}")) throw new IOException("Invalid update metadata");
-                        candidate=REPO+"android-v"+v+"/EvoHime-Android.apk";
-                        message="Доступно обновление: "+v+" (резервный канал)";
-                    } else { candidate=null; message="Обновлений нет (резервный канал)"; }
-                } catch(Exception fallbackError) {
-                    candidate=null; message="Ошибка проверки GitHub: "+e.getMessage()+"\nРезервный канал: "+fallbackError.getMessage();
-                }
-            }
+                String v=metadata.getString("version");
+                if(!v.matches("[0-9]+\\.[0-9]+\\.[0-9]+")) throw new IOException("Invalid update version");
+                if(version(v)>version(BuildConfig.VERSION_NAME)) {
+                    size=metadata.getLong("size"); digest=metadata.getString("digest");
+                    if(size<=0 || size>536870912L || !digest.matches("sha256:[0-9a-fA-F]{64}")) throw new IOException("Invalid update metadata");
+                    candidate=REPO+"android-latest/EvoHime-Android.apk";
+                    message="Доступно обновление: "+v;
+                } else message="Обновлений нет";
+            } catch(Exception e) { candidate=null; message="Ошибка проверки: "+e.getMessage(); }
             final String result=message, link=candidate, hash=digest; final long bytes=size;
             runOnUiThread(() -> { if(isFinishing() || isDestroyed()) return; asset=link; assetSize=bytes; assetDigest=hash; status.setText(result+"\nУстановлено: "+BuildConfig.VERSION_NAME); check.setEnabled(true); download.setEnabled(link!=null); });
         }).start();
