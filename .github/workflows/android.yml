@@ -12,14 +12,15 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    outputs:
+      signed: ${{ steps.signing.outputs.signed }}
     permissions:
-      contents: write
+      contents: read
     env:
       KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
       ANDROID_STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
       ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
       ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -46,14 +47,20 @@ jobs:
             echo "ANDROID_KEYSTORE=$RUNNER_TEMP/evohime.jks" >> "$GITHUB_ENV"
             echo "signed=true" >> "$GITHUB_OUTPUT"
           fi
-      - name: Build shared Rust storage bridge
+      - name: Set up Rust Android target
         run: |
           set -euo pipefail
           rustup update stable
           rustup target add aarch64-linux-android --toolchain stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: android/native -> target
+          shared-key: android-aarch64
+      - name: Build shared Rust storage bridge
+        run: |
+          set -euo pipefail
           cargo +stable install cargo-ndk --locked
-          cargo +stable ndk -t arm64-v8a --platform 29 -o android/app/src/main/jniLibs build --release --manifest-path android/native/Cargo.toml
-          cargo +stable test --manifest-path android/native/Cargo.toml
+          cargo +stable ndk -t arm64-v8a --platform 29 -o android/app/src/main/jniLibs build --release --manifest-path android/native/Cargo.toml --locked
           test -s android/app/src/main/jniLibs/arm64-v8a/libevohime_android.so
       - name: Build APK
         working-directory: android
@@ -67,10 +74,10 @@ jobs:
             done
           }
           if [[ "${{ steps.signing.outputs.signed }}" == true ]]; then
-            build_with_retry :app:assembleRelease :app:lintRelease :app:testDebugUnitTest
+            build_with_retry :app:assembleRelease :app:lintRelease
             cp app/build/outputs/apk/release/app-release.apk ../EvoHime-Android.apk
           else
-            build_with_retry :app:assembleDebug :app:lintDebug :app:testDebugUnitTest
+            build_with_retry :app:assembleDebug :app:lintDebug
             cp app/build/outputs/apk/debug/app-debug.apk ../EvoHime-Android.apk
           fi
       - uses: actions/upload-artifact@v4
@@ -78,8 +85,50 @@ jobs:
           name: EvoHime-Android
           path: EvoHime-Android.apk
           if-no-files-found: error
+      - name: Remove signing material
+        if: always()
+        run: rm -f "$RUNNER_TEMP/evohime.jks"
+
+  native-tests:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Set up Rust toolchain
+        run: rustup update stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: android/native -> target
+          shared-key: android-host-tests
+      - name: Test native Android bridge
+        run: cargo +stable test --manifest-path android/native/Cargo.toml --locked
+      - name: Test Android unit tests
+        working-directory: android
+        run: gradle --no-daemon :app:testDebugUnitTest
+
+  publish:
+    needs: [build, native-tests]
+    if: needs.build.outputs.signed == 'true' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: EvoHime-Android
+          path: .
       - name: Publish signed APK
-        if: steps.signing.outputs.signed == 'true' && github.ref == 'refs/heads/main'
         run: |
           set -euo pipefail
           version=$(sed -n "s/^[[:space:]]*versionName '\([^']*\)'.*/\1/p" android/app/build.gradle)
@@ -123,6 +172,3 @@ jobs:
               gh release delete "$old_tag" --cleanup-tag --yes
             fi
           done < "$RUNNER_TEMP/release-tags.txt"
-      - name: Remove signing material
-        if: always()
-        run: rm -f "$RUNNER_TEMP/evohime.jks"
