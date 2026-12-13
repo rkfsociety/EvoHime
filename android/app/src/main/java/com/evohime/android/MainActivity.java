@@ -53,7 +53,7 @@ public final class MainActivity extends Activity {
         }
         LinearLayout layout = new LinearLayout(this);
         layout.setOrientation(LinearLayout.VERTICAL);
-        int p = dp(16);
+        int p = dp(12);
         layout.setPadding(p,p,p,p);
         layout.setOnApplyWindowInsetsListener((v, insets) -> {
             android.graphics.Insets bars = android.os.Build.VERSION.SDK_INT >= 30 ? insets.getInsets(WindowInsets.Type.systemBars()) : android.graphics.Insets.of(insets.getSystemWindowInsetLeft(), insets.getSystemWindowInsetTop(), insets.getSystemWindowInsetRight(), insets.getSystemWindowInsetBottom());
@@ -62,22 +62,20 @@ public final class MainActivity extends Activity {
         });
         layout.setBackground(new GradientDrawable(GradientDrawable.Orientation.TL_BR,new int[]{0xff111827,0xff17152c,0xff0b1220}));
         TextView title = new TextView(this);
-        title.setText("EvoHime"); title.setTextSize(22); title.setTextColor(Color.WHITE);
+        title.setText("EvoHime"); title.setTextSize(24); title.setTypeface(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD); title.setTextColor(Color.WHITE);
         layout.addView(title);
         TextView subtitle = new TextView(this);
         subtitle.setText("Локальный экземпляр"); subtitle.setTextColor(Color.rgb(150,180,210)); subtitle.setTextSize(12);
-        layout.addView(subtitle);
+        layout.addView(subtitle); subtitle.setPadding(0,dp(2),0,dp(8));
         pages=new LinearLayout(this); pages.setOrientation(LinearLayout.VERTICAL); layout.addView(pages,new LinearLayout.LayoutParams(-1,0,1));
         homeState=screen("Ева","Локальный интеллект","Текстовый диалог через LiteRouter. Настройте ключ и модель.");
         hiveState=screen("Улей","Honeycomb","Диспетчеризация задач пока отключена.");
         agentsState=screen("Агенты","Реестр мира Hive","Активность агентов пока не подключена.");
         modulesState=screen("Модули","Состояние компонентов","Диагностика общего Rust runtime.");
-        ScrollView settingsScroll=new ScrollView(this); settingsScroll.setFillViewport(false); screens.add(settingsScroll); pages.addView(settingsScroll,new LinearLayout.LayoutParams(-1,-1));
-        LinearLayout panel = new LinearLayout(this); panel.setOrientation(LinearLayout.VERTICAL); panel.setPadding(p,p,p,p);
-        GradientDrawable surface = new GradientDrawable(); surface.setColor(Color.rgb(31,40,56)); surface.setCornerRadius(p); panel.setBackground(surface);
-        LinearLayout.LayoutParams panelParams = new LinearLayout.LayoutParams(-1,-2); panelParams.topMargin=p; settingsScroll.addView(panel,new ScrollView.LayoutParams(-1,-2));
-        panel.addView(label("Настройки",24,0xfff1f5ff));
-        panel.addView(label("LiteRouter",18,0xfff1f5ff));
+        ScrollView settingsScroll=new ScrollView(this); settingsScroll.setFillViewport(false); settingsScroll.setVerticalScrollBarEnabled(false); screens.add(settingsScroll); pages.addView(settingsScroll,new LinearLayout.LayoutParams(-1,-1));
+        LinearLayout settingsContent=new LinearLayout(this); settingsContent.setOrientation(LinearLayout.VERTICAL); settingsContent.setPadding(0,dp(8),0,dp(12)); settingsScroll.addView(settingsContent,new ScrollView.LayoutParams(-1,-2));
+        settingsContent.addView(heading("Настройки",26));
+        LinearLayout panel=section(settingsContent,"LiteRouter");
         apiKeyInput=new EditText(this);apiKeyInput.setHint("Новый API-ключ LiteRouter");apiKeyInput.setInputType(129);apiKeyInput.setSaveEnabled(false);panel.addView(apiKeyInput);
         providerKeyState=label("",13,0xffa5b4cf);panel.addView(providerKeyState);
         try { providerKeySaved=ProviderSecret.isSaved(this); } catch(Exception e) { providerKeySaved=false; }
@@ -122,16 +120,16 @@ public final class MainActivity extends Activity {
             Toast.makeText(this,message,Toast.LENGTH_LONG).show();
         }catch(Exception e){Toast.makeText(this,"Не удалось сохранить настройки. Проверьте Android Keystore.",Toast.LENGTH_LONG).show();}});
         refreshFilteredModels();
-        panel.addView(label("Ядро и обновления",13,0xffa5b4cf));
+        LinearLayout corePanel=section(settingsContent,"Ядро");
         status = new TextView(this); status.setTextColor(Color.WHITE); status.setTextSize(16);
         status.setText("Android " + BuildConfig.VERSION_NAME);
-        panel.addView(status);
+        
         nativeStatus=new TextView(this);
         nativeStatus.setTextColor(Color.WHITE);
         nativeStatus.setText("Rust / SQLite: проверка…");
-        panel.addView(nativeStatus);
-        Button startCore=new Button(this); startCore.setText("Запустить Core"); panel.addView(startCore);
-        Button stopCore=new Button(this); stopCore.setText("Остановить Core"); panel.addView(stopCore);
+        corePanel.addView(nativeStatus); nativeStatus.setTextSize(14); nativeStatus.setLineSpacing(dp(3),1f); nativeStatus.setTextColor(0xffcbd5e1);
+        Button startCore=new Button(this); startCore.setText("Запустить Core"); corePanel.addView(startCore);
+        Button stopCore=new Button(this); stopCore.setText("Остановить Core"); corePanel.addView(stopCore);
         Runnable start=()->{
             startCore.setEnabled(false); stopCore.setEnabled(false);
             new Thread(()->{
@@ -144,17 +142,18 @@ public final class MainActivity extends Activity {
         startCore.setOnClickListener(v->start.run());
         stopCore.setOnClickListener(v->{startCore.setEnabled(false);stopCore.setEnabled(false);new Thread(()->{String result;try{result=NativeBridge.stop();}catch(LinkageError | RuntimeException e){result="Core: "+e.getMessage();}final String report=result;runOnUiThread(()->{if(!isDestroyed()){showReport(report);startCore.setEnabled(true);stopCore.setEnabled(!report.contains("stopped"));}});}).start();});
         start.run();
-        check = new Button(this); check.setText("Проверить обновления"); panel.addView(check);
-        download = new Button(this); download.setText("Скачать APK"); download.setEnabled(false); panel.addView(download);
+        LinearLayout updatePanel=section(settingsContent,"Обновления"); updatePanel.addView(status);
+        check = new Button(this); check.setText("Проверить обновления"); updatePanel.addView(check);
+        download = new Button(this); download.setText("Скачать APK"); download.setEnabled(false); updatePanel.addView(download);
         progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
-        progress.setMax(100); progress.setVisibility(View.GONE); panel.addView(progress);
+        progress.setMax(100); progress.setVisibility(View.GONE); updatePanel.addView(progress);
         check.setOnClickListener(v -> checkUpdates());
         download.setOnClickListener(v -> { if (readyApk != null) installReady(); else if (asset != null) fetchApk(); });
-        for(int i=0;i<panel.getChildCount();i++){View child=panel.getChildAt(i); if(child instanceof Button){Button b=(Button)child;b.setAllCaps(false);b.setTextColor(0xffe6edff);b.setBackgroundTintList(new android.content.res.ColorStateList(new int[][]{new int[]{-android.R.attr.state_enabled},new int[]{}},new int[]{0xff252b3b,0xff414969}));b.setTextColor(new android.content.res.ColorStateList(new int[][]{new int[]{-android.R.attr.state_enabled},new int[]{}},new int[]{0xff778197,0xffe6edff}));}}
-        LinearLayout nav=new LinearLayout(this); nav.setGravity(android.view.Gravity.CENTER); nav.setPadding(dp(2),dp(8),dp(2),dp(4)); nav.setBackground(glass());
+        styleSection(panel); styleSection(corePanel); styleSection(updatePanel);
+        LinearLayout nav=new LinearLayout(this); nav.setGravity(android.view.Gravity.CENTER); nav.setPadding(dp(4),dp(4),dp(4),dp(4)); nav.setBackground(glass());
         String[] names={"Ева","Улей","Агенты","Модули","Настройки"}; String[] symbols={"◇","⬡","◎","▦","⚙"};
-        for(int i=0;i<names.length;i++){final int index=i;TextView tab=label(names[i],11,0xffa5b4cf); tab.setCompoundDrawablesWithIntrinsicBounds(null,new NavIcon(i),null,null);tab.setCompoundDrawablePadding(dp(5));tab.setGravity(android.view.Gravity.CENTER);tab.setPadding(0,dp(8),0,dp(8));tab.setContentDescription(names[i]);tab.setOnClickListener(v->selectPage(index));tabs.add(tab);nav.addView(tab,new LinearLayout.LayoutParams(0,-2,1));}
-        layout.addView(nav); selectPage(state==null?0:state.getInt("page",0)); setContentView(layout);
+        for(int i=0;i<names.length;i++){final int index=i;TextView tab=label(names[i],11,0xffa5b4cf); tab.setCompoundDrawablesWithIntrinsicBounds(null,new NavIcon(i),null,null);tab.setCompoundDrawablePadding(dp(3));tab.setGravity(android.view.Gravity.CENTER);tab.setPadding(0,dp(5),0,dp(5)); tab.setMinHeight(dp(48));tab.setContentDescription(names[i]);tab.setOnClickListener(v->selectPage(index));tabs.add(tab);nav.addView(tab,new LinearLayout.LayoutParams(0,-2,1));}
+        LinearLayout.LayoutParams navParams=new LinearLayout.LayoutParams(-1,-2); navParams.topMargin=dp(6); layout.addView(nav,navParams); selectPage(state==null?0:state.getInt("page",0)); setContentView(layout);
     }
     private final class NavIcon extends android.graphics.drawable.Drawable {
         private final int kind;
@@ -248,13 +247,13 @@ public final class MainActivity extends Activity {
     private TextView label(String value,int size,int color){TextView t=new TextView(this);t.setText(value);t.setTextSize(size);t.setTextColor(color);return t;}
     private TextView screen(String title,String eyebrow,String description){
         ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);LinearLayout content=new LinearLayout(this);content.setOrientation(LinearLayout.VERTICAL);content.setPadding(0,dp(16),0,dp(16));scroll.addView(content);screens.add(scroll);pages.addView(scroll,new LinearLayout.LayoutParams(-1,-1));
-        content.addView(label(eyebrow,13,0xffa5b4fc));content.addView(label(title,26,0xfff1f5ff));
+        content.addView(label(eyebrow,13,0xffa5b4fc));content.addView(heading(title,26));
         LinearLayout card=new LinearLayout(this);card.setOrientation(LinearLayout.VERTICAL);card.setPadding(dp(20),dp(20),dp(20),dp(20));card.setBackground(glass());LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.topMargin=dp(20);content.addView(card,lp);
         TextView state=label("Подключение…",18,0xffdbeafe);card.addView(state);TextView desc=label(description,15,0xffa5b4cf);desc.setPadding(0,dp(16),0,0);card.addView(desc);
         if(title.equals("Ева")){
             LinearLayout messages=new LinearLayout(this);messages.setOrientation(LinearLayout.VERTICAL);content.addView(messages);
             TextView chatStatus=label("",13,0xffa5b4cf);content.addView(chatStatus);
-            EditText input=new EditText(this);input.setHint("Сообщение Еве");input.setHintTextColor(0xffa5b4cf);input.setTextColor(0xfff1f5ff);input.setMaxLines(5);input.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEND);content.addView(input);
+            EditText input=new EditText(this);input.setHint("Сообщение Еве");input.setHintTextColor(0xffa5b4cf);input.setTextColor(0xfff1f5ff);input.setMaxLines(5);input.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEND);styleField(input); content.addView(input);
             Button send=new Button(this);send.setText("Отправить");styleChatButton(send);content.addView(send);send.setEnabled(false);
             boolean[] historyLoading={false};
             Runnable refresh=()->{if(historyLoading[0])return;historyLoading[0]=true;send.setEnabled(false);chatStatus.setText("Загрузка истории…");new Thread(()->{String result;try{result=NativeBridge.history(getFilesDir().getAbsolutePath());}catch(Exception|LinkageError e){result=null;}final String reply=result;runOnUiThread(()->{historyLoading[0]=false;if(isDestroyed())return;try{if(reply==null||!reply.startsWith("OK\n"))throw new IOException();JSONArray rows=new JSONArray(reply.substring(3));messages.removeAllViews();for(int i=0;i<rows.length();i++){JSONObject row=rows.getJSONObject(i);String role=row.optString("role");Object raw=row.opt("content");String body=raw instanceof String?(String)raw:"";if(!body.isEmpty())addBubble(messages,body,role.equalsIgnoreCase("user"));}chatStatus.setText(tlsVerifierReady?"":tlsVerifierError);scroll.post(()->scroll.fullScroll(View.FOCUS_DOWN));send.setEnabled(tlsVerifierReady);}catch(Exception e){chatStatus.setText("История пока недоступна · нажмите, чтобы повторить");send.setEnabled(false);}});}).start();};
@@ -267,9 +266,31 @@ public final class MainActivity extends Activity {
         if(title.equals("Улей")){ImageView diagram=new ImageView(this);diagram.setImageDrawable(new NavIcon(1));diagram.setScaleType(ImageView.ScaleType.FIT_CENTER);diagram.setContentDescription("Символ улья, не карта активных агентов");content.addView(diagram,new LinearLayout.LayoutParams(-1,dp(160)));}
         return state;
     }
-    private void styleChatButton(Button button){button.setAllCaps(false);button.setTextColor(0xffe6edff);button.setBackgroundTintList(android.content.res.ColorStateList.valueOf(0xff414969));}
+    private GradientDrawable rounded(int fill,int stroke,int radius){GradientDrawable d=new GradientDrawable();d.setColor(fill);d.setCornerRadius(dp(radius));d.setStroke(dp(1),stroke);return d;}
+    private TextView heading(String value,int size){TextView t=label(value,size,0xfff1f5ff);t.setTypeface(android.graphics.Typeface.DEFAULT,android.graphics.Typeface.BOLD);return t;}
+    private LinearLayout section(LinearLayout parent,String name){
+        LinearLayout card=new LinearLayout(this);card.setOrientation(LinearLayout.VERTICAL);card.setPadding(dp(16),dp(16),dp(16),dp(16));card.setBackground(glass());
+        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.topMargin=dp(12);parent.addView(card,lp);card.addView(heading(name,19));return card;
+    }
+    private void styleField(View field){
+        field.setBackground(rounded(0xff151e30,0xff465472,12));field.setPadding(dp(12),dp(10),dp(12),dp(10));field.setMinimumHeight(dp(48));
+        if(field instanceof EditText){EditText input=(EditText)field;input.setTextSize(16);input.setTextColor(0xfff1f5ff);input.setHintTextColor(0xffa5b4cf);}
+    }
+    private void styleSection(LinearLayout card){
+        for(int i=0;i<card.getChildCount();i++){View child=card.getChildAt(i);LinearLayout.LayoutParams lp=(LinearLayout.LayoutParams)child.getLayoutParams();if(i>0)lp.topMargin=dp(8);child.setLayoutParams(lp);
+            if(child instanceof Button)styleChatButton((Button)child);else if(child instanceof EditText)styleField(child);else if(child instanceof Spinner){child.setMinimumHeight(dp(48));child.setPadding(dp(8),0,dp(8),0);}
+        }
+    }
+    private void styleChatButton(Button button){
+        button.setAllCaps(false);button.setTextSize(14);button.setMinHeight(dp(48));button.setMinimumHeight(dp(48));button.setPadding(dp(12),dp(8),dp(12),dp(8));
+        android.graphics.drawable.StateListDrawable states=new android.graphics.drawable.StateListDrawable();
+        states.addState(new int[]{-android.R.attr.state_enabled},rounded(0xff252b3b,0xff30394c,12));
+        states.addState(new int[]{},rounded(0xff414969,0xff59658c,12));
+        button.setBackgroundTintList(null);button.setBackground(new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x33ffffff),states,null));
+        button.setTextColor(new android.content.res.ColorStateList(new int[][]{new int[]{-android.R.attr.state_enabled},new int[]{}},new int[]{0xff929db2,0xfff1f5ff}));
+    }
     private void addBubble(LinearLayout parent,String body,boolean user){TextView bubble=label(body,16,0xffe6edff);bubble.setTextIsSelectable(true);bubble.setPadding(dp(14),dp(10),dp(14),dp(10));GradientDrawable bg=glass();if(user)bg.setColor(0xff414969);bubble.setBackground(bg);LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-2,-2);lp.gravity=user?android.view.Gravity.END:android.view.Gravity.START;lp.topMargin=dp(8);lp.leftMargin=user?dp(30):0;lp.rightMargin=user?0:dp(30);parent.addView(bubble,lp);}
-    private void selectPage(int index){currentPage=Math.max(0,Math.min(index,screens.size()-1));for(int i=0;i<screens.size();i++){screens.get(i).setVisibility(i==currentPage?View.VISIBLE:View.GONE);tabs.get(i).setTextColor(i==currentPage?0xffc4b5fd:0xffa5b4cf);tabs.get(i).setSelected(i==currentPage);}}
+    private void selectPage(int index){currentPage=Math.max(0,Math.min(index,screens.size()-1));for(int i=0;i<screens.size();i++){screens.get(i).setVisibility(i==currentPage?View.VISIBLE:View.GONE);tabs.get(i).setTextColor(i==currentPage?0xffc4b5fd:0xffa5b4cf);tabs.get(i).setSelected(i==currentPage);tabs.get(i).setBackground(i==currentPage?rounded(0xff414969,0xff59658c,14):null);}}
     private void showReport(String report){nativeStatus.setText(report);modulesState.setText(report);String core="Core: состояние недоступно",hive="Hive: состояние недоступно",agents="Количество неизвестно";if(report!=null)for(String line:report.split("\\n")){if(line.startsWith("Core"))core=line;if(line.startsWith("Hive:"))hive=line;if(line.startsWith("Hive city agents:"))agents="Агенты мира: "+line.substring(line.indexOf(':')+1).trim();}homeState.setText(core);hiveState.setText(hive);agentsState.setText(agents);}
     private void checkUpdates() {
         check.setEnabled(false); download.setEnabled(false); asset = null; readyApk = null; download.setText("Скачать APK");
