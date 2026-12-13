@@ -179,9 +179,16 @@ impl ExternalHiveObservationProxy {
         {
             PathBuf::from(env_path)
         } else {
-            let paths = evohime_desktop_ipc::unix_runtime::UnixRuntimePaths::current()
-                .map_err(|error| format!("observation_unavailable: {error}"))?;
-            paths.directory.join("hive-observation.sock")
+            #[cfg(target_os = "linux")]
+            {
+                let paths = evohime_desktop_ipc::unix_runtime::UnixRuntimePaths::current()
+                    .map_err(|error| format!("observation_unavailable: {error}"))?;
+                paths.directory.join("hive-observation.sock")
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                return Err("observation_unavailable: explicit Hive socket required on this platform".to_owned());
+            }
         };
 
         tokio::net::UnixStream::connect(&socket_path)
