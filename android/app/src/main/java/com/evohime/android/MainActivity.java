@@ -46,19 +46,26 @@ public final class MainActivity extends Activity {
         GradientDrawable surface = new GradientDrawable(); surface.setColor(Color.rgb(31,40,56)); surface.setCornerRadius(p); panel.setBackground(surface);
         LinearLayout.LayoutParams panelParams = new LinearLayout.LayoutParams(-1,-2); panelParams.topMargin=p; layout.addView(panel,panelParams);
         status = new TextView(this); status.setTextColor(Color.WHITE); status.setTextSize(16);
-        status.setText("Android " + BuildConfig.VERSION_NAME + "\nCore: пока не подключён");
+        status.setText("Android " + BuildConfig.VERSION_NAME);
         panel.addView(status);
         TextView nativeStatus=new TextView(this);
         nativeStatus.setTextColor(Color.WHITE);
         nativeStatus.setText("Rust / SQLite: проверка…");
         panel.addView(nativeStatus);
-        new Thread(()->{
+        Button startCore=new Button(this); startCore.setText("Запустить Core"); panel.addView(startCore);
+        Button stopCore=new Button(this); stopCore.setText("Остановить Core"); panel.addView(stopCore);
+        Runnable start=()->{
+            startCore.setEnabled(false); stopCore.setEnabled(false);
+            new Thread(()->{
             String result;
             try { result=NativeBridge.probe(getFilesDir().getAbsolutePath()); }
             catch(LinkageError | RuntimeException e) { result="Rust: "+e.getMessage(); }
             final String report=result;
-            runOnUiThread(()->{if(!isDestroyed()) nativeStatus.setText(report);});
-        }).start();
+            runOnUiThread(()->{if(!isDestroyed()){nativeStatus.setText(report); startCore.setEnabled(true); stopCore.setEnabled(true);}});
+        }).start(); };
+        startCore.setOnClickListener(v->start.run());
+        stopCore.setOnClickListener(v->{startCore.setEnabled(false);stopCore.setEnabled(false);new Thread(()->{String result;try{result=NativeBridge.stop();}catch(LinkageError | RuntimeException e){result="Core: "+e.getMessage();}final String report=result;runOnUiThread(()->{if(!isDestroyed()){nativeStatus.setText(report);startCore.setEnabled(true);stopCore.setEnabled(true);}});}).start();});
+        start.run();
         check = new Button(this); check.setText("Проверить обновления"); panel.addView(check);
         download = new Button(this); download.setText("Скачать APK"); download.setEnabled(false); panel.addView(download);
         progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);

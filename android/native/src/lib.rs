@@ -5,9 +5,15 @@ use std::path::Path;
 use evohime_core::{CoreVersion, EventJournal};
 use std::sync::Mutex;
 static STARTUP: Mutex<()> = Mutex::new(());
+static WORKER: Mutex<Option<(tokio::sync::oneshot::Sender<()>, std::thread::JoinHandle<()>)>> = Mutex::new(None);
 
 fn probe(root: &Path) -> Result<String, Box<dyn std::error::Error>> {
     let _guard = STARTUP.lock().map_err(|_| "Startup lock poisoned")?;
+    let mut worker = WORKER.lock().map_err(|_| "Worker lock poisoned")?;
+    if let Some((_, thread)) = worker.as_ref() {
+        if !thread.is_finished() { return Ok("Core: running".to_owned()); }
+    }
+    if let Some((_, thread)) = worker.take() { let _ = thread.join(); }
     let db = LocalDatabase::open(root.join("evohime.db"))?;
     let version = db.schema_version()?;
     if version != SCHEMA_VERSION || !db.has_events_table()? {
@@ -15,16 +21,37 @@ fn probe(root: &Path) -> Result<String, Box<dyn std::error::Error>> {
     }
     drop(db);
     let path = root.join("evohime.db");
-    let report = std::thread::Builder::new().stack_size(8 * 1024 * 1024).spawn(move || -> Result<String, String> {
-        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
-        runtime.block_on(async {
-            let journal = EventJournal::open(path).map_err(|e| e.to_string())?;
-            journal.recover_and_reconcile_after_restart().await.map_err(|e| e.to_string())?;
-            journal.recover_persistent_agent_registry().await.map_err(|e| e.to_string())?;
-            Ok(format!("Rust / SQLite: OK\nSchema: {version}\nCore {}: journal recovery OK", CoreVersion::current()))
-        })
-    })?.join().map_err(|_| "Core startup thread failed")?;
-    Ok(report?)
+    let (stop, shutdown) = tokio::sync::oneshot::channel();
+    let (ready, result) = std::sync::mpsc::sync_channel(1);
+    let thread = std::thread::Builder::new().stack_size(8 * 1024 * 1024).spawn(move || {
+        let run = || -> Result<(), String> {
+            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
+            runtime.block_on(async {
+                let journal = EventJournal::open(path).map_err(|e| e.to_string())?;
+                journal.recover_and_reconcile_after_restart().await.map_err(|e| e.to_string())?;
+                journal.recover_persistent_agent_registry().await.map_err(|e| e.to_string())?;
+                journal.recover_grounded_research_sessions().await.map_err(|e| e.to_string())?;
+                journal.recover_execution_environment_profiles().await.map_err(|e| e.to_string())?;
+                journal.recover_model_provenance_on_startup().await.map_err(|e| e.to_string())?;
+                journal.recover_continuation_runs().await.map_err(|e| e.to_string())?;
+                journal.recover_retained_children().await.map_err(|e| e.to_string())?;
+                journal.recover_analysis_kernels().await.map_err(|e| e.to_string())?;
+                journal.recover_durable_background_execution(evohime_core::task_memory::now_millis() as i64).await.map_err(|e| e.to_string())?;
+                let retention = evohime_core::spawn_model_provenance_retention(journal.clone());
+                let ambient = evohime_core::spawn_ambient_retention(journal.clone());
+                let _ = ready.send(Ok(format!("Rust / SQLite: OK\nSchema: {version}\nCore {}: running", CoreVersion::current())));
+                let _ = shutdown.await;
+                drop((retention, ambient, journal));
+                Ok(())
+            })
+        };
+        if let Err(error) = run() { let _ = ready.send(Err(error)); }
+    })?;
+    match result.recv() {
+        Ok(Ok(report)) => { *worker = Some((stop, thread)); Ok(report) }
+        Ok(Err(error)) => { let _ = thread.join(); Err(error.into()) }
+        Err(error) => { let _ = thread.join(); Err(error.into()) }
+    }
 }
 
 /// JNI diagnostic entry point for the Android bootstrap.
@@ -49,6 +76,27 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_probe(
     }
 }
 
+fn stop_worker() -> Result<(), String> {
+    let _guard = STARTUP.lock().map_err(|_| "Startup lock poisoned")?;
+    let mut worker = WORKER.lock().map_err(|_| "Worker lock poisoned")?;
+    if let Some((stop, thread)) = worker.take() {
+        let _ = stop.send(());
+        thread.join().map_err(|_| "Core thread failed")?;
+    }
+    Ok(())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_evohime_android_NativeBridge_stop(
+    env: JNIEnv, _class: JClass,
+) -> jstring {
+    let report = match stop_worker() {
+        Ok(()) => "Core: stopped".to_owned(),
+        Err(error) => error,
+    };
+    env.new_string(report).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -56,6 +104,9 @@ mod tests {
     fn opens_and_reopens_shared_schema() {
         let root = tempfile::tempdir().unwrap();
         assert!(probe(root.path()).unwrap().contains("OK"));
+        assert!(probe(root.path()).unwrap().contains("running"));
+        stop_worker().unwrap();
         assert!(probe(root.path()).unwrap().contains("OK"));
+        stop_worker().unwrap();
     }
 }

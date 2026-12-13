@@ -5,3 +5,5 @@ Independent Android shell. Signed CI releases use android-latest with EvoHime-An
 0.0.6 adds an ARM64 JNI diagnostic bridge to the existing evohime-local-storage crate. It opens the shared schema in app-private storage and verifies the schema version and events table. Full Core runtime, Hive and React UI are not yet connected. CI builds the native library and runs the host storage smoke test.
 
 0.0.7 links the actual evohime-core library and exercises EventJournal startup and restart recovery on a dedicated Rust thread. This is a bounded startup probe, not a persistent Core service; model execution and Hive remain disconnected.
+
+0.0.8 keeps the journal runtime alive in the Android process, with explicit start/stop and shared recovery and retention tasks. Android may terminate the process; no foreground service or full agent runtime is provided yet.
