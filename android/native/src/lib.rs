@@ -12,6 +12,14 @@ fn valid_chat_id(id: &str) -> bool {
         if matches!(i, 8 | 13 | 18 | 23) { b == b'-' } else { b.is_ascii_hexdigit() }
     })
 }
+fn android_provider_url(id: &str) -> Option<&'static str> {
+    match id {
+        "literouter" => Some("https://api.literouter.com/v1"),
+        "routmy" => Some("https://api.rout.my/v1"),
+        "unorouter" => Some("https://api.unorouter.com/v1"),
+        _ => None,
+    }
+}
 static CHAT_LOCK: Mutex<()> = Mutex::new(());
 static REPORT: Mutex<Option<String>> = Mutex::new(None);
 static STARTUP: Mutex<()> = Mutex::new(());
@@ -136,6 +144,13 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_stop(
 mod tests {
     use super::*;
     #[test]
+    fn provider_urls_are_allowlisted() {
+        assert_eq!(android_provider_url("literouter"), Some("https://api.literouter.com/v1"));
+        assert_eq!(android_provider_url("routmy"), Some("https://api.rout.my/v1"));
+        assert_eq!(android_provider_url("unorouter"), Some("https://api.unorouter.com/v1"));
+        assert_eq!(android_provider_url("https://example.com"), None);
+    }
+    #[test]
     fn chat_ids_are_scoped() {
         assert!(valid_chat_id("android-eva-chat"));
         assert!(valid_chat_id("android-chat-12345678-1234-1234-1234-123456789abc"));
@@ -155,7 +170,7 @@ mod tests {
 
 #[no_mangle]
 pub extern "system" fn Java_com_evohime_android_NativeBridge_chat(
-    mut env: JNIEnv, _class: JClass, key: JString, model: JString, prompt: JString, root: JString, turn: JString, chat_id: JString,
+    mut env: JNIEnv, _class: JClass, key: JString, model: JString, prompt: JString, root: JString, turn: JString, chat_id: JString, provider_id: JString,
 ) -> jstring {
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<String, String> {
         use evohime_model_gateway::{config::LiteRouterConfig, providers::{ChatMessage, ChatRole, ModelProvider, literouter::LiteRouterProvider}};
@@ -164,6 +179,8 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_chat(
         let chat_id: String = env.get_string(&chat_id).map_err(|_| "JNI chat error")?.into();
         if !valid_chat_id(&chat_id) { return Err("Invalid chat ID".into()); }
         let turn: String = env.get_string(&turn).map_err(|_| "JNI turn error")?.into();
+        let provider_id: String = env.get_string(&provider_id).map_err(|_| "JNI provider error")?.into();
+        let base_url = android_provider_url(&provider_id).ok_or("Unknown provider")?;
         let key: String = env.get_string(&key).map_err(|_| "JNI credential error")?.into();
         let model: String = env.get_string(&model).map_err(|_| "JNI model error")?.into();
         let prompt: String = env.get_string(&prompt).map_err(|_| "JNI message error")?.into();
@@ -172,7 +189,7 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_chat(
         }
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|_| "Runtime unavailable")?;
         runtime.block_on(async {
-            let provider = LiteRouterProvider::new(LiteRouterConfig { api_key: key, model: model.clone(), base_url: "https://api.literouter.com/v1".into() }).map_err(|_| "Provider configuration error")?;
+            let provider = LiteRouterProvider::new(LiteRouterConfig { api_key: key, model: model.clone(), base_url: base_url.into() }).map_err(|_| "Provider configuration error")?;
             let journal = EventJournal::open(Path::new(&root).join("evohime.db")).map_err(|_| "Хранилище недоступно")?;
             let mut messages = journal.hive_agent_history(&chat_id).await.map_err(|_| "Не удалось прочитать историю")?;
             messages.push(ChatMessage::text(ChatRole::User, prompt.clone()));
