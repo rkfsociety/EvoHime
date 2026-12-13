@@ -49,11 +49,19 @@ jobs:
       - name: Build APK
         working-directory: android
         run: |
+          set -euo pipefail
+          build_with_retry() {
+            for attempt in 1 2 3; do
+              if gradle --no-daemon "$@"; then return 0; fi
+              if [[ "$attempt" == 3 ]]; then return 1; fi
+              sleep $((attempt * 30))
+            done
+          }
           if [[ "${{ steps.signing.outputs.signed }}" == true ]]; then
-            gradle --no-daemon :app:assembleRelease :app:lintRelease
+            build_with_retry :app:assembleRelease :app:lintRelease
             cp app/build/outputs/apk/release/app-release.apk ../EvoHime-Android.apk
           else
-            gradle --no-daemon :app:assembleDebug :app:lintDebug
+            build_with_retry :app:assembleDebug :app:lintDebug
             cp app/build/outputs/apk/debug/app-debug.apk ../EvoHime-Android.apk
           fi
       - uses: actions/upload-artifact@v4
@@ -65,11 +73,21 @@ jobs:
         if: steps.signing.outputs.signed == 'true' && github.ref == 'refs/heads/main'
         run: |
           set -euo pipefail
-          tag=android-v0.0.1
+          version=$(sed -n "s/^[[:space:]]*versionName '\([^']*\)'.*/\1/p" android/app/build.gradle)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          tag="android-v$version"
+          sdk="${ANDROID_HOME:?}"
+          signer=$(find "$sdk/build-tools" -name apksigner | sort -V | tail -1)
+          test -x "$signer"
+          "$signer" verify --print-certs EvoHime-Android.apk
+          gh release download android-v0.0.1 --pattern EvoHime-Android.apk --dir "$RUNNER_TEMP/previous-apk"
+          old_cert=$("$signer" verify --print-certs "$RUNNER_TEMP/previous-apk/EvoHime-Android.apk" | grep 'certificate SHA-256 digest:')
+          new_cert=$("$signer" verify --print-certs EvoHime-Android.apk | grep 'certificate SHA-256 digest:')
+          test "$old_cert" = "$new_cert"
           if gh release view "$tag" >/dev/null 2>&1; then
             echo "Version already published; refusing replacement."
           else
-            gh release create "$tag" EvoHime-Android.apk --target "$GITHUB_SHA" --title "EvoHime Android 0.0.1" --notes "Android bootstrap and GitHub update check." --latest=false
+            gh release create "$tag" EvoHime-Android.apk --target "$GITHUB_SHA" --title "EvoHime Android $version" --notes "Android update test, improved interface and CI resilience." --latest=false
           fi
       - name: Remove signing material
         if: always()
