@@ -46,6 +46,15 @@ jobs:
             echo "ANDROID_KEYSTORE=$RUNNER_TEMP/evohime.jks" >> "$GITHUB_ENV"
             echo "signed=true" >> "$GITHUB_OUTPUT"
           fi
+      - name: Build shared Rust storage bridge
+        run: |
+          set -euo pipefail
+          rustup update stable
+          rustup target add aarch64-linux-android --toolchain stable
+          cargo +stable install cargo-ndk --locked
+          cargo +stable ndk -t arm64-v8a -p 29 -o android/app/src/main/jniLibs build --release --manifest-path android/native/Cargo.toml
+          cargo +stable test --manifest-path android/native/Cargo.toml
+          test -s android/app/src/main/jniLibs/arm64-v8a/libevohime_android.so
       - name: Build APK
         working-directory: android
         run: |

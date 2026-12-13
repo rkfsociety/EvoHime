@@ -48,6 +48,17 @@ public final class MainActivity extends Activity {
         status = new TextView(this); status.setTextColor(Color.WHITE); status.setTextSize(16);
         status.setText("Android " + BuildConfig.VERSION_NAME + "\nCore: пока не подключён");
         panel.addView(status);
+        TextView nativeStatus=new TextView(this);
+        nativeStatus.setTextColor(Color.WHITE);
+        nativeStatus.setText("Rust / SQLite: проверка…");
+        panel.addView(nativeStatus);
+        new Thread(()->{
+            String result;
+            try { result=NativeBridge.probe(getFilesDir().getAbsolutePath()); }
+            catch(LinkageError | RuntimeException e) { result="Rust: "+e.getMessage(); }
+            final String report=result;
+            runOnUiThread(()->{if(!isDestroyed()) nativeStatus.setText(report);});
+        }).start();
         check = new Button(this); check.setText("Проверить обновления"); panel.addView(check);
         download = new Button(this); download.setText("Скачать APK"); download.setEnabled(false); panel.addView(download);
         progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
