@@ -5,6 +5,13 @@ use std::path::Path;
 use evohime_core::{CoreVersion, EventJournal};
 use std::sync::Mutex;
 use evohime_hive::{honeycomb_db::{HiveDatabase, HIVE_DB_SCHEMA_VERSION}, honeycomb_engine::HoneycombEngine};
+fn valid_chat_id(id: &str) -> bool {
+    if id == "android-eva-chat" { return true; }
+    let Some(suffix) = id.strip_prefix("android-chat-") else { return false; };
+    suffix.len() == 36 && suffix.bytes().enumerate().all(|(i, b)| {
+        if matches!(i, 8 | 13 | 18 | 23) { b == b'-' } else { b.is_ascii_hexdigit() }
+    })
+}
 static CHAT_LOCK: Mutex<()> = Mutex::new(());
 static REPORT: Mutex<Option<String>> = Mutex::new(None);
 static STARTUP: Mutex<()> = Mutex::new(());
@@ -129,6 +136,13 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_stop(
 mod tests {
     use super::*;
     #[test]
+    fn chat_ids_are_scoped() {
+        assert!(valid_chat_id("android-eva-chat"));
+        assert!(valid_chat_id("android-chat-12345678-1234-1234-1234-123456789abc"));
+        assert!(!valid_chat_id("other-agent"));
+        assert!(!valid_chat_id("android-chat-../../"));
+    }
+    #[test]
     fn opens_and_reopens_shared_schema() {
         let root = tempfile::tempdir().unwrap();
         assert!(probe(root.path()).unwrap().contains("Hive: storage ready"));
@@ -141,12 +155,14 @@ mod tests {
 
 #[no_mangle]
 pub extern "system" fn Java_com_evohime_android_NativeBridge_chat(
-    mut env: JNIEnv, _class: JClass, key: JString, model: JString, prompt: JString, root: JString, turn: JString,
+    mut env: JNIEnv, _class: JClass, key: JString, model: JString, prompt: JString, root: JString, turn: JString, chat_id: JString,
 ) -> jstring {
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<String, String> {
         use evohime_model_gateway::{config::LiteRouterConfig, providers::{ChatMessage, ChatRole, ModelProvider, literouter::LiteRouterProvider}};
         let _guard = CHAT_LOCK.try_lock().map_err(|_| "Другой запрос уже выполняется")?;
         let root: String = env.get_string(&root).map_err(|_| "JNI path error")?.into();
+        let chat_id: String = env.get_string(&chat_id).map_err(|_| "JNI chat error")?.into();
+        if !valid_chat_id(&chat_id) { return Err("Invalid chat ID".into()); }
         let turn: String = env.get_string(&turn).map_err(|_| "JNI turn error")?.into();
         let key: String = env.get_string(&key).map_err(|_| "JNI credential error")?.into();
         let model: String = env.get_string(&model).map_err(|_| "JNI model error")?.into();
@@ -158,12 +174,12 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_chat(
         runtime.block_on(async {
             let provider = LiteRouterProvider::new(LiteRouterConfig { api_key: key, model: model.clone(), base_url: "https://api.literouter.com/v1".into() }).map_err(|_| "Provider configuration error")?;
             let journal = EventJournal::open(Path::new(&root).join("evohime.db")).map_err(|_| "Хранилище недоступно")?;
-            let mut messages = journal.hive_agent_history("android-eva-chat").await.map_err(|_| "Не удалось прочитать историю")?;
+            let mut messages = journal.hive_agent_history(&chat_id).await.map_err(|_| "Не удалось прочитать историю")?;
             messages.push(ChatMessage::text(ChatRole::User, prompt.clone()));
             let response = tokio::time::timeout(std::time::Duration::from_secs(120), provider.chat_with_tools(Some(&model), &messages, &[])).await.map_err(|_| "Provider timeout")?.map_err(|_| "Provider request failed")?;
             if response.content.trim().is_empty() { return Err("Модель вернула пустой ответ".into()); }
-            journal.accept_hive_agent_turn("android-eva-chat", "android-local", &turn, &prompt).await.map_err(|_| "Не удалось сохранить сообщение")?;
-            journal.append_hive_agent_result("android-eva-chat", "android-local", &turn, &response.content).await.map_err(|_| "Не удалось сохранить ответ")?;
+            journal.accept_hive_agent_turn(&chat_id, "android-local", &turn, &prompt).await.map_err(|_| "Не удалось сохранить сообщение")?;
+            journal.append_hive_agent_result(&chat_id, "android-local", &turn, &response.content).await.map_err(|_| "Не удалось сохранить ответ")?;
             Ok(response.content)
         })
     }));
@@ -180,14 +196,16 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_chat(
 
 #[no_mangle]
 pub extern "system" fn Java_com_evohime_android_NativeBridge_history(
-    mut env: JNIEnv, _class: JClass, root: JString,
+    mut env: JNIEnv, _class: JClass, root: JString, chat_id: JString,
 ) -> jstring {
     let result = (|| -> Result<String, String> {
         let root: String = env.get_string(&root).map_err(|_| "JNI path error")?.into();
+        let chat_id: String = env.get_string(&chat_id).map_err(|_| "JNI chat error")?.into();
+        if !valid_chat_id(&chat_id) { return Err("Invalid chat ID".into()); }
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|_| "Runtime unavailable")?;
         runtime.block_on(async {
             let journal = EventJournal::open(Path::new(&root).join("evohime.db")).map_err(|_| "Storage unavailable")?;
-            let history = journal.hive_agent_history("android-eva-chat").await.map_err(|_| "History unavailable")?;
+            let history = journal.hive_agent_history(&chat_id).await.map_err(|_| "History unavailable")?;
             serde_json::to_string(&history).map_err(|_| "History encoding failed".into())
         })
     })();

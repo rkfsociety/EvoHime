@@ -22,7 +22,16 @@ import java.util.List;
 
 public final class MainActivity extends Activity {
     private TextView status, nativeStatus, homeState, hiveState, agentsState, modulesState;
-    private LinearLayout pages;
+    private LinearLayout pages, moduleRows;
+    private ChatCatalog catalog;
+    private TextView projectTitle, chatTitle, hiveProjects;
+    private LinearLayout messages;
+    private ScrollView messageScroll;
+    private EditText composer;
+    private Button send, projectSelect, chatSelect, newChat;
+    private TextView chatStatus;
+    private boolean chatBusy;
+    private int historyGeneration;
     private final java.util.ArrayList<View> screens=new java.util.ArrayList<>();
     private final java.util.ArrayList<TextView> tabs=new java.util.ArrayList<>();
     private Button check, download;
@@ -49,6 +58,7 @@ public final class MainActivity extends Activity {
     private static final String REPO = "https://github.com/rkfsociety/EvoHime/releases/download/";
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        catalog=new ChatCatalog(getPreferences(0));
         try {
             tlsVerifierReady = NativeBridge.initialize(getApplicationContext());
         } catch (LinkageError | RuntimeException e) {
@@ -59,7 +69,7 @@ public final class MainActivity extends Activity {
         int p = dp(12);
         layout.setPadding(p,p,p,p);
         layout.setOnApplyWindowInsetsListener((v, insets) -> {
-            android.graphics.Insets bars = android.os.Build.VERSION.SDK_INT >= 30 ? insets.getInsets(WindowInsets.Type.systemBars()) : android.graphics.Insets.of(insets.getSystemWindowInsetLeft(), insets.getSystemWindowInsetTop(), insets.getSystemWindowInsetRight(), insets.getSystemWindowInsetBottom());
+            android.graphics.Insets bars = android.os.Build.VERSION.SDK_INT >= 30 ? insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.ime()) : android.graphics.Insets.of(insets.getSystemWindowInsetLeft(), insets.getSystemWindowInsetTop(), insets.getSystemWindowInsetRight(), insets.getSystemWindowInsetBottom());
             v.setPadding(p + bars.left, p + bars.top, p + bars.right, p + bars.bottom);
             return insets;
         });
@@ -69,12 +79,12 @@ public final class MainActivity extends Activity {
         layout.addView(title);
         TextView subtitle = new TextView(this);
         subtitle.setText("Локальный экземпляр"); subtitle.setTextColor(Color.rgb(150,180,210)); subtitle.setTextSize(12);
-        layout.addView(subtitle); subtitle.setPadding(0,dp(2),0,dp(8));
+        layout.addView(subtitle); subtitle.setPadding(0,dp(0),0,dp(4));
         pages=new LinearLayout(this); pages.setOrientation(LinearLayout.VERTICAL); layout.addView(pages,new LinearLayout.LayoutParams(-1,0,1));
-        homeState=screen("Ева","Локальный интеллект","Текстовый диалог через LiteRouter. Настройте ключ и модель.");
-        hiveState=screen("Улей","Honeycomb","Диспетчеризация задач пока отключена.");
-        agentsState=screen("Агенты","Реестр мира Hive","Активность агентов пока не подключена.");
-        modulesState=screen("Модули","Состояние компонентов","Диагностика общего Rust runtime.");
+        homeState=chatScreen();
+        hiveState=screen("Улей","Локальные проекты","Диспетчеризация задач пока отключена.");
+        agentsState=screen("Агенты","Реестр агентов","Список активных исполнителей пока недоступен. Количество получено из ядра.");
+        modulesState=screen("Модули","Компоненты устройства","Состояние по последнему ответу ядра.");
         ScrollView settingsScroll=new ScrollView(this); settingsScroll.setFillViewport(false); settingsScroll.setVerticalScrollBarEnabled(false); screens.add(settingsScroll); pages.addView(settingsScroll,new LinearLayout.LayoutParams(-1,-1));
         LinearLayout settingsContent=new LinearLayout(this); settingsContent.setOrientation(LinearLayout.VERTICAL); settingsContent.setPadding(0,dp(8),0,dp(12)); settingsScroll.addView(settingsContent,new ScrollView.LayoutParams(-1,-2));
         settingsContent.addView(heading("Настройки",26));
@@ -241,25 +251,68 @@ public final class MainActivity extends Activity {
     }
     private GradientDrawable glass(){GradientDrawable d=new GradientDrawable(GradientDrawable.Orientation.TL_BR,new int[]{0xff34425d,0xff232c40,0xff1a2233});d.setCornerRadius(dp(22));d.setStroke(dp(1),0xff52617c);return d;}
     private TextView label(String value,int size,int color){TextView t=new TextView(this);t.setText(value);t.setTextSize(size);t.setTextColor(color);return t;}
+    private LinearLayout vertical(){LinearLayout view=new LinearLayout(this);view.setOrientation(LinearLayout.VERTICAL);return view;}
+    private Button action(String title){Button button=new Button(this);button.setText(title);styleChatButton(button);return button;}
+    private TextView chatScreen(){
+        LinearLayout page=vertical();screens.add(page);pages.addView(page,new LinearLayout.LayoutParams(-1,-1));
+        LinearLayout header=new LinearLayout(this);header.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        TextView title=heading("Ева",24);header.addView(title,new LinearLayout.LayoutParams(0,-2,1));
+        TextView state=label("● Подключение…",12,0xffa5b4cf);header.addView(state);page.addView(header);
+        LinearLayout selectors=new LinearLayout(this);selectors.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        projectSelect=action("Проект");chatSelect=action("Чат");newChat=action("+");
+        newChat.setContentDescription("Новый чат");selectors.addView(projectSelect,new LinearLayout.LayoutParams(0,-2,1));
+        LinearLayout.LayoutParams chatParams=new LinearLayout.LayoutParams(0,-2,1);chatParams.leftMargin=dp(6);selectors.addView(chatSelect,chatParams);
+        LinearLayout.LayoutParams addParams=new LinearLayout.LayoutParams(dp(48),-2);addParams.leftMargin=dp(6);selectors.addView(newChat,addParams);page.addView(selectors);
+        projectTitle=label("",12,0xffa5b4cf);page.addView(projectTitle);chatTitle=heading("",17);page.addView(chatTitle);
+        messageScroll=new ScrollView(this);messageScroll.setFillViewport(true);messages=vertical();messages.setPadding(0,dp(6),0,dp(8));messageScroll.addView(messages);page.addView(messageScroll,new LinearLayout.LayoutParams(-1,0,1));
+        chatStatus=label("",12,0xffa5b4cf);chatStatus.setPadding(0,dp(4),0,dp(4));page.addView(chatStatus);
+        LinearLayout row=new LinearLayout(this);row.setGravity(android.view.Gravity.BOTTOM);row.setPadding(dp(6),dp(6),dp(6),dp(6));row.setBackground(glass());
+        composer=new EditText(this);composer.setHint("Сообщение Еве");composer.setMaxLines(5);composer.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE);composer.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEND);styleField(composer);
+        row.addView(composer,new LinearLayout.LayoutParams(0,-2,1));send=action("↑");send.setContentDescription("Отправить сообщение");LinearLayout.LayoutParams sendParams=new LinearLayout.LayoutParams(dp(48),-2);sendParams.leftMargin=dp(6);row.addView(send,sendParams);page.addView(row);
+        projectSelect.setOnClickListener(v->chooseProject());chatSelect.setOnClickListener(v->chooseChat());newChat.setOnClickListener(v->createChat());send.setOnClickListener(v->submitChat());chatStatus.setOnClickListener(v->{if(!chatBusy)refreshChat();});
+        composer.setOnEditorActionListener((view,id,event)->{if(id==android.view.inputmethod.EditorInfo.IME_ACTION_SEND){submitChat();return true;}return false;});
+        refreshChat();return state;
+    }
+    private void updateChatTitles(){
+        projectTitle.setText(catalog.projectName());chatTitle.setText(catalog.chatName());
+        if(hiveProjects!=null)hiveProjects.setText("Локальные проекты: "+catalog.projects().size());
+    }
+    private void setChatBusy(boolean value){chatBusy=value;projectSelect.setEnabled(!value);chatSelect.setEnabled(!value);newChat.setEnabled(!value);send.setEnabled(!value&&tlsVerifierReady);}
+    private void chooseProject(){
+        if(chatBusy)return;
+        ArrayList<ChatCatalog.Item> items=catalog.projects();String[] labels=new String[items.size()+1];for(int i=0;i<items.size();i++)labels[i]=items.get(i).name;labels[items.size()]="+ Новый проект";
+        new android.app.AlertDialog.Builder(this).setTitle("Проекты").setItems(labels,(d,i)->{if(i==items.size())askName("Новый проект",name->{catalog.addProject(name);composer.setText("");refreshChat();});else{catalog.selectProject(items.get(i).id);composer.setText("");refreshChat();}}).show();
+    }
+    private void chooseChat(){
+        if(chatBusy)return;
+        ArrayList<ChatCatalog.Item> items=catalog.chats();String[] labels=new String[items.size()];for(int i=0;i<items.size();i++)labels[i]=items.get(i).name;
+        new android.app.AlertDialog.Builder(this).setTitle("Чаты проекта").setItems(labels,(d,i)->{catalog.selectChat(items.get(i).id);composer.setText("");refreshChat();}).show();
+    }
+    private void createChat(){if(!chatBusy)askName("Новый чат",name->{catalog.addChat(name);composer.setText("");refreshChat();});}
+    private void askName(String title,java.util.function.Consumer<String> save){
+        EditText name=new EditText(this);name.setSingleLine(true);name.setHint("Название");name.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(80)});
+        android.app.AlertDialog dialog=new android.app.AlertDialog.Builder(this).setTitle(title).setView(name).setNegativeButton("Отмена",null).setPositiveButton("Создать",null).create();
+        dialog.setOnShowListener(d->dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{String value=name.getText().toString().trim();if(value.isEmpty()){name.setError("Введите название");return;}if(chatBusy)return;save.accept(value);dialog.dismiss();}));dialog.show();
+    }
+    private void refreshChat(){
+        updateChatTitles();setChatBusy(true);messages.removeAllViews();chatStatus.setText("Загрузка истории…");final String id=catalog.chatId();final int generation=++historyGeneration;
+        new Thread(()->{String result;try{result=NativeBridge.history(getFilesDir().getAbsolutePath(),id);}catch(Exception|LinkageError e){result=null;}final String reply=result;
+            runOnUiThread(()->{if(isDestroyed()||generation!=historyGeneration)return;try{if(reply==null||!reply.startsWith("OK\n"))throw new IOException();JSONArray rows=new JSONArray(reply.substring(3));for(int i=0;i<rows.length();i++){JSONObject item=rows.getJSONObject(i);Object body=item.opt("content");if(body instanceof String&&!((String)body).isEmpty())addBubble(messages,(String)body,item.optString("role").equalsIgnoreCase("user"));}if(messages.getChildCount()==0){TextView empty=label("Начните новый разговор с Евой",15,0xffa5b4cf);empty.setGravity(android.view.Gravity.CENTER);empty.setPadding(0,dp(32),0,dp(20));messages.addView(empty);}chatStatus.setText(tlsVerifierReady?"":tlsVerifierError);setChatBusy(false);messageScroll.post(()->messageScroll.fullScroll(View.FOCUS_DOWN));}
+            catch(Exception e){chatStatus.setText("История недоступна · нажмите для повтора");setChatBusy(false);send.setEnabled(false);}});}).start();
+    }
+    private void submitChat(){
+        String prompt=composer.getText().toString().trim();if(prompt.isEmpty()||chatBusy||!send.isEnabled())return;
+        final String id=catalog.chatId();setChatBusy(true);composer.setEnabled(false);chatStatus.setText("Ева готовит ответ…");
+        new Thread(()->{String result;try{result=NativeBridge.chat(ProviderSecret.load(this),getPreferences(0).getString("model",""),prompt,getFilesDir().getAbsolutePath(),java.util.UUID.randomUUID().toString(),id);}catch(Exception|LinkageError e){result=null;}final String reply=result;
+            runOnUiThread(()->{if(isDestroyed())return;composer.setEnabled(true);if(reply!=null&&reply.startsWith("OK\n")){composer.setText("");refreshChat();}else{chatStatus.setText(reply==null?"Ошибка запроса":reply.replaceFirst("^ERR\\n",""));setChatBusy(false);}});}).start();
+    }
     private TextView screen(String title,String eyebrow,String description){
-        ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);LinearLayout content=new LinearLayout(this);content.setOrientation(LinearLayout.VERTICAL);content.setPadding(0,dp(16),0,dp(16));scroll.addView(content);screens.add(scroll);pages.addView(scroll,new LinearLayout.LayoutParams(-1,-1));
-        content.addView(label(eyebrow,13,0xffa5b4fc));content.addView(heading(title,26));
-        LinearLayout card=new LinearLayout(this);card.setOrientation(LinearLayout.VERTICAL);card.setPadding(dp(20),dp(20),dp(20),dp(20));card.setBackground(glass());LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.topMargin=dp(20);content.addView(card,lp);
-        TextView state=label("Подключение…",18,0xffdbeafe);card.addView(state);TextView desc=label(description,15,0xffa5b4cf);desc.setPadding(0,dp(16),0,0);card.addView(desc);
-        if(title.equals("Ева")){
-            LinearLayout messages=new LinearLayout(this);messages.setOrientation(LinearLayout.VERTICAL);content.addView(messages);
-            TextView chatStatus=label("",13,0xffa5b4cf);content.addView(chatStatus);
-            EditText input=new EditText(this);input.setHint("Сообщение Еве");input.setHintTextColor(0xffa5b4cf);input.setTextColor(0xfff1f5ff);input.setMaxLines(5);input.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEND);styleField(input); content.addView(input);
-            Button send=new Button(this);send.setText("Отправить");styleChatButton(send);content.addView(send);send.setEnabled(false);
-            boolean[] historyLoading={false};
-            Runnable refresh=()->{if(historyLoading[0])return;historyLoading[0]=true;send.setEnabled(false);chatStatus.setText("Загрузка истории…");new Thread(()->{String result;try{result=NativeBridge.history(getFilesDir().getAbsolutePath());}catch(Exception|LinkageError e){result=null;}final String reply=result;runOnUiThread(()->{historyLoading[0]=false;if(isDestroyed())return;try{if(reply==null||!reply.startsWith("OK\n"))throw new IOException();JSONArray rows=new JSONArray(reply.substring(3));messages.removeAllViews();for(int i=0;i<rows.length();i++){JSONObject row=rows.getJSONObject(i);String role=row.optString("role");Object raw=row.opt("content");String body=raw instanceof String?(String)raw:"";if(!body.isEmpty())addBubble(messages,body,role.equalsIgnoreCase("user"));}chatStatus.setText(tlsVerifierReady?"":tlsVerifierError);scroll.post(()->scroll.fullScroll(View.FOCUS_DOWN));send.setEnabled(tlsVerifierReady);}catch(Exception e){chatStatus.setText("История пока недоступна · нажмите, чтобы повторить");send.setEnabled(false);}});}).start();};
-            chatStatus.setOnClickListener(v->refresh.run());
-            refresh.run();
-            Runnable submit=()->{String prompt=input.getText().toString().trim();if(prompt.isEmpty()||!send.isEnabled())return;send.setEnabled(false);chatStatus.setText("Ева готовит ответ…");new Thread(()->{String result;try{result=NativeBridge.chat(ProviderSecret.load(this),getPreferences(0).getString("model",""),prompt,getFilesDir().getAbsolutePath(),java.util.UUID.randomUUID().toString());}catch(Exception|LinkageError e){result=null;}final String reply=result;runOnUiThread(()->{if(isDestroyed())return;if(reply!=null&&reply.startsWith("OK\n")){input.setText("");refresh.run();}else{chatStatus.setText(reply==null?"Ошибка запроса":reply.replaceFirst("^ERR\\n",""));send.setEnabled(tlsVerifierReady);}});}).start();};
-            send.setOnClickListener(v->submit.run());
-            input.setOnEditorActionListener((view,actionId,event)->{if(actionId==android.view.inputmethod.EditorInfo.IME_ACTION_SEND){submit.run();return true;}return false;});
-        }
-        if(title.equals("Улей")){ImageView diagram=new ImageView(this);diagram.setImageDrawable(new NavIcon(1));diagram.setScaleType(ImageView.ScaleType.FIT_CENTER);diagram.setContentDescription("Символ улья, не карта активных агентов");content.addView(diagram,new LinearLayout.LayoutParams(-1,dp(160)));}
+        ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);LinearLayout content=vertical();content.setPadding(0,dp(4),0,dp(12));scroll.addView(content);screens.add(scroll);pages.addView(scroll,new LinearLayout.LayoutParams(-1,-1));
+        content.addView(heading(title,24));content.addView(label(eyebrow,13,0xffa5b4cf));
+        LinearLayout card=section(content,title.equals("Модули")?"Состояние":title.equals("Улей")?"Мир Улья":"Агенты мира");
+        TextView state=label("Подключение…",16,0xffdbeafe);card.addView(state);TextView desc=label(description,13,0xffa5b4cf);desc.setPadding(0,dp(8),0,0);card.addView(desc);
+        if(title.equals("Улей")){LinearLayout projects=section(content,"Проекты чатов");hiveProjects=label("Локальные проекты: "+catalog.projects().size(),15,0xffdbeafe);projects.addView(hiveProjects);Button open=action("Открыть проекты в Еве");projects.addView(open);open.setOnClickListener(v->{selectPage(0);chooseProject();});projects.addView(label("Проекты группируют диалоги. Автономные задачи Улья пока не подключены.",13,0xffa5b4cf));styleSection(projects);}
+        if(title.equals("Модули")){moduleRows=vertical();content.addView(moduleRows);}
         return state;
     }
     private GradientDrawable rounded(int fill,int stroke,int radius){GradientDrawable d=new GradientDrawable();d.setColor(fill);d.setCornerRadius(dp(radius));d.setStroke(dp(1),stroke);return d;}
@@ -300,7 +353,15 @@ public final class MainActivity extends Activity {
             syncingCoreSwitch=true;coreSwitch.setChecked(coreRunning);syncingCoreSwitch=false;coreChanging=false;coreSwitch.setEnabled(true);
         });}).start();
     }
-    private void showReport(String report){nativeStatus.setText(report);modulesState.setText(report);String core="Core: состояние недоступно",hive="Hive: состояние недоступно",agents="Количество неизвестно";if(report!=null)for(String line:report.split("\\n")){if(line.startsWith("Core"))core=line;if(line.startsWith("Hive:"))hive=line;if(line.startsWith("Hive city agents:"))agents="Агенты мира: "+line.substring(line.indexOf(':')+1).trim();}homeState.setText(core);hiveState.setText(hive);agentsState.setText(agents);}
+    private void showReport(String report){
+        nativeStatus.setText(report);int state=CoreReport.state(report);
+        homeState.setText(state==1?"● Ядро работает":state==0?"● Остановлено":"● Нет статуса");homeState.setTextColor(state==1?0xff80dfb4:0xffa5b4cf);
+        hiveState.setText(CoreReport.hive(report));String agents="Количество неизвестно";
+        if(report!=null)for(String line:report.split("\\n"))if(line.startsWith("Hive city agents:"))agents="Агенты мира: "+line.substring(line.indexOf(':')+1).trim();
+        agentsState.setText(agents);modulesState.setText(state==1?"Ядро работает":state==0?"Ядро остановлено":"Состояние не подтверждено");
+        moduleRows.removeAllViews();moduleCard("Ядро",state==1?"Работает":state==0?"Остановлено":"Нет статуса",state==1);moduleCard("SQLite",CoreReport.storage(report),report!=null&&report.contains("Rust / SQLite: OK"));moduleCard("Улей",CoreReport.hive(report),report!=null&&report.contains("Hive: storage ready"));
+    }
+    private void moduleCard(String title,String value,boolean ready){LinearLayout card=section(moduleRows,title);TextView status=label("● "+value,14,ready?0xff80dfb4:0xffa5b4cf);card.addView(status);styleSection(card);}
     private void checkUpdates() {
         check.setEnabled(false); download.setEnabled(false); asset = null; readyApk = null; download.setText("Скачать APK");
         status.setText("Проверка GitHub…");
