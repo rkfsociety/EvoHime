@@ -154,7 +154,7 @@ impl LocalBenchmarkRuntime {
         let started = tokio::time::Instant::now();
         let (sender, mut receiver) = tokio::sync::mpsc::channel::<crate::CoreEvent>(64);
         let events = crate::EventSink::new(sender);
-        let drain = tokio::spawn(async move {
+        let mut drain = tokio::spawn(async move {
             let mut prompt_tokens = 0_u64;
             let mut completion_tokens = 0_u64;
             let mut steps = 0_u32;
@@ -219,14 +219,20 @@ impl LocalBenchmarkRuntime {
                 result = &mut execution => result.map_err(|_| "real_tool_attempt_failed"),
                 _ = &mut timeout => {
                     cancellation.cancel();
-                    let _ = execution.await;
+                    let _ = tokio::time::timeout(Duration::from_secs(5), &mut execution).await;
                     Err("benchmark_timeout")
                 }
             }
         };
         drop(events);
         let (steps, prompt_tokens, completion_tokens) =
-            drain.await.map_err(|_| "benchmark_event_drain_failed")?;
+            match tokio::time::timeout(Duration::from_secs(5), &mut drain).await {
+                Ok(result) => result.map_err(|_| "benchmark_event_drain_failed")?,
+                Err(_) => {
+                    drain.abort();
+                    return Err("benchmark_event_drain_failed");
+                }
+            };
         let (completion, trace) = match execution_result {
             Ok(completion) => {
                 let journal = self
