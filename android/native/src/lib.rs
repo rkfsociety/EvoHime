@@ -1,6 +1,6 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 use evohime_local_storage::{LocalDatabase, SCHEMA_VERSION};
-use jni::{objects::{JClass, JString}, sys::jstring, JNIEnv};
+use jni::{objects::{JClass, JObject, JString, JValue}, sys::jstring, JNIEnv};
 use std::path::{Path, PathBuf};
 mod modules;
 mod mobile_tools;
@@ -306,9 +306,24 @@ mod tests {
     }
 }
 
+// UI-only callback; a failed/destroyed renderer cannot abort an otherwise valid turn.
+fn chat_progress(env: &mut JNIEnv, callback: &JObject, kind: &str, detail: &str) {
+    if callback.is_null() { return; }
+    let _ = (|| -> jni::errors::Result<()> {
+        let kind = JObject::from(env.new_string(kind)?);
+        let detail = JObject::from(env.new_string(detail)?);
+        let result = env.call_method(callback, "onProgress", "(Ljava/lang/String;Ljava/lang/String;)V",
+            &[JValue::Object(&kind), JValue::Object(&detail)]);
+        let _ = env.delete_local_ref(kind);
+        let _ = env.delete_local_ref(detail);
+        result.map(|_| ())
+    })();
+    if env.exception_check().unwrap_or(false) { let _ = env.exception_clear(); }
+}
+
 #[no_mangle]
 pub extern "system" fn Java_com_evohime_android_NativeBridge_chat(
-    mut env: JNIEnv, _class: JClass, key: JString, model: JString, prompt: JString, root: JString, turn: JString, chat_id: JString, provider_id: JString, effort: JString, use_memory: jni::sys::jboolean, use_tools: jni::sys::jboolean, use_network: jni::sys::jboolean, github_token: JString, github_scope: JString,
+    mut env: JNIEnv, _class: JClass, key: JString, model: JString, prompt: JString, root: JString, turn: JString, chat_id: JString, provider_id: JString, effort: JString, use_memory: jni::sys::jboolean, use_tools: jni::sys::jboolean, use_network: jni::sys::jboolean, github_token: JString, github_scope: JString, progress: JObject,
 ) -> jstring {
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<String, String> {
         use evohime_model_gateway::{config::LiteRouterConfig, providers::{ChatMessage, ChatRole, ChatRequestOptions, ModelProvider, ReasoningEffort, literouter::LiteRouterProvider}};
@@ -345,13 +360,15 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_chat(
                 }
             }
             messages.push(ChatMessage::text(ChatRole::User, prompt.clone()));
+            let mut report = |kind: &str, detail: &str| chat_progress(&mut env, &progress, kind, detail);
             let (response, proposal) = tokio::time::timeout(
                 std::time::Duration::from_secs(120),
-                mobile_tools::complete(&provider, &model, messages, options, Path::new(&root), use_tools != jni::sys::JNI_FALSE, use_network != jni::sys::JNI_FALSE && account.is_none(), account.as_ref()),
+                mobile_tools::complete(&provider, &model, messages, options, Path::new(&root), use_tools != jni::sys::JNI_FALSE, use_network != jni::sys::JNI_FALSE && account.is_none(), account.as_ref(), &mut report),
             ).await.map_err(|_| {
                 mobile_tools::diagnostic(Path::new(&root), "chat_timeout", 0);
                 "Provider timeout"
             })??;
+            report("saving", "");
             let mut text = response.content;
             if proposal.is_some() {
                 text.push_str("\n\nGitHub: изменения подготовлены. Commit и push ещё не выполнены.");

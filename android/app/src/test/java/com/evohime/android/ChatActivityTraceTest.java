@@ -1,0 +1,37 @@
+package com.evohime.android;
+
+import org.junit.Test;
+import static org.junit.Assert.*;
+
+public class ChatActivityTraceTest {
+    @Test public void showsActualCallsAndReplacesRunningRow(){
+        ChatActivityTrace trace=new ChatActivityTrace();
+        assertEquals(0,trace.calls());
+        trace.accept("model", "");
+        trace.accept("tool_start", "github_read_file_range");
+        assertEquals("Чтение файла GitHub",trace.current());
+        assertEquals(1,trace.calls());
+        trace.accept("tool_ok", "github_read_file_range");
+        assertEquals(2,trace.rows().size());
+        assertEquals("Готово · Чтение файла GitHub",trace.rows().get(1));
+        trace.accept("model", "");
+        assertEquals("Анализ результатов",trace.current());
+    }
+    @Test public void optionalReasoningAndErrorsRemainSeparate(){
+        ChatActivityTrace trace=new ChatActivityTrace();
+        trace.accept("reasoning", "");assertTrue(trace.rows().isEmpty());
+        trace.accept("reasoning", "actual provider text");
+        trace.accept("tool_start", "web_search");
+        trace.finish(false);trace.accept("model", "");
+        assertTrue(trace.failed());assertTrue(trace.finished());
+        assertEquals("Прервано · Поиск в интернете",trace.rows().get(1));
+        assertEquals(2,trace.rows().size());
+    }
+    @Test public void errorsAndUnknownEventsDoNotPretendSuccess(){
+        ChatActivityTrace trace=new ChatActivityTrace();
+        trace.accept("tool_start", "untrusted input");trace.accept("tool_error", "untrusted input");
+        trace.accept("unknown", "secret");
+        assertEquals(1,trace.rows().size());
+        assertEquals("Ошибка · Неизвестный инструмент",trace.rows().get(0));
+    }
+}

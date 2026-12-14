@@ -70,9 +70,24 @@ async fn execute(registry: &ToolRegistry, ctx: &ToolContext, call: &NativeToolCa
     Ok(encoded)
 }
 
+// Only the provider's actual optional reasoning field is sent to the local UI.
+// Never log or persist it here. Bound Unicode characters, not UTF-8 bytes.
+fn reasoning_preview(text: &str) -> String {
+    let mut chars = text.chars();
+    let mut preview: String = chars.by_ref().take(4000).collect();
+    if chars.next().is_some() { preview.push('…'); }
+    preview
+}
+
+fn progress_tool_name(name: &str) -> &str {
+    if allowed(name) || super::mobile_network::is_network_tool(name) || super::mobile_github::is_tool(name) { name }
+    else { "unknown_tool" }
+}
+
 pub(super) async fn complete(
     provider: &impl ModelProvider, model: &str, mut messages: Vec<ChatMessage>,
     options: ChatRequestOptions, root: &Path, enabled: bool, network: bool, account: Option<&super::mobile_github::Account>,
+    progress: &mut impl FnMut(&str, &str),
 ) -> Result<(ChatResult, Option<Value>), String> {
     let registry = enabled.then(ToolRegistry::bootstrap);
     let ctx = context(root);
@@ -91,12 +106,16 @@ pub(super) async fn complete(
     let mut calls = 0usize;
     let mut output_bytes = 0usize;
     for round in 0..=MAX_ROUNDS {
+        progress("model", "");
         diagnostic(root, "provider_request", round as u64);
         let response = provider.chat_with_tools_with_options(Some(model), &messages, &specs, options).await
             .map_err(|error| {
                 diagnostic(root, error.failure_code(), u64::from(error.http_status().unwrap_or(0)));
                 format!("Ошибка провайдера: {}", error.failure_code())
             })?;
+        if let Some(thinking) = response.thinking.as_deref().filter(|value| !value.trim().is_empty()) {
+            progress("reasoning", &reasoning_preview(thinking));
+        }
         if response.tool_calls.is_empty() {
             diagnostic(root, "provider_response", calls as u64);
             return Ok((response, proposal));
@@ -114,6 +133,8 @@ pub(super) async fn complete(
             .with_reasoning_content(response.thinking));
         for call in response.tool_calls {
             calls += 1;
+            let name = progress_tool_name(&call.name);
+            progress("tool_start", name);
             let result = if super::mobile_github::is_tool(&call.name) {
                 if let Some(account) = account {
                     super::mobile_github::execute(account, &call, &mut proposal).await
@@ -126,6 +147,8 @@ pub(super) async fn complete(
             } else if let Some(registry) = registry.as_ref() {
                 execute(registry, &ctx, &call).await
             } else { Err("tool_not_allowed") };
+            let succeeded = matches!(&result, Ok(value) if value.len() <= MAX_RESULT_BYTES);
+            progress(if succeeded { "tool_ok" } else { "tool_error" }, name);
             let output = match result {
                 Ok(value) if value.len() <= MAX_RESULT_BYTES => { diagnostic(root, "tool_success", calls as u64); value }
                 Ok(_) => { diagnostic(root, "tool_output_too_large", calls as u64); json!({"ok":false,"error":"tool_output_too_large"}).to_string() }
@@ -142,6 +165,15 @@ pub(super) async fn complete(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn activity_only_exposes_known_tool_names_and_bounded_reasoning() {
+        assert_eq!(progress_tool_name("github_read_file_range"), "github_read_file_range");
+        assert_eq!(progress_tool_name("untrusted-secret"), "unknown_tool");
+        assert_eq!(reasoning_preview("текст"), "текст");
+        let preview = reasoning_preview(&"я".repeat(4001));
+        assert_eq!(preview.chars().count(), 4001);
+        assert!(preview.ends_with('…'));
+    }
     #[test]
     fn only_pure_tools_are_exposed() {
         assert_eq!(specs().len(), 8);

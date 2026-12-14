@@ -68,6 +68,7 @@ public final class MainActivity extends Activity {
     private boolean chatBusy,historyReady;
     private final ChatSendQueue sendQueue=new ChatSendQueue();
     private final java.util.IdentityHashMap<ChatSendQueue.Item,TextView> pendingBubbles=new java.util.IdentityHashMap<>();
+    private final java.util.IdentityHashMap<ChatSendQueue.Item,ChatActivityPanel> failedActivity=new java.util.IdentityHashMap<>();
     private Button cancelQueue;
     private TextView emptyChat;
     private int historyGeneration;
@@ -953,14 +954,31 @@ public final class MainActivity extends Activity {
         if(githubReview)return;
         ChatSendQueue.Item item=sendQueue.begin();
         if(item==null){updateQueueUi();return;}
-        setPendingLabel(item,"Ожидает ответа");updateQueueUi();
+        ChatActivityPanel previous=failedActivity.remove(item);
+        if(previous!=null)messages.removeView(previous);
+        TextView outgoing=pendingBubbles.get(item);
+        ChatActivityPanel activity=new ChatActivityPanel(this);
+        if(outgoing!=null){
+            outgoing.setText(item.prompt);
+            int index=messages.indexOfChild(outgoing);
+            if(index>=0){
+                LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);
+                lp.topMargin=dp(8);lp.rightMargin=dp(12);messages.addView(activity,index+1,lp);
+            }
+        }
+        updateQueueUi();
         new Thread(()->{
             DiagnosticLog.record(DiagnosticLog.Event.CHAT_START,(item.useTools?1:0)|(item.useNetwork?2:0));
             String reply;
             try{
                 if(!item.githubSession.isEmpty()&&!getPreferences(0).getBoolean("use_github_account",false))throw new IllegalStateException("GitHub disabled");
                 GithubAccount account=item.githubSession.isEmpty()?null:GithubAccount.require(this,item.githubSession);
-                reply=NativeBridge.chat(ProviderSecret.load(this,item.provider),item.model,item.prompt,getFilesDir().getAbsolutePath(),item.turnId,item.chatId,item.provider.id,item.effort.id,item.useMemory,item.useTools,item.useNetwork,account==null?"":account.token,account==null?"":scopeForTurn(account,item));
+                reply=NativeBridge.chat(ProviderSecret.load(this,item.provider),item.model,item.prompt,getFilesDir().getAbsolutePath(),item.turnId,item.chatId,item.provider.id,item.effort.id,item.useMemory,item.useTools,item.useNetwork,account==null?"":account.token,account==null?"":scopeForTurn(account,item),(kind,detail)->runOnUiThread(()->{
+                    if(isDestroyed())return;
+                    boolean follow=!messageScroll.canScrollVertically(1);
+                    activity.accept(kind,detail);
+                    if(follow)scrollToLatest();
+                }));
             }catch(GithubDeviceLogin.ReauthRequired e){reply="ERR\nСессия GitHub истекла. Отмените очередь, отключите аккаунт и войдите снова в настройках.";}
             catch(Exception|LinkageError e){reply=null;}
             JSONObject proposal=null;
@@ -974,12 +992,13 @@ public final class MainActivity extends Activity {
                 if(isDestroyed())return;
                 if(result!=null&&result.startsWith("OK\n")){
                     boolean follow=!messageScroll.canScrollVertically(1);
+                    activity.finish(true);
                     sendQueue.complete(item);
                     TextView bubble=pendingBubbles.remove(item);
                     if(bubble!=null){
                         bubble.setText(item.prompt);
                         int index=messages.indexOfChild(bubble);
-                        if(index>=0)addBubbleAt(messages,result.substring(3),false,index+1);
+                        if(index>=0)addBubbleAt(messages,result.substring(3),false,index+(messages.indexOfChild(activity)==index+1?2:1));
                     }
                     if(firstUserPrompt.isEmpty())firstUserPrompt=item.prompt;
                     maybeGenerateTitle(item,firstUserPrompt);
@@ -987,6 +1006,7 @@ public final class MainActivity extends Activity {
                     // Never clear a newer draft or steal focus when a reply arrives.
                     if(follow)scrollToLatest();
                 }else{
+                    activity.finish(false);failedActivity.put(item,activity);
                     sendQueue.fail(item);
                     setPendingLabel(item,"Ошибка · ожидает повтора");
                     updateQueueUi();
@@ -1009,7 +1029,7 @@ public final class MainActivity extends Activity {
         cancelQueue.setVisibility(sendQueue.isPaused()?View.VISIBLE:View.GONE);
         if(sendQueue.isPaused())chatStatus.setText("Очередь на паузе · нажмите для повтора ("+size+")");
         else if(githubReview)chatStatus.setText("GitHub: ожидается подтверждение или результат push");
-        else if(size>0)chatStatus.setText("Ева готовит ответ…"+(size>1?" · В очереди: "+(size-1):"")+(sendQueue.isFull()?" · Лимит очереди":""));
+        else if(size>0)chatStatus.setText(size>1?"В очереди: "+(size-1)+(sendQueue.isFull()?" · Лимит очереди":""):"");
         else if(historyReady)chatStatus.setText(tlsVerifierReady?"":tlsVerifierError);
         chatStatus.setVisibility(chatStatus.length()==0?View.GONE:View.VISIBLE);
     }
@@ -1019,7 +1039,7 @@ public final class MainActivity extends Activity {
             .setMessage("Ожидающие сообщения будут удалены из очереди. Сохранённая переписка останется.")
             .setNegativeButton("Назад",null).setPositiveButton("Отменить очередь",(dialog,which)->{
                 if(!sendQueue.isPaused())return;
-                sendQueue.clearPaused();pendingBubbles.clear();setChatBusy(false);cancelQueue.setVisibility(View.GONE);refreshChat();
+                sendQueue.clearPaused();pendingBubbles.clear();failedActivity.clear();setChatBusy(false);cancelQueue.setVisibility(View.GONE);refreshChat();
             }).show();
     }
     private void maybeGenerateTitle(ChatSendQueue.Item item,String firstPrompt){
