@@ -64,4 +64,11 @@ public final class ModelTierFilterTest {
         assertEquals(Collections.singletonList("paid:free"),
                 ModelTierFilter.search(ids,RouterProvider.ROUTMY,free,ModelTierFilter.MenuTier.PAID,""));
     }
+    @Test
+    public void composerOnlyShowsPriceDetailForMixedCatalog() {
+        assertEquals("",ModelTierFilter.menuDetail(true,ModelTierFilter.MenuTier.FREE));
+        assertEquals("",ModelTierFilter.menuDetail(false,ModelTierFilter.MenuTier.PAID));
+        assertEquals("Бесплатная",ModelTierFilter.menuDetail(true,ModelTierFilter.MenuTier.ALL));
+        assertEquals("Платная",ModelTierFilter.menuDetail(false,ModelTierFilter.MenuTier.ALL));
+    }
 }

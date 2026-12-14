@@ -7,6 +7,11 @@ final class ModelTierFilter {
     enum Tier { FREE, PAID }
     enum MenuTier { FREE, PAID, ALL }
 
+    /** Do not repeat the active price filter on every model row. */
+    static String menuDetail(boolean free,MenuTier tier){
+        return tier==MenuTier.ALL?(free?"Бесплатная":"Платная"):"";
+    }
+
     /** Search the current provider catalog without rewriting model identifiers. */
     static List<String> search(List<String> models,RouterProvider provider,java.util.Set<String> free,
                                MenuTier tier,String query) {
