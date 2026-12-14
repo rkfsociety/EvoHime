@@ -25,5 +25,5 @@ jobs:
         with:
           name: ci-performance-${{ github.run_attempt }}
           path: ci-performance.json
-          retention-days: 30
+          retention-days: 90
           if-no-files-found: error
