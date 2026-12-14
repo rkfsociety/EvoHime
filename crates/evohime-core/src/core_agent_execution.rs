@@ -570,6 +570,23 @@ fn hive_git_push_policy_name(policy: crate::hive_settings::HiveGitPushPolicy) ->
     }
 }
 
+fn hive_queen_direct_tool_excluded(
+    tool_name: &str,
+    pulse_survey: bool,
+    pulse_queen: bool,
+    automatic_git_push_enabled: bool,
+) -> bool {
+    let authorized_policy_push =
+        automatic_git_push_enabled && !pulse_survey && tool_name == "git_push";
+    (super::hive_delegation::queen_excluded_direct_tool(tool_name, pulse_survey)
+        && !authorized_policy_push)
+        || (pulse_queen && tool_name == "goal_create")
+}
+
+fn policy_denial_should_stop_task(policy_denied: bool, push_order_blocked: bool) -> bool {
+    policy_denied && !push_order_blocked
+}
+
 fn prompt_explicitly_requests_git_push(prompt: &str) -> bool {
     let prompt = prompt.to_lowercase();
     let negated = [
@@ -2054,11 +2071,16 @@ impl ToolAgent {
                 continue;
             }
             if is_hive_queen
-                && (super::hive_delegation::queen_excluded_direct_tool(tool.name, pulse_survey)
-                    || (pulse_queen && tool.name == "goal_create"))
+                && hive_queen_direct_tool_excluded(
+                    tool.name,
+                    pulse_survey,
+                    pulse_queen,
+                    automatic_git_push_enabled,
+                )
             {
                 // Queen is a pure router/orchestrator and delegates workspace,
-                // shell, git and browser work to specialized child roles.
+                // shell, git and browser work to specialized child roles. The
+                // configured automatic push is the only direct Git exception.
                 preflight.push((
                     tool.name,
                     Ok(evohime_tool_runtime::ToolPreflightDecision::Denied(
@@ -5928,18 +5950,22 @@ impl ToolAgent {
                         .find(|tool| tool.name == call.name)
                         .map(|tool| tool.description)
                         .unwrap_or("проверь аргументы инструмента");
-                    let mut recovery = outcome
-                        .kind
-                        .map(|kind| {
-                            recovery::recovery_hint(
-                                &call.name,
-                                kind,
-                                &outcome.structured,
-                                &schema,
-                                description,
-                            )
-                        })
-                        .unwrap_or_default();
+                    let mut recovery = if push_order_blocked {
+                        "Настройка проекта требует немедленно опубликовать уже созданный коммит; разрешённый инструмент git_push доступен Королеве Улья.".to_owned()
+                    } else {
+                        outcome
+                            .kind
+                            .map(|kind| {
+                                recovery::recovery_hint(
+                                    &call.name,
+                                    kind,
+                                    &outcome.structured,
+                                    &schema,
+                                    description,
+                                )
+                            })
+                            .unwrap_or_default()
+                    };
                     if patch_context_mismatch {
                         recovery.push_str(" Сначала вызови git_diff или read для актуального файла, затем сформируй новый patch по фактическому содержимому.");
                     }
@@ -5957,7 +5983,9 @@ impl ToolAgent {
                         retry_examples
                             .push("grep={\"query\":\"нужный текст\",\"path\":\".\"}".into());
                     }
-                    let retry_hint = if pulse_survey
+                    let retry_hint = if push_order_blocked {
+                        "Немедленно вызови `git_push` с remote и веткой из настроек проекта. Не делегируй эту операцию и не выполняй другие изменения до успешного push.".to_string()
+                    } else if pulse_survey
                         && call.name == delegate_name
                         && tool_call_arguments(&call.arguments)
                             .get("role")
@@ -5984,8 +6012,10 @@ impl ToolAgent {
                         recovery::DenialSource::Policy
                     ))
                 );
-                if policy_denied || failures_without_success >= 5 {
-                    let message = if policy_denied {
+                let terminal_policy_denied =
+                    policy_denial_should_stop_task(policy_denied, push_order_blocked);
+                if terminal_policy_denied || failures_without_success >= 5 {
+                    let message = if terminal_policy_denied {
                         let path_details = path_metadata
                             .map(|metadata| {
                                 format!(
@@ -6197,9 +6227,10 @@ mod tests {
         exempt_from_repeated_failure_escalation, file_gate_target, goal_criteria_review_messages,
         grant_hive_auto_push_continuation, grant_session_plan_execution_permissions,
         hive_auto_push_due, hive_auto_push_due_after_delivery_review, hive_project_read_allowed,
-        hive_project_tool_permission, inject_observed_expected_hash, is_tool_evidence_reference,
-        model_tool_observation, observed_file_revision_for, parse_delivery_review,
-        pending_delivery_step, pending_goal_criteria, planned_read_target,
+        hive_project_tool_permission, hive_queen_direct_tool_excluded,
+        inject_observed_expected_hash, is_tool_evidence_reference, model_tool_observation,
+        observed_file_revision_for, parse_delivery_review, pending_delivery_step,
+        pending_goal_criteria, planned_read_target, policy_denial_should_stop_task,
         prompt_explicitly_forbids_git_push, prompt_explicitly_requests_git_push,
         read_coverage_target, request_allows_mutation, subagent_tool_allowed, tool_call_arguments,
         tool_call_is_git_push, tool_preflight_can_be_offered, update_observed_file_revision,
@@ -6659,6 +6690,32 @@ mod tests {
             1,
             true
         ));
+    }
+
+    #[test]
+    fn queen_gets_direct_push_only_for_authorized_automatic_publication() {
+        assert!(hive_queen_direct_tool_excluded(
+            "git_push", false, false, false
+        ));
+        assert!(!hive_queen_direct_tool_excluded(
+            "git_push", false, false, true
+        ));
+        assert!(hive_queen_direct_tool_excluded(
+            "git_commit",
+            false,
+            false,
+            true
+        ));
+        assert!(hive_queen_direct_tool_excluded(
+            "git_push", true, false, true
+        ));
+    }
+
+    #[test]
+    fn required_push_policy_denial_is_recoverable() {
+        assert!(!policy_denial_should_stop_task(true, true));
+        assert!(policy_denial_should_stop_task(true, false));
+        assert!(!policy_denial_should_stop_task(false, false));
     }
 
     #[test]

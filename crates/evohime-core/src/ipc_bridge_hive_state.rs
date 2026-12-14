@@ -326,8 +326,18 @@ impl IpcBridge {
                 .map_err(|error| error.to_string());
             }
         };
+        let previous_enabled = settings.proactive_evolution_enabled;
         settings.proactive_evolution_enabled = enabled;
         self.journal.save_hive_settings(&settings).await?;
+        if previous_enabled != enabled {
+            tracing::info!(
+                target: "hive.settings",
+                client_role = %self.client_role,
+                previous_enabled,
+                enabled,
+                "proactive_evolution_enabled changed"
+            );
+        }
         self.notify_observation_settings_changed();
         serde_json::to_vec(&serde_json::json!({
             "accepted": true,

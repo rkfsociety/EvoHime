@@ -62,6 +62,13 @@ const ENGLISH: Readonly<Record<string, string>> = {
   'Задачи для человека': 'Human tasks',
   'Запланировано': 'Scheduled',
   'Настройки': 'Settings',
+  'Self-Tools: включено': 'Self-Tools: enabled',
+  'Self-Tools: выключено': 'Self-Tools: disabled',
+  'Автономность Королевы: включена': 'Queen autonomy: enabled',
+  'Автономность Королевы: выключена': 'Queen autonomy: disabled',
+  'Автономность Королевы: нет данных': 'Queen autonomy: status unavailable',
+  'Улей изучает зарегистрированные проекты. Для автономного Pulse нужны разрешения Self-Tools и «Автономный Pulse» проекта, а также глобальная «Автономность Королевы». Установленный продукт не изменяется.':
+    'The Hive studies registered projects. Autonomous Pulse requires the project permissions Self-Tools and Autonomous Pulse, plus global Queen Autonomy. The installed product is not modified.',
   'Провайдер и модели': 'Provider & models',
   'Выбери провайдера и модель. В списке показаны только модели, поддержку которых подтвердил провайдер.': 'Choose a provider and model. The list includes only models whose support is confirmed by the provider.',
   'Обновить список': 'Refresh list',

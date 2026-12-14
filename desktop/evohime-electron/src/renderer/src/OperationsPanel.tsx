@@ -4265,9 +4265,14 @@ export function HiveDashboard({
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [hiveChatOpen, hiveSettingsOpen])
   const hiveProjects = hive?.projects ?? []
-  // Саморазвитие включено, когда хотя бы один проект зарегистрирован с Self-Tools:
-  // все проекты равнозначны, отдельного special-пути нет.
+  // Верхний бейдж показывает наличие Self-Tools хотя бы у одного проекта.
+  // Глобальная автономность отображается отдельно.
   const hiveSelfToolsEnabled = hiveProjects.some((item) => item.permissions.allow_self_tools)
+  const globalAutonomyLabel = !hive
+    ? 'Автономность Королевы: нет данных'
+    : proactiveEvolutionEnabled
+      ? 'Автономность Королевы: включена'
+      : 'Автономность Королевы: выключена'
   const selectedHiveProject = useMemo(() => {
     if (hiveProjects.length === 0) return null
     return hiveProjects.find((item) => item.projectId === selectedHiveProjectId) ?? hiveProjects[0] ?? null
@@ -5048,8 +5053,17 @@ export function HiveDashboard({
                 <h2 id="hive-settings-title">{translate('Настройки улья')}</h2>
               </div>
               <div className="hive-console__controls">
-                <span className={`hive-badge ${hiveSelfToolsEnabled ? 'hive-badge--active' : 'hive-badge--inactive'}`}>
-                  {translate(hiveSelfToolsEnabled ? 'включено' : 'выключено')}
+                <span
+                  className={`hive-badge ${hiveSelfToolsEnabled ? 'hive-badge--active' : 'hive-badge--inactive'}`}
+                  data-testid="hive-self-tools-status"
+                >
+                  {translate(hiveSelfToolsEnabled ? 'Self-Tools: включено' : 'Self-Tools: выключено')}
+                </span>
+                <span
+                  className={`hive-badge ${proactiveEvolutionEnabled ? 'hive-badge--active' : 'hive-badge--inactive'}`}
+                  data-testid="hive-global-autonomy-status"
+                >
+                  {translate(globalAutonomyLabel)}
                 </span>
                 <button
                   type="button"
@@ -5094,7 +5108,7 @@ export function HiveDashboard({
               {hiveSettingsTab === 'projects' ? (
                 <>
                   <p className="hive-settings-modal__lead">
-                    {translate('Добавь папки проектов: Улей изучает и улучшает любой зарегистрированный проект одинаково. Саморазвитие включается допуском Self-Tools конкретного проекта; установленный продукт не изменяется.')}
+                    {translate('Улей изучает зарегистрированные проекты. Для автономного Pulse нужны разрешения Self-Tools и «Автономный Pulse» проекта, а также глобальная «Автономность Королевы». Установленный продукт не изменяется.')}
                   </p>
 
               <section className="hive-settings-section" data-testid="watched-repositories-section">

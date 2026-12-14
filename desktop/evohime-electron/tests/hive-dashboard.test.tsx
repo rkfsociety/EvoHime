@@ -792,6 +792,7 @@ describe('hive dashboard', () => {
     )
     await userEvent.click(await screen.findByRole('button', { name: 'Настройки улья' }))
     const dialog = await screen.findByRole('dialog', { name: 'Настройки улья' })
+    expect(screen.getByTestId('hive-global-autonomy-status').textContent).toBe('Автономность Королевы: выключена')
     expect(screen.queryByRole('textbox', { name: /eva_roadmap_path|планов/i })).toBeNull()
     await userEvent.click(within(dialog).getByRole('tab', { name: 'Лимиты и бюджет' }))
 
@@ -824,6 +825,54 @@ describe('hive dashboard', () => {
       />
     )
     expect((screen.getByRole('switch', { name: 'Проактивное саморазвитие' }) as HTMLInputElement).checked).toBe(true)
+    expect(screen.getByTestId('hive-global-autonomy-status').textContent).toBe('Автономность Королевы: включена')
+  })
+
+  it('показывает разрешение проекта отдельно от глобальной автономности', async () => {
+    render(
+      <HiveDashboard
+        connection="connected"
+        events={[
+          event('hive_state.snapshot', snapshot({
+            proactive_evolution_enabled: false,
+            watched_repositories: ['C:/github/TrayCharge'],
+            project_permissions: {
+              'C:/github/TrayCharge': {
+                read: true,
+                edit: true,
+                run_commands: true,
+                commit: true,
+                push: true,
+                allow_self_tools: true,
+                allow_autonomous_pulse: true
+              }
+            },
+            projects: [{
+              project_id: 'traycharge',
+              path: 'C:/github/TrayCharge',
+              name: 'TrayCharge',
+              permissions: {
+                read: true,
+                edit: true,
+                run_commands: true,
+                commit: true,
+                push: true,
+                allow_self_tools: true,
+                allow_autonomous_pulse: true
+              }
+            }]
+          }))
+        ]}
+      />
+    )
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Настройки улья' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Настройки улья' })
+
+    expect(screen.getByTestId('hive-self-tools-status').textContent).toBe('Self-Tools: включено')
+    expect(screen.getByTestId('hive-global-autonomy-status').textContent).toBe('Автономность Королевы: выключена')
+    expect(within(dialog).getByRole('checkbox', { name: 'Автономный Pulse — C:/github/TrayCharge' })).toHaveProperty('checked', true)
+    expect(within(dialog).getByText(/глобальная «Автономность Королевы»/)).toBeTruthy()
   })
 
   it('toggles queen autonomy via core.setHiveSetting proactive_evolution_enabled on the main queen panel', async () => {

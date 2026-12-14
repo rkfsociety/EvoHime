@@ -621,6 +621,8 @@ impl Inner {
                             serde_json::json!({
                                 "task_id": task_id,
                                 "reason": "proactive_evolution_disabled",
+                                "setting_key": "proactive_evolution_enabled",
+                                "setting_value": report.proactive_evolution_enabled,
                             }),
                         );
                     }
@@ -845,6 +847,8 @@ impl Inner {
                             serde_json::json!({
                                 "task_id": task_id,
                                 "has_previous_summary": report.survey_summary.is_some(),
+                                "proactive_evolution_enabled": report.proactive_evolution_enabled,
+                                "allow_autonomous_pulse": true,
                             }),
                         );
                     }
@@ -914,6 +918,8 @@ impl Inner {
                             serde_json::json!({
                                 "task_id": task_id,
                                 "items_count": items.len(),
+                                "proactive_evolution_enabled": report.proactive_evolution_enabled,
+                                "allow_autonomous_pulse": true,
                             }),
                         );
                     }
@@ -5253,6 +5259,21 @@ two"
 
     #[tokio::test]
     async fn disabling_proactive_evolution_cancels_in_flight_evolution_task() {
+        #[derive(Default)]
+        struct RecordingTelemetry {
+            events: std::sync::Mutex<Vec<(String, String, serde_json::Value)>>,
+        }
+
+        impl HiveTelemetrySink for RecordingTelemetry {
+            fn log_event(&self, level: &str, event: &str, fields: serde_json::Value) {
+                self.events.lock().expect("lock").push((
+                    level.to_owned(),
+                    event.to_owned(),
+                    fields,
+                ));
+            }
+        }
+
         struct ToggleableEvolutionProbe {
             proactive_enabled: std::sync::atomic::AtomicBool,
             pending: std::sync::Mutex<Vec<String>>,
@@ -5327,11 +5348,12 @@ two"
             pending: std::sync::Mutex::new(Vec::new()),
         });
         let sink = Arc::new(RecordingSink::default());
+        let telemetry = Arc::new(RecordingTelemetry::default());
         let daemon = HiveObservationDaemon::spawn(
             probe.clone(),
             sink.clone(),
             HiveObservationOptions::default(),
-            None,
+            Some(telemetry.clone()),
         );
 
         daemon.inner.run_observation_cycle().await;
@@ -5349,6 +5371,16 @@ two"
             &["eva-pulse-evo-1".to_owned()]
         );
         assert!(probe.pending.lock().expect("lock").is_empty());
+        let cancellation = telemetry
+            .events
+            .lock()
+            .expect("lock")
+            .iter()
+            .find(|(_, event, _)| event == "hive.evolution_cancelled")
+            .cloned()
+            .expect("cancellation telemetry");
+        assert_eq!(cancellation.2["setting_key"], "proactive_evolution_enabled");
+        assert_eq!(cancellation.2["setting_value"], false);
     }
 
     #[tokio::test]
