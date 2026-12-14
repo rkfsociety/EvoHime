@@ -1,0 +1,38 @@
+package com.evohime.android;
+
+import java.util.ArrayDeque;
+import java.util.UUID;
+
+/** Main-thread-owned FIFO. Failed head stays until explicit retry or cancellation. */
+final class ChatSendQueue {
+    static final int LIMIT=20;
+    static final class Item {
+        final String chatId,model,prompt,turnId=UUID.randomUUID().toString();
+        final RouterProvider provider;
+        Item(String chatId,RouterProvider provider,String model,String prompt){
+            this.chatId=chatId;this.provider=provider;this.model=model;this.prompt=prompt;
+        }
+    }
+    private final ArrayDeque<Item> items=new ArrayDeque<>();
+    private Item running;
+    private boolean paused;
+    boolean offer(Item item){
+        if(isFull()||(!items.isEmpty()&&!items.peekFirst().chatId.equals(item.chatId)))return false;
+        items.addLast(item);return true;
+    }
+    boolean isFull(){return items.size()>=LIMIT;}
+    boolean isEmpty(){return items.isEmpty();}
+    int size(){return items.size();}
+    boolean isPaused(){return paused;}
+    Item begin(){
+        if(paused||running!=null)return null;
+        running=items.peekFirst();return running;
+    }
+    void complete(Item item){requireRunning(item);items.removeFirst();running=null;}
+    void fail(Item item){requireRunning(item);running=null;paused=true;}
+    void resume(){paused=false;}
+    void clearPaused(){if(!paused)return;items.clear();paused=false;}
+    private void requireRunning(Item item){
+        if(item==null||running!=item||items.peekFirst()!=item)throw new IllegalStateException("Unexpected queue completion");
+    }
+}
