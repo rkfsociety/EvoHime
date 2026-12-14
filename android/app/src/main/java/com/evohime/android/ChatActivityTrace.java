@@ -49,6 +49,8 @@ final class ChatActivityTrace {
             case "github_list_branches":return "Чтение веток GitHub";
             case "github_account_read":case "github_read":return "Изучение репозитория GitHub";
             case "github_read_file_range":return "Чтение файла GitHub";
+            case "github_find_files":return "Поиск файлов GitHub";
+            case "github_search_file":return "Поиск текста в файле";
             case "github_inspect":return "Изучение изменений и обсуждений";
             case "git_cli":return "Чтение истории Git";
             case "gh_cli":return "Запрос к GitHub";

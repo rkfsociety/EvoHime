@@ -34,4 +34,8 @@ public class ChatActivityTraceTest {
         assertEquals(1,trace.rows().size());
         assertEquals("Ошибка · Неизвестный инструмент",trace.rows().get(0));
     }
+    @org.junit.Test public void newSearchToolsHaveReadableLabels(){
+        org.junit.Assert.assertEquals("Поиск файлов GitHub",ChatActivityTrace.toolLabel("github_find_files"));
+        org.junit.Assert.assertEquals("Поиск текста в файле",ChatActivityTrace.toolLabel("github_search_file"));
+    }
 }
