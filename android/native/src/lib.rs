@@ -186,6 +186,7 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_githubAccountReques
             tokio::time::timeout(std::time::Duration::from_secs(100), async {
                 match action.as_str() {
                     "verify" => mobile_github::verify(token, &scope).await,
+                    "repositories" => mobile_github::repositories(&token).await,
                     "publish" => {
                         let account = mobile_github::Account::parse(token, &scope)?;
                         mobile_github::publish(&account, &plan).await

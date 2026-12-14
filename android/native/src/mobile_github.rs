@@ -35,7 +35,7 @@ fn target(repository: &str, branch: &str) -> Result<(), &'static str> {
 }
 fn token_valid(token: &str) -> bool {
     token.len()>=20 && token.len()<=512 && token.bytes().all(|b| b.is_ascii_alphanumeric()||b==b'_')
-        && (token.starts_with("github_pat_")||token.starts_with("ghp_"))
+        && (token.starts_with("github_pat_")||token.starts_with("ghp_")||token.starts_with("gho_")||token.starts_with("ghu_"))
 }
 fn string<'a>(v:&'a Value,k:&str)->Result<&'a str,&'static str>{
     v.get(k).and_then(Value::as_str).ok_or("github_invalid_input")
@@ -115,9 +115,24 @@ pub(super) async fn verify(token:String,scope:&str)->Result<String,String>{
     let _=head(&account).await?;
     Ok(cfg.to_string())
 }
-pub(super) fn is_tool(name:&str)->bool{matches!(name,"github_account_read"|"github_propose_commit")}
+pub(super) async fn repositories(token:&str)->Result<String,String>{
+    let mut url=route(&["user","repos"])?;
+    url.query_pairs_mut().append_pair("per_page","100").append_pair("sort","updated");
+    let text=request(token,Method::GET,url,None,false).await?;
+    let value:Value=serde_json::from_str(&text).map_err(|_|"github_invalid_response")?;
+    let rows=value.as_array().ok_or("github_invalid_response")?;
+    let repos:Vec<Value>=rows.iter().take(100).filter_map(|row|{
+        let name=row["full_name"].as_str()?;let branch=row["default_branch"].as_str()?;
+        if target(name,branch).is_err(){return None;}
+        Some(json!({"repository":name,"branch":branch}))
+    }).collect();
+    Ok(Value::Array(repos).to_string())
+}
+pub(super) fn is_tool(name:&str)->bool{matches!(name,"github_account_read"|"github_propose_commit"|"gh_cli"|"git_cli")}
 pub(super) fn specs()->Vec<ToolSpec>{
     vec![
+        ToolSpec::function("gh_cli","Scoped GitHub CLI-style operations: auth status, repo view, issue list, pr list. No shell or arbitrary API calls.",json!({"type":"object","properties":{"command":{"type":"string","enum":["auth status","repo view","issue list","pr list"]}},"required":["command"],"additionalProperties":false})),
+        ToolSpec::function("git_cli","Remote Git CLI-style operations: ls-remote, log, show (path), ls-tree (optional path). For commit/push use github_propose_commit, then user review.",json!({"type":"object","properties":{"command":{"type":"string","enum":["ls-remote","log","show","ls-tree"]},"path":{"type":"string"}},"required":["command"],"additionalProperties":false})),
         ToolSpec::function("github_account_read","Read the user-selected GitHub repo/branch. Use repo to obtain base_sha; file returns text at that head.",json!({"type":"object","properties":{"operation":{"type":"string","enum":["repo","directory","file","commits","issues","pulls"]},"path":{"type":"string"}},"required":["operation"],"additionalProperties":false})),
         ToolSpec::function("github_propose_commit","Prepare a review-only commit of up to five complete UTF-8 files. Never publishes. Use base_sha from github_account_read. For deletion set delete=true instead of content.",json!({"type":"object","properties":{"base_sha":{"type":"string"},"message":{"type":"string"},"files":{"type":"array","maxItems":5,"items":{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"},"delete":{"type":"boolean"}},"required":["path"],"additionalProperties":false}}},"required":["base_sha","message","files"],"additionalProperties":false})),
     ]
@@ -169,11 +184,32 @@ async fn read(account:&Account,input:&Value)->Result<Value,&'static str>{
     };
     output["base_sha"]=json!(base);output["source"]=json!(source);Ok(output)
 }
+fn cli_operation(tool:&str,command:&str)->Option<&'static str>{
+    match (tool,command){
+        ("gh_cli","repo view")=>Some("repo"),("gh_cli","issue list")=>Some("issues"),("gh_cli","pr list")=>Some("pulls"),
+        ("git_cli","log")=>Some("commits"),("git_cli","show")=>Some("file"),("git_cli","ls-tree")=>Some("directory"),
+        _=>None,
+    }
+}
+async fn cli(account:&Account,tool:&str,input:&Value)->Result<Value,&'static str>{
+    let command=string(input,"command")?;
+    if tool=="gh_cli"&&command=="auth status"{
+        let user=identity(&account.token).await?;
+        if user["id"]!=account.id{return Err("github_account_changed");}
+        return Ok(json!({"authenticated":true,"login":account.login,"repository":account.repository}));
+    }
+    if tool=="git_cli"&&command=="ls-remote"{
+        return Ok(json!({"ref":format!("refs/heads/{}",account.branch),"sha":head(account).await?}));
+    }
+    let op=cli_operation(tool,command).ok_or("github_cli_command_denied")?;
+    read(account,&json!({"operation":op,"path":input["path"].as_str().unwrap_or("")})).await
+}
 pub(super) async fn execute(account:&Account,call:&NativeToolCall,proposal:&mut Option<Value>)->Result<String,&'static str>{
     if call.arguments.len()>MAX_CONTENT+8192{return Err("github_plan_too_large");}
     let input:Value=serde_json::from_str(&call.arguments).map_err(|_|"github_invalid_input")?;
     let output=match call.name.as_str(){
         "github_account_read"=>read(account,&input).await?,
+        "gh_cli"|"git_cli"=>cli(account,&call.name,&input).await?,
         "github_propose_commit"=>{
             if proposal.is_some(){return Err("github_one_proposal_per_turn");}
             let mut plan=normalize_plan(&input)?;
@@ -247,6 +283,15 @@ pub(super) async fn publish(account:&Account,raw:&str)->Result<String,String>{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn cli_is_allowlisted(){
+        assert_eq!(cli_operation("gh_cli","repo view"),Some("repo"));
+        assert_eq!(cli_operation("git_cli","show"),Some("file"));
+        assert_eq!(cli_operation("git_cli","push --force"),None);
+        assert_eq!(cli_operation("gh_cli","api"),None);
+        assert_eq!(cli_operation("gh_cli","auth token"),None);
+        assert!(token_valid("gho_abcdefghijklmnopqrstuvwxyz123456"));
+        assert!(token_valid("ghu_abcdefghijklmnopqrstuvwxyz123456"));
+    }
     #[test]fn rejects_unsafe_targets(){
         assert!(target("owner/repo","main").is_ok());
         assert!(target("owner/repo","feature/mobile").is_ok());
