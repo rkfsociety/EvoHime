@@ -396,14 +396,12 @@ impl LiteRouterProvider {
                         // Publish the cooldown before returning: background
                         // work must sleep instead of repeating the failed
                         // request. The signal is process-local and bounded.
-                        let cooldown = pacing_hint
-                            .into_iter()
-                            .chain(retry_after)
-                            .max()
-                            .unwrap_or(match class {
+                        let cooldown = pacing_hint.into_iter().chain(retry_after).max().unwrap_or(
+                            match class {
                                 RateLimitClass::Exhausted => Duration::from_secs(86_400),
                                 _ => Self::RATE_LIMIT_FALLBACK_DELAY,
-                            });
+                            },
+                        );
                         model_cooldown = Some(cooldown);
                         if matches!(class, RateLimitClass::Exhausted) {
                             record_quota_window_for(&current_model, cooldown);
@@ -414,8 +412,8 @@ impl LiteRouterProvider {
                     if status.as_u16() == 429
                         && get_ranked_models().iter().any(|m| m == &current_model)
                     {
-                        let fallback_cooldown = model_cooldown
-                            .unwrap_or(Self::RATE_LIMIT_FALLBACK_DELAY);
+                        let fallback_cooldown =
+                            model_cooldown.unwrap_or(Self::RATE_LIMIT_FALLBACK_DELAY);
                         rate_limited_models.insert(current_model.clone());
                         let mut cooldowns = active_rate_limits();
                         cooldowns.extend(rate_limited_models.iter().cloned().map(|model| {
@@ -469,11 +467,8 @@ impl LiteRouterProvider {
                             attempt = attempt.saturating_add(1);
                             continue;
                         }
-                        let delay = compute_backoff_with_retry_after(
-                            attempt,
-                            &self.retry,
-                            retry_after,
-                        );
+                        let delay =
+                            compute_backoff_with_retry_after(attempt, &self.retry, retry_after);
                         tokio::time::sleep(delay).await;
                         attempt = attempt.saturating_add(1);
                         continue;
@@ -563,7 +558,7 @@ impl LiteRouterProvider {
                 })
                 .map(|until| {
                     Duration::from_millis(
-                        until.saturating_sub(super::current_unix_ms()).max(0) as u64,
+                        until.saturating_sub(super::current_unix_ms()).max(0) as u64
                     )
                 });
             let pacing_delay = self.pacing.interval_for_model(model).and_then(|base| {

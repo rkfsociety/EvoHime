@@ -801,6 +801,7 @@ dependencies = [
  "hex",
  "jsonschema",
  "rand",
+ "regex",
  "reqwest",
  "scraper",
  "serde",

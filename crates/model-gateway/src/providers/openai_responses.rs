@@ -9,17 +9,17 @@ use crate::providers::{
     ChatFuture, ChatMessage, ChatRequestOptions, ChatRole, ModelProvider, ProviderError,
     ProviderKind, TokenStream,
 };
+use crate::rate_limit_signal::{
+    record_quota_window_for, record_request_cooldown_for, request_cooldown_until,
+};
 use crate::retry::{
-    classify_rate_limit, compute_backoff, compute_backoff_with_retry_after,
-    is_retryable_status, parse_rate_limit_delay, parse_retry_after_seconds,
-    read_bounded_provider_error_body, RateLimitClass, RetryPolicy,
+    classify_rate_limit, compute_backoff, compute_backoff_with_retry_after, is_retryable_status,
+    parse_rate_limit_delay, parse_retry_after_seconds, read_bounded_provider_error_body,
+    RateLimitClass, RetryPolicy,
 };
 use crate::tools::{ChatResult, ChatStreamItem, LlmUsage, NativeToolCall, ToolSpec};
 use async_stream::stream;
 use futures_util::StreamExt;
-use crate::rate_limit_signal::{
-    record_quota_window_for, record_request_cooldown_for, request_cooldown_until,
-};
 use reqwest::Client;
 use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
@@ -114,7 +114,7 @@ impl OpenAIResponsesProvider {
                 })
                 .map(|until| {
                     Duration::from_millis(
-                        until.saturating_sub(super::current_unix_ms()).max(0) as u64,
+                        until.saturating_sub(super::current_unix_ms()).max(0) as u64
                     )
                 });
             let pacing_delay = self.pacing.interval_for_model(model).and_then(|interval| {
@@ -222,7 +222,7 @@ impl OpenAIResponsesProvider {
             body["max_output_tokens"] = json!(max_output_tokens);
         }
         let max_retries = options.max_retries.unwrap_or(self.retry.max_retries);
-        let mut attempt = 0;
+        let mut attempt = 0_u32;
         loop {
             crate::rate_limit_signal::wait_for_any_request_cooldown().await;
             self.wait_for_request_slot(model).await;
@@ -267,7 +267,8 @@ impl OpenAIResponsesProvider {
                         diagnostics.error_type = Some("rate_limit_error".into());
                         diagnostics.message = Some("provider quota exhausted".into());
                     }
-                    if rate_limit.is_none() && is_retryable_status(status) && attempt < max_retries {
+                    if rate_limit.is_none() && is_retryable_status(status) && attempt < max_retries
+                    {
                         tokio::time::sleep(compute_backoff_with_retry_after(
                             attempt,
                             &self.retry,

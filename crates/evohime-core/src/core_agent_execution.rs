@@ -1859,7 +1859,8 @@ impl ToolAgent {
             });
         let ledger_route = session_route_pin.as_deref().or(preferred_route.as_deref());
         let is_hive_queen = hive_world && agent_depth == 0 && child_role.is_none();
-        let is_scoped_implementer = child_scope.is_some() && child_role.as_deref() == Some("implementer");
+        let is_scoped_implementer =
+            child_scope.is_some() && child_role.as_deref() == Some("implementer");
         let task_id = task_id.into();
         let context_session_id = context_session_id.unwrap_or_else(|| task_id.clone());
         let prompt = prompt.into();
@@ -4417,11 +4418,11 @@ impl ToolAgent {
                         &sensitive_data_guardrails::default_policy("tool"),
                         &raw_input,
                     ) {
-                        if let Some(scope) = redacted.get("scope").and_then(serde_json::Value::as_str)
+                        if let Some(scope) =
+                            redacted.get("scope").and_then(serde_json::Value::as_str)
                         {
-                            redacted["scope"] = serde_json::Value::String(
-                                scope.trim().replace('\\', "/"),
-                            );
+                            redacted["scope"] =
+                                serde_json::Value::String(scope.trim().replace('\\', "/"));
                         }
                         parallel_batch.push((call_idx, call.name.clone(), redacted));
                     }

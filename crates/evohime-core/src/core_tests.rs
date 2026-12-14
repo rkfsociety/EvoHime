@@ -615,7 +615,7 @@ mod tests {
     fn survey_prompt_only_describes_available_actions() {
         let queen = super::build_agent_system_prompt_profile(&["hive_delegate_agent".into()], true);
         assert!(queen.text.contains("`role` и `prompt`"));
-        assert!(queen.text.contains("непересекающихся workspace-relative `scope`"));
+        assert!(queen.text.contains("непересекающихся областей"));
         assert!(queen.text.contains("Core ограничит область файлов"));
         assert!(!queen.text.contains("hive_register_role"));
         assert!(!queen.section_ids.contains(&"goal_lifecycle_contract"));

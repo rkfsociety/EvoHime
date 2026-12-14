@@ -557,7 +557,9 @@ fn normalized_implementer_scope(scope: Option<&str>) -> Option<String> {
     if scope.is_empty()
         || scope.starts_with('/')
         || scope.contains(':')
-        || scope.split('/').any(|part| part.is_empty() || matches!(part, "." | ".."))
+        || scope
+            .split('/')
+            .any(|part| part.is_empty() || matches!(part, "." | ".."))
     {
         return None;
     }
@@ -582,12 +584,18 @@ pub(super) fn apply_hive_child_scope(
     scope: &str,
 ) -> Result<(), ToolError> {
     const SCOPED_TOOLS: &[&str] = &[
-        "read", "write", "edit", "file_delete", "file_stat", "list_dir", "glob", "grep",
+        "read",
+        "write",
+        "edit",
+        "file_delete",
+        "file_stat",
+        "list_dir",
+        "glob",
+        "grep",
         "read_many",
     ];
-    let denied = || {
-        ToolError::Execution("tool call is outside the scoped implementer file boundary".into())
-    };
+    let denied =
+        || ToolError::Execution("tool call is outside the scoped implementer file boundary".into());
     let scope = normalized_implementer_scope(Some(scope)).ok_or_else(denied)?;
     if matches!(tool_name, "tool_search" | "tool_describe") {
         return Ok(());
@@ -602,7 +610,7 @@ pub(super) fn apply_hive_child_scope(
                 return Err(denied());
             };
             let mut one = serde_json::json!({"path": path});
-            apply_hive_child_scope("read", &mut one, scope)?;
+            apply_hive_child_scope("read", &mut one, &scope)?;
             let mut file = file.clone();
             file["path"] = one["path"].clone();
             rewritten.push(file);
@@ -1008,7 +1016,15 @@ impl ToolAgent {
             allowed_tools.retain(|tool| {
                 matches!(
                     tool.as_str(),
-                    "list_dir" | "glob" | "read" | "read_many" | "grep" | "file_stat" | "write" | "edit" | "file_delete"
+                    "list_dir"
+                        | "glob"
+                        | "read"
+                        | "read_many"
+                        | "grep"
+                        | "file_stat"
+                        | "write"
+                        | "edit"
+                        | "file_delete"
                 )
             });
         }
@@ -1494,18 +1510,30 @@ mod tests {
                 serde_json::json!({"role": role, "prompt": "do second"}),
             ]));
         }
-        assert!(!parallel_batch_allowed(&[serde_json::json!({"role": "researcher"})]));
+        assert!(!parallel_batch_allowed(&[
+            serde_json::json!({"role": "researcher"})
+        ]));
     }
 
     #[test]
     fn parallel_implementers_require_non_overlapping_safe_scopes() {
-        let implementer = |scope: &str| {
-            serde_json::json!({"role":"implementer","scope":scope,"prompt":"edit files"})
-        };
-        assert!(parallel_batch_allowed(&[implementer("src/core"), implementer("docs/api")]));
-        assert!(!parallel_batch_allowed(&[implementer("src"), implementer("src/core")]));
-        assert!(!parallel_batch_allowed(&[implementer("src/core"), implementer("src/core")]));
-        assert!(!parallel_batch_allowed(&[implementer("../outside"), implementer("docs")]));
+        let implementer = |scope: &str| serde_json::json!({"role":"implementer","scope":scope,"prompt":"edit files"});
+        assert!(parallel_batch_allowed(&[
+            implementer("src/core"),
+            implementer("docs/api")
+        ]));
+        assert!(!parallel_batch_allowed(&[
+            implementer("src"),
+            implementer("src/core")
+        ]));
+        assert!(!parallel_batch_allowed(&[
+            implementer("src/core"),
+            implementer("src/core")
+        ]));
+        assert!(!parallel_batch_allowed(&[
+            implementer("../outside"),
+            implementer("docs")
+        ]));
         assert!(!parallel_batch_allowed(&[
             implementer("src/core"),
             serde_json::json!({"role":"researcher","prompt":"inspect"}),
@@ -1519,8 +1547,7 @@ mod tests {
         assert_eq!(read["path"], "workspace/crates/core/lib.rs");
 
         let mut nested = serde_json::json!({"path":"crates/core/src/lib.rs"});
-        apply_hive_child_scope("edit", &mut nested, "crates/core")
-            .expect("already scoped path");
+        apply_hive_child_scope("edit", &mut nested, "crates/core").expect("already scoped path");
         assert_eq!(nested["path"], "workspace/crates/core/src/lib.rs");
 
         let mut escape = serde_json::json!({"path":"../outside.txt"});
@@ -1681,9 +1708,15 @@ mod tests {
     #[test]
     fn hive_agent_session_is_stable_per_project_and_role() {
         let first = hive_agent_session_id("project-a", "researcher", None);
-        assert_eq!(first, hive_agent_session_id("project-a", "researcher", None));
+        assert_eq!(
+            first,
+            hive_agent_session_id("project-a", "researcher", None)
+        );
         assert_ne!(first, hive_agent_session_id("project-a", "architect", None));
-        assert_ne!(first, hive_agent_session_id("project-b", "researcher", None));
+        assert_ne!(
+            first,
+            hive_agent_session_id("project-b", "researcher", None)
+        );
         assert_ne!(
             hive_agent_session_id("project-a", "implementer", Some("src/one")),
             hive_agent_session_id("project-a", "implementer", Some("src/two"))

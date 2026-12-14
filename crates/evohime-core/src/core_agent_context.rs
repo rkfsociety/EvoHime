@@ -1765,10 +1765,7 @@ impl ToolAgent {
                         if !cooldown.is_zero() {
                             tokio::time::sleep(cooldown).await;
                             rate_limit_attempt = rate_limit_attempt.saturating_add(1);
-                            if rate_limit_attempt
-                                % config.retry_max.saturating_add(1).max(1)
-                                == 0
-                            {
+                            if rate_limit_attempt % config.retry_max.saturating_add(1).max(1) == 0 {
                                 attempt = 0;
                             }
                             continue;
