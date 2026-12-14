@@ -85,6 +85,8 @@ def metrics(run, jobs):
         "attempt": run["run_attempt"],
         "seconds": seconds(run["run_started_at"], max(row["end"] for row in rows)),
         "runner": sum(row["seconds"] for row in rows),
+        "queue_total": sum(row["wait"] for row in rows),
+        "queue_max": max(row["wait"] for row in rows),
         "jobs": rows,
     }
 
@@ -232,6 +234,11 @@ def render(report, url):
             f"Дочерние задания отдельно — {duration(sum(r['runner'] for r in rows))}.",
             "",
         ]
+        lines += ["### Самое долгое ожидание runner", ""]
+        queued = sorted(((j["wait"], r["name"], j["name"]) for r in rows for j in r["jobs"]), reverse=True)
+        for elapsed, name, job in queued[:5]:
+            lines.append(f"- {duration(elapsed)} · {label(name)} · {label(job)}")
+        lines.append("")
         title = "Модуль"
     else:
         rows = report["jobs"]

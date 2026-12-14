@@ -73,12 +73,19 @@ class PerformanceTests(unittest.TestCase):
             b"02Z \x1b[92m   Compiling\x1b[0m demo v1.2.3\n"
         )
         self.assertEqual(
-            ci.rust_stats(raw), {"cache": "HIT", "bytes": 1234567, "compilations": 1, "conflict": False}
+            ci.rust_stats(raw), {"sccache": None, "cache": "HIT", "bytes": 1234567, "compilations": 1, "conflict": False}
         )
         self.assertEqual(ci.rust_stats(raw.replace(b"true", b"false"))["cache"], "PARTIAL")
         self.assertEqual(ci.rust_stats(b"00Z No cache found.")["cache"], "MISS")
         self.assertEqual(ci.rust_stats(b"")["cache"], "?")
         self.assertTrue(ci.rust_stats(b"Unable to reserve cache")["conflict"])
+
+    def test_sccache_counters_distinguish_missing_and_zero(self):
+        raw = b"00Z Compile requests 12\n01Z Cache hits 8\n02Z Cache misses 4\n03Z Cache errors 0\n"
+        self.assertEqual(ci.rust_stats(raw)["sccache"], {
+            "requests": 12, "hits": 8, "misses": 4, "errors": 0,
+        })
+        self.assertIsNone(ci.rust_stats(b"")["sccache"])
 
     def test_router_falls_back_to_jobs_without_artifact(self):
         run = dict(RUN, conclusion="success")

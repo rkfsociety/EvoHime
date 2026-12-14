@@ -17,6 +17,8 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout: scripts
+      - name: Проверить расчёт показателей
+        run: python3 scripts/test_ci_performance.py
       - name: Сводка сборки модуля
         env:
           GH_TOKEN: ${{ github.token }}
