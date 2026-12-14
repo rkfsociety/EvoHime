@@ -575,7 +575,8 @@ pub fn inspect_hive_city_blueprint(
     checkout_root: &Path,
     blueprint: &HiveCityBlueprint,
 ) -> Option<HiveCityBlueprintInventory> {
-    if validate_hive_city_blueprint_shape(blueprint).is_err() {
+    let blueprint = normalized_blueprint_paths(blueprint)?;
+    if validate_hive_city_blueprint_shape(&blueprint).is_err() {
         return None;
     }
     let root = fs::canonicalize(checkout_root).ok()?;
@@ -771,24 +772,59 @@ fn valid_blueprint_text(value: &str, limit: usize) -> bool {
         && !value.chars().any(char::is_control)
 }
 
+/// Normalizes an AI-authored blueprint path.
+///
+/// Cosmetic deviations from model output are tolerated: surrounding
+/// whitespace, Windows separators and trailing separators. Safety constraints
+/// stay strict: absolute paths, traversal (`..`), `.` segments (except the
+/// whole-repo `.`) and Windows drive or stream markers (`:`) are rejected.
 fn normalized_blueprint_path(raw: &str) -> Option<String> {
-    let path = raw.trim();
-    if path != raw {
+    let path = raw.trim().replace('\\', "/");
+    if path == "." {
+        return Some(path);
+    }
+    // A trailing separator is a common cosmetic deviation from model output;
+    // leading separators and traversal stay rejected.
+    let path = path.trim_end_matches('/');
+    if path.is_empty() || path.starts_with('/') {
         return None;
     }
     if path == "." {
         return Some(path.to_owned());
     }
-    if path.is_empty()
-        || path.starts_with('/')
-        || path.contains('\\')
-        || path
-            .split('/')
-            .any(|part| part.is_empty() || part == "." || part == "..")
-    {
-        return None;
+    let mut normalized = String::with_capacity(path.len());
+    for (index, part) in path.split('/').enumerate() {
+        if part.is_empty() || part == "." || part == ".." || part.contains(':') {
+            return None;
+        }
+        if index > 0 {
+            normalized.push('/');
+        }
+        normalized.push_str(part);
     }
-    Some(path.to_owned())
+    (!normalized.is_empty()).then_some(normalized)
+}
+
+/// Returns a copy of the blueprint with every module, edge and worker-group
+/// path normalized the same way [`inspect_hive_city_blueprint`] normalizes
+/// them. Returns `None` when any path is invalid.
+pub fn normalized_blueprint_paths(blueprint: &HiveCityBlueprint) -> Option<HiveCityBlueprint> {
+    let mut blueprint = blueprint.clone();
+    for module in &mut blueprint.modules {
+        module.path = normalized_blueprint_path(&module.path)?;
+    }
+    for edge in &mut blueprint.edges {
+        edge.from = normalized_blueprint_path(&edge.from)?;
+        edge.to = normalized_blueprint_path(&edge.to)?;
+    }
+    for group in &mut blueprint.worker_groups {
+        let mut paths = Vec::with_capacity(group.module_paths.len());
+        for path in &group.module_paths {
+            paths.push(normalized_blueprint_path(path)?);
+        }
+        group.module_paths = paths;
+    }
+    Some(blueprint)
 }
 
 fn validate_blueprint_path(root: &Path, raw: &str) -> Option<String> {
@@ -3872,6 +3908,39 @@ desktop-bridge = { path = "crates/desktop-bridge" }
         let mut forged = blueprint;
         forged.modules[0].path = "../../outside".to_owned();
         assert!(inspect_hive_city_blueprint(root, &forged).is_none());
+    }
+
+    #[test]
+    fn architect_blueprint_tolerates_cosmetic_path_deviations() {
+        let tmp = tempfile::TempDir::new().expect("tempdir");
+        let root = tmp.path();
+        write_file(
+            &root.join("crates/api/Cargo.toml"),
+            "[package]\nname = \"api\"\nversion = \"0.1.0\"\n",
+        );
+        write_file(&root.join("crates/api/src/lib.rs"), "pub fn api() {}\n");
+        let summary = r#"Report <hive_city_blueprint>{"schema_version":2,"modules":[{"path":"crates/api/","name":"Контракт","kind":"protocol_core","sector_id":"platform","language":"rust"}],"sectors":[{"id":"platform","label":"Платформа","accent_hue":210}],"worker_groups":[{"role_id":"api_review","label":"Проверка API","objective":"Проверять контракты API","module_paths":["crates\\api"],"capacity":4}],"edges":[]}</hive_city_blueprint>"#;
+        let blueprint = parse_hive_city_blueprint(summary).expect("blueprint parses");
+        let inventory = inspect_hive_city_blueprint(root, &blueprint)
+            .expect("cosmetic path deviations are accepted");
+        assert_eq!(inventory.modules.len(), 1);
+        assert_eq!(inventory.modules[0].path, "crates/api");
+        assert!(inventory.modules[0].file_count > 0);
+
+        let normalized = normalized_blueprint_paths(&blueprint).expect("blueprint normalizes");
+        assert_eq!(normalized.modules[0].path, "crates/api");
+        assert_eq!(
+            normalized.worker_groups[0].module_paths,
+            vec!["crates/api".to_owned()]
+        );
+
+        // Safety constraints stay strict: traversal, absolute, drive and `./`
+        // paths are still rejected.
+        for bad in ["../outside", "/etc", "C:/tmp", "a/..", "./x", ""] {
+            let mut forged = blueprint.clone();
+            forged.modules[0].path = bad.to_owned();
+            assert!(normalized_blueprint_paths(&forged).is_none(), "{bad}");
+        }
     }
 
     #[test]

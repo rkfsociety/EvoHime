@@ -12,7 +12,8 @@ use evohime_hive_contract::honeycomb::{
 };
 
 use crate::city_map::{
-    fnv1a_128, inspect_hive_city_blueprint, HiveCityBlueprint, MAX_AI_WORKER_GROUP_CAPACITY,
+    fnv1a_128, inspect_hive_city_blueprint, normalized_blueprint_paths, HiveCityBlueprint,
+    MAX_AI_WORKER_GROUP_CAPACITY,
 };
 use crate::honeycomb_db::{HiveDatabase, HiveDbError};
 
@@ -1223,12 +1224,16 @@ impl HoneycombEngine {
             return Ok(changed);
         };
 
-        let Some(inventory) = inspect_hive_city_blueprint(checkout_path, design) else {
+        let Some(design) = normalized_blueprint_paths(design) else {
+            tracing::warn!(city_id = %city_id, "AI city blueprint references an invalid module path");
+            return Ok(false);
+        };
+        let Some(inventory) = inspect_hive_city_blueprint(checkout_path, &design) else {
             tracing::warn!(city_id = %city_id, "AI city blueprint is invalid or references an unsafe project path");
             return Ok(false);
         };
-        let bytes = serde_json::to_vec(&(design, &inventory, self.worker_sector_capacity_limit))?;
-        let blueprint_fingerprint = format!("{:032x}", fnv1a_128(&serde_json::to_vec(design)?));
+        let bytes = serde_json::to_vec(&(&design, &inventory, self.worker_sector_capacity_limit))?;
+        let blueprint_fingerprint = format!("{:032x}", fnv1a_128(&serde_json::to_vec(&design)?));
         let structure_hash = format!("{:032x}", fnv1a_128(&bytes));
         let blueprint_changed = self
             .last_blueprint_hashes

@@ -2437,6 +2437,12 @@ fn city_matches_survey_blueprint(
     blueprint: &HiveCityBlueprint,
     worker_capacity_limit: u16,
 ) -> bool {
+    // Compare against the same normalized paths the engine used to build
+    // the city, so cosmetic model-output deviations (trailing separators,
+    // Windows separators) do not fail the check.
+    let Some(blueprint) = evohime_hive::city_map::normalized_blueprint_paths(blueprint) else {
+        return false;
+    };
     if city.modules.len() != blueprint.modules.len()
         || city.edges.len() != blueprint.edges.len()
         || city.sectors.len() < blueprint.worker_groups.len()
