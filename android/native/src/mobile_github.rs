@@ -1,0 +1,266 @@
+//! Scoped user-token GitHub adapter. Model calls can read and propose; only
+//! the explicit Android review action can publish a commit.
+use super::mobile_network as net;
+use evohime_model_gateway::tools::{NativeToolCall, ToolSpec};
+use futures_util::StreamExt;
+use reqwest::{Method, Url};
+use serde_json::{json, Value};
+use std::net::IpAddr;
+
+const API: &str = "https://api.github.com/";
+const LIMIT: usize = 4*1024*1024;
+const MAX_FILES: usize = 5;
+const MAX_CONTENT: usize = 48*1024;
+
+pub(super) struct Account {
+    token: String,
+    pub(super) repository: String,
+    pub(super) branch: String,
+    login: String,
+    id: u64,
+}
+
+fn sha(s: &str) -> bool { s.len()==40 && s.bytes().all(|b| b.is_ascii_hexdigit()) }
+fn segment(s: &str, max: usize) -> bool {
+    !s.is_empty() && s.len()<=max && !matches!(s,"."|"..")
+        && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b,b'-'|b'_'|b'.'))
+}
+fn target(repository: &str, branch: &str) -> Result<(), &'static str> {
+    let (owner,repo)=repository.split_once('/').ok_or("github_invalid_repository")?;
+    if !segment(owner,39)||!segment(repo,100)||branch.len()>150||branch.contains("..")
+        || branch.split('/').any(|s| !segment(s,100)||s.starts_with('.')||s.ends_with('.')||s.ends_with(".lock")) {
+        return Err("github_invalid_scope");
+    }
+    Ok(())
+}
+fn token_valid(token: &str) -> bool {
+    token.len()>=20 && token.len()<=512 && token.bytes().all(|b| b.is_ascii_alphanumeric()||b==b'_')
+        && (token.starts_with("github_pat_")||token.starts_with("ghp_"))
+}
+fn string<'a>(v:&'a Value,k:&str)->Result<&'a str,&'static str>{
+    v.get(k).and_then(Value::as_str).ok_or("github_invalid_input")
+}
+impl Account {
+    pub(super) fn parse(token:String, scope:&str)->Result<Self,String>{
+        let v:Value=serde_json::from_str(scope).map_err(|_| "github_invalid_scope")?;
+        let repository=string(&v,"repository")?.to_owned();
+        let branch=string(&v,"branch")?.to_owned();
+        let login=string(&v,"login")?.to_owned();
+        let id=v["id"].as_u64().ok_or("github_invalid_account")?;
+        target(&repository,&branch)?;
+        if !token_valid(&token)||!segment(&login,39)||id==0{return Err("github_invalid_account".into());}
+        Ok(Self{token,repository,branch,login,id})
+    }
+}
+fn route(parts:&[&str])->Result<Url,&'static str>{
+    let mut url=Url::parse(API).map_err(|_| "github_invalid_url")?;
+    {let mut p=url.path_segments_mut().map_err(|_| "github_invalid_url")?;p.pop_if_empty().extend(parts.iter().copied());}
+    Ok(url)
+}
+fn repo_route(account:&Account, suffix:&[&str])->Result<Url,&'static str>{
+    let (owner,repo)=account.repository.split_once('/').ok_or("github_invalid_repository")?;
+    let mut parts=vec!["repos",owner,repo];parts.extend_from_slice(suffix);route(&parts)
+}
+async fn request(token:&str, method:Method, url:Url, body:Option<Value>, raw:bool)->Result<String,&'static str>{
+    if url.host_str()!=Some("api.github.com")||!token_valid(token){return Err("github_invalid_account");}
+    let client=net::pinned_client(&url).await?;
+    let mut req=client.request(method,url).bearer_auth(token)
+        .header("Accept",if raw {"application/vnd.github.raw+json"}else{"application/vnd.github+json"})
+        .header("X-GitHub-Api-Version","2022-11-28");
+    if let Some(value)=body{req=req.json(&value);}
+    let res=req.send().await.map_err(|_| "github_network_error")?;
+    if !res.remote_addr().is_some_and(|a|matches!(a.ip(),IpAddr::V4(ip) if net::public_ipv4(ip))){return Err("github_peer_denied");}
+    match res.status().as_u16(){
+        200..=299=>{},401=>return Err("github_auth_failed"),403=>return Err("github_permission_or_rate_limit"),
+        404=>return Err("github_not_found"),409|422=>return Err("github_conflict_or_validation"),429=>return Err("github_rate_limit"),
+        _=>return Err("github_http_error")
+    }
+    if res.content_length().is_some_and(|n|n>LIMIT as u64){return Err("github_response_too_large");}
+    let mut bytes=Vec::new();let mut stream=res.bytes_stream();
+    while let Some(chunk)=stream.next().await{
+        let chunk=chunk.map_err(|_|"github_network_error")?;
+        if bytes.len().saturating_add(chunk.len())>LIMIT{return Err("github_response_too_large");}
+        bytes.extend_from_slice(&chunk);
+    }
+    String::from_utf8(bytes).map_err(|_|"github_non_text")
+}
+async fn get(account:&Account,url:Url)->Result<Value,&'static str>{
+    let text=request(&account.token,Method::GET,url,None,false).await?;
+    serde_json::from_str(&text).map_err(|_|"github_invalid_response")
+}
+async fn mutate(account:&Account,method:Method,url:Url,body:Value)->Result<Value,&'static str>{
+    let text=request(&account.token,method,url,Some(body),false).await?;
+    serde_json::from_str(&text).map_err(|_|"github_invalid_response")
+}
+async fn identity(token:&str)->Result<Value,&'static str>{
+    let text=request(token,Method::GET,route(&["user"])?,None,false).await?;
+    let v:Value=serde_json::from_str(&text).map_err(|_|"github_invalid_response")?;
+    if !segment(string(&v,"login")?,39)||v["id"].as_u64().unwrap_or(0)==0{return Err("github_invalid_account");}
+    Ok(v)
+}
+async fn head(account:&Account)->Result<String,&'static str>{
+    let mut parts=vec!["git","ref","heads"];parts.extend(account.branch.split('/'));
+    let v=get(account,repo_route(account,&parts)?).await?;
+    let value=string(&v["object"],"sha")?;
+    if !sha(value)||v["ref"]!=format!("refs/heads/{}",account.branch){return Err("github_invalid_response");}
+    Ok(value.to_owned())
+}
+pub(super) async fn verify(token:String,scope:&str)->Result<String,String>{
+    let v:Value=serde_json::from_str(scope).map_err(|_|"github_invalid_scope")?;
+    let repository=string(&v,"repository")?.to_owned();let branch=string(&v,"branch")?.to_owned();
+    target(&repository,&branch)?;
+    let user=identity(&token).await?;
+    let cfg=json!({"repository":repository,"branch":branch,"login":user["login"],"id":user["id"]});
+    let account=Account::parse(token,&cfg.to_string())?;
+    let _=head(&account).await?;
+    Ok(cfg.to_string())
+}
+pub(super) fn is_tool(name:&str)->bool{matches!(name,"github_account_read"|"github_propose_commit")}
+pub(super) fn specs()->Vec<ToolSpec>{
+    vec![
+        ToolSpec::function("github_account_read","Read the user-selected GitHub repo/branch. Use repo to obtain base_sha; file returns text at that head.",json!({"type":"object","properties":{"operation":{"type":"string","enum":["repo","directory","file","commits","issues","pulls"]},"path":{"type":"string"}},"required":["operation"],"additionalProperties":false})),
+        ToolSpec::function("github_propose_commit","Prepare a review-only commit of up to five complete UTF-8 files. Never publishes. Use base_sha from github_account_read. For deletion set delete=true instead of content.",json!({"type":"object","properties":{"base_sha":{"type":"string"},"message":{"type":"string"},"files":{"type":"array","maxItems":5,"items":{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"},"delete":{"type":"boolean"}},"required":["path"],"additionalProperties":false}}},"required":["base_sha","message","files"],"additionalProperties":false})),
+    ]
+}
+fn valid_path(path:&str)->bool{
+    !path.is_empty()&&path.len()<=512&&path.split('/').all(|s|!s.is_empty()&&!matches!(s,"."|".."|".git")&&!s.contains(['\\','\0','%'])&&!s.chars().any(char::is_control))
+}
+fn normalize_plan(input:&Value)->Result<Value,&'static str>{
+    let base=string(input,"base_sha")?;
+    let message=string(input,"message")?;
+    if !sha(base)||message.trim().is_empty()||message.len()>500||message.chars().any(|c|c.is_control()&&c!='\n'){return Err("github_invalid_plan");}
+    let files=input["files"].as_array().ok_or("github_invalid_plan")?;
+    if files.is_empty()||files.len()>MAX_FILES{return Err("github_invalid_plan");}
+    let mut total=0usize;let mut rows=Vec::new();let mut seen=std::collections::HashSet::new();
+    for file in files{
+        let path=string(file,"path")?;
+        if !valid_path(path)||!seen.insert(path){return Err("github_invalid_path");}
+        if file.get("delete").is_some_and(|v|!v.is_boolean()){return Err("github_invalid_plan");}
+        let delete=file["delete"].as_bool().unwrap_or(false);
+        if delete{
+            if file.get("content").is_some(){return Err("github_invalid_plan");}
+            rows.push(json!({"path":path,"delete":true}));
+        }else{
+            let content=string(file,"content")?;
+            total=total.saturating_add(content.len());
+            if total>MAX_CONTENT||content.contains('\0'){return Err("github_plan_too_large");}
+            rows.push(json!({"path":path,"content":content,"delete":false}));
+        }
+    }
+    // Reject overlapping file and directory replacements.
+    for a in &seen{for b in &seen{if a!=b&&b.starts_with(&format!("{a}/")){return Err("github_invalid_path");}}}
+    Ok(json!({"base_sha":base,"message":message,"files":rows}))
+}
+async fn read(account:&Account,input:&Value)->Result<Value,&'static str>{
+    let operation=string(input,"operation")?;
+    let base=head(account).await?;
+    let args=json!({"repository":account.repository,"operation":operation,"path":input.get("path").and_then(Value::as_str).unwrap_or(""),"ref":base});
+    let (url,op)=net::github_url(&args)?;
+    let source=url.as_str().to_owned();
+    let raw=op=="file";
+    let text=request(&account.token,Method::GET,url,None,raw).await?;
+    let mut output=if raw{
+        if text.chars().any(|c|c.is_control()&&!matches!(c,'\n'|'\r'|'\t')){return Err("github_non_text");}
+        let truncated=text.chars().count()>8000;
+        json!({"text":net::short(&text,8000),"truncated":truncated})
+    }else{
+        let value:Value=serde_json::from_str(&text).map_err(|_|"github_invalid_response")?;
+        net::github_project(&value,op)?
+    };
+    output["base_sha"]=json!(base);output["source"]=json!(source);Ok(output)
+}
+pub(super) async fn execute(account:&Account,call:&NativeToolCall,proposal:&mut Option<Value>)->Result<String,&'static str>{
+    if call.arguments.len()>MAX_CONTENT+8192{return Err("github_plan_too_large");}
+    let input:Value=serde_json::from_str(&call.arguments).map_err(|_|"github_invalid_input")?;
+    let output=match call.name.as_str(){
+        "github_account_read"=>read(account,&input).await?,
+        "github_propose_commit"=>{
+            if proposal.is_some(){return Err("github_one_proposal_per_turn");}
+            let mut plan=normalize_plan(&input)?;
+            if head(account).await?!=string(&plan,"base_sha")?{return Err("github_head_changed");}
+            plan["repository"]=json!(account.repository);plan["branch"]=json!(account.branch);plan["login"]=json!(account.login);plan["account_id"]=json!(account.id);
+            let result=json!({"status":"awaiting_user_review","files":plan["files"].as_array().map(Vec::len).unwrap_or(0)});
+            *proposal=Some(plan);result
+        },
+        _=>return Err("tool_not_allowed")
+    };
+    Ok(json!({"ok":true,"output":output}).to_string())
+}
+
+pub(super) async fn publish(account:&Account,raw:&str)->Result<String,String>{
+    if raw.len()>MAX_CONTENT*6+16384{return Err("github_plan_too_large".into());}
+    let value:Value=serde_json::from_str(raw).map_err(|_|"github_invalid_plan")?;
+    if value["repository"]!=account.repository||value["branch"]!=account.branch||value["login"]!=account.login||value["account_id"]!=account.id{return Err("github_scope_changed".into());}
+    let plan=normalize_plan(&value)?;
+    let user=identity(&account.token).await?;
+    if user["id"]!=account.id||user["login"]!=account.login{return Err("github_account_changed".into());}
+    let base=string(&plan,"base_sha")?;
+    if head(account).await?!=base{return Err("github_head_changed".into());}
+    let commit=get(account,repo_route(account,&["git","commits",base])?).await?;
+    let base_tree=string(&commit["tree"],"sha")?;
+    if !sha(base_tree){return Err("github_invalid_response".into());}
+    let mut url=repo_route(account,&["git","trees",base_tree])?;url.query_pairs_mut().append_pair("recursive","1");
+    let existing=get(account,url).await?;
+    if existing["truncated"]!=false{return Err("github_tree_truncated".into());}
+    let old=existing["tree"].as_array().ok_or("github_invalid_response")?;
+    let files=plan["files"].as_array().ok_or("github_invalid_plan")?;
+    let mut entries=Vec::new();
+    for file in files{
+        let path=string(file,"path")?;
+        let previous=old.iter().find(|e|e["path"]==path);
+        // Reject symlinks, submodules, directories and ancestor file conflicts.
+        if old.iter().any(|e|e["path"].as_str().is_some_and(|p|path.starts_with(&format!("{p}/")))&&e["type"]!="tree"){
+            return Err("github_path_conflict".into());
+        }
+        let mode=if let Some(entry)=previous{
+            let mode=string(entry,"mode")?;
+            if entry["type"]!="blob"||!matches!(mode,"100644"|"100755"){return Err("github_unsupported_file_type".into());}
+            mode
+        }else{"100644"};
+        if file["delete"]==true{
+            if previous.is_none(){return Err("github_file_missing".into());}
+            entries.push(json!({"path":path,"mode":mode,"type":"blob","sha":null}));
+        }else{
+            entries.push(json!({"path":path,"mode":mode,"type":"blob","content":string(file,"content")?}));
+        }
+    }
+    let tree=mutate(account,Method::POST,repo_route(account,&["git","trees"])?,json!({"base_tree":base_tree,"tree":entries})).await?;
+    let tree_sha=string(&tree,"sha")?;
+    if !sha(tree_sha)||tree_sha==base_tree{return Err("github_no_changes".into());}
+    // Omitting author/committer uses GitHub's authenticated-user attribution.
+    let created=mutate(account,Method::POST,repo_route(account,&["git","commits"])?,json!({"message":plan["message"],"tree":tree_sha,"parents":[base]})).await?;
+    let commit_sha=string(&created,"sha")?;
+    if !sha(commit_sha){return Err("github_invalid_response".into());}
+    if head(account).await?!=base{return Err("github_head_changed".into());}
+    let mut parts=vec!["git","refs","heads"];parts.extend(account.branch.split('/'));
+    // Never force. A concurrent ordinary branch advance rejects this update.
+    let result=mutate(account,Method::PATCH,repo_route(account,&parts)?,json!({"sha":commit_sha,"force":false})).await;
+    // A transport failure may occur after GitHub applied the update. Verify
+    // instead of retrying a mutation or reporting success on speculation.
+    let actual=head(account).await.map_err(|_|format!("github_push_unconfirmed:{commit_sha}"))?;
+    if actual!=commit_sha{
+        return Err(match result{Ok(_)=>format!("github_push_unconfirmed:{commit_sha}"),Err(e)=>format!("{e}:{commit_sha}")});
+    }
+    Ok(json!({"sha":commit_sha,"url":format!("https://github.com/{}/commit/{commit_sha}",account.repository),"branch":account.branch}).to_string())
+}
+
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]fn rejects_unsafe_targets(){
+        assert!(target("owner/repo","main").is_ok());
+        assert!(target("owner/repo","feature/mobile").is_ok());
+        assert!(target("owner/repo","../main").is_err());
+        assert!(target("owner/repo/other","main").is_err());
+        assert!(!valid_path("../file"));assert!(!valid_path(".git/config"));
+        assert!(!valid_path("a/%2e%2e/b"));
+    }
+    #[test]fn proposal_is_bounded_and_normalized(){
+        let base="a".repeat(40);
+        let v=json!({"base_sha":base,"message":"Edit","files":[{"path":"src/a.rs","content":"new"},{"path":"old.txt","delete":true}]});
+        let p=normalize_plan(&v).unwrap();
+        assert_eq!(p["files"][0]["delete"],false);assert_eq!(p["files"][1]["delete"],true);
+        assert!(normalize_plan(&json!({"base_sha":"a".repeat(40),"message":"x","files":[{"path":"a","content":"1"},{"path":"a/b","content":"2"}]})).is_err());
+        assert!(normalize_plan(&json!({"base_sha":"a".repeat(40),"message":"x","files":[{"path":"a","content":"x".repeat(MAX_CONTENT+1)}]})).is_err());
+    }
+}

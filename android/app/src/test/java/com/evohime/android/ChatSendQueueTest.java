@@ -41,4 +41,22 @@ public class ChatSendQueueTest {
         assertTrue(q.offer(a));assertTrue(q.offer(b));
         assertTrue(q.begin().useMemory);q.complete(a);assertFalse(q.begin().useMemory);
     }
+    @Test public void toolsConsentIsCapturedPerQueuedMessage(){
+        ChatSendQueue q=new ChatSendQueue();
+        ChatSendQueue.Item a=new ChatSendQueue.Item("chat",RouterProvider.LITEROUTER,"model","a",ChatEffort.AUTO,false,true);
+        assertTrue(q.offer(a));assertTrue(q.offer(item("chat","b")));
+        assertTrue(q.begin().useTools);q.complete(a);assertFalse(q.begin().useTools);
+    }
+    @Test public void networkConsentIsIndependentAndCapturedPerTurn(){
+        ChatSendQueue q=new ChatSendQueue();
+        ChatSendQueue.Item a=new ChatSendQueue.Item("chat",RouterProvider.LITEROUTER,"model","a",ChatEffort.AUTO,false,false,true);
+        assertTrue(q.offer(a));assertTrue(q.offer(item("chat","b")));
+        assertTrue(q.begin().useNetwork);assertFalse(a.useTools);q.complete(a);assertFalse(q.begin().useNetwork);
+    }
+    @Test public void githubScopeIsFrozenPerTurn(){
+        ChatSendQueue q=new ChatSendQueue();
+        ChatSendQueue.Item a=new ChatSendQueue.Item("chat",RouterProvider.LITEROUTER,"model","a",ChatEffort.AUTO,false,false,false,"session-a");
+        assertTrue(q.offer(a));assertTrue(q.offer(item("chat","b")));
+        assertEquals("session-a",q.begin().githubSession);q.complete(a);assertEquals("",q.begin().githubSession);
+    }
 }

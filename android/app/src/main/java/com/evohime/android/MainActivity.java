@@ -27,6 +27,12 @@ public final class MainActivity extends Activity {
     private EditText memoryInput;
     private Button memoryAdd, memoryRefresh;
     private boolean memoryBusy, memoryLoaded;
+    private String githubSession="";
+    private boolean githubReview,githubAccountBusy;
+    private TextView githubStatus,githubLastResult;
+    private EditText githubToken,githubRepo,githubBranch;
+    private Button githubConnect,githubDisconnect;
+    private CheckBox githubEnabled;
     private ChatCatalog catalog;
     private TextView projectTitle, chatTitle, hiveProjects;
     private LinearLayout messages;
@@ -96,6 +102,8 @@ public final class MainActivity extends Activity {
     private static final String RELEASE_API="https://api.github.com/repos/rkfsociety/EvoHime/releases/tags/android-latest";
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        DiagnosticLog.initialize(getApplicationContext());
+        DiagnosticLog.record(DiagnosticLog.Event.APP_OPEN,android.os.Build.VERSION.SDK_INT);
         catalog=new ChatCatalog(getPreferences(0));
         android.content.SharedPreferences draftPrefs=getSharedPreferences("chat_drafts",MODE_PRIVATE);
         chatDrafts=new ChatDrafts(id->draftPrefs.getString(id,""),(id,value)->{
@@ -194,6 +202,7 @@ public final class MainActivity extends Activity {
             @Override public void onNothingSelected(AdapterView<?> parent){}
         });
         refreshFilteredModels();
+        buildGithubPanel(settingsContent);
         LinearLayout corePanel=section(settingsContent,"Ядро",8);
         status = new TextView(this); status.setTextColor(Color.WHITE); status.setTextSize(16);
         status.setText("Android " + BuildConfig.VERSION_NAME);
@@ -212,6 +221,16 @@ public final class MainActivity extends Activity {
         progress.setMax(100); progress.setVisibility(View.GONE); updatePanel.addView(progress);
         check.setOnClickListener(v -> checkUpdates());
         download.setOnClickListener(v -> { if (readyApk != null) installReady(); else if (asset != null) fetchApk(); });
+        LinearLayout diagnostics=section(settingsContent,"Диагностика",8);
+        Button export=action("Выгрузить логи");diagnostics.addView(export);
+        export.setOnClickListener(v->{
+            Intent intent=new Intent(Intent.ACTION_CREATE_DOCUMENT);
+            intent.addCategory(Intent.CATEGORY_OPENABLE);intent.setType("text/plain");
+            intent.putExtra(Intent.EXTRA_TITLE,"EvoHime-"+BuildConfig.VERSION_NAME+"-logs-"+System.currentTimeMillis()+".txt");
+            try{startActivityForResult(intent,DiagnosticLog.EXPORT_REQUEST);}
+            catch(android.content.ActivityNotFoundException e){Toast.makeText(this,"Нет приложения для сохранения файла",Toast.LENGTH_LONG).show();}
+        });
+        styleSection(diagnostics);stylePrimaryButton(export);
         styleSection(panel); styleSection(corePanel); styleSection(updatePanel);
         stylePrimaryButton(fetchModels);stylePrimaryButton(saveKey);stylePrimaryButton(check);
         LinearLayout nav=new LinearLayout(this);mainNavigation=nav;nav.setGravity(android.view.Gravity.CENTER);nav.setPadding(dp(SMALL_SPACE),dp(SMALL_SPACE),dp(SMALL_SPACE),dp(SMALL_SPACE));nav.setBackground(glass());
@@ -822,6 +841,7 @@ public final class MainActivity extends Activity {
         homeBusyState.setVisibility(chatBusy?View.VISIBLE:View.GONE);
     }
     private void showHome(){
+        if(githubReview)return;
         closeComposerMenu();
         if(!sendQueue.isEmpty())return;
         if(chatPane.getVisibility()==View.VISIBLE){
@@ -842,7 +862,7 @@ public final class MainActivity extends Activity {
     private void setChatBusy(boolean value){chatBusy=value;updateHomeAvailability();updateSendAvailability();}
     private void updateSendAvailability(){
         if(send==null||composer==null)return;
-        send.setEnabled(historyReady&&tlsVerifierReady&&!sendQueue.isFull()&&!composer.getText().toString().trim().isEmpty());
+        send.setEnabled(historyReady&&tlsVerifierReady&&!githubReview&&!sendQueue.isFull()&&!composer.getText().toString().trim().isEmpty());
     }
     private void scrollToLatest(){messageScroll.post(()->messageScroll.scrollTo(0,Math.max(0,messages.getHeight()-messageScroll.getHeight())));}
     private void askName(String title,java.util.function.Consumer<String> save){askName(title,"","Создать",save);}
@@ -853,7 +873,7 @@ public final class MainActivity extends Activity {
         dialog.setOnShowListener(d->dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{String value=name.getText().toString().trim();if(value.isEmpty()){name.setError("Введите название");return;}if(chatBusy)return;save.accept(value);dialog.dismiss();}));dialog.show();
     }
     private void refreshChat(){
-        if(!sendQueue.isEmpty())return;
+        if(githubReview||!sendQueue.isEmpty())return;
         updateChatTitles();firstUserPrompt="";historyReady=false;setChatBusy(true);
         messages.removeAllViews();emptyChat=null;chatStatus.setVisibility(View.VISIBLE);chatStatus.setText("Загрузка истории…");
         final String id=catalog.chatId();final int generation=++historyGeneration;
@@ -884,14 +904,14 @@ public final class MainActivity extends Activity {
     }
     private void submitChat(){
         String prompt=composer.getText().toString().trim();
-        if(prompt.isEmpty()||!historyReady||!tlsVerifierReady||sendQueue.isFull())return;
+        if(prompt.isEmpty()||!historyReady||!tlsVerifierReady||githubReview||sendQueue.isFull())return;
         if(prompt.getBytes(StandardCharsets.UTF_8).length>16000){composer.setError("Сообщение слишком длинное");return;}
         RouterProvider route=activeProvider;
         String model=getPreferences(0).getString(route.modelPref(),"");
         if(model.trim().isEmpty()||!ProviderSecret.isSaved(this,route)){
             composer.setError("Выберите модель и сохраните ключ в настройках");return;
         }
-        ChatSendQueue.Item item=new ChatSendQueue.Item(catalog.chatId(),route,model,prompt,reasoningEffort,getPreferences(0).getBoolean("use_local_memory",false));
+        ChatSendQueue.Item item=new ChatSendQueue.Item(catalog.chatId(),route,model,prompt,reasoningEffort,getPreferences(0).getBoolean("use_local_memory",false),getPreferences(0).getBoolean("use_local_tools",false),getPreferences(0).getBoolean("use_public_network",false),getPreferences(0).getBoolean("use_github_account",false)?githubSession:"");
         if(!sendQueue.offer(item))return;
         closeComposerMenu();
         if(emptyChat!=null){messages.removeView(emptyChat);emptyChat=null;}
@@ -901,14 +921,25 @@ public final class MainActivity extends Activity {
         setChatBusy(true);scrollToLatest();startNextMessage();
     }
     private void startNextMessage(){
+        if(githubReview)return;
         ChatSendQueue.Item item=sendQueue.begin();
         if(item==null){updateQueueUi();return;}
         setPendingLabel(item,"Ожидает ответа");updateQueueUi();
         new Thread(()->{
+            DiagnosticLog.record(DiagnosticLog.Event.CHAT_START,(item.useTools?1:0)|(item.useNetwork?2:0));
             String reply;
-            try{reply=NativeBridge.chat(ProviderSecret.load(this,item.provider),item.model,item.prompt,getFilesDir().getAbsolutePath(),item.turnId,item.chatId,item.provider.id,item.effort.id,item.useMemory);}
-            catch(Exception|LinkageError e){reply=null;}
-            final String result=reply;
+            try{
+                if(!item.githubSession.isEmpty()&&!getPreferences(0).getBoolean("use_github_account",false))throw new IllegalStateException("GitHub disabled");
+                GithubAccount account=item.githubSession.isEmpty()?null:GithubAccount.require(this,item.githubSession);
+                reply=NativeBridge.chat(ProviderSecret.load(this,item.provider),item.model,item.prompt,getFilesDir().getAbsolutePath(),item.turnId,item.chatId,item.provider.id,item.effort.id,item.useMemory,item.useTools,item.useNetwork,account==null?"":account.token,account==null?"":account.scope);
+            }catch(Exception|LinkageError e){reply=null;}
+            JSONObject proposal=null;
+            if(reply!=null&&reply.startsWith("OK_PLAN\n")){
+                try{JSONObject envelope=new JSONObject(reply.substring(8));proposal=envelope.getJSONObject("plan");reply="OK\n"+envelope.getString("text");}
+                catch(JSONException e){reply="ERR\nНе удалось прочитать предложение GitHub";proposal=null;}
+            }
+            DiagnosticLog.record(reply!=null&&reply.startsWith("OK\n")?DiagnosticLog.Event.CHAT_OK:DiagnosticLog.Event.CHAT_ERROR,0);
+            final String result=reply;final JSONObject review=proposal;
             runOnUiThread(()->{
                 if(isDestroyed())return;
                 if(result!=null&&result.startsWith("OK\n")){
@@ -922,7 +953,7 @@ public final class MainActivity extends Activity {
                     }
                     if(firstUserPrompt.isEmpty())firstUserPrompt=item.prompt;
                     maybeGenerateTitle(item,firstUserPrompt);
-                    startNextMessage();
+                    if(review!=null)reviewGithub(item,review);else startNextMessage();
                     // Never clear a newer draft or steal focus when a reply arrives.
                     if(follow)scrollToLatest();
                 }else{
@@ -944,9 +975,10 @@ public final class MainActivity extends Activity {
         bubble.setText(text);
     }
     private void updateQueueUi(){
-        int size=sendQueue.size();setChatBusy(size>0);
+        int size=sendQueue.size();setChatBusy(size>0||githubReview);
         cancelQueue.setVisibility(sendQueue.isPaused()?View.VISIBLE:View.GONE);
         if(sendQueue.isPaused())chatStatus.setText("Очередь на паузе · нажмите для повтора ("+size+")");
+        else if(githubReview)chatStatus.setText("GitHub: ожидается подтверждение или результат push");
         else if(size>0)chatStatus.setText("Ева готовит ответ…"+(size>1?" · В очереди: "+(size-1):"")+(sendQueue.isFull()?" · Лимит очереди":""));
         else if(historyReady)chatStatus.setText(tlsVerifierReady?"":tlsVerifierError);
         chatStatus.setVisibility(chatStatus.length()==0?View.GONE:View.VISIBLE);
@@ -985,7 +1017,7 @@ public final class MainActivity extends Activity {
         if(title.equals("Улей")){LinearLayout projects=section(content,"Проекты чатов",6);hiveProjects=label("Локальные проекты: "+catalog.projects().size(),15,0xffdbeafe);projects.addView(hiveProjects);Button open=action("Открыть проекты в Еве");projects.addView(open);open.setOnClickListener(v->selectPage(0));projects.addView(label("Проекты группируют диалоги. Автономные задачи Улья пока не подключены.",13,0xffa5b4cf));styleSection(projects);stylePrimaryButton(open);}
         if(title.equals("Улей")){hiveRows=vertical();content.addView(hiveRows);}
         if(title.equals("Агенты")){agentRows=vertical();content.addView(agentRows);}
-        if(title.equals("Модули")){moduleRows=vertical();content.addView(moduleRows);buildMemoryPanel(content);}
+        if(title.equals("Модули")){moduleRows=vertical();content.addView(moduleRows);buildToolsPanel(content);buildMemoryPanel(content);}
         return state;
     }
     private GradientDrawable rounded(int fill,int stroke,int radius){GradientDrawable d=new GradientDrawable();d.setColor(fill);d.setCornerRadius(dp(radius));d.setStroke(dp(1),stroke);return d;}
@@ -1022,7 +1054,7 @@ public final class MainActivity extends Activity {
         GradientDrawable bg=user?gradient(new int[]{0xff294c68,0xff403c75},0xff6986b4,18):glass();bubble.setBackground(bg);
         LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-2,-2);lp.gravity=user?android.view.Gravity.END:android.view.Gravity.START;lp.topMargin=dp(10);lp.leftMargin=user?dp(30):0;lp.rightMargin=user?0:dp(12);parent.addView(bubble,index,lp);return bubble;
     }
-    private void selectPage(int index){if(currentPage==0||index==0)showHome();currentPage=Math.max(0,Math.min(index,screens.size()-1));for(int i=0;i<screens.size();i++){screens.get(i).setVisibility(i==currentPage?View.VISIBLE:View.GONE);tabs.get(i).setTextColor(i==currentPage?0xffecf4ff:0xffa5b4cf);tabs.get(i).setSelected(i==currentPage);tabs.get(i).setBackground(i==currentPage?accent():null);}updateChatChrome();if(currentPage==3&&!memoryLoaded&&memoryRefresh!=null)refreshMemory();}
+    private void selectPage(int index){if(githubReview)return;if(currentPage==0||index==0)showHome();currentPage=Math.max(0,Math.min(index,screens.size()-1));for(int i=0;i<screens.size();i++){screens.get(i).setVisibility(i==currentPage?View.VISIBLE:View.GONE);tabs.get(i).setTextColor(i==currentPage?0xffecf4ff:0xffa5b4cf);tabs.get(i).setSelected(i==currentPage);tabs.get(i).setBackground(i==currentPage?accent():null);}updateChatChrome();if(currentPage==3&&!memoryLoaded&&memoryRefresh!=null)refreshMemory();}
     @Override protected void onResume(){
         super.onResume();coreMonitoring=true;ensureCore();
     }
@@ -1040,6 +1072,8 @@ public final class MainActivity extends Activity {
                 try{snapshot=NativeBridge.moduleRequest(getFilesDir().getAbsolutePath(),"snapshot","","");}
                 catch(LinkageError|RuntimeException ignored){}
             }
+            DiagnosticLog.record(CoreReport.state(result)==1?DiagnosticLog.Event.CORE_OK:DiagnosticLog.Event.CORE_ERROR,0);
+            if(CoreReport.state(result)==1)DiagnosticLog.record(snapshot!=null&&snapshot.startsWith("OK\n")?DiagnosticLog.Event.MODULE_OK:DiagnosticLog.Event.MODULE_ERROR,0);
             final String report=result, moduleSnapshot=snapshot;runOnUiThread(()->{
                 coreChanging=false;if(isDestroyed()||isFinishing())return;
                 int state=CoreReport.state(report);
@@ -1094,6 +1128,166 @@ public final class MainActivity extends Activity {
     }
     private void moduleCard(String title,String value,boolean ready){LinearLayout card=section(moduleRows,title,title.equals("SQLite")||title.equals("Память")?7:title.equals("Ядро")?8:1);TextView status=label("● "+value,14,ready?0xff80dfb4:0xffa5b4cf);card.addView(status);styleSection(card);}
 
+    private void buildGithubPanel(LinearLayout parent){
+        LinearLayout card=section(parent,"GitHub",10);
+        githubStatus=label("Не подключён",14,0xffa5b4cf);card.addView(githubStatus);
+        githubLastResult=label("",12,0xffa5b4cf);githubLastResult.setTextIsSelectable(true);card.addView(githubLastResult);
+        githubToken=new EditText(this);githubToken.setHint("Personal Access Token");
+        githubToken.setSingleLine(true);githubToken.setSaveEnabled(false);githubToken.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+        githubToken.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD|android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        card.addView(githubToken);
+        githubRepo=new EditText(this);githubRepo.setHint("owner/repository");githubRepo.setSingleLine(true);githubRepo.setSaveEnabled(false);card.addView(githubRepo);
+        githubBranch=new EditText(this);githubBranch.setHint("Ветка");githubBranch.setSingleLine(true);githubBranch.setSaveEnabled(false);githubBranch.setText("main");card.addView(githubBranch);
+        githubConnect=action("Подключить");card.addView(githubConnect);
+        Button create=action("Создать токен GitHub");card.addView(create);
+        create.setOnClickListener(v->{try{startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse("https://github.com/settings/personal-access-tokens/new")));}catch(android.content.ActivityNotFoundException ignored){}});
+        githubDisconnect=action("Отключить аккаунт");card.addView(githubDisconnect);
+        githubEnabled=new CheckBox(this);githubEnabled.setText("Разрешить Еве читать и предлагать правки");githubEnabled.setTextColor(0xffe6edff);card.addView(githubEnabled);
+        card.addView(label("Код может передаваться выбранной модели. Push требует проверки и подтверждения. В режиме аккаунта публичные сетевые инструменты отключены.",12,0xffa5b4cf));
+        githubEnabled.setOnCheckedChangeListener((button,checked)->getPreferences(0).edit().putBoolean("use_github_account",checked&&!githubSession.isEmpty()).apply());
+        githubConnect.setOnClickListener(v->connectGithub());
+        githubDisconnect.setOnClickListener(v->{
+            if(githubAccountBusy||githubReview||!sendQueue.isEmpty())return;
+            try{GithubAccount.disconnect(this);getPreferences(0).edit().putBoolean("use_github_account",false).remove("github_last_result").apply();renderGithubAccount();}
+            catch(Exception e){githubStatus.setText("Не удалось отключить аккаунт");}
+        });
+        styleSection(card);stylePrimaryButton(githubConnect);renderGithubAccount();
+    }
+    private void renderGithubAccount(){
+        githubSession="";boolean connected=false;
+        try{
+            GithubAccount account=GithubAccount.load(this);
+            if(account!=null){
+                JSONObject scope=new JSONObject(account.scope);githubSession=account.session;connected=true;
+                githubStatus.setText("@"+scope.getString("login")+" · "+scope.getString("repository")+" · "+scope.getString("branch"));
+                githubRepo.setText(scope.getString("repository"));githubBranch.setText(scope.getString("branch"));
+            }else githubStatus.setText("Не подключён");
+        }catch(Exception e){githubStatus.setText("Учётные данные недоступны");}
+        githubToken.setText("");githubToken.setVisibility(connected?View.GONE:View.VISIBLE);
+        githubRepo.setVisibility(connected?View.GONE:View.VISIBLE);githubBranch.setVisibility(connected?View.GONE:View.VISIBLE);
+        githubConnect.setVisibility(connected?View.GONE:View.VISIBLE);githubDisconnect.setVisibility(connected?View.VISIBLE:View.GONE);
+        githubEnabled.setEnabled(connected);githubEnabled.setChecked(connected&&getPreferences(0).getBoolean("use_github_account",false));
+        githubLastResult.setText(connected?getPreferences(0).getString("github_last_result",""):"");
+        githubLastResult.setVisibility(githubLastResult.length()==0?View.GONE:View.VISIBLE);
+    }
+    private void connectGithub(){
+        if(githubAccountBusy||githubReview||!sendQueue.isEmpty()||!tlsVerifierReady)return;
+        String token=githubToken.getText().toString().trim(),repository=githubRepo.getText().toString().trim(),branch=githubBranch.getText().toString().trim();
+        if(token.isEmpty()||repository.isEmpty()||branch.isEmpty()){githubStatus.setText("Укажите токен, репозиторий и ветку");return;}
+        final String scope;
+        try{scope=new JSONObject().put("repository",repository).put("branch",branch).toString();}
+        catch(JSONException e){return;}
+        githubAccountBusy=true;githubConnect.setEnabled(false);githubStatus.setText("Проверка GitHub…");
+        new Thread(()->{
+            String result;
+            try{
+                result=NativeBridge.githubAccountRequest(getFilesDir().getAbsolutePath(),"verify",token,scope,"");
+                if(result!=null&&result.startsWith("OK\n")){
+                    GithubAccount.save(this,token,new JSONObject(result.substring(3)));
+                    getPreferences(0).edit().putBoolean("use_github_account",false).remove("github_last_result").commit();
+                }
+            }catch(Exception|LinkageError e){result=null;}
+            final String response=result;
+            runOnUiThread(()->{
+                githubAccountBusy=false;if(isDestroyed())return;githubConnect.setEnabled(true);
+                if(response!=null&&response.startsWith("OK\n"))renderGithubAccount();
+                else githubStatus.setText(response!=null&&response.startsWith("ERR\n")?response.substring(4):"Не удалось подключиться");
+            });
+        }).start();
+    }
+    private void reviewGithub(ChatSendQueue.Item item,JSONObject plan){
+        if(item.githubSession.isEmpty()||!item.githubSession.equals(githubSession)){startNextMessage();return;}
+        githubReview=true;updateQueueUi();
+        try{
+            StringBuilder preview=new StringBuilder("Аккаунт: @").append(plan.getString("login"))
+                .append("\nРепозиторий: ").append(plan.getString("repository"))
+                .append("\nВетка: ").append(plan.getString("branch"))
+                .append("\nИсходный HEAD: ").append(plan.getString("base_sha"))
+                .append("\nCommit: ").append(plan.getString("message"));
+            JSONArray files=plan.getJSONArray("files");
+            for(int i=0;i<files.length();i++){
+                JSONObject file=files.getJSONObject(i);
+                preview.append("\n\n").append(file.getBoolean("delete")?"УДАЛЕНИЕ: ":"НОВОЕ СОДЕРЖИМОЕ: ").append(file.getString("path")).append("\n");
+                if(!file.getBoolean("delete"))preview.append(visibleReviewText(file.getString("content")));
+            }
+            TextView detail=label(visibleReviewText(preview.toString()),13,0xffe6edff);detail.setTypeface(android.graphics.Typeface.MONOSPACE);detail.setTextIsSelectable(true);detail.setPadding(dp(12),dp(8),dp(12),dp(8));
+            ScrollView scroll=new ScrollView(this);scroll.addView(detail);
+            new android.app.AlertDialog.Builder(this).setTitle("Проверить изменения GitHub").setView(scroll).setCancelable(false)
+                .setNegativeButton("Отменить",(dialog,which)->finishGithubReview("GitHub: отменено"))
+                .setPositiveButton("Commit и push",(dialog,which)->publishGithub(item,plan.toString())).show();
+        }catch(JSONException|RuntimeException e){finishGithubReview("GitHub: предложение недоступно");}
+    }
+    private static String visibleReviewText(String text){
+        StringBuilder safe=new StringBuilder(text.length());
+        for(int i=0;i<text.length();){
+            int cp=text.codePointAt(i);i+=Character.charCount(cp);
+            if((Character.isISOControl(cp)&&cp!='\n'&&cp!='\r'&&cp!='\t')||Character.getType(cp)==Character.FORMAT){
+                safe.append(String.format(java.util.Locale.ROOT,"[U+%04X]",cp));
+            }else safe.appendCodePoint(cp);
+        }
+        return safe.toString();
+    }
+    private void publishGithub(ChatSendQueue.Item item,String plan){
+        new Thread(()->{
+            String result;
+            try{
+                if(!getPreferences(0).getBoolean("use_github_account",false))throw new IllegalStateException();
+                GithubAccount account=GithubAccount.require(this,item.githubSession);
+                result=NativeBridge.githubAccountRequest(getFilesDir().getAbsolutePath(),"publish",account.token,account.scope,plan);
+            }catch(Exception|LinkageError e){result=null;}
+            final String response=result;
+            String message="GitHub: результат не подтверждён. Проверьте ветку перед повтором.";
+            if(response!=null&&response.startsWith("OK\n")){
+                try{JSONObject value=new JSONObject(response.substring(3));message="GitHub: commit и push выполнены\n"+value.getString("url");}catch(JSONException ignored){}
+            }else if(response!=null&&response.startsWith("ERR\n"))message="GitHub: "+response.substring(4)+"\nПроверьте ветку перед повтором.";
+            final String notice=message;
+            try{
+                GithubAccount.require(this,item.githubSession);
+                getPreferences(0).edit().putString("github_last_result",notice).commit();
+            }catch(Exception ignored){}
+            runOnUiThread(()->{
+                if(isDestroyed())return;
+                githubLastResult.setText(notice);githubLastResult.setVisibility(View.VISIBLE);
+                finishGithubReview(notice);
+            });
+        }).start();
+    }
+    private void finishGithubReview(String message){
+        githubReview=false;
+        if(!isDestroyed()){
+            if(chatPane.getVisibility()==View.VISIBLE)addBubble(messages,message,false);
+            Toast.makeText(this,message,Toast.LENGTH_LONG).show();
+            startNextMessage();
+        }
+    }
+    private void buildToolsPanel(LinearLayout parent){
+        LinearLayout card=section(parent,"Инструменты",10);
+        CheckBox use=new CheckBox(this);use.setText("Разрешить инструменты в новых сообщениях");
+        use.setTextColor(0xffe6edff);use.setTextSize(14);
+        use.setChecked(getPreferences(0).getBoolean("use_local_tools",false));
+        use.setOnCheckedChangeListener((button,checked)->getPreferences(0).edit().putBoolean("use_local_tools",checked).apply());
+        card.addView(use);
+        card.addView(label("JSON · Base64 · SHA-256/512 · UUID · регистр текста",13,0xffa5b4cf));
+        CheckBox network=new CheckBox(this);network.setText("Интернет и GitHub");network.setTextColor(0xffe6edff);network.setTextSize(14);
+        network.setChecked(getPreferences(0).getBoolean("use_public_network",false));
+        network.setOnCheckedChangeListener((button,checked)->getPreferences(0).edit().putBoolean("use_public_network",checked).apply());
+        card.addView(network);
+        card.addView(label("Публичный поиск и чтение. Запросы передаются поисковому сервису и сайтам. Без доступа к аккаунту GitHub.",12,0xffa5b4cf));
+        styleSection(card);
+    }
+    @Override protected void onActivityResult(int requestCode,int resultCode,Intent data){
+        super.onActivityResult(requestCode,resultCode,data);
+        if(requestCode!=DiagnosticLog.EXPORT_REQUEST||resultCode!=RESULT_OK||data==null||data.getData()==null)return;
+        final Uri target=data.getData();
+        new Thread(()->{
+            boolean ok=false;
+            try(OutputStream output=getContentResolver().openOutputStream(target,"w")){
+                if(output!=null){DiagnosticLog.export(getFilesDir(),output);ok=true;}
+            }catch(IOException|RuntimeException ignored){}
+            final boolean saved=ok;
+            runOnUiThread(()->{if(!isDestroyed())Toast.makeText(this,saved?"Логи сохранены":"Не удалось сохранить логи",Toast.LENGTH_LONG).show();});
+        }).start();
+    }
     private void buildMemoryPanel(LinearLayout parent){
         LinearLayout card=section(parent,"Заметки памяти",7);
         CheckBox use=new CheckBox(this);
@@ -1138,6 +1332,7 @@ public final class MainActivity extends Activity {
             String reply;
             try{reply=NativeBridge.moduleRequest(getFilesDir().getAbsolutePath(),action,id,content);}
             catch(LinkageError|RuntimeException e){reply=null;}
+            DiagnosticLog.record(reply!=null&&reply.startsWith("OK\n")?DiagnosticLog.Event.MEMORY_OK:DiagnosticLog.Event.MEMORY_ERROR,0);
             final String response=reply;
             runOnUiThread(()->{
                 if(isDestroyed()||isFinishing())return;
@@ -1200,7 +1395,7 @@ public final class MainActivity extends Activity {
     private void checkUpdates() {
         if(busy)return;
         busy=true;check.setEnabled(false);download.setEnabled(false);asset=null;readyApk=null;download.setText("Скачать APK");
-        status.setText("Проверка GitHub…");
+        DiagnosticLog.record(DiagnosticLog.Event.UPDATE_CHECK,0);status.setText("Проверка GitHub…");
         new Thread(()->{
             AndroidUpdate candidate=null;String message;
             try{
@@ -1208,7 +1403,7 @@ public final class MainActivity extends Activity {
                 if(metadata.isNewerThan(BuildConfig.VERSION_NAME)){
                     candidate=metadata;message="Доступно обновление: "+metadata.version;
                 }else message="Обновлений нет";
-            }catch(Exception e){message="Ошибка проверки: "+e.getMessage();}
+            }catch(Exception e){DiagnosticLog.record(DiagnosticLog.Event.UPDATE_CHECK_ERROR,0);message="Ошибка проверки: "+e.getMessage();}
             final AndroidUpdate result=candidate;final String text=message;
             runOnUiThread(()->{
                 if(isFinishing()||isDestroyed())return;
@@ -1255,8 +1450,11 @@ public final class MainActivity extends Activity {
         long total=0;int last=-1;
         try{
             int code=conn.getResponseCode();
+            DiagnosticLog.record(DiagnosticLog.Event.APK_HTTP,code);
             if(code!=200)throw new IOException("HTTP "+code);
             long length=conn.getContentLengthLong();
+            DiagnosticLog.record(DiagnosticLog.Event.APK_EXPECTED_BYTES,candidate.size);
+            DiagnosticLog.record(DiagnosticLog.Event.APK_CONTENT_LENGTH,length);
             if(length>=0&&length!=candidate.size)throw new IOException("Размер APK не совпадает с метаданными");
             try(InputStream in=conn.getInputStream();FileOutputStream out=new FileOutputStream(file)){
                 byte[] buf=new byte[65536];int n;
@@ -1272,6 +1470,7 @@ public final class MainActivity extends Activity {
             }
         }finally{conn.disconnect();}
         StringBuilder hex=new StringBuilder();for(byte b:sha.digest())hex.append(String.format(java.util.Locale.ROOT,"%02x",b&255));
+        DiagnosticLog.record(DiagnosticLog.Event.APK_RECEIVED_BYTES,total);
         candidate.verifyDownload(total,hex.toString());
         verifyApk(file,candidate.version);
     }
@@ -1294,8 +1493,10 @@ public final class MainActivity extends Activity {
                     runOnUiThread(()->{if(!isDestroyed()){progress.setProgress(0);status.setText("Загрузка APK · попытка "+number+" из 3");}});
                     file=File.createTempFile("update-",".apk",getCacheDir());
                     downloadVerifiedApk(candidate,file,attempt);
+                    DiagnosticLog.record(DiagnosticLog.Event.APK_VERIFIED,attempt+1);
                     last=null;break;
                 }catch(Exception e){
+                    DiagnosticLog.record(DiagnosticLog.Event.APK_ERROR,DiagnosticLog.apkError(e));
                     last=e;if(file!=null)file.delete();file=null;
                     if(attempt<2){
                         runOnUiThread(()->{if(!isDestroyed())status.setText("Релиз изменился или загрузка прервалась. Обновляю данные…");});
@@ -1367,6 +1568,7 @@ public final class MainActivity extends Activity {
                 }
                 runOnUiThread(()->{busy=false; status.setText("Подтвердите установку Android."); check.setEnabled(true); download.setEnabled(true);});
             } catch(Exception e) {
+                DiagnosticLog.record(DiagnosticLog.Event.INSTALL_ERROR,0);
                 if(id>=0) try {installer.abandonSession(id);} catch(Exception ignored) {}
                 runOnUiThread(()->{busy=false; status.setText("Ошибка установки: "+e.getMessage()); check.setEnabled(true); download.setEnabled(true);});
             }

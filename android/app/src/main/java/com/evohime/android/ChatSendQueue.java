@@ -10,12 +10,22 @@ final class ChatSendQueue {
         final String chatId,model,prompt,turnId=UUID.randomUUID().toString();
         final RouterProvider provider;
         final ChatEffort effort;
-        final boolean useMemory;
+        final boolean useMemory,useTools,useNetwork;
+        final String githubSession;
         Item(String chatId,RouterProvider provider,String model,String prompt,ChatEffort effort){
             this(chatId,provider,model,prompt,effort,false);
         }
         Item(String chatId,RouterProvider provider,String model,String prompt,ChatEffort effort,boolean useMemory){
-            this.chatId=chatId;this.provider=provider;this.model=model;this.prompt=prompt;this.effort=effort;this.useMemory=useMemory;
+            this(chatId,provider,model,prompt,effort,useMemory,false);
+        }
+        Item(String chatId,RouterProvider provider,String model,String prompt,ChatEffort effort,boolean useMemory,boolean useTools){
+            this(chatId,provider,model,prompt,effort,useMemory,useTools,false);
+        }
+        Item(String chatId,RouterProvider provider,String model,String prompt,ChatEffort effort,boolean useMemory,boolean useTools,boolean useNetwork){
+            this(chatId,provider,model,prompt,effort,useMemory,useTools,useNetwork,"");
+        }
+        Item(String chatId,RouterProvider provider,String model,String prompt,ChatEffort effort,boolean useMemory,boolean useTools,boolean useNetwork,String githubSession){
+            this.chatId=chatId;this.provider=provider;this.model=model;this.prompt=prompt;this.effort=effort;this.useMemory=useMemory;this.useTools=useTools;this.useNetwork=useNetwork;this.githubSession=githubSession;
         }
     }
     private final ArrayDeque<Item> items=new ArrayDeque<>();

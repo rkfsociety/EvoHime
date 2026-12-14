@@ -3,6 +3,9 @@ use evohime_local_storage::{LocalDatabase, SCHEMA_VERSION};
 use jni::{objects::{JClass, JString}, sys::jstring, JNIEnv};
 use std::path::{Path, PathBuf};
 mod modules;
+mod mobile_tools;
+mod mobile_network;
+mod mobile_github;
 use evohime_core::{CoreVersion, EventJournal};
 use std::sync::Mutex;
 use evohime_hive::{honeycomb_db::{HiveDatabase, HIVE_DB_SCHEMA_VERSION}, honeycomb_engine::HoneycombEngine};
@@ -167,6 +170,41 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_moduleRequest(
     env.new_string(response).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut())
 }
 
+/// User-triggered GitHub account verification or explicitly reviewed publication.
+#[no_mangle]
+pub extern "system" fn Java_com_evohime_android_NativeBridge_githubAccountRequest(
+    mut env: JNIEnv, _class: JClass, root: JString, action: JString, token: JString, scope: JString, plan: JString,
+) -> jstring {
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<String, String> {
+        let root: String = env.get_string(&root).map_err(|_| "JNI error")?.into();
+        let action: String = env.get_string(&action).map_err(|_| "JNI error")?.into();
+        let token: String = env.get_string(&token).map_err(|_| "JNI error")?.into();
+        let scope: String = env.get_string(&scope).map_err(|_| "JNI error")?.into();
+        let plan: String = env.get_string(&plan).map_err(|_| "JNI error")?.into();
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|_| "Runtime unavailable")?;
+        let result = runtime.block_on(async {
+            tokio::time::timeout(std::time::Duration::from_secs(100), async {
+                match action.as_str() {
+                    "verify" => mobile_github::verify(token, &scope).await,
+                    "publish" => {
+                        let account = mobile_github::Account::parse(token, &scope)?;
+                        mobile_github::publish(&account, &plan).await
+                    },
+                    _ => Err("github_invalid_action".into()),
+                }
+            }).await.map_err(|_| "github_timeout_check_remote".to_owned())?
+        });
+        mobile_tools::diagnostic(Path::new(&root), if result.is_ok() { "github_account_ok" } else { "github_account_error" }, 0);
+        result
+    }));
+    let response = match result {
+        Ok(Ok(value)) => format!("OK\n{value}"),
+        Ok(Err(code)) => format!("ERR\n{code}"),
+        Err(_) => "ERR\ngithub_internal_error".to_owned(),
+    };
+    env.new_string(response).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut())
+}
+
 /// Initializes the Android system certificate verifier before network requests.
 #[cfg(target_os = "android")]
 #[no_mangle]
@@ -254,7 +292,7 @@ mod tests {
 
 #[no_mangle]
 pub extern "system" fn Java_com_evohime_android_NativeBridge_chat(
-    mut env: JNIEnv, _class: JClass, key: JString, model: JString, prompt: JString, root: JString, turn: JString, chat_id: JString, provider_id: JString, effort: JString, use_memory: jni::sys::jboolean,
+    mut env: JNIEnv, _class: JClass, key: JString, model: JString, prompt: JString, root: JString, turn: JString, chat_id: JString, provider_id: JString, effort: JString, use_memory: jni::sys::jboolean, use_tools: jni::sys::jboolean, use_network: jni::sys::jboolean, github_token: JString, github_scope: JString,
 ) -> jstring {
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<String, String> {
         use evohime_model_gateway::{config::LiteRouterConfig, providers::{ChatMessage, ChatRole, ChatRequestOptions, ModelProvider, ReasoningEffort, literouter::LiteRouterProvider}};
@@ -272,6 +310,11 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_chat(
         let reasoning_effort = ReasoningEffort::from_str_opt(&effort);
         if effort != "auto" && reasoning_effort.is_none() { return Err("Invalid reasoning effort".into()); }
         let options = ChatRequestOptions { reasoning_effort, ..Default::default() };
+        let github_token: String = env.get_string(&github_token).map_err(|_| "JNI GitHub error")?.into();
+        let github_scope: String = env.get_string(&github_scope).map_err(|_| "JNI GitHub error")?.into();
+        let account = if github_token.is_empty() && github_scope.is_empty() { None } else {
+            Some(mobile_github::Account::parse(github_token, &github_scope)?)
+        };
         if key.trim().is_empty() || model.trim().is_empty() || prompt.trim().is_empty() || prompt.len()>16000 {
             return Err("Заполните ключ, модель и сообщение".into());
         }
@@ -286,15 +329,28 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_chat(
                 }
             }
             messages.push(ChatMessage::text(ChatRole::User, prompt.clone()));
-            let response = tokio::time::timeout(std::time::Duration::from_secs(120), provider.chat_with_tools_with_options(Some(&model), &messages, &[], options)).await.map_err(|_| "Provider timeout")?.map_err(|_| "Provider request failed")?;
-            if response.content.trim().is_empty() { return Err("Модель вернула пустой ответ".into()); }
+            let (response, proposal) = tokio::time::timeout(
+                std::time::Duration::from_secs(120),
+                mobile_tools::complete(&provider, &model, messages, options, Path::new(&root), use_tools != jni::sys::JNI_FALSE, use_network != jni::sys::JNI_FALSE && account.is_none(), account.as_ref()),
+            ).await.map_err(|_| {
+                mobile_tools::diagnostic(Path::new(&root), "chat_timeout", 0);
+                "Provider timeout"
+            })??;
+            let mut text = response.content;
+            if proposal.is_some() {
+                text.push_str("\n\nGitHub: изменения подготовлены. Commit и push ещё не выполнены.");
+            }
+            if text.trim().is_empty() { return Err("Модель вернула пустой ответ".into()); }
             journal.accept_hive_agent_turn(&chat_id, "android-local", &turn, &prompt).await.map_err(|_| "Не удалось сохранить сообщение")?;
-            journal.append_hive_agent_result(&chat_id, "android-local", &turn, &response.content).await.map_err(|_| "Не удалось сохранить ответ")?;
-            Ok(response.content)
+            journal.append_hive_agent_result(&chat_id, "android-local", &turn, &text).await.map_err(|_| "Не удалось сохранить ответ")?;
+            if let Some(plan) = proposal {
+                return Ok(format!("OK_PLAN\n{}", serde_json::json!({"text":text,"plan":plan})));
+            }
+            Ok(format!("OK\n{text}"))
         })
     }));
     let value = match result {
-        Ok(Ok(text)) => format!("OK\n{text}"),
+        Ok(Ok(text)) => text,
         Ok(Err(error)) => format!("ERR\n{error}"),
         Err(_) => {
             CHAT_LOCK.clear_poison();
