@@ -37,13 +37,13 @@ public final class ModelTierFilterTest {
     @Test
     public void keyStateExplainsThatTheSavedValueIsNotShownAgain() {
         assertEquals(
-                "API-ключ сохранён в Android Keystore. Пустое поле не удаляет его.",
+                "API-ключ сохранён в Android Keystore.",
                 ProviderKeyStatus.label(true, false));
         assertEquals(
-                "Новый ключ введён, но ещё не сохранён. Нажмите «Сохранить ключ и модель».",
+                "Новый ключ введён, но ещё не сохранён. Нажмите «Сохранить ключ».",
                 ProviderKeyStatus.label(true, true));
         assertEquals(
-                "API-ключ не сохранён. Введите его и нажмите «Сохранить ключ и модель».",
+                "API-ключ не сохранён. Введите его и нажмите «Сохранить ключ».",
                 ProviderKeyStatus.label(false, false));
     }
 }

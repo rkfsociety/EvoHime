@@ -35,10 +35,12 @@ public final class MainActivity extends Activity {
     private final java.util.ArrayList<View> screens=new java.util.ArrayList<>();
     private final java.util.ArrayList<TextView> tabs=new java.util.ArrayList<>();
     private Button check, download;
-    private Switch coreSwitch;
     private TextView coreSummary, storageSummary, hiveSummary;
-    private boolean coreRunning, coreChanging, syncingCoreSwitch;
-    private EditText apiKeyInput, modelInput;
+    private boolean coreChanging, coreMonitoring;
+    private final android.os.Handler coreHandler=new android.os.Handler(android.os.Looper.getMainLooper());
+    private final Runnable coreCheck=()->ensureCore();
+    private EditText apiKeyInput;
+    private Button saveKey;
     private Spinner modelTierPicker, modelPicker, providerPicker;
     private RouterProvider activeProvider=RouterProvider.LITEROUTER;
     private Button changeKey;
@@ -122,27 +124,27 @@ public final class MainActivity extends Activity {
         });
         modelPicker.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){
             @Override public void onItemSelected(android.widget.AdapterView<?> parent,View view,int position,long id){
-                if(position<=0 || position>filteredModels.size())return;
+                if(!modelCatalogLoaded||position<=0||position>filteredModels.size()||parent.getSelectedItemPosition()!=position)return;
                 String selected=filteredModels.get(position-1);
-                if(modelInput==null||selected.equals(modelInput.getText().toString().trim()))return;
-                modelInput.setText(selected);
-                modelCatalogState.setText("Выбрана модель из API. Нажмите «Сохранить ключ и модель».");
+                if(!selected.equals(parent.getItemAtPosition(position)))return;
+                if(selected.equals(getPreferences(0).getString(activeProvider.modelPref(),"")))return;
+                getPreferences(0).edit().putString(activeProvider.modelPref(),selected).apply();
+                modelCatalogState.setText("Модель сохранена: "+selected);
             }
             @Override public void onNothingSelected(android.widget.AdapterView<?> parent){}
         });
-        modelInput=new EditText(this);modelInput.setHint("ID модели (можно ввести вручную)");modelInput.setSingleLine(true);modelInput.setText(getPreferences(0).getString(activeProvider.modelPref(),""));panel.addView(modelInput);
-        Button save=new Button(this);save.setText("Сохранить ключ и модель");panel.addView(save);
-        save.setOnClickListener(v->{try{
+        saveKey=new Button(this);saveKey.setText("Сохранить ключ");panel.addView(saveKey);renderProviderKeyState();
+        saveKey.setOnClickListener(v->{try{
             String enteredKey=apiKeyInput.getText().toString().trim();
-            if(!enteredKey.isEmpty())ProviderSecret.save(this,activeProvider,enteredKey);
-            getPreferences(0).edit().putString(activeProvider.modelPref(),modelInput.getText().toString().trim()).apply();
+            if(enteredKey.isEmpty()){apiKeyInput.setError("Введите API-ключ");return;}
+            ProviderSecret.save(this,activeProvider,enteredKey);
             providerKeySaved=ProviderSecret.isSaved(this,activeProvider);editingKey=false;apiKeyInput.setText("");renderProviderKeyState();
             if(!enteredKey.isEmpty()){
                 catalogRequests.keyChanged();modelCatalog.clear();routFreeModels.clear();modelCatalogLoaded=false;refreshFilteredModels();
                 modelCatalogState.setText("Обновляю список для сохранённого ключа…");
             }
             if(providerKeySaved&&!modelCatalogLoaded)loadModelCatalog();
-            String message=!enteredKey.isEmpty()?"API-ключ сохранён в Android Keystore.":providerKeySaved?"Модель сохранена. Сохранённый ключ оставлен без изменений.":"Модель сохранена. API-ключ пока не задан.";
+            String message="API-ключ сохранён в Android Keystore.";
             Toast.makeText(this,message,Toast.LENGTH_LONG).show();
         }catch(Exception e){Toast.makeText(this,"Не удалось сохранить настройки. Проверьте Android Keystore.",Toast.LENGTH_LONG).show();}});
         providerPicker.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){
@@ -157,14 +159,10 @@ public final class MainActivity extends Activity {
         coreSummary=label("●  Проверка состояния…",16,0xffa5b4cf); corePanel.addView(coreSummary);
         storageSummary=label("Хранилище: проверка…",14,0xffa5b4cf);corePanel.addView(storageSummary);
         hiveSummary=label("Улей: проверка…",14,0xffa5b4cf);corePanel.addView(hiveSummary);
-        coreSwitch=new Switch(this); coreSwitch.setText("Работа ядра");coreSwitch.setTextColor(0xfff1f5ff);coreSwitch.setTextSize(15);coreSwitch.setMinHeight(dp(48));corePanel.addView(coreSwitch);
-        coreSwitch.setThumbTintList(android.content.res.ColorStateList.valueOf(0xffe6edff));
-        coreSwitch.setTrackTintList(new android.content.res.ColorStateList(new int[][]{new int[]{android.R.attr.state_checked},new int[]{}},new int[]{0xff659ac2,0xff465472}));
+        corePanel.addView(label("Автоматический запуск и восстановление",13,0xffa5b4cf));
         Button details=new Button(this);details.setText("Технические сведения ▾");corePanel.addView(details);
         nativeStatus=label("",13,0xffa5b4cf);nativeStatus.setTextIsSelectable(true);nativeStatus.setVisibility(View.GONE);corePanel.addView(nativeStatus);
         details.setOnClickListener(v->{boolean open=nativeStatus.getVisibility()!=View.VISIBLE;nativeStatus.setVisibility(open?View.VISIBLE:View.GONE);details.setText(open?"Технические сведения ▴":"Технические сведения ▾");});
-        coreSwitch.setOnCheckedChangeListener((button,checked)->{if(!syncingCoreSwitch&&!coreChanging)changeCore(checked);});
-        changeCore(true);
         LinearLayout updatePanel=section(settingsContent,"Обновления"); updatePanel.addView(status);
         check = new Button(this); check.setText("Проверить обновления"); updatePanel.addView(check);
         download = new Button(this); download.setText("Скачать APK"); download.setEnabled(false); updatePanel.addView(download);
@@ -207,6 +205,7 @@ public final class MainActivity extends Activity {
         apiKeyInput.setVisibility(!providerKeySaved||editingKey?View.VISIBLE:View.GONE);
         changeKey.setVisibility(providerKeySaved?View.VISIBLE:View.GONE);
         changeKey.setText(editingKey?"Отмена замены":"Заменить ключ");
+        if(saveKey!=null)saveKey.setVisibility(!providerKeySaved||editingKey?View.VISIBLE:View.GONE);
         if(fetchModels!=null)fetchModels.setEnabled(providerKeySaved && !catalogRequests.busy());
     }
     private void switchProvider(RouterProvider next){
@@ -214,7 +213,7 @@ public final class MainActivity extends Activity {
         activeProvider=next;getPreferences(0).edit().putString("active_provider",next.id).apply();
         catalogRequests.keyChanged();modelCatalog.clear();routFreeModels.clear();modelCatalogLoaded=false;
         providerKeySaved=ProviderSecret.isSaved(this,next);editingKey=false;apiKeyInput.setText("");
-        modelInput.setText(getPreferences(0).getString(next.modelPref(),""));modelCatalogState.setText("");
+        modelCatalogState.setText("");
         renderProviderKeyState();refreshFilteredModels();if(providerKeySaved)loadModelCatalog();
     }
     private ArrayAdapter<String> modelPickerAdapter(String placeholder,List<String> models){
@@ -226,7 +225,7 @@ public final class MainActivity extends Activity {
         if(modelPicker==null || modelTierPicker==null)return;
         ModelTierFilter.Tier tier=modelTierPicker.getSelectedItemPosition()==1?ModelTierFilter.Tier.PAID:ModelTierFilter.Tier.FREE;
         filteredModels.clear();for(String id:modelCatalog)if(activeProvider.isFree(id,routFreeModels)==(tier==ModelTierFilter.Tier.FREE))filteredModels.add(id);
-        String current=modelInput==null?getPreferences(0).getString(activeProvider.modelPref(),""):modelInput.getText().toString().trim();
+        String current=getPreferences(0).getString(activeProvider.modelPref(),"");
         String placeholder=!modelCatalogLoaded?(catalogRequests.busy()?"Загрузка моделей…":providerKeySaved?"Ожидание списка моделей":"Сначала сохраните API-ключ"):filteredModels.isEmpty()?"В этой категории моделей нет":"Выберите модель из списка";
         modelPicker.setAdapter(modelPickerAdapter(placeholder,filteredModels));
         modelPicker.setEnabled(modelCatalogLoaded&&!filteredModels.isEmpty());
@@ -382,18 +381,27 @@ public final class MainActivity extends Activity {
     }
     private void addBubble(LinearLayout parent,String body,boolean user){TextView bubble=label(body,16,0xffe6edff);bubble.setTextIsSelectable(true);bubble.setPadding(dp(14),dp(10),dp(14),dp(10));GradientDrawable bg=glass();if(user)bg.setColor(0xff414969);bubble.setBackground(bg);LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-2,-2);lp.gravity=user?android.view.Gravity.END:android.view.Gravity.START;lp.topMargin=dp(8);lp.leftMargin=user?dp(30):0;lp.rightMargin=user?0:dp(30);parent.addView(bubble,lp);}
     private void selectPage(int index){currentPage=Math.max(0,Math.min(index,screens.size()-1));for(int i=0;i<screens.size();i++){screens.get(i).setVisibility(i==currentPage?View.VISIBLE:View.GONE);tabs.get(i).setTextColor(i==currentPage?0xffc4b5fd:0xffa5b4cf);tabs.get(i).setSelected(i==currentPage);tabs.get(i).setBackground(i==currentPage?rounded(0xff34465e,0xff607996,14):null);}}
-    private void changeCore(boolean start){
-        coreChanging=true;coreSwitch.setEnabled(false);coreSummary.setText(start?"●  Запуск ядра…":"●  Остановка ядра…");coreSummary.setTextColor(0xffa5b4cf);
-        new Thread(()->{String result;try{result=start?NativeBridge.probe(getFilesDir().getAbsolutePath()):NativeBridge.stop();}catch(LinkageError | RuntimeException e){result="Ошибка: "+e.getMessage();}final String report=result;runOnUiThread(()->{
-            if(isDestroyed()||isFinishing())return;
-            int state=CoreReport.state(report);
-            if(state>=0)coreRunning=state==1;
-            showReport(report==null?"Состояние недоступно":report);
-            coreSummary.setText(state==1?"●  Ядро работает":state==0?"●  Ядро остановлено":"●  Состояние не подтверждено");
-            coreSummary.setTextColor(state==1?0xff80dfb4:state==0?0xffa5b4cf:0xffffc38a);
-            storageSummary.setText(CoreReport.storage(report));hiveSummary.setText(CoreReport.hive(report));
-            syncingCoreSwitch=true;coreSwitch.setChecked(coreRunning);syncingCoreSwitch=false;coreChanging=false;coreSwitch.setEnabled(true);
-        });}).start();
+    @Override protected void onResume(){
+        super.onResume();coreMonitoring=true;ensureCore();
+    }
+    @Override protected void onPause(){
+        coreMonitoring=false;coreHandler.removeCallbacks(coreCheck);super.onPause();
+    }
+    private void ensureCore(){
+        if(!coreMonitoring||coreChanging||isDestroyed()||isFinishing())return;
+        coreChanging=true;
+        new Thread(()->{
+            String result;try{result=NativeBridge.probe(getFilesDir().getAbsolutePath());}catch(LinkageError | RuntimeException e){result="Ошибка: "+e.getMessage();}
+            final String report=result;runOnUiThread(()->{
+                coreChanging=false;if(isDestroyed()||isFinishing())return;
+                int state=CoreReport.state(report);
+                showReport(report==null?"Состояние недоступно":report);
+                coreSummary.setText(state==1?"●  Ядро работает":"●  Восстановление ядра…");
+                coreSummary.setTextColor(state==1?0xff80dfb4:0xffffc38a);
+                storageSummary.setText(CoreReport.storage(report));hiveSummary.setText(CoreReport.hive(report));
+                if(coreMonitoring){coreHandler.removeCallbacks(coreCheck);coreHandler.postDelayed(coreCheck,state==1?30000L:5000L);}
+            });
+        }).start();
     }
     private void showReport(String report){
         nativeStatus.setText(report);int state=CoreReport.state(report);
