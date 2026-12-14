@@ -27,4 +27,12 @@ public class ChatCatalogStateTest {
         assertTrue(item.archived);assertEquals("New",item.name);
         assertEquals("",ChatCatalog.chooseActiveId(Collections.singletonList(item),"other","a"));
     }
+    @org.junit.Test public void projectBindingSurvivesRename(){
+        ChatCatalog.Item item=new ChatCatalog.Item("p","Old","",false,"owner/repo","dev",123);
+        ChatCatalog.Item renamed=item.withName("New");
+        org.junit.Assert.assertEquals("owner/repo",renamed.repository);
+        org.junit.Assert.assertEquals("dev",renamed.branch);
+        org.junit.Assert.assertEquals(123L,renamed.githubAccountId);
+        org.junit.Assert.assertEquals("",new ChatCatalog.Item("local","Local","").repository);
+    }
 }

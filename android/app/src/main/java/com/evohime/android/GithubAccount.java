@@ -3,7 +3,7 @@ package com.evohime.android;
 import android.content.Context;
 import org.json.JSONObject;
 
-/** One explicitly selected repository/branch. Credentials share the existing Keystore adapter. */
+/** Account credentials are independent of project repository bindings. */
 final class GithubAccount {
     private static final String ALIAS="evohime.github.account", SLOT="github_account_v1";
     private static final Object REFRESH_LOCK=new Object();
@@ -19,6 +19,12 @@ final class GithubAccount {
         return new GithubAccount(data.getString("session"),new GithubDeviceLogin.Tokens(
             data.getString("token"),data.optString("refresh_token",""),data.optLong("expires_at",0),
             data.optLong("refresh_expires_at",0)),data.getJSONObject("scope").toString());
+    }
+    String scopeFor(String repository,String branch)throws Exception{
+        JSONObject identity=new JSONObject(scope);
+        JSONObject result=new JSONObject().put("login",identity.getString("login")).put("id",identity.getLong("id"));
+        if(!repository.isEmpty())result.put("repository",repository).put("branch",branch);
+        return result.toString();
     }
     static synchronized GithubAccount requireSession(Context context,String session) throws Exception {
         GithubAccount result=load(context);

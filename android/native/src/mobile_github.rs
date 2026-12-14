@@ -43,14 +43,28 @@ fn string<'a>(v:&'a Value,k:&str)->Result<&'a str,&'static str>{
 impl Account {
     pub(super) fn parse(token:String, scope:&str)->Result<Self,String>{
         let v:Value=serde_json::from_str(scope).map_err(|_| "github_invalid_scope")?;
-        let repository=string(&v,"repository")?.to_owned();
-        let branch=string(&v,"branch")?.to_owned();
+        let repository=v["repository"].as_str().unwrap_or("").to_owned();
+        let branch=v["branch"].as_str().unwrap_or("").to_owned();
         let login=string(&v,"login")?.to_owned();
         let id=v["id"].as_u64().ok_or("github_invalid_account")?;
-        target(&repository,&branch)?;
+        if !repository.is_empty(){target(&repository,&branch)?;}else if !branch.is_empty(){return Err("github_invalid_scope".into());}
         if !token_valid(&token)||!segment(&login,39)||id==0{return Err("github_invalid_account".into());}
         Ok(Self{token,repository,branch,login,id})
     }
+    fn with_target(&self, repository:&str, branch:&str)->Result<Self,&'static str>{
+        target(repository,branch)?;
+        Ok(Self{token:self.token.clone(),repository:repository.to_owned(),branch:branch.to_owned(),login:self.login.clone(),id:self.id})
+    }
+}
+async fn select_target(account:&Account,input:&Value)->Result<Account,&'static str>{
+    let repo=input["repository"].as_str().unwrap_or(&account.repository);
+    if repo.is_empty(){return Err("github_repository_required");}
+    let branch=input["branch"].as_str().filter(|s|!s.is_empty());
+    if let Some(branch)=branch{return account.with_target(repo,branch);}
+    if repo==account.repository&&!account.branch.is_empty(){return account.with_target(repo,&account.branch);}
+    let provisional=account.with_target(repo,"main")?;
+    let info=get(&provisional,repo_route(&provisional,&[])?).await?;
+    account.with_target(repo,string(&info,"default_branch")?)
 }
 fn route(parts:&[&str])->Result<Url,&'static str>{
     let mut url=Url::parse(API).map_err(|_| "github_invalid_url")?;
@@ -115,9 +129,14 @@ pub(super) async fn verify(token:String,scope:&str)->Result<String,String>{
     let _=head(&account).await?;
     Ok(cfg.to_string())
 }
-pub(super) async fn repositories(token:&str)->Result<String,String>{
+pub(super) async fn account_identity(token:&str)->Result<String,String>{
+    let user=identity(token).await?;
+    Ok(json!({"login":user["login"],"id":user["id"]}).to_string())
+}
+pub(super) async fn repositories(token:&str,page:u64)->Result<String,String>{
+    if !(1..=10000).contains(&page){return Err("github_invalid_page".into());}
     let mut url=route(&["user","repos"])?;
-    url.query_pairs_mut().append_pair("per_page","100").append_pair("sort","updated");
+    url.query_pairs_mut().append_pair("per_page","100").append_pair("sort","full_name").append_pair("direction","asc").append_pair("page",&page.to_string());
     let text=request(token,Method::GET,url,None,false).await?;
     let value:Value=serde_json::from_str(&text).map_err(|_|"github_invalid_response")?;
     let rows=value.as_array().ok_or("github_invalid_response")?;
@@ -126,15 +145,30 @@ pub(super) async fn repositories(token:&str)->Result<String,String>{
         if target(name,branch).is_err(){return None;}
         Some(json!({"repository":name,"branch":branch}))
     }).collect();
-    Ok(Value::Array(repos).to_string())
+    Ok(json!({"repositories":repos,"next_page":if rows.len()==100 {page+1}else{0}}).to_string())
 }
-pub(super) fn is_tool(name:&str)->bool{matches!(name,"github_account_read"|"github_propose_commit"|"gh_cli"|"git_cli")}
+pub(super) async fn create_repository(account:&Account,raw:&str)->Result<String,String>{
+    let input:Value=serde_json::from_str(raw).map_err(|_|"github_invalid_input")?;
+    let name=string(&input,"name")?;
+    if !segment(name,100){return Err("github_invalid_repository".into());}
+    let private=input["private"].as_bool().ok_or("github_invalid_input")?;
+    let user=identity(&account.token).await?;
+    if user["id"]!=account.id||user["login"]!=account.login{return Err("github_account_changed".into());}
+    let created=mutate(account,Method::POST,route(&["user","repos"])?,json!({"name":name,"private":private,"auto_init":true})).await?;
+    let repo=string(&created,"full_name")?;let branch=string(&created,"default_branch")?;
+    let selected=account.with_target(repo,branch)?;
+    if created["owner"]["id"]!=account.id||created["private"]!=private{return Err("github_create_unconfirmed".into());}
+    let _=head(&selected).await?;
+    Ok(json!({"repository":repo,"branch":branch}).to_string())
+}
+pub(super) fn is_tool(name:&str)->bool{matches!(name,"github_account_read"|"github_propose_commit"|"github_list_repositories"|"gh_cli"|"git_cli")}
 pub(super) fn specs()->Vec<ToolSpec>{
     vec![
-        ToolSpec::function("gh_cli","Scoped GitHub CLI-style operations: auth status, repo view, issue list, pr list. No shell or arbitrary API calls.",json!({"type":"object","properties":{"command":{"type":"string","enum":["auth status","repo view","issue list","pr list"]}},"required":["command"],"additionalProperties":false})),
-        ToolSpec::function("git_cli","Remote Git CLI-style operations: ls-remote, log, show (path), ls-tree (optional path). For commit/push use github_propose_commit, then user review.",json!({"type":"object","properties":{"command":{"type":"string","enum":["ls-remote","log","show","ls-tree"]},"path":{"type":"string"}},"required":["command"],"additionalProperties":false})),
-        ToolSpec::function("github_account_read","Read the user-selected GitHub repo/branch. Use repo to obtain base_sha; file returns text at that head.",json!({"type":"object","properties":{"operation":{"type":"string","enum":["repo","directory","file","commits","issues","pulls"]},"path":{"type":"string"}},"required":["operation"],"additionalProperties":false})),
-        ToolSpec::function("github_propose_commit","Prepare a review-only commit of up to five complete UTF-8 files. Never publishes. Use base_sha from github_account_read. For deletion set delete=true instead of content.",json!({"type":"object","properties":{"base_sha":{"type":"string"},"message":{"type":"string"},"files":{"type":"array","maxItems":5,"items":{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"},"delete":{"type":"boolean"}},"required":["path"],"additionalProperties":false}}},"required":["base_sha","message","files"],"additionalProperties":false})),
+        ToolSpec::function("github_list_repositories","List repositories accessible to the signed-in user; use next_page for additional results.",json!({"type":"object","properties":{"page":{"type":"integer","minimum":1}},"additionalProperties":false})),
+        ToolSpec::function("gh_cli","Scoped GitHub CLI-style operations: auth status, repo view, issue list, pr list. No shell or arbitrary API calls.",json!({"type":"object","properties":{"repository":{"type":"string"},"branch":{"type":"string"},"command":{"type":"string","enum":["auth status","repo view","issue list","pr list"]}},"required":["command"],"additionalProperties":false})),
+        ToolSpec::function("git_cli","Remote Git CLI-style operations: ls-remote, log, show (path), ls-tree (optional path). For commit/push use github_propose_commit, then user review.",json!({"type":"object","properties":{"repository":{"type":"string"},"branch":{"type":"string"},"command":{"type":"string","enum":["ls-remote","log","show","ls-tree"]},"path":{"type":"string"}},"required":["command"],"additionalProperties":false})),
+        ToolSpec::function("github_account_read","Read an accessible repository. Specify owner/repo, or omit to use the project default. Omit branch to use its default. Use repo to obtain base_sha.",json!({"type":"object","properties":{"repository":{"type":"string"},"branch":{"type":"string"},"operation":{"type":"string","enum":["repo","directory","file","commits","issues","pulls"]},"path":{"type":"string"}},"required":["operation"],"additionalProperties":false})),
+        ToolSpec::function("github_propose_commit","Prepare a review-only commit of up to five complete UTF-8 files. Never publishes. Use base_sha from github_account_read. For deletion set delete=true instead of content.",json!({"type":"object","properties":{"repository":{"type":"string"},"branch":{"type":"string"},"base_sha":{"type":"string"},"message":{"type":"string"},"files":{"type":"array","maxItems":5,"items":{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"},"delete":{"type":"boolean"}},"required":["path"],"additionalProperties":false}}},"required":["base_sha","message","files"],"additionalProperties":false})),
     ]
 }
 fn valid_path(path:&str)->bool{
@@ -182,7 +216,7 @@ async fn read(account:&Account,input:&Value)->Result<Value,&'static str>{
         let value:Value=serde_json::from_str(&text).map_err(|_|"github_invalid_response")?;
         net::github_project(&value,op)?
     };
-    output["base_sha"]=json!(base);output["source"]=json!(source);Ok(output)
+    output["base_sha"]=json!(base);output["source"]=json!(source);output["repository"]=json!(account.repository);output["branch"]=json!(account.branch);Ok(output)
 }
 fn cli_operation(tool:&str,command:&str)->Option<&'static str>{
     match (tool,command){
@@ -208,10 +242,14 @@ pub(super) async fn execute(account:&Account,call:&NativeToolCall,proposal:&mut 
     if call.arguments.len()>MAX_CONTENT+8192{return Err("github_plan_too_large");}
     let input:Value=serde_json::from_str(&call.arguments).map_err(|_|"github_invalid_input")?;
     let output=match call.name.as_str(){
-        "github_account_read"=>read(account,&input).await?,
-        "gh_cli"|"git_cli"=>cli(account,&call.name,&input).await?,
+        "github_list_repositories"=>serde_json::from_str(&repositories(&account.token,input["page"].as_u64().unwrap_or(1)).await.map_err(|_|"github_list_failed")?).map_err(|_|"github_invalid_response")?,
+        "github_account_read"=>read(&select_target(account,&input).await?,&input).await?,
+        "gh_cli" if input["command"]=="auth status"=>cli(account,&call.name,&input).await?,
+        "gh_cli"|"git_cli"=>cli(&select_target(account,&input).await?,&call.name,&input).await?,
         "github_propose_commit"=>{
             if proposal.is_some(){return Err("github_one_proposal_per_turn");}
+            let selected=select_target(account,&input).await?;
+            let account=&selected;
             let mut plan=normalize_plan(&input)?;
             if head(account).await?!=string(&plan,"base_sha")?{return Err("github_head_changed");}
             plan["repository"]=json!(account.repository);plan["branch"]=json!(account.branch);plan["login"]=json!(account.login);plan["account_id"]=json!(account.id);
@@ -226,7 +264,9 @@ pub(super) async fn execute(account:&Account,call:&NativeToolCall,proposal:&mut 
 pub(super) async fn publish(account:&Account,raw:&str)->Result<String,String>{
     if raw.len()>MAX_CONTENT*6+16384{return Err("github_plan_too_large".into());}
     let value:Value=serde_json::from_str(raw).map_err(|_|"github_invalid_plan")?;
-    if value["repository"]!=account.repository||value["branch"]!=account.branch||value["login"]!=account.login||value["account_id"]!=account.id{return Err("github_scope_changed".into());}
+    if value["login"]!=account.login||value["account_id"]!=account.id{return Err("github_scope_changed".into());}
+    let selected=account.with_target(string(&value,"repository")?,string(&value,"branch")?)?;
+    let account=&selected;
     let plan=normalize_plan(&value)?;
     let user=identity(&account.token).await?;
     if user["id"]!=account.id||user["login"]!=account.login{return Err("github_account_changed".into());}
@@ -291,6 +331,13 @@ mod tests{
         assert_eq!(cli_operation("gh_cli","auth token"),None);
         assert!(token_valid("gho_abcdefghijklmnopqrstuvwxyz123456"));
         assert!(token_valid("ghu_abcdefghijklmnopqrstuvwxyz123456"));
+    }
+    #[test]fn account_can_be_unbound_and_select_multiple_targets(){
+        let account=Account::parse("gho_abcdefghijklmnopqrstuvwxyz123456".to_owned(),r#"{"login":"owner","id":123}"#).unwrap();
+        assert!(account.repository.is_empty());
+        assert_eq!(account.with_target("owner/one","main").unwrap().repository,"owner/one");
+        assert_eq!(account.with_target("owner/two","dev").unwrap().id,123);
+        assert!(account.with_target("owner/../bad","main").is_err());
     }
     #[test]fn rejects_unsafe_targets(){
         assert!(target("owner/repo","main").is_ok());

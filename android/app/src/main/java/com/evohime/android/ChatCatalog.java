@@ -9,14 +9,18 @@ import java.util.UUID;
 /** UI labels, archive flags and selected IDs; conversation content remains in Rust storage. */
 final class ChatCatalog {
     static final class Item {
-        final String id,name,project;
+        final String id,name,project,repository,branch;
+        final long githubAccountId;
         final boolean archived;
         Item(String id,String name,String project){this(id,name,project,false);}
         Item(String id,String name,String project,boolean archived){
-            this.id=id;this.name=name;this.project=project;this.archived=archived;
+            this(id,name,project,archived,"","",0);
         }
-        Item withName(String name){return new Item(id,name,project,archived);}
-        Item withArchived(boolean value){return new Item(id,name,project,value);}
+        Item(String id,String name,String project,boolean archived,String repository,String branch,long githubAccountId){
+            this.id=id;this.name=name;this.project=project;this.archived=archived;this.repository=repository;this.branch=branch;this.githubAccountId=githubAccountId;
+        }
+        Item withName(String name){return new Item(id,name,project,archived,repository,branch,githubAccountId);}
+        Item withArchived(boolean value){return new Item(id,name,project,value,repository,branch,githubAccountId);}
     }
     private final SharedPreferences prefs;
     private final ArrayList<Item> projects=new ArrayList<>(),chats=new ArrayList<>();
@@ -28,8 +32,9 @@ final class ChatCatalog {
             JSONArray data=new JSONArray(prefs.getString("chat_projects","[]"));
             for(int i=0;i<data.length();i++){
                 JSONObject item=data.getJSONObject(i);String id=item.getString("id");
-                if(find(projects,id)==null)projects.add(new Item(id,item.getString("name"),""));
-                else if(id.equals("local"))replaceName(projects,id,item.getString("name"));
+                Item loaded=new Item(id,item.getString("name"),"",false,item.optString("repository",""),item.optString("branch",""),item.optLong("github_account_id",0));
+                if(find(projects,id)==null)projects.add(loaded);
+                else if(id.equals("local"))projects.set(0,loaded);
             }
             // An explicitly empty saved catalog is intentional: never recreate deleted chats.
             if(!prefs.contains("chat_catalog"))chats.add(new Item("android-eva-chat","Основной чат","local"));
@@ -72,7 +77,16 @@ final class ChatCatalog {
     String chatId(){return chatId;}
     void selectProject(String id){if(find(projects,id)==null)return;projectId=id;chatId=chooseActiveId(chats,id,chatId);persist();}
     void selectChat(String id){Item item=find(chats,id);if(item!=null&&!item.archived&&item.project.equals(projectId)){chatId=id;persist();}}
-    void addProject(String name){String id=UUID.randomUUID().toString();projects.add(new Item(id,name,""));projectId=id;addChat(id);}
+    Item activeProject(){return find(projects,projectId);}
+    void addProject(String name){addProject(name,"","",0);}
+    void addProject(String name,String repository,String branch,long accountId){
+        String id=UUID.randomUUID().toString();projects.add(new Item(id,name,"",false,repository,branch,accountId));projectId=id;addChat(id);
+    }
+    void bindProject(String id,String repository,String branch,long accountId){
+        for(int i=0;i<projects.size();i++){Item p=projects.get(i);if(p.id.equals(id)){
+            projects.set(i,new Item(p.id,p.name,"",false,repository,branch,accountId));persist();return;
+        }}
+    }
     void addChat(String project){if(find(projects,project)==null)return;projectId=project;chatId="android-chat-"+UUID.randomUUID();chats.add(new Item(chatId,"",projectId));persist();}
     void setArchived(String id,boolean value){
         for(int i=0;i<chats.size();i++){
@@ -92,7 +106,7 @@ final class ChatCatalog {
     void renameChat(String id,String name){if(replaceName(chats,id,name))persist();}
     private JSONArray encode(ArrayList<Item> items){
         JSONArray data=new JSONArray();
-        for(Item item:items){try{data.put(new JSONObject().put("id",item.id).put("name",item.name).put("project",item.project).put("archived",item.archived));}catch(JSONException e){throw new IllegalStateException(e);}}
+        for(Item item:items){try{data.put(new JSONObject().put("id",item.id).put("name",item.name).put("project",item.project).put("archived",item.archived).put("repository",item.repository).put("branch",item.branch).put("github_account_id",item.githubAccountId));}catch(JSONException e){throw new IllegalStateException(e);}}
         return data;
     }
     private void persist(){prefs.edit().putString("chat_projects",encode(projects).toString()).putString("chat_catalog",encode(chats).toString()).putString("active_project",projectId).putString("active_chat",chatId).apply();}
