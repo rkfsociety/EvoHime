@@ -29,6 +29,18 @@ public final class MainActivity extends Activity {
     private ScrollView messageScroll;
     private EditText composer;
     private Button composerProvider,composerModel,composerEffort;
+    private enum ComposerMenu { NONE, PROVIDER, MODEL, EFFORT }
+    private ComposerMenu openMenu=ComposerMenu.NONE;
+    private FrameLayout chatBody;
+    private LinearLayout composerMenuPanel,mainNavigation;
+    private TextView appHeading,appSubtitle,modelMenuStatus;
+    private EditText modelSearch;
+    private ListView modelMenuList;
+    private Button modelMenuRefresh;
+    private final ArrayList<Button> modelTierChips=new ArrayList<>();
+    private List<String> visibleMenuModels=Collections.emptyList();
+    private ModelTierFilter.MenuTier modelMenuTier=ModelTierFilter.MenuTier.FREE;
+    private boolean imeVisible;
     private ChatEffort reasoningEffort=ChatEffort.AUTO;
     private Button send;
     private ScrollView homeScroll;
@@ -98,16 +110,18 @@ public final class MainActivity extends Activity {
         layout.setOnApplyWindowInsetsListener((v, insets) -> {
             android.graphics.Insets bars = android.os.Build.VERSION.SDK_INT >= 30 ? insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.ime()) : android.graphics.Insets.of(insets.getSystemWindowInsetLeft(), insets.getSystemWindowInsetTop(), insets.getSystemWindowInsetRight(), insets.getSystemWindowInsetBottom());
             v.setPadding(p + bars.left, p + bars.top, p + bars.right, p + bars.bottom);
+            imeVisible=android.os.Build.VERSION.SDK_INT>=30&&insets.isVisible(WindowInsets.Type.ime());
+            updateChatChrome();
             return insets;
         });
         layout.setBackground(new AuroraBackground());
         layout.setClipChildren(false);layout.setClipToPadding(false);
         TextView title = new TextView(this);
         title.setText("EvoHime"); title.setTextSize(25); title.setTypeface(android.graphics.Typeface.create("sans-serif-medium",android.graphics.Typeface.NORMAL)); title.setTextColor(0xffe6f4ff);
-        layout.addView(title);
+        layout.addView(title);appHeading=title;
         TextView subtitle = new TextView(this);
         subtitle.setText("Локальный экземпляр"); subtitle.setTextColor(0xffa5b4cf); subtitle.setTextSize(12);
-        layout.addView(subtitle); subtitle.setPadding(0,dp(2),0,dp(8));
+        layout.addView(subtitle);appSubtitle=subtitle; subtitle.setPadding(0,dp(2),0,dp(8));
         pages=new LinearLayout(this); pages.setOrientation(LinearLayout.VERTICAL); layout.addView(pages,new LinearLayout.LayoutParams(-1,0,1));
         homeState=evaScreen();
         hiveState=screen("Улей","Локальные проекты","Диспетчеризация задач пока отключена.");
@@ -193,7 +207,7 @@ public final class MainActivity extends Activity {
         download.setOnClickListener(v -> { if (readyApk != null) installReady(); else if (asset != null) fetchApk(); });
         styleSection(panel); styleSection(corePanel); styleSection(updatePanel);
         stylePrimaryButton(fetchModels);stylePrimaryButton(saveKey);stylePrimaryButton(check);
-        LinearLayout nav=new LinearLayout(this); nav.setGravity(android.view.Gravity.CENTER); nav.setPadding(dp(4),dp(4),dp(4),dp(4)); nav.setBackground(glass());
+        LinearLayout nav=new LinearLayout(this);mainNavigation=nav; nav.setGravity(android.view.Gravity.CENTER); nav.setPadding(dp(4),dp(4),dp(4),dp(4)); nav.setBackground(glass());
         String[] names={"Ева","Улей","Агенты","Модули","Настройки"};
         for(int i=0;i<names.length;i++){final int index=i;TextView tab=label(names[i],11,0xffa5b4cf); tab.setCompoundDrawablesWithIntrinsicBounds(null,new NavIcon(i),null,null);tab.setCompoundDrawablePadding(dp(4));tab.setGravity(android.view.Gravity.CENTER);tab.setPadding(dp(1),dp(6),dp(1),dp(6)); tab.setMinHeight(dp(52));tab.setContentDescription(names[i]);tab.setOnClickListener(v->selectPage(index));tabs.add(tab);nav.addView(tab,new LinearLayout.LayoutParams(0,-2,1));}
         LinearLayout.LayoutParams navParams=new LinearLayout.LayoutParams(-1,-2); navParams.topMargin=dp(6); layout.addView(nav,navParams); selectPage(state==null?0:state.getInt("page",0)); setContentView(layout);
@@ -233,7 +247,10 @@ public final class MainActivity extends Activity {
         @Override public int getOpacity(){return android.graphics.PixelFormat.TRANSLUCENT;}
     }
     private int currentPage;
-    @Override public void onBackPressed(){if(currentPage!=0)selectPage(0);else if(chatPane.getVisibility()==View.VISIBLE)showHome();else super.onBackPressed();}
+    @Override public void onBackPressed(){
+        if(openMenu!=ComposerMenu.NONE){closeComposerMenu();return;}
+        if(currentPage!=0)selectPage(0);else if(chatPane.getVisibility()==View.VISIBLE)showHome();else super.onBackPressed();
+    }
     @Override protected void onSaveInstanceState(Bundle out){
         rememberDraft();super.onSaveInstanceState(out);out.putInt("page",currentPage);
         if(currentPage==0&&chatPane.getVisibility()==View.VISIBLE)out.putString("open_chat",catalog.chatId());
@@ -404,18 +421,28 @@ public final class MainActivity extends Activity {
         LinearLayout chatHeader=new LinearLayout(this);chatHeader.setGravity(android.view.Gravity.CENTER_VERTICAL);
         Button back=action("‹");back.setContentDescription("К проектам и чатам");chatHeader.addView(back,new LinearLayout.LayoutParams(dp(48),-2));
         LinearLayout titles=vertical();titles.setPadding(dp(12),0,0,0);projectTitle=label("",12,0xffa5b4cf);titles.addView(projectTitle);
-        chatTitle=heading("",19);titles.addView(chatTitle);chatHeader.addView(titles,new LinearLayout.LayoutParams(0,-2,1));
+        chatTitle=heading("",19);chatTitle.setMaxLines(2);chatTitle.setEllipsize(android.text.TextUtils.TruncateAt.END);titles.addView(chatTitle);chatHeader.addView(titles,new LinearLayout.LayoutParams(0,-2,1));
         Button reload=action("↻");reload.setContentDescription("Обновить историю чата");chatHeader.addView(reload,new LinearLayout.LayoutParams(dp(48),-2));
         reload.setOnClickListener(v->{if(!chatBusy&&sendQueue.isEmpty())refreshChat();});
         chatPane.addView(chatHeader);
-        back.setOnClickListener(v->{if(sendQueue.isEmpty())showHome();else Toast.makeText(this,"Дождитесь ответов или отмените очередь при ошибке",Toast.LENGTH_SHORT).show();});
-        messageScroll=new ScrollView(this);messageScroll.setFillViewport(true);messages=vertical();messages.setPadding(0,dp(6),0,dp(8));messageScroll.addView(messages);chatPane.addView(messageScroll,new LinearLayout.LayoutParams(-1,0,1));
+        back.setOnClickListener(v->{if(openMenu!=ComposerMenu.NONE){closeComposerMenu();return;}if(sendQueue.isEmpty())showHome();else Toast.makeText(this,"Дождитесь ответов или отмените очередь при ошибке",Toast.LENGTH_SHORT).show();});
+        chatBody=new FrameLayout(this);
+        chatPane.addView(chatBody,new LinearLayout.LayoutParams(-1,0,1));
+        messageScroll=new ScrollView(this);messageScroll.setFillViewport(true);messages=vertical();messages.setPadding(0,dp(6),0,dp(8));messageScroll.addView(messages);
+        chatBody.addView(messageScroll,new FrameLayout.LayoutParams(-1,-1));
+        composerMenuPanel=vertical();composerMenuPanel.setPadding(dp(10),dp(8),dp(10),dp(8));
+        composerMenuPanel.setBackground(gradient(new int[]{0xff26364e,0xff19233a,0xff292342},0xff657ca5,22));
+        composerMenuPanel.setElevation(dp(8));composerMenuPanel.setVisibility(View.GONE);
+        composerMenuPanel.setClickable(true);composerMenuPanel.setFocusableInTouchMode(true);
+        FrameLayout.LayoutParams menuParams=new FrameLayout.LayoutParams(-1,dp(320),android.view.Gravity.BOTTOM);
+        menuParams.bottomMargin=dp(6);chatBody.addView(composerMenuPanel,menuParams);
+        chatBody.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->resizeComposerMenu());
         LinearLayout queueStatusRow=new LinearLayout(this);queueStatusRow.setGravity(android.view.Gravity.CENTER_VERTICAL);
         chatStatus=label("",12,0xffa5b4cf);chatStatus.setPadding(0,dp(4),dp(6),dp(4));queueStatusRow.addView(chatStatus,new LinearLayout.LayoutParams(0,-2,1));
         cancelQueue=action("Отменить");cancelQueue.setVisibility(View.GONE);queueStatusRow.addView(cancelQueue);cancelQueue.setOnClickListener(v->confirmCancelQueue());chatPane.addView(queueStatusRow);
         LinearLayout composerPanel=vertical();composerPanel.setPadding(dp(6),dp(6),dp(6),dp(6));composerPanel.setBackground(glass());
         LinearLayout options=new LinearLayout(this);options.setGravity(android.view.Gravity.CENTER_VERTICAL);
-        composerProvider=composerOption(options,1f);composerModel=composerOption(options,1.65f);composerEffort=composerOption(options,1.15f);
+        composerProvider=composerOption(options,1f);composerModel=composerOption(options,1.85f);composerEffort=composerOption(options,1.10f);
         composerProvider.setOnClickListener(v->chooseComposerProvider());
         composerModel.setOnClickListener(v->chooseComposerModel());
         composerEffort.setOnClickListener(v->chooseComposerEffort());
@@ -425,6 +452,7 @@ public final class MainActivity extends Activity {
         composerPanel.addView(row,inputRowParams);chatPane.addView(composerPanel);
         composer=new EditText(this);composer.setHint("Сообщение Еве");composer.setMaxLines(5);composer.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE);composer.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEND);styleField(composer);
         composer.setSaveEnabled(false);
+        composer.setOnFocusChangeListener((v,focused)->{if(focused&&openMenu!=ComposerMenu.NONE)closeComposerMenu();});
         row.addView(composer,new LinearLayout.LayoutParams(0,-2,1));send=action("↑");stylePrimaryButton(send);send.setContentDescription("Отправить сообщение");LinearLayout.LayoutParams sendParams=new LinearLayout.LayoutParams(dp(48),-2);sendParams.leftMargin=dp(6);row.addView(send,sendParams);refreshComposerOptions();
         send.setEnabled(false);send.setOnClickListener(v->submitChat());
         chatStatus.setOnClickListener(v->{if(sendQueue.isPaused()){sendQueue.resume();startNextMessage();}else if(!historyReady&&!chatBusy)refreshChat();});
@@ -436,105 +464,203 @@ public final class MainActivity extends Activity {
         composer.setOnEditorActionListener((view,id,event)->{if(id==android.view.inputmethod.EditorInfo.IME_ACTION_SEND){submitChat();return true;}return false;});
         renderHome();return state;
     }
+    private void updateChatChrome(){
+        boolean chat=currentPage==0&&chatPane!=null&&chatPane.getVisibility()==View.VISIBLE;
+        if(appHeading!=null)appHeading.setVisibility(chat?View.GONE:View.VISIBLE);
+        if(appSubtitle!=null)appSubtitle.setVisibility(chat?View.GONE:View.VISIBLE);
+        if(mainNavigation!=null)mainNavigation.setVisibility(chat&&imeVisible?View.GONE:View.VISIBLE);
+    }
     private Button composerOption(LinearLayout parent,float weight){
         Button button=action("");button.setTextSize(12);button.setMaxLines(2);
-        button.setEllipsize(android.text.TextUtils.TruncateAt.END);button.setPadding(dp(5),dp(4),dp(5),dp(4));
+        button.setEllipsize(android.text.TextUtils.TruncateAt.END);
         LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,-2,weight);
         if(parent.getChildCount()>0)lp.leftMargin=dp(4);
         parent.addView(button,lp);return button;
     }
+    private void styleMenuChip(Button button,boolean selected){
+        button.setSelected(selected);
+        GradientDrawable surface=selected?accent():rounded(0xd91b2940,0xff435676,14);
+        button.setBackgroundTintList(null);
+        button.setBackground(new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x33ffffff),surface,null));
+        button.setTextColor(selected?0xfff1f8ff:0xffced9ed);
+        button.setPadding(dp(5),dp(4),dp(5),dp(4));
+    }
     private void refreshComposerOptions(){
         if(composerProvider==null||composerModel==null||composerEffort==null)return;
         String model=getPreferences(0).getString(activeProvider.modelPref(),"");
-        composerProvider.setText(activeProvider.title+" ▾");
-        composerProvider.setContentDescription("Провайдер: "+activeProvider.title);
         String modelLabel=model.isEmpty()?"Модель":model;
-        composerModel.setText(modelLabel+" ▾");
-        composerModel.setContentDescription("Модель: "+modelLabel);
-        composerEffort.setText(reasoningEffort.label+" ▾");
-        composerEffort.setContentDescription("Уровень размышления: "+reasoningEffort.label);
+        composerProvider.setText(activeProvider.title+(openMenu==ComposerMenu.PROVIDER?"  ▴":"  ▾"));
+        composerModel.setText(modelLabel+(openMenu==ComposerMenu.MODEL?"  ▴":"  ▾"));
+        composerEffort.setText(reasoningEffort.label+(openMenu==ComposerMenu.EFFORT?"  ▴":"  ▾"));
+        composerProvider.setContentDescription("Провайдер: "+activeProvider.title+(openMenu==ComposerMenu.PROVIDER?", свернуть":", раскрыть"));
+        composerModel.setContentDescription("Модель: "+modelLabel+(openMenu==ComposerMenu.MODEL?", свернуть":", раскрыть"));
+        composerEffort.setContentDescription("Уровень размышления: "+reasoningEffort.label+(openMenu==ComposerMenu.EFFORT?", свернуть":", раскрыть"));
+        styleMenuChip(composerProvider,openMenu==ComposerMenu.PROVIDER);
+        styleMenuChip(composerModel,openMenu==ComposerMenu.MODEL);
+        styleMenuChip(composerEffort,openMenu==ComposerMenu.EFFORT);
+        if(openMenu==ComposerMenu.MODEL)refreshModelMenu();
+    }
+    private void hideKeyboard(View anchor){
+        android.view.inputmethod.InputMethodManager keyboard=(android.view.inputmethod.InputMethodManager)getSystemService(INPUT_METHOD_SERVICE);
+        if(keyboard!=null)keyboard.hideSoftInputFromWindow(anchor.getWindowToken(),0);
+    }
+    private void closeComposerMenu(){
+        if(openMenu==ComposerMenu.NONE)return;
+        openMenu=ComposerMenu.NONE;
+        if(modelSearch!=null&&modelSearch.hasFocus()){hideKeyboard(modelSearch);modelSearch.clearFocus();}
+        composerMenuPanel.setVisibility(View.GONE);composerMenuPanel.removeAllViews();
+        modelSearch=null;modelMenuList=null;modelMenuStatus=null;modelMenuRefresh=null;
+        visibleMenuModels=Collections.emptyList();modelTierChips.clear();
+        messageScroll.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
+        refreshComposerOptions();
+    }
+    private void resizeComposerMenu(){
+        if(openMenu==ComposerMenu.NONE||chatBody==null||chatBody.getHeight()<=0)return;
+        int maximum=openMenu==ComposerMenu.PROVIDER?dp(255):openMenu==ComposerMenu.EFFORT?dp(350):dp(390);
+        FrameLayout.LayoutParams lp=(FrameLayout.LayoutParams)composerMenuPanel.getLayoutParams();
+        int height=Math.max(1,Math.min(maximum,chatBody.getHeight()-lp.bottomMargin));
+        if(lp.height!=height){lp.height=height;composerMenuPanel.setLayoutParams(lp);}
+    }
+    private boolean beginComposerMenu(ComposerMenu menu,String title){
+        boolean wasOpen=openMenu==menu;
+        closeComposerMenu();
+        if(wasOpen)return false;
+        if(composer.hasFocus()){hideKeyboard(composer);composer.clearFocus();}
+        openMenu=menu;
+        LinearLayout header=new LinearLayout(this);header.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        TextView name=heading(title,16);name.setMaxLines(1);name.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        header.addView(name,new LinearLayout.LayoutParams(0,-2,1));
+        Button close=action("×");close.setTextSize(19);close.setContentDescription("Свернуть список");
+        header.addView(close,new LinearLayout.LayoutParams(dp(48),dp(48)));
+        close.setOnClickListener(v->closeComposerMenu());
+        composerMenuPanel.addView(header,new LinearLayout.LayoutParams(-1,-2));
+        composerMenuPanel.setVisibility(View.VISIBLE);composerMenuPanel.requestFocus();
+        messageScroll.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        resizeComposerMenu();refreshComposerOptions();return true;
+    }
+    private LinearLayout menuScroll(){
+        ScrollView scroll=new ScrollView(this);scroll.setFillViewport(false);
+        LinearLayout rows=vertical();scroll.addView(rows,new ScrollView.LayoutParams(-1,-2));
+        composerMenuPanel.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));return rows;
+    }
+    private View menuChoice(String title,String detail,boolean selected){
+        LinearLayout row=new LinearLayout(this);row.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        row.setMinimumHeight(dp(48));row.setPadding(dp(10),dp(7),dp(10),dp(7));
+        GradientDrawable surface=selected?rounded(0xff304768,0xff7698c8,13):rounded(0x101c2a42,0x224f6384,13);
+        row.setBackground(new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x30ffffff),surface,null));
+        LinearLayout texts=vertical();
+        TextView primary=label(title,14,0xfff1f5ff);primary.setMaxLines(2);primary.setEllipsize(android.text.TextUtils.TruncateAt.END);texts.addView(primary);
+        if(!detail.isEmpty()){TextView subtitle=label(detail,11,0xffb0bfd8);subtitle.setMaxLines(2);texts.addView(subtitle);}
+        row.addView(texts,new LinearLayout.LayoutParams(0,-2,1));
+        TextView mark=label(selected?"✓":"›",18,selected?0xffa4edff:0xff8292b0);mark.setGravity(android.view.Gravity.CENTER);
+        row.addView(mark,new LinearLayout.LayoutParams(dp(26),-2));
+        row.setContentDescription(title+(detail.isEmpty()?"":", "+detail)+(selected?", выбрано":""));
+        row.setSelected(selected);
+        return row;
+    }
+    private void appendMenuChoice(LinearLayout rows,String title,String detail,boolean selected,Runnable onClick){
+        View row=menuChoice(title,detail,selected);
+        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.topMargin=dp(4);rows.addView(row,lp);
+        row.setFocusable(true);row.setOnClickListener(v->onClick.run());
     }
     private void chooseComposerProvider(){
-        RouterProvider[] providers=RouterProvider.values();String[] labels=new String[providers.length];
-        for(int i=0;i<providers.length;i++)labels[i]=providers[i].title+(ProviderSecret.isSaved(this,providers[i])?"":" · нет ключа");
-        new android.app.AlertDialog.Builder(this).setTitle("Провайдер")
-            .setSingleChoiceItems(labels,activeProvider.ordinal(),(dialog,index)->{
-                dialog.dismiss();RouterProvider next=providers[index];
-                if(!ProviderSecret.isSaved(this,next)){
-                    new android.app.AlertDialog.Builder(this).setTitle("API-ключ не настроен")
-                        .setMessage("Сохраните ключ для "+next.title+" в настройках.")
-                        .setPositiveButton("Настройки",(d,w)->{switchProvider(next);selectPage(4);})
-                        .setNegativeButton("Отмена",null).show();return;
-                }
-                switchProvider(next);
-            }).setNegativeButton("Отмена",null).show();
+        if(!beginComposerMenu(ComposerMenu.PROVIDER,"Провайдер"))return;
+        LinearLayout rows=menuScroll();
+        for(RouterProvider provider:RouterProvider.values()){
+            boolean saved=ProviderSecret.isSaved(this,provider);
+            appendMenuChoice(rows,provider.title,saved?"Ключ сохранён":"Нет ключа · настроить",activeProvider==provider,()->{
+                closeComposerMenu();
+                switchProvider(provider);
+                if(!saved)selectPage(4);
+            });
+        }
     }
     private void chooseComposerModel(){
+        if(!beginComposerMenu(ComposerMenu.MODEL,"Модель · "+activeProvider.title))return;
         if(!providerKeySaved){
-            new android.app.AlertDialog.Builder(this).setTitle("Сначала сохраните API-ключ")
-                .setPositiveButton("Настройки",(dialog,which)->selectPage(4)).setNegativeButton("Отмена",null).show();return;
-        }
-        if(!modelCatalogLoaded){
-            if(!catalogRequests.busy())loadModelCatalog();
-            Toast.makeText(this,"Загружаю список моделей. Откройте выбор после загрузки.",Toast.LENGTH_SHORT).show();return;
+            LinearLayout rows=menuScroll();
+            appendMenuChoice(rows,"Настроить API-ключ","После сохранения загрузится каталог моделей",false,()->{closeComposerMenu();selectPage(4);});
+            return;
         }
         final RouterProvider provider=activeProvider;
-        final ArrayList<String> ids=new ArrayList<>(modelCatalog);
-        final HashSet<String> free=new HashSet<>(routFreeModels);
-        if(ids.isEmpty()){Toast.makeText(this,"У провайдера нет доступных моделей",Toast.LENGTH_SHORT).show();return;}
-        LinearLayout content=vertical();content.setPadding(dp(16),dp(8),dp(16),0);
-        EditText search=new EditText(this);search.setSingleLine(true);search.setHint("Поиск модели");styleField(search);content.addView(search);
-        Spinner filter=new Spinner(this);ArrayAdapter<String> filters=pickerAdapter(java.util.Arrays.asList("Бесплатные","Платные","Все модели"));
-        filters.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);filter.setAdapter(filters);
         String current=getPreferences(0).getString(provider.modelPref(),"");
-        filter.setSelection(!current.isEmpty()&&!provider.isFree(current,free)?1:0);content.addView(filter);
-        ListView list=new ListView(this);list.setChoiceMode(ListView.CHOICE_MODE_SINGLE);
-        content.addView(list,new LinearLayout.LayoutParams(-1,dp(300)));
-        ArrayList<String> visible=new ArrayList<>();
-        Runnable rebuild=()->{
-            String query=search.getText().toString().trim().toLowerCase(java.util.Locale.ROOT);
-            int tier=filter.getSelectedItemPosition();visible.clear();ArrayList<String> labels=new ArrayList<>();
-            for(String id:ids){
-                boolean isFree=provider.isFree(id,free);
-                if((tier==0&&!isFree)||(tier==1&&isFree)||!id.toLowerCase(java.util.Locale.ROOT).contains(query))continue;
-                visible.add(id);labels.add(id+"\n"+(isFree?"Бесплатная":"Платная"));
-            }
-            ArrayAdapter<String> adapter=new ArrayAdapter<>(this,android.R.layout.simple_list_item_single_choice,labels);
-            list.setAdapter(adapter);int selected=visible.indexOf(current);if(selected>=0)list.setItemChecked(selected,true);
-        };
-        search.addTextChangedListener(new TextWatcher(){
-            @Override public void beforeTextChanged(CharSequence s,int start,int count,int after){}
-            @Override public void onTextChanged(CharSequence s,int start,int before,int count){rebuild.run();}
-            @Override public void afterTextChanged(Editable s){}
+        modelMenuTier=!current.isEmpty()&&!provider.isFree(current,routFreeModels)?ModelTierFilter.MenuTier.PAID:ModelTierFilter.MenuTier.FREE;
+        modelSearch=new EditText(this);modelSearch.setSingleLine(true);modelSearch.setHint("Поиск модели");
+        modelSearch.setSaveEnabled(false);modelSearch.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE);styleField(modelSearch);modelSearch.setTextSize(14);
+        composerMenuPanel.addView(modelSearch,new LinearLayout.LayoutParams(-1,-2));
+        modelSearch.setOnEditorActionListener((v,id,event)->{
+            if(id!=android.view.inputmethod.EditorInfo.IME_ACTION_DONE)return false;
+            hideKeyboard(modelSearch);modelSearch.clearFocus();composerMenuPanel.requestFocus();return true;
         });
-        filter.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){
-            @Override public void onItemSelected(AdapterView<?> p,View v,int position,long id){rebuild.run();}
-            @Override public void onNothingSelected(AdapterView<?> p){}
-        });
-        android.app.AlertDialog dialog=new android.app.AlertDialog.Builder(this).setTitle("Модель · "+provider.title)
-            .setView(content).setNegativeButton("Отмена",null).create();
-        list.setOnItemClickListener((parent,view,position,id)->{
-            if(provider!=activeProvider||position<0||position>=visible.size()){dialog.dismiss();return;}
-            String selected=visible.get(position);
-            if(!modelCatalogLoaded||!modelCatalog.contains(selected)){dialog.dismiss();return;}
+        LinearLayout chips=new LinearLayout(this);chips.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        ModelTierFilter.MenuTier[] tiers=ModelTierFilter.MenuTier.values();
+        String[] tierNames={"Бесплатные","Платные","Все"};
+        for(int i=0;i<tiers.length;i++){
+            final ModelTierFilter.MenuTier tier=tiers[i];
+            Button chip=composerOption(chips,1f);chip.setText(tierNames[i]);chip.setContentDescription("Фильтр: "+tierNames[i]);
+            modelTierChips.add(chip);chip.setOnClickListener(v->{modelMenuTier=tier;refreshModelMenu();});
+        }
+        LinearLayout.LayoutParams chipParams=new LinearLayout.LayoutParams(-1,-2);chipParams.topMargin=dp(5);composerMenuPanel.addView(chips,chipParams);
+        LinearLayout state=new LinearLayout(this);state.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        modelMenuStatus=label("",11,0xffb0bfd8);modelMenuStatus.setMaxLines(2);
+        state.addView(modelMenuStatus,new LinearLayout.LayoutParams(0,-2,1));
+        modelMenuRefresh=action("↻");modelMenuRefresh.setContentDescription("Загрузить список моделей");
+        state.addView(modelMenuRefresh,new LinearLayout.LayoutParams(dp(48),dp(48)));
+        modelMenuRefresh.setOnClickListener(v->loadModelCatalog());
+        composerMenuPanel.addView(state,new LinearLayout.LayoutParams(-1,-2));
+        modelMenuList=new ListView(this);modelMenuList.setDivider(new android.graphics.drawable.ColorDrawable(0x294e6385));modelMenuList.setDividerHeight(dp(1));
+        composerMenuPanel.addView(modelMenuList,new LinearLayout.LayoutParams(-1,0,1));
+        modelMenuList.setOnItemClickListener((parent,view,position,id)->{
+            if(openMenu!=ComposerMenu.MODEL||provider!=activeProvider||position<0||position>=visibleMenuModels.size())return;
+            String selected=visibleMenuModels.get(position);
+            if(!modelCatalogLoaded||!modelCatalog.contains(selected))return;
+            closeComposerMenu();
             getPreferences(0).edit().putString(provider.modelPref(),selected).apply();
             modelTierPicker.setSelection(provider.isFree(selected,routFreeModels)?0:1);
-            refreshFilteredModels();refreshComposerOptions();dialog.dismiss();
+            refreshFilteredModels();refreshComposerOptions();
         });
-        rebuild.run();dialog.show();
-        dialog.getWindow().setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
+        modelSearch.addTextChangedListener(new TextWatcher(){
+            @Override public void beforeTextChanged(CharSequence s,int start,int count,int after){}
+            @Override public void onTextChanged(CharSequence s,int start,int before,int count){refreshModelMenu();}
+            @Override public void afterTextChanged(Editable s){}
+        });
+        if(!modelCatalogLoaded&&!catalogRequests.busy())loadModelCatalog();
+        refreshModelMenu();
+    }
+    private void refreshModelMenu(){
+        if(openMenu!=ComposerMenu.MODEL||modelMenuList==null||modelSearch==null)return;
+        for(int i=0;i<modelTierChips.size();i++)styleMenuChip(modelTierChips.get(i),ModelTierFilter.MenuTier.values()[i]==modelMenuTier);
+        modelMenuRefresh.setEnabled(providerKeySaved&&!catalogRequests.busy());
+        final RouterProvider provider=activeProvider;
+        final HashSet<String> free=new HashSet<>(routFreeModels);
+        final String selected=getPreferences(0).getString(provider.modelPref(),"");
+        List<String> previous=visibleMenuModels;
+        visibleMenuModels=ModelTierFilter.search(modelCatalog,provider,free,modelMenuTier,modelSearch.getText().toString());
+        modelMenuStatus.setText(catalogRequests.busy()?"Загрузка моделей…":!modelCatalogLoaded?"Список недоступен · обновите":visibleMenuModels.isEmpty()?"Нет подходящих моделей":"Моделей: "+visibleMenuModels.size());
+        int first=modelMenuList.getFirstVisiblePosition();
+        View firstRow=modelMenuList.getChildAt(0);int top=firstRow==null?0:firstRow.getTop();
+        modelMenuList.setAdapter(new ArrayAdapter<String>(this,android.R.layout.simple_list_item_1,visibleMenuModels){
+            @Override public View getView(int position,View convertView,android.view.ViewGroup parent){
+                String model=getItem(position);
+                return menuChoice(model,provider.isFree(model,free)?"Бесплатная":"Платная",model.equals(selected));
+            }
+        });
+        if(previous.equals(visibleMenuModels))modelMenuList.setSelectionFromTop(first,top);
+        else if(modelSearch.length()==0){
+            int index=visibleMenuModels.indexOf(selected);if(index>=0)modelMenuList.setSelection(index);
+        }
     }
     private void chooseComposerEffort(){
-        ChatEffort[] values=ChatEffort.values();String[] labels=new String[values.length];
-        for(int i=0;i<values.length;i++)labels[i]=values[i].label;
-        new android.app.AlertDialog.Builder(this).setTitle("Уровень размышления")
-            .setSingleChoiceItems(labels,reasoningEffort.ordinal(),(dialog,index)->{
-                reasoningEffort=values[index];getPreferences(0).edit().putString("chat_reasoning_effort",reasoningEffort.id).apply();
-                refreshComposerOptions();dialog.dismiss();
-            }).setNegativeButton("Отмена",null).setNeutralButton("О режимах",(dialog,which)->
-                new android.app.AlertDialog.Builder(this).setTitle("Поддержка размышлений")
-                    .setMessage("Уровень передаётся модели, если она поддерживает настройку. Некоторые модели используют только включение и выключение размышлений. При отсутствии поддержки шлюз может выполнить запрос в обычном режиме.")
-                    .setPositiveButton("Понятно",null).show()).show();
+        if(!beginComposerMenu(ComposerMenu.EFFORT,"Уровень размышления"))return;
+        LinearLayout rows=menuScroll();
+        String[] descriptions={"Настройка по умолчанию у модели","Запрос без расширенного размышления","Быстрый анализ","Баланс скорости и глубины","Более подробное размышление"};
+        for(ChatEffort effort:ChatEffort.values()){
+            appendMenuChoice(rows,effort.label,descriptions[effort.ordinal()],reasoningEffort==effort,()->{
+                reasoningEffort=effort;getPreferences(0).edit().putString("chat_reasoning_effort",effort.id).apply();closeComposerMenu();
+            });
+        }
+        TextView help=label("Зависит от модели: некоторые поддерживают только включение и выключение размышлений.",11,0xffb0bfd8);
+        help.setPadding(dp(6),dp(10),dp(6),dp(6));rows.addView(help);
     }
     private void renderHome(){
         homeProjects.removeAllViews();
@@ -633,6 +759,7 @@ public final class MainActivity extends Activity {
         homeBusyState.setVisibility(chatBusy?View.VISIBLE:View.GONE);
     }
     private void showHome(){
+        closeComposerMenu();
         if(!sendQueue.isEmpty())return;
         if(chatPane.getVisibility()==View.VISIBLE){
             rememberDraft();
@@ -640,10 +767,10 @@ public final class MainActivity extends Activity {
             if(keyboard!=null)keyboard.hideSoftInputFromWindow(composer.getWindowToken(),0);
             composer.clearFocus();
         }
-        chatPane.setVisibility(View.GONE);homeScroll.setVisibility(View.VISIBLE);homeScroll.requestFocus();renderHome();
+        chatPane.setVisibility(View.GONE);homeScroll.setVisibility(View.VISIBLE);homeScroll.requestFocus();updateChatChrome();renderHome();
     }
     private void showSelectedChat(){
-        homeScroll.setVisibility(View.GONE);chatPane.setVisibility(View.VISIBLE);chatPane.requestFocus();refreshChat();
+        homeScroll.setVisibility(View.GONE);chatPane.setVisibility(View.VISIBLE);chatPane.requestFocus();updateChatChrome();refreshChat();
     }
     private void updateChatTitles(){
         projectTitle.setText(catalog.projectName());chatTitle.setText(catalog.chatName());
@@ -703,6 +830,7 @@ public final class MainActivity extends Activity {
         }
         ChatSendQueue.Item item=new ChatSendQueue.Item(catalog.chatId(),route,model,prompt,reasoningEffort);
         if(!sendQueue.offer(item))return;
+        closeComposerMenu();
         if(emptyChat!=null){messages.removeView(emptyChat);emptyChat=null;}
         TextView bubble=addBubble(messages,prompt,true);pendingBubbles.put(item,bubble);
         setPendingLabel(item,"В очереди");
@@ -827,7 +955,7 @@ public final class MainActivity extends Activity {
         GradientDrawable bg=user?gradient(new int[]{0xff294c68,0xff403c75},0xff6986b4,18):glass();bubble.setBackground(bg);
         LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-2,-2);lp.gravity=user?android.view.Gravity.END:android.view.Gravity.START;lp.topMargin=dp(10);lp.leftMargin=user?dp(30):0;lp.rightMargin=user?0:dp(12);parent.addView(bubble,index,lp);return bubble;
     }
-    private void selectPage(int index){if(currentPage==0||index==0)showHome();currentPage=Math.max(0,Math.min(index,screens.size()-1));for(int i=0;i<screens.size();i++){screens.get(i).setVisibility(i==currentPage?View.VISIBLE:View.GONE);tabs.get(i).setTextColor(i==currentPage?0xffecf4ff:0xffa5b4cf);tabs.get(i).setSelected(i==currentPage);tabs.get(i).setBackground(i==currentPage?accent():null);}}
+    private void selectPage(int index){if(currentPage==0||index==0)showHome();currentPage=Math.max(0,Math.min(index,screens.size()-1));for(int i=0;i<screens.size();i++){screens.get(i).setVisibility(i==currentPage?View.VISIBLE:View.GONE);tabs.get(i).setTextColor(i==currentPage?0xffecf4ff:0xffa5b4cf);tabs.get(i).setSelected(i==currentPage);tabs.get(i).setBackground(i==currentPage?accent():null);}updateChatChrome();}
     @Override protected void onResume(){
         super.onResume();coreMonitoring=true;ensureCore();
     }
