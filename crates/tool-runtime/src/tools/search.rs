@@ -1,5 +1,6 @@
 use crate::{ToolContext, ToolError, ToolResult};
 use evohime_permissions::Permission;
+use regex::{Regex, RegexBuilder};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{fs, io::ErrorKind, path::Path, process::Stdio, time::Duration};
@@ -56,8 +57,8 @@ struct Input {
     glob: Option<super::StringOrVec>,
     #[serde(default, deserialize_with = "super::deserialize_optional_usize")]
     limit: Option<usize>,
-    /// Treat `query` as a ripgrep regular expression. Defaults to a literal
-    /// substring match, which behaves identically with and without ripgrep.
+    /// Treat `query` as a regular expression. Defaults to a literal substring
+    /// match, which behaves identically with and without ripgrep.
     #[serde(default, deserialize_with = "super::deserialize_flexible_bool")]
     regex: bool,
     /// Match case-insensitively.
@@ -144,17 +145,30 @@ pub async fn execute(ctx: &ToolContext, value: Value) -> Result<ToolResult, Tool
             }
         }
     }
-    if input.regex {
-        return Err(ToolError::InvalidInput {
-            tool: NAME.into(),
-            message: "regex search requires ripgrep, which is not available".into(),
-        });
-    }
-
+    let regexes = if input.regex {
+        Some(
+            compile_regexes(&queries, input.ignore_case).map_err(|error| {
+                ToolError::InvalidInput {
+                    tool: NAME.into(),
+                    message: format!("invalid regular expression: {error}"),
+                }
+            })?,
+        )
+    } else {
+        None
+    };
     let root = sandbox.root().to_path_buf();
     let ignore_case = input.ignore_case;
     let matches = tokio::task::spawn_blocking(move || {
-        fallback_search(&root, &base, &queries, &globs, limit, ignore_case)
+        fallback_search(
+            &root,
+            &base,
+            &queries,
+            &globs,
+            limit,
+            ignore_case,
+            regexes.as_deref(),
+        )
     })
     .await
     .map_err(|error| ToolError::Execution(format!("search worker failed: {error}")))?;
@@ -388,6 +402,7 @@ fn fallback_search(
     globs: &[String],
     limit: usize,
     ignore_case: bool,
+    regexes: Option<&[Regex]>,
 ) -> Vec<Value> {
     let mut matches = Vec::new();
     let mut stack = vec![base.to_path_buf()];
@@ -424,6 +439,7 @@ fn fallback_search(
                 queries,
                 limit - matches.len(),
                 ignore_case,
+                regexes,
             ) {
                 matches.extend(file_matches);
                 if matches.len() >= limit {
@@ -441,6 +457,7 @@ fn scan_file(
     queries: &[String],
     remaining: usize,
     ignore_case: bool,
+    regexes: Option<&[Regex]>,
 ) -> Option<Vec<Value>> {
     if remaining == 0 || queries.is_empty() || is_hard_excluded(path) {
         return None;
@@ -465,7 +482,9 @@ fn scan_file(
         queries.to_vec()
     };
     for (index, line) in text.lines().enumerate() {
-        let hit = if ignore_case {
+        let hit = if let Some(regexes) = regexes {
+            regexes.iter().any(|regex| regex.is_match(line))
+        } else if ignore_case {
             let lowered = line.to_lowercase();
             needles.iter().any(|needle| lowered.contains(needle))
         } else {
@@ -487,6 +506,17 @@ fn scan_file(
     } else {
         Some(out)
     }
+}
+
+fn compile_regexes(queries: &[String], ignore_case: bool) -> Result<Vec<Regex>, regex::Error> {
+    queries
+        .iter()
+        .map(|query| {
+            RegexBuilder::new(query)
+                .case_insensitive(ignore_case)
+                .build()
+        })
+        .collect()
 }
 
 fn is_hard_excluded(path: &Path) -> bool {
@@ -705,6 +735,7 @@ mod tests {
             &["*.md".into()],
             10,
             false,
+            None,
         );
         assert_eq!(matches.len(), 1);
         assert!(matches[0]["path"].as_str().unwrap().ends_with("b.md"));
@@ -716,11 +747,27 @@ mod tests {
         let dir = tempdir().expect("tempdir");
         std::fs::write(dir.path().join("a.txt"), "Needle One").expect("write a");
 
-        assert!(
-            fallback_search(dir.path(), dir.path(), &["needle".into()], &[], 10, false).is_empty()
-        );
+        assert!(fallback_search(
+            dir.path(),
+            dir.path(),
+            &["needle".into()],
+            &[],
+            10,
+            false,
+            None,
+        )
+        .is_empty());
         assert_eq!(
-            fallback_search(dir.path(), dir.path(), &["needle".into()], &[], 10, true).len(),
+            fallback_search(
+                dir.path(),
+                dir.path(),
+                &["needle".into()],
+                &[],
+                10,
+                true,
+                None,
+            )
+            .len(),
             1
         );
     }
@@ -741,7 +788,7 @@ mod tests {
         let file = dir.path().join("large.txt");
         std::fs::write(&file, vec![b'n'; MAX_FALLBACK_FILE_BYTES as usize + 1]).expect("write");
 
-        assert!(scan_file(dir.path(), &file, &["n".into()], 10, false).is_none());
+        assert!(scan_file(dir.path(), &file, &["n".into()], 10, false, None).is_none());
     }
 
     #[test]
@@ -795,7 +842,15 @@ mod tests {
         std::fs::write(dir.path().join("credentials.json"), "needle").expect("credential file");
         std::fs::write(dir.path().join("safe.txt"), "needle").expect("safe file");
 
-        let matches = fallback_search(dir.path(), dir.path(), &["needle".into()], &[], 10, false);
+        let matches = fallback_search(
+            dir.path(),
+            dir.path(),
+            &["needle".into()],
+            &[],
+            10,
+            false,
+            None,
+        );
         assert_eq!(matches.len(), 1);
         assert!(matches[0]["path"].as_str().unwrap().ends_with("safe.txt"));
     }
@@ -858,7 +913,39 @@ mod tests {
             &["*.rs".into(), "*.md".into()],
             10,
             false,
+            None,
         );
         assert_eq!(matches.len(), 2);
+    }
+
+    #[test]
+    fn fallback_search_supports_regular_expressions_and_case_insensitivity() {
+        let dir = tempdir().expect("tempdir");
+        std::fs::write(
+            dir.path().join("matches.txt"),
+            "alpha-123\nBETA-456\nnot a match\n",
+        )
+        .expect("write matches");
+        let queries = vec![r"alpha-\d+".to_owned(), r"beta-\d+".to_owned()];
+        let regexes = compile_regexes(&queries, true).expect("valid regexes");
+
+        let matches = fallback_search(
+            dir.path(),
+            dir.path(),
+            &queries,
+            &[],
+            10,
+            true,
+            Some(&regexes),
+        );
+
+        assert_eq!(matches.len(), 2);
+        assert_eq!(matches[0]["line"], 1);
+        assert_eq!(matches[1]["line"], 2);
+    }
+
+    #[test]
+    fn invalid_regular_expression_is_rejected_before_search() {
+        assert!(compile_regexes(&["(".into()], false).is_err());
     }
 }

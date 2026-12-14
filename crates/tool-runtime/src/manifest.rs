@@ -274,7 +274,7 @@ pub fn builtin_input_schema(tool_id: &str) -> Value {
                 },
                 "regex": {
                     "type": "boolean",
-                    "description": "Set true whenever query contains regular-expression syntax or alternation such as |. Without this flag the query is a literal substring. Requires ripgrep; default false."
+                    "description": "Set true whenever query contains regular-expression syntax or alternation such as |. Without this flag the query is a literal substring. Supported with ripgrep or the built-in fallback; default false."
                 },
                 "ignore_case": {
                     "type": "boolean",
@@ -1441,9 +1441,9 @@ mod tests {
             ));
         assert!(schema["properties"]["regex"]["description"]
             .as_str()
-            .is_some_and(
-                |description| description.contains("Set true") && description.contains("|")
-            ));
+            .is_some_and(|description| description.contains("Set true")
+                && description.contains("|")
+                && description.contains("built-in fallback")));
 
         for valid in [
             serde_json::json!({"query": "needle"}),

@@ -60,7 +60,7 @@
 | `edit` | Применяет unified diff или точную замену old_text→new_text к одному файлу | вход: path, patch?, old_text?, new_text?, expected_hash (обязателен) | выход: path, hunks_applied, bytes, content_hash, new_hash, revision, namespace, change_set | file I/O | Windows/Linux/macOS (CRLF сохраняется) |
 | `glob` | Ищет файлы workspace по одной или нескольким glob-маскам (`**/*.rs`) | вход: path?, pattern (строка или массив), limit? | выход: относительные пути, `entries`, `details` (type, size), `truncated`, `matches` | file I/O | Windows/Linux/macOS |
 | `list_dir` | Перечисляет записи одного каталога workspace | вход: path?, limit? | выход: записи каталога (`dir/` с суффиксом), `entries`, `details`, `truncated` | file I/O | Windows/Linux/macOS |
-| `grep` | Ищет текст в файлах workspace: ripgrep, при его отсутствии — встроенный обход | вход: query (строка или массив, alias `pattern`/`text`), path?, glob?, limit?, regex?, ignore_case? | выход: `matches` (path, line, text), `count`, `engine` | file I/O + shell (ripgrep) | Windows/Linux/macOS |
+| `grep` | Ищет текст или регулярное выражение в файлах workspace: ripgrep, при его отсутствии — встроенный обход | вход: query (строка или массив, alias `pattern`/`text`), path?, glob?, limit?, regex?, ignore_case? | выход: `matches` (path, line, text), `count`, `engine` | file I/O + shell (ripgrep) | Windows/Linux/macOS |
 | `tool_search` | Лексический поиск по авторизованному каталогу инструментов | вход: query | выход: `query`, `results` (id, description, category) | pure | Windows/Linux/macOS |
 | `tool_describe` | Показывает полную схему и описание одного авторизованного инструмента | вход: id | выход: id, description, category, schema, required_permissions, side_effect, approval | pure | Windows/Linux/macOS |
 | `skill_load` | Загружает ограниченное тело доверенного workspace-skill по идентификатору | вход: skill_id | выход: текст skill + skill_id, version, content_hash, cache_hit, allowed_tools, truncated | file I/O | Windows/Linux/macOS |
@@ -4308,7 +4308,7 @@ pub async fn list_dir(
 
 #### `grep`
 **Файл:** `crates/tool-runtime/src/tools/search.rs` (константы `NAME`, `DESCRIPTION`, `PERMISSIONS`, `TIMEOUT`).
-**Что делает:** ищет текст в файлах workspace. Сначала запускает `rg --json` (literal по умолчанию, `--fixed-strings`); если бинарник не найден — переходит на встроенный обход в `spawn_blocking`. Результат: `matches` с `path` (относительно workspace), `line`, `text`, плюс `count` и `engine` (`ripgrep`/`fallback`).
+**Что делает:** ищет текст в файлах workspace. Сначала запускает `rg --json` (literal по умолчанию, `--fixed-strings`); если бинарник не найден — переходит на встроенный обход в `spawn_blocking`, поддерживающий literal и regex-режим. Результат: `matches` с `path` (относительно workspace), `line`, `text`, плюс `count` и `engine` (`ripgrep`/`fallback`).
 
 **Регистрация (константы и запись в registry):**
 `crates/tool-runtime/src/registry.rs:452-457`
@@ -4327,7 +4327,7 @@ pub async fn list_dir(
         "grep" => object(
             serde_json::json!({
                 "query": {
-                    "description": "Literal substring or list of literal substrings to match (any matches). Searches are literal by default, so regex syntax such as |, parentheses, or . is matched as ordinary text. Set regex=true to interpret query as ripgrep regular expression.",
+                    "description": "Literal substring or list of literal substrings to match (any matches). Searches are literal by default, so regex syntax such as |, parentheses, or . is matched as ordinary text. Set regex=true to interpret query as a regular expression.",
                     "anyOf": [
                         {"type": "string"},
                         {"type": "array", "items": {"type": "string"}, "minItems": 1}
@@ -4349,7 +4349,7 @@ pub async fn list_dir(
                 },
                 "regex": {
                     "type": "boolean",
-                    "description": "Set true whenever query contains regular-expression syntax or alternation such as |. Without this flag the query is a literal substring. Requires ripgrep; default false."
+                    "description": "Set true whenever query contains regular-expression syntax or alternation such as |. Without this flag the query is a literal substring. Supported with ripgrep or the built-in fallback; default false."
                 },
                 "ignore_case": {
                     "type": "boolean",
@@ -4371,7 +4371,7 @@ struct Input {
     glob: Option<super::StringOrVec>,
     #[serde(default, deserialize_with = "super::deserialize_optional_usize")]
     limit: Option<usize>,
-    /// Treat `query` as a ripgrep regular expression. Defaults to a literal
+    /// Treat `query` as a regular expression. Defaults to a literal
     /// substring match, which behaves identically with and without ripgrep.
     #[serde(default, deserialize_with = "super::deserialize_flexible_bool")]
     regex: bool,
@@ -4380,7 +4380,7 @@ struct Input {
     ignore_case: bool,
 }
 ```
-Семантическая проверка (`search.rs:83-113`): пустой `query` (в том числе пустой массив) → `query must not be empty`; `glob`, начинающийся с `-`, → `invalid glob`; `limit` по умолчанию 100 и обрезается до 1000. `regex`/`ignore_case` принимают `"true"/"1"/"yes"` и `"false"/"0"/"no"` через `deserialize_flexible_bool` (`mod.rs:113-132`). Принудительный fallback задаётся переменной окружения `EVOHIME_SEARCH_FORCE_FALLBACK`; если `regex = true`, а ripgrep недоступен, возвращается `regex search requires ripgrep, which is not available` (`search.rs:147-152`).
+Семантическая проверка (`search.rs:83-113`): пустой `query` (в том числе пустой массив) → `query must not be empty`; `glob`, начинающийся с `-`, → `invalid glob`; `limit` по умолчанию 100 и обрезается до 1000. `regex`/`ignore_case` принимают `"true"/"1"/"yes"` и `"false"/"0"/"no"` через `deserialize_flexible_bool` (`mod.rs:113-132`). Принудительный fallback задаётся переменной окружения `EVOHIME_SEARCH_FORCE_FALLBACK`; он поддерживает регулярные выражения встроенным механизмом.
 
 **Исполнение:**
 `crates/tool-runtime/src/tools/search.rs:95-162`
@@ -4437,17 +4437,30 @@ struct Input {
             }
         }
     }
-    if input.regex {
-        return Err(ToolError::InvalidInput {
-            tool: NAME.into(),
-            message: "regex search requires ripgrep, which is not available".into(),
-        });
-    }
-
+    let regexes = if input.regex {
+        Some(
+            compile_regexes(&queries, input.ignore_case).map_err(|error| {
+                ToolError::InvalidInput {
+                    tool: NAME.into(),
+                    message: format!("invalid regular expression: {error}"),
+                }
+            })?,
+        )
+    } else {
+        None
+    };
     let root = sandbox.root().to_path_buf();
     let ignore_case = input.ignore_case;
     let matches = tokio::task::spawn_blocking(move || {
-        fallback_search(&root, &base, &queries, &globs, limit, ignore_case)
+        fallback_search(
+            &root,
+            &base,
+            &queries,
+            &globs,
+            limit,
+            ignore_case,
+            regexes.as_deref(),
+        )
     })
     .await
     .map_err(|error| ToolError::Execution(format!("search worker failed: {error}")))?;
@@ -4501,7 +4514,7 @@ struct Input {
         command.args(["--glob", pattern.as_str()]);
     }
 ```
-**Ошибки и таймауты:** `TIMEOUT = 15s` (`search.rs:18`) → `ToolError::TimedOut(15s)`; `InvalidInput` для пустого запроса, «плохого» glob и `regex` без ripgrep; `Execution` при ошибке запуска/чтения ripgrep и падении worker-потока. Внутри ripgrep-ветки stdout ограничен 4 MiB, stderr — 64 KiB, при достижении лимита совпадений или переполнении процесс убивается (`kill_on_drop(true)`).
+**Ошибки и таймауты:** `TIMEOUT = 15s` (`search.rs:18`) → `ToolError::TimedOut(15s)`; `InvalidInput` для пустого запроса, «плохого» glob и некорректного регулярного выражения; `Execution` при ошибке запуска/чтения ripgrep и падении worker-потока. Внутри ripgrep-ветки stdout ограничен 4 MiB, stderr — 64 KiB, при достижении лимита совпадений или переполнении процесс убивается (`kill_on_drop(true)`).
 **Sandbox / ограничения путей / whitelist:** база поиска резолвится через `WorkspaceSandbox` (без этого — корень workspace). Жёсткие исключения (`search.rs:20-49`, `492-517`): каталоги `.git`, `.svn`, `.aws`, `.azure`, `.docker`, `.gnupg`, `.kube`; файлы `.env*`, `*.pem`, `*.key`, `id_rsa`, `id_ed25519`, `secrets.yml/.yaml`, `.netrc`, `.npmrc`, `credentials(.json)`, `token(.json)`, `auth.json`; компоненты с alternate data stream (`file:stream`) отбрасываются. Fallback дополнительно пропускает генерируемые каталоги (`SKIP_DIR_NAMES`), файлы > 4 MiB, двоичные файлы (наличие `\0`), обрезает строку до 16 KiB символов.
 **ОС:** Windows/Linux/macOS (ripgrep — внешний бинарник, при отсутствии работает fallback; ADS-проверка актуальна для NTFS).
 
