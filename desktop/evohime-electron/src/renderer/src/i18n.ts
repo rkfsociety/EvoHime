@@ -62,6 +62,8 @@ const ENGLISH: Readonly<Record<string, string>> = {
   'Задачи для человека': 'Human tasks',
   'Запланировано': 'Scheduled',
   'Настройки': 'Settings',
+  'Логи сохранены': 'Logs saved',
+  'Ошибка сохранения логов': 'Failed to save logs',
   'Self-Tools: включено': 'Self-Tools: enabled',
   'Self-Tools: выключено': 'Self-Tools: disabled',
   'Автономность Королевы: включена': 'Queen autonomy: enabled',

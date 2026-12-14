@@ -1899,6 +1899,25 @@ function formatHiveLogsForClipboard(
   return `${joined.slice(0, MAX_HIVE_LOGS_CLIPBOARD_CHARS - suffix.length)}${suffix}`
 }
 
+export function formatHiveLogsMarkdown(
+  entries: readonly HiveLogEntry[],
+  exportedAt: string
+): string {
+  // Export metadata only: raw payloads, free-form reasons and tool output may contain credentials.
+  const safe = (value: string): string =>
+    /^[a-zA-Z0-9_.:-]{1,128}$/.test(value) && !/secret|password|bearer|token|sk-/i.test(value)
+      ? value : '[REDACTED]'
+  const lines = ['# EvoHime — Hive logs', '', 'Exported: ' + exportedAt,
+    'Events: ' + entries.length, '', 'Newest first. Raw payloads and free-form text omitted for privacy.', '',
+    '| Time (UTC) | Level | Event | Task |', '| --- | --- | --- | --- |']
+  for (const entry of entries) {
+    const time = entry.timestampMs !== undefined && Number.isFinite(entry.timestampMs)
+      ? new Date(entry.timestampMs).toISOString() : 'unknown'
+    lines.push('| ' + time + ' | ' + entry.level + ' | ' + safe(entry.eventType) + ' | ' + safe(entry.taskId) + ' |')
+  }
+  return lines.join('\n') + '\n'
+}
+
 function HiveSkeleton({ className = '' }: { readonly className?: string }): React.JSX.Element {
   return <span className={`hive-skeleton ${className}`.trim()} aria-hidden="true" />
 }
@@ -2406,6 +2425,7 @@ export function HiveDashboard({
   const [observedAt, setObservedAt] = useState<ReadonlyMap<string, string>>(() => new Map())
   const [observedAtMs, setObservedAtMs] = useState<ReadonlyMap<string, number>>(() => new Map())
   const logListRef = useRef<HTMLOListElement | null>(null)
+  const [logsExportState, setLogsExportState] = useState<'idle' | 'saving' | 'saved' | 'failed'>('idle')
   const [logsCopyState, setLogsCopyState] = useState<'idle' | 'copied' | 'failed'>('idle')
   const logsCopyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const [chatDraft, setChatDraft] = useState('')
@@ -4135,6 +4155,19 @@ export function HiveDashboard({
       }
     }
   }, [])
+  const exportHiveLogs = async (): Promise<void> => {
+    if (!api || logsExportState === 'saving') return
+    const entries = hiveLogEntries(hiveEvents, observedAt, observedAtMs, HIVE_LOGS_CLIPBOARD_LIMIT, true, hiveChatTaskIds, hive?.activeAgents)
+      .filter((entry) => !clearedLogIdSet.has(entry.id))
+    if (entries.length === 0) return
+    setLogsExportState('saving')
+    try {
+      const outcome = await api.invoke('trace.export', { content: formatHiveLogsMarkdown(entries, new Date().toISOString()) })
+      setLogsExportState(!outcome.ok ? 'failed' : outcome.value.cancelled ? 'idle' : 'saved')
+    } catch {
+      setLogsExportState('failed')
+    }
+  }
   const copyHiveLogs = useCallback(async (): Promise<void> => {
     const formatted = formatHiveLogsForClipboard(hiveEvents, observedAt, observedAtMs, budget, hiveChatTaskIds)
     if (formatted.length === 0) return
@@ -4796,6 +4829,15 @@ export function HiveDashboard({
                         : 'Копировать'
                   )}
                 </button>
+                <button
+                  type="button"
+                  className="hive-link-button"
+                  disabled={!api || logs.length === 0 || logsExportState === 'saving'}
+                  onClick={() => void exportHiveLogs()}
+                >
+                  {translate('Сохранить .md')}
+                </button>
+                {logsExportState !== 'idle' ? <span role="status">{translate(logsExportState === 'saving' ? 'Сохраняю…' : logsExportState === 'saved' ? 'Логи сохранены' : 'Ошибка сохранения логов')}</span> : null}
                 <button
                   type="button"
                   className="hive-link-button"
