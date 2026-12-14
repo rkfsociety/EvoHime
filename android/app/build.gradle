@@ -6,8 +6,8 @@ android {
         applicationId 'com.evohime.android'
         minSdk 29
         targetSdk 35
-        versionCode 32
-        versionName '0.0.32'
+        versionCode 33
+        versionName '0.0.33'
     }
     buildFeatures { buildConfig true }
     signingConfigs {
@@ -26,5 +26,6 @@ android {
 dependencies {
     implementation 'org.rustls:rustls-platform-verifier:0.2.0'
     implementation 'org.jetbrains.kotlin:kotlin-stdlib:2.5.0'
+    implementation 'org.commonmark:commonmark:0.22.0'
     testImplementation 'junit:junit:4.13.2'
 }

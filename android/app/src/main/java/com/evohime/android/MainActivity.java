@@ -34,7 +34,11 @@ public final class MainActivity extends Activity {
     private TextView homeBusyState;
     private final ArrayList<Button> homeActions=new ArrayList<>();
     private TextView chatStatus;
-    private boolean chatBusy;
+    private boolean chatBusy,historyReady;
+    private final ChatSendQueue sendQueue=new ChatSendQueue();
+    private final java.util.IdentityHashMap<ChatSendQueue.Item,TextView> pendingBubbles=new java.util.IdentityHashMap<>();
+    private Button cancelQueue;
+    private TextView emptyChat;
     private int historyGeneration;
     private String firstUserPrompt="";
     private final HashSet<String> titleRequests=new HashSet<>();
@@ -374,13 +378,21 @@ public final class MainActivity extends Activity {
         Button back=action("‹");back.setContentDescription("К проектам и чатам");chatHeader.addView(back,new LinearLayout.LayoutParams(dp(48),-2));
         LinearLayout titles=vertical();titles.setPadding(dp(12),0,0,0);projectTitle=label("",12,0xffa5b4cf);titles.addView(projectTitle);
         chatTitle=heading("",19);titles.addView(chatTitle);chatHeader.addView(titles,new LinearLayout.LayoutParams(0,-2,1));chatPane.addView(chatHeader);
-        back.setOnClickListener(v->showHome());
+        back.setOnClickListener(v->{if(sendQueue.isEmpty())showHome();else Toast.makeText(this,"Дождитесь ответов или отмените очередь при ошибке",Toast.LENGTH_SHORT).show();});
         messageScroll=new ScrollView(this);messageScroll.setFillViewport(true);messages=vertical();messages.setPadding(0,dp(6),0,dp(8));messageScroll.addView(messages);chatPane.addView(messageScroll,new LinearLayout.LayoutParams(-1,0,1));
-        chatStatus=label("",12,0xffa5b4cf);chatStatus.setPadding(0,dp(4),0,dp(4));chatPane.addView(chatStatus);
+        LinearLayout queueStatusRow=new LinearLayout(this);queueStatusRow.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        chatStatus=label("",12,0xffa5b4cf);chatStatus.setPadding(0,dp(4),dp(6),dp(4));queueStatusRow.addView(chatStatus,new LinearLayout.LayoutParams(0,-2,1));
+        cancelQueue=action("Отменить");cancelQueue.setVisibility(View.GONE);queueStatusRow.addView(cancelQueue);cancelQueue.setOnClickListener(v->confirmCancelQueue());chatPane.addView(queueStatusRow);
         LinearLayout row=new LinearLayout(this);row.setGravity(android.view.Gravity.BOTTOM);row.setPadding(dp(6),dp(6),dp(6),dp(6));row.setBackground(glass());
         composer=new EditText(this);composer.setHint("Сообщение Еве");composer.setMaxLines(5);composer.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE);composer.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEND);styleField(composer);
         row.addView(composer,new LinearLayout.LayoutParams(0,-2,1));send=action("↑");stylePrimaryButton(send);send.setContentDescription("Отправить сообщение");LinearLayout.LayoutParams sendParams=new LinearLayout.LayoutParams(dp(48),-2);sendParams.leftMargin=dp(6);row.addView(send,sendParams);chatPane.addView(row);
-        send.setEnabled(false);send.setOnClickListener(v->submitChat());chatStatus.setOnClickListener(v->{if(!chatBusy)refreshChat();});
+        send.setEnabled(false);send.setOnClickListener(v->submitChat());
+        chatStatus.setOnClickListener(v->{if(sendQueue.isPaused()){sendQueue.resume();startNextMessage();}else if(!historyReady&&!chatBusy)refreshChat();});
+        composer.addTextChangedListener(new TextWatcher(){
+            @Override public void beforeTextChanged(CharSequence s,int start,int count,int after){}
+            @Override public void onTextChanged(CharSequence s,int start,int before,int count){updateSendAvailability();}
+            @Override public void afterTextChanged(Editable s){}
+        });
         composer.setOnEditorActionListener((view,id,event)->{if(id==android.view.inputmethod.EditorInfo.IME_ACTION_SEND){submitChat();return true;}return false;});
         renderHome();return state;
     }
@@ -424,6 +436,7 @@ public final class MainActivity extends Activity {
         homeBusyState.setVisibility(chatBusy?View.VISIBLE:View.GONE);
     }
     private void showHome(){
+        if(!sendQueue.isEmpty())return;
         if(chatPane.getVisibility()==View.VISIBLE){
             android.view.inputmethod.InputMethodManager keyboard=(android.view.inputmethod.InputMethodManager)getSystemService(INPUT_METHOD_SERVICE);
             if(keyboard!=null)keyboard.hideSoftInputFromWindow(composer.getWindowToken(),0);
@@ -438,7 +451,12 @@ public final class MainActivity extends Activity {
         projectTitle.setText(catalog.projectName());chatTitle.setText(catalog.chatName());
         if(hiveProjects!=null)hiveProjects.setText("Локальные проекты: "+catalog.projects().size());
     }
-    private void setChatBusy(boolean value){chatBusy=value;updateHomeAvailability();send.setEnabled(!value&&tlsVerifierReady);}
+    private void setChatBusy(boolean value){chatBusy=value;updateHomeAvailability();updateSendAvailability();}
+    private void updateSendAvailability(){
+        if(send==null||composer==null)return;
+        send.setEnabled(historyReady&&tlsVerifierReady&&!sendQueue.isFull()&&!composer.getText().toString().trim().isEmpty());
+    }
+    private void scrollToLatest(){messageScroll.post(()->messageScroll.scrollTo(0,Math.max(0,messages.getHeight()-messageScroll.getHeight())));}
     private void askName(String title,java.util.function.Consumer<String> save){askName(title,"","Создать",save);}
     private void askName(String title,String initial,String positive,java.util.function.Consumer<String> save){
         EditText name=new EditText(this);name.setSingleLine(true);name.setHint("Название");name.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(80)});
@@ -447,33 +465,125 @@ public final class MainActivity extends Activity {
         dialog.setOnShowListener(d->dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{String value=name.getText().toString().trim();if(value.isEmpty()){name.setError("Введите название");return;}if(chatBusy)return;save.accept(value);dialog.dismiss();}));dialog.show();
     }
     private void refreshChat(){
-        updateChatTitles();firstUserPrompt="";setChatBusy(true);messages.removeAllViews();chatStatus.setText("Загрузка истории…");final String id=catalog.chatId();final int generation=++historyGeneration;
-        new Thread(()->{String result;try{result=NativeBridge.history(getFilesDir().getAbsolutePath(),id);}catch(Exception|LinkageError e){result=null;}final String reply=result;
-            runOnUiThread(()->{if(isDestroyed()||generation!=historyGeneration)return;try{if(reply==null||!reply.startsWith("OK\n"))throw new IOException();JSONArray rows=new JSONArray(reply.substring(3));for(int i=0;i<rows.length();i++){JSONObject item=rows.getJSONObject(i);Object body=item.opt("content");if(body instanceof String&&!((String)body).isEmpty()){boolean user=item.optString("role").equalsIgnoreCase("user");if(user&&firstUserPrompt.isEmpty())firstUserPrompt=(String)body;addBubble(messages,(String)body,user);}}if(messages.getChildCount()==0){TextView empty=label("Начните новый разговор с Евой",15,0xffa5b4cf);empty.setGravity(android.view.Gravity.CENTER);empty.setPadding(0,dp(32),0,dp(20));messages.addView(empty);}chatStatus.setText(tlsVerifierReady?"":tlsVerifierError);setChatBusy(false);messageScroll.post(()->messageScroll.fullScroll(View.FOCUS_DOWN));}
-            catch(Exception e){chatStatus.setText("История недоступна · нажмите для повтора");setChatBusy(false);send.setEnabled(false);}});}).start();
+        if(!sendQueue.isEmpty())return;
+        updateChatTitles();firstUserPrompt="";historyReady=false;setChatBusy(true);
+        messages.removeAllViews();emptyChat=null;chatStatus.setVisibility(View.VISIBLE);chatStatus.setText("Загрузка истории…");
+        final String id=catalog.chatId();final int generation=++historyGeneration;
+        new Thread(()->{
+            String result;try{result=NativeBridge.history(getFilesDir().getAbsolutePath(),id);}catch(Exception|LinkageError e){result=null;}
+            final String reply=result;
+            runOnUiThread(()->{
+                if(isDestroyed()||generation!=historyGeneration)return;
+                try{
+                    if(reply==null||!reply.startsWith("OK\n"))throw new IOException();
+                    JSONArray rows=new JSONArray(reply.substring(3));
+                    for(int i=0;i<rows.length();i++){
+                        JSONObject item=rows.getJSONObject(i);Object body=item.opt("content");
+                        if(body instanceof String&&!((String)body).isEmpty()){
+                            boolean user=item.optString("role").equalsIgnoreCase("user");
+                            if(user&&firstUserPrompt.isEmpty())firstUserPrompt=(String)body;
+                            addBubble(messages,(String)body,user);
+                        }
+                    }
+                    if(messages.getChildCount()==0){
+                        emptyChat=label("Начните новый разговор с Евой",15,0xffa5b4cf);
+                        emptyChat.setGravity(android.view.Gravity.CENTER);emptyChat.setPadding(0,dp(32),0,dp(20));messages.addView(emptyChat);
+                    }
+                    historyReady=true;chatStatus.setText(tlsVerifierReady?"":tlsVerifierError);chatStatus.setVisibility(chatStatus.length()==0?View.GONE:View.VISIBLE);setChatBusy(false);scrollToLatest();
+                }catch(Exception e){messages.removeAllViews();chatStatus.setText("История недоступна · нажмите для повтора");setChatBusy(false);}
+            });
+        }).start();
     }
     private void submitChat(){
-        String prompt=composer.getText().toString().trim();if(prompt.isEmpty()||chatBusy||!send.isEnabled())return;
-        final String id=catalog.chatId();final RouterProvider route=activeProvider;final String model=getPreferences(0).getString(route.modelPref(),"");setChatBusy(true);composer.setEnabled(false);chatStatus.setText("Ева готовит ответ…");
-        final String titlePrompt=firstUserPrompt.isEmpty()?prompt:firstUserPrompt;
-        final boolean generateTitle=catalog.needsTitle(id)&&titleRequests.add(id);
+        String prompt=composer.getText().toString().trim();
+        if(prompt.isEmpty()||!historyReady||!tlsVerifierReady||sendQueue.isFull())return;
+        if(prompt.getBytes(StandardCharsets.UTF_8).length>16000){composer.setError("Сообщение слишком длинное");return;}
+        RouterProvider route=activeProvider;
+        String model=getPreferences(0).getString(route.modelPref(),"");
+        if(model.trim().isEmpty()||!ProviderSecret.isSaved(this,route)){
+            composer.setError("Выберите модель и сохраните ключ в настройках");return;
+        }
+        ChatSendQueue.Item item=new ChatSendQueue.Item(catalog.chatId(),route,model,prompt);
+        if(!sendQueue.offer(item))return;
+        if(emptyChat!=null){messages.removeView(emptyChat);emptyChat=null;}
+        TextView bubble=addBubble(messages,prompt,true);pendingBubbles.put(item,bubble);
+        setPendingLabel(item,"В очереди");
+        chatDrafts.put(item.chatId,"");composer.setText("");composer.setError(null);
+        setChatBusy(true);scrollToLatest();startNextMessage();
+    }
+    private void startNextMessage(){
+        ChatSendQueue.Item item=sendQueue.begin();
+        if(item==null){updateQueueUi();return;}
+        setPendingLabel(item,"Ожидает ответа");updateQueueUi();
         new Thread(()->{
-            String result,key=null;
-            try{key=ProviderSecret.load(this,route);result=NativeBridge.chat(key,model,prompt,getFilesDir().getAbsolutePath(),java.util.UUID.randomUUID().toString(),id,route.id);}catch(Exception|LinkageError e){result=null;}
-            final String reply=result;
-            final boolean delivered=reply!=null&&reply.startsWith("OK\n");
-            runOnUiThread(()->{if(isDestroyed())return;composer.setEnabled(true);if(delivered){chatDrafts.put(id,"");composer.setText("");refreshChat();}else{if(generateTitle)titleRequests.remove(id);chatStatus.setText(reply==null?"Ошибка запроса":reply.replaceFirst("^ERR\\n",""));setChatBusy(false);}});
-            if(generateTitle&&delivered){
-                String resultTitle;
-                try{resultTitle=NativeBridge.title(key,model,titlePrompt,route.id);}catch(Exception|LinkageError e){resultTitle=null;}
-                final String generated=resultTitle;
-                runOnUiThread(()->{if(isDestroyed())return;titleRequests.remove(id);
-                    if(generated!=null&&generated.startsWith("OK\n")&&catalog.applyGeneratedTitle(id,generated.substring(3))){
-                        if(id.equals(catalog.chatId()))updateChatTitles();
-                        renderHome();
+            String reply;
+            try{reply=NativeBridge.chat(ProviderSecret.load(this,item.provider),item.model,item.prompt,getFilesDir().getAbsolutePath(),item.turnId,item.chatId,item.provider.id);}
+            catch(Exception|LinkageError e){reply=null;}
+            final String result=reply;
+            runOnUiThread(()->{
+                if(isDestroyed())return;
+                if(result!=null&&result.startsWith("OK\n")){
+                    boolean follow=!messageScroll.canScrollVertically(1);
+                    sendQueue.complete(item);
+                    TextView bubble=pendingBubbles.remove(item);
+                    if(bubble!=null){
+                        bubble.setText(item.prompt);
+                        int index=messages.indexOfChild(bubble);
+                        if(index>=0)addBubbleAt(messages,result.substring(3),false,index+1);
                     }
-                });
-            }
+                    if(firstUserPrompt.isEmpty())firstUserPrompt=item.prompt;
+                    maybeGenerateTitle(item,firstUserPrompt);
+                    startNextMessage();
+                    // Never clear a newer draft or steal focus when a reply arrives.
+                    if(follow)scrollToLatest();
+                }else{
+                    sendQueue.fail(item);
+                    setPendingLabel(item,"Ошибка · ожидает повтора");
+                    updateQueueUi();
+                    String error=result==null?"Ошибка запроса":result.replaceFirst("^ERR\\n","");
+                    chatStatus.setText(error+"\nОчередь на паузе · нажмите для повтора");
+                }
+            });
+        }).start();
+    }
+    private void setPendingLabel(ChatSendQueue.Item item,String state){
+        TextView bubble=pendingBubbles.get(item);if(bubble==null)return;
+        android.text.SpannableString text=new android.text.SpannableString(item.prompt+"\n"+state);
+        int start=item.prompt.length()+1;
+        text.setSpan(new android.text.style.RelativeSizeSpan(.72f),start,text.length(),android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        text.setSpan(new android.text.style.ForegroundColorSpan(0xffc4cce5),start,text.length(),android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        bubble.setText(text);
+    }
+    private void updateQueueUi(){
+        int size=sendQueue.size();setChatBusy(size>0);
+        cancelQueue.setVisibility(sendQueue.isPaused()?View.VISIBLE:View.GONE);
+        if(sendQueue.isPaused())chatStatus.setText("Очередь на паузе · нажмите для повтора ("+size+")");
+        else if(size>0)chatStatus.setText("Ева готовит ответ…"+(size>1?" · В очереди: "+(size-1):"")+(sendQueue.isFull()?" · Лимит очереди":""));
+        else if(historyReady)chatStatus.setText(tlsVerifierReady?"":tlsVerifierError);
+        chatStatus.setVisibility(chatStatus.length()==0?View.GONE:View.VISIBLE);
+    }
+    private void confirmCancelQueue(){
+        if(!sendQueue.isPaused())return;
+        new android.app.AlertDialog.Builder(this).setTitle("Отменить очередь?")
+            .setMessage("Ожидающие сообщения будут удалены из очереди. Сохранённая переписка останется.")
+            .setNegativeButton("Назад",null).setPositiveButton("Отменить очередь",(dialog,which)->{
+                if(!sendQueue.isPaused())return;
+                sendQueue.clearPaused();pendingBubbles.clear();setChatBusy(false);cancelQueue.setVisibility(View.GONE);refreshChat();
+            }).show();
+    }
+    private void maybeGenerateTitle(ChatSendQueue.Item item,String firstPrompt){
+        if(!catalog.needsTitle(item.chatId)||!titleRequests.add(item.chatId))return;
+        new Thread(()->{
+            String result;
+            try{result=NativeBridge.title(ProviderSecret.load(this,item.provider),item.model,firstPrompt,item.provider.id);}catch(Exception|LinkageError e){result=null;}
+            final String generated=result;
+            runOnUiThread(()->{
+                if(isDestroyed())return;titleRequests.remove(item.chatId);
+                if(generated!=null&&generated.startsWith("OK\n")&&catalog.applyGeneratedTitle(item.chatId,generated.substring(3))){
+                    if(item.chatId.equals(catalog.chatId()))updateChatTitles();
+                    renderHome();
+                }
+            });
         }).start();
     }
     private TextView screen(String title,String eyebrow,String description){
@@ -511,7 +621,14 @@ public final class MainActivity extends Activity {
         button.setBackgroundTintList(null);button.setBackground(new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x33ffffff),states,null));
         button.setTextColor(new android.content.res.ColorStateList(new int[][]{new int[]{-android.R.attr.state_enabled},new int[]{}},new int[]{0xff929db2,0xfff1f5ff}));
     }
-    private void addBubble(LinearLayout parent,String body,boolean user){TextView bubble=label(body,16,0xffe6edff);bubble.setTextIsSelectable(true);bubble.setPadding(dp(14),dp(10),dp(14),dp(10));GradientDrawable bg=glass();if(user)bg=gradient(new int[]{0xff294c68,0xff403c75},0xff6986b4,18);bubble.setBackground(bg);LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-2,-2);lp.gravity=user?android.view.Gravity.END:android.view.Gravity.START;lp.topMargin=dp(8);lp.leftMargin=user?dp(30):0;lp.rightMargin=user?0:dp(30);parent.addView(bubble,lp);}
+    private TextView addBubble(LinearLayout parent,String body,boolean user){return addBubbleAt(parent,body,user,parent.getChildCount());}
+    private TextView addBubbleAt(LinearLayout parent,String body,boolean user,int index){
+        TextView bubble=label(body,16,0xffe6edff);
+        if(!user){try{bubble.setText(ChatMarkdownSpans.format(body));}catch(RuntimeException ignored){bubble.setText(body);}}
+        bubble.setTextIsSelectable(true);bubble.setLineSpacing(dp(2),1.08f);bubble.setPadding(dp(14),dp(10),dp(14),dp(10));
+        GradientDrawable bg=user?gradient(new int[]{0xff294c68,0xff403c75},0xff6986b4,18):glass();bubble.setBackground(bg);
+        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-2,-2);lp.gravity=user?android.view.Gravity.END:android.view.Gravity.START;lp.topMargin=dp(10);lp.leftMargin=user?dp(30):0;lp.rightMargin=user?0:dp(12);parent.addView(bubble,index,lp);return bubble;
+    }
     private void selectPage(int index){if(currentPage==0||index==0)showHome();currentPage=Math.max(0,Math.min(index,screens.size()-1));for(int i=0;i<screens.size();i++){screens.get(i).setVisibility(i==currentPage?View.VISIBLE:View.GONE);tabs.get(i).setTextColor(i==currentPage?0xffecf4ff:0xffa5b4cf);tabs.get(i).setSelected(i==currentPage);tabs.get(i).setBackground(i==currentPage?accent():null);}}
     @Override protected void onResume(){
         super.onResume();coreMonitoring=true;ensureCore();
