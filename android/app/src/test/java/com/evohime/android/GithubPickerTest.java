@@ -1,0 +1,22 @@
+package com.evohime.android;
+
+import org.junit.Test;
+import static org.junit.Assert.*;
+
+public class GithubPickerTest {
+    @Test public void searchIsCaseInsensitiveAndTrimmed(){
+        assertTrue(GithubPicker.matches("Owner/Project · Приватный"," PROJECT "));
+        assertTrue(GithubPicker.matches("feature/mobile",""));
+        assertFalse(GithubPicker.matches("main","dev"));
+    }
+    @Test public void browserLinkRejectsUnsafeTargets(){
+        assertTrue(GithubPicker.validRepository("owner/project.git"));
+        assertFalse(GithubPicker.validRepository("owner/.."));
+        assertFalse(GithubPicker.validRepository("../project"));
+        assertFalse(GithubPicker.validRepository("https://other.example"));
+    }
+    @Test public void neverDisplaysRawUnexpectedErrors(){
+        assertEquals("Войдите в GitHub повторно",GithubPicker.error("ERR\ngithub_auth_failed","fallback"));
+        assertEquals("fallback",GithubPicker.error("ERR\nunknown server payload","fallback"));
+    }
+}

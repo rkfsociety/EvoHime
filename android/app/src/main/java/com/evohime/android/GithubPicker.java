@@ -1,0 +1,30 @@
+package com.evohime.android;
+
+import java.util.Locale;
+
+/** Pure helpers for filtering and presenting safe GitHub picker information. */
+final class GithubPicker {
+    static boolean matches(String label,String query){
+        return label.toLowerCase(Locale.ROOT).contains(query.trim().toLowerCase(Locale.ROOT));
+    }
+    static boolean validRepository(String repository){
+        if(repository==null||!repository.matches("[A-Za-z0-9._-]{1,39}/[A-Za-z0-9._-]{1,100}"))return false;
+        for(String part:repository.split("/"))if(part.equals(".")||part.equals(".."))return false;
+        return true;
+    }
+    static String error(String response,String fallback){
+        if(response==null||!response.startsWith("ERR\n"))return fallback;
+        switch(response.substring(4)){
+            case "github_auth_failed":return "Войдите в GitHub повторно";
+            case "github_not_found":return "Репозиторий или ветка недоступны";
+            case "github_permission_or_rate_limit":return "GitHub отклонил запрос: проверьте права или лимит";
+            case "github_rate_limit":return "Лимит GitHub исчерпан. Повторите позже";
+            case "github_conflict_or_validation":return "GitHub не принял запрос: проверьте репозиторий и ветку";
+            case "github_invalid_scope":
+            case "github_invalid_repository":return "Неверное имя репозитория или ветки";
+            case "github_network_error":
+            case "github_timeout_check_remote":return "Не удалось связаться с GitHub";
+            default:return fallback;
+        }
+    }
+}

@@ -755,7 +755,15 @@ public final class MainActivity extends Activity {
             Button renameProject=action("Переименовать проект");
             renameProject.setContentDescription("Переименовать проект "+project.name);card.addView(renameProject);homeActions.add(renameProject);
             renameProject.setOnClickListener(v->{if(!chatBusy)askName("Переименовать проект",project.name,"Сохранить",name->{catalog.renameProject(project.id,name);renderHome();});});
-            if(!project.repository.isEmpty())card.addView(label("GitHub: "+project.repository+" · "+project.branch,12,0xffa5b4cf));
+            if(!project.repository.isEmpty()){
+                card.addView(label("GitHub: "+project.repository+" · "+project.branch,12,0xffa5b4cf));
+                Button remote=action("Открыть на GitHub");card.addView(remote);homeActions.add(remote);
+                remote.setOnClickListener(v->{
+                    if(!GithubPicker.validRepository(project.repository))return;
+                    try{startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse("https://github.com/"+project.repository)));}
+                    catch(android.content.ActivityNotFoundException e){projectGithubError("Браузер недоступен");}
+                });
+            }
             Button binding=action(project.repository.isEmpty()?"Подключить репозиторий":"Изменить репозиторий");
             card.addView(binding);homeActions.add(binding);
             binding.setOnClickListener(v->projectGithubOptions(project.id,project.name));
@@ -795,13 +803,13 @@ public final class MainActivity extends Activity {
         open.setOnLongClickListener(v->{showChatMenu(open,chat);return true;});
         row.setOnLongClickListener(v->{showChatMenu(open,chat);return true;});
         open.setOnClickListener(v->{
-            if(chatBusy)return;
+            if(chatBusy||githubAccountBusy)return;
             if(chat.archived){showChatMenu(open,chat);return;}
             rememberDraft();catalog.selectProject(project.id);catalog.selectChat(chat.id);restoreDraft();showSelectedChat();
         });
     }
     private void showChatMenu(View anchor,ChatCatalog.Item chat){
-        if(chatBusy)return;
+        if(chatBusy||githubAccountBusy)return;
         PopupMenu menu=new PopupMenu(this,anchor);
         menu.getMenu().add(0,1,0,"Переименовать");
         menu.getMenu().add(0,2,1,chat.archived?"Восстановить из архива":"Архивировать");
@@ -844,8 +852,15 @@ public final class MainActivity extends Activity {
         }).start();
     }
     private void updateHomeAvailability(){
-        for(Button button:homeActions)button.setEnabled(!chatBusy);
-        homeBusyState.setVisibility(chatBusy?View.VISIBLE:View.GONE);
+        boolean busy=chatBusy||githubAccountBusy;
+        for(Button button:homeActions)button.setEnabled(!busy);
+        homeBusyState.setText(githubAccountBusy?"Ева работает с GitHub…":"Ева завершает текущий запрос…");
+        homeBusyState.setVisibility(busy?View.VISIBLE:View.GONE);
+    }
+    private void setGithubBusy(boolean value){
+        githubAccountBusy=value;
+        updateHomeAvailability();updateSendAvailability();
+        if(githubDisconnect!=null)githubDisconnect.setEnabled(!value);
     }
     private void showHome(){
         if(githubReview)return;
@@ -869,7 +884,7 @@ public final class MainActivity extends Activity {
     private void setChatBusy(boolean value){chatBusy=value;updateHomeAvailability();updateSendAvailability();}
     private void updateSendAvailability(){
         if(send==null||composer==null)return;
-        send.setEnabled(historyReady&&tlsVerifierReady&&!githubReview&&!sendQueue.isFull()&&!composer.getText().toString().trim().isEmpty());
+        send.setEnabled(historyReady&&tlsVerifierReady&&!githubReview&&!githubAccountBusy&&!sendQueue.isFull()&&!composer.getText().toString().trim().isEmpty());
     }
     private void scrollToLatest(){messageScroll.post(()->messageScroll.scrollTo(0,Math.max(0,messages.getHeight()-messageScroll.getHeight())));}
     private void askName(String title,java.util.function.Consumer<String> save){askName(title,"","Создать",save);}
@@ -1195,7 +1210,7 @@ public final class MainActivity extends Activity {
         if(githubAccountBusy||githubReview||!sendQueue.isEmpty()||!tlsVerifierReady)return;
         if(!GithubDeviceLogin.configured(BuildConfig.GITHUB_OAUTH_CLIENT_ID)){githubStatus.setText("Вход через браузер не настроен в сборке");return;}
         GithubDeviceLogin login=new GithubDeviceLogin(BuildConfig.GITHUB_OAUTH_CLIENT_ID);
-        githubLogin=login;githubAccountBusy=true;githubBrowser.setEnabled(false);githubManual.setEnabled(false);githubConnect.setEnabled(false);
+        githubLogin=login;setGithubBusy(true);githubBrowser.setEnabled(false);githubManual.setEnabled(false);githubConnect.setEnabled(false);
         githubStatus.setText("Подготовка входа…");
         new Thread(()->{
             try{
@@ -1240,12 +1255,16 @@ public final class MainActivity extends Activity {
     private void dismissGithubLoginDialog(){if(githubLoginDialog!=null){githubLoginDialog.dismiss();githubLoginDialog=null;}}
     private void finishGithubLogin(GithubDeviceLogin login,String status){
         if(githubLogin!=login)return;
-        login.cancel();githubLogin=null;githubAccountBusy=false;dismissGithubLoginDialog();renderGithubAccount();
+        login.cancel();githubLogin=null;setGithubBusy(false);dismissGithubLoginDialog();renderGithubAccount();
         githubConnect.setEnabled(true);
         if(!status.isEmpty())githubStatus.setText(status);
     }
     private void projectGithubOptions(String projectId,String name){
         if(chatBusy||githubAccountBusy)return;
+        if(githubSession.isEmpty()&&projectId==null){finishProjectBinding(null,name,"","",0);return;}
+        if(githubSession.isEmpty()&&projectId!=null){
+            projectGithubError("Войдите в GitHub в настройках, чтобы изменить привязку");return;
+        }
         String[] options=githubSession.isEmpty()?new String[]{"Без GitHub"}:new String[]{"Без GitHub","Выбрать репозиторий","Создать репозиторий"};
         new android.app.AlertDialog.Builder(this).setTitle("Репозиторий проекта").setItems(options,(d,index)->{
             if(chatBusy||githubAccountBusy)return;
@@ -1260,51 +1279,128 @@ public final class MainActivity extends Activity {
         else catalog.bindProject(projectId,repository,branch,accountId);
         restoreDraft();renderHome();
     }
+    private void showGithubPicker(String title,ArrayList<String> entries,int page,int next,
+                                  java.util.function.IntConsumer select,Runnable manual,
+                                  java.util.function.IntConsumer load){
+        LinearLayout content=vertical();content.setPadding(dp(16),dp(8),dp(16),dp(8));
+        EditText search=new EditText(this);search.setSingleLine(true);search.setHint("Поиск на этой странице");content.addView(search);
+        TextView info=label("",12,0xffa5b4cf);content.addView(info);
+        ListView list=new ListView(this);list.setDividerHeight(dp(1));
+        content.addView(list,new LinearLayout.LayoutParams(-1,dp(300)));
+        ArrayList<Integer> indices=new ArrayList<>();
+        ArrayList<String> visible=new ArrayList<>();
+        ArrayAdapter<String> adapter=new ArrayAdapter<>(this,android.R.layout.simple_list_item_1,visible);
+        list.setAdapter(adapter);
+        Runnable filter=()->{
+            indices.clear();visible.clear();String query=search.getText().toString();
+            for(int i=0;i<entries.size();i++)if(GithubPicker.matches(entries.get(i),query)){indices.add(i);visible.add(entries.get(i));}
+            adapter.notifyDataSetChanged();info.setText("Страница "+page+" · "+visible.size()+" из "+entries.size());
+        };
+        search.addTextChangedListener(new TextWatcher(){
+            public void beforeTextChanged(CharSequence s,int start,int count,int after){}
+            public void onTextChanged(CharSequence s,int start,int before,int count){filter.run();}
+            public void afterTextChanged(Editable e){}
+        });
+        LinearLayout nav=new LinearLayout(this);
+        Button prev=action("Назад"),more=action("Далее");nav.addView(prev,new LinearLayout.LayoutParams(0,-2,1));nav.addView(more,new LinearLayout.LayoutParams(0,-2,1));content.addView(nav);
+        styleChatButton(prev);styleChatButton(more);prev.setEnabled(page>1);more.setEnabled(next>0);
+        styleSection(content);
+        android.app.AlertDialog dialog=new android.app.AlertDialog.Builder(this).setTitle(title).setView(content)
+            .setNegativeButton("Отмена",null).setNeutralButton("Вручную",(d,w)->manual.run()).create();
+        list.setOnItemClickListener((parent,view,position,id)->{
+            if(position<0||position>=indices.size())return;
+            int index=indices.get(position);dialog.dismiss();select.accept(index);
+        });
+        prev.setOnClickListener(v->{dialog.dismiss();load.accept(page-1);});
+        more.setOnClickListener(v->{dialog.dismiss();load.accept(next);});
+        filter.run();dialog.show();
+    }
     private void projectGithubError(String notice){
         Toast.makeText(this,notice,Toast.LENGTH_LONG).show();
     }
     private void loadProjectRepositories(String projectId,String name,String session,int page){
         if(githubAccountBusy||chatBusy||!session.equals(githubSession))return;
-        githubAccountBusy=true;
+        setGithubBusy(true);
         new Thread(()->{
             String result;
             try{
                 GithubAccount account=GithubAccount.require(this,session);
                 result=NativeBridge.githubAccountRequest(getFilesDir().getAbsolutePath(),"repositories",account.token,Integer.toString(page),"");
-            }catch(Exception|LinkageError e){result=null;}
+            }catch(GithubDeviceLogin.ReauthRequired e){result="ERR\ngithub_auth_failed";}
+            catch(Exception|LinkageError e){result=null;}
             final String response=result;
             runOnUiThread(()->{
-                githubAccountBusy=false;
+                setGithubBusy(false);
                 if(isDestroyed()||chatBusy||!session.equals(githubSession))return;
                 try{
                     if(response==null||!response.startsWith("OK\n"))throw new IllegalStateException();
                     JSONObject data=new JSONObject(response.substring(3));JSONArray repos=data.getJSONArray("repositories");
-                    ArrayList<String> labels=new ArrayList<>(),branches=new ArrayList<>();
+                    ArrayList<String> labels=new ArrayList<>(),names=new ArrayList<>();
                     for(int i=0;i<repos.length();i++){
-                        JSONObject r=repos.getJSONObject(i);labels.add(r.getString("repository"));branches.add(r.getString("branch"));
+                        JSONObject r=repos.getJSONObject(i);String repository=r.getString("repository");names.add(repository);
+                        labels.add(repository+(r.optBoolean("private")?" · Приватный":"")+(r.optBoolean("archived")?" · Архив":""));
                     }
-                    int count=labels.size();int next=data.optInt("next_page",0);
-                    labels.add("Указать вручную");
-                    if(next>0)labels.add("Следующая страница");
-                    if(page>1)labels.add("Предыдущая страница");
-                    new android.app.AlertDialog.Builder(this).setTitle("Репозитории · "+page)
-                        .setItems(labels.toArray(new String[0]),(d,index)->{
-                            if(index<count)verifyProjectRepository(projectId,name,session,labels.get(index),branches.get(index));
-                            else if(index==count)enterProjectRepository(projectId,name,session);
-                            else if(next>0&&index==count+1)loadProjectRepositories(projectId,name,session,next);
-                            else loadProjectRepositories(projectId,name,session,page-1);
-                        }).setNegativeButton("Отмена",null).show();
-                }catch(Exception e){projectGithubError("Не удалось загрузить репозитории");}
+                    showGithubPicker("Репозитории",labels,page,data.optInt("next_page",0),
+                        index->loadProjectBranches(projectId,name,session,names.get(index),1),
+                        ()->enterProjectRepository(projectId,name,session),
+                        next->loadProjectRepositories(projectId,name,session,next));
+                }catch(Exception e){projectGithubError(GithubPicker.error(response,"Не удалось загрузить репозитории"));}
             });
         }).start();
+    }
+    private void loadProjectBranches(String projectId,String name,String session,String repository,int page){
+        if(githubAccountBusy||chatBusy||!session.equals(githubSession))return;
+        setGithubBusy(true);
+        new Thread(()->{
+            String result;
+            try{
+                GithubAccount account=GithubAccount.require(this,session);
+                String input=new JSONObject().put("repository",repository).put("page",page).toString();
+                result=NativeBridge.githubAccountRequest(getFilesDir().getAbsolutePath(),"branches",account.token,account.scopeFor("",""),input);
+            }catch(GithubDeviceLogin.ReauthRequired e){result="ERR\ngithub_auth_failed";}
+            catch(Exception|LinkageError e){result=null;}
+            final String response=result;
+            runOnUiThread(()->{
+                setGithubBusy(false);
+                if(isDestroyed()||chatBusy||!session.equals(githubSession))return;
+                try{
+                    if(response==null||!response.startsWith("OK\n"))throw new IllegalStateException();
+                    JSONObject data=new JSONObject(response.substring(3));JSONArray rows=data.getJSONArray("branches");
+                    String defaultBranch=data.getString("default_branch");
+                    ArrayList<String> labels=new ArrayList<>(),names=new ArrayList<>();
+                    for(int i=0;i<rows.length();i++){
+                        JSONObject row=rows.getJSONObject(i);String branch=row.getString("branch");names.add(branch);
+                        labels.add(branch+(branch.equals(defaultBranch)?" · Основная":"")+(row.optBoolean("protected")?" · Защищена":""));
+                    }
+                    showGithubPicker(repository,labels,page,data.optInt("next_page",0),
+                        index->verifyProjectRepository(projectId,name,session,repository,names.get(index)),
+                        ()->enterProjectBranch(projectId,name,session,repository,defaultBranch),
+                        next->loadProjectBranches(projectId,name,session,repository,next));
+                }catch(Exception e){
+                    projectGithubError(GithubPicker.error(response,"Не удалось загрузить ветки"));
+                }
+            });
+        }).start();
+    }
+    private void enterProjectBranch(String projectId,String name,String session,String repository,String initial){
+        EditText branch=new EditText(this);branch.setSingleLine(true);branch.setHint("Ветка");branch.setText(initial);styleField(branch);
+        android.app.AlertDialog dialog=new android.app.AlertDialog.Builder(this).setTitle(repository).setView(branch)
+            .setNegativeButton("Отмена",null).setPositiveButton("Подключить",null).create();
+        dialog.setOnShowListener(d->dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+            String value=branch.getText().toString().trim();if(value.isEmpty()){branch.setError("Укажите ветку");return;}
+            dialog.dismiss();verifyProjectRepository(projectId,name,session,repository,value);
+        }));dialog.show();
     }
     private void enterProjectRepository(String projectId,String name,String session){
         LinearLayout content=vertical();content.setPadding(dp(16),dp(8),dp(16),dp(8));
         EditText repo=new EditText(this);repo.setSingleLine(true);repo.setHint("owner/repository");content.addView(repo);
-        EditText branch=new EditText(this);branch.setSingleLine(true);branch.setHint("Ветка");branch.setText("main");content.addView(branch);
-        new android.app.AlertDialog.Builder(this).setTitle("Репозиторий и ветка").setView(content)
-            .setPositiveButton("Подключить",(d,w)->verifyProjectRepository(projectId,name,session,repo.getText().toString().trim(),branch.getText().toString().trim()))
-            .setNegativeButton("Отмена",null).show();
+        styleSection(content);
+        android.app.AlertDialog dialog=new android.app.AlertDialog.Builder(this).setTitle("Репозиторий").setView(content)
+            .setPositiveButton("Выбрать ветку",null).setNegativeButton("Отмена",null).create();
+        dialog.setOnShowListener(d->dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+            String value=repo.getText().toString().trim();if(value.isEmpty()){repo.setError("Укажите owner/repository");return;}
+            dialog.dismiss();loadProjectBranches(projectId,name,session,value,1);
+        }));dialog.show();
     }
     private void verifyProjectRepository(String projectId,String name,String session,String repository,String branch){
         if(repository.isEmpty()||branch.isEmpty()){projectGithubError("Укажите репозиторий и ветку");return;}
@@ -1322,7 +1418,7 @@ public final class MainActivity extends Activity {
     private void runProjectGithub(String projectId,String name,String session,String action,String repository,String branch,boolean privateRepo){
         if(githubAccountBusy||chatBusy||!session.equals(githubSession))return;
         if(repository.isEmpty()){projectGithubError("Укажите название репозитория");return;}
-        githubAccountBusy=true;
+        setGithubBusy(true);
         new Thread(()->{
             String result=null;long id=0;
             try{
@@ -1333,14 +1429,15 @@ public final class MainActivity extends Activity {
             }catch(Exception|LinkageError e){result=null;}
             final String response=result;final long accountId=id;
             runOnUiThread(()->{
-                githubAccountBusy=false;
+                setGithubBusy(false);
                 if(isDestroyed()||!session.equals(githubSession))return;
                 try{
                     if(response==null||!response.startsWith("OK\n"))throw new IllegalStateException();
                     JSONObject data=new JSONObject(response.substring(3));
+                    if(action.equals("verify")&&data.getLong("id")!=accountId)throw new IllegalStateException();
                     if(chatBusy)throw new IllegalStateException();
                     finishProjectBinding(projectId,name,data.getString("repository"),data.getString("branch"),accountId);
-                }catch(Exception e){projectGithubError(action.equals("create_repository")?"Создание не подтверждено. Проверьте GitHub перед повтором.":"Не удалось подключить репозиторий");}
+                }catch(Exception e){projectGithubError(action.equals("create_repository")?"Создание не подтверждено. Проверьте GitHub перед повтором.":GithubPicker.error(response,"Не удалось подключить репозиторий"));}
             });
         }).start();
     }
@@ -1351,7 +1448,7 @@ public final class MainActivity extends Activity {
         if(githubAccountBusy||githubReview||!sendQueue.isEmpty()||!tlsVerifierReady)return;
         String token=githubToken.getText().toString().trim();
         if(token.isEmpty()){githubStatus.setText("Укажите токен GitHub");return;}
-        githubAccountBusy=true;githubConnect.setEnabled(false);githubStatus.setText("Проверка GitHub…");
+        setGithubBusy(true);githubConnect.setEnabled(false);githubStatus.setText("Проверка GitHub…");
         new Thread(()->{
             String result;
             try{
@@ -1363,7 +1460,7 @@ public final class MainActivity extends Activity {
             }catch(Exception|LinkageError e){result=null;}
             final String response=result;
             runOnUiThread(()->{
-                githubAccountBusy=false;if(isDestroyed())return;githubConnect.setEnabled(true);
+                setGithubBusy(false);if(isDestroyed())return;githubConnect.setEnabled(true);
                 if(response!=null&&response.startsWith("OK\n"))renderGithubAccount();
                 else githubStatus.setText(response!=null&&response.startsWith("ERR\n")?response.substring(4):"Не удалось подключиться");
             });

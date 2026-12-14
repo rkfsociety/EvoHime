@@ -33,6 +33,9 @@ fn target(repository: &str, branch: &str) -> Result<(), &'static str> {
     }
     Ok(())
 }
+fn next_page(page:u64,count:usize)->u64{
+    if page<10000&&count==100{page+1}else{0}
+}
 fn token_valid(token: &str) -> bool {
     token.len()>=20 && token.len()<=512 && token.bytes().all(|b| b.is_ascii_alphanumeric()||b==b'_')
         && (token.starts_with("github_pat_")||token.starts_with("ghp_")||token.starts_with("gho_")||token.starts_with("ghu_"))
@@ -143,9 +146,29 @@ pub(super) async fn repositories(token:&str,page:u64)->Result<String,String>{
     let repos:Vec<Value>=rows.iter().take(100).filter_map(|row|{
         let name=row["full_name"].as_str()?;let branch=row["default_branch"].as_str()?;
         if target(name,branch).is_err(){return None;}
-        Some(json!({"repository":name,"branch":branch}))
+        Some(json!({"repository":name,"branch":branch,"private":row["private"].as_bool(),"archived":row["archived"].as_bool()}))
     }).collect();
-    Ok(json!({"repositories":repos,"next_page":if rows.len()==100 {page+1}else{0}}).to_string())
+    Ok(json!({"repositories":repos,"next_page":next_page(page,rows.len())}).to_string())
+}
+fn project_branches(repository:&str,rows:&[Value])->Vec<Value>{
+    rows.iter().take(100).filter_map(|row|{
+        let branch=row["name"].as_str()?;
+        let commit=row["commit"]["sha"].as_str()?;
+        if target(repository,branch).is_err()||!sha(commit){return None;}
+        Some(json!({"branch":branch,"sha":commit,"protected":row["protected"].as_bool()}))
+    }).collect()
+}
+pub(super) async fn branches(account:&Account,repository:&str,page:u64)->Result<String,String>{
+    if !(1..=10000).contains(&page){return Err("github_invalid_page".into());}
+    let selected=account.with_target(repository,"main")?;
+    let info=get(&selected,repo_route(&selected,&[])?).await?;
+    let default=string(&info,"default_branch")?;
+    target(repository,default)?;
+    let mut url=repo_route(&selected,&["branches"])?;
+    url.query_pairs_mut().append_pair("per_page","100").append_pair("page",&page.to_string());
+    let data=get(&selected,url).await?;
+    let rows=data.as_array().ok_or("github_invalid_response")?;
+    Ok(json!({"repository":repository,"default_branch":default,"branches":project_branches(repository,rows),"next_page":next_page(page,rows.len())}).to_string())
 }
 pub(super) async fn create_repository(account:&Account,raw:&str)->Result<String,String>{
     let input:Value=serde_json::from_str(raw).map_err(|_|"github_invalid_input")?;
@@ -161,10 +184,11 @@ pub(super) async fn create_repository(account:&Account,raw:&str)->Result<String,
     let _=head(&selected).await?;
     Ok(json!({"repository":repo,"branch":branch}).to_string())
 }
-pub(super) fn is_tool(name:&str)->bool{matches!(name,"github_account_read"|"github_propose_commit"|"github_list_repositories"|"gh_cli"|"git_cli")}
+pub(super) fn is_tool(name:&str)->bool{matches!(name,"github_account_read"|"github_propose_commit"|"github_list_repositories"|"github_list_branches"|"gh_cli"|"git_cli")}
 pub(super) fn specs()->Vec<ToolSpec>{
     vec![
         ToolSpec::function("github_list_repositories","List repositories accessible to the signed-in user; use next_page for additional results.",json!({"type":"object","properties":{"page":{"type":"integer","minimum":1}},"additionalProperties":false})),
+        ToolSpec::function("github_list_branches","List accessible branches and their HEADs for a repository. Use next_page for additional results.",json!({"type":"object","properties":{"repository":{"type":"string"},"page":{"type":"integer","minimum":1}},"additionalProperties":false})),
         ToolSpec::function("gh_cli","Scoped GitHub CLI-style operations: auth status, repo view, issue list, pr list. No shell or arbitrary API calls.",json!({"type":"object","properties":{"repository":{"type":"string"},"branch":{"type":"string"},"command":{"type":"string","enum":["auth status","repo view","issue list","pr list"]}},"required":["command"],"additionalProperties":false})),
         ToolSpec::function("git_cli","Remote Git CLI-style operations: ls-remote, log, show (path), ls-tree (optional path). For commit/push use github_propose_commit, then user review.",json!({"type":"object","properties":{"repository":{"type":"string"},"branch":{"type":"string"},"command":{"type":"string","enum":["ls-remote","log","show","ls-tree"]},"path":{"type":"string"}},"required":["command"],"additionalProperties":false})),
         ToolSpec::function("github_account_read","Read an accessible repository. Specify owner/repo, or omit to use the project default. Omit branch to use its default. Use repo to obtain base_sha.",json!({"type":"object","properties":{"repository":{"type":"string"},"branch":{"type":"string"},"operation":{"type":"string","enum":["repo","directory","file","commits","issues","pulls"]},"path":{"type":"string"}},"required":["operation"],"additionalProperties":false})),
@@ -243,6 +267,7 @@ pub(super) async fn execute(account:&Account,call:&NativeToolCall,proposal:&mut 
     let input:Value=serde_json::from_str(&call.arguments).map_err(|_|"github_invalid_input")?;
     let output=match call.name.as_str(){
         "github_list_repositories"=>serde_json::from_str(&repositories(&account.token,input["page"].as_u64().unwrap_or(1)).await.map_err(|_|"github_list_failed")?).map_err(|_|"github_invalid_response")?,
+        "github_list_branches"=>serde_json::from_str(&branches(account,input["repository"].as_str().unwrap_or(&account.repository),input["page"].as_u64().unwrap_or(1)).await.map_err(|_|"github_branch_list_failed")?).map_err(|_|"github_invalid_response")?,
         "github_account_read"=>read(&select_target(account,&input).await?,&input).await?,
         "gh_cli" if input["command"]=="auth status"=>cli(account,&call.name,&input).await?,
         "gh_cli"|"git_cli"=>cli(&select_target(account,&input).await?,&call.name,&input).await?,
@@ -338,6 +363,20 @@ mod tests{
         assert_eq!(account.with_target("owner/one","main").unwrap().repository,"owner/one");
         assert_eq!(account.with_target("owner/two","dev").unwrap().id,123);
         assert!(account.with_target("owner/../bad","main").is_err());
+    }
+    #[test]fn branch_projection_validates_names_and_head(){
+        let rows=vec![
+            json!({"name":"feature/mobile","commit":{"sha":"a".repeat(40)},"protected":true}),
+            json!({"name":"../main","commit":{"sha":"b".repeat(40)}}),
+            json!({"name":"dev","commit":{"sha":"invalid"}})
+        ];
+        let result=project_branches("owner/repo",&rows);
+        assert_eq!(result.len(),1);
+        assert_eq!(result[0]["branch"],"feature/mobile");
+        assert_eq!(result[0]["protected"],true);
+        assert_eq!(next_page(1,100),2);
+        assert_eq!(next_page(1,99),0);
+        assert_eq!(next_page(10000,100),0);
     }
     #[test]fn rejects_unsafe_targets(){
         assert!(target("owner/repo","main").is_ok());

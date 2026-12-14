@@ -188,6 +188,12 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_githubAccountReques
                     "verify" => mobile_github::verify(token, &scope).await,
                     "identity" => mobile_github::account_identity(&token).await,
                     "repositories" => mobile_github::repositories(&token,scope.parse::<u64>().unwrap_or(1)).await,
+                    "branches" => {
+                        let account=mobile_github::Account::parse(token,&scope)?;
+                        let input:serde_json::Value=serde_json::from_str(&plan).map_err(|_|"github_invalid_input")?;
+                        let repository=input["repository"].as_str().ok_or("github_invalid_repository")?;
+                        mobile_github::branches(&account,repository,input["page"].as_u64().unwrap_or(1)).await
+                    },
                     "create_repository" => {
                         let account=mobile_github::Account::parse(token,&scope)?;
                         mobile_github::create_repository(&account,&plan).await
