@@ -51,9 +51,11 @@ impl Drop for TemporaryBenchmarkRoot {
     fn drop(&mut self) {
         let parent = std::env::temp_dir().join("EvoHime-benchmark");
         if let (Ok(root), Ok(parent)) = (self.0.canonicalize(), parent.canonicalize()) {
-            if root.starts_with(&parent) {
+            if root != parent && root.starts_with(&parent) {
                 if let Err(error) = std::fs::remove_dir_all(root) {
-                    tracing::warn!(%error, "temporary benchmark workspace cleanup failed");
+                    if error.kind() != std::io::ErrorKind::NotFound {
+                        tracing::warn!(%error, "temporary benchmark workspace cleanup failed");
+                    }
                 }
             }
         }
@@ -148,6 +150,7 @@ impl LocalBenchmarkRuntime {
         } = request;
         let workspace = self.root.join(format!("workspace-{attempt_id}"));
         std::fs::create_dir(&workspace).map_err(|_| "benchmark_workspace_unavailable")?;
+        let _workspace_guard = TemporaryBenchmarkRoot(workspace.clone());
         let started = tokio::time::Instant::now();
         let (sender, mut receiver) = tokio::sync::mpsc::channel::<crate::CoreEvent>(64);
         let events = crate::EventSink::new(sender);
@@ -796,6 +799,24 @@ mod tests {
                 max_security_failures: 0,
             },
         }
+    }
+
+    #[test]
+    fn temporary_benchmark_attempt_is_cleaned_on_early_return() {
+        let root = std::env::temp_dir()
+            .join("EvoHime-benchmark")
+            .join(format!("test-{}", uuid::Uuid::now_v7()));
+        let workspace = root.join("workspace-1");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let _root_guard = TemporaryBenchmarkRoot(root.clone());
+        let result: Result<(), &str> = (|| {
+            let _workspace_guard = TemporaryBenchmarkRoot(workspace.clone());
+            std::fs::write(workspace.join("fixture.txt"), "fixture").unwrap();
+            Err("invalid_trace")
+        })();
+        assert_eq!(result, Err("invalid_trace"));
+        assert!(!workspace.exists());
+        assert!(root.exists());
     }
 
     fn trace_fixture(expected_tool: &str) -> BenchmarkTraceFixture {
