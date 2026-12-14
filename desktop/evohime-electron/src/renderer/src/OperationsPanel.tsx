@@ -1268,6 +1268,7 @@ const MAX_CLEARED_UI_IDS = 200
 
 interface HivePreference {
   readonly clearedLogIds?: readonly string[]
+  readonly logsClearedAtMs?: number
   readonly clearedChatMessageIds?: readonly string[]
 }
 
@@ -1289,6 +1290,7 @@ function loadHivePreference(): HivePreference {
     const clearedChatMessageIds = normalizeClearedIds(record['clearedChatMessageIds'])
     return {
       ...(clearedLogIds ? { clearedLogIds } : {}),
+      ...(typeof record.logsClearedAtMs === 'number' && Number.isSafeInteger(record.logsClearedAtMs) && record.logsClearedAtMs > 0 ? { logsClearedAtMs: record.logsClearedAtMs } : {}),
       ...(clearedChatMessageIds ? { clearedChatMessageIds } : {})
     }
   } catch {
@@ -4090,8 +4092,15 @@ export function HiveDashboard({
     () => new Set(preference.clearedChatMessageIds ?? []),
     [preference.clearedChatMessageIds]
   )
+  const logAfterClear = (event: CoreEvent): boolean => {
+    if (clearedLogIdSet.has(coreEventKey(event))) return false
+    if (preference.logsClearedAtMs === undefined) return true
+    // Unknown original timestamps cannot safely distinguish replay from new events.
+    return typeof event.timestampMs === 'number' && event.timestampMs > preference.logsClearedAtMs
+  }
+  const currentLogEvents = hiveEvents.filter(logAfterClear)
   const realLogs = hiveLogEntries(
-    hiveEvents,
+    currentLogEvents,
     observedAt,
     observedAtMs,
     allLogs ? 40 : 6,
@@ -4116,7 +4125,7 @@ export function HiveDashboard({
     })
   ]
   const rawActivity = hiveLogEntries(
-    activityEvents.filter((event) => Boolean(event.taskId) && (
+    activityEvents.filter((event) => logAfterClear(event) && Boolean(event.taskId) && (
       QUEEN_ACTIVITY_EVENTS.has(event.eventType)
       || (event.eventType === 'tool.started' && HIVE_ACTIVITY_TOOLS.has(
         canonicalTool(String(eventBody(event)['tool_name'] ?? ''))))
@@ -4157,7 +4166,7 @@ export function HiveDashboard({
   }, [])
   const exportHiveLogs = async (): Promise<void> => {
     if (!api || logsExportState === 'saving') return
-    const entries = hiveLogEntries(hiveEvents, observedAt, observedAtMs, HIVE_LOGS_CLIPBOARD_LIMIT, true, hiveChatTaskIds, hive?.activeAgents)
+    const entries = hiveLogEntries(currentLogEvents, observedAt, observedAtMs, HIVE_LOGS_CLIPBOARD_LIMIT, true, hiveChatTaskIds, hive?.activeAgents)
       .filter((entry) => !clearedLogIdSet.has(entry.id))
     if (entries.length === 0) return
     setLogsExportState('saving')
@@ -4169,7 +4178,7 @@ export function HiveDashboard({
     }
   }
   const copyHiveLogs = useCallback(async (): Promise<void> => {
-    const formatted = formatHiveLogsForClipboard(hiveEvents, observedAt, observedAtMs, budget, hiveChatTaskIds)
+    const formatted = formatHiveLogsForClipboard(currentLogEvents, observedAt, observedAtMs, budget, hiveChatTaskIds)
     if (formatted.length === 0) return
     let copied = false
     try {
@@ -4190,7 +4199,7 @@ export function HiveDashboard({
       setLogsCopyState('idle')
       logsCopyTimerRef.current = null
     }, 2000)
-  }, [api, budget, hiveChatTaskIds, hiveEvents, observedAt, observedAtMs])
+  }, [api, budget, hiveChatTaskIds, currentLogEvents, observedAt, observedAtMs])
   const combinedPrompts = useMemo(() => {
     const byTask = new Map<string, HiveUserPrompt>()
     for (const item of historyPrompts) {
@@ -4211,16 +4220,16 @@ export function HiveDashboard({
     () => rawHiveChatMessages.filter((message) => !clearedChatMessageIdSet.has(message.id)),
     [clearedChatMessageIdSet, rawHiveChatMessages]
   )
-  const clearHiveLogs = useCallback((): void => {
-    const idsToClear = [...logs.map((entry) => entry.id), ...rawActivity.filter((entry) => !clearedLogIdSet.has(entry.id)).map((entry) => entry.id)]
-    if (idsToClear.length === 0) return
+  const clearHiveLogs = (): void => {
+    const cutoff = Date.now()
     setPreference((current) => {
-      const merged = [...new Set([...(current.clearedLogIds ?? []), ...idsToClear])].slice(-MAX_CLEARED_UI_IDS)
-      const next: HivePreference = { ...current, clearedLogIds: merged }
+      const next: HivePreference = { ...current, logsClearedAtMs: Math.max(current.logsClearedAtMs ?? 0, cutoff) }
       saveHivePreference(next)
       return next
     })
-  }, [rawActivity, logs, clearedLogIdSet])
+    setLogsExportState('idle')
+    setLogsCopyState('idle')
+  }
   const clearHiveChat = useCallback((): void => {
     const idsToClear = hiveChatMessages.map((message) => message.id)
     if (idsToClear.length === 0) return
@@ -4841,7 +4850,7 @@ export function HiveDashboard({
                 <button
                   type="button"
                   className="hive-link-button"
-                  disabled={logs.length === 0 && visibleActivity.length === 0}
+                  disabled={logsExportState === 'saving'}
                   onClick={clearHiveLogs}
                 >
                   {translate('Очистить')}
