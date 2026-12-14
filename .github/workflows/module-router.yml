@@ -189,7 +189,7 @@ jobs:
     needs: changes
     outputs:
       children: ${{ toJSON(steps.route.outputs) }}
-    runs-on: windows-latest
+    runs-on: ubuntu-latest
     permissions:
       actions: write
       contents: read

@@ -44,13 +44,11 @@ jobs:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
-          components: rustfmt, clippy
       - name: Cache Rust build
         uses: Swatinem/rust-cache@v2
         with:
           shared-key: rust-linux-core-runtime-${{ runner.arch }}
           cache-on-failure: true
-      - run: cargo fmt --all -- --check
       - run: cargo test --locked -p evohime-desktop-ipc
       - run: cargo build --locked --release -p evohime-core -p evohime-cli
       - name: Verify Linux Core autostart and private IPC endpoint
@@ -82,7 +80,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: stable-x86_64-pc-windows-msvc
-          components: rustfmt
+      # Formatting is checked by core-lint.
       - name: Cache Rust build
         uses: Swatinem/rust-cache@v2
         with:
@@ -109,7 +107,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: stable-x86_64-pc-windows-msvc
-          components: rustfmt
+      # Formatting is checked by core-lint.
       - name: Cache Rust build
         uses: Swatinem/rust-cache@v2
         with:
