@@ -1,0 +1,78 @@
+"""CI regression checks for cache budget selection; no live deletion."""
+
+import subprocess
+import unittest
+from datetime import datetime, timedelta, timezone
+from unittest.mock import patch
+
+import ci_cache_cleanup as ci
+
+NOW = datetime(2026, 12, 14, tzinfo=timezone.utc)
+
+
+def cache(cache_id, size, key="other", ref=ci.MAIN, hours=1):
+    return {
+        "id": cache_id,
+        "size_in_bytes": size,
+        "key": key,
+        "ref": ref,
+        "last_accessed_at": (NOW - timedelta(hours=hours)).isoformat(),
+    }
+
+
+class CacheCleanupTests(unittest.TestCase):
+    def plan(self, caches, budget, enabled=False):
+        return [
+            (item["id"], reason)
+            for item, reason in ci.deletion_plan(caches, NOW, 168, budget, enabled)
+        ]
+
+    def test_expired_entries_even_under_budget(self):
+        self.assertEqual(self.plan([cache(1, 10, hours=169), cache(2, 20)], 100), [(1, "expired")])
+
+    def test_exact_budget_preserves_fresh_entries(self):
+        self.assertEqual(self.plan([cache(1, 100, hours=168)], 100), [])
+
+    def test_priority_and_largest_retired_compiler_cache_first(self):
+        caches = [
+            cache(1, 40, "v0-rust-rust-windows-core-release-X64", hours=10),
+            cache(2, 20, "native", hours=8),
+            cache(3, 10, "sccache-small", hours=9),
+            cache(4, 30, "/sccache/large"),
+            cache(5, 15, ref="refs/pull/42/merge"),
+        ]
+        self.assertEqual(self.plan(caches, 65), [(5, "budget"), (4, "budget"), (3, "budget")])
+        self.assertEqual(self.plan(caches, 0), [
+            (5, "budget"), (4, "budget"), (3, "budget"), (2, "budget"), (1, "budget")
+        ])
+
+    def test_active_compiler_cache_uses_normal_lru(self):
+        caches = [cache(1, 10, "native", hours=3), cache(2, 10, "sccache-large", hours=1)]
+        self.assertEqual(self.plan(caches, 10, enabled=True), [(1, "budget")])
+
+    def test_stale_removal_counts_toward_budget_and_is_not_repeated(self):
+        caches = [cache(1, 20, hours=169), cache(2, 30)]
+        self.assertEqual(self.plan(caches, 30), [(1, "expired")])
+
+    def test_invalid_records_and_budget_fail_closed(self):
+        with self.assertRaises(ValueError):
+            self.plan([cache(1, 10), cache(1, 20)], 10)
+        with self.assertRaises(ValueError):
+            self.plan([cache(1, -1)], 10)
+        for value in ("nan", "inf", "0", "11"):
+            with self.assertRaises(ValueError):
+                ci.positive_number(value, "budget", maximum=10)
+
+    @patch.object(ci.subprocess, "run")
+    def test_delete_handles_only_confirmed_missing(self, run):
+        run.return_value = subprocess.CompletedProcess([], 1, "", "gh: Not Found (HTTP 404)")
+        self.assertFalse(ci.delete_cache("owner/repo", 1))
+        run.return_value = subprocess.CompletedProcess([], 1, "", "HTTP 403")
+        with self.assertRaises(RuntimeError):
+            ci.delete_cache("owner/repo", 1)
+        run.return_value = subprocess.CompletedProcess([], 0, "", "")
+        self.assertTrue(ci.delete_cache("owner/repo", 1))
+
+
+if __name__ == "__main__":
+    unittest.main()

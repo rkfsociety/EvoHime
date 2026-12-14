@@ -33,6 +33,7 @@ jobs:
         with:
           toolchain: stable-x86_64-pc-windows-msvc
           components: rustfmt
+      - run: cargo fmt --all -- --check
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: rust-windows-native-${{ inputs.module }}-test-${{ runner.arch }}
@@ -52,7 +53,6 @@ jobs:
             Select-Object -First 1
           if (-not $rcPath) { throw "Windows SDK resource compiler rc.exe was not found under $sdkBin" }
           Add-Content -LiteralPath $env:GITHUB_PATH -Value (Split-Path -Parent $rcPath) -Encoding utf8
-      - run: cargo fmt --all -- --check
       - run: cargo test --locked -p ${{ inputs.package }}
 
   build:

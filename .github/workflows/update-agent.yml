@@ -49,11 +49,11 @@ jobs:
         with:
           toolchain: stable-x86_64-pc-windows-msvc
           components: rustfmt, clippy
+      - run: cargo fmt --all -- --check
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: rust-windows-update-agent-build-${{ runner.arch }}
           cache-on-failure: true
-      - run: cargo fmt --all -- --check
       - run: cargo test --locked -p evohime-update-agent
       - run: cargo clippy --locked -p evohime-update-agent --all-targets -- -D warnings
       - run: cargo build --locked --release -p evohime-update-agent
