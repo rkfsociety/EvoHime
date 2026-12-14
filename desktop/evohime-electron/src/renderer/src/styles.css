@@ -6143,9 +6143,9 @@ body {
   width: 100%;
   max-width: var(--chat-column-max);
   margin: 0 auto;
-  padding: 9px 10px;
+  padding: 12px;
   border: 1px solid var(--border-strong);
-  border-radius: 16px;
+  border-radius: 20px;
   background: color-mix(in srgb, var(--bg-raised) 74%, transparent);
   backdrop-filter: blur(22px) saturate(1.4);
   -webkit-backdrop-filter: blur(22px) saturate(1.4);
@@ -6207,10 +6207,10 @@ body {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  height: 28px;
-  min-height: 28px;
+  height: 32px;
+  min-height: 32px;
   min-width: 0;
-  padding: 0 2px 0 8px;
+  padding: 0 4px 0 8px;
   border: 1px solid var(--border);
   border-radius: 8px;
   background: var(--bg-sunken);
@@ -6294,7 +6294,8 @@ body {
 }
 
 .composer__control-group .permission-picker__button,
-.composer__control-group .model-picker__button {
+.composer__control-group .model-picker__button,
+.composer__control-group .thinking-effort-picker__button {
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -6369,25 +6370,25 @@ body {
 }
 
 .composer__box {
-  padding: 6px 8px;
-  border: 1px solid var(--border-strong);
-  border-radius: 12px;
-  background: var(--bg-sunken);
+  padding: 0;
+  border: 0;
+  background: transparent;
 }
 
 .composer__box:focus-within {
-  border-color: var(--accent);
-  box-shadow: var(--focus-ring);
+  box-shadow: none;
 }
 
 .composer__prompt-row {
+  align-items: flex-end;
   gap: 6px;
-  min-height: 34px;
+  min-height: 36px;
 }
 
 .composer__box textarea {
-  min-height: 28px;
-  padding: 3px 4px;
+  min-height: 36px;
+  max-height: 200px;
+  padding: 7px 4px;
   font-size: 14px;
   line-height: 1.5;
 }
@@ -6460,7 +6461,7 @@ body {
 }
 
 .composer__footer {
-  padding: 8px 0 0;
+  padding: 10px 0 0;
   color: var(--fg-faint);
 }
 
@@ -6471,6 +6472,24 @@ body {
   flex: 0 1 auto;
   gap: 6px;
   min-width: 0;
+}
+
+.composer__control-group--model {
+  flex: 0 1 auto;
+  max-width: 100%;
+}
+.composer__control-group .model-picker__value {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.composer__control-group .thinking-effort-picker__button {
+  font-family: inherit;
+  color: var(--fg);
+}
+.composer__control-group .thinking-effort-picker__button:hover:not(:disabled) {
+  background: transparent;
+  box-shadow: none;
 }
 
 .statusbar {
