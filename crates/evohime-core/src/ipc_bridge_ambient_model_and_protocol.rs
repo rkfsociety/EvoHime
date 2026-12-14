@@ -194,13 +194,17 @@ impl IpcBridge {
                         snapshot_sequence_id: last_sequence,
                         after_sequence: request.after_sequence,
                         actions: typed_snapshot_actions(&batch.events),
-                        events: batch.events.iter().map(|record| SnapshotEvent {
-                            sequence_id: record.sequence_id,
-                            task_id: &record.task_id,
-                            event_type: &record.event_type,
-                            payload: &record.payload,
-                            created_at: serde_json::json!(record.created_at),
-                        }).collect(),
+                        events: batch
+                            .events
+                            .iter()
+                            .map(|record| SnapshotEvent {
+                                sequence_id: record.sequence_id,
+                                task_id: &record.task_id,
+                                event_type: &record.event_type,
+                                payload: &record.payload,
+                                created_at: serde_json::json!(record.created_at),
+                            })
+                            .collect(),
                     })
                     .map_err(|error| FrameError::Io(error.to_string()))?;
                     let candidate = generated::FullSnapshot {

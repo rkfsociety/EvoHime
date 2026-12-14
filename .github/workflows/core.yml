@@ -166,13 +166,13 @@ jobs:
         with:
           toolchain: stable-x86_64-pc-windows-msvc
           components: rustfmt, clippy
+      - name: Core format
+        run: cargo fmt --all -- --check
       - name: Cache Rust build
         uses: Swatinem/rust-cache@v2
         with:
           shared-key: rust-windows-core-lint-${{ runner.arch }}
           cache-on-failure: true
-      - name: Core format
-        run: cargo fmt --all -- --check
       - name: Core lint
         run: cargo clippy --locked -p evohime-core --all-targets -- -D warnings
 
@@ -193,8 +193,12 @@ jobs:
         with:
           shared-key: rust-windows-core-release-${{ runner.arch }}
           cache-on-failure: true
+      # Keep the compiler-cache pilot opt-in: the two measured runs had
+      # zero hits (41 and 575 misses). Use the normal Cargo cache by default
+      # and enable the pilot for controlled comparison on main.
       - name: Set up compiler cache
         id: sccache
+        if: vars.EVOHIME_CORE_SCCACHE == 'true'
         uses: mozilla-actions/sccache-action@v0.0.9
         continue-on-error: true
       - name: Core release build (cached)
