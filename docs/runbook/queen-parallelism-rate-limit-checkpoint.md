@@ -12,10 +12,10 @@
 ## Git-состояние на момент остановки
 
 - Рабочая ветка: `main`.
-- `origin/main`: `d8b22ac2` (`fix(core): satisfy retry counter clippy lint and bump versions`). Равнозначный локальный коммит `d8adaef7` был создан одновременно и теперь является боковым дубликатом; его core fix совпадает с удалённым, а удалённый коммит дополнительно содержит bump Android `0.0.57` и release notes. Не пытаться повторно push-ить локальную ветку поверх origin; синхронизировать `main` безопасно, сохранив граф коммитов.
+- Локальная `main` синхронизирована merge-коммитом `217d37f9` с `origin/main` `d8b22ac2` (`fix(core): satisfy retry counter clippy lint and bump versions`). Равнозначный локальный коммит `d8adaef7` и checkpoint-коммит сохранены; Android bump `0.0.57` и актуальный Core release note взяты из опубликованного `origin/main`.
 - Исходный локальный коммит `3a86085e` сохранён в истории как `083ff128`; задача сохранена коммитом `b187d5cc`, затем появились `fd4ab294`, `008f3f2b`, `acd297f3` и Clippy fix.
-- На `d8b22ac2` работают Rust documentation `49334871322`, Android APK `49334871283`, module router `49334871595` и Core module `49335018130`. Android build, native tests и publish уже успешны; остальные запуски нужно дождаться.
-- Core `0.0.000745`, Android `0.0.57`; оба bump уже в удалённом коммите. Локально сборки/тесты не запускались и запрещены `AGENTS.md`.
+- Для `d8b22ac2` успешно завершились Rust documentation `49334871322`, Android APK `49334871283`, module router `49334871595`, Core module `49335018130` и compatible release manifest `49337196118`, включая дочерние сборки модулей и Core release.
+- Core `0.0.000745`, Android `0.0.57`; оба bump уже в удалённом коммите. Тег `module-core-v0.0.000745` опубликован. Локально сборки/тесты не запускались и запрещены `AGENTS.md`.
 - На машине разработчика сборки/тесты не запускались и запрещены `AGENTS.md`.
 
 ## Содержание задачи и текущее состояние
@@ -41,12 +41,12 @@ CI на `acd297f3` успешно собрал и протестировал б�
 
 ## Правила релиза
 
-Исходники `crates/evohime-core` попадают в модуль `core`. Удалённый `main` уже содержит Core `0.0.000745` и Android `0.0.57` с release notes. Тег `module-core-v0.0.000745` ещё нужно проверить на занятость перед публикацией module release.
+Исходники `crates/evohime-core` попадают в модуль `core`. Удалённый `main` содержит Core `0.0.000745` и Android `0.0.57` с release notes. CI успешно опубликовал Core module release; тег `module-core-v0.0.000745` занят этим релизом.
 
 До push обязательно:
 
-- локальный `3a86085e` уже сохранён как `083ff128`, задача и исправления опубликованы;
-- перед продолжением безопасно согласовать локальную `main` с `origin/main`, сохранив параллельный commit graph;
+- локальный `3a86085e` сохранён как `083ff128`, задача опубликована в `main`;
+- локальная `main` синхронизирована с опубликованным коммитом безопасным merge; рабочее дерево содержит только следующее изменение этого handoff;
 - выполнить разрешённые проверки `git diff --check`, `pwsh -NoProfile -File .\scripts\check-modules-manifest.ps1` и `pwsh -NoProfile -File .\scripts\pre-push-check.ps1`;
 - локальные сборки и тесты запрещены `AGENTS.md`; в отчёте указать, что их не было;
 - дождаться отсутствия активных runs, повторно проверить недавние failure workflows и свободный module tag;
@@ -54,10 +54,10 @@ CI на `acd297f3` успешно собрал и протестировал б�
 
 ## Что сделать первым при продолжении
 
-1. Дождаться завершения CI для `d8b22ac2` и проверить все вызванные дочерние workflows.
-2. Безопасно согласовать локальную `main` с `origin/main`; удалённая ветка уже актуальна и push не нужен.
+1. Закончить обновление handoff, проверить `git diff --check`, затем сохранить его отдельным docs-коммитом; это не требует bump версии.
+2. CI для опубликованного `d8b22ac2` зелёный, новый push исходного фикса не нужен.
 3. Дальше разбирать нерешённые вопросы cooldown/quota и Linux case-sensitive scope enforcement выше; добавлять regression tests вместе с follow-up фиксом и нужным version bump.
 
 ## Проверка CI после checkpoint
 
-История CI: `b187d5cc` выявил E0689 в OpenAI Responses, stale Android lockfile и форматирование; последующие коммиты исправили эти проблемы, scopes и retry-хвост. Core run `49331837498` прошёл build/release/tests, но упал на Clippy `manual_is_multiple_of`; исправление опубликовано как `d8b22ac2` вместе с Core/Android version bumps. Android workflow для нового HEAD уже прошёл; Rust docs, module router, Core и downstream результаты ещё проверяются. Открытые вопросы выше остаются нерешёнными: зелёный CI не доказывает полной готовности параллельной диспетчеризации.
+История CI: `b187d5cc` выявил E0689 в OpenAI Responses, stale Android lockfile и форматирование; последующие коммиты исправили эти проблемы, scopes и retry-хвост. Core run `49331837498` прошёл build/release/tests, но упал на Clippy `manual_is_multiple_of`; исправление опубликовано как `d8b22ac2` вместе с Core/Android version bumps. Для `d8b22ac2` все Core, Android, Rust documentation, module router, stable release, дочерние module workflows и compatible manifest завершились успешно. Локальная `main` синхронизирована с origin merge-коммитом `217d37f9`. Открытые вопросы выше остаются нерешёнными: зелёный CI не доказывает полной готовности параллельной диспетчеризации.
