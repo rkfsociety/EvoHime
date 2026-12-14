@@ -80,13 +80,12 @@ public final class MainActivity extends Activity {
     private final String tlsVerifierError = "Не удалось настроить защищённое соединение.";
     private boolean modelCatalogLoaded;
     private final ModelCatalogRequests catalogRequests=new ModelCatalogRequests();
-    private String asset;
-    private long assetSize;
-    private String assetDigest;
+    private AndroidUpdate asset;
     private ProgressBar progress;
     private File readyApk;
     private boolean busy;
     private static final String REPO = "https://github.com/rkfsociety/EvoHime/releases/download/";
+    private static final String RELEASE_API="https://api.github.com/repos/rkfsociety/EvoHime/releases/tags/android-latest";
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         catalog=new ChatCatalog(getPreferences(0));
@@ -988,108 +987,160 @@ public final class MainActivity extends Activity {
         moduleRows.removeAllViews();moduleCard("Ядро",state==1?"Работает":state==0?"Остановлено":"Нет статуса",state==1);moduleCard("SQLite",CoreReport.storage(report),report!=null&&report.contains("Rust / SQLite: OK"));moduleCard("Улей",CoreReport.hive(report),report!=null&&report.contains("Hive: storage ready"));
     }
     private void moduleCard(String title,String value,boolean ready){LinearLayout card=section(moduleRows,title,title.equals("SQLite")?7:title.equals("Ядро")?8:1);TextView status=label("● "+value,14,ready?0xff80dfb4:0xffa5b4cf);card.addView(status);styleSection(card);}
-    private void checkUpdates() {
-        check.setEnabled(false); download.setEnabled(false); asset = null; readyApk = null; download.setText("Скачать APK");
-        status.setText("Проверка GitHub…");
-        new Thread(() -> {
-            String message; String candidate=null; long size=0; String digest="";
-            try {
-                JSONObject metadata;
-                try {
-                    metadata=new JSONObject(readText(REPO+"android-latest/latest.json",false));
-                } catch(Exception directError) {
-                    JSONObject release=new JSONObject(readText("https://api.github.com/repos/rkfsociety/EvoHime/releases/tags/android-latest",true));
-                    if(release.optBoolean("draft") || release.optBoolean("prerelease")) throw new IOException("Unpublished release");
-                    String v=release.getString("name").replace("EvoHime Android ","");
-                    JSONArray assets=release.getJSONArray("assets");
-                    metadata=new JSONObject().put("version",v);
-                    for(int i=0;i<assets.length();i++) {
-                        JSONObject asset=assets.getJSONObject(i);
-                        if(asset.optString("name").equals("EvoHime-Android.apk")) {
-                            metadata.put("size",asset.getLong("size")); metadata.put("digest",asset.getString("digest")); break;
-                        }
-                    }
+    private AndroidUpdate readUpdateMetadata() throws Exception {
+        try {
+            JSONObject release=new JSONObject(readText(RELEASE_API,true));
+            if(release.optBoolean("draft")||release.optBoolean("prerelease"))throw new IOException("Релиз не опубликован");
+            String title=release.getString("name");
+            String prefix="EvoHime Android ";
+            if(!title.startsWith(prefix))throw new IOException("Неизвестная версия релиза");
+            String v=title.substring(prefix.length());
+            JSONArray assets=release.getJSONArray("assets");
+            for(int i=0;i<assets.length();i++){
+                JSONObject item=assets.getJSONObject(i);
+                if("EvoHime-Android.apk".equals(item.optString("name"))){
+                    return new AndroidUpdate(v,item.getLong("size"),item.getString("digest"),item.getLong("id"));
                 }
-                String v=metadata.getString("version");
-                if(!v.matches("[0-9]+\\.[0-9]+\\.[0-9]+")) throw new IOException("Invalid update version");
-                if(version(v)>version(BuildConfig.VERSION_NAME)) {
-                    size=metadata.getLong("size"); digest=metadata.getString("digest");
-                    if(size<=0 || size>536870912L || !digest.matches("sha256:[0-9a-fA-F]{64}")) throw new IOException("Invalid update metadata");
-                    candidate=REPO+"android-latest/EvoHime-Android.apk";
-                    message="Доступно обновление: "+v;
-                } else message="Обновлений нет";
-            } catch(Exception e) { candidate=null; message="Ошибка проверки: "+e.getMessage(); }
-            final String result=message, link=candidate, hash=digest; final long bytes=size;
-            runOnUiThread(() -> { if(isFinishing() || isDestroyed()) return; asset=link; assetSize=bytes; assetDigest=hash; status.setText(result+"\nУстановлено: "+BuildConfig.VERSION_NAME); check.setEnabled(true); download.setEnabled(link!=null); });
+            }
+            throw new IOException("APK ещё не опубликован");
+        }catch(Exception apiError){
+            // Public API can be rate-limited; keep the existing metadata fallback.
+            JSONObject metadata=new JSONObject(readText(REPO+"android-latest/latest.json",false));
+            return new AndroidUpdate(metadata.getString("version"),metadata.getLong("size"),metadata.getString("digest"),0);
+        }
+    }
+    private void checkUpdates() {
+        if(busy)return;
+        busy=true;check.setEnabled(false);download.setEnabled(false);asset=null;readyApk=null;download.setText("Скачать APK");
+        status.setText("Проверка GitHub…");
+        new Thread(()->{
+            AndroidUpdate candidate=null;String message;
+            try{
+                AndroidUpdate metadata=readUpdateMetadata();
+                if(metadata.isNewerThan(BuildConfig.VERSION_NAME)){
+                    candidate=metadata;message="Доступно обновление: "+metadata.version;
+                }else message="Обновлений нет";
+            }catch(Exception e){message="Ошибка проверки: "+e.getMessage();}
+            final AndroidUpdate result=candidate;final String text=message;
+            runOnUiThread(()->{
+                if(isFinishing()||isDestroyed())return;
+                busy=false;asset=result;status.setText(text+"\nУстановлено: "+BuildConfig.VERSION_NAME);
+                check.setEnabled(true);download.setEnabled(result!=null);
+            });
         }).start();
     }
-    private String readText(String address, boolean api) throws Exception {
+    private HttpURLConnection updateConnection(String address,boolean api,boolean binary) throws IOException {
+        HttpURLConnection conn=(HttpURLConnection)new URL(address).openConnection();
+        conn.setConnectTimeout(binary?20000:12000);conn.setReadTimeout(binary?30000:15000);
+        conn.setUseCaches(false);
+        conn.setRequestProperty("Cache-Control","no-cache, no-store, max-age=0");
+        conn.setRequestProperty("Pragma","no-cache");
+        conn.setRequestProperty("User-Agent","EvoHime-Android/"+BuildConfig.VERSION_NAME);
+        conn.setRequestProperty("Accept",binary?"application/octet-stream":api?"application/vnd.github+json":"application/json");
+        if(api)conn.setRequestProperty("X-GitHub-Api-Version","2022-11-28");
+        if(binary)conn.setRequestProperty("Accept-Encoding","identity");
+        return conn;
+    }
+    private String readText(String address,boolean api) throws Exception {
         IOException last=null;
-        for(int attempt=0;attempt<3;attempt++) {
-            HttpURLConnection conn=(HttpURLConnection)new URL(address).openConnection();
-            try {
-                conn.setConnectTimeout(12000); conn.setReadTimeout(15000);
-                conn.setRequestProperty("User-Agent","EvoHime-Android/"+BuildConfig.VERSION_NAME);
-                conn.setRequestProperty("Accept",api?"application/vnd.github+json":"application/json");
-                if(api) conn.setRequestProperty("X-GitHub-Api-Version","2022-11-28");
+        for(int attempt=0;attempt<3;attempt++){
+            HttpURLConnection conn=updateConnection(AndroidUpdate.freshUrl(address,System.nanoTime()),api,false);
+            try{
                 int code=conn.getResponseCode();
-                if(code!=200) {
-                    IOException error=new IOException("HTTP "+code+" ("+new URL(address).getHost()+")");
-                    if(code==404 || code==401 || code==403) throw error;
-                    throw error;
-                }
-                try(InputStream in=conn.getInputStream(); ByteArrayOutputStream out=new ByteArrayOutputStream()) {
-                    byte[] buf=new byte[8192]; int n;
-                    while((n=in.read(buf))!=-1) {if(out.size()+n>16000000) throw new IOException("Response too large"); out.write(buf,0,n);}
+                if(code!=200)throw new IOException("HTTP "+code+" ("+new URL(address).getHost()+")");
+                try(InputStream in=conn.getInputStream();ByteArrayOutputStream out=new ByteArrayOutputStream()){
+                    byte[] buf=new byte[8192];int n;
+                    while((n=in.read(buf))!=-1){if(out.size()+n>16000000)throw new IOException("Response too large");out.write(buf,0,n);}
                     return out.toString(StandardCharsets.UTF_8.name());
                 }
-            } catch(IOException e) {last=e; if(e.getMessage()!=null && e.getMessage().matches("HTTP (401|403|404).*")) break;}
-            finally {conn.disconnect();}
-            if(attempt<2) Thread.sleep(1000L*(attempt+1));
+            }catch(IOException e){last=e;if(e.getMessage()!=null&&e.getMessage().matches("HTTP (401|403|404).*"))break;}
+            finally{conn.disconnect();}
+            if(attempt<2)Thread.sleep(1000L*(attempt+1));
         }
         throw last==null?new IOException("Network error"):last;
     }
+    private void downloadVerifiedApk(AndroidUpdate candidate,File file,int attempt) throws Exception {
+        boolean api=attempt==1&&candidate.assetId>0;
+        String link=api?candidate.apiUrl():candidate.downloadUrl();
+        HttpURLConnection conn=updateConnection(AndroidUpdate.freshUrl(link,System.nanoTime()),api,true);
+        java.security.MessageDigest sha=java.security.MessageDigest.getInstance("SHA-256");
+        long total=0;int last=-1;
+        try{
+            int code=conn.getResponseCode();
+            if(code!=200)throw new IOException("HTTP "+code);
+            long length=conn.getContentLengthLong();
+            if(length>=0&&length!=candidate.size)throw new IOException("Размер APK не совпадает с метаданными");
+            try(InputStream in=conn.getInputStream();FileOutputStream out=new FileOutputStream(file)){
+                byte[] buf=new byte[65536];int n;
+                while((n=in.read(buf))!=-1){
+                    total+=n;
+                    if(total>candidate.size)throw new IOException("Размер APK не совпадает с метаданными");
+                    out.write(buf,0,n);sha.update(buf,0,n);
+                    int pct=(int)(total*100/candidate.size);
+                    if(pct!=last){last=pct;runOnUiThread(()->{
+                        if(!isDestroyed()){progress.setProgress(pct);status.setText("Загрузка APK: "+pct+"%");}
+                    });}
+                }
+            }
+        }finally{conn.disconnect();}
+        StringBuilder hex=new StringBuilder();for(byte b:sha.digest())hex.append(String.format(java.util.Locale.ROOT,"%02x",b&255));
+        candidate.verifyDownload(total,hex.toString());
+        verifyApk(file,candidate.version);
+    }
     private void fetchApk() {
-        if (busy) return;
-        busy=true; check.setEnabled(false); download.setEnabled(false);
-        progress.setVisibility(View.VISIBLE); progress.setProgress(0);
-        status.setText("Загрузка APK…");
-        final String link=asset, digest=assetDigest; final long expected=assetSize;
-        new Thread(() -> {
-            File file=new File(getCacheDir(),"update.apk");
-            try {
-                if(expected<=0 || expected>536870912L) throw new IOException("Invalid APK size");
-                java.security.MessageDigest sha=java.security.MessageDigest.getInstance("SHA-256");
-                HttpURLConnection c=(HttpURLConnection)new URL(link).openConnection();
-                c.setConnectTimeout(20000); c.setReadTimeout(30000);
-                long total=0; int last=-1;
-                try(InputStream in=c.getInputStream(); FileOutputStream out=new FileOutputStream(file)) {
-                    byte[] buf=new byte[65536]; int n;
-                    while((n=in.read(buf))!=-1) {
-                        total+=n; if(total>expected) throw new IOException("APK size mismatch");
-                        out.write(buf,0,n); sha.update(buf,0,n);
-                        int pct=(int)(total*100/expected);
-                        if(pct!=last) { last=pct; runOnUiThread(()->{progress.setProgress(pct); status.setText("Загрузка APK: "+pct+"%");}); }
+        if(busy)return;
+        busy=true;check.setEnabled(false);download.setEnabled(false);readyApk=null;
+        progress.setVisibility(View.VISIBLE);progress.setProgress(0);status.setText("Проверка актуального релиза…");
+        new Thread(()->{
+            File file=null;AndroidUpdate candidate=null;Exception last=null;
+            for(int attempt=0;attempt<3;attempt++){
+                try{
+                    // Always refresh metadata; the permanent release can change after the check.
+                    candidate=readUpdateMetadata();
+                    if(!candidate.isNewerThan(BuildConfig.VERSION_NAME)){
+                        runOnUiThread(()->{if(isDestroyed())return;busy=false;asset=null;progress.setVisibility(View.GONE);
+                            status.setText("Обновлений нет");check.setEnabled(true);download.setEnabled(false);});
+                        return;
                     }
-                } finally { c.disconnect(); }
-                if(total!=expected) throw new IOException("APK size mismatch");
-                StringBuilder hex=new StringBuilder(); for(byte b:sha.digest()) hex.append(String.format(java.util.Locale.ROOT,"%02x",b & 255));
-                if(digest.startsWith("sha256:") && !digest.substring(7).equalsIgnoreCase(hex.toString())) throw new IOException("SHA-256 mismatch");
-                verifyApk(file);
-                runOnUiThread(()->{if(isDestroyed()) return; busy=false; readyApk=file; progress.setVisibility(View.GONE); status.setText("APK проверен. Готов к установке."); download.setText("Установить обновление"); download.setEnabled(true); check.setEnabled(true); installReady();});
-            } catch(Exception e) {
-                file.delete();
-                runOnUiThread(()->{if(isDestroyed()) return; busy=false; progress.setVisibility(View.GONE); status.setText("Ошибка загрузки: "+e.getMessage()); check.setEnabled(true); download.setEnabled(true);});
+                    final int number=attempt+1;
+                    runOnUiThread(()->{if(!isDestroyed()){progress.setProgress(0);status.setText("Загрузка APK · попытка "+number+" из 3");}});
+                    file=File.createTempFile("update-",".apk",getCacheDir());
+                    downloadVerifiedApk(candidate,file,attempt);
+                    last=null;break;
+                }catch(Exception e){
+                    last=e;if(file!=null)file.delete();file=null;
+                    if(attempt<2){
+                        runOnUiThread(()->{if(!isDestroyed())status.setText("Релиз изменился или загрузка прервалась. Обновляю данные…");});
+                        try{Thread.sleep(1000L*(attempt+1));}catch(InterruptedException interrupted){Thread.currentThread().interrupt();break;}
+                    }
+                }
+            }
+            if(last==null&&file!=null){
+                final File verified=file;final AndroidUpdate metadata=candidate;
+                runOnUiThread(()->{
+                    if(isDestroyed()){verified.delete();return;}
+                    busy=false;asset=metadata;readyApk=verified;progress.setVisibility(View.GONE);
+                    status.setText("APK проверен. Готов к установке.");download.setText("Установить обновление");
+                    download.setEnabled(true);check.setEnabled(true);installReady();
+                });
+            }else{
+                final String error=last==null?"Загрузка прервана":last.getMessage();
+                runOnUiThread(()->{
+                    if(isDestroyed())return;busy=false;progress.setVisibility(View.GONE);
+                    status.setText("Не удалось загрузить обновление: "+error+"\nНажмите «Проверить обновления» или повторите загрузку.");
+                    check.setEnabled(true);download.setEnabled(asset!=null);
+                });
             }
         }).start();
     }
-    private void verifyApk(File file) throws Exception {
+    private void verifyApk(File file,String expectedVersion) throws Exception {
         android.content.pm.PackageManager pm=getPackageManager();
         int flags=android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES;
         android.content.pm.PackageInfo incoming=pm.getPackageArchiveInfo(file.getAbsolutePath(),flags);
         android.content.pm.PackageInfo installed=pm.getPackageInfo(getPackageName(),flags);
-        if(incoming==null || !getPackageName().equals(incoming.packageName) || incoming.getLongVersionCode()<=installed.getLongVersionCode()) throw new IOException("Invalid package or version");
-        if(incoming.signingInfo==null || installed.signingInfo==null || !java.util.Arrays.equals(incoming.signingInfo.getApkContentsSigners(),installed.signingInfo.getApkContentsSigners())) throw new IOException("APK signature mismatch");
+        if(incoming==null||!getPackageName().equals(incoming.packageName)||incoming.getLongVersionCode()<=installed.getLongVersionCode()
+                ||!expectedVersion.equals(incoming.versionName))throw new IOException("Пакет или версия APK не совпадает");
+        if(incoming.signingInfo==null||installed.signingInfo==null||!java.util.Arrays.equals(incoming.signingInfo.getApkContentsSigners(),installed.signingInfo.getApkContentsSigners()))throw new IOException("Подпись APK не совпадает");
     }
     private void installReady() {
         if(readyApk==null || busy) return;
@@ -1100,11 +1151,20 @@ public final class MainActivity extends Activity {
         }
         busy=true; download.setEnabled(false); check.setEnabled(false);
         final File file=readyApk;
+        final AndroidUpdate metadata=asset;
         new Thread(()->{
             android.content.pm.PackageInstaller installer=getPackageManager().getPackageInstaller();
             int id=-1;
             try {
-                verifyApk(file);
+                if(metadata==null)throw new IOException("Метаданные обновления недоступны");
+                java.security.MessageDigest sha=java.security.MessageDigest.getInstance("SHA-256");
+                try(InputStream in=new FileInputStream(file)){
+                    byte[] buffer=new byte[65536];int n;
+                    while((n=in.read(buffer))!=-1)sha.update(buffer,0,n);
+                }
+                StringBuilder hex=new StringBuilder();for(byte b:sha.digest())hex.append(String.format(java.util.Locale.ROOT,"%02x",b&255));
+                metadata.verifyDownload(file.length(),hex.toString());
+                verifyApk(file,metadata.version);
                 android.content.pm.PackageInstaller.SessionParams params=new android.content.pm.PackageInstaller.SessionParams(android.content.pm.PackageInstaller.SessionParams.MODE_FULL_INSTALL);
                 params.setAppPackageName(getPackageName()); params.setSize(file.length());
                 if(android.os.Build.VERSION.SDK_INT>=31) params.setRequireUserAction(android.content.pm.PackageInstaller.SessionParams.USER_ACTION_REQUIRED);
@@ -1123,12 +1183,5 @@ public final class MainActivity extends Activity {
                 runOnUiThread(()->{busy=false; status.setText("Ошибка установки: "+e.getMessage()); check.setEnabled(true); download.setEnabled(true);});
             }
         }).start();
-    }
-    private static long version(String s) {
-        String[] parts=s.split("\\.");
-        if(parts.length!=3) throw new IllegalArgumentException("version");
-        long a=Long.parseLong(parts[0]), b=Long.parseLong(parts[1]), c=Long.parseLong(parts[2]);
-        if(a>999999 || b>999 || c>999 || a<0 || b<0 || c<0) throw new IllegalArgumentException("version");
-        return a*1000000+b*1000+c;
     }
 }
