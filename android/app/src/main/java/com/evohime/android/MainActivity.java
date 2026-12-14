@@ -78,6 +78,12 @@ public final class MainActivity extends Activity {
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         catalog=new ChatCatalog(getPreferences(0));
+        android.content.SharedPreferences draftPrefs=getSharedPreferences("chat_drafts",MODE_PRIVATE);
+        chatDrafts=new ChatDrafts(id->draftPrefs.getString(id,""),(id,value)->{
+            android.content.SharedPreferences.Editor edit=draftPrefs.edit();
+            if(value.isEmpty())edit.remove(id);else edit.putString(id,value);
+            edit.apply();
+        });
         activeProvider=RouterProvider.fromId(getPreferences(0).getString("active_provider","literouter"));
         reasoningEffort=ChatEffort.fromId(getPreferences(0).getString("chat_reasoning_effort","auto"));
         try {
@@ -191,6 +197,12 @@ public final class MainActivity extends Activity {
         String[] names={"Ева","Улей","Агенты","Модули","Настройки"};
         for(int i=0;i<names.length;i++){final int index=i;TextView tab=label(names[i],11,0xffa5b4cf); tab.setCompoundDrawablesWithIntrinsicBounds(null,new NavIcon(i),null,null);tab.setCompoundDrawablePadding(dp(4));tab.setGravity(android.view.Gravity.CENTER);tab.setPadding(dp(1),dp(6),dp(1),dp(6)); tab.setMinHeight(dp(52));tab.setContentDescription(names[i]);tab.setOnClickListener(v->selectPage(index));tabs.add(tab);nav.addView(tab,new LinearLayout.LayoutParams(0,-2,1));}
         LinearLayout.LayoutParams navParams=new LinearLayout.LayoutParams(-1,-2); navParams.topMargin=dp(6); layout.addView(nav,navParams); selectPage(state==null?0:state.getInt("page",0)); setContentView(layout);
+        if(state!=null&&currentPage==0&&!catalog.chatId().isEmpty()&&catalog.chatId().equals(state.getString("open_chat"))){
+            restoreDraft();showSelectedChat();
+        }
+        if(state!=null&&state.getBoolean("queue_interrupted")){
+            Toast.makeText(this,"Предыдущая очередь могла прерваться. Проверьте историю перед повторной отправкой.",Toast.LENGTH_LONG).show();
+        }
         if(providerKeySaved)loadModelCatalog();
     }
     private final class NavIcon extends android.graphics.drawable.Drawable {
@@ -222,7 +234,11 @@ public final class MainActivity extends Activity {
     }
     private int currentPage;
     @Override public void onBackPressed(){if(currentPage!=0)selectPage(0);else if(chatPane.getVisibility()==View.VISIBLE)showHome();else super.onBackPressed();}
-    @Override protected void onSaveInstanceState(Bundle out){super.onSaveInstanceState(out);out.putInt("page",currentPage);}
+    @Override protected void onSaveInstanceState(Bundle out){
+        rememberDraft();super.onSaveInstanceState(out);out.putInt("page",currentPage);
+        if(currentPage==0&&chatPane.getVisibility()==View.VISIBLE)out.putString("open_chat",catalog.chatId());
+        out.putBoolean("queue_interrupted",!sendQueue.isEmpty());
+    }
     private int dp(int value){return Math.round(value*getResources().getDisplayMetrics().density);}
     private void renderProviderKeyState(){
         if(providerKeyState==null)return;
@@ -360,8 +376,11 @@ public final class MainActivity extends Activity {
     private TextView label(String value,int size,int color){TextView t=new TextView(this);t.setText(value);t.setTextSize(size);t.setTextColor(color);return t;}
     private LinearLayout vertical(){LinearLayout view=new LinearLayout(this);view.setOrientation(LinearLayout.VERTICAL);return view;}
     private Button action(String title){Button button=new Button(this);button.setText(title);styleChatButton(button);return button;}
-    private final ChatDrafts chatDrafts=new ChatDrafts();
-    private void rememberDraft(){if(!catalog.chatId().isEmpty())chatDrafts.put(catalog.chatId(),composer.getText().toString());}
+    private ChatDrafts chatDrafts;
+    private void rememberDraft(){
+        // The hidden composer may belong to a different or previously selected chat.
+        if(chatPane.getVisibility()==View.VISIBLE)chatDrafts.put(catalog.chatId(),composer.getText().toString());
+    }
     private void restoreDraft(){composer.setText(chatDrafts.get(catalog.chatId()));composer.setSelection(composer.length());}
     private TextView evaScreen(){
         LinearLayout page=vertical();screens.add(page);pages.addView(page,new LinearLayout.LayoutParams(-1,-1));
@@ -385,7 +404,10 @@ public final class MainActivity extends Activity {
         LinearLayout chatHeader=new LinearLayout(this);chatHeader.setGravity(android.view.Gravity.CENTER_VERTICAL);
         Button back=action("‹");back.setContentDescription("К проектам и чатам");chatHeader.addView(back,new LinearLayout.LayoutParams(dp(48),-2));
         LinearLayout titles=vertical();titles.setPadding(dp(12),0,0,0);projectTitle=label("",12,0xffa5b4cf);titles.addView(projectTitle);
-        chatTitle=heading("",19);titles.addView(chatTitle);chatHeader.addView(titles,new LinearLayout.LayoutParams(0,-2,1));chatPane.addView(chatHeader);
+        chatTitle=heading("",19);titles.addView(chatTitle);chatHeader.addView(titles,new LinearLayout.LayoutParams(0,-2,1));
+        Button reload=action("↻");reload.setContentDescription("Обновить историю чата");chatHeader.addView(reload,new LinearLayout.LayoutParams(dp(48),-2));
+        reload.setOnClickListener(v->{if(!chatBusy&&sendQueue.isEmpty())refreshChat();});
+        chatPane.addView(chatHeader);
         back.setOnClickListener(v->{if(sendQueue.isEmpty())showHome();else Toast.makeText(this,"Дождитесь ответов или отмените очередь при ошибке",Toast.LENGTH_SHORT).show();});
         messageScroll=new ScrollView(this);messageScroll.setFillViewport(true);messages=vertical();messages.setPadding(0,dp(6),0,dp(8));messageScroll.addView(messages);chatPane.addView(messageScroll,new LinearLayout.LayoutParams(-1,0,1));
         LinearLayout queueStatusRow=new LinearLayout(this);queueStatusRow.setGravity(android.view.Gravity.CENTER_VERTICAL);
@@ -402,13 +424,14 @@ public final class MainActivity extends Activity {
         LinearLayout.LayoutParams inputRowParams=new LinearLayout.LayoutParams(-1,-2);inputRowParams.topMargin=dp(6);
         composerPanel.addView(row,inputRowParams);chatPane.addView(composerPanel);
         composer=new EditText(this);composer.setHint("Сообщение Еве");composer.setMaxLines(5);composer.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE);composer.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEND);styleField(composer);
+        composer.setSaveEnabled(false);
         row.addView(composer,new LinearLayout.LayoutParams(0,-2,1));send=action("↑");stylePrimaryButton(send);send.setContentDescription("Отправить сообщение");LinearLayout.LayoutParams sendParams=new LinearLayout.LayoutParams(dp(48),-2);sendParams.leftMargin=dp(6);row.addView(send,sendParams);refreshComposerOptions();
         send.setEnabled(false);send.setOnClickListener(v->submitChat());
         chatStatus.setOnClickListener(v->{if(sendQueue.isPaused()){sendQueue.resume();startNextMessage();}else if(!historyReady&&!chatBusy)refreshChat();});
         composer.addTextChangedListener(new TextWatcher(){
             @Override public void beforeTextChanged(CharSequence s,int start,int count,int after){}
             @Override public void onTextChanged(CharSequence s,int start,int before,int count){updateSendAvailability();}
-            @Override public void afterTextChanged(Editable s){}
+            @Override public void afterTextChanged(Editable s){rememberDraft();}
         });
         composer.setOnEditorActionListener((view,id,event)->{if(id==android.view.inputmethod.EditorInfo.IME_ACTION_SEND){submitChat();return true;}return false;});
         renderHome();return state;
@@ -544,9 +567,10 @@ public final class MainActivity extends Activity {
     }
     private void addChatRow(LinearLayout card,ChatCatalog.Item project,ChatCatalog.Item chat){
         String displayName=ChatTitle.display(chat.name);
-        Button open=action(displayName+(chat.archived?"":"  ›"));
+        String draftLabel=chatDrafts.hasDraft(chat.id)?" · Черновик":"";
+        Button open=action(displayName+draftLabel+(chat.archived?"":"  ›"));
         open.setGravity(android.view.Gravity.CENTER_VERTICAL|android.view.Gravity.START);
-        open.setContentDescription((chat.archived?"Архивный чат ":"Открыть чат ")+displayName+", проект "+project.name);
+        open.setContentDescription((chat.archived?"Архивный чат ":"Открыть чат ")+displayName+draftLabel+", проект "+project.name);
         LinearLayout row=new LinearLayout(this);row.setGravity(android.view.Gravity.CENTER_VERTICAL);
         row.addView(open,new LinearLayout.LayoutParams(0,-2,1));homeActions.add(open);
         Button menu=action("⋯");menu.setContentDescription("Действия с чатом "+displayName);
@@ -611,6 +635,7 @@ public final class MainActivity extends Activity {
     private void showHome(){
         if(!sendQueue.isEmpty())return;
         if(chatPane.getVisibility()==View.VISIBLE){
+            rememberDraft();
             android.view.inputmethod.InputMethodManager keyboard=(android.view.inputmethod.InputMethodManager)getSystemService(INPUT_METHOD_SERVICE);
             if(keyboard!=null)keyboard.hideSoftInputFromWindow(composer.getWindowToken(),0);
             composer.clearFocus();
@@ -807,6 +832,7 @@ public final class MainActivity extends Activity {
         super.onResume();coreMonitoring=true;ensureCore();
     }
     @Override protected void onPause(){
+        rememberDraft();
         coreMonitoring=false;coreHandler.removeCallbacks(coreCheck);super.onPause();
     }
     private void ensureCore(){
