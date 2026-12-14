@@ -203,7 +203,8 @@ fn now_ms() -> i64 {
 }
 
 /// Records a cooldown relative to the current local clock.
-pub(crate) fn record_rate_limit_for(model: &str, duration: std::time::Duration) {
+#[cfg(test)]
+fn record_rate_limit_for(model: &str, duration: std::time::Duration) {
     let delta = i64::try_from(duration.as_millis()).unwrap_or(i64::MAX);
     record_rate_limit(model, now_ms().saturating_add(delta));
 }
@@ -242,7 +243,7 @@ mod tests {
         clear_rate_limit(model);
         record_quota_window_for(model, std::time::Duration::from_secs(60));
         assert!(rate_limited_until(model).is_some());
-        assert!(request_cooldown_wait_duration().is_zero());
+        assert_eq!(request_cooldown_until(model), None);
         record_quota_window_for(model, std::time::Duration::from_secs(60));
         assert!(quota_window_wait_duration() > std::time::Duration::ZERO);
         clear_rate_limit(model);

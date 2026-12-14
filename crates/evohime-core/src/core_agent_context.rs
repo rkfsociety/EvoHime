@@ -1465,7 +1465,6 @@ impl ToolAgent {
             .loadout
             .as_ref()
             .map(|loadout| loadout.loadout_id.clone());
-        let mut last_error: Option<String> = None;
         let mut rate_limit_attempt = 0_u32;
         let logical_request_id = match sample_index {
             Some(index) => format!("{task_id}:{}:sample-{index}", ledger.model_call_id),
@@ -1716,7 +1715,6 @@ impl ToolAgent {
                             .await;
                     }
                     let error_code = provider_error_code(&error);
-                    last_error = Some(error_code.to_owned());
                     if !failure.opens_circuit() && !failure.triggers_cooldown() {
                         write_model_trace(
                             "provider.error_terminal",
@@ -1813,10 +1811,6 @@ impl ToolAgent {
                 }
             }
         }
-
-        Err(AgentRunError::Provider(ProviderError::Api(
-            last_error.unwrap_or_else(|| "provider_unknown".to_string()),
-        )))
     }
 }
 
