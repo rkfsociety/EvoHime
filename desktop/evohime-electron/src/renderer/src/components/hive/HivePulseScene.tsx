@@ -19,6 +19,7 @@ import {
   createPulseJourneyState,
   journeyActiveLine,
   journeyPulsePose,
+  journeyTrail,
   stepPulseJourneys,
   type ClusterAccessRoutes,
   type PulseJourneyState
@@ -429,7 +430,7 @@ function drawLine(
   y1: number,
   x2: number,
   y2: number,
-  color: string,
+  color: string | CanvasGradient,
   width: number,
   dash: readonly number[] = []
 ): void {
@@ -1048,6 +1049,8 @@ export function HivePulseScene({
       ctx.translate(-cam.x, -cam.y)
 
       const paused = currentWorld.paused
+      const reduceMotion = document.documentElement.dataset['reduceMotion'] === 'true'
+      const animateActivity = !paused && !reduceMotion
       const dim = paused ? 0.45 : 1
       ctx.globalAlpha = dim
 
@@ -1129,22 +1132,14 @@ export function HivePulseScene({
         const pose = journeyPulsePose(journey)
         if (!pose) continue
         const color = agentColor(journey.role)
-        const dx = pose.x - pose.from.x
-        const dy = pose.y - pose.from.y
-        const length = Math.hypot(dx, dy)
-        if (length > 1) {
-          const tail = Math.min(1, 48 / length)
-          const x = pose.x - dx * tail
-          const y = pose.y - dy * tail
-          const trail = ctx.createLinearGradient(x, y, pose.x, pose.y)
-          trail.addColorStop(0, color + '00')
-          trail.addColorStop(1, color)
-          ctx.beginPath()
-          ctx.moveTo(x, y)
-          ctx.lineTo(pose.x, pose.y)
-          ctx.strokeStyle = trail
-          ctx.lineWidth = 4
-          ctx.stroke()
+        const points = journeyTrail(journey, pose, reduceMotion ? 0 : 48)
+        for (let i = 1; i < points.length; i += 1) {
+          const a = points[i - 1]!
+          const b = points[i]!
+          const trail = ctx.createLinearGradient(a.x, a.y, b.x, b.y)
+          trail.addColorStop(0, color + Math.round(a.opacity * 255).toString(16).padStart(2, '0'))
+          trail.addColorStop(1, color + Math.round(b.opacity * 255).toString(16).padStart(2, '0'))
+          drawLine(ctx, a.x, a.y, b.x, b.y, trail, 4)
         }
         drawPulseDot(ctx, pose.x, pose.y, color, 7)
       }
@@ -1172,6 +1167,17 @@ export function HivePulseScene({
           ctx.fillStyle = color
           hexagon(ctx, agent.x, agent.y, 7)
           ctx.fill()
+
+          if (agent.busy) {
+            const angle = animateActivity ? now * Math.PI / 1400 : 0
+            ctx.lineWidth = 2
+            for (let i = 0; i < 2; i += 1) {
+              const start = angle + i * Math.PI
+              ctx.beginPath()
+              ctx.arc(agent.x, agent.y, 20, start, start + Math.PI * 0.72)
+              ctx.stroke()
+            }
+          }
 
           const showLabels =
             cityLayout.agents.length <= 8 ||
@@ -1244,7 +1250,7 @@ export function HivePulseScene({
           ctx.lineWidth = 3
           ctx.strokeStyle = tint(anchored ? 1 : 0.65)
           for (let i = 0; i < 6; i++) {
-            const angle = i * Math.PI / 3 + (anchored && !paused ? now / 3200 : 0)
+            const angle = i * Math.PI / 3 + (anchored && animateActivity ? now / 3200 : 0)
             ctx.beginPath()
             ctx.arc(0, 0, cluster.radius - 4, angle - 0.14, angle + 0.14)
             ctx.stroke()

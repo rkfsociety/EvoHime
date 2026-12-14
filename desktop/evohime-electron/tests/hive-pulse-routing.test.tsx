@@ -11,6 +11,7 @@ import {
   createPulseJourneyState,
   stepPulseJourneys
 } from '../src/renderer/src/components/hive'
+import { journeyTrail } from '../src/renderer/src/components/hive/pulse-journeys'
 import { buildHoneycombStudioWorld } from '../src/renderer/src/hive-studio-simulation'
 
 function pointSegmentDistance(
@@ -308,4 +309,25 @@ describe('маршруты линий «агент → модуль» без п�
       expect(Number.isFinite(journey!.legs[0]!.durationSec)).toBe(true)
     }
   })
+})
+
+it('след огибает поворот, пропускает нулевой отрезок и затухает по длине пути', () => {
+  const origin = { x: 0, y: 0 }
+  const corner = { x: 20, y: 0 }
+  const head = { x: 20, y: 5 }
+  const leg = { kind: 'agent_to_cluster', durationSec: 1 } as const
+  const journey = {
+    legIndex: 2,
+    legs: [
+      { ...leg, from: origin, to: corner },
+      { ...leg, from: corner, to: corner },
+      { ...leg, from: corner, to: { x: 20, y: 10 } }
+    ]
+  }
+  expect(journeyTrail(journey, head, 10)).toEqual([
+    { ...head, opacity: 1 },
+    { ...corner, opacity: 0.5 },
+    { x: 15, y: 0, opacity: 0 }
+  ])
+  expect(journeyTrail(journey, head, 0)).toEqual([{ ...head, opacity: 1 }])
 })

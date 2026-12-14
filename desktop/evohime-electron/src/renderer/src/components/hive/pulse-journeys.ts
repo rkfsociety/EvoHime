@@ -909,3 +909,25 @@ export function journeyActiveLine(journey: PulseJourney): { x1: number; y1: numb
 }
 
 export type { PulseClusterNode }
+
+/** Точки следа от головы импульса назад по уже пройденным участкам. */
+export function journeyTrail(
+  journey: Pick<PulseJourney, 'legs' | 'legIndex'>,
+  head: { x: number; y: number },
+  limit: number
+): { x: number; y: number; opacity: number }[] {
+  const points = [{ x: head.x, y: head.y, opacity: 1 }]
+  let remaining = limit
+  for (let i = journey.legIndex; i >= 0 && remaining > 0; i -= 1) {
+    const end = points[points.length - 1]!
+    const start = journey.legs[i]!.from
+    const dx = start.x - end.x
+    const dy = start.y - end.y
+    const length = Math.hypot(dx, dy)
+    if (length === 0) continue
+    const fraction = Math.min(1, remaining / length)
+    remaining -= Math.min(remaining, length)
+    points.push({ x: end.x + dx * fraction, y: end.y + dy * fraction, opacity: remaining / limit })
+  }
+  return points
+}
