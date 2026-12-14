@@ -632,6 +632,8 @@ describe('Hive Studio app (2D)', () => {
   it('renders 2D canvas scene and updates sectors when adding/removing agents', async () => {
     const user = userEvent.setup()
     render(<StudioApp />)
+    expect(screen.getByRole('heading', { name: 'Улей' }).closest('.topbar')).toBeTruthy()
+    expect(screen.getByRole('region', { name: 'Улей (Hive)' }).matches('.shell--hive .main__scroll > .hive-console')).toBe(true)
     expect(screen.getByRole('button', { name: 'Увеличить масштаб' })).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Активность' })).toBeTruthy()
     await user.click(screen.getByRole('button', { name: 'Открыть пульт' }))

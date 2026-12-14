@@ -77,7 +77,7 @@ $env:EVOHIME_UPDATE_E2E='1'; npx vitest run tests/e2e/source-update.e2e.test.ts 
 npm run build; npm run check:bundle   # статические security-проверки production bundles
 npm run dev              # dev-запуск оболочки
 npm run studio           # dev-стенд сцены Улья в браузере: http://localhost:5178/hive-studio.html
-                         # HiveDashboard из Евы с симуляцией состояния и событий.
+                         # HiveDashboard в тёмной теме Евы. Боковая навигация декоративная, события имитируются.
                          # Проект выбирается в Улье, сценарий — в «Пульте симуляции».
                          # Стенд повторяет импульсы, Ева показывает каждое событие один раз.
                          # «Работа между событиями» оставляет агентов занятыми без импульсов.

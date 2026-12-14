@@ -15,7 +15,10 @@ import {
   type StudioGrowthStage
 } from './hive-studio-simulation'
 import './styles.css'
+import './window-theme.css'
+import './workspace-theme.css'
 import './hive-studio.css'
+import { UiIcon } from './UiIcon'
 
 const STAGE_OPTIONS: readonly { value: StudioGrowthStage; label: string }[] = [
   { value: 'zero', label: '0. Нулевой старт (только Цитадель)' },
@@ -93,31 +96,62 @@ export function StudioApp(): React.JSX.Element {
   }, [world, paused])
 
   return (
-    <div className="hive-studio">
-      <button
-        type="button"
-        className="hive-studio__toggle"
-        aria-expanded={panelOpen}
-        aria-label={panelOpen ? 'Скрыть пульт' : 'Открыть пульт'}
-        onClick={() => setPanelOpen((open) => !open)}
-      >
-        {panelOpen ? '× Закрыть' : 'Пульт симуляции'}
-      </button>
-
-      <div className="hive-studio__speed" role="group" aria-label="Скорость симуляции">
-        {([1, 10, 100] as const).map((speed) => (
+    <div className="shell shell--sidebar-collapsed shell--hive hive-studio">
+      <aside className="sidebar" aria-hidden="true" inert>
+        <div className="sidebar__brand">
+          <span className="sidebar__brand-toggle"><span className="sidebar__logo"><BrandLotus size={20} /></span></span>
+        </div>
+        <div className="sidebar__nav">
+          {(['sparkles', 'history', 'check-circle', 'workflow', 'pulse', 'mic'] as const).map((icon) => (
+            <span key={icon} className="nav-item" aria-current={icon === 'workflow' ? 'page' : undefined}>
+              <UiIcon name={icon} size={19} />
+            </span>
+          ))}
+          <span className="nav-item nav-settings"><UiIcon name="settings" size={20} /></span>
+        </div>
+        <div className="account">
+          <span className="account__user"><span className="account__avatar">S</span></span>
+        </div>
+      </aside>
+      <main className="main">
+        <header className="topbar">
+          <h2 className="topbar__title">Улей</h2>
+          <span className="topbar__path">Hive Studio</span>
+          <span className="topbar__spacer" />
           <button
-            key={speed}
             type="button"
-            className={`hive-studio__speed-btn${timeScale === speed ? ' hive-studio__speed-btn--active' : ''}`}
-            aria-pressed={timeScale === speed}
-            onClick={() => setTimeScale(speed)}
+            className="hive-studio__toggle"
+            aria-expanded={panelOpen}
+            aria-label={panelOpen ? 'Скрыть пульт' : 'Открыть пульт'}
+            onClick={() => setPanelOpen((open) => !open)}
           >
-            x{speed}
+            {panelOpen ? '× Закрыть' : 'Пульт симуляции'}
           </button>
-        ))}
-      </div>
 
+          <div className="hive-studio__speed" role="group" aria-label="Скорость симуляции">
+            {([1, 10, 100] as const).map((speed) => (
+              <button
+                key={speed}
+                type="button"
+                className={`hive-studio__speed-btn${timeScale === speed ? ' hive-studio__speed-btn--active' : ''}`}
+                aria-pressed={timeScale === speed}
+                onClick={() => setTimeScale(speed)}
+              >
+                x{speed}
+              </button>
+            ))}
+          </div>
+        </header>
+        <div className="main__workspace">
+          <div className="main__body">
+            <div className="main__scroll">
+              <ProviderStateProvider>
+                <HiveDashboard connection="connected" events={events} simulation={{ world, timeScale }} />
+              </ProviderStateProvider>
+            </div>
+          </div>
+        </div>
+      </main>
       {panelOpen ? (
         <aside className="hive-studio__panel" aria-label="Пульт Hive Studio">
           <div className="hive-studio__brand">
@@ -224,10 +258,6 @@ export function StudioApp(): React.JSX.Element {
           </fieldset>
         </aside>
       ) : null}
-
-      <ProviderStateProvider>
-        <HiveDashboard connection="connected" events={events} simulation={{ world, timeScale }} />
-      </ProviderStateProvider>
     </div>
   )
 }

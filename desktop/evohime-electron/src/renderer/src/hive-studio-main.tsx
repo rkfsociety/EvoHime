@@ -9,7 +9,10 @@
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 
+import { applyAppearance, DEFAULT_APPEARANCE } from './appearance'
 import { StudioApp } from './hive-studio-app'
+
+applyAppearance({ ...DEFAULT_APPEARANCE, theme: 'dark' })
 
 const container = document.getElementById('root')
 if (!container) {
