@@ -4416,6 +4416,18 @@ export function HiveDashboard({
                 {translate(HIVE_CONNECTION_LABELS[connection])}
               </span>
             ) : null}
+          <label className="hive-settings-toggle hive-toolbar__autonomy" htmlFor="queen-autonomy-toggle">
+            <span>{translate('Автономность Королевы')}</span>
+            <input
+              id="queen-autonomy-toggle"
+              type="checkbox"
+              role="switch"
+              aria-label={translate('Автономность Королевы')}
+              checked={proactiveEvolutionEnabled}
+              disabled={!connected || proactiveEvolutionBusy}
+              onChange={(changeEvent) => void toggleProactiveEvolution(changeEvent.target.checked)}
+            />
+          </label>
             <button
               type="button"
               className={`hive-settings-trigger hive-chat-icon-btn${hiveChatOpen ? ' is-active' : ''}`}
@@ -4661,18 +4673,6 @@ export function HiveDashboard({
           </div>
           <div className="hive-work-panel__body hive-work-panel__body--settings" hidden={hivePanel !== 'settings'}>
             <div className="hive-settings-quick-controls">
-              <label className="hive-settings-toggle" htmlFor="queen-autonomy-toggle">
-                <span>{translate('Автономность Королевы')}</span>
-                <input
-                  id="queen-autonomy-toggle"
-                  type="checkbox"
-                  role="switch"
-                  aria-label={translate('Автономность Королевы')}
-                  checked={proactiveEvolutionEnabled}
-                  disabled={!connected || proactiveEvolutionBusy}
-                  onChange={(changeEvent) => void toggleProactiveEvolution(changeEvent.target.checked)}
-                />
-              </label>
               <label className="hive-settings-toggle" htmlFor="hive-reasoning-effort-select">
                 <span>{translate('Уровень рассуждений')}</span>
                 <select

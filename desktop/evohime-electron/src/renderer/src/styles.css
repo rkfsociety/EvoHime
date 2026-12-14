@@ -11161,6 +11161,14 @@ body {
   background: transparent;
 }
 
+.hive-toolbar .hive-toolbar__autonomy {
+  min-height: 32px;
+  padding: 4px 10px;
+  gap: 10px;
+  white-space: nowrap;
+  background: transparent;
+}
+
 .hive-toolbar__status {
   display: flex;
   align-items: center;

@@ -886,8 +886,11 @@ describe('hive dashboard', () => {
       />
     )
 
-    await userEvent.click(screen.getByRole('button', { name: 'Настройки', exact: true }))
     const toggle = await screen.findByRole('switch', { name: 'Автономность Королевы' })
+    for (const name of ['Сводка', 'Настройки', 'Активность']) {
+      await userEvent.click(screen.getByRole('button', { name, exact: true }))
+      expect(screen.getByRole('switch', { name: 'Автономность Королевы' })).toBe(toggle)
+    }
     expect((toggle as HTMLInputElement).checked).toBe(true)
     await userEvent.click(toggle)
 
