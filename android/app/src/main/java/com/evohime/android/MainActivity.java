@@ -68,6 +68,8 @@ public final class MainActivity extends Activity {
     private final ArrayList<Button> homeActions=new ArrayList<>();
     private TextView chatStatus;
     private boolean chatBusy,historyReady;
+    private static final int CHAT_EXPORT_REQUEST=6042, COPY_MESSAGE_ACTION=6043;
+    private String exportChatId="",exportChatTitle="",exportProjectTitle="";
     private final ChatSendQueue sendQueue=new ChatSendQueue();
     private final java.util.IdentityHashMap<ChatSendQueue.Item,TextView> pendingBubbles=new java.util.IdentityHashMap<>();
     private final java.util.IdentityHashMap<ChatSendQueue.Item,ChatActivityPanel> failedActivity=new java.util.IdentityHashMap<>();
@@ -111,6 +113,11 @@ public final class MainActivity extends Activity {
         DiagnosticLog.initialize(getApplicationContext());
         DiagnosticLog.record(DiagnosticLog.Event.APP_OPEN,android.os.Build.VERSION.SDK_INT);
         catalog=new ChatCatalog(getPreferences(0));
+        if(state!=null){
+            exportChatId=state.getString("export_chat_id","");
+            exportChatTitle=state.getString("export_chat_title","");
+            exportProjectTitle=state.getString("export_project_title","");
+        }
         android.content.SharedPreferences draftPrefs=getSharedPreferences("chat_drafts",MODE_PRIVATE);
         chatDrafts=new ChatDrafts(id->draftPrefs.getString(id,""),(id,value)->{
             android.content.SharedPreferences.Editor edit=draftPrefs.edit();
@@ -305,6 +312,9 @@ public final class MainActivity extends Activity {
         rememberDraft();super.onSaveInstanceState(out);out.putInt("page",currentPage);
         if(currentPage==0&&chatPane.getVisibility()==View.VISIBLE)out.putString("open_chat",catalog.chatId());
         out.putBoolean("queue_interrupted",!sendQueue.isEmpty());
+        out.putString("export_chat_id",exportChatId);
+        out.putString("export_chat_title",exportChatTitle);
+        out.putString("export_project_title",exportProjectTitle);
     }
     private int dp(int value){return Math.round(value*getResources().getDisplayMetrics().density);}
     private void renderProviderKeyState(){
@@ -476,8 +486,18 @@ public final class MainActivity extends Activity {
         LinearLayout titles=vertical();titles.setPadding(dp(SPACE),0,dp(SPACE),0);projectTitle=label("",12,0xffa5b4cf);
         projectTitle.setSingleLine(true);projectTitle.setEllipsize(android.text.TextUtils.TruncateAt.END);titles.addView(projectTitle);
         chatTitle=heading("",19);chatTitle.setMaxLines(2);chatTitle.setEllipsize(android.text.TextUtils.TruncateAt.END);titles.addView(chatTitle);chatHeader.addView(titles,new LinearLayout.LayoutParams(0,-2,1));
-        Button reload=iconAction("↻","Обновить историю чата");chatHeader.addView(reload,new LinearLayout.LayoutParams(dp(TOUCH_SIZE),dp(TOUCH_SIZE)));
-        reload.setOnClickListener(v->{if(!chatBusy&&sendQueue.isEmpty())refreshChat();});
+        Button chatActions=iconAction("⋮","Действия чата");chatHeader.addView(chatActions,new LinearLayout.LayoutParams(dp(TOUCH_SIZE),dp(TOUCH_SIZE)));
+        chatActions.setOnClickListener(v->{
+            android.widget.PopupMenu menu=new android.widget.PopupMenu(this,chatActions);
+            menu.getMenu().add(0,1,0,"Обновить историю").setEnabled(!chatBusy&&sendQueue.isEmpty());
+            menu.getMenu().add(0,2,1,"Экспорт чата в Markdown (.md)").setEnabled(historyReady&&!chatBusy&&sendQueue.isEmpty()&&exportChatId.isEmpty());
+            menu.setOnMenuItemClickListener(item->{
+                if(item.getItemId()==1){if(!chatBusy&&sendQueue.isEmpty())refreshChat();return true;}
+                if(item.getItemId()==2){beginChatExport();return true;}
+                return false;
+            });
+            menu.show();
+        });
         chatPane.addView(chatHeader);
         back.setOnClickListener(v->{if(openMenu!=ComposerMenu.NONE){closeComposerMenu();return;}if(sendQueue.isEmpty())showHome();else Toast.makeText(this,"Дождитесь ответов или отмените очередь при ошибке",Toast.LENGTH_SHORT).show();});
         chatBody=new FrameLayout(this);
@@ -1201,7 +1221,21 @@ public final class MainActivity extends Activity {
     private TextView addBubbleAt(LinearLayout parent,String body,boolean user,int index){
         TextView bubble=label(body,16,0xffe6edff);
         if(!user){try{bubble.setText(ChatMarkdownSpans.format(body));}catch(RuntimeException ignored){bubble.setText(body);}}
-        bubble.setTextIsSelectable(true);bubble.setLineSpacing(dp(2),1.08f);bubble.setPadding(dp(14),dp(10),dp(14),dp(10));
+        bubble.setTextIsSelectable(true);
+        bubble.setCustomSelectionActionModeCallback(new android.view.ActionMode.Callback(){
+            private void addCopy(android.view.Menu menu){
+                if(menu.findItem(COPY_MESSAGE_ACTION)==null)menu.add(0,COPY_MESSAGE_ACTION,0,"Копировать сообщение")
+                    .setShowAsAction(android.view.MenuItem.SHOW_AS_ACTION_IF_ROOM);
+            }
+            @Override public boolean onCreateActionMode(android.view.ActionMode mode,android.view.Menu menu){addCopy(menu);return true;}
+            @Override public boolean onPrepareActionMode(android.view.ActionMode mode,android.view.Menu menu){addCopy(menu);return true;}
+            @Override public boolean onActionItemClicked(android.view.ActionMode mode,android.view.MenuItem item){
+                if(item.getItemId()!=COPY_MESSAGE_ACTION)return false;
+                copyChatMessage(body);mode.finish();return true;
+            }
+            @Override public void onDestroyActionMode(android.view.ActionMode mode){}
+        });
+        bubble.setLineSpacing(dp(2),1.08f);bubble.setPadding(dp(14),dp(10),dp(14),dp(10));
         GradientDrawable bg=user?gradient(new int[]{0xff294c68,0xff403c75},0xff6986b4,18):glass();bubble.setBackground(bg);
         LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-2,-2);lp.gravity=user?android.view.Gravity.END:android.view.Gravity.START;lp.topMargin=dp(10);lp.leftMargin=user?dp(30):0;lp.rightMargin=user?0:dp(12);parent.addView(bubble,index,lp);return bubble;
     }
@@ -1738,8 +1772,55 @@ public final class MainActivity extends Activity {
         card.addView(label("Публичный поиск и чтение. Запросы передаются поисковому сервису и сайтам. Без доступа к аккаунту GitHub.",12,0xffa5b4cf));
         styleSection(card);
     }
+    private void copyChatMessage(String body){
+        android.content.ClipboardManager clipboard=(android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE);
+        if(clipboard==null){Toast.makeText(this,"Буфер обмена недоступен",Toast.LENGTH_SHORT).show();return;}
+        android.content.ClipData clip=android.content.ClipData.newPlainText("Сообщение Евы",body);
+        android.os.PersistableBundle extras=new android.os.PersistableBundle();
+        extras.putBoolean("android.content.extra.IS_SENSITIVE",true);
+        clip.getDescription().setExtras(extras);
+        clipboard.setPrimaryClip(clip);
+        if(android.os.Build.VERSION.SDK_INT<33)Toast.makeText(this,"Сообщение скопировано",Toast.LENGTH_SHORT).show();
+    }
+    private void beginChatExport(){
+        if(!historyReady||chatBusy||!sendQueue.isEmpty()||!exportChatId.isEmpty())return;
+        exportChatId=catalog.chatId();exportChatTitle=catalog.chatName();exportProjectTitle=catalog.projectName();
+        Intent intent=new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);intent.setType("text/markdown");
+        intent.putExtra(Intent.EXTRA_TITLE,"EvoHime-chat-"+System.currentTimeMillis()+".md");
+        try{startActivityForResult(intent,CHAT_EXPORT_REQUEST);}
+        catch(android.content.ActivityNotFoundException|SecurityException e){
+            clearChatExport();Toast.makeText(this,"Нет приложения для сохранения файла",Toast.LENGTH_LONG).show();
+        }
+    }
+    private void clearChatExport(){exportChatId="";exportChatTitle="";exportProjectTitle="";}
+    private void finishChatExport(int resultCode,Intent data){
+        final String id=exportChatId,title=exportChatTitle,project=exportProjectTitle;
+        clearChatExport();
+        if(resultCode!=RESULT_OK||data==null||data.getData()==null||id.isEmpty())return;
+        final Uri target=data.getData();
+        new Thread(()->{
+            boolean ok=false;
+            try{
+                String reply=NativeBridge.exportChat(getFilesDir().getAbsolutePath(),id);
+                if(reply==null||!reply.startsWith("OK\n"))throw new IOException("Chat export unavailable");
+                String header="# "+title.replace('\n',' ').replace('\r',' ')+"\n\n"
+                    +"Проект: "+project.replace('\n',' ').replace('\r',' ')+"\n\n"
+                    +"EvoHime Android "+BuildConfig.VERSION_NAME+" · "+java.time.Instant.now()+"\n\n";
+                try(OutputStream output=getContentResolver().openOutputStream(target,"w")){
+                    if(output==null)throw new IOException("Document unavailable");
+                    output.write(header.getBytes(StandardCharsets.UTF_8));
+                    output.write(reply.substring(3).getBytes(StandardCharsets.UTF_8));
+                }
+                ok=true;
+            }catch(IOException|RuntimeException|LinkageError ignored){}
+            final boolean saved=ok;
+            runOnUiThread(()->{if(!isDestroyed())Toast.makeText(this,saved?"Чат сохранён в Markdown":"Не удалось сохранить чат",Toast.LENGTH_LONG).show();});
+        }).start();
+    }
     @Override protected void onActivityResult(int requestCode,int resultCode,Intent data){
         super.onActivityResult(requestCode,resultCode,data);
+        if(requestCode==CHAT_EXPORT_REQUEST){finishChatExport(resultCode,data);return;}
         if(requestCode!=DiagnosticLog.EXPORT_REQUEST||resultCode!=RESULT_OK||data==null||data.getData()==null)return;
         final Uri target=data.getData();
         new Thread(()->{

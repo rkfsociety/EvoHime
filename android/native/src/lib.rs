@@ -291,6 +291,35 @@ mod tests {
         });
     }
     #[test]
+    fn exports_all_retained_chat_messages_in_order_and_only_from_local_workspace() {
+        let root = tempfile::tempdir().unwrap();
+        let journal = EventJournal::open(root.path().join("evohime.db")).unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let target = "android-eva-chat";
+        let other = "android-chat-12345678-1234-1234-1234-123456789abc";
+        let foreign = "android-chat-22345678-1234-1234-1234-123456789abc";
+        runtime.block_on(async {
+            for i in 0..51 {
+                let turn = format!("export-turn-{i}");
+                journal.accept_hive_agent_turn(target, "android-local", &turn, &format!("Вопрос {i}")).await.unwrap();
+                journal.append_hive_agent_result(target, "android-local", &turn, &format!("**Ответ {i}**\n```text\nкод\n```")).await.unwrap();
+            }
+            journal.accept_hive_agent_turn(other, "android-local", "other-export", "other secret").await.unwrap();
+            journal.accept_hive_agent_turn(foreign, "other-workspace", "foreign-export", "foreign secret").await.unwrap();
+        });
+        let result = export_android_chat(root.path(), target).unwrap();
+        assert_eq!(result.matches("## Пользователь\n").count(), 51);
+        assert_eq!(result.matches("## Ева\n").count(), 51);
+        assert!(result.starts_with("## Пользователь\n\nВопрос 0\n"));
+        assert!(result.contains("**Ответ 50**\n```text\nкод\n```"));
+        assert!(result.find("Вопрос 49").unwrap() < result.find("Вопрос 50").unwrap());
+        assert!(!result.contains("other secret"));
+        assert!(!result.contains("foreign secret"));
+        assert!(export_android_chat(root.path(), foreign).is_err());
+        assert!(export_android_chat(root.path(), "other-agent").is_err());
+        assert!(export_android_chat(root.path(), "android-chat-32345678-1234-1234-1234-123456789abc").unwrap().is_empty());
+    }
+    #[test]
     fn opens_and_reopens_shared_schema() {
         let root = tempfile::tempdir().unwrap();
         assert!(probe(root.path()).unwrap().contains("Hive: storage ready"));
@@ -407,6 +436,71 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_history(
             let history = journal.hive_agent_history(&chat_id).await.map_err(|_| "History unavailable")?;
             serde_json::to_string(&history).map_err(|_| "History encoding failed".into())
         })
+    })();
+    let value = match result { Ok(text) => format!("OK\n{text}"), Err(error) => format!("ERR\n{error}") };
+    env.new_string(value).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut())
+}
+
+// Read the durable transcript in a single SQLite snapshot. Model history is
+// deliberately limited to 40 messages and 64 KiB, so it cannot serve exports.
+fn export_android_chat(root: &Path, chat_id: &str) -> Result<String, String> {
+    use evohime_local_storage::domains::audit::model_history_before;
+    if !valid_chat_id(chat_id) { return Err("Invalid chat ID".into()); }
+    let db = LocalDatabase::open(root.join("evohime.db")).map_err(|_| "Storage unavailable")?;
+    let transaction = db.connection().unchecked_transaction().map_err(|_| "Storage unavailable")?;
+    let workspace: Option<String> = {
+        let mut statement = transaction.prepare("SELECT workspace_id FROM conversation_log_metadata WHERE conversation_id = ?1")
+            .map_err(|_| "Conversation lookup failed")?;
+        let mut rows = statement.query([chat_id]).map_err(|_| "Conversation lookup failed")?;
+        match rows.next().map_err(|_| "Conversation lookup failed")? {
+            Some(row) => Some(row.get(0).map_err(|_| "Conversation lookup failed")?),
+            None => None,
+        }
+    };
+    match workspace.as_deref() {
+        None => return Ok(String::new()),
+        Some("android-local") => {}
+        _ => return Err("Invalid workspace".into()),
+    }
+    let mut before = i64::MAX as u64;
+    let mut pages = Vec::new();
+    loop {
+        let events = model_history_before(&transaction, chat_id, before, 100)
+            .map_err(|_| "History unavailable")?;
+        let Some(first) = events.first() else { break; };
+        before = first.sequence;
+        let mut page = String::new();
+        for event in events {
+            let role = match event.kind.as_str() {
+                "user_message_accepted" => "Пользователь",
+                "assistant_message_finalized" => "Ева",
+                _ => continue,
+            };
+            let payload: serde_json::Value = serde_json::from_slice(&event.authoritative_payload)
+                .map_err(|_| "Invalid message payload")?;
+            let content = payload.get("content").and_then(serde_json::Value::as_str)
+                .ok_or("Missing message content")?;
+            page.push_str("## ");
+            page.push_str(role);
+            page.push_str("\n\n");
+            page.push_str(content);
+            page.push_str("\n\n---\n\n");
+        }
+        pages.push(page);
+    }
+    transaction.commit().map_err(|_| "History snapshot failed")?;
+    pages.reverse();
+    Ok(pages.concat())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_evohime_android_NativeBridge_exportChat(
+    mut env: JNIEnv, _class: JClass, root: JString, chat_id: JString,
+) -> jstring {
+    let result = (|| -> Result<String, String> {
+        let root: String = env.get_string(&root).map_err(|_| "JNI path error")?.into();
+        let chat_id: String = env.get_string(&chat_id).map_err(|_| "JNI chat error")?.into();
+        export_android_chat(Path::new(&root), &chat_id)
     })();
     let value = match result { Ok(text) => format!("OK\n{text}"), Err(error) => format!("ERR\n{error}") };
     env.new_string(value).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut())
