@@ -614,6 +614,24 @@ describe('Hive Studio app (2D)', () => {
     cleanup()
   })
 
+  it('показывает ошибку и повторное поручение при ручной смене этапов', async () => {
+    const user = userEvent.setup()
+    render(<StudioApp />)
+    await user.click(screen.getByRole('button', { name: 'Открыть пульт' }))
+    const mode = screen.getByRole('combobox', { name: 'Режим' })
+    await user.selectOptions(mode, 'solo')
+    expect(screen.getByText('Обдумывает задачу')).toBeTruthy()
+    expect(screen.queryByText('Поручение от Королевы')).toBeNull()
+    await user.selectOptions(mode, 'retry')
+    const next = screen.getByRole('button', { name: 'Следующий этап' })
+    await user.click(next)
+    await user.click(next)
+    expect(screen.getByText('Ошибка', { selector: 'small' })).toBeTruthy()
+    expect(document.querySelector('.hive-activity-row[data-failed]')).toBeTruthy()
+    await user.click(next)
+    expect(screen.getByText('Повторяет попытку')).toBeTruthy()
+  })
+
   it('между событиями агенты остаются активными без повторных поручений', async () => {
     const user = userEvent.setup()
     render(<StudioApp />)

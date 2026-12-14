@@ -11,6 +11,16 @@ afterEach(() => {
 })
 
 describe('клики по сцене', () => {
+  it('разворачивает карту в окне без API полноэкранного режима и закрывает по Escape', () => {
+    render(<StudioApp />)
+    const scene = screen.getByTestId('hive-city-scene')
+    Object.defineProperty(scene, 'requestFullscreen', { value: undefined })
+    fireEvent.click(screen.getByRole('button', { name: 'На весь экран' }))
+    expect(scene.getAttribute('data-overlay')).toBe('true')
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(scene.getAttribute('data-expanded')).toBe('false')
+  })
+
   it('клик по центру открывает панель Королевы на стенде', () => {
     render(<StudioApp />)
     const canvas = screen.getByTestId('hive-city-canvas')
@@ -68,10 +78,12 @@ describe('клики по сцене', () => {
     })
     expect(onAgentSelectionChange).toHaveBeenLastCalledWith('live-task')
     rerender(scene('live-task'))
+    expect(screen.getByTestId('hive-city-scene').getAttribute('data-focused-agent')).toBe(agent.id)
     expect(screen.getByTestId('hive-scene-details')).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Закрыть' }))
     expect(onAgentSelectionChange).toHaveBeenLastCalledWith(null)
     rerender(scene(null))
+    expect(screen.getByTestId('hive-city-scene').hasAttribute('data-focused-agent')).toBe(false)
     expect(screen.queryByTestId('hive-scene-details')).toBeNull()
   })
 })

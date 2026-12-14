@@ -1,0 +1,142 @@
+import type { HoneycombPulseDispatch } from '@shared/hive-city-map'
+import { dispatchTargetModule, resolveDispatchCluster, type PulseCityLayout } from './pulse-layout'
+
+export type Activity = 'idle' | 'work' | 'think' | 'read' | 'write' | 'verify' | 'wait' | 'done' | 'error'
+
+export const ACTIVITY_LABELS: Record<Activity, string> = {
+  idle: 'Ожидание', work: 'Работает', think: 'Обдумывает задачу', read: 'Читает файл',
+  write: 'Записывает файл', verify: 'Проверяет отчёт', wait: 'Ожидает подтверждения',
+  done: 'Задача завершена', error: 'Ошибка'
+}
+
+export function activityFor(action: string, busy: boolean, dispatch?: HoneycombPulseDispatch): Activity {
+  const normalized = action.trim().toLowerCase()
+  switch (normalized) {
+    case 'queued': case 'aborted': case 'cancelled': return 'idle'
+    case 'rejected': case 'failed': case 'timed out': return 'error'
+    case 'completed': return 'done'
+    case 'waiting for parent': case 'waiting for approval': case 'waiting_approval': return 'wait'
+    case 'validating report': case 'verifying': return 'verify'
+  }
+  if (!busy) return 'idle'
+  if (dispatch?.pulseKind === 'file_access') {
+    if (dispatch.accessKind === 'write' || dispatch.accessKind === 'read') return dispatch.accessKind
+  }
+  switch (normalized) {
+    case 'thinking': case 'reasoning': case 'revising plan': return 'think'
+    case 'reading': case 'read': return 'read'
+    case 'write': case 'edit': case 'writing': return 'write'
+    default: return 'work'
+  }
+}
+
+const colors: Partial<Record<Activity, string>> = {
+  read: '#58caff', write: '#ffac47', wait: '#ffe066', verify: '#65efcf', done: '#56efa2', error: '#ff647c'
+}
+
+export function activityColor(activity: Activity, fallback: string): string {
+  return colors[activity] ?? fallback
+}
+
+export function pulseColor(dispatch: HoneycombPulseDispatch | undefined, fallback: string): string {
+  if (dispatch?.pulseKind === 'report') return '#62efb0'
+  if (dispatch?.pulseKind === 'decision') return '#ffc577'
+  if (dispatch?.pulseKind === 'analysis') return '#c4a0ff'
+  return activityColor(activityFor('', true, dispatch), fallback)
+}
+
+export function moduleTouches(layout: PulseCityLayout, dispatches: readonly HoneycombPulseDispatch[]) {
+  const targets = new Map<string, string>()
+  for (const dispatch of dispatches) {
+    if (dispatch.pulseKind !== 'file_access') continue
+    const cluster = resolveDispatchCluster(layout, dispatch)
+    const target = cluster && dispatchTargetModule(cluster, dispatch)
+    if (target) targets.set(dispatch.id, target.id)
+  }
+  return targets
+}
+
+export function heatOpacity(ageMs: number): number {
+  return Math.max(0, 1 - Math.max(0, ageMs) / 12000) ** 2
+}
+
+type Point = { x: number; y: number }
+
+export function drawWave(ctx: CanvasRenderingContext2D, point: Point, radius: number, t: number, color: string): void {
+  if (t < 0 || t >= 1) return
+  ctx.save()
+  ctx.globalAlpha *= (1 - t) ** 2
+  ctx.beginPath()
+  ctx.arc(point.x, point.y, radius * (1 + t * 1.65), 0, Math.PI * 2)
+  ctx.strokeStyle = color
+  ctx.lineWidth = 3
+  ctx.stroke()
+  ctx.restore()
+}
+
+export function drawActivity(ctx: CanvasRenderingContext2D, point: Point, state: Activity, color: string, time: number): void {
+  ctx.save()
+  ctx.translate(point.x, point.y)
+  ctx.fillStyle = color
+  ctx.strokeStyle = color
+  ctx.lineWidth = 2.5
+  if (state === 'think') {
+    for (let i = 0; i < 3; i++) {
+      const angle = time / 420 + i * Math.PI * 2 / 3
+      ctx.beginPath()
+      ctx.arc(Math.cos(angle) * 8, Math.sin(angle) * 8, 2.6, 0, Math.PI * 2)
+      ctx.fill()
+    }
+  } else if (state === 'verify') {
+    const y = Math.sin(time / 300) * 10
+    ctx.fillRect(-10, y - 1.5, 20, 3)
+  } else if (state === 'read' || state === 'write') {
+    const t = (time % 1300) / 1300
+    const distance = 6 + 13 * (state === 'read' ? 1 - t : t)
+    for (let i = 0; i < 3; i++) {
+      ctx.rotate(Math.PI * 2 / 3)
+      ctx.fillRect(distance - 2, -2, 4, 4)
+    }
+  } else if (state === 'wait') {
+    ctx.fillRect(-6, -7, 4, 14)
+    ctx.fillRect(2, -7, 4, 14)
+  } else if (state === 'error') {
+    ctx.globalAlpha *= 0.75 + 0.25 * Math.cos(time / 230)
+    ctx.fillRect(-2, -9, 4, 11)
+    ctx.fillRect(-2, 5, 4, 4)
+  } else if (state === 'done') {
+    ctx.beginPath()
+    ctx.moveTo(-8, 0)
+    ctx.lineTo(-2, 6)
+    ctx.lineTo(9, -6)
+    ctx.stroke()
+  }
+  ctx.restore()
+}
+
+export function drawPacket(ctx: CanvasRenderingContext2D, point: Point, target: Point, kind: string, radius: number): void {
+  ctx.save()
+  ctx.translate(point.x, point.y)
+  ctx.rotate(Math.atan2(target.y, target.x))
+  ctx.scale(radius, radius)
+  ctx.fillStyle = '#ffffff'
+  ctx.beginPath()
+  ctx.moveTo(1.7, 0)
+  ctx.lineTo(-0.2, -1.05)
+  if (kind === 'file_access') {
+    ctx.lineTo(-1.3, -1.05)
+    ctx.lineTo(-1.3, 1.05)
+  } else if (kind === 'report') {
+    ctx.lineTo(-1.6, 0)
+  } else if (kind === 'decision' || kind === 'analysis') {
+    ctx.arc(-0.3, 0, 1.05, -Math.PI / 2, Math.PI / 2, true)
+  } else {
+    ctx.lineTo(-1, -1.3)
+    ctx.lineTo(-0.55, 0)
+    ctx.lineTo(-1, 1.3)
+  }
+  ctx.lineTo(-0.2, 1.05)
+  ctx.closePath()
+  ctx.fill()
+  ctx.restore()
+}

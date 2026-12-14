@@ -5,13 +5,14 @@
  * с HMR без Electron и без пересборки Евы.
  */
 
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 
 import { BrandLotus } from './BrandLotus'
 import { HiveDashboard } from './OperationsPanel'
 import { ProviderStateProvider } from './provider-state'
 import {
   buildHoneycombStudioWorld,
+  STUDIO_SCENARIOS, STUDIO_STEPS, type StudioScenario,
   type StudioGrowthStage
 } from './hive-studio-simulation'
 import './styles.css'
@@ -39,10 +40,30 @@ export function StudioApp(): React.JSX.Element {
   const [timeScale, setTimeScale] = useState<1 | 10 | 100>(1)
 
   const [betweenEvents, setBetweenEvents] = useState(false)
+  const [scenario, setScenario] = useState<StudioScenario>('standard')
+  const [step, setStep] = useState(0)
+  const timeline = scenario === 'cycle' || scenario === 'retry' ? STUDIO_STEPS[scenario] : null
+  const phase = timeline?.[step]
+  const [hold, setHold] = useState(false)
+  const chooseScenario = (next: StudioScenario): void => {
+    setScenario(next)
+    setStep(0)
+    setHold(false)
+    setPaused(false)
+    setBetweenEvents(next === 'solo')
+    setStage('pipeline')
+    setAgentCount(next === 'files' || next === 'team' ? 16 : next === 'standard' || next === 'large' ? 5 : 1)
+  }
+  useEffect(() => {
+    if (!timeline || paused || hold || betweenEvents || stage === 'zero') return
+    const timer = window.setTimeout(() => setStep((value) => (value + 1) % timeline.length),
+      Math.max(400, 3400 / timeScale))
+    return () => window.clearTimeout(timer)
+  }, [timeline, step, paused, hold, timeScale, betweenEvents, stage])
   const world = useMemo(
     () =>
       buildHoneycombStudioWorld({
-        betweenEvents,
+        scenario, step, betweenEvents,
         stage,
         paused,
         primaryProjectConfigured,
@@ -50,7 +71,7 @@ export function StudioApp(): React.JSX.Element {
         agentCount,
         remodelSeed
       }),
-    [betweenEvents, stage, primaryProjectConfigured, projectCount, agentCount, remodelSeed]
+    [scenario, step, betweenEvents, stage, primaryProjectConfigured, projectCount, agentCount, remodelSeed]
   )
 
   const primaryCity = world.cities[0]
@@ -58,6 +79,27 @@ export function StudioApp(): React.JSX.Element {
   const events = useMemo(() => {
     const city = world.cities[0]!
     const agents = city.sectors.flatMap((sector) => sector.agents.filter((agent) => agent.busy))
+    const history = timeline?.slice(0, step + 1) ?? []
+    const activeCount = phase === 'completed' || phase === 'failed' ? 0 : agents.length
+    const phaseEvents = agents.flatMap((agent, index) => history.flatMap((action, position) => {
+      const file = action === 'read' || action === 'write'
+      const eventType = action === 'failed' ? 'task.failed' : action === 'completed' ? 'task.completed'
+        : action === 'retry' ? 'task.started' : file ? 'tool.started' : null
+      if (!eventType) return []
+      const filePath = city.modules[index % Math.max(1, city.modules.length)]?.relativePath
+      if (file && !filePath) return []
+      return [{
+        sequenceId: 100 + index * 10 + position,
+        taskId: `eva-pulse-studio-${agent.id}`,
+        eventType,
+        executionEvent: null,
+        timestampMs: Date.now() - (step - position) * 3400,
+        payload: JSON.stringify(file ? {
+          tool_name: action,
+          arguments: JSON.stringify({ path: `${filePath}/sample-file-${index}.rs` })
+        } : action === 'failed' ? { error_code: 'permission_denied' } : {})
+      }]
+    }))
     return [{
       sequenceId: 1,
       taskId: '',
@@ -65,8 +107,8 @@ export function StudioApp(): React.JSX.Element {
       executionEvent: null,
       payload: JSON.stringify({
         schema_version: 9,
-        metrics: { total_agents_online: agents.length, active_tasks: agents.length },
-        limits: { max_subagents_per_worker: 15 },
+        metrics: { total_agents_online: agents.length, active_tasks: activeCount },
+        limits: { max_subagents_per_worker: 16 },
         queen: { status: paused ? 'paused' : 'active', name: 'EvoHime' },
         proactive_evolution_enabled: !paused,
         pulse_status: paused ? 'paused' : 'active',
@@ -79,7 +121,7 @@ export function StudioApp(): React.JSX.Element {
         })),
         active_agents: agents.map((agent) => ({
           project_id: city.id, id: `eva-pulse-studio-${agent.id}`, display_name: agent.name, role: agent.role,
-          current_action: agent.topic, depth: 1
+          current_action: phase ?? (scenario === 'solo' && betweenEvents ? 'thinking' : agent.topic), depth: 1
         }))
       })
     }, ...agents.map((agent, index) => ({
@@ -87,13 +129,13 @@ export function StudioApp(): React.JSX.Element {
       taskId: `eva-pulse-studio-${agent.id}`,
       eventType: 'tool.started',
       executionEvent: null,
-      timestampMs: Date.now() - (agents.length - index) * 1000,
+      timestampMs: Date.now() - (agents.length - index) * 1000 - step * 3400,
       payload: JSON.stringify({
         tool_name: 'hive_delegate_agent',
         arguments: JSON.stringify({ role: agent.role, agent_name: agent.name, prompt: agent.topic })
       })
-    }))]
-  }, [world, paused])
+    })), ...phaseEvents]
+  }, [world, paused, phase, scenario, timeline, step, betweenEvents])
 
   return (
     <div className="shell shell--sidebar-collapsed shell--hive hive-studio">
@@ -146,7 +188,7 @@ export function StudioApp(): React.JSX.Element {
           <div className="main__body">
             <div className="main__scroll">
               <ProviderStateProvider>
-                <HiveDashboard connection="connected" events={events} simulation={{ world, timeScale }} />
+                <HiveDashboard connection="connected" events={events} simulation={{ world, timeScale, singlePass: Boolean(timeline) }} />
               </ProviderStateProvider>
             </div>
           </div>
@@ -162,6 +204,25 @@ export function StudioApp(): React.JSX.Element {
             </div>
           </div>
 
+          <fieldset className="hive-studio__group">
+            <legend>Визуальная оценка</legend>
+            <label className="hive-studio__row">
+              <span>Режим</span>
+              <select value={scenario} onChange={(event) => chooseScenario(event.target.value as StudioScenario)}>
+                {Object.entries(STUDIO_SCENARIOS).map(([id, name]) => <option key={id} value={id}>{name}</option>)}
+              </select>
+            </label>
+            {timeline ? (
+              <div className="hive-studio__row">
+                <button type="button" onClick={() => setHold(!hold)}>{hold ? 'Продолжить' : 'Задержать этап'}</button>
+                <span>{step + 1} / {timeline.length}</span>
+                <button type="button" onClick={() => {
+                  setHold(true)
+                  setStep((step + 1) % timeline.length)
+                }}>Следующий этап</button>
+              </div>
+            ) : null}
+          </fieldset>
           <fieldset className="hive-studio__group">
             <legend>Этап роста города</legend>
             <label className="hive-studio__row">
@@ -217,7 +278,7 @@ export function StudioApp(): React.JSX.Element {
               </span>
               <button
                 type="button"
-                onClick={() => setAgentCount((v) => Math.min(15, v + 1))}
+                onClick={() => setAgentCount((v) => Math.min(16, v + 1))}
                 aria-label="Добавить агента"
               >
                 + агент

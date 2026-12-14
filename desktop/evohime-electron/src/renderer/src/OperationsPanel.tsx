@@ -43,6 +43,7 @@ interface Props {
 
 interface HiveDashboardProps extends Pick<Props, 'connection' | 'events' | 'resolvedApprovalIds' | 'onApprovalResolved'> {
   readonly simulation?: {
+    readonly singlePass?: boolean
     readonly world: import('@shared/hive-city-map').HoneycombWorldState
     readonly timeScale: number
   }
@@ -1176,6 +1177,14 @@ const FINISHED_AGENT_ACTIONS = new Set([
 ])
 
 const HIVE_AGENT_ACTION_LABELS: Record<string, string> = {
+  thinking: 'Обдумывает задачу',
+  reasoning: 'Обдумывает задачу',
+  'waiting for approval': 'Ожидает разрешения',
+  retry: 'Повторяет попытку',
+  task: 'Получает задачу',
+  report: 'Передаёт отчёт',
+  read: 'Читает файл',
+  write: 'Записывает файл',
   queued: 'В очереди',
   executing: 'Работает',
   running: 'Работает',
@@ -1198,6 +1207,7 @@ function dispatchLabel(dispatch: import('@shared/hive-city-map').HoneycombPulseD
     case 'analysis': return translate('Анализ для Королевы')
     case 'decision': return translate('Решение для Королевы')
     case 'file_access':
+      if (dispatch.accessKind === 'exec') return translate('Запуск команды')
       if (dispatch.accessKind === 'read') return translate('Чтение файла')
       if (dispatch.accessKind === 'write') return translate('Запись файла')
       return translate('Работа с файлом')
@@ -4492,7 +4502,9 @@ export function HiveDashboard({
                       <span className="hive-agent-button__label">
                         <strong>{agentName}</strong>
                         {dispatch ? <small className="hive-agent-dispatch">{dispatchLabel(dispatch)}</small> : null}
-                        {agent.currentAction ? <small>{hiveAgentActionLabel(agent.currentAction)}</small> : null}
+                        {dispatch?.filePath ? <small className="hive-agent-path" title={dispatch.filePath}>{dispatch.filePath}</small> : null}
+                        {agent.currentAction && !(dispatch && ['read', 'write', 'task', 'report'].includes(agent.currentAction))
+                          ? <small>{hiveAgentActionLabel(agent.currentAction)}</small> : null}
                       </span>
                       {!FINISHED_AGENT_ACTIONS.has(agent.currentAction.trim().toLowerCase()) ? (
                         <span className="hive-agent__eq" aria-hidden="true"><i /><i /><i /><i /></span>
@@ -4522,11 +4534,13 @@ export function HiveDashboard({
             projectMap={liveProjectMap}
             projectName={selectedHiveProject?.name}
             mapUnavailableReason={selectedProjectMap?.source === 'live_workspace' ? selectedProjectMap.reason : null}
-            oneShotDispatches={!simulation}
+            oneShotDispatches={!simulation || simulation.singlePass === true}
             timeScale={simulation?.timeScale}
             mapAvailability={simulation ? 'available' : cityMapAvailability}
             queenWorking={queenWorking}
             activeAgents={selectedHiveActiveAgents}
+            approvalIds={activeApprovalTaskIds}
+            outcomes={rawActivity.filter((entry) => entry.eventType === 'task.failed' || entry.eventType === 'task.completed')}
             projectActiveAgentsCount={selectedHiveProject?.activeAgentsCount}
           />
         </section>

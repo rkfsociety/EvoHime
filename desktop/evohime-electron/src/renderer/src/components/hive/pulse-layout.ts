@@ -255,24 +255,23 @@ function toClusterNode(
 
 /** Активные файловые поездки: агент → кластер (по модулю-владельцу файла). */
 function resolveDispatchModule(
-  city: HoneycombCity,
+  group: Pick<HoneycombCity, 'modules'>,
   dispatch: HoneycombPulseDispatch
 ): HoneycombModuleNode | null {
-  const modulesById = new Map(city.modules.map((m) => [m.id, m] as const))
-  if (dispatch.filePath !== undefined) {
-    for (const module of city.modules) {
-      if (module.fileHouses?.includes(dispatch.filePath)) return module
-    }
+  const path = dispatch.filePath
+  if (path !== undefined) {
+    const owner = group.modules.find((module) => module.fileHouses?.includes(path))
+    if (owner) return owner
   }
-  const direct = modulesById.get(dispatch.toNodeId)
-  if (direct) return direct
-  if (dispatch.filePath !== undefined) {
-    const normalized = dispatch.filePath.replace(/\\/g, '/')
-    for (const module of city.modules) {
-      if (normalized.startsWith(`${module.relativePath.replace(/\\/g, '/')}/`)) return module
-    }
+  const direct = group.modules.find((module) => module.id === dispatch.toNodeId)
+  if (direct || path === undefined) return direct ?? null
+  const normalized = path.replace(/\\/g, '/')
+  let closest: HoneycombModuleNode | null = null
+  for (const module of group.modules) {
+    const root = module.relativePath.replace(/\\/g, '/')
+    if (normalized.startsWith(`${root}/`) && (!closest || root.length > closest.relativePath.length)) closest = module
   }
-  return null
+  return closest
 }
 
 function fileDispatchesOf(world: HoneycombWorldState): readonly HoneycombPulseDispatch[] {
@@ -444,6 +443,7 @@ export function buildPrimaryPulseLayout(
   let overflow = 0
   for (const group of floating) {
     const blobRadius = clusterRadius(group)
+    const freeOrbit = Math.max(PULSE_CLUSTER_RING_RADIUS, PULSE_AGENT_RING_RADIUS + blobRadius + 50)
     let placed = false
     for (let attempt = 0; attempt < floatingSlotCount; attempt += 1) {
       const slot = (cursor + attempt) % floatingSlotCount
@@ -453,9 +453,9 @@ export function buildPrimaryPulseLayout(
         (span) => agentSlot >= span.from && agentSlot <= span.to && span.to - span.from >= 2
       )
       if (onArc) continue
-      if (orbitSpotCrowded(placedOrbits, angle, PULSE_CLUSTER_RING_RADIUS, blobRadius)) continue
-      placedOrbits.push({ angle, radius: PULSE_CLUSTER_RING_RADIUS, blobRadius })
-      clusters.push(toClusterNode(group, angle, PULSE_CLUSTER_RING_RADIUS, []))
+      if (orbitSpotCrowded(placedOrbits, angle, freeOrbit, blobRadius)) continue
+      placedOrbits.push({ angle, radius: freeOrbit, blobRadius })
+      clusters.push(toClusterNode(group, angle, freeOrbit, []))
       cursor = slot + 1
       placed = true
       break
@@ -463,7 +463,7 @@ export function buildPrimaryPulseLayout(
     if (!placed) {
       const angle =
         -Math.PI / 2 + ((overflow + 0.5) * Math.PI * 2) / Math.max(1, floating.length)
-      let orbitRadius = PULSE_OVERFLOW_RING_RADIUS + (overflow % 2) * 80
+      let orbitRadius = Math.max(freeOrbit, PULSE_OVERFLOW_RING_RADIUS + (overflow % 2) * 80)
       for (let attempt = 0; attempt < 6; attempt += 1) {
         if (!orbitSpotCrowded(placedOrbits, angle, orbitRadius, blobRadius)) break
         orbitRadius += PULSE_CLUSTER_RING_STEP
@@ -612,19 +612,10 @@ export function resolveDispatchCluster(
   layout: PulseCityLayout,
   dispatch: HoneycombPulseDispatch
 ): PulseClusterNode | null {
-  for (const cluster of layout.clusters) {
-    if (cluster.cityId !== dispatch.cityId) continue
-    for (const module of cluster.modules) {
-      if (module.id === dispatch.toNodeId) return cluster
-      if (dispatch.filePath !== undefined) {
-        if (module.fileHouses?.includes(dispatch.filePath)) return cluster
-        const normalizedFile = dispatch.filePath.replace(/\\/g, '/')
-        const normalizedRoot = module.relativePath.replace(/\\/g, '/')
-        if (normalizedFile.startsWith(`${normalizedRoot}/`)) return cluster
-      }
-    }
-  }
-  return null
+  if (layout.city.id !== dispatch.cityId) return null
+  const module = resolveDispatchModule(layout.city, dispatch)
+  if (!module) return null
+  return layout.clusters.find((cluster) => cluster.modules.some((entry) => entry.id === module.id)) ?? null
 }
 
 /**
@@ -636,15 +627,5 @@ export function dispatchTargetModule(
   cluster: PulseClusterNode,
   dispatch: HoneycombPulseDispatch
 ): HoneycombModuleNode | null {
-  const direct = cluster.modules.find((module) => module.id === dispatch.toNodeId)
-  if (direct) return direct
-  if (dispatch.filePath !== undefined) {
-    const normalizedFile = dispatch.filePath.replace(/\\/g, '/')
-    for (const module of cluster.modules) {
-      if (module.fileHouses?.includes(dispatch.filePath)) return module
-      const normalizedRoot = module.relativePath.replace(/\\/g, '/')
-      if (normalizedFile.startsWith(`${normalizedRoot}/`)) return module
-    }
-  }
-  return null
+  return resolveDispatchModule(cluster, dispatch)
 }

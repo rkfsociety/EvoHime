@@ -24,7 +24,26 @@ import {
 
 export type StudioGrowthStage = 'zero' | 'scouting' | 'pipeline' | 'remodeled'
 
+export const STUDIO_SCENARIOS = {
+  standard: 'Свободная настройка',
+  solo: 'Один агент',
+  team: '16 агентов',
+  files: 'Массовое чтение и запись',
+  retry: 'Ошибка и повторная попытка',
+  cycle: 'От поручения до отчёта',
+  large: 'Большой проект · 240 модулей'
+} as const
+
+export type StudioScenario = keyof typeof STUDIO_SCENARIOS
+
+export const STUDIO_STEPS = {
+  cycle: ['task', 'thinking', 'read', 'waiting for approval', 'write', 'validating report', 'report', 'completed'],
+  retry: ['task', 'read', 'failed', 'retry', 'read', 'validating report', 'report', 'completed']
+} as const
+
 export interface HoneycombStudioOptions {
+  readonly scenario?: StudioScenario
+  readonly step?: number
   readonly betweenEvents?: boolean
   readonly stage: StudioGrowthStage
   readonly paused: boolean
@@ -211,7 +230,8 @@ function buildModulesForProject(
   cityId: string,
   stage: StudioGrowthStage,
   remodelSeed: number,
-  isPrimary: boolean
+  isPrimary: boolean,
+  large = false
 ): { readonly modules: readonly HoneycombModuleNode[]; readonly edges: readonly HoneycombEdge[]; readonly maxRing: number } {
   if (stage === 'zero') {
     return { modules: [], edges: [], maxRing: 0 }
@@ -219,7 +239,7 @@ function buildModulesForProject(
 
   const baseModules = isPrimary ? REAL_MODULES : SECONDARY_MODULES
 
-  const limit = stage === 'scouting' ? Math.min(3, baseModules.length) : baseModules.length
+  const limit = stage === 'scouting' ? Math.min(3, baseModules.length) : large ? 240 : baseModules.length
   const shift = stage === 'remodeled' ? (remodelSeed % 5) + 1 : 0
 
   const modules: HoneycombModuleNode[] = []
@@ -231,12 +251,12 @@ function buildModulesForProject(
       cityId,
       coord: { q: i + shift, r: ring },
       ring,
-      name: spec.name,
+      name: i < baseModules.length ? spec.name : `${spec.name}-${i}`,
       kind: spec.kind,
       sectorId: `${cityId}:project-sector:${spec.kind}`,
       sectorLabel: spec.kind.replace(/[_-]/g, ' '),
       sectorHue: (i * 37 + 180) % 360,
-      relativePath: spec.path,
+      relativePath: i < baseModules.length ? spec.path : `packages/${i}/${spec.path}`,
       fileCount: spec.files,
       lineCount: spec.files * 220,
       language: isPrimary ? 'rust' : 'typescript'
@@ -282,6 +302,10 @@ function buildModulesForProject(
 
 export function buildHoneycombStudioWorld(options: HoneycombStudioOptions): HoneycombWorldState {
   const projectCount = Math.max(1, Math.min(4, options.projectCount))
+  const scenario = options.scenario
+  const phase = scenario === 'cycle' || scenario === 'retry'
+    ? STUDIO_STEPS[scenario][options.step ?? 0] : undefined
+  const transfer = phase === 'task' || phase === 'retry' || phase === 'read' || phase === 'write' || phase === 'report'
   const effectiveAgentCount =
     options.stage === 'zero'
       ? 0
@@ -325,7 +349,8 @@ export function buildHoneycombStudioWorld(options: HoneycombStudioOptions): Hone
         sectorId,
         topic: AGENT_TOPICS[globalIdx % AGENT_TOPICS.length]!,
         busy: !options.paused,
-        activeTripId: options.paused || options.betweenEvents ? null : `trip-${globalIdx + 1}`
+        activeTripId: options.paused || options.betweenEvents || (phase && !transfer)
+          ? null : `trip-${globalIdx + 1}${phase ? '-' + options.step : ''}`
       }
       allAgents.push(agent)
       return agent
@@ -348,7 +373,8 @@ export function buildHoneycombStudioWorld(options: HoneycombStudioOptions): Hone
     primaryCityId,
     options.stage,
     options.remodelSeed,
-    true
+    true,
+    options.scenario === 'large'
   )
   const primaryMaxRing = Math.max(
     sectors.length > 0 ? 1 : 0,
@@ -421,7 +447,8 @@ export function buildHoneycombStudioWorld(options: HoneycombStudioOptions): Hone
       const moduleTarget = targetModules[idx % Math.max(1, targetModules.length)]
       const queenHubId = `${primaryCityId}:citadel`
 
-      if (options.stage !== 'scouting' && moduleTarget && idx % 3 === 2) {
+      const fileTrip = scenario === 'files' || phase === 'read' || phase === 'write' || (!phase && idx % 3 === 2)
+      if (options.stage !== 'scouting' && moduleTarget && fileTrip) {
         // Файловое обращение: пульс «агент → кластер → агент».
         activeDispatches.push({
           id: agent.activeTripId,
@@ -432,11 +459,11 @@ export function buildHoneycombStudioWorld(options: HoneycombStudioOptions): Hone
           fromNodeId: agent.sectorId,
           toNodeId: moduleTarget.id,
           filePath: `${moduleTarget.relativePath}/sample-file-${idx}.rs`,
-          accessKind: idx % 2 === 0 ? 'read' : 'write',
+          accessKind: phase === 'write' || idx % 2 === 1 ? 'write' : 'read',
           startedAtMs: 1_000 + idx
         })
       } else {
-        const pulseKind = PULSE_KIND_BY_ROLE[agent.role as StudioAgentRole]
+        const pulseKind = phase === 'report' ? 'report' : phase ? 'task' : PULSE_KIND_BY_ROLE[agent.role as StudioAgentRole]
         const isTaskDispatch = pulseKind === 'task'
         activeDispatches.push({
           id: agent.activeTripId,
