@@ -193,8 +193,23 @@ jobs:
         with:
           shared-key: rust-windows-core-release-${{ runner.arch }}
           cache-on-failure: true
-      - name: Core release build
+      - name: Set up compiler cache
+        id: sccache
+        uses: mozilla-actions/sccache-action@v0.0.9
+        continue-on-error: true
+      - name: Core release build (cached)
+        if: steps.sccache.outcome == 'success'
+        env:
+          RUSTC_WRAPPER: sccache
+          SCCACHE_GHA_ENABLED: 'true'
         run: cargo build --locked --release -p evohime-core
+      - name: Core release build (fallback)
+        if: steps.sccache.outcome != 'success'
+        run: cargo build --locked --release -p evohime-core
+      - name: Compiler cache statistics
+        if: always() && steps.sccache.outcome == 'success'
+        continue-on-error: true
+        run: sccache --show-stats
       - uses: actions/upload-artifact@v7
         with:
           name: evohime-core-module
