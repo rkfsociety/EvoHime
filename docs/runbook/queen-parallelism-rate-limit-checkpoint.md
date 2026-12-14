@@ -12,35 +12,16 @@
 ## Git-состояние на момент остановки
 
 - Рабочая ветка: `main`.
-- Исходный HEAD до обновления: `3a86085e` (`fix(core): support regex search without ripgrep`).
-- `origin/main` обновлён через `git fetch origin main` до `ba0536b3` (`Add colored per-chat approval mode to Android composer`), поверх `0e5fb4dd`.
-- Локальный коммит `3a86085e` безопасно перенесён rebase на `origin/main`; его новый hash — `083ff128`. Текущая ветка `main` опережает `origin/main` на один коммит, а код задачи пока находится в рабочем дереве.
-- Android APK запуск #49312540838 завершился `success`; перед push всё равно заново проверить Actions, чтобы исключить новые активные или заблокирующие failure workflows.
-- На момент записи checkpoint push ещё не выполнялся. Никаких сборок/тестов не запускалось.
+- `HEAD` и `origin/main`: `acd297f3` (`fix(core): align cooldown tests and remove unreachable retry tail`).
+- Исходный локальный коммит `3a86085e` сохранён в истории как `083ff128`; задача сохранена коммитом `b187d5cc`, затем появились исправительные коммиты `fd4ab294`, `008f3f2b` и `acd297f3`.
+- В рабочем дереве только финальный Clippy-фикс `is_multiple_of`, bump `core` с `0.0.000744` до `0.0.000745`, release note и обновление этого checkpoint.
+- Последняя Core CI-проверка `49331837498` прошла build, unit/integration/support tests и release build, но упала только на Clippy `manual_is_multiple_of`; фикс внесён локально. Rust documentation `49331705734` и Android APK `49331705888` завершились успешно.
+- Module router `49331705704` завершился ошибкой, потому что запущенный им Core workflow `49331837498` упал на том же Clippy замечании. После push с исправлением должны пройти новые Core и дочерние workflows.
+- На машине разработчика сборки/тесты не запускались и запрещены `AGENTS.md`.
 
-## Незавершённые изменения в рабочем дереве
+## Содержание задачи и текущее состояние
 
-Изменены файлы:
-
-- `crates/evohime-core/src/core_agent.rs`
-- `crates/evohime-core/src/core_agent_context.rs`
-- `crates/evohime-core/src/core_agent_execution.rs`
-- `crates/evohime-core/src/core_prelude.rs`
-- `crates/evohime-core/src/core_tests.rs`
-- `crates/evohime-core/src/hive_delegation.rs`
-- `crates/model-gateway/src/lib.rs`
-- `crates/model-gateway/src/providers/literouter.rs`
-- `crates/model-gateway/src/providers/openai_responses.rs`
-- `crates/model-gateway/src/rate_limit_signal.rs`
-- `crates/model-gateway/src/retry.rs`
-- `crates/tool-runtime/src/tools/agent.rs`
-- `docs/architecture/hive.md`
-- `docs/providers/literouter.md`
-- `docs/runbook/queen-parallelism-rate-limit-checkpoint.md`
-- `release-versions/core.txt`
-- `release-notes/core.md`
-
-Сделано частично:
+Основной код уже сохранён и опубликован коммитами выше. Незавершённая реализация включает:
 
 - Введены отдельные process-local сигналы transient cooldown и quota window.
 - LiteRouter и OpenAI Responses должны проверять cooldown перед dispatch; добавлены попытки сохранять provider hint/`Retry-After` и Core retry после временного rate limit.
@@ -48,26 +29,25 @@
 - Hive batch допускает read-only делегирования или встроенных implementer с непересекающимися `scope`; scope должен реально ограничивать файловые инструменты и отключать shell/Git.
 - Обновлены системные инструкции Королевы и документация.
 
-Это незавершённая и не проверенная реализация, не считать её готовой к публикации. При сверке уже были замечены/остаются риски:
+CI на `acd297f3` успешно собрал и протестировал большую часть реализации, однако продуктовую и security-сверку всё ещё нужно закончить. Остаются риски:
 
-1. Повторно проверить согласованность обработки quota и cooldown сигналов в `crates/model-gateway/src/rate_limit_signal.rs`.
-2. Пересмотреть `crates/model-gateway/src/providers/literouter.rs`: не должен спать адаптер и Core одновременно; не терять полную подсказку при fallback-моделях; `AllModelsExhausted` должен иметь валидный cooldown; успешный вызов не должен стирать cooldown других моделей/маршрутов.
-3. Пересмотреть `crates/model-gateway/src/providers/openai_responses.rs`: он должен публиковать и ожидать cooldown, разбирать quota/transient ответы, корректно учитывать retry и не скрывать квоту под временным rate-limit сообщением.
-4. `crates/evohime-core/src/core_agent_context.rs`: Core retry должен корректно продолжаться, различать quota и временный rate limit, соблюдать cancellation и не превращать ожидание cooldown в request timeout. Сейчас `quota_wait` немедленно отдаёт quota exhausted — проверить, требуется ли это в продукте.
-5. `crates/evohime-core/src/core_agent_execution.rs`: проверить поток scope до dispatch, включая нормализацию до вычисления file-gate, динамические `tool_search`/`tool_describe`, права `file_delete`, read_many, workspace sandbox/namespace и отсутствие обхода scope через любой альтернативный инструмент.
-6. `max_parallel_subagents` / RPM / RPH / RP4H / RPD: проверить формулу effective cap; текущая локальная доработка считает rate budget на месте.
-7. Проверить изменённый форматтером/патчем блок `inherited` в `core_agent_execution.rs` и все `ConversationExecutionContext` initializers после добавления `child_scope` (поле имеет `Default`, но struct destructuring должен совпадать).
-8. Добавить интеграционные regression tests для ожидания уже поставленных в очередь запросов и Core retry, а не только unit tests helper-ов.
-9. Вернуться к текущему рабочему дереву отдельно от checkpoint-коммита: исправить форматирование `core_agent_execution.rs`, убрать не относящееся к задаче изменение `git`-связанных путей, проверить все partial diffs и только потом решать, какие дополнительные исправления включить.
+1. В `rate_limit_signal.rs` `clear_rate_limit(model)` одновременно чистит transient cooldown и quota; оценить, не следует ли разделить очистку, чтобы успешный вызов не стирал состояние другого типа.
+2. В `literouter.rs` успешный ответ чистит cooldown текущей модели и ключа `*`; проверить, что общий сигнал не снимает независимый cooldown для других моделей/маршрутов. Проверить также fallback-модели и `AllModelsExhausted`.
+3. В `openai_responses.rs` transient cooldown передаётся Core только после исчерпания собственных retry; проверить, что это не создаёт двойное ожидание и quota сохраняет отдельную классификацию.
+4. В `core_agent_context.rs` ожидание quota сейчас завершается `provider quota exhausted`, а ожидание transient cooldown спит без явной проверки cancellation. Проверить продуктовую семантику quota и отмену ожидания; убедиться, что cooldown не входит в обычный request timeout.
+5. Для scopes проверить Linux case-sensitive пути: `normalized_implementer_scope` приводит scope к lowercase, а `apply_hive_child_scope` формирует из него реальные пути. Проверить `read_many`, `file_delete`, dynamic tool lookup, альтернативные имена инструментов и границы workspace.
+6. Перепроверить effective parallel cap по RPM/RPH/RP4H/RPD: сейчас расчёт использует `max(1)` для каждого ненулевого cap, что может не соответствовать ожидаемой скорости при очень низких квотах.
+7. Нужны регрессионные тесты ожидания уже поставленных в очередь запросов, Core retry/cancellation и scoped file access на путях с заглавными буквами.
+8. После завершения текущего Clippy-fix CI проверить все partial diffs перед дальнейшими изменениями; не считать зелёную сборку доказательством полной безопасности scope или корректности cooldown.
 
 ## Правила релиза
 
-Исходники `crates/evohime-core` попадают в модуль `core`. Обновлённый `origin/main` имеет версию `0.0.000739`; локальный коммит `3a86085e` поднял её до `0.0.000740`. Для текущих изменений версия уже поднята до `0.0.000741` в `release-versions/core.txt`, а `release-notes/core.md` обновлён одной секцией `## 0.0.000741`. Проверить, что тег `module-core-v0.0.000741` свободен.
+Исходники `crates/evohime-core` попадают в модуль `core`. На `origin/main` версия `0.0.000744`; локальный Clippy-fix поднял её до `0.0.000745` и обновил единственную секцию `release-notes/core.md`. Проверить свободный тег `module-core-v0.0.000745` перед push.
 
 До push обязательно:
 
-- локальный `3a86085e` уже сохранён поверх `origin/main` как `083ff128`;
-- закончить/исправить код и проверить итоговый diff;
+- локальный `3a86085e` уже сохранён поверх обновлённого origin как `083ff128`; задача сохранена на `main`;
+- Clippy-fix и bump версии готовы, проверить итоговый diff;
 - выполнить разрешённые проверки `git diff --check`, `pwsh -NoProfile -File .\scripts\check-modules-manifest.ps1` и `pwsh -NoProfile -File .\scripts\pre-push-check.ps1`;
 - локальные сборки и тесты запрещены `AGENTS.md`; в отчёте указать, что их не было;
 - дождаться отсутствия активных runs, повторно проверить недавние failure workflows и свободный module tag;
@@ -75,12 +55,11 @@
 
 ## Что сделать первым при продолжении
 
-1. Сверить `git status`, `git log --left-right origin/main...main` и этот checkpoint; `083ff128` содержит сохранённый локальный `3a86085e` поверх обновлённого origin.
-2. Версии `core` в текущем WIP уже подняты до `0.0.000741`.
-3. Сначала проверить `rate_limit_signal.rs` и всю цепочку cooldown в gateway/Core.
-4. Довести scope enforcement до fail-closed поведения и regression tests.
-5. Только после некомпилирующих проверок и повторной проверки Actions/tag создавать финальный коммит и push.
+1. Закончить некомпилирующие проверки локального Clippy-fix, проверить тег `module-core-v0.0.000745`, `pre-push-check` и Actions.
+2. Закоммитить Clippy-fix, bump `core` и этот handoff в `main`; push разрешён, но только когда нет активных workflow.
+3. После push подтвердить удалённый HEAD и дождаться всех вызванных workflow, включая router, module core, stable release и compatibility manifest.
+4. Затем вернуться к нерешённым вопросам cooldown/quota и Linux case-sensitive scope enforcement выше; добавлять тесты в том же follow-up.
 
 ## Проверка CI после checkpoint
 
-На `main` в `b187d5cc` checkpoint был отправлен. CI выявил E0689 в OpenAI Responses, расхождение Android Cargo.lock с зависимостью regex и 20 замечаний rustfmt. В восстановительном изменении явно задан тип счётчика попыток `u32`, исправлена передача ссылки на область в рекурсивной проверке read_many, тест инструкции Королевы приведён к действующему тексту, применены замечания rustfmt и добавлена уже присутствующая в Android lock-файле зависимость regex к tool-runtime. Core 0.0.000742 и Android 0.0.54 ожидают подтверждения CI. Остальные риски и критерии выше остаются открытыми; это не доказательство полной готовности параллельной диспетчеризации.
+История CI: `b187d5cc` выявил E0689 в OpenAI Responses, stale Android lockfile и форматирование; последующие коммиты исправили эти проблемы, scopes и retry-хвост. CI `acd297f3`: Rust docs и Android APK успешны; Core build/release, tests и integration успешны, единственный отказ — Clippy `manual_is_multiple_of`, локально исправленный. Module router на том же HEAD завершился ошибкой, потому что дочерний Core run упал по Clippy; он должен быть повторён новым push. Открытые вопросы выше остаются нерешёнными: зелёный CI не доказывает полной готовности параллельной диспетчеризации.
