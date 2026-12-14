@@ -112,7 +112,22 @@ jobs:
         run: cargo +stable test --manifest-path android/native/Cargo.toml --locked
       - name: Test Android unit tests
         working-directory: android
-        run: gradle --no-daemon :app:testDebugUnitTest
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3 4; do
+            log=$(mktemp)
+            if gradle --no-daemon :app:testDebugUnitTest 2>&1 | tee "$log"; then
+              rm -f "$log"
+              exit 0
+            fi
+            # Retry transient Maven/network errors, never assertion or compiler failures.
+            if [[ "$attempt" == 4 ]] || ! grep -Eqi 'Received status code (429|502|503|504)|Read timed out|Connection reset|Connect timed out' "$log"; then
+              rm -f "$log"
+              exit 1
+            fi
+            rm -f "$log"
+            sleep $((attempt * 45))
+          done
 
   publish:
     needs: [build, native-tests]
