@@ -28,6 +28,8 @@ public final class MainActivity extends Activity {
     private LinearLayout messages;
     private ScrollView messageScroll;
     private EditText composer;
+    private Button composerProvider,composerModel,composerEffort;
+    private ChatEffort reasoningEffort=ChatEffort.AUTO;
     private Button send;
     private ScrollView homeScroll;
     private LinearLayout homeProjects, chatPane;
@@ -77,6 +79,7 @@ public final class MainActivity extends Activity {
         super.onCreate(state);
         catalog=new ChatCatalog(getPreferences(0));
         activeProvider=RouterProvider.fromId(getPreferences(0).getString("active_provider","literouter"));
+        reasoningEffort=ChatEffort.fromId(getPreferences(0).getString("chat_reasoning_effort","auto"));
         try {
             tlsVerifierReady = NativeBridge.initialize(getApplicationContext());
         } catch (LinkageError | RuntimeException e) {
@@ -141,7 +144,7 @@ public final class MainActivity extends Activity {
                 if(!selected.equals(parent.getItemAtPosition(position)))return;
                 if(selected.equals(getPreferences(0).getString(activeProvider.modelPref(),"")))return;
                 getPreferences(0).edit().putString(activeProvider.modelPref(),selected).apply();
-                modelCatalogState.setText("Модель сохранена: "+selected);
+                modelCatalogState.setText("Модель сохранена: "+selected);refreshComposerOptions();
             }
             @Override public void onNothingSelected(android.widget.AdapterView<?> parent){}
         });
@@ -160,7 +163,7 @@ public final class MainActivity extends Activity {
             Toast.makeText(this,message,Toast.LENGTH_LONG).show();
         }catch(Exception e){Toast.makeText(this,"Не удалось сохранить настройки. Проверьте Android Keystore.",Toast.LENGTH_LONG).show();}});
         providerPicker.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){
-            @Override public void onItemSelected(AdapterView<?> parent,View view,int position,long id){switchProvider(RouterProvider.values()[position]);}
+            @Override public void onItemSelected(AdapterView<?> parent,View view,int position,long id){if(parent.getSelectedItemPosition()==position&&position>=0&&position<RouterProvider.values().length)switchProvider(RouterProvider.values()[position]);}
             @Override public void onNothingSelected(AdapterView<?> parent){}
         });
         refreshFilteredModels();
@@ -229,14 +232,16 @@ public final class MainActivity extends Activity {
         changeKey.setText(editingKey?"Отмена замены":"Заменить ключ");
         if(saveKey!=null)saveKey.setVisibility(!providerKeySaved||editingKey?View.VISIBLE:View.GONE);
         if(fetchModels!=null)fetchModels.setEnabled(providerKeySaved && !catalogRequests.busy());
+        refreshComposerOptions();
     }
     private void switchProvider(RouterProvider next){
         if(next==activeProvider)return;
         activeProvider=next;getPreferences(0).edit().putString("active_provider",next.id).apply();
+        if(providerPicker.getSelectedItemPosition()!=next.ordinal())providerPicker.setSelection(next.ordinal());
         catalogRequests.keyChanged();modelCatalog.clear();routFreeModels.clear();modelCatalogLoaded=false;
         providerKeySaved=ProviderSecret.isSaved(this,next);editingKey=false;apiKeyInput.setText("");
         modelCatalogState.setText("");
-        renderProviderKeyState();refreshFilteredModels();if(providerKeySaved)loadModelCatalog();
+        renderProviderKeyState();refreshFilteredModels();refreshComposerOptions();if(providerKeySaved)loadModelCatalog();
     }
     private ArrayAdapter<String> modelPickerAdapter(String placeholder,List<String> models){
         ArrayList<String> options=new ArrayList<>();options.add(placeholder);options.addAll(models);
@@ -244,6 +249,7 @@ public final class MainActivity extends Activity {
         adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);return adapter;
     }
     private void refreshFilteredModels(){
+        refreshComposerOptions();
         if(modelPicker==null || modelTierPicker==null)return;
         ModelTierFilter.Tier tier=modelTierPicker.getSelectedItemPosition()==1?ModelTierFilter.Tier.PAID:ModelTierFilter.Tier.FREE;
         filteredModels.clear();for(String id:modelCatalog)if(activeProvider.isFree(id,routFreeModels)==(tier==ModelTierFilter.Tier.FREE))filteredModels.add(id);
@@ -301,6 +307,7 @@ public final class MainActivity extends Activity {
                     fetchModels.setText("Обновить список моделей");fetchModels.setEnabled(providerKeySaved);
                     if(reload&&providerKeySaved)loadModelCatalog();
                     else if(!modelCatalogLoaded){modelPicker.setAdapter(modelPickerAdapter(providerKeySaved?"Список недоступен · обновите":"Сначала сохраните API-ключ",new ArrayList<>()));modelPicker.setEnabled(false);}
+                    refreshComposerOptions();
                 });
             }
         }).start();
@@ -384,9 +391,18 @@ public final class MainActivity extends Activity {
         LinearLayout queueStatusRow=new LinearLayout(this);queueStatusRow.setGravity(android.view.Gravity.CENTER_VERTICAL);
         chatStatus=label("",12,0xffa5b4cf);chatStatus.setPadding(0,dp(4),dp(6),dp(4));queueStatusRow.addView(chatStatus,new LinearLayout.LayoutParams(0,-2,1));
         cancelQueue=action("Отменить");cancelQueue.setVisibility(View.GONE);queueStatusRow.addView(cancelQueue);cancelQueue.setOnClickListener(v->confirmCancelQueue());chatPane.addView(queueStatusRow);
-        LinearLayout row=new LinearLayout(this);row.setGravity(android.view.Gravity.BOTTOM);row.setPadding(dp(6),dp(6),dp(6),dp(6));row.setBackground(glass());
+        LinearLayout composerPanel=vertical();composerPanel.setPadding(dp(6),dp(6),dp(6),dp(6));composerPanel.setBackground(glass());
+        LinearLayout options=new LinearLayout(this);options.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        composerProvider=composerOption(options,1f);composerModel=composerOption(options,1.65f);composerEffort=composerOption(options,1.15f);
+        composerProvider.setOnClickListener(v->chooseComposerProvider());
+        composerModel.setOnClickListener(v->chooseComposerModel());
+        composerEffort.setOnClickListener(v->chooseComposerEffort());
+        composerPanel.addView(options,new LinearLayout.LayoutParams(-1,-2));
+        LinearLayout row=new LinearLayout(this);row.setGravity(android.view.Gravity.BOTTOM);
+        LinearLayout.LayoutParams inputRowParams=new LinearLayout.LayoutParams(-1,-2);inputRowParams.topMargin=dp(6);
+        composerPanel.addView(row,inputRowParams);chatPane.addView(composerPanel);
         composer=new EditText(this);composer.setHint("Сообщение Еве");composer.setMaxLines(5);composer.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE);composer.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEND);styleField(composer);
-        row.addView(composer,new LinearLayout.LayoutParams(0,-2,1));send=action("↑");stylePrimaryButton(send);send.setContentDescription("Отправить сообщение");LinearLayout.LayoutParams sendParams=new LinearLayout.LayoutParams(dp(48),-2);sendParams.leftMargin=dp(6);row.addView(send,sendParams);chatPane.addView(row);
+        row.addView(composer,new LinearLayout.LayoutParams(0,-2,1));send=action("↑");stylePrimaryButton(send);send.setContentDescription("Отправить сообщение");LinearLayout.LayoutParams sendParams=new LinearLayout.LayoutParams(dp(48),-2);sendParams.leftMargin=dp(6);row.addView(send,sendParams);refreshComposerOptions();
         send.setEnabled(false);send.setOnClickListener(v->submitChat());
         chatStatus.setOnClickListener(v->{if(sendQueue.isPaused()){sendQueue.resume();startNextMessage();}else if(!historyReady&&!chatBusy)refreshChat();});
         composer.addTextChangedListener(new TextWatcher(){
@@ -396,6 +412,106 @@ public final class MainActivity extends Activity {
         });
         composer.setOnEditorActionListener((view,id,event)->{if(id==android.view.inputmethod.EditorInfo.IME_ACTION_SEND){submitChat();return true;}return false;});
         renderHome();return state;
+    }
+    private Button composerOption(LinearLayout parent,float weight){
+        Button button=action("");button.setTextSize(12);button.setMaxLines(2);
+        button.setEllipsize(android.text.TextUtils.TruncateAt.END);button.setPadding(dp(5),dp(4),dp(5),dp(4));
+        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,-2,weight);
+        if(parent.getChildCount()>0)lp.leftMargin=dp(4);
+        parent.addView(button,lp);return button;
+    }
+    private void refreshComposerOptions(){
+        if(composerProvider==null||composerModel==null||composerEffort==null)return;
+        String model=getPreferences(0).getString(activeProvider.modelPref(),"");
+        composerProvider.setText(activeProvider.title+" ▾");
+        composerProvider.setContentDescription("Провайдер: "+activeProvider.title);
+        String modelLabel=model.isEmpty()?"Модель":model;
+        composerModel.setText(modelLabel+" ▾");
+        composerModel.setContentDescription("Модель: "+modelLabel);
+        composerEffort.setText(reasoningEffort.label+" ▾");
+        composerEffort.setContentDescription("Уровень размышления: "+reasoningEffort.label);
+    }
+    private void chooseComposerProvider(){
+        RouterProvider[] providers=RouterProvider.values();String[] labels=new String[providers.length];
+        for(int i=0;i<providers.length;i++)labels[i]=providers[i].title+(ProviderSecret.isSaved(this,providers[i])?"":" · нет ключа");
+        new android.app.AlertDialog.Builder(this).setTitle("Провайдер")
+            .setSingleChoiceItems(labels,activeProvider.ordinal(),(dialog,index)->{
+                dialog.dismiss();RouterProvider next=providers[index];
+                if(!ProviderSecret.isSaved(this,next)){
+                    new android.app.AlertDialog.Builder(this).setTitle("API-ключ не настроен")
+                        .setMessage("Сохраните ключ для "+next.title+" в настройках.")
+                        .setPositiveButton("Настройки",(d,w)->{switchProvider(next);selectPage(4);})
+                        .setNegativeButton("Отмена",null).show();return;
+                }
+                switchProvider(next);
+            }).setNegativeButton("Отмена",null).show();
+    }
+    private void chooseComposerModel(){
+        if(!providerKeySaved){
+            new android.app.AlertDialog.Builder(this).setTitle("Сначала сохраните API-ключ")
+                .setPositiveButton("Настройки",(dialog,which)->selectPage(4)).setNegativeButton("Отмена",null).show();return;
+        }
+        if(!modelCatalogLoaded){
+            if(!catalogRequests.busy())loadModelCatalog();
+            Toast.makeText(this,"Загружаю список моделей. Откройте выбор после загрузки.",Toast.LENGTH_SHORT).show();return;
+        }
+        final RouterProvider provider=activeProvider;
+        final ArrayList<String> ids=new ArrayList<>(modelCatalog);
+        final HashSet<String> free=new HashSet<>(routFreeModels);
+        if(ids.isEmpty()){Toast.makeText(this,"У провайдера нет доступных моделей",Toast.LENGTH_SHORT).show();return;}
+        LinearLayout content=vertical();content.setPadding(dp(16),dp(8),dp(16),0);
+        EditText search=new EditText(this);search.setSingleLine(true);search.setHint("Поиск модели");styleField(search);content.addView(search);
+        Spinner filter=new Spinner(this);ArrayAdapter<String> filters=pickerAdapter(java.util.Arrays.asList("Бесплатные","Платные","Все модели"));
+        filters.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);filter.setAdapter(filters);
+        String current=getPreferences(0).getString(provider.modelPref(),"");
+        filter.setSelection(!current.isEmpty()&&!provider.isFree(current,free)?1:0);content.addView(filter);
+        ListView list=new ListView(this);list.setChoiceMode(ListView.CHOICE_MODE_SINGLE);
+        content.addView(list,new LinearLayout.LayoutParams(-1,dp(300)));
+        ArrayList<String> visible=new ArrayList<>();
+        Runnable rebuild=()->{
+            String query=search.getText().toString().trim().toLowerCase(java.util.Locale.ROOT);
+            int tier=filter.getSelectedItemPosition();visible.clear();ArrayList<String> labels=new ArrayList<>();
+            for(String id:ids){
+                boolean isFree=provider.isFree(id,free);
+                if((tier==0&&!isFree)||(tier==1&&isFree)||!id.toLowerCase(java.util.Locale.ROOT).contains(query))continue;
+                visible.add(id);labels.add(id+"\n"+(isFree?"Бесплатная":"Платная"));
+            }
+            ArrayAdapter<String> adapter=new ArrayAdapter<>(this,android.R.layout.simple_list_item_single_choice,labels);
+            list.setAdapter(adapter);int selected=visible.indexOf(current);if(selected>=0)list.setItemChecked(selected,true);
+        };
+        search.addTextChangedListener(new TextWatcher(){
+            @Override public void beforeTextChanged(CharSequence s,int start,int count,int after){}
+            @Override public void onTextChanged(CharSequence s,int start,int before,int count){rebuild.run();}
+            @Override public void afterTextChanged(Editable s){}
+        });
+        filter.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){
+            @Override public void onItemSelected(AdapterView<?> p,View v,int position,long id){rebuild.run();}
+            @Override public void onNothingSelected(AdapterView<?> p){}
+        });
+        android.app.AlertDialog dialog=new android.app.AlertDialog.Builder(this).setTitle("Модель · "+provider.title)
+            .setView(content).setNegativeButton("Отмена",null).create();
+        list.setOnItemClickListener((parent,view,position,id)->{
+            if(provider!=activeProvider||position<0||position>=visible.size()){dialog.dismiss();return;}
+            String selected=visible.get(position);
+            if(!modelCatalogLoaded||!modelCatalog.contains(selected)){dialog.dismiss();return;}
+            getPreferences(0).edit().putString(provider.modelPref(),selected).apply();
+            modelTierPicker.setSelection(provider.isFree(selected,routFreeModels)?0:1);
+            refreshFilteredModels();refreshComposerOptions();dialog.dismiss();
+        });
+        rebuild.run();dialog.show();
+        dialog.getWindow().setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
+    }
+    private void chooseComposerEffort(){
+        ChatEffort[] values=ChatEffort.values();String[] labels=new String[values.length];
+        for(int i=0;i<values.length;i++)labels[i]=values[i].label;
+        new android.app.AlertDialog.Builder(this).setTitle("Уровень размышления")
+            .setSingleChoiceItems(labels,reasoningEffort.ordinal(),(dialog,index)->{
+                reasoningEffort=values[index];getPreferences(0).edit().putString("chat_reasoning_effort",reasoningEffort.id).apply();
+                refreshComposerOptions();dialog.dismiss();
+            }).setNegativeButton("Отмена",null).setNeutralButton("О режимах",(dialog,which)->
+                new android.app.AlertDialog.Builder(this).setTitle("Поддержка размышлений")
+                    .setMessage("Уровень передаётся модели, если она поддерживает настройку. Некоторые модели используют только включение и выключение размышлений. При отсутствии поддержки шлюз может выполнить запрос в обычном режиме.")
+                    .setPositiveButton("Понятно",null).show()).show();
     }
     private void renderHome(){
         homeProjects.removeAllViews();
@@ -560,7 +676,7 @@ public final class MainActivity extends Activity {
         if(model.trim().isEmpty()||!ProviderSecret.isSaved(this,route)){
             composer.setError("Выберите модель и сохраните ключ в настройках");return;
         }
-        ChatSendQueue.Item item=new ChatSendQueue.Item(catalog.chatId(),route,model,prompt);
+        ChatSendQueue.Item item=new ChatSendQueue.Item(catalog.chatId(),route,model,prompt,reasoningEffort);
         if(!sendQueue.offer(item))return;
         if(emptyChat!=null){messages.removeView(emptyChat);emptyChat=null;}
         TextView bubble=addBubble(messages,prompt,true);pendingBubbles.put(item,bubble);
@@ -574,7 +690,7 @@ public final class MainActivity extends Activity {
         setPendingLabel(item,"Ожидает ответа");updateQueueUi();
         new Thread(()->{
             String reply;
-            try{reply=NativeBridge.chat(ProviderSecret.load(this,item.provider),item.model,item.prompt,getFilesDir().getAbsolutePath(),item.turnId,item.chatId,item.provider.id);}
+            try{reply=NativeBridge.chat(ProviderSecret.load(this,item.provider),item.model,item.prompt,getFilesDir().getAbsolutePath(),item.turnId,item.chatId,item.provider.id,item.effort.id);}
             catch(Exception|LinkageError e){reply=null;}
             final String result=reply;
             runOnUiThread(()->{

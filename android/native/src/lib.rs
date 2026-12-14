@@ -193,10 +193,10 @@ mod tests {
 
 #[no_mangle]
 pub extern "system" fn Java_com_evohime_android_NativeBridge_chat(
-    mut env: JNIEnv, _class: JClass, key: JString, model: JString, prompt: JString, root: JString, turn: JString, chat_id: JString, provider_id: JString,
+    mut env: JNIEnv, _class: JClass, key: JString, model: JString, prompt: JString, root: JString, turn: JString, chat_id: JString, provider_id: JString, effort: JString,
 ) -> jstring {
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<String, String> {
-        use evohime_model_gateway::{config::LiteRouterConfig, providers::{ChatMessage, ChatRole, ModelProvider, literouter::LiteRouterProvider}};
+        use evohime_model_gateway::{config::LiteRouterConfig, providers::{ChatMessage, ChatRole, ChatRequestOptions, ModelProvider, ReasoningEffort, literouter::LiteRouterProvider}};
         let _guard = CHAT_LOCK.try_lock().map_err(|_| "Другой запрос уже выполняется")?;
         let root: String = env.get_string(&root).map_err(|_| "JNI path error")?.into();
         let chat_id: String = env.get_string(&chat_id).map_err(|_| "JNI chat error")?.into();
@@ -207,6 +207,10 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_chat(
         let key: String = env.get_string(&key).map_err(|_| "JNI credential error")?.into();
         let model: String = env.get_string(&model).map_err(|_| "JNI model error")?.into();
         let prompt: String = env.get_string(&prompt).map_err(|_| "JNI message error")?.into();
+        let effort: String = env.get_string(&effort).map_err(|_| "JNI reasoning error")?.into();
+        let reasoning_effort = ReasoningEffort::from_str_opt(&effort);
+        if effort != "auto" && reasoning_effort.is_none() { return Err("Invalid reasoning effort".into()); }
+        let options = ChatRequestOptions { reasoning_effort, ..Default::default() };
         if key.trim().is_empty() || model.trim().is_empty() || prompt.trim().is_empty() || prompt.len()>16000 {
             return Err("Заполните ключ, модель и сообщение".into());
         }
@@ -216,7 +220,7 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_chat(
             let journal = EventJournal::open(Path::new(&root).join("evohime.db")).map_err(|_| "Хранилище недоступно")?;
             let mut messages = journal.hive_agent_history(&chat_id).await.map_err(|_| "Не удалось прочитать историю")?;
             messages.push(ChatMessage::text(ChatRole::User, prompt.clone()));
-            let response = tokio::time::timeout(std::time::Duration::from_secs(120), provider.chat_with_tools(Some(&model), &messages, &[])).await.map_err(|_| "Provider timeout")?.map_err(|_| "Provider request failed")?;
+            let response = tokio::time::timeout(std::time::Duration::from_secs(120), provider.chat_with_tools_with_options(Some(&model), &messages, &[], options)).await.map_err(|_| "Provider timeout")?.map_err(|_| "Provider request failed")?;
             if response.content.trim().is_empty() { return Err("Модель вернула пустой ответ".into()); }
             journal.accept_hive_agent_turn(&chat_id, "android-local", &turn, &prompt).await.map_err(|_| "Не удалось сохранить сообщение")?;
             journal.append_hive_agent_result(&chat_id, "android-local", &turn, &response.content).await.map_err(|_| "Не удалось сохранить ответ")?;
