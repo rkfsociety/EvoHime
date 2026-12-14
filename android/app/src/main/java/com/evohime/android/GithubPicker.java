@@ -16,6 +16,12 @@ final class GithubPicker {
         if(response==null||!response.startsWith("ERR\n"))return fallback;
         switch(response.substring(4)){
             case "github_auth_failed":return "Войдите в GitHub повторно";
+            case "github_head_changed":return "Ветка изменилась. Попросите Еву заново подготовить правки.";
+            case "github_review_too_large":return "Изменения слишком большие для безопасного просмотра. Разделите задачу.";
+            case "github_no_changes":return "Нет изменений для публикации";
+            case "github_non_text":
+            case "github_unsupported_file_type":return "Этот тип файла нельзя безопасно проверить";
+            case "github_tree_truncated":return "Не удалось получить полное дерево файлов. Публикация отменена.";
             case "github_not_found":return "Репозиторий или ветка недоступны";
             case "github_permission_or_rate_limit":return "GitHub отклонил запрос: проверьте права или лимит";
             case "github_rate_limit":return "Лимит GitHub исчерпан. Повторите позже";

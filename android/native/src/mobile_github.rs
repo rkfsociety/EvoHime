@@ -394,38 +394,121 @@ pub(super) async fn execute(account:&Account,call:&NativeToolCall,proposal:&mut 
     Ok(json!({"ok":true,"output":output}).to_string())
 }
 
-pub(super) async fn publish(account:&Account,raw:&str)->Result<String,String>{
+fn approved_target(account:&Account,raw:&str)->Result<(Account,Value),String>{
     if raw.len()>MAX_CONTENT*6+16384{return Err("github_plan_too_large".into());}
     let value:Value=serde_json::from_str(raw).map_err(|_|"github_invalid_plan")?;
     if value["login"]!=account.login||value["account_id"]!=account.id{return Err("github_scope_changed".into());}
     let selected=account.with_target(string(&value,"repository")?,string(&value,"branch")?)?;
-    let account=&selected;
-    let plan=normalize_plan(&value)?;
+    Ok((selected,normalize_plan(&value)?))
+}
+async fn checked_tree(account:&Account,plan:&Value)->Result<(String,Vec<Value>),String>{
     let user=identity(&account.token).await?;
     if user["id"]!=account.id||user["login"]!=account.login{return Err("github_account_changed".into());}
-    let base=string(&plan,"base_sha")?;
+    let base=string(plan,"base_sha")?;
     if head(account).await?!=base{return Err("github_head_changed".into());}
     let commit=get(account,repo_route(account,&["git","commits",base])?).await?;
-    let base_tree=string(&commit["tree"],"sha")?;
-    if !sha(base_tree){return Err("github_invalid_response".into());}
-    let mut url=repo_route(account,&["git","trees",base_tree])?;url.query_pairs_mut().append_pair("recursive","1");
+    let base_tree=string(&commit["tree"],"sha")?.to_owned();
+    if !sha(&base_tree){return Err("github_invalid_response".into());}
+    let mut url=repo_route(account,&["git","trees",&base_tree])?;url.query_pairs_mut().append_pair("recursive","1");
     let existing=get(account,url).await?;
     if existing["truncated"]!=false{return Err("github_tree_truncated".into());}
-    let old=existing["tree"].as_array().ok_or("github_invalid_response")?;
+    let old=existing["tree"].as_array().ok_or("github_invalid_response")?.clone();
+    Ok((base_tree,old))
+}
+fn previous_file<'a>(old:&'a [Value],path:&str)->Result<Option<&'a Value>,&'static str>{
+    if old.iter().any(|e|e["path"].as_str().is_some_and(|p|path.starts_with(&format!("{p}/")))&&e["type"]!="tree"){
+        return Err("github_path_conflict");
+    }
+    let previous=old.iter().find(|e|e["path"]==path);
+    if let Some(entry)=previous{
+        if entry["type"]!="blob"||!matches!(string(entry,"mode")?,"100644"|"100755")||!sha(string(entry,"sha")?){
+            return Err("github_unsupported_file_type");
+        }
+    }
+    Ok(previous)
+}
+const MAX_REVIEW_OLD:usize=96*1024;
+const MAX_REVIEW_LINES:usize=12000;
+const MAX_DIFF_CELLS:usize=250000;
+fn diff_lines(before:&str,after:&str)->Result<Value,&'static str>{
+    let a:Vec<&str>=before.split_inclusive('\n').collect();
+    let b:Vec<&str>=after.split_inclusive('\n').collect();
+    if a.len().saturating_add(b.len())>MAX_REVIEW_LINES{return Err("github_review_too_large");}
+    let prefix=a.iter().zip(&b).take_while(|(x,y)|x==y).count();
+    let suffix=a[prefix..].iter().rev().zip(b[prefix..].iter().rev()).take_while(|(x,y)|x==y).count();
+    let left=&a[prefix..a.len()-suffix];let right=&b[prefix..b.len()-suffix];
+    let (n,m)=(left.len(),right.len());
+    let coarse=(n+1).saturating_mul(m+1)>MAX_DIFF_CELLS;
+    let mut rows=Vec::new();
+    let mut additions=0usize;let mut deletions=0usize;
+    // Show exact changed lines, including line terminators, and original/new line numbers.
+    // Common prefix and suffix are omitted; unchanged interior lines locate the edits.
+    if coarse{
+        for (i,line) in left.iter().enumerate(){rows.push(json!({"kind":"-","old":prefix+i+1,"text":line}));deletions+=1;}
+        for (j,line) in right.iter().enumerate(){rows.push(json!({"kind":"+","new":prefix+j+1,"text":line}));additions+=1;}
+    }else{
+        let width=m+1;let mut lcs=vec![0u32;(n+1)*width];
+        for i in (0..n).rev(){for j in (0..m).rev(){
+            lcs[i*width+j]=if left[i]==right[j]{1+lcs[(i+1)*width+j+1]}else{lcs[(i+1)*width+j].max(lcs[i*width+j+1])};
+        }}
+        let (mut i,mut j)=(0,0);
+        while i<n||j<m{
+            if i<n&&j<m&&left[i]==right[j]{i+=1;j+=1;}
+            else if i<n&&(j==m||lcs[(i+1)*width+j]>=lcs[i*width+j+1]){
+                rows.push(json!({"kind":"-","old":prefix+i+1,"text":left[i]}));i+=1;deletions+=1;
+            }else{
+                rows.push(json!({"kind":"+","new":prefix+j+1,"text":right[j]}));j+=1;additions+=1;
+            }
+        }
+    }
+    Ok(json!({"lines":rows,"additions":additions,"deletions":deletions,"coarse":coarse}))
+}
+async fn original_text(account:&Account,base:&str,path:&str)->Result<String,String>{
+    let input=json!({"repository":account.repository,"operation":"file","path":path,"ref":base});
+    let (url,_)=net::github_url(&input)?;
+    let value=request(&account.token,Method::GET,url,None,true).await?;
+    if value.len()>MAX_REVIEW_OLD{return Err("github_review_too_large".into());}
+    if value.chars().any(|c|c.is_control()&&!matches!(c,'\n'|'\r'|'\t')){return Err("github_non_text".into());}
+    Ok(value)
+}
+pub(super) async fn preview(account:&Account,raw:&str)->Result<String,String>{
+    let (account,plan)=approved_target(account,raw)?;
+    let (_,old)=checked_tree(&account,&plan).await?;
+    let base=string(&plan,"base_sha")?;
+    let files=plan["files"].as_array().ok_or("github_invalid_plan")?;
+    let mut rows=Vec::new();let mut total=0usize;let mut changed=false;
+    for file in files{
+        let path=string(file,"path")?;
+        let previous=previous_file(&old,path)?;
+        let delete=file["delete"]==true;
+        if delete&&previous.is_none(){return Err("github_file_missing".into());}
+        let before=if previous.is_some(){original_text(&account,base,path).await?}else{String::new()};
+        total=total.saturating_add(before.len());
+        if total>MAX_REVIEW_OLD{return Err("github_review_too_large".into());}
+        let after=if delete{""}else{string(file,"content")?};
+        let status=if delete{"delete"}else if previous.is_none(){"create"}else if before==after{"unchanged"}else{"modify"};
+        changed|=status!="unchanged";
+        let mut diff=diff_lines(&before,after)?;
+        diff["path"]=json!(path);diff["status"]=json!(status);
+        rows.push(diff);
+    }
+    if !changed{return Err("github_no_changes".into());}
+    if head(&account).await?!=base{return Err("github_head_changed".into());}
+    let result=json!({"repository":account.repository,"branch":account.branch,"base_sha":base,"files":rows}).to_string();
+    if result.len()>768*1024{return Err("github_review_too_large".into());}
+    Ok(result)
+}
+pub(super) async fn publish(account:&Account,raw:&str)->Result<String,String>{
+    let (selected,plan)=approved_target(account,raw)?;
+    let account=&selected;
+    let (base_tree,old)=checked_tree(account,&plan).await?;
+    let base=string(&plan,"base_sha")?;
     let files=plan["files"].as_array().ok_or("github_invalid_plan")?;
     let mut entries=Vec::new();
     for file in files{
         let path=string(file,"path")?;
-        let previous=old.iter().find(|e|e["path"]==path);
-        // Reject symlinks, submodules, directories and ancestor file conflicts.
-        if old.iter().any(|e|e["path"].as_str().is_some_and(|p|path.starts_with(&format!("{p}/")))&&e["type"]!="tree"){
-            return Err("github_path_conflict".into());
-        }
-        let mode=if let Some(entry)=previous{
-            let mode=string(entry,"mode")?;
-            if entry["type"]!="blob"||!matches!(mode,"100644"|"100755"){return Err("github_unsupported_file_type".into());}
-            mode
-        }else{"100644"};
+        let previous=previous_file(&old,path)?;
+        let mode=if let Some(entry)=previous{string(entry,"mode")?}else{"100644"};
         if file["delete"]==true{
             if previous.is_none(){return Err("github_file_missing".into());}
             entries.push(json!({"path":path,"mode":mode,"type":"blob","sha":null}));
@@ -508,6 +591,25 @@ mod tests{
         let issue=inspect_projection(&json!({"number":1,"body":"x".repeat(7000)}),&json!({"operation":"issue","number":1})).unwrap();
         assert_eq!(issue["body_truncated"],true);
         assert_eq!(issue["body"].as_str().unwrap().chars().count(),6000);
+    }
+    #[test]fn review_diff_keeps_exact_changed_lines_and_numbers(){
+        let d=diff_lines("a\nold\nkeep\nlast\n","a\nnew\nkeep\nlast").unwrap();
+        assert_eq!(d["additions"],2);assert_eq!(d["deletions"],2);
+        let rows=d["lines"].as_array().unwrap();
+        assert_eq!(rows[0]["old"],2);assert_eq!(rows[0]["text"],"old\n");
+        assert_eq!(rows[1]["new"],2);assert_eq!(rows[1]["text"],"new\n");
+        assert_eq!(rows[3]["text"],"last");
+        assert_eq!(diff_lines("same","same").unwrap()["lines"],json!([]));
+        assert_eq!(diff_lines("a\r\n","a\n").unwrap()["deletions"],1);
+    }
+    #[test]fn review_diff_bounds_work_and_never_omits_changed_lines(){
+        let before="a\n".repeat(600);let after="b\n".repeat(600);
+        let d=diff_lines(&before,&after).unwrap();
+        assert_eq!(d["coarse"],true);assert_eq!(d["lines"].as_array().unwrap().len(),1200);
+        assert!(diff_lines(&"a\n".repeat(MAX_REVIEW_LINES+1),"").is_err());
+        let tree=vec![json!({"path":"x","mode":"120000","type":"blob","sha":"a".repeat(40)})];
+        assert_eq!(previous_file(&tree,"x"),Err("github_unsupported_file_type"));
+        assert_eq!(previous_file(&tree,"x/y"),Err("github_path_conflict"));
     }
     #[test]fn rejects_unsafe_targets(){
         assert!(target("owner/repo","main").is_ok());

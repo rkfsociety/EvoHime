@@ -1469,24 +1469,86 @@ public final class MainActivity extends Activity {
     private void reviewGithub(ChatSendQueue.Item item,JSONObject plan){
         if(item.githubSession.isEmpty()||!item.githubSession.equals(githubSession)){startNextMessage();return;}
         githubReview=true;updateQueueUi();
-        try{
-            StringBuilder preview=new StringBuilder("Аккаунт: @").append(plan.getString("login"))
-                .append("\nРепозиторий: ").append(plan.getString("repository"))
-                .append("\nВетка: ").append(plan.getString("branch"))
-                .append("\nИсходный HEAD: ").append(plan.getString("base_sha"))
-                .append("\nCommit: ").append(plan.getString("message"));
-            JSONArray files=plan.getJSONArray("files");
-            for(int i=0;i<files.length();i++){
-                JSONObject file=files.getJSONObject(i);
-                preview.append("\n\n").append(file.getBoolean("delete")?"УДАЛЕНИЕ: ":"НОВОЕ СОДЕРЖИМОЕ: ").append(file.getString("path")).append("\n");
-                if(!file.getBoolean("delete"))preview.append(visibleReviewText(file.getString("content")));
+        final String approved=plan.toString();
+        android.app.AlertDialog loading=new android.app.AlertDialog.Builder(this).setTitle("Проверка изменений")
+            .setMessage("Получаем исходные файлы и сравниваем изменения…").setCancelable(false)
+            .setNegativeButton("Отменить",(d,w)->finishGithubReview("GitHub: отменено")).create();
+        loading.show();
+        new Thread(()->{
+            String result;
+            try{
+                if(!getPreferences(0).getBoolean("use_github_account",false))throw new IllegalStateException();
+                GithubAccount account=GithubAccount.require(this,item.githubSession);
+                result=NativeBridge.githubAccountRequest(getFilesDir().getAbsolutePath(),"preview",account.token,scopeForTurn(account,item),approved);
+            }catch(GithubDeviceLogin.ReauthRequired e){result="ERR\ngithub_auth_failed";}
+            catch(Exception|LinkageError e){result=null;}
+            final String response=result;
+            runOnUiThread(()->{
+                if(isDestroyed()||!loading.isShowing())return;
+                loading.dismiss();
+                if(!githubReview||!item.githubSession.equals(githubSession)){finishGithubReview("GitHub: аккаунт изменился");return;}
+                try{
+                    if(response==null||!response.startsWith("OK\n"))throw new IllegalStateException();
+                    JSONObject data=new JSONObject(response.substring(3));
+                    if(!data.getString("repository").equals(plan.getString("repository"))
+                        ||!data.getString("branch").equals(plan.getString("branch"))
+                        ||!data.getString("base_sha").equals(plan.getString("base_sha")))throw new IllegalStateException();
+                    showGithubDiff(item,plan,data,approved);
+                }catch(Exception e){
+                    finishGithubReview(GithubPicker.error(response,"GitHub: не удалось проверить изменения. Публикация отменена."));
+                }
+            });
+        }).start();
+    }
+    private void showGithubDiff(ChatSendQueue.Item item,JSONObject plan,JSONObject data,String approved)throws JSONException{
+        JSONArray files=data.getJSONArray("files");
+        if(files.length()==0||files.length()!=plan.getJSONArray("files").length())throw new JSONException("Invalid review");
+        StringBuilder header=new StringBuilder("@").append(plan.getString("login"))
+            .append(" · ").append(plan.getString("repository")).append(" / ").append(plan.getString("branch"))
+            .append("\nHEAD: ").append(plan.getString("base_sha")).append("\n").append(plan.getString("message"));
+        LinearLayout content=vertical();content.setPadding(dp(12),dp(8),dp(12),dp(8));
+        content.addView(label(visibleReviewText(header.toString()),13,0xffe6edff));
+        content.addView(label("Зелёные строки добавляются, красные удаляются. Неизменённые строки скрыты.",12,0xffa5b4cf));
+        String[] names=new String[files.length()];
+        CharSequence[] diffs=new CharSequence[files.length()];
+        for(int i=0;i<files.length();i++){
+            JSONObject file=files.getJSONObject(i);
+            if(!file.getString("path").equals(plan.getJSONArray("files").getJSONObject(i).getString("path")))throw new JSONException("Invalid review file");
+            String status=file.getString("status");
+            String caption;
+            switch(status){
+                case "create":caption="Новый";break;
+                case "delete":caption="Удаление";break;
+                case "modify":caption="Изменён";break;
+                case "unchanged":caption="Без изменений";break;
+                default:throw new JSONException("Invalid review status");
             }
-            TextView detail=label(visibleReviewText(preview.toString()),13,0xffe6edff);detail.setTypeface(android.graphics.Typeface.MONOSPACE);detail.setTextIsSelectable(true);detail.setPadding(dp(12),dp(8),dp(12),dp(8));
-            ScrollView scroll=new ScrollView(this);scroll.addView(detail);
-            new android.app.AlertDialog.Builder(this).setTitle("Проверить изменения GitHub").setView(scroll).setCancelable(false)
-                .setNegativeButton("Отменить",(dialog,which)->finishGithubReview("GitHub: отменено"))
-                .setPositiveButton("Commit и push",(dialog,which)->publishGithub(item,plan.toString())).show();
-        }catch(JSONException|RuntimeException e){finishGithubReview("GitHub: предложение недоступно");}
+            names[i]=visibleReviewText(file.getString("path"))+" · "+caption+" · +"+file.getInt("additions")+" / −"+file.getInt("deletions");
+            android.text.SpannableStringBuilder diff=new android.text.SpannableStringBuilder();
+            if(file.getBoolean("coarse"))diff.append("Большой блок: сравнение показывает полную замену блока.\n\n");
+            JSONArray lines=file.getJSONArray("lines");
+            for(int j=0;j<lines.length();j++){
+                JSONObject row=lines.getJSONObject(j);String kind=row.getString("kind");
+                if(!kind.equals("+")&&!kind.equals("-"))throw new JSONException("Invalid diff");
+                int start=diff.length();
+                diff.append(kind).append(" ").append(Integer.toString(row.getInt(kind.equals("+")?"new":"old"))).append("  ");
+                diff.append(visibleReviewText(GithubReviewText.line(row.getString("text")))).append("\n");
+                diff.setSpan(new android.text.style.ForegroundColorSpan(kind.equals("+")?0xff80dfb4:0xffffa3a3),start,diff.length(),android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            }
+            if(lines.length()==0)diff.append("Нет изменённых строк. Операция: ").append(caption);
+            diffs[i]=diff;
+        }
+        Spinner picker=new Spinner(this);picker.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,names));content.addView(picker);
+        TextView detail=label("",13,0xffe6edff);detail.setTypeface(android.graphics.Typeface.MONOSPACE);detail.setTextIsSelectable(true);
+        ScrollView scroll=new ScrollView(this);scroll.addView(detail);content.addView(scroll,new LinearLayout.LayoutParams(-1,dp(300)));
+        picker.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){
+            public void onItemSelected(android.widget.AdapterView<?> parent,View view,int position,long id){detail.setText(diffs[position]);scroll.scrollTo(0,0);}
+            public void onNothingSelected(android.widget.AdapterView<?> parent){}
+        });
+        detail.setText(diffs[0]);styleSection(content);
+        new android.app.AlertDialog.Builder(this).setTitle("Проверить изменения GitHub").setView(content).setCancelable(false)
+            .setNegativeButton("Отменить",(d,w)->finishGithubReview("GitHub: отменено"))
+            .setPositiveButton("Commit и push",(d,w)->publishGithub(item,approved)).show();
     }
     private static String visibleReviewText(String text){
         StringBuilder safe=new StringBuilder(text.length());

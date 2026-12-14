@@ -198,6 +198,10 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_githubAccountReques
                         let account=mobile_github::Account::parse(token,&scope)?;
                         mobile_github::create_repository(&account,&plan).await
                     },
+                    "preview" => {
+                        let account=mobile_github::Account::parse(token,&scope)?;
+                        mobile_github::preview(&account,&plan).await
+                    },
                     "publish" => {
                         let account = mobile_github::Account::parse(token, &scope)?;
                         mobile_github::publish(&account, &plan).await
