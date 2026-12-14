@@ -4,12 +4,21 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class ChatSendQueueTest {
-    private ChatSendQueue.Item item(String chat,String text){return new ChatSendQueue.Item(chat,RouterProvider.LITEROUTER,"model",text);}
+    private ChatSendQueue.Item item(String chat,String text){return new ChatSendQueue.Item(chat,RouterProvider.LITEROUTER,"model",text,ChatEffort.AUTO);}
     @Test public void acceptsDuringActiveTurnAndPreservesOrder(){
         ChatSendQueue q=new ChatSendQueue();
         ChatSendQueue.Item a=item("chat","first"),b=item("chat","second");
         assertTrue(q.offer(a));assertSame(a,q.begin());assertTrue(q.offer(b));
         assertNull(q.begin());q.complete(a);assertSame(b,q.begin());q.complete(b);assertTrue(q.isEmpty());
+    }
+    @Test public void eachQueuedMessageKeepsItsOwnRouteAndEffort(){
+        ChatSendQueue q=new ChatSendQueue();
+        ChatSendQueue.Item first=new ChatSendQueue.Item("chat",RouterProvider.LITEROUTER,"first-model","first",ChatEffort.HIGH);
+        ChatSendQueue.Item next=new ChatSendQueue.Item("chat",RouterProvider.UNOROUTER,"next-model","next",ChatEffort.OFF);
+        assertTrue(q.offer(first));assertSame(first,q.begin());assertTrue(q.offer(next));
+        q.fail(first);q.resume();assertSame(first,q.begin());assertEquals(ChatEffort.HIGH,first.effort);
+        q.complete(first);assertSame(next,q.begin());assertEquals(ChatEffort.OFF,next.effort);
+        assertEquals(RouterProvider.UNOROUTER,next.provider);assertEquals("next-model",next.model);
     }
     @Test public void failurePausesHeadAndRetryKeepsIdentity(){
         ChatSendQueue q=new ChatSendQueue();

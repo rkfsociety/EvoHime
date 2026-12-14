@@ -28,6 +28,20 @@ public final class MainActivity extends Activity {
     private LinearLayout messages;
     private ScrollView messageScroll;
     private EditText composer;
+    private Button composerProvider,composerModel,composerEffort;
+    private enum ComposerMenu { NONE, PROVIDER, MODEL, EFFORT }
+    private ComposerMenu openMenu=ComposerMenu.NONE;
+    private FrameLayout chatBody;
+    private LinearLayout composerMenuPanel,mainNavigation;
+    private TextView appHeading,appSubtitle,modelMenuStatus;
+    private EditText modelSearch;
+    private ListView modelMenuList;
+    private Button modelMenuRefresh;
+    private final ArrayList<Button> modelTierChips=new ArrayList<>();
+    private List<String> visibleMenuModels=Collections.emptyList();
+    private ModelTierFilter.MenuTier modelMenuTier=ModelTierFilter.MenuTier.FREE;
+    private boolean imeVisible;
+    private ChatEffort reasoningEffort=ChatEffort.AUTO;
     private Button send;
     private ScrollView homeScroll;
     private LinearLayout homeProjects, chatPane;
@@ -42,6 +56,7 @@ public final class MainActivity extends Activity {
     private int historyGeneration;
     private String firstUserPrompt="";
     private final HashSet<String> titleRequests=new HashSet<>();
+    private final HashSet<String> expandedArchives=new HashSet<>();
     private final java.util.ArrayList<View> screens=new java.util.ArrayList<>();
     private final java.util.ArrayList<TextView> tabs=new java.util.ArrayList<>();
     private Button check, download;
@@ -65,17 +80,23 @@ public final class MainActivity extends Activity {
     private final String tlsVerifierError = "Не удалось настроить защищённое соединение.";
     private boolean modelCatalogLoaded;
     private final ModelCatalogRequests catalogRequests=new ModelCatalogRequests();
-    private String asset;
-    private long assetSize;
-    private String assetDigest;
+    private AndroidUpdate asset;
     private ProgressBar progress;
     private File readyApk;
     private boolean busy;
     private static final String REPO = "https://github.com/rkfsociety/EvoHime/releases/download/";
+    private static final String RELEASE_API="https://api.github.com/repos/rkfsociety/EvoHime/releases/tags/android-latest";
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         catalog=new ChatCatalog(getPreferences(0));
+        android.content.SharedPreferences draftPrefs=getSharedPreferences("chat_drafts",MODE_PRIVATE);
+        chatDrafts=new ChatDrafts(id->draftPrefs.getString(id,""),(id,value)->{
+            android.content.SharedPreferences.Editor edit=draftPrefs.edit();
+            if(value.isEmpty())edit.remove(id);else edit.putString(id,value);
+            edit.apply();
+        });
         activeProvider=RouterProvider.fromId(getPreferences(0).getString("active_provider","literouter"));
+        reasoningEffort=ChatEffort.fromId(getPreferences(0).getString("chat_reasoning_effort","auto"));
         try {
             tlsVerifierReady = NativeBridge.initialize(getApplicationContext());
         } catch (LinkageError | RuntimeException e) {
@@ -88,16 +109,18 @@ public final class MainActivity extends Activity {
         layout.setOnApplyWindowInsetsListener((v, insets) -> {
             android.graphics.Insets bars = android.os.Build.VERSION.SDK_INT >= 30 ? insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.ime()) : android.graphics.Insets.of(insets.getSystemWindowInsetLeft(), insets.getSystemWindowInsetTop(), insets.getSystemWindowInsetRight(), insets.getSystemWindowInsetBottom());
             v.setPadding(p + bars.left, p + bars.top, p + bars.right, p + bars.bottom);
+            imeVisible=android.os.Build.VERSION.SDK_INT>=30&&insets.isVisible(WindowInsets.Type.ime());
+            updateChatChrome();
             return insets;
         });
         layout.setBackground(new AuroraBackground());
         layout.setClipChildren(false);layout.setClipToPadding(false);
         TextView title = new TextView(this);
         title.setText("EvoHime"); title.setTextSize(25); title.setTypeface(android.graphics.Typeface.create("sans-serif-medium",android.graphics.Typeface.NORMAL)); title.setTextColor(0xffe6f4ff);
-        layout.addView(title);
+        layout.addView(title);appHeading=title;
         TextView subtitle = new TextView(this);
         subtitle.setText("Локальный экземпляр"); subtitle.setTextColor(0xffa5b4cf); subtitle.setTextSize(12);
-        layout.addView(subtitle); subtitle.setPadding(0,dp(2),0,dp(8));
+        layout.addView(subtitle);appSubtitle=subtitle; subtitle.setPadding(0,dp(2),0,dp(8));
         pages=new LinearLayout(this); pages.setOrientation(LinearLayout.VERTICAL); layout.addView(pages,new LinearLayout.LayoutParams(-1,0,1));
         homeState=evaScreen();
         hiveState=screen("Улей","Локальные проекты","Диспетчеризация задач пока отключена.");
@@ -140,7 +163,7 @@ public final class MainActivity extends Activity {
                 if(!selected.equals(parent.getItemAtPosition(position)))return;
                 if(selected.equals(getPreferences(0).getString(activeProvider.modelPref(),"")))return;
                 getPreferences(0).edit().putString(activeProvider.modelPref(),selected).apply();
-                modelCatalogState.setText("Модель сохранена: "+selected);
+                modelCatalogState.setText("Модель сохранена: "+selected);refreshComposerOptions();
             }
             @Override public void onNothingSelected(android.widget.AdapterView<?> parent){}
         });
@@ -159,7 +182,7 @@ public final class MainActivity extends Activity {
             Toast.makeText(this,message,Toast.LENGTH_LONG).show();
         }catch(Exception e){Toast.makeText(this,"Не удалось сохранить настройки. Проверьте Android Keystore.",Toast.LENGTH_LONG).show();}});
         providerPicker.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){
-            @Override public void onItemSelected(AdapterView<?> parent,View view,int position,long id){switchProvider(RouterProvider.values()[position]);}
+            @Override public void onItemSelected(AdapterView<?> parent,View view,int position,long id){if(parent.getSelectedItemPosition()==position&&position>=0&&position<RouterProvider.values().length)switchProvider(RouterProvider.values()[position]);}
             @Override public void onNothingSelected(AdapterView<?> parent){}
         });
         refreshFilteredModels();
@@ -183,10 +206,16 @@ public final class MainActivity extends Activity {
         download.setOnClickListener(v -> { if (readyApk != null) installReady(); else if (asset != null) fetchApk(); });
         styleSection(panel); styleSection(corePanel); styleSection(updatePanel);
         stylePrimaryButton(fetchModels);stylePrimaryButton(saveKey);stylePrimaryButton(check);
-        LinearLayout nav=new LinearLayout(this); nav.setGravity(android.view.Gravity.CENTER); nav.setPadding(dp(4),dp(4),dp(4),dp(4)); nav.setBackground(glass());
+        LinearLayout nav=new LinearLayout(this);mainNavigation=nav; nav.setGravity(android.view.Gravity.CENTER); nav.setPadding(dp(4),dp(4),dp(4),dp(4)); nav.setBackground(glass());
         String[] names={"Ева","Улей","Агенты","Модули","Настройки"};
         for(int i=0;i<names.length;i++){final int index=i;TextView tab=label(names[i],11,0xffa5b4cf); tab.setCompoundDrawablesWithIntrinsicBounds(null,new NavIcon(i),null,null);tab.setCompoundDrawablePadding(dp(4));tab.setGravity(android.view.Gravity.CENTER);tab.setPadding(dp(1),dp(6),dp(1),dp(6)); tab.setMinHeight(dp(52));tab.setContentDescription(names[i]);tab.setOnClickListener(v->selectPage(index));tabs.add(tab);nav.addView(tab,new LinearLayout.LayoutParams(0,-2,1));}
         LinearLayout.LayoutParams navParams=new LinearLayout.LayoutParams(-1,-2); navParams.topMargin=dp(6); layout.addView(nav,navParams); selectPage(state==null?0:state.getInt("page",0)); setContentView(layout);
+        if(state!=null&&currentPage==0&&!catalog.chatId().isEmpty()&&catalog.chatId().equals(state.getString("open_chat"))){
+            restoreDraft();showSelectedChat();
+        }
+        if(state!=null&&state.getBoolean("queue_interrupted")){
+            Toast.makeText(this,"Предыдущая очередь могла прерваться. Проверьте историю перед повторной отправкой.",Toast.LENGTH_LONG).show();
+        }
         if(providerKeySaved)loadModelCatalog();
     }
     private final class NavIcon extends android.graphics.drawable.Drawable {
@@ -217,8 +246,15 @@ public final class MainActivity extends Activity {
         @Override public int getOpacity(){return android.graphics.PixelFormat.TRANSLUCENT;}
     }
     private int currentPage;
-    @Override public void onBackPressed(){if(currentPage!=0)selectPage(0);else if(chatPane.getVisibility()==View.VISIBLE)showHome();else super.onBackPressed();}
-    @Override protected void onSaveInstanceState(Bundle out){super.onSaveInstanceState(out);out.putInt("page",currentPage);}
+    @Override public void onBackPressed(){
+        if(openMenu!=ComposerMenu.NONE){closeComposerMenu();return;}
+        if(currentPage!=0)selectPage(0);else if(chatPane.getVisibility()==View.VISIBLE)showHome();else super.onBackPressed();
+    }
+    @Override protected void onSaveInstanceState(Bundle out){
+        rememberDraft();super.onSaveInstanceState(out);out.putInt("page",currentPage);
+        if(currentPage==0&&chatPane.getVisibility()==View.VISIBLE)out.putString("open_chat",catalog.chatId());
+        out.putBoolean("queue_interrupted",!sendQueue.isEmpty());
+    }
     private int dp(int value){return Math.round(value*getResources().getDisplayMetrics().density);}
     private void renderProviderKeyState(){
         if(providerKeyState==null)return;
@@ -228,14 +264,16 @@ public final class MainActivity extends Activity {
         changeKey.setText(editingKey?"Отмена замены":"Заменить ключ");
         if(saveKey!=null)saveKey.setVisibility(!providerKeySaved||editingKey?View.VISIBLE:View.GONE);
         if(fetchModels!=null)fetchModels.setEnabled(providerKeySaved && !catalogRequests.busy());
+        refreshComposerOptions();
     }
     private void switchProvider(RouterProvider next){
         if(next==activeProvider)return;
         activeProvider=next;getPreferences(0).edit().putString("active_provider",next.id).apply();
+        if(providerPicker.getSelectedItemPosition()!=next.ordinal())providerPicker.setSelection(next.ordinal());
         catalogRequests.keyChanged();modelCatalog.clear();routFreeModels.clear();modelCatalogLoaded=false;
         providerKeySaved=ProviderSecret.isSaved(this,next);editingKey=false;apiKeyInput.setText("");
         modelCatalogState.setText("");
-        renderProviderKeyState();refreshFilteredModels();if(providerKeySaved)loadModelCatalog();
+        renderProviderKeyState();refreshFilteredModels();refreshComposerOptions();if(providerKeySaved)loadModelCatalog();
     }
     private ArrayAdapter<String> modelPickerAdapter(String placeholder,List<String> models){
         ArrayList<String> options=new ArrayList<>();options.add(placeholder);options.addAll(models);
@@ -243,6 +281,7 @@ public final class MainActivity extends Activity {
         adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);return adapter;
     }
     private void refreshFilteredModels(){
+        refreshComposerOptions();
         if(modelPicker==null || modelTierPicker==null)return;
         ModelTierFilter.Tier tier=modelTierPicker.getSelectedItemPosition()==1?ModelTierFilter.Tier.PAID:ModelTierFilter.Tier.FREE;
         filteredModels.clear();for(String id:modelCatalog)if(activeProvider.isFree(id,routFreeModels)==(tier==ModelTierFilter.Tier.FREE))filteredModels.add(id);
@@ -300,6 +339,7 @@ public final class MainActivity extends Activity {
                     fetchModels.setText("Обновить список моделей");fetchModels.setEnabled(providerKeySaved);
                     if(reload&&providerKeySaved)loadModelCatalog();
                     else if(!modelCatalogLoaded){modelPicker.setAdapter(modelPickerAdapter(providerKeySaved?"Список недоступен · обновите":"Сначала сохраните API-ключ",new ArrayList<>()));modelPicker.setEnabled(false);}
+                    refreshComposerOptions();
                 });
             }
         }).start();
@@ -352,8 +392,11 @@ public final class MainActivity extends Activity {
     private TextView label(String value,int size,int color){TextView t=new TextView(this);t.setText(value);t.setTextSize(size);t.setTextColor(color);return t;}
     private LinearLayout vertical(){LinearLayout view=new LinearLayout(this);view.setOrientation(LinearLayout.VERTICAL);return view;}
     private Button action(String title){Button button=new Button(this);button.setText(title);styleChatButton(button);return button;}
-    private final ChatDrafts chatDrafts=new ChatDrafts();
-    private void rememberDraft(){chatDrafts.put(catalog.chatId(),composer.getText().toString());}
+    private ChatDrafts chatDrafts;
+    private void rememberDraft(){
+        // The hidden composer may belong to a different or previously selected chat.
+        if(chatPane.getVisibility()==View.VISIBLE)chatDrafts.put(catalog.chatId(),composer.getText().toString());
+    }
     private void restoreDraft(){composer.setText(chatDrafts.get(catalog.chatId()));composer.setSelection(composer.length());}
     private TextView evaScreen(){
         LinearLayout page=vertical();screens.add(page);pages.addView(page,new LinearLayout.LayoutParams(-1,-1));
@@ -377,24 +420,246 @@ public final class MainActivity extends Activity {
         LinearLayout chatHeader=new LinearLayout(this);chatHeader.setGravity(android.view.Gravity.CENTER_VERTICAL);
         Button back=action("‹");back.setContentDescription("К проектам и чатам");chatHeader.addView(back,new LinearLayout.LayoutParams(dp(48),-2));
         LinearLayout titles=vertical();titles.setPadding(dp(12),0,0,0);projectTitle=label("",12,0xffa5b4cf);titles.addView(projectTitle);
-        chatTitle=heading("",19);titles.addView(chatTitle);chatHeader.addView(titles,new LinearLayout.LayoutParams(0,-2,1));chatPane.addView(chatHeader);
-        back.setOnClickListener(v->{if(sendQueue.isEmpty())showHome();else Toast.makeText(this,"Дождитесь ответов или отмените очередь при ошибке",Toast.LENGTH_SHORT).show();});
-        messageScroll=new ScrollView(this);messageScroll.setFillViewport(true);messages=vertical();messages.setPadding(0,dp(6),0,dp(8));messageScroll.addView(messages);chatPane.addView(messageScroll,new LinearLayout.LayoutParams(-1,0,1));
+        chatTitle=heading("",19);chatTitle.setMaxLines(2);chatTitle.setEllipsize(android.text.TextUtils.TruncateAt.END);titles.addView(chatTitle);chatHeader.addView(titles,new LinearLayout.LayoutParams(0,-2,1));
+        Button reload=action("↻");reload.setContentDescription("Обновить историю чата");chatHeader.addView(reload,new LinearLayout.LayoutParams(dp(48),-2));
+        reload.setOnClickListener(v->{if(!chatBusy&&sendQueue.isEmpty())refreshChat();});
+        chatPane.addView(chatHeader);
+        back.setOnClickListener(v->{if(openMenu!=ComposerMenu.NONE){closeComposerMenu();return;}if(sendQueue.isEmpty())showHome();else Toast.makeText(this,"Дождитесь ответов или отмените очередь при ошибке",Toast.LENGTH_SHORT).show();});
+        chatBody=new FrameLayout(this);
+        chatPane.addView(chatBody,new LinearLayout.LayoutParams(-1,0,1));
+        messageScroll=new ScrollView(this);messageScroll.setFillViewport(true);messages=vertical();messages.setPadding(0,dp(6),0,dp(8));messageScroll.addView(messages);
+        chatBody.addView(messageScroll,new FrameLayout.LayoutParams(-1,-1));
+        composerMenuPanel=vertical();composerMenuPanel.setPadding(dp(10),dp(8),dp(10),dp(8));
+        composerMenuPanel.setBackground(gradient(new int[]{0xff26364e,0xff19233a,0xff292342},0xff657ca5,22));
+        composerMenuPanel.setElevation(dp(8));composerMenuPanel.setVisibility(View.GONE);
+        composerMenuPanel.setClickable(true);composerMenuPanel.setFocusableInTouchMode(true);
+        FrameLayout.LayoutParams menuParams=new FrameLayout.LayoutParams(-1,dp(320),android.view.Gravity.BOTTOM);
+        menuParams.bottomMargin=dp(6);chatBody.addView(composerMenuPanel,menuParams);
+        chatBody.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->resizeComposerMenu());
         LinearLayout queueStatusRow=new LinearLayout(this);queueStatusRow.setGravity(android.view.Gravity.CENTER_VERTICAL);
         chatStatus=label("",12,0xffa5b4cf);chatStatus.setPadding(0,dp(4),dp(6),dp(4));queueStatusRow.addView(chatStatus,new LinearLayout.LayoutParams(0,-2,1));
         cancelQueue=action("Отменить");cancelQueue.setVisibility(View.GONE);queueStatusRow.addView(cancelQueue);cancelQueue.setOnClickListener(v->confirmCancelQueue());chatPane.addView(queueStatusRow);
-        LinearLayout row=new LinearLayout(this);row.setGravity(android.view.Gravity.BOTTOM);row.setPadding(dp(6),dp(6),dp(6),dp(6));row.setBackground(glass());
+        LinearLayout composerPanel=vertical();composerPanel.setPadding(dp(6),dp(6),dp(6),dp(6));composerPanel.setBackground(glass());
+        LinearLayout options=new LinearLayout(this);options.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        composerProvider=composerOption(options,1f);composerModel=composerOption(options,1.85f);composerEffort=composerOption(options,1.10f);
+        composerProvider.setOnClickListener(v->chooseComposerProvider());
+        composerModel.setOnClickListener(v->chooseComposerModel());
+        composerEffort.setOnClickListener(v->chooseComposerEffort());
+        composerPanel.addView(options,new LinearLayout.LayoutParams(-1,-2));
+        LinearLayout row=new LinearLayout(this);row.setGravity(android.view.Gravity.BOTTOM);
+        LinearLayout.LayoutParams inputRowParams=new LinearLayout.LayoutParams(-1,-2);inputRowParams.topMargin=dp(6);
+        composerPanel.addView(row,inputRowParams);chatPane.addView(composerPanel);
         composer=new EditText(this);composer.setHint("Сообщение Еве");composer.setMaxLines(5);composer.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE);composer.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEND);styleField(composer);
-        row.addView(composer,new LinearLayout.LayoutParams(0,-2,1));send=action("↑");stylePrimaryButton(send);send.setContentDescription("Отправить сообщение");LinearLayout.LayoutParams sendParams=new LinearLayout.LayoutParams(dp(48),-2);sendParams.leftMargin=dp(6);row.addView(send,sendParams);chatPane.addView(row);
+        composer.setSaveEnabled(false);
+        composer.setOnFocusChangeListener((v,focused)->{if(focused&&openMenu!=ComposerMenu.NONE)closeComposerMenu();});
+        row.addView(composer,new LinearLayout.LayoutParams(0,-2,1));send=action("↑");stylePrimaryButton(send);send.setContentDescription("Отправить сообщение");LinearLayout.LayoutParams sendParams=new LinearLayout.LayoutParams(dp(48),-2);sendParams.leftMargin=dp(6);row.addView(send,sendParams);refreshComposerOptions();
         send.setEnabled(false);send.setOnClickListener(v->submitChat());
         chatStatus.setOnClickListener(v->{if(sendQueue.isPaused()){sendQueue.resume();startNextMessage();}else if(!historyReady&&!chatBusy)refreshChat();});
         composer.addTextChangedListener(new TextWatcher(){
             @Override public void beforeTextChanged(CharSequence s,int start,int count,int after){}
             @Override public void onTextChanged(CharSequence s,int start,int before,int count){updateSendAvailability();}
-            @Override public void afterTextChanged(Editable s){}
+            @Override public void afterTextChanged(Editable s){rememberDraft();}
         });
         composer.setOnEditorActionListener((view,id,event)->{if(id==android.view.inputmethod.EditorInfo.IME_ACTION_SEND){submitChat();return true;}return false;});
         renderHome();return state;
+    }
+    private void updateChatChrome(){
+        boolean chat=currentPage==0&&chatPane!=null&&chatPane.getVisibility()==View.VISIBLE;
+        if(appHeading!=null)appHeading.setVisibility(chat?View.GONE:View.VISIBLE);
+        if(appSubtitle!=null)appSubtitle.setVisibility(chat?View.GONE:View.VISIBLE);
+        if(mainNavigation!=null)mainNavigation.setVisibility(chat&&imeVisible?View.GONE:View.VISIBLE);
+    }
+    private Button composerOption(LinearLayout parent,float weight){
+        Button button=action("");button.setTextSize(12);button.setMaxLines(2);
+        button.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,-2,weight);
+        if(parent.getChildCount()>0)lp.leftMargin=dp(4);
+        parent.addView(button,lp);return button;
+    }
+    private void styleMenuChip(Button button,boolean selected){
+        button.setSelected(selected);
+        GradientDrawable surface=selected?accent():rounded(0xd91b2940,0xff435676,14);
+        button.setBackgroundTintList(null);
+        button.setBackground(new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x33ffffff),surface,null));
+        button.setTextColor(selected?0xfff1f8ff:0xffced9ed);
+        button.setPadding(dp(5),dp(4),dp(5),dp(4));
+    }
+    private void refreshComposerOptions(){
+        if(composerProvider==null||composerModel==null||composerEffort==null)return;
+        String model=getPreferences(0).getString(activeProvider.modelPref(),"");
+        String modelLabel=model.isEmpty()?"Модель":model;
+        composerProvider.setText(activeProvider.title+(openMenu==ComposerMenu.PROVIDER?"  ▴":"  ▾"));
+        composerModel.setText(modelLabel+(openMenu==ComposerMenu.MODEL?"  ▴":"  ▾"));
+        composerEffort.setText(reasoningEffort.label+(openMenu==ComposerMenu.EFFORT?"  ▴":"  ▾"));
+        composerProvider.setContentDescription("Провайдер: "+activeProvider.title+(openMenu==ComposerMenu.PROVIDER?", свернуть":", раскрыть"));
+        composerModel.setContentDescription("Модель: "+modelLabel+(openMenu==ComposerMenu.MODEL?", свернуть":", раскрыть"));
+        composerEffort.setContentDescription("Уровень размышления: "+reasoningEffort.label+(openMenu==ComposerMenu.EFFORT?", свернуть":", раскрыть"));
+        styleMenuChip(composerProvider,openMenu==ComposerMenu.PROVIDER);
+        styleMenuChip(composerModel,openMenu==ComposerMenu.MODEL);
+        styleMenuChip(composerEffort,openMenu==ComposerMenu.EFFORT);
+        if(openMenu==ComposerMenu.MODEL)refreshModelMenu();
+    }
+    private void hideKeyboard(View anchor){
+        android.view.inputmethod.InputMethodManager keyboard=(android.view.inputmethod.InputMethodManager)getSystemService(INPUT_METHOD_SERVICE);
+        if(keyboard!=null)keyboard.hideSoftInputFromWindow(anchor.getWindowToken(),0);
+    }
+    private void closeComposerMenu(){
+        if(openMenu==ComposerMenu.NONE)return;
+        openMenu=ComposerMenu.NONE;
+        if(modelSearch!=null&&modelSearch.hasFocus()){hideKeyboard(modelSearch);modelSearch.clearFocus();}
+        composerMenuPanel.setVisibility(View.GONE);composerMenuPanel.removeAllViews();
+        modelSearch=null;modelMenuList=null;modelMenuStatus=null;modelMenuRefresh=null;
+        visibleMenuModels=Collections.emptyList();modelTierChips.clear();
+        messageScroll.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
+        refreshComposerOptions();
+    }
+    private void resizeComposerMenu(){
+        if(openMenu==ComposerMenu.NONE||chatBody==null||chatBody.getHeight()<=0)return;
+        int maximum=openMenu==ComposerMenu.PROVIDER?dp(255):openMenu==ComposerMenu.EFFORT?dp(350):dp(390);
+        FrameLayout.LayoutParams lp=(FrameLayout.LayoutParams)composerMenuPanel.getLayoutParams();
+        int height=Math.max(1,Math.min(maximum,chatBody.getHeight()-lp.bottomMargin));
+        if(lp.height!=height){lp.height=height;composerMenuPanel.setLayoutParams(lp);}
+    }
+    private boolean beginComposerMenu(ComposerMenu menu,String title){
+        boolean wasOpen=openMenu==menu;
+        closeComposerMenu();
+        if(wasOpen)return false;
+        if(composer.hasFocus()){hideKeyboard(composer);composer.clearFocus();}
+        openMenu=menu;
+        LinearLayout header=new LinearLayout(this);header.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        TextView name=heading(title,16);name.setMaxLines(1);name.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        header.addView(name,new LinearLayout.LayoutParams(0,-2,1));
+        Button close=action("×");close.setTextSize(19);close.setContentDescription("Свернуть список");
+        header.addView(close,new LinearLayout.LayoutParams(dp(48),dp(48)));
+        close.setOnClickListener(v->closeComposerMenu());
+        composerMenuPanel.addView(header,new LinearLayout.LayoutParams(-1,-2));
+        composerMenuPanel.setVisibility(View.VISIBLE);composerMenuPanel.requestFocus();
+        messageScroll.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        resizeComposerMenu();refreshComposerOptions();return true;
+    }
+    private LinearLayout menuScroll(){
+        ScrollView scroll=new ScrollView(this);scroll.setFillViewport(false);
+        LinearLayout rows=vertical();scroll.addView(rows,new ScrollView.LayoutParams(-1,-2));
+        composerMenuPanel.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));return rows;
+    }
+    private View menuChoice(String title,String detail,boolean selected){
+        LinearLayout row=new LinearLayout(this);row.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        row.setMinimumHeight(dp(48));row.setPadding(dp(10),dp(7),dp(10),dp(7));
+        GradientDrawable surface=selected?rounded(0xff304768,0xff7698c8,13):rounded(0x101c2a42,0x224f6384,13);
+        row.setBackground(new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x30ffffff),surface,null));
+        LinearLayout texts=vertical();
+        TextView primary=label(title,14,0xfff1f5ff);primary.setMaxLines(2);primary.setEllipsize(android.text.TextUtils.TruncateAt.END);texts.addView(primary);
+        if(!detail.isEmpty()){TextView subtitle=label(detail,11,0xffb0bfd8);subtitle.setMaxLines(2);texts.addView(subtitle);}
+        row.addView(texts,new LinearLayout.LayoutParams(0,-2,1));
+        TextView mark=label(selected?"✓":"›",18,selected?0xffa4edff:0xff8292b0);mark.setGravity(android.view.Gravity.CENTER);
+        row.addView(mark,new LinearLayout.LayoutParams(dp(26),-2));
+        row.setContentDescription(title+(detail.isEmpty()?"":", "+detail)+(selected?", выбрано":""));
+        row.setSelected(selected);
+        return row;
+    }
+    private void appendMenuChoice(LinearLayout rows,String title,String detail,boolean selected,Runnable onClick){
+        View row=menuChoice(title,detail,selected);
+        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.topMargin=dp(4);rows.addView(row,lp);
+        row.setFocusable(true);row.setOnClickListener(v->onClick.run());
+    }
+    private void chooseComposerProvider(){
+        if(!beginComposerMenu(ComposerMenu.PROVIDER,"Провайдер"))return;
+        LinearLayout rows=menuScroll();
+        for(RouterProvider provider:RouterProvider.values()){
+            boolean saved=ProviderSecret.isSaved(this,provider);
+            appendMenuChoice(rows,provider.title,saved?"Ключ сохранён":"Нет ключа · настроить",activeProvider==provider,()->{
+                closeComposerMenu();
+                switchProvider(provider);
+                if(!saved)selectPage(4);
+            });
+        }
+    }
+    private void chooseComposerModel(){
+        if(!beginComposerMenu(ComposerMenu.MODEL,"Модель · "+activeProvider.title))return;
+        if(!providerKeySaved){
+            LinearLayout rows=menuScroll();
+            appendMenuChoice(rows,"Настроить API-ключ","После сохранения загрузится каталог моделей",false,()->{closeComposerMenu();selectPage(4);});
+            return;
+        }
+        final RouterProvider provider=activeProvider;
+        String current=getPreferences(0).getString(provider.modelPref(),"");
+        modelMenuTier=!current.isEmpty()&&!provider.isFree(current,routFreeModels)?ModelTierFilter.MenuTier.PAID:ModelTierFilter.MenuTier.FREE;
+        modelSearch=new EditText(this);modelSearch.setSingleLine(true);modelSearch.setHint("Поиск модели");
+        modelSearch.setSaveEnabled(false);modelSearch.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE);styleField(modelSearch);modelSearch.setTextSize(14);
+        composerMenuPanel.addView(modelSearch,new LinearLayout.LayoutParams(-1,-2));
+        modelSearch.setOnEditorActionListener((v,id,event)->{
+            if(id!=android.view.inputmethod.EditorInfo.IME_ACTION_DONE)return false;
+            hideKeyboard(modelSearch);modelSearch.clearFocus();composerMenuPanel.requestFocus();return true;
+        });
+        LinearLayout chips=new LinearLayout(this);chips.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        ModelTierFilter.MenuTier[] tiers=ModelTierFilter.MenuTier.values();
+        String[] tierNames={"Бесплатные","Платные","Все"};
+        for(int i=0;i<tiers.length;i++){
+            final ModelTierFilter.MenuTier tier=tiers[i];
+            Button chip=composerOption(chips,1f);chip.setText(tierNames[i]);chip.setContentDescription("Фильтр: "+tierNames[i]);
+            modelTierChips.add(chip);chip.setOnClickListener(v->{modelMenuTier=tier;refreshModelMenu();});
+        }
+        LinearLayout.LayoutParams chipParams=new LinearLayout.LayoutParams(-1,-2);chipParams.topMargin=dp(5);composerMenuPanel.addView(chips,chipParams);
+        LinearLayout state=new LinearLayout(this);state.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        modelMenuStatus=label("",11,0xffb0bfd8);modelMenuStatus.setMaxLines(2);
+        state.addView(modelMenuStatus,new LinearLayout.LayoutParams(0,-2,1));
+        modelMenuRefresh=action("↻");modelMenuRefresh.setContentDescription("Загрузить список моделей");
+        state.addView(modelMenuRefresh,new LinearLayout.LayoutParams(dp(48),dp(48)));
+        modelMenuRefresh.setOnClickListener(v->loadModelCatalog());
+        composerMenuPanel.addView(state,new LinearLayout.LayoutParams(-1,-2));
+        modelMenuList=new ListView(this);modelMenuList.setDivider(new android.graphics.drawable.ColorDrawable(0x294e6385));modelMenuList.setDividerHeight(dp(1));
+        composerMenuPanel.addView(modelMenuList,new LinearLayout.LayoutParams(-1,0,1));
+        modelMenuList.setOnItemClickListener((parent,view,position,id)->{
+            if(openMenu!=ComposerMenu.MODEL||provider!=activeProvider||position<0||position>=visibleMenuModels.size())return;
+            String selected=visibleMenuModels.get(position);
+            if(!modelCatalogLoaded||!modelCatalog.contains(selected))return;
+            closeComposerMenu();
+            getPreferences(0).edit().putString(provider.modelPref(),selected).apply();
+            modelTierPicker.setSelection(provider.isFree(selected,routFreeModels)?0:1);
+            refreshFilteredModels();refreshComposerOptions();
+        });
+        modelSearch.addTextChangedListener(new TextWatcher(){
+            @Override public void beforeTextChanged(CharSequence s,int start,int count,int after){}
+            @Override public void onTextChanged(CharSequence s,int start,int before,int count){refreshModelMenu();}
+            @Override public void afterTextChanged(Editable s){}
+        });
+        if(!modelCatalogLoaded&&!catalogRequests.busy())loadModelCatalog();
+        refreshModelMenu();
+    }
+    private void refreshModelMenu(){
+        if(openMenu!=ComposerMenu.MODEL||modelMenuList==null||modelSearch==null)return;
+        for(int i=0;i<modelTierChips.size();i++)styleMenuChip(modelTierChips.get(i),ModelTierFilter.MenuTier.values()[i]==modelMenuTier);
+        modelMenuRefresh.setEnabled(providerKeySaved&&!catalogRequests.busy());
+        final RouterProvider provider=activeProvider;
+        final HashSet<String> free=new HashSet<>(routFreeModels);
+        final String selected=getPreferences(0).getString(provider.modelPref(),"");
+        List<String> previous=visibleMenuModels;
+        visibleMenuModels=ModelTierFilter.search(modelCatalog,provider,free,modelMenuTier,modelSearch.getText().toString());
+        modelMenuStatus.setText(catalogRequests.busy()?"Загрузка моделей…":!modelCatalogLoaded?"Список недоступен · обновите":visibleMenuModels.isEmpty()?"Нет подходящих моделей":"Моделей: "+visibleMenuModels.size());
+        int first=modelMenuList.getFirstVisiblePosition();
+        View firstRow=modelMenuList.getChildAt(0);int top=firstRow==null?0:firstRow.getTop();
+        modelMenuList.setAdapter(new ArrayAdapter<String>(this,android.R.layout.simple_list_item_1,visibleMenuModels){
+            @Override public View getView(int position,View convertView,android.view.ViewGroup parent){
+                String model=getItem(position);
+                return menuChoice(model,provider.isFree(model,free)?"Бесплатная":"Платная",model.equals(selected));
+            }
+        });
+        if(previous.equals(visibleMenuModels))modelMenuList.setSelectionFromTop(first,top);
+        else if(modelSearch.length()==0){
+            int index=visibleMenuModels.indexOf(selected);if(index>=0)modelMenuList.setSelection(index);
+        }
+    }
+    private void chooseComposerEffort(){
+        if(!beginComposerMenu(ComposerMenu.EFFORT,"Уровень размышления"))return;
+        LinearLayout rows=menuScroll();
+        String[] descriptions={"Настройка по умолчанию у модели","Запрос без расширенного размышления","Быстрый анализ","Баланс скорости и глубины","Более подробное размышление"};
+        for(ChatEffort effort:ChatEffort.values()){
+            appendMenuChoice(rows,effort.label,descriptions[effort.ordinal()],reasoningEffort==effort,()->{
+                reasoningEffort=effort;getPreferences(0).edit().putString("chat_reasoning_effort",effort.id).apply();closeComposerMenu();
+            });
+        }
+        TextView help=label("Зависит от модели: некоторые поддерживают только включение и выключение размышлений.",11,0xffb0bfd8);
+        help.setPadding(dp(6),dp(10),dp(6),dp(6));rows.addView(help);
     }
     private void renderHome(){
         homeProjects.removeAllViews();
@@ -404,48 +669,107 @@ public final class MainActivity extends Activity {
             Button renameProject=action("Переименовать проект");
             renameProject.setContentDescription("Переименовать проект "+project.name);card.addView(renameProject);homeActions.add(renameProject);
             renameProject.setOnClickListener(v->{if(!chatBusy)askName("Переименовать проект",project.name,"Сохранить",name->{catalog.renameProject(project.id,name);renderHome();});});
-            for(ChatCatalog.Item chat:catalog.chats(project.id)){
-                String displayName=ChatTitle.display(chat.name);
-                Button open=action(displayName+"  ›");open.setGravity(android.view.Gravity.CENTER_VERTICAL|android.view.Gravity.START);
-                open.setContentDescription("Открыть чат "+displayName+", проект "+project.name);
-                LinearLayout chatRow=new LinearLayout(this);chatRow.setGravity(android.view.Gravity.CENTER_VERTICAL);
-                chatRow.addView(open,new LinearLayout.LayoutParams(0,-2,1));homeActions.add(open);
-                Button rename=action("⋯");rename.setContentDescription("Переименовать чат "+displayName);
-                LinearLayout.LayoutParams menuParams=new LinearLayout.LayoutParams(dp(48),-2);menuParams.leftMargin=dp(6);chatRow.addView(rename,menuParams);homeActions.add(rename);card.addView(chatRow);
-                rename.setOnClickListener(v->{if(!chatBusy)askName("Переименовать чат",chat.name,"Сохранить",name->{catalog.renameChat(chat.id,name);renderHome();});});
-                open.setOnClickListener(v->{
-                    if(chatBusy)return;
-                    rememberDraft();
-                    catalog.selectProject(project.id);catalog.selectChat(chat.id);
-                    restoreDraft();
-                    showSelectedChat();
-                });
-            }
+            for(ChatCatalog.Item chat:catalog.chats(project.id))addChatRow(card,project,chat);
+            if(catalog.chats(project.id).isEmpty())card.addView(label("Нет активных чатов",13,0xffa5b4cf));
             Button add=action("+ Новый чат");add.setContentDescription("Создать чат в проекте "+project.name);
             card.addView(add);homeActions.add(add);
             add.setOnClickListener(v->{if(!chatBusy){
                 rememberDraft();catalog.addChat(project.id);restoreDraft();showSelectedChat();
             }});
+            List<ChatCatalog.Item> archived=catalog.archivedChats(project.id);
+            if(!archived.isEmpty()){
+                boolean expanded=expandedArchives.contains(project.id);
+                Button archive=action("Архив ("+archived.size()+") "+(expanded?"▴":"▾"));
+                archive.setContentDescription((expanded?"Свернуть":"Открыть")+" архив проекта "+project.name);
+                card.addView(archive);homeActions.add(archive);
+                archive.setOnClickListener(v->{if(chatBusy)return;if(!expandedArchives.add(project.id))expandedArchives.remove(project.id);renderHome();});
+                if(expanded)for(ChatCatalog.Item chat:archived)addChatRow(card,project,chat);
+            }
             styleSection(card);stylePrimaryButton(add);
         }
         if(hiveProjects!=null)hiveProjects.setText("Локальные проекты: "+catalog.projects().size());
         updateHomeAvailability();
+    }
+    private void addChatRow(LinearLayout card,ChatCatalog.Item project,ChatCatalog.Item chat){
+        String displayName=ChatTitle.display(chat.name);
+        String draftLabel=chatDrafts.hasDraft(chat.id)?" · Черновик":"";
+        Button open=action(displayName+draftLabel+(chat.archived?"":"  ›"));
+        open.setGravity(android.view.Gravity.CENTER_VERTICAL|android.view.Gravity.START);
+        open.setContentDescription((chat.archived?"Архивный чат ":"Открыть чат ")+displayName+draftLabel+", проект "+project.name);
+        LinearLayout row=new LinearLayout(this);row.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        row.addView(open,new LinearLayout.LayoutParams(0,-2,1));homeActions.add(open);
+        Button menu=action("⋯");menu.setContentDescription("Действия с чатом "+displayName);
+        LinearLayout.LayoutParams params=new LinearLayout.LayoutParams(dp(48),-2);params.leftMargin=dp(6);
+        row.addView(menu,params);homeActions.add(menu);card.addView(row);
+        menu.setOnClickListener(v->showChatMenu(menu,chat));
+        open.setOnLongClickListener(v->{showChatMenu(open,chat);return true;});
+        row.setOnLongClickListener(v->{showChatMenu(open,chat);return true;});
+        open.setOnClickListener(v->{
+            if(chatBusy)return;
+            if(chat.archived){showChatMenu(open,chat);return;}
+            rememberDraft();catalog.selectProject(project.id);catalog.selectChat(chat.id);restoreDraft();showSelectedChat();
+        });
+    }
+    private void showChatMenu(View anchor,ChatCatalog.Item chat){
+        if(chatBusy)return;
+        PopupMenu menu=new PopupMenu(this,anchor);
+        menu.getMenu().add(0,1,0,"Переименовать");
+        menu.getMenu().add(0,2,1,chat.archived?"Восстановить из архива":"Архивировать");
+        menu.getMenu().add(0,3,2,"Удалить");
+        menu.setOnMenuItemClickListener(item->{
+            if(chatBusy)return true;
+            switch(item.getItemId()){
+                case 1:
+                    askName("Переименовать чат",chat.name,"Сохранить",name->{catalog.renameChat(chat.id,name);renderHome();});return true;
+                case 2:
+                    rememberDraft();catalog.setArchived(chat.id,!chat.archived);restoreDraft();renderHome();
+                    Toast.makeText(this,chat.archived?"Чат восстановлен":"Чат перемещён в архив",Toast.LENGTH_SHORT).show();return true;
+                case 3: confirmDeleteChat(chat);return true;
+                default: return false;
+            }
+        });
+        menu.show();
+    }
+    private void confirmDeleteChat(ChatCatalog.Item chat){
+        if(chatBusy)return;
+        new android.app.AlertDialog.Builder(this).setTitle("Удалить чат?")
+            .setMessage("«"+ChatTitle.display(chat.name)+"» и его история будут удалены. Восстановить чат не получится.")
+            .setNegativeButton("Отмена",null).setPositiveButton("Удалить",(dialog,which)->deleteChat(chat)).show();
+    }
+    private void deleteChat(ChatCatalog.Item chat){
+        if(chatBusy)return;
+        rememberDraft();setChatBusy(true);
+        new Thread(()->{
+            String result;
+            try{result=NativeBridge.deleteChat(getFilesDir().getAbsolutePath(),chat.id);}catch(Exception|LinkageError e){result=null;}
+            final boolean deleted="OK".equals(result);
+            runOnUiThread(()->{
+                if(isDestroyed())return;
+                if(deleted){
+                    catalog.removeChat(chat.id);chatDrafts.put(chat.id,"");restoreDraft();
+                    Toast.makeText(this,"Чат удалён",Toast.LENGTH_SHORT).show();
+                }else Toast.makeText(this,"Не удалось удалить чат. Повторите попытку.",Toast.LENGTH_LONG).show();
+                setChatBusy(false);renderHome();
+            });
+        }).start();
     }
     private void updateHomeAvailability(){
         for(Button button:homeActions)button.setEnabled(!chatBusy);
         homeBusyState.setVisibility(chatBusy?View.VISIBLE:View.GONE);
     }
     private void showHome(){
+        closeComposerMenu();
         if(!sendQueue.isEmpty())return;
         if(chatPane.getVisibility()==View.VISIBLE){
+            rememberDraft();
             android.view.inputmethod.InputMethodManager keyboard=(android.view.inputmethod.InputMethodManager)getSystemService(INPUT_METHOD_SERVICE);
             if(keyboard!=null)keyboard.hideSoftInputFromWindow(composer.getWindowToken(),0);
             composer.clearFocus();
         }
-        chatPane.setVisibility(View.GONE);homeScroll.setVisibility(View.VISIBLE);homeScroll.requestFocus();renderHome();
+        chatPane.setVisibility(View.GONE);homeScroll.setVisibility(View.VISIBLE);homeScroll.requestFocus();updateChatChrome();renderHome();
     }
     private void showSelectedChat(){
-        homeScroll.setVisibility(View.GONE);chatPane.setVisibility(View.VISIBLE);chatPane.requestFocus();refreshChat();
+        homeScroll.setVisibility(View.GONE);chatPane.setVisibility(View.VISIBLE);chatPane.requestFocus();updateChatChrome();refreshChat();
     }
     private void updateChatTitles(){
         projectTitle.setText(catalog.projectName());chatTitle.setText(catalog.chatName());
@@ -503,8 +827,9 @@ public final class MainActivity extends Activity {
         if(model.trim().isEmpty()||!ProviderSecret.isSaved(this,route)){
             composer.setError("Выберите модель и сохраните ключ в настройках");return;
         }
-        ChatSendQueue.Item item=new ChatSendQueue.Item(catalog.chatId(),route,model,prompt);
+        ChatSendQueue.Item item=new ChatSendQueue.Item(catalog.chatId(),route,model,prompt,reasoningEffort);
         if(!sendQueue.offer(item))return;
+        closeComposerMenu();
         if(emptyChat!=null){messages.removeView(emptyChat);emptyChat=null;}
         TextView bubble=addBubble(messages,prompt,true);pendingBubbles.put(item,bubble);
         setPendingLabel(item,"В очереди");
@@ -517,7 +842,7 @@ public final class MainActivity extends Activity {
         setPendingLabel(item,"Ожидает ответа");updateQueueUi();
         new Thread(()->{
             String reply;
-            try{reply=NativeBridge.chat(ProviderSecret.load(this,item.provider),item.model,item.prompt,getFilesDir().getAbsolutePath(),item.turnId,item.chatId,item.provider.id);}
+            try{reply=NativeBridge.chat(ProviderSecret.load(this,item.provider),item.model,item.prompt,getFilesDir().getAbsolutePath(),item.turnId,item.chatId,item.provider.id,item.effort.id);}
             catch(Exception|LinkageError e){reply=null;}
             final String result=reply;
             runOnUiThread(()->{
@@ -629,11 +954,12 @@ public final class MainActivity extends Activity {
         GradientDrawable bg=user?gradient(new int[]{0xff294c68,0xff403c75},0xff6986b4,18):glass();bubble.setBackground(bg);
         LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-2,-2);lp.gravity=user?android.view.Gravity.END:android.view.Gravity.START;lp.topMargin=dp(10);lp.leftMargin=user?dp(30):0;lp.rightMargin=user?0:dp(12);parent.addView(bubble,index,lp);return bubble;
     }
-    private void selectPage(int index){if(currentPage==0||index==0)showHome();currentPage=Math.max(0,Math.min(index,screens.size()-1));for(int i=0;i<screens.size();i++){screens.get(i).setVisibility(i==currentPage?View.VISIBLE:View.GONE);tabs.get(i).setTextColor(i==currentPage?0xffecf4ff:0xffa5b4cf);tabs.get(i).setSelected(i==currentPage);tabs.get(i).setBackground(i==currentPage?accent():null);}}
+    private void selectPage(int index){if(currentPage==0||index==0)showHome();currentPage=Math.max(0,Math.min(index,screens.size()-1));for(int i=0;i<screens.size();i++){screens.get(i).setVisibility(i==currentPage?View.VISIBLE:View.GONE);tabs.get(i).setTextColor(i==currentPage?0xffecf4ff:0xffa5b4cf);tabs.get(i).setSelected(i==currentPage);tabs.get(i).setBackground(i==currentPage?accent():null);}updateChatChrome();}
     @Override protected void onResume(){
         super.onResume();coreMonitoring=true;ensureCore();
     }
     @Override protected void onPause(){
+        rememberDraft();
         coreMonitoring=false;coreHandler.removeCallbacks(coreCheck);super.onPause();
     }
     private void ensureCore(){
@@ -661,108 +987,160 @@ public final class MainActivity extends Activity {
         moduleRows.removeAllViews();moduleCard("Ядро",state==1?"Работает":state==0?"Остановлено":"Нет статуса",state==1);moduleCard("SQLite",CoreReport.storage(report),report!=null&&report.contains("Rust / SQLite: OK"));moduleCard("Улей",CoreReport.hive(report),report!=null&&report.contains("Hive: storage ready"));
     }
     private void moduleCard(String title,String value,boolean ready){LinearLayout card=section(moduleRows,title,title.equals("SQLite")?7:title.equals("Ядро")?8:1);TextView status=label("● "+value,14,ready?0xff80dfb4:0xffa5b4cf);card.addView(status);styleSection(card);}
-    private void checkUpdates() {
-        check.setEnabled(false); download.setEnabled(false); asset = null; readyApk = null; download.setText("Скачать APK");
-        status.setText("Проверка GitHub…");
-        new Thread(() -> {
-            String message; String candidate=null; long size=0; String digest="";
-            try {
-                JSONObject metadata;
-                try {
-                    metadata=new JSONObject(readText(REPO+"android-latest/latest.json",false));
-                } catch(Exception directError) {
-                    JSONObject release=new JSONObject(readText("https://api.github.com/repos/rkfsociety/EvoHime/releases/tags/android-latest",true));
-                    if(release.optBoolean("draft") || release.optBoolean("prerelease")) throw new IOException("Unpublished release");
-                    String v=release.getString("name").replace("EvoHime Android ","");
-                    JSONArray assets=release.getJSONArray("assets");
-                    metadata=new JSONObject().put("version",v);
-                    for(int i=0;i<assets.length();i++) {
-                        JSONObject asset=assets.getJSONObject(i);
-                        if(asset.optString("name").equals("EvoHime-Android.apk")) {
-                            metadata.put("size",asset.getLong("size")); metadata.put("digest",asset.getString("digest")); break;
-                        }
-                    }
+    private AndroidUpdate readUpdateMetadata() throws Exception {
+        try {
+            JSONObject release=new JSONObject(readText(RELEASE_API,true));
+            if(release.optBoolean("draft")||release.optBoolean("prerelease"))throw new IOException("Релиз не опубликован");
+            String title=release.getString("name");
+            String prefix="EvoHime Android ";
+            if(!title.startsWith(prefix))throw new IOException("Неизвестная версия релиза");
+            String v=title.substring(prefix.length());
+            JSONArray assets=release.getJSONArray("assets");
+            for(int i=0;i<assets.length();i++){
+                JSONObject item=assets.getJSONObject(i);
+                if("EvoHime-Android.apk".equals(item.optString("name"))){
+                    return new AndroidUpdate(v,item.getLong("size"),item.getString("digest"),item.getLong("id"));
                 }
-                String v=metadata.getString("version");
-                if(!v.matches("[0-9]+\\.[0-9]+\\.[0-9]+")) throw new IOException("Invalid update version");
-                if(version(v)>version(BuildConfig.VERSION_NAME)) {
-                    size=metadata.getLong("size"); digest=metadata.getString("digest");
-                    if(size<=0 || size>536870912L || !digest.matches("sha256:[0-9a-fA-F]{64}")) throw new IOException("Invalid update metadata");
-                    candidate=REPO+"android-latest/EvoHime-Android.apk";
-                    message="Доступно обновление: "+v;
-                } else message="Обновлений нет";
-            } catch(Exception e) { candidate=null; message="Ошибка проверки: "+e.getMessage(); }
-            final String result=message, link=candidate, hash=digest; final long bytes=size;
-            runOnUiThread(() -> { if(isFinishing() || isDestroyed()) return; asset=link; assetSize=bytes; assetDigest=hash; status.setText(result+"\nУстановлено: "+BuildConfig.VERSION_NAME); check.setEnabled(true); download.setEnabled(link!=null); });
+            }
+            throw new IOException("APK ещё не опубликован");
+        }catch(Exception apiError){
+            // Public API can be rate-limited; keep the existing metadata fallback.
+            JSONObject metadata=new JSONObject(readText(REPO+"android-latest/latest.json",false));
+            return new AndroidUpdate(metadata.getString("version"),metadata.getLong("size"),metadata.getString("digest"),0);
+        }
+    }
+    private void checkUpdates() {
+        if(busy)return;
+        busy=true;check.setEnabled(false);download.setEnabled(false);asset=null;readyApk=null;download.setText("Скачать APK");
+        status.setText("Проверка GitHub…");
+        new Thread(()->{
+            AndroidUpdate candidate=null;String message;
+            try{
+                AndroidUpdate metadata=readUpdateMetadata();
+                if(metadata.isNewerThan(BuildConfig.VERSION_NAME)){
+                    candidate=metadata;message="Доступно обновление: "+metadata.version;
+                }else message="Обновлений нет";
+            }catch(Exception e){message="Ошибка проверки: "+e.getMessage();}
+            final AndroidUpdate result=candidate;final String text=message;
+            runOnUiThread(()->{
+                if(isFinishing()||isDestroyed())return;
+                busy=false;asset=result;status.setText(text+"\nУстановлено: "+BuildConfig.VERSION_NAME);
+                check.setEnabled(true);download.setEnabled(result!=null);
+            });
         }).start();
     }
-    private String readText(String address, boolean api) throws Exception {
+    private HttpURLConnection updateConnection(String address,boolean api,boolean binary) throws IOException {
+        HttpURLConnection conn=(HttpURLConnection)new URL(address).openConnection();
+        conn.setConnectTimeout(binary?20000:12000);conn.setReadTimeout(binary?30000:15000);
+        conn.setUseCaches(false);
+        conn.setRequestProperty("Cache-Control","no-cache, no-store, max-age=0");
+        conn.setRequestProperty("Pragma","no-cache");
+        conn.setRequestProperty("User-Agent","EvoHime-Android/"+BuildConfig.VERSION_NAME);
+        conn.setRequestProperty("Accept",binary?"application/octet-stream":api?"application/vnd.github+json":"application/json");
+        if(api)conn.setRequestProperty("X-GitHub-Api-Version","2022-11-28");
+        if(binary)conn.setRequestProperty("Accept-Encoding","identity");
+        return conn;
+    }
+    private String readText(String address,boolean api) throws Exception {
         IOException last=null;
-        for(int attempt=0;attempt<3;attempt++) {
-            HttpURLConnection conn=(HttpURLConnection)new URL(address).openConnection();
-            try {
-                conn.setConnectTimeout(12000); conn.setReadTimeout(15000);
-                conn.setRequestProperty("User-Agent","EvoHime-Android/"+BuildConfig.VERSION_NAME);
-                conn.setRequestProperty("Accept",api?"application/vnd.github+json":"application/json");
-                if(api) conn.setRequestProperty("X-GitHub-Api-Version","2022-11-28");
+        for(int attempt=0;attempt<3;attempt++){
+            HttpURLConnection conn=updateConnection(AndroidUpdate.freshUrl(address,System.nanoTime()),api,false);
+            try{
                 int code=conn.getResponseCode();
-                if(code!=200) {
-                    IOException error=new IOException("HTTP "+code+" ("+new URL(address).getHost()+")");
-                    if(code==404 || code==401 || code==403) throw error;
-                    throw error;
-                }
-                try(InputStream in=conn.getInputStream(); ByteArrayOutputStream out=new ByteArrayOutputStream()) {
-                    byte[] buf=new byte[8192]; int n;
-                    while((n=in.read(buf))!=-1) {if(out.size()+n>16000000) throw new IOException("Response too large"); out.write(buf,0,n);}
+                if(code!=200)throw new IOException("HTTP "+code+" ("+new URL(address).getHost()+")");
+                try(InputStream in=conn.getInputStream();ByteArrayOutputStream out=new ByteArrayOutputStream()){
+                    byte[] buf=new byte[8192];int n;
+                    while((n=in.read(buf))!=-1){if(out.size()+n>16000000)throw new IOException("Response too large");out.write(buf,0,n);}
                     return out.toString(StandardCharsets.UTF_8.name());
                 }
-            } catch(IOException e) {last=e; if(e.getMessage()!=null && e.getMessage().matches("HTTP (401|403|404).*")) break;}
-            finally {conn.disconnect();}
-            if(attempt<2) Thread.sleep(1000L*(attempt+1));
+            }catch(IOException e){last=e;if(e.getMessage()!=null&&e.getMessage().matches("HTTP (401|403|404).*"))break;}
+            finally{conn.disconnect();}
+            if(attempt<2)Thread.sleep(1000L*(attempt+1));
         }
         throw last==null?new IOException("Network error"):last;
     }
+    private void downloadVerifiedApk(AndroidUpdate candidate,File file,int attempt) throws Exception {
+        boolean api=attempt==1&&candidate.assetId>0;
+        String link=api?candidate.apiUrl():candidate.downloadUrl();
+        HttpURLConnection conn=updateConnection(AndroidUpdate.freshUrl(link,System.nanoTime()),api,true);
+        java.security.MessageDigest sha=java.security.MessageDigest.getInstance("SHA-256");
+        long total=0;int last=-1;
+        try{
+            int code=conn.getResponseCode();
+            if(code!=200)throw new IOException("HTTP "+code);
+            long length=conn.getContentLengthLong();
+            if(length>=0&&length!=candidate.size)throw new IOException("Размер APK не совпадает с метаданными");
+            try(InputStream in=conn.getInputStream();FileOutputStream out=new FileOutputStream(file)){
+                byte[] buf=new byte[65536];int n;
+                while((n=in.read(buf))!=-1){
+                    total+=n;
+                    if(total>candidate.size)throw new IOException("Размер APK не совпадает с метаданными");
+                    out.write(buf,0,n);sha.update(buf,0,n);
+                    int pct=(int)(total*100/candidate.size);
+                    if(pct!=last){last=pct;runOnUiThread(()->{
+                        if(!isDestroyed()){progress.setProgress(pct);status.setText("Загрузка APK: "+pct+"%");}
+                    });}
+                }
+            }
+        }finally{conn.disconnect();}
+        StringBuilder hex=new StringBuilder();for(byte b:sha.digest())hex.append(String.format(java.util.Locale.ROOT,"%02x",b&255));
+        candidate.verifyDownload(total,hex.toString());
+        verifyApk(file,candidate.version);
+    }
     private void fetchApk() {
-        if (busy) return;
-        busy=true; check.setEnabled(false); download.setEnabled(false);
-        progress.setVisibility(View.VISIBLE); progress.setProgress(0);
-        status.setText("Загрузка APK…");
-        final String link=asset, digest=assetDigest; final long expected=assetSize;
-        new Thread(() -> {
-            File file=new File(getCacheDir(),"update.apk");
-            try {
-                if(expected<=0 || expected>536870912L) throw new IOException("Invalid APK size");
-                java.security.MessageDigest sha=java.security.MessageDigest.getInstance("SHA-256");
-                HttpURLConnection c=(HttpURLConnection)new URL(link).openConnection();
-                c.setConnectTimeout(20000); c.setReadTimeout(30000);
-                long total=0; int last=-1;
-                try(InputStream in=c.getInputStream(); FileOutputStream out=new FileOutputStream(file)) {
-                    byte[] buf=new byte[65536]; int n;
-                    while((n=in.read(buf))!=-1) {
-                        total+=n; if(total>expected) throw new IOException("APK size mismatch");
-                        out.write(buf,0,n); sha.update(buf,0,n);
-                        int pct=(int)(total*100/expected);
-                        if(pct!=last) { last=pct; runOnUiThread(()->{progress.setProgress(pct); status.setText("Загрузка APK: "+pct+"%");}); }
+        if(busy)return;
+        busy=true;check.setEnabled(false);download.setEnabled(false);readyApk=null;
+        progress.setVisibility(View.VISIBLE);progress.setProgress(0);status.setText("Проверка актуального релиза…");
+        new Thread(()->{
+            File file=null;AndroidUpdate candidate=null;Exception last=null;
+            for(int attempt=0;attempt<3;attempt++){
+                try{
+                    // Always refresh metadata; the permanent release can change after the check.
+                    candidate=readUpdateMetadata();
+                    if(!candidate.isNewerThan(BuildConfig.VERSION_NAME)){
+                        runOnUiThread(()->{if(isDestroyed())return;busy=false;asset=null;progress.setVisibility(View.GONE);
+                            status.setText("Обновлений нет");check.setEnabled(true);download.setEnabled(false);});
+                        return;
                     }
-                } finally { c.disconnect(); }
-                if(total!=expected) throw new IOException("APK size mismatch");
-                StringBuilder hex=new StringBuilder(); for(byte b:sha.digest()) hex.append(String.format(java.util.Locale.ROOT,"%02x",b & 255));
-                if(digest.startsWith("sha256:") && !digest.substring(7).equalsIgnoreCase(hex.toString())) throw new IOException("SHA-256 mismatch");
-                verifyApk(file);
-                runOnUiThread(()->{if(isDestroyed()) return; busy=false; readyApk=file; progress.setVisibility(View.GONE); status.setText("APK проверен. Готов к установке."); download.setText("Установить обновление"); download.setEnabled(true); check.setEnabled(true); installReady();});
-            } catch(Exception e) {
-                file.delete();
-                runOnUiThread(()->{if(isDestroyed()) return; busy=false; progress.setVisibility(View.GONE); status.setText("Ошибка загрузки: "+e.getMessage()); check.setEnabled(true); download.setEnabled(true);});
+                    final int number=attempt+1;
+                    runOnUiThread(()->{if(!isDestroyed()){progress.setProgress(0);status.setText("Загрузка APK · попытка "+number+" из 3");}});
+                    file=File.createTempFile("update-",".apk",getCacheDir());
+                    downloadVerifiedApk(candidate,file,attempt);
+                    last=null;break;
+                }catch(Exception e){
+                    last=e;if(file!=null)file.delete();file=null;
+                    if(attempt<2){
+                        runOnUiThread(()->{if(!isDestroyed())status.setText("Релиз изменился или загрузка прервалась. Обновляю данные…");});
+                        try{Thread.sleep(1000L*(attempt+1));}catch(InterruptedException interrupted){Thread.currentThread().interrupt();break;}
+                    }
+                }
+            }
+            if(last==null&&file!=null){
+                final File verified=file;final AndroidUpdate metadata=candidate;
+                runOnUiThread(()->{
+                    if(isDestroyed()){verified.delete();return;}
+                    busy=false;asset=metadata;readyApk=verified;progress.setVisibility(View.GONE);
+                    status.setText("APK проверен. Готов к установке.");download.setText("Установить обновление");
+                    download.setEnabled(true);check.setEnabled(true);installReady();
+                });
+            }else{
+                final String error=last==null?"Загрузка прервана":last.getMessage();
+                runOnUiThread(()->{
+                    if(isDestroyed())return;busy=false;progress.setVisibility(View.GONE);
+                    status.setText("Не удалось загрузить обновление: "+error+"\nНажмите «Проверить обновления» или повторите загрузку.");
+                    check.setEnabled(true);download.setEnabled(asset!=null);
+                });
             }
         }).start();
     }
-    private void verifyApk(File file) throws Exception {
+    private void verifyApk(File file,String expectedVersion) throws Exception {
         android.content.pm.PackageManager pm=getPackageManager();
         int flags=android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES;
         android.content.pm.PackageInfo incoming=pm.getPackageArchiveInfo(file.getAbsolutePath(),flags);
         android.content.pm.PackageInfo installed=pm.getPackageInfo(getPackageName(),flags);
-        if(incoming==null || !getPackageName().equals(incoming.packageName) || incoming.getLongVersionCode()<=installed.getLongVersionCode()) throw new IOException("Invalid package or version");
-        if(incoming.signingInfo==null || installed.signingInfo==null || !java.util.Arrays.equals(incoming.signingInfo.getApkContentsSigners(),installed.signingInfo.getApkContentsSigners())) throw new IOException("APK signature mismatch");
+        if(incoming==null||!getPackageName().equals(incoming.packageName)||incoming.getLongVersionCode()<=installed.getLongVersionCode()
+                ||!expectedVersion.equals(incoming.versionName))throw new IOException("Пакет или версия APK не совпадает");
+        if(incoming.signingInfo==null||installed.signingInfo==null||!java.util.Arrays.equals(incoming.signingInfo.getApkContentsSigners(),installed.signingInfo.getApkContentsSigners()))throw new IOException("Подпись APK не совпадает");
     }
     private void installReady() {
         if(readyApk==null || busy) return;
@@ -773,11 +1151,20 @@ public final class MainActivity extends Activity {
         }
         busy=true; download.setEnabled(false); check.setEnabled(false);
         final File file=readyApk;
+        final AndroidUpdate metadata=asset;
         new Thread(()->{
             android.content.pm.PackageInstaller installer=getPackageManager().getPackageInstaller();
             int id=-1;
             try {
-                verifyApk(file);
+                if(metadata==null)throw new IOException("Метаданные обновления недоступны");
+                java.security.MessageDigest sha=java.security.MessageDigest.getInstance("SHA-256");
+                try(InputStream in=new FileInputStream(file)){
+                    byte[] buffer=new byte[65536];int n;
+                    while((n=in.read(buffer))!=-1)sha.update(buffer,0,n);
+                }
+                StringBuilder hex=new StringBuilder();for(byte b:sha.digest())hex.append(String.format(java.util.Locale.ROOT,"%02x",b&255));
+                metadata.verifyDownload(file.length(),hex.toString());
+                verifyApk(file,metadata.version);
                 android.content.pm.PackageInstaller.SessionParams params=new android.content.pm.PackageInstaller.SessionParams(android.content.pm.PackageInstaller.SessionParams.MODE_FULL_INSTALL);
                 params.setAppPackageName(getPackageName()); params.setSize(file.length());
                 if(android.os.Build.VERSION.SDK_INT>=31) params.setRequireUserAction(android.content.pm.PackageInstaller.SessionParams.USER_ACTION_REQUIRED);
@@ -796,12 +1183,5 @@ public final class MainActivity extends Activity {
                 runOnUiThread(()->{busy=false; status.setText("Ошибка установки: "+e.getMessage()); check.setEnabled(true); download.setEnabled(true);});
             }
         }).start();
-    }
-    private static long version(String s) {
-        String[] parts=s.split("\\.");
-        if(parts.length!=3) throw new IllegalArgumentException("version");
-        long a=Long.parseLong(parts[0]), b=Long.parseLong(parts[1]), c=Long.parseLong(parts[2]);
-        if(a>999999 || b>999 || c>999 || a<0 || b<0 || c<0) throw new IllegalArgumentException("version");
-        return a*1000000+b*1000+c;
     }
 }

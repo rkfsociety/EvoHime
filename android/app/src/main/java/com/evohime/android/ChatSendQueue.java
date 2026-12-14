@@ -9,8 +9,9 @@ final class ChatSendQueue {
     static final class Item {
         final String chatId,model,prompt,turnId=UUID.randomUUID().toString();
         final RouterProvider provider;
-        Item(String chatId,RouterProvider provider,String model,String prompt){
-            this.chatId=chatId;this.provider=provider;this.model=model;this.prompt=prompt;
+        final ChatEffort effort;
+        Item(String chatId,RouterProvider provider,String model,String prompt,ChatEffort effort){
+            this.chatId=chatId;this.provider=provider;this.model=model;this.prompt=prompt;this.effort=effort;
         }
     }
     private final ArrayDeque<Item> items=new ArrayDeque<>();

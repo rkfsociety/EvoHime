@@ -46,4 +46,22 @@ public final class ModelTierFilterTest {
                 "API-ключ не сохранён. Введите его и нажмите «Сохранить ключ».",
                 ProviderKeyStatus.label(false, false));
     }
+    @Test
+    public void composerSearchPreservesProviderIdsAndSupportsAllTiers() {
+        java.util.List<String> ids=Arrays.asList("vendor/Alpha:free","vendor/alpha-pro","other:free");
+        assertEquals(Collections.singletonList("vendor/Alpha:free"),
+                ModelTierFilter.search(ids,RouterProvider.LITEROUTER,Collections.emptySet(),ModelTierFilter.MenuTier.FREE," ALPHA "));
+        assertEquals(Arrays.asList("vendor/Alpha:free","vendor/alpha-pro"),
+                ModelTierFilter.search(ids,RouterProvider.LITEROUTER,Collections.emptySet(),ModelTierFilter.MenuTier.ALL,"alpha"));
+        assertTrue(ModelTierFilter.search(ids,RouterProvider.LITEROUTER,Collections.emptySet(),ModelTierFilter.MenuTier.ALL,"missing").isEmpty());
+    }
+    @Test
+    public void composerRoutMyFilterUsesProviderMetadataRatherThanSuffix() {
+        java.util.List<String> ids=Arrays.asList("free-by-metadata","paid:free");
+        java.util.Set<String> free=Collections.singleton("free-by-metadata");
+        assertEquals(Collections.singletonList("free-by-metadata"),
+                ModelTierFilter.search(ids,RouterProvider.ROUTMY,free,ModelTierFilter.MenuTier.FREE,""));
+        assertEquals(Collections.singletonList("paid:free"),
+                ModelTierFilter.search(ids,RouterProvider.ROUTMY,free,ModelTierFilter.MenuTier.PAID,""));
+    }
 }
