@@ -21,3 +21,5 @@ The Android chat uses the Android system trust store through rustls-platform-ver
 0.0.30 adds project and conversation renaming without changing IDs or Rust history. Unsent drafts are isolated by conversation ID in activity memory while navigating the catalog; they are not persisted to disk and do not survive activity recreation.
 
 0.0.31 refreshes the native Android shell with shared gradient surfaces, vector section icons, primary/secondary button hierarchy, clearer status and navigation, and themed model selectors. The background uses cached gradient shaders rather than live blur. No chat, credential storage, or Core lifecycle contracts change.
+
+0.0.32 creates unnamed conversations immediately. After a successful turn, a separate non-persistent request to the same provider and model uses the first user message to generate a title. The result only fills an unnamed catalog entry, never changes manual names or chat IDs, and a failed title request can retry on a subsequent successful turn.

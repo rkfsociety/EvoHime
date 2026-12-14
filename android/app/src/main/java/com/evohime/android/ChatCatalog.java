@@ -29,12 +29,18 @@ final class ChatCatalog {
     ArrayList<Item> chats(){return chats(projectId);}
     ArrayList<Item> chats(String project){ArrayList<Item> items=new ArrayList<>();for(Item item:chats)if(item.project.equals(project))items.add(item);return items;}
     String projectName(){return find(projects,projectId).name;}
-    String chatName(){return find(chats,chatId).name;}
+    String chatName(){return ChatTitle.display(find(chats,chatId).name);}
+    boolean needsTitle(String id){Item item=find(chats,id);return item!=null&&item.name.isEmpty();}
+    boolean applyGeneratedTitle(String id,String generated){
+        if(!needsTitle(id))return false;
+        String title=ChatTitle.clean(generated);if(title.isEmpty())return false;
+        if(!replaceName(chats,id,title))return false;persist();return true;
+    }
     String chatId(){return chatId;}
-    void selectProject(String id){if(find(projects,id)==null)return;projectId=id;ArrayList<Item> items=chats();if(items.isEmpty())addChat("Новый чат");else{chatId=items.get(0).id;persist();}}
+    void selectProject(String id){if(find(projects,id)==null)return;projectId=id;ArrayList<Item> items=chats();if(items.isEmpty())addChat(projectId);else{chatId=items.get(0).id;persist();}}
     void selectChat(String id){Item item=find(chats,id);if(item!=null&&item.project.equals(projectId)){chatId=id;persist();}}
-    void addProject(String name){String id=UUID.randomUUID().toString();projects.add(new Item(id,name,""));projectId=id;addChat("Новый чат");}
-    void addChat(String name){chatId="android-chat-"+UUID.randomUUID();chats.add(new Item(chatId,name,projectId));persist();}
+    void addProject(String name){String id=UUID.randomUUID().toString();projects.add(new Item(id,name,""));projectId=id;addChat(id);}
+    void addChat(String project){if(find(projects,project)==null)return;projectId=project;chatId="android-chat-"+UUID.randomUUID();chats.add(new Item(chatId,"",projectId));persist();}
     private boolean replaceName(ArrayList<Item> items,String id,String name){
         String trimmed=name.trim();if(trimmed.isEmpty()||trimmed.length()>80)return false;
         for(int i=0;i<items.size();i++){Item item=items.get(i);if(item.id.equals(id)){items.set(i,new Item(item.id,trimmed,item.project));return true;}}

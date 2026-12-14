@@ -36,6 +36,8 @@ public final class MainActivity extends Activity {
     private TextView chatStatus;
     private boolean chatBusy;
     private int historyGeneration;
+    private String firstUserPrompt="";
+    private final HashSet<String> titleRequests=new HashSet<>();
     private final java.util.ArrayList<View> screens=new java.util.ArrayList<>();
     private final java.util.ArrayList<TextView> tabs=new java.util.ArrayList<>();
     private Button check, download;
@@ -391,11 +393,12 @@ public final class MainActivity extends Activity {
             renameProject.setContentDescription("Переименовать проект "+project.name);card.addView(renameProject);homeActions.add(renameProject);
             renameProject.setOnClickListener(v->{if(!chatBusy)askName("Переименовать проект",project.name,"Сохранить",name->{catalog.renameProject(project.id,name);renderHome();});});
             for(ChatCatalog.Item chat:catalog.chats(project.id)){
-                Button open=action(chat.name+"  ›");open.setGravity(android.view.Gravity.CENTER_VERTICAL|android.view.Gravity.START);
-                open.setContentDescription("Открыть чат "+chat.name+", проект "+project.name);
+                String displayName=ChatTitle.display(chat.name);
+                Button open=action(displayName+"  ›");open.setGravity(android.view.Gravity.CENTER_VERTICAL|android.view.Gravity.START);
+                open.setContentDescription("Открыть чат "+displayName+", проект "+project.name);
                 LinearLayout chatRow=new LinearLayout(this);chatRow.setGravity(android.view.Gravity.CENTER_VERTICAL);
                 chatRow.addView(open,new LinearLayout.LayoutParams(0,-2,1));homeActions.add(open);
-                Button rename=action("⋯");rename.setContentDescription("Переименовать чат "+chat.name);
+                Button rename=action("⋯");rename.setContentDescription("Переименовать чат "+displayName);
                 LinearLayout.LayoutParams menuParams=new LinearLayout.LayoutParams(dp(48),-2);menuParams.leftMargin=dp(6);chatRow.addView(rename,menuParams);homeActions.add(rename);card.addView(chatRow);
                 rename.setOnClickListener(v->{if(!chatBusy)askName("Переименовать чат",chat.name,"Сохранить",name->{catalog.renameChat(chat.id,name);renderHome();});});
                 open.setOnClickListener(v->{
@@ -408,9 +411,9 @@ public final class MainActivity extends Activity {
             }
             Button add=action("+ Новый чат");add.setContentDescription("Создать чат в проекте "+project.name);
             card.addView(add);homeActions.add(add);
-            add.setOnClickListener(v->{if(!chatBusy)askName("Новый чат",name->{
-                rememberDraft();catalog.selectProject(project.id);catalog.addChat(name);restoreDraft();showSelectedChat();
-            });});
+            add.setOnClickListener(v->{if(!chatBusy){
+                rememberDraft();catalog.addChat(project.id);restoreDraft();showSelectedChat();
+            }});
             styleSection(card);stylePrimaryButton(add);
         }
         if(hiveProjects!=null)hiveProjects.setText("Локальные проекты: "+catalog.projects().size());
@@ -444,16 +447,34 @@ public final class MainActivity extends Activity {
         dialog.setOnShowListener(d->dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{String value=name.getText().toString().trim();if(value.isEmpty()){name.setError("Введите название");return;}if(chatBusy)return;save.accept(value);dialog.dismiss();}));dialog.show();
     }
     private void refreshChat(){
-        updateChatTitles();setChatBusy(true);messages.removeAllViews();chatStatus.setText("Загрузка истории…");final String id=catalog.chatId();final int generation=++historyGeneration;
+        updateChatTitles();firstUserPrompt="";setChatBusy(true);messages.removeAllViews();chatStatus.setText("Загрузка истории…");final String id=catalog.chatId();final int generation=++historyGeneration;
         new Thread(()->{String result;try{result=NativeBridge.history(getFilesDir().getAbsolutePath(),id);}catch(Exception|LinkageError e){result=null;}final String reply=result;
-            runOnUiThread(()->{if(isDestroyed()||generation!=historyGeneration)return;try{if(reply==null||!reply.startsWith("OK\n"))throw new IOException();JSONArray rows=new JSONArray(reply.substring(3));for(int i=0;i<rows.length();i++){JSONObject item=rows.getJSONObject(i);Object body=item.opt("content");if(body instanceof String&&!((String)body).isEmpty())addBubble(messages,(String)body,item.optString("role").equalsIgnoreCase("user"));}if(messages.getChildCount()==0){TextView empty=label("Начните новый разговор с Евой",15,0xffa5b4cf);empty.setGravity(android.view.Gravity.CENTER);empty.setPadding(0,dp(32),0,dp(20));messages.addView(empty);}chatStatus.setText(tlsVerifierReady?"":tlsVerifierError);setChatBusy(false);messageScroll.post(()->messageScroll.fullScroll(View.FOCUS_DOWN));}
+            runOnUiThread(()->{if(isDestroyed()||generation!=historyGeneration)return;try{if(reply==null||!reply.startsWith("OK\n"))throw new IOException();JSONArray rows=new JSONArray(reply.substring(3));for(int i=0;i<rows.length();i++){JSONObject item=rows.getJSONObject(i);Object body=item.opt("content");if(body instanceof String&&!((String)body).isEmpty()){boolean user=item.optString("role").equalsIgnoreCase("user");if(user&&firstUserPrompt.isEmpty())firstUserPrompt=(String)body;addBubble(messages,(String)body,user);}}if(messages.getChildCount()==0){TextView empty=label("Начните новый разговор с Евой",15,0xffa5b4cf);empty.setGravity(android.view.Gravity.CENTER);empty.setPadding(0,dp(32),0,dp(20));messages.addView(empty);}chatStatus.setText(tlsVerifierReady?"":tlsVerifierError);setChatBusy(false);messageScroll.post(()->messageScroll.fullScroll(View.FOCUS_DOWN));}
             catch(Exception e){chatStatus.setText("История недоступна · нажмите для повтора");setChatBusy(false);send.setEnabled(false);}});}).start();
     }
     private void submitChat(){
         String prompt=composer.getText().toString().trim();if(prompt.isEmpty()||chatBusy||!send.isEnabled())return;
         final String id=catalog.chatId();final RouterProvider route=activeProvider;final String model=getPreferences(0).getString(route.modelPref(),"");setChatBusy(true);composer.setEnabled(false);chatStatus.setText("Ева готовит ответ…");
-        new Thread(()->{String result;try{result=NativeBridge.chat(ProviderSecret.load(this,route),model,prompt,getFilesDir().getAbsolutePath(),java.util.UUID.randomUUID().toString(),id,route.id);}catch(Exception|LinkageError e){result=null;}final String reply=result;
-            runOnUiThread(()->{if(isDestroyed())return;composer.setEnabled(true);if(reply!=null&&reply.startsWith("OK\n")){chatDrafts.put(id,"");composer.setText("");refreshChat();}else{chatStatus.setText(reply==null?"Ошибка запроса":reply.replaceFirst("^ERR\\n",""));setChatBusy(false);}});}).start();
+        final String titlePrompt=firstUserPrompt.isEmpty()?prompt:firstUserPrompt;
+        final boolean generateTitle=catalog.needsTitle(id)&&titleRequests.add(id);
+        new Thread(()->{
+            String result,key=null;
+            try{key=ProviderSecret.load(this,route);result=NativeBridge.chat(key,model,prompt,getFilesDir().getAbsolutePath(),java.util.UUID.randomUUID().toString(),id,route.id);}catch(Exception|LinkageError e){result=null;}
+            final String reply=result;
+            final boolean delivered=reply!=null&&reply.startsWith("OK\n");
+            runOnUiThread(()->{if(isDestroyed())return;composer.setEnabled(true);if(delivered){chatDrafts.put(id,"");composer.setText("");refreshChat();}else{if(generateTitle)titleRequests.remove(id);chatStatus.setText(reply==null?"Ошибка запроса":reply.replaceFirst("^ERR\\n",""));setChatBusy(false);}});
+            if(generateTitle&&delivered){
+                String resultTitle;
+                try{resultTitle=NativeBridge.title(key,model,titlePrompt,route.id);}catch(Exception|LinkageError e){resultTitle=null;}
+                final String generated=resultTitle;
+                runOnUiThread(()->{if(isDestroyed())return;titleRequests.remove(id);
+                    if(generated!=null&&generated.startsWith("OK\n")&&catalog.applyGeneratedTitle(id,generated.substring(3))){
+                        if(id.equals(catalog.chatId()))updateChatTitles();
+                        renderHome();
+                    }
+                });
+            }
+        }).start();
     }
     private TextView screen(String title,String eyebrow,String description){
         ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);scroll.setVerticalScrollBarEnabled(false);LinearLayout content=vertical();content.setPadding(0,dp(4),0,dp(12));scroll.addView(content);screens.add(scroll);pages.addView(scroll,new LinearLayout.LayoutParams(-1,-1));
