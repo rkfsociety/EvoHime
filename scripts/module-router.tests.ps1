@@ -137,7 +137,7 @@ if ($dispatchBlock -notmatch 'Resolve-DispatchedRun') { throw 'Router does not r
 if ($dispatchBlock -notmatch 'Get-LatestWorkflowRunId') { throw 'Router does not record the prior workflow run before dispatch.' }
 if ($dispatchBlock -notmatch '\$baselineRunId') { throw 'Router does not select only workflow runs created after dispatch.' }
 $runIdFunction = $dispatchBlock.IndexOf('function Get-LatestWorkflowRunId', [StringComparison]::Ordinal)
-$dispatchLoop = $dispatchBlock.IndexOf('foreach ($module in $selected.Keys)', [StringComparison]::Ordinal)
+$dispatchLoop = $dispatchBlock.IndexOf('foreach ($module in $dispatchOrder)', [StringComparison]::Ordinal)
 if ($runIdFunction -lt 0 -or $dispatchLoop -lt $runIdFunction) { throw 'Router declares workflow lookup functions after dispatch begins.' }
 if ($dispatchBlock -notmatch 'gh run view') { throw 'Router does not wait for dispatched module workflows.' }
 if ($dispatchBlock -notmatch 'conclusion -ne .success') { throw 'Router does not fail when a dispatched module workflow fails.' }

@@ -59,7 +59,7 @@ jobs:
           cache-dependency-path: desktop/evohime-electron/package-lock.json
       - name: Установка Electron-зависимостей без lifecycle scripts
         working-directory: desktop/evohime-electron
-        run: npm ci --ignore-scripts
+        run: npm ci --ignore-scripts --prefer-offline
       - name: Разрешённые установщики зависимостей
         working-directory: desktop/evohime-electron
         run: node scripts/postinstall-allowlist.mjs
@@ -69,10 +69,18 @@ jobs:
       - run: cargo build --locked --release -p evohime-update-agent
       - name: Проверка updater Electron-контуров
         working-directory: desktop/evohime-electron
-        run: npm run check:protocol; npm run typecheck; npm test
+        run: |
+          npm run check:protocol
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run typecheck
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm test
       - name: Сборка updater Electron package
         working-directory: desktop/evohime-electron
-        run: npm run build:updater; npm run package:updater:from-build
+        run: |
+          npm run build:updater
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run package:updater:from-build
       - name: Сборка единого updater package
         shell: pwsh
         run: |
@@ -88,6 +96,7 @@ jobs:
         with:
           name: module-updater
           path: updater.zip
+          compression-level: 0
           if-no-files-found: error
 
   publish:

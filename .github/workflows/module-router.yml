@@ -287,7 +287,10 @@ jobs:
           }
 
           $pending = [System.Collections.Generic.List[object]]::new()
-          foreach ($module in $selected.Keys) {
+          # Queue critical-path modules first; preserve selection for all others.
+          $priority = @('verifier', 'core', 'updater')
+          $dispatchOrder = @($priority | Where-Object { $selected.ContainsKey($_) }) + @($selected.Keys | Where-Object { $_ -notin $priority })
+          foreach ($module in $dispatchOrder) {
             if ($module -eq 'installer' -or $selected[$module] -ne 'true') { continue }
             $workflow = $workflowFiles[$module]
             $item = [PSCustomObject]@{ Module = $module; Workflow = $workflow }
