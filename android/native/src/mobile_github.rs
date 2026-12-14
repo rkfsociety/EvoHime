@@ -184,16 +184,123 @@ pub(super) async fn create_repository(account:&Account,raw:&str)->Result<String,
     let _=head(&selected).await?;
     Ok(json!({"repository":repo,"branch":branch}).to_string())
 }
-pub(super) fn is_tool(name:&str)->bool{matches!(name,"github_account_read"|"github_propose_commit"|"github_list_repositories"|"github_list_branches"|"gh_cli"|"git_cli")}
+pub(super) fn is_tool(name:&str)->bool{matches!(name,"github_account_read"|"github_propose_commit"|"github_list_repositories"|"github_list_branches"|"github_inspect"|"gh_cli"|"git_cli")}
 pub(super) fn specs()->Vec<ToolSpec>{
     vec![
         ToolSpec::function("github_list_repositories","List repositories accessible to the signed-in user; use next_page for additional results.",json!({"type":"object","properties":{"page":{"type":"integer","minimum":1}},"additionalProperties":false})),
         ToolSpec::function("github_list_branches","List accessible branches and their HEADs for a repository. Use next_page for additional results.",json!({"type":"object","properties":{"repository":{"type":"string"},"page":{"type":"integer","minimum":1}},"additionalProperties":false})),
+        ToolSpec::function("github_inspect","Read issue or pull request details, paginated discussions and file changes, or commit details/files. Select repository explicitly or use project default. For issue/pull supply number; for commit supply full SHA. Results are bounded; follow next_page and patch_truncated markers. Read-only.",json!({"type":"object","properties":{"repository":{"type":"string"},"operation":{"type":"string","enum":["issue","issue_comments","pull","pull_comments","pull_reviews","pull_files","commit","commit_files"]},"number":{"type":"integer","minimum":1},"sha":{"type":"string"},"page":{"type":"integer","minimum":1}},"required":["operation"],"additionalProperties":false})),
         ToolSpec::function("gh_cli","Scoped GitHub CLI-style operations: auth status, repo view, issue list, pr list. No shell or arbitrary API calls.",json!({"type":"object","properties":{"repository":{"type":"string"},"branch":{"type":"string"},"command":{"type":"string","enum":["auth status","repo view","issue list","pr list"]}},"required":["command"],"additionalProperties":false})),
         ToolSpec::function("git_cli","Remote Git CLI-style operations: ls-remote, log, show (path), ls-tree (optional path). For commit/push use github_propose_commit, then user review.",json!({"type":"object","properties":{"repository":{"type":"string"},"branch":{"type":"string"},"command":{"type":"string","enum":["ls-remote","log","show","ls-tree"]},"path":{"type":"string"}},"required":["command"],"additionalProperties":false})),
         ToolSpec::function("github_account_read","Read an accessible repository. Specify owner/repo, or omit to use the project default. Omit branch to use its default. Use repo to obtain base_sha.",json!({"type":"object","properties":{"repository":{"type":"string"},"branch":{"type":"string"},"operation":{"type":"string","enum":["repo","directory","file","commits","issues","pulls"]},"path":{"type":"string"}},"required":["operation"],"additionalProperties":false})),
         ToolSpec::function("github_propose_commit","Prepare a review-only commit of up to five complete UTF-8 files. Never publishes. Use base_sha from github_account_read. For deletion set delete=true instead of content.",json!({"type":"object","properties":{"repository":{"type":"string"},"branch":{"type":"string"},"base_sha":{"type":"string"},"message":{"type":"string"},"files":{"type":"array","maxItems":5,"items":{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"},"delete":{"type":"boolean"}},"required":["path"],"additionalProperties":false}}},"required":["base_sha","message","files"],"additionalProperties":false})),
     ]
+}
+const INSPECT_PAGE_SIZE:usize=5;
+fn inspect_route(account:&Account,input:&Value)->Result<Url,&'static str>{
+    let op=string(input,"operation")?;
+    let page=input.get("page").map(|v|v.as_u64().ok_or("github_invalid_page")).transpose()?.unwrap_or(1);
+    if !(1..=1000).contains(&page){return Err("github_invalid_page");}
+    let mut url=match op{
+        "issue"|"issue_comments"|"pull"|"pull_comments"|"pull_reviews"|"pull_files"=>{
+            let number=input["number"].as_u64().filter(|n|*n>0).ok_or("github_invalid_number")?.to_string();
+            let parts=match op{
+                "issue"=>vec!["issues",number.as_str()],
+                "issue_comments"=>vec!["issues",number.as_str(),"comments"],
+                "pull"=>vec!["pulls",number.as_str()],
+                // Pull request conversation comments are issue comments; reviews are separate.
+                "pull_comments"=>vec!["issues",number.as_str(),"comments"],
+                "pull_reviews"=>vec!["pulls",number.as_str(),"reviews"],
+                "pull_files"=>vec!["pulls",number.as_str(),"files"],
+                _=>return Err("github_invalid_operation"),
+            };
+            repo_route(account,&parts)?
+        },
+        "commit"|"commit_files"=>{
+            let commit=string(input,"sha")?;
+            if !sha(commit){return Err("github_invalid_ref");}
+            repo_route(account,&["commits",commit])?
+        },
+        _=>return Err("github_invalid_operation"),
+    };
+    if matches!(op,"issue_comments"|"pull_comments"|"pull_reviews"|"pull_files"|"commit_files"){
+        url.query_pairs_mut().append_pair("per_page",&INSPECT_PAGE_SIZE.to_string()).append_pair("page",&page.to_string());
+    }else if op=="commit"{
+        url.query_pairs_mut().append_pair("per_page","1");
+    }
+    Ok(url)
+}
+fn bounded(value:&Value,key:&str,max:usize)->Value{
+    value[key].as_str().map(|s|json!(net::short(s,max))).unwrap_or(Value::Null)
+}
+fn text_truncated(value:&Value,key:&str,max:usize)->bool{
+    value[key].as_str().is_some_and(|s|s.chars().count()>max)
+}
+fn inspect_file(v:&Value)->Value{
+    json!({"filename":bounded(v,"filename",512),"previous_filename":bounded(v,"previous_filename",512),
+        "status":bounded(v,"status",32),"additions":v["additions"].as_u64(),"deletions":v["deletions"].as_u64(),
+        "patch":bounded(v,"patch",2500),"patch_truncated":text_truncated(v,"patch",2500),
+        "patch_available":v["patch"].is_string()})
+}
+fn inspect_projection(value:&Value,input:&Value)->Result<Value,&'static str>{
+    let op=string(input,"operation")?;
+    let page=input["page"].as_u64().unwrap_or(1);
+    match op{
+        "issue"|"pull"=>{
+            if value["number"].as_u64()!=input["number"].as_u64()||value["number"].as_u64().is_none(){
+                return Err("github_invalid_response");
+            }
+            // The issues endpoint also exposes pull requests, so don't mislabel them.
+            if op=="issue"&&value.get("pull_request").is_some(){return Err("github_use_pull");}
+            let mut out=json!({"number":value["number"],"title":bounded(value,"title",300),"state":bounded(value,"state",32),
+                "body":bounded(value,"body",6000),"body_truncated":text_truncated(value,"body",6000),
+                "author":bounded(&value["user"],"login",100),"url":bounded(value,"html_url",2048),
+                "updated_at":bounded(value,"updated_at",64),"comments":value["comments"].as_u64()});
+            if op=="pull"{
+                out["head"]=bounded(&value["head"],"ref",150);out["base"]=bounded(&value["base"],"ref",150);
+                out["head_sha"]=bounded(&value["head"],"sha",40);out["base_sha"]=bounded(&value["base"],"sha",40);
+                out["draft"]=json!(value["draft"].as_bool());out["merged"]=json!(value["merged"].as_bool());
+                out["changed_files"]=json!(value["changed_files"].as_u64());
+                out["additions"]=json!(value["additions"].as_u64());out["deletions"]=json!(value["deletions"].as_u64());
+            }
+            Ok(out)
+        },
+        "commit"=>{
+            if value["sha"].as_str()!=input["sha"].as_str()||value["sha"].as_str().is_none(){return Err("github_invalid_response");}
+            Ok(json!({"sha":value["sha"],"message":bounded(&value["commit"],"message",4000),
+                "message_truncated":text_truncated(&value["commit"],"message",4000),"author":bounded(&value["commit"]["author"],"name",160),
+                "date":bounded(&value["commit"]["committer"],"date",64),"url":bounded(value,"html_url",2048),
+                "additions":value["stats"]["additions"].as_u64(),"deletions":value["stats"]["deletions"].as_u64()}))
+        },
+        "issue_comments"|"pull_comments"|"pull_reviews"|"pull_files"|"commit_files"=>{
+            if op=="commit_files"&&value["sha"].as_str()!=input["sha"].as_str(){return Err("github_invalid_response");}
+            let rows=if op=="commit_files"{value["files"].as_array()}else{value.as_array()}.ok_or("github_invalid_response")?;
+            let items:Vec<Value>=rows.iter().take(INSPECT_PAGE_SIZE).map(|v|{
+                if matches!(op,"pull_files"|"commit_files"){inspect_file(v)}else{
+                    json!({"author":bounded(&v["user"],"login",100),"body":bounded(v,"body",2500),
+                        "body_truncated":text_truncated(v,"body",2500),"state":bounded(v,"state",32),
+                        "created_at":bounded(v,"created_at",64),"submitted_at":bounded(v,"submitted_at",64),
+                        "url":bounded(v,"html_url",2048)})
+                }
+            }).collect();
+            // The API may cap file pagination; a full page is not proof more data exists.
+            Ok(json!({"items":items,"page":page,"next_page":if rows.len()>=INSPECT_PAGE_SIZE&&page<1000{page+1}else{0},
+                "page_limit":1000,"page_size":INSPECT_PAGE_SIZE}))
+        },
+        _=>Err("github_invalid_operation")
+    }
+}
+async fn inspect(account:&Account,input:&Value)->Result<Value,&'static str>{
+    let repository=input["repository"].as_str().unwrap_or(&account.repository);
+    if repository.is_empty(){return Err("github_repository_required");}
+    // Repository-wide endpoints must not require a live project branch.
+    let selected=account.with_target(repository,"main")?;
+    let url=inspect_route(&selected,input)?;
+    let source=url.as_str().to_owned();
+    let value=get(&selected,url).await?;
+    let mut output=inspect_projection(&value,input)?;
+    output["repository"]=json!(repository);output["source"]=json!(source);
+    Ok(output)
 }
 fn valid_path(path:&str)->bool{
     !path.is_empty()&&path.len()<=512&&path.split('/').all(|s|!s.is_empty()&&!matches!(s,"."|".."|".git")&&!s.contains(['\\','\0','%'])&&!s.chars().any(char::is_control))
@@ -268,6 +375,7 @@ pub(super) async fn execute(account:&Account,call:&NativeToolCall,proposal:&mut 
     let output=match call.name.as_str(){
         "github_list_repositories"=>serde_json::from_str(&repositories(&account.token,input["page"].as_u64().unwrap_or(1)).await.map_err(|_|"github_list_failed")?).map_err(|_|"github_invalid_response")?,
         "github_list_branches"=>serde_json::from_str(&branches(account,input["repository"].as_str().unwrap_or(&account.repository),input["page"].as_u64().unwrap_or(1)).await.map_err(|_|"github_branch_list_failed")?).map_err(|_|"github_invalid_response")?,
+        "github_inspect"=>inspect(account,&input).await?,
         "github_account_read"=>read(&select_target(account,&input).await?,&input).await?,
         "gh_cli" if input["command"]=="auth status"=>cli(account,&call.name,&input).await?,
         "gh_cli"|"git_cli"=>cli(&select_target(account,&input).await?,&call.name,&input).await?,
@@ -377,6 +485,29 @@ mod tests{
         assert_eq!(next_page(1,100),2);
         assert_eq!(next_page(1,99),0);
         assert_eq!(next_page(10000,100),0);
+    }
+    #[test]fn inspect_routes_are_read_only_and_validated(){
+        let a=Account::parse("gho_abcdefghijklmnopqrstuvwxyz123456".to_owned(),r#"{"login":"owner","id":123,"repository":"owner/repo","branch":"main"}"#).unwrap();
+        let url=inspect_route(&a,&json!({"operation":"pull_comments","number":42,"page":2})).unwrap();
+        assert_eq!(url.host_str(),Some("api.github.com"));
+        assert_eq!(url.path(),"/repos/owner/repo/issues/42/comments");
+        assert!(url.query_pairs().any(|(k,v)|k=="page"&&v=="2"));
+        assert!(inspect_route(&a,&json!({"operation":"commit_files","sha":"../main"})).is_err());
+        assert!(inspect_route(&a,&json!({"operation":"pull","number":0})).is_err());
+        assert!(inspect_route(&a,&json!({"operation":"pull_files","number":1,"page":0})).is_err());
+        assert!(inspect_route(&a,&json!({"operation":"merge","number":1})).is_err());
+    }
+    #[test]fn inspect_projection_limits_patch_and_body(){
+        let data=json!([{"filename":"src/a.rs","patch":"x".repeat(3000),"additions":3},{"filename":"image.png"}]);
+        let result=inspect_projection(&data,&json!({"operation":"pull_files","number":1})).unwrap();
+        assert_eq!(result["items"][0]["patch_truncated"],true);
+        assert!(result["items"][0]["patch"].as_str().unwrap().chars().count()<=2500);
+        assert_eq!(result["items"][1]["patch_available"],false);
+        assert_eq!(result["next_page"],0);
+        assert_eq!(inspect_projection(&json!({"number":1,"pull_request":{}}),&json!({"operation":"issue","number":1})),Err("github_use_pull"));
+        let issue=inspect_projection(&json!({"number":1,"body":"x".repeat(7000)}),&json!({"operation":"issue","number":1})).unwrap();
+        assert_eq!(issue["body_truncated"],true);
+        assert_eq!(issue["body"].as_str().unwrap().chars().count(),6000);
     }
     #[test]fn rejects_unsafe_targets(){
         assert!(target("owner/repo","main").is_ok());
