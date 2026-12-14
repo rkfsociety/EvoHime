@@ -40,7 +40,7 @@ final class ChatActivityPanel extends LinearLayout {
         String time=seconds<60?seconds+" с":(seconds/60)+" мин "+(seconds%60)+" с";
         String count=trace.calls()==0?"":" · Вызовов: "+trace.calls();
         summary.setText(trace.current()+"\n"+time+count+(expanded?"   ▴":"   ▾"));
-        summary.setTextColor(trace.failed()?0xffe6aaa8:0xffd5e0f5);
+        summary.setTextColor(trace.failed()?0xffe6aaa8:trace.limited()?0xffffc38a:0xffd5e0f5);
         summary.setContentDescription(trace.current()+", "+time+count+(expanded?", свернуть подробности":", раскрыть подробности"));
         busy.setVisibility(trace.finished()?View.GONE:View.VISIBLE);
     }

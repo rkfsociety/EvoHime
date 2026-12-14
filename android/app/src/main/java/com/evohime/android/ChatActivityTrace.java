@@ -10,7 +10,7 @@ final class ChatActivityTrace {
     private final ArrayList<String> rows=new ArrayList<>();
     private String current="Подготовка контекста";
     private int calls, rounds, running=-1;
-    private boolean finished, failed;
+    private boolean finished, failed, limited;
 
     void accept(String kind,String detail){
         if(finished||kind==null)return;
@@ -28,6 +28,12 @@ final class ChatActivityTrace {
                 String row=status+" · "+toolLabel(detail);
                 if(running>=0&&running<rows.size())rows.set(running,row);else append(row);
                 running=-1;current="Обработка результата";break;
+            case "tool_skipped":
+                current="Повторный запрос пропущен";append(current+" · "+toolLabel(detail));break;
+            case "tool_limited":
+                current="Инструмент пропущен из-за лимита";append(current+" · "+toolLabel(detail));break;
+            case "budget":
+                limited=true;current="Итог без инструментов";append("Достигнут лимит работы: "+budgetLabel(detail));break;
             case "saving":current="Сохранение ответа";break;
             default:break;
         }
@@ -35,14 +41,23 @@ final class ChatActivityTrace {
     void finish(boolean success){
         if(finished)return;
         if(running>=0&&running<rows.size())rows.set(running,rows.get(running).replace("Выполняется · ","Прервано · "));
-        running=-1;finished=true;failed=!success;current=success?"Работа завершена":"Работа прервана";
+        running=-1;finished=true;failed=!success;current=!success?"Работа прервана":limited?"Результат ограничен лимитом":"Работа завершена";
     }
     private int append(String row){if(rows.size()>=MAX_ROWS)return -1;rows.add(row);return rows.size()-1;}
     String current(){return current;}
     int calls(){return calls;}
     boolean finished(){return finished;}
     boolean failed(){return failed;}
+    boolean limited(){return limited;}
     List<String> rows(){return Collections.unmodifiableList(rows);}
+    private static String budgetLabel(String reason){
+        switch(reason){
+            case "rounds":return "шаги модели";
+            case "calls":return "вызовы инструментов";
+            case "output":return "объём результатов";
+            default:return "лимит ресурсов";
+        }
+    }
     static String toolLabel(String name){
         switch(name){
             case "github_list_repositories":case "github_search":return "Поиск репозиториев GitHub";

@@ -38,4 +38,17 @@ public class ChatActivityTraceTest {
         org.junit.Assert.assertEquals("Поиск файлов GitHub",ChatActivityTrace.toolLabel("github_find_files"));
         org.junit.Assert.assertEquals("Поиск текста в файле",ChatActivityTrace.toolLabel("github_search_file"));
     }
+    @Test public void skippedReadsAndBudgetDoNotPretendCompletion(){
+        ChatActivityTrace trace=new ChatActivityTrace();
+        trace.accept("tool_start","github_find_files");trace.accept("tool_ok","github_find_files");
+        trace.accept("tool_skipped","github_find_files");
+        trace.accept("tool_limited","github_search_file");
+        assertEquals(1,trace.calls());
+        trace.accept("budget","calls");trace.accept("saving","");
+        trace.finish(true);
+        assertTrue(trace.limited());assertFalse(trace.failed());
+        assertEquals("Результат ограничен лимитом",trace.current());
+        assertTrue(trace.rows().get(1).contains("пропущен"));
+        assertTrue(trace.rows().get(2).contains("лимита"));
+    }
 }
