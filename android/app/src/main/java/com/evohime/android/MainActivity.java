@@ -935,7 +935,8 @@ public final class MainActivity extends Activity {
                 if(!item.githubSession.isEmpty()&&!getPreferences(0).getBoolean("use_github_account",false))throw new IllegalStateException("GitHub disabled");
                 GithubAccount account=item.githubSession.isEmpty()?null:GithubAccount.require(this,item.githubSession);
                 reply=NativeBridge.chat(ProviderSecret.load(this,item.provider),item.model,item.prompt,getFilesDir().getAbsolutePath(),item.turnId,item.chatId,item.provider.id,item.effort.id,item.useMemory,item.useTools,item.useNetwork,account==null?"":account.token,account==null?"":account.scope);
-            }catch(Exception|LinkageError e){reply=null;}
+            }catch(GithubDeviceLogin.ReauthRequired e){reply="ERR\nСессия GitHub истекла. Отмените очередь, отключите аккаунт и войдите снова в настройках.";}
+            catch(Exception|LinkageError e){reply=null;}
             JSONObject proposal=null;
             if(reply!=null&&reply.startsWith("OK_PLAN\n")){
                 try{JSONObject envelope=new JSONObject(reply.substring(8));proposal=envelope.getJSONObject("plan");reply="OK\n"+envelope.getString("text");}
@@ -1191,21 +1192,22 @@ public final class MainActivity extends Activity {
         githubStatus.setText("Подготовка входа…");
         new Thread(()->{
             try{
-                String token=login.login(code->runOnUiThread(()->{
+                GithubDeviceLogin.Tokens tokens=login.login(code->runOnUiThread(()->{
                     if(isDestroyed()||login.cancelled()||githubLogin!=login)return;
                     showGithubLoginCode(login,code);
                 }));
                 if(login.cancelled())return;
-                String response=NativeBridge.githubAccountRequest(getFilesDir().getAbsolutePath(),"repositories",token,"","");
+                String response=NativeBridge.githubAccountRequest(getFilesDir().getAbsolutePath(),"repositories",tokens.access,"","");
                 runOnUiThread(()->{
                     if(isDestroyed()||githubLogin!=login||login.cancelled())return;
                     dismissGithubLoginDialog();
                     if(response==null||!response.startsWith("OK\n")){finishGithubLogin(login,"Не удалось получить репозитории");return;}
-                    try{selectGithubRepository(login,token,new JSONArray(response.substring(3)));}
+                    try{selectGithubRepository(login,tokens,new JSONArray(response.substring(3)));}
                     catch(JSONException e){finishGithubLogin(login,"Не удалось прочитать список репозиториев");}
                 });
             }catch(Exception|LinkageError e){
-                runOnUiThread(()->{if(!isDestroyed()&&githubLogin==login)finishGithubLogin(login,"Вход не завершён. Попробуйте ещё раз.");});
+                String notice=e instanceof Exception?GithubDeviceLogin.loginError((Exception)e):"Вход не завершён. Попробуйте ещё раз.";
+                runOnUiThread(()->{if(!isDestroyed()&&githubLogin==login)finishGithubLogin(login,notice);});
             }
         }).start();
     }
@@ -1233,18 +1235,18 @@ public final class MainActivity extends Activity {
         githubConnect.setEnabled(true);
         if(!status.isEmpty())githubStatus.setText(status);
     }
-    private void selectGithubRepository(GithubDeviceLogin login,String token,JSONArray repos)throws JSONException{
+    private void selectGithubRepository(GithubDeviceLogin login,GithubDeviceLogin.Tokens tokens,JSONArray repos)throws JSONException{
         ArrayList<String> names=new ArrayList<>(),branches=new ArrayList<>();
         for(int i=0;i<repos.length();i++){
             JSONObject row=repos.getJSONObject(i);names.add(row.getString("repository"));branches.add(row.getString("branch"));
         }
         names.add("Указать другой репозиторий");branches.add("main");
         githubLoginDialog=new android.app.AlertDialog.Builder(this).setTitle("Выберите репозиторий")
-            .setItems(names.toArray(new String[0]),(d,index)->chooseGithubBranch(login,token,index==names.size()-1?"":names.get(index),branches.get(index)))
+            .setItems(names.toArray(new String[0]),(d,index)->chooseGithubBranch(login,tokens,index==names.size()-1?"":names.get(index),branches.get(index)))
             .setNegativeButton("Отмена",(d,w)->finishGithubLogin(login,"Вход отменён")).setCancelable(false).create();
         githubLoginDialog.show();
     }
-    private void chooseGithubBranch(GithubDeviceLogin login,String token,String repository,String branch){
+    private void chooseGithubBranch(GithubDeviceLogin login,GithubDeviceLogin.Tokens tokens,String repository,String branch){
         LinearLayout content=vertical();content.setPadding(dp(16),dp(8),dp(16),dp(8));
         EditText repo=new EditText(this);repo.setSingleLine(true);repo.setText(repository);repo.setHint("owner/repository");content.addView(repo);
         EditText ref=new EditText(this);ref.setSingleLine(true);ref.setText(branch);ref.setHint("Ветка");content.addView(ref);
@@ -1262,9 +1264,9 @@ public final class MainActivity extends Activity {
             new Thread(()->{
                 String result;
                 try{
-                    result=NativeBridge.githubAccountRequest(getFilesDir().getAbsolutePath(),"verify",token,scope,"");
+                    result=NativeBridge.githubAccountRequest(getFilesDir().getAbsolutePath(),"verify",tokens.access,scope,"");
                     if(!login.cancelled()&&result!=null&&result.startsWith("OK\n")){
-                        GithubAccount.save(this,token,new JSONObject(result.substring(3)));
+                        GithubAccount.save(this,tokens,new JSONObject(result.substring(3)));
                         getPreferences(0).edit().putBoolean("use_github_account",false).remove("github_last_result").commit();
                     }
                 }catch(Exception|LinkageError e){result=null;}
@@ -1341,7 +1343,8 @@ public final class MainActivity extends Activity {
                 if(!getPreferences(0).getBoolean("use_github_account",false))throw new IllegalStateException();
                 GithubAccount account=GithubAccount.require(this,item.githubSession);
                 result=NativeBridge.githubAccountRequest(getFilesDir().getAbsolutePath(),"publish",account.token,account.scope,plan);
-            }catch(Exception|LinkageError e){result=null;}
+            }catch(GithubDeviceLogin.ReauthRequired e){result="ERR\nСессия истекла. Войдите в GitHub повторно.";}
+            catch(Exception|LinkageError e){result=null;}
             final String response=result;
             String message="GitHub: результат не подтверждён. Проверьте ветку перед повтором.";
             if(response!=null&&response.startsWith("OK\n")){
@@ -1349,7 +1352,7 @@ public final class MainActivity extends Activity {
             }else if(response!=null&&response.startsWith("ERR\n"))message="GitHub: "+response.substring(4)+"\nПроверьте ветку перед повтором.";
             final String notice=message;
             try{
-                GithubAccount.require(this,item.githubSession);
+                GithubAccount.requireSession(this,item.githubSession);
                 getPreferences(0).edit().putString("github_last_result",notice).commit();
             }catch(Exception ignored){}
             runOnUiThread(()->{

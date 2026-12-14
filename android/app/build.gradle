@@ -1,6 +1,7 @@
 plugins { id 'com.android.application' version '8.7.3' }
 def githubClientId = System.getenv('EVA_GITHUB_OAUTH_CLIENT_ID') ?: ''
 if (githubClientId && !(githubClientId ==~ /[A-Za-z0-9_]{10,100}/)) throw new GradleException('Invalid GitHub OAuth client ID')
+if (System.getenv('ANDROID_KEYSTORE') && !githubClientId) throw new GradleException('EVA_GITHUB_OAUTH_CLIENT_ID is required for signed Android builds')
 android {
     namespace 'com.evohime.android'
     compileSdk 35
@@ -8,8 +9,8 @@ android {
         applicationId 'com.evohime.android'
         minSdk 29
         targetSdk 35
-        versionCode 42
-        versionName '0.0.42'
+        versionCode 43
+        versionName '0.0.43'
         buildConfigField 'String', 'GITHUB_OAUTH_CLIENT_ID', '"' + githubClientId + '"'
     }
     buildFeatures { buildConfig true }
