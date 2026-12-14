@@ -17,3 +17,5 @@ The Android chat uses the Android system trust store through rustls-platform-ver
 0.0.13 shows whether the LiteRouter key is saved, loads the model catalog from the authenticated API, and filters models by LiteRouter's `:free` identifier suffix. Models without that suffix appear in the paid filter.
 
 0.0.29 opens a scrollable Eva home with the existing app emblem, grouped project/chat catalog and explicit creation actions. Chat history loads only on opening a conversation. Back and the Eva tab return to the catalog; stored chat IDs, Rust history, provider configuration and automatic Core lifecycle remain unchanged.
+
+0.0.30 adds project and conversation renaming without changing IDs or Rust history. Unsent drafts are isolated by conversation ID in activity memory while navigating the catalog; they are not persisted to disk and do not survive activity recreation.

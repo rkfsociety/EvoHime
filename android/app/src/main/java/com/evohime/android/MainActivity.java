@@ -298,6 +298,9 @@ public final class MainActivity extends Activity {
     private TextView label(String value,int size,int color){TextView t=new TextView(this);t.setText(value);t.setTextSize(size);t.setTextColor(color);return t;}
     private LinearLayout vertical(){LinearLayout view=new LinearLayout(this);view.setOrientation(LinearLayout.VERTICAL);return view;}
     private Button action(String title){Button button=new Button(this);button.setText(title);styleChatButton(button);return button;}
+    private final ChatDrafts chatDrafts=new ChatDrafts();
+    private void rememberDraft(){chatDrafts.put(catalog.chatId(),composer.getText().toString());}
+    private void restoreDraft(){composer.setText(chatDrafts.get(catalog.chatId()));composer.setSelection(composer.length());}
     private TextView evaScreen(){
         LinearLayout page=vertical();screens.add(page);pages.addView(page,new LinearLayout.LayoutParams(-1,-1));
         homeScroll=new ScrollView(this);homeScroll.setFillViewport(true);homeScroll.setVerticalScrollBarEnabled(false);
@@ -312,7 +315,7 @@ public final class MainActivity extends Activity {
         LinearLayout header=new LinearLayout(this);header.setGravity(android.view.Gravity.CENTER_VERTICAL);
         header.addView(heading("Проекты и чаты",20),new LinearLayout.LayoutParams(0,-2,1));
         Button addProject=action("+ Проект");header.addView(addProject);home.addView(header);
-        addProject.setOnClickListener(v->{if(!chatBusy)askName("Новый проект",name->{catalog.addProject(name);composer.setText("");renderHome();});});
+        addProject.setOnClickListener(v->{if(!chatBusy)askName("Новый проект",name->{rememberDraft();catalog.addProject(name);restoreDraft();renderHome();});});
         homeBusyState=label("Ева завершает текущий запрос…",13,0xffa5b4cf);home.addView(homeBusyState);
         homeProjects=vertical();home.addView(homeProjects);homeActions.add(addProject);
         chatPane=vertical();chatPane.setFocusableInTouchMode(true);chatPane.setVisibility(View.GONE);
@@ -336,22 +339,29 @@ public final class MainActivity extends Activity {
         while(homeActions.size()>1)homeActions.remove(homeActions.size()-1);
         for(ChatCatalog.Item project:catalog.projects()){
             LinearLayout card=section(homeProjects,project.name);
+            Button renameProject=action("Переименовать проект");
+            renameProject.setContentDescription("Переименовать проект "+project.name);card.addView(renameProject);homeActions.add(renameProject);
+            renameProject.setOnClickListener(v->{if(!chatBusy)askName("Переименовать проект",project.name,"Сохранить",name->{catalog.renameProject(project.id,name);renderHome();});});
             for(ChatCatalog.Item chat:catalog.chats(project.id)){
                 Button open=action(chat.name+"  ›");open.setGravity(android.view.Gravity.CENTER_VERTICAL|android.view.Gravity.START);
                 open.setContentDescription("Открыть чат "+chat.name+", проект "+project.name);
-                card.addView(open);homeActions.add(open);
+                LinearLayout chatRow=new LinearLayout(this);chatRow.setGravity(android.view.Gravity.CENTER_VERTICAL);
+                chatRow.addView(open,new LinearLayout.LayoutParams(0,-2,1));homeActions.add(open);
+                Button rename=action("⋯");rename.setContentDescription("Переименовать чат "+chat.name);
+                chatRow.addView(rename,new LinearLayout.LayoutParams(dp(48),-2));homeActions.add(rename);card.addView(chatRow);
+                rename.setOnClickListener(v->{if(!chatBusy)askName("Переименовать чат",chat.name,"Сохранить",name->{catalog.renameChat(chat.id,name);renderHome();});});
                 open.setOnClickListener(v->{
                     if(chatBusy)return;
-                    String previous=catalog.chatId();
+                    rememberDraft();
                     catalog.selectProject(project.id);catalog.selectChat(chat.id);
-                    if(!previous.equals(catalog.chatId()))composer.setText("");
+                    restoreDraft();
                     showSelectedChat();
                 });
             }
             Button add=action("+ Новый чат");add.setContentDescription("Создать чат в проекте "+project.name);
             card.addView(add);homeActions.add(add);
             add.setOnClickListener(v->{if(!chatBusy)askName("Новый чат",name->{
-                catalog.selectProject(project.id);catalog.addChat(name);composer.setText("");showSelectedChat();
+                rememberDraft();catalog.selectProject(project.id);catalog.addChat(name);restoreDraft();showSelectedChat();
             });});
             styleSection(card);
         }
@@ -378,9 +388,11 @@ public final class MainActivity extends Activity {
         if(hiveProjects!=null)hiveProjects.setText("Локальные проекты: "+catalog.projects().size());
     }
     private void setChatBusy(boolean value){chatBusy=value;updateHomeAvailability();send.setEnabled(!value&&tlsVerifierReady);}
-    private void askName(String title,java.util.function.Consumer<String> save){
+    private void askName(String title,java.util.function.Consumer<String> save){askName(title,"","Создать",save);}
+    private void askName(String title,String initial,String positive,java.util.function.Consumer<String> save){
         EditText name=new EditText(this);name.setSingleLine(true);name.setHint("Название");name.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(80)});
-        android.app.AlertDialog dialog=new android.app.AlertDialog.Builder(this).setTitle(title).setView(name).setNegativeButton("Отмена",null).setPositiveButton("Создать",null).create();
+        name.setText(initial);name.selectAll();
+        android.app.AlertDialog dialog=new android.app.AlertDialog.Builder(this).setTitle(title).setView(name).setNegativeButton("Отмена",null).setPositiveButton(positive,null).create();
         dialog.setOnShowListener(d->dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{String value=name.getText().toString().trim();if(value.isEmpty()){name.setError("Введите название");return;}if(chatBusy)return;save.accept(value);dialog.dismiss();}));dialog.show();
     }
     private void refreshChat(){
@@ -393,7 +405,7 @@ public final class MainActivity extends Activity {
         String prompt=composer.getText().toString().trim();if(prompt.isEmpty()||chatBusy||!send.isEnabled())return;
         final String id=catalog.chatId();final RouterProvider route=activeProvider;final String model=getPreferences(0).getString(route.modelPref(),"");setChatBusy(true);composer.setEnabled(false);chatStatus.setText("Ева готовит ответ…");
         new Thread(()->{String result;try{result=NativeBridge.chat(ProviderSecret.load(this,route),model,prompt,getFilesDir().getAbsolutePath(),java.util.UUID.randomUUID().toString(),id,route.id);}catch(Exception|LinkageError e){result=null;}final String reply=result;
-            runOnUiThread(()->{if(isDestroyed())return;composer.setEnabled(true);if(reply!=null&&reply.startsWith("OK\n")){composer.setText("");refreshChat();}else{chatStatus.setText(reply==null?"Ошибка запроса":reply.replaceFirst("^ERR\\n",""));setChatBusy(false);}});}).start();
+            runOnUiThread(()->{if(isDestroyed())return;composer.setEnabled(true);if(reply!=null&&reply.startsWith("OK\n")){chatDrafts.put(id,"");composer.setText("");refreshChat();}else{chatStatus.setText(reply==null?"Ошибка запроса":reply.replaceFirst("^ERR\\n",""));setChatBusy(false);}});}).start();
     }
     private TextView screen(String title,String eyebrow,String description){
         ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);LinearLayout content=vertical();content.setPadding(0,dp(4),0,dp(12));scroll.addView(content);screens.add(scroll);pages.addView(scroll,new LinearLayout.LayoutParams(-1,-1));
