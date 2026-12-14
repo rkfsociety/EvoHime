@@ -11,6 +11,9 @@ const API: &str = "https://api.github.com/";
 const LIMIT: usize = 4*1024*1024;
 const MAX_FILES: usize = 5;
 const MAX_CONTENT: usize = 48*1024;
+const MAX_PLAN_CONTENT: usize = 96*1024;
+const MAX_PATCH_EDITS: usize = 20;
+const MAX_RANGE_CHARS: usize = 4000;
 
 pub(super) struct Account {
     token: String,
@@ -184,7 +187,7 @@ pub(super) async fn create_repository(account:&Account,raw:&str)->Result<String,
     let _=head(&selected).await?;
     Ok(json!({"repository":repo,"branch":branch}).to_string())
 }
-pub(super) fn is_tool(name:&str)->bool{matches!(name,"github_account_read"|"github_propose_commit"|"github_list_repositories"|"github_list_branches"|"github_inspect"|"gh_cli"|"git_cli")}
+pub(super) fn is_tool(name:&str)->bool{matches!(name,"github_account_read"|"github_propose_commit"|"github_list_repositories"|"github_list_branches"|"github_inspect"|"github_read_file_range"|"github_propose_patch"|"gh_cli"|"git_cli")}
 pub(super) fn specs()->Vec<ToolSpec>{
     vec![
         ToolSpec::function("github_list_repositories","List repositories accessible to the signed-in user; use next_page for additional results.",json!({"type":"object","properties":{"page":{"type":"integer","minimum":1}},"additionalProperties":false})),
@@ -193,6 +196,8 @@ pub(super) fn specs()->Vec<ToolSpec>{
         ToolSpec::function("gh_cli","Scoped GitHub CLI-style operations: auth status, repo view, issue list, pr list. No shell or arbitrary API calls.",json!({"type":"object","properties":{"repository":{"type":"string"},"branch":{"type":"string"},"command":{"type":"string","enum":["auth status","repo view","issue list","pr list"]}},"required":["command"],"additionalProperties":false})),
         ToolSpec::function("git_cli","Remote Git CLI-style operations: ls-remote, log, show (path), ls-tree (optional path). For commit/push use github_propose_commit, then user review.",json!({"type":"object","properties":{"repository":{"type":"string"},"branch":{"type":"string"},"command":{"type":"string","enum":["ls-remote","log","show","ls-tree"]},"path":{"type":"string"}},"required":["command"],"additionalProperties":false})),
         ToolSpec::function("github_account_read","Read an accessible repository. Specify owner/repo, or omit to use the project default. Omit branch to use its default. Use repo to obtain base_sha.",json!({"type":"object","properties":{"repository":{"type":"string"},"branch":{"type":"string"},"operation":{"type":"string","enum":["repo","directory","file","commits","issues","pulls"]},"path":{"type":"string"}},"required":["operation"],"additionalProperties":false})),
+        ToolSpec::function("github_read_file_range","Read an exact UTF-8 character range from a file at the current branch HEAD. Offset is zero-based Unicode character index, not bytes. Continue at next_offset, passing returned base_sha to detect changes. Max 4000 characters per call. File must be at most 96 KiB.",json!({"type":"object","properties":{"repository":{"type":"string"},"branch":{"type":"string"},"path":{"type":"string"},"base_sha":{"type":"string"},"offset":{"type":"integer","minimum":0},"length":{"type":"integer","minimum":1,"maximum":4000}},"required":["path"],"additionalProperties":false})),
+        ToolSpec::function("github_propose_patch","Prepare a review-only commit by replacing exact unique text fragments in existing UTF-8 files, preserving all other text. Read the original first and use its base_sha. Every old fragment must be nonempty, occur exactly once in the original, and not overlap another edit. Empty new text deletes the fragment. All edits refer to the original, not earlier replacements. Never publishes.",json!({"type":"object","properties":{"repository":{"type":"string"},"branch":{"type":"string"},"base_sha":{"type":"string"},"message":{"type":"string"},"files":{"type":"array","minItems":1,"maxItems":5,"items":{"type":"object","properties":{"path":{"type":"string"},"edits":{"type":"array","minItems":1,"maxItems":20,"items":{"type":"object","properties":{"old":{"type":"string"},"new":{"type":"string"}},"required":["old","new"],"additionalProperties":false}}},"required":["path","edits"],"additionalProperties":false}}},"required":["base_sha","message","files"],"additionalProperties":false})),
         ToolSpec::function("github_propose_commit","Prepare a review-only commit of up to five complete UTF-8 files. Never publishes. Use base_sha from github_account_read. For deletion set delete=true instead of content.",json!({"type":"object","properties":{"repository":{"type":"string"},"branch":{"type":"string"},"base_sha":{"type":"string"},"message":{"type":"string"},"files":{"type":"array","maxItems":5,"items":{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"},"delete":{"type":"boolean"}},"required":["path"],"additionalProperties":false}}},"required":["base_sha","message","files"],"additionalProperties":false})),
     ]
 }
@@ -323,7 +328,7 @@ fn normalize_plan(input:&Value)->Result<Value,&'static str>{
         }else{
             let content=string(file,"content")?;
             total=total.saturating_add(content.len());
-            if total>MAX_CONTENT||content.contains('\0'){return Err("github_plan_too_large");}
+            if total>MAX_PLAN_CONTENT||content.contains('\0'){return Err("github_plan_too_large");}
             rows.push(json!({"path":path,"content":content,"delete":false}));
         }
     }
@@ -372,10 +377,20 @@ async fn cli(account:&Account,tool:&str,input:&Value)->Result<Value,&'static str
 pub(super) async fn execute(account:&Account,call:&NativeToolCall,proposal:&mut Option<Value>)->Result<String,&'static str>{
     if call.arguments.len()>MAX_CONTENT+8192{return Err("github_plan_too_large");}
     let input:Value=serde_json::from_str(&call.arguments).map_err(|_|"github_invalid_input")?;
+    if !input.is_object(){return Err("github_invalid_input");}
     let output=match call.name.as_str(){
         "github_list_repositories"=>serde_json::from_str(&repositories(&account.token,input["page"].as_u64().unwrap_or(1)).await.map_err(|_|"github_list_failed")?).map_err(|_|"github_invalid_response")?,
         "github_list_branches"=>serde_json::from_str(&branches(account,input["repository"].as_str().unwrap_or(&account.repository),input["page"].as_u64().unwrap_or(1)).await.map_err(|_|"github_branch_list_failed")?).map_err(|_|"github_invalid_response")?,
         "github_inspect"=>inspect(account,&input).await?,
+        "github_read_file_range"=>read_range(&select_target(account,&input).await?,&input).await?,
+        "github_propose_patch"=>{
+            if proposal.is_some(){return Err("github_one_proposal_per_turn");}
+            let selected=select_target(account,&input).await?;
+            let plan=patch_plan(&selected,&input).await?;
+            let count=plan["files"].as_array().map(Vec::len).unwrap_or(0);
+            *proposal=Some(tag_plan(&selected,plan));
+            json!({"status":"awaiting_user_review","files":count})
+        },
         "github_account_read"=>read(&select_target(account,&input).await?,&input).await?,
         "gh_cli" if input["command"]=="auth status"=>cli(account,&call.name,&input).await?,
         "gh_cli"|"git_cli"=>cli(&select_target(account,&input).await?,&call.name,&input).await?,
@@ -383,25 +398,29 @@ pub(super) async fn execute(account:&Account,call:&NativeToolCall,proposal:&mut 
             if proposal.is_some(){return Err("github_one_proposal_per_turn");}
             let selected=select_target(account,&input).await?;
             let account=&selected;
-            let mut plan=normalize_plan(&input)?;
+            let plan=normalize_plan(&input)?;
             if head(account).await?!=string(&plan,"base_sha")?{return Err("github_head_changed");}
-            plan["repository"]=json!(account.repository);plan["branch"]=json!(account.branch);plan["login"]=json!(account.login);plan["account_id"]=json!(account.id);
             let result=json!({"status":"awaiting_user_review","files":plan["files"].as_array().map(Vec::len).unwrap_or(0)});
-            *proposal=Some(plan);result
+            *proposal=Some(tag_plan(account,plan));result
         },
         _=>return Err("tool_not_allowed")
     };
     Ok(json!({"ok":true,"output":output}).to_string())
 }
 
+fn tag_plan(account:&Account,mut plan:Value)->Value{
+    plan["repository"]=json!(account.repository);plan["branch"]=json!(account.branch);
+    plan["login"]=json!(account.login);plan["account_id"]=json!(account.id);
+    plan
+}
 fn approved_target(account:&Account,raw:&str)->Result<(Account,Value),String>{
-    if raw.len()>MAX_CONTENT*6+16384{return Err("github_plan_too_large".into());}
+    if raw.len()>MAX_PLAN_CONTENT*6+16384{return Err("github_plan_too_large".into());}
     let value:Value=serde_json::from_str(raw).map_err(|_|"github_invalid_plan")?;
     if value["login"]!=account.login||value["account_id"]!=account.id{return Err("github_scope_changed".into());}
     let selected=account.with_target(string(&value,"repository")?,string(&value,"branch")?)?;
     Ok((selected,normalize_plan(&value)?))
 }
-async fn checked_tree(account:&Account,plan:&Value)->Result<(String,Vec<Value>),String>{
+async fn checked_tree(account:&Account,plan:&Value)->Result<(String,Vec<Value>),&'static str>{
     let user=identity(&account.token).await?;
     if user["id"]!=account.id||user["login"]!=account.login{return Err("github_account_changed".into());}
     let base=string(plan,"base_sha")?;
@@ -463,13 +482,110 @@ fn diff_lines(before:&str,after:&str)->Result<Value,&'static str>{
     }
     Ok(json!({"lines":rows,"additions":additions,"deletions":deletions,"coarse":coarse}))
 }
-async fn original_text(account:&Account,base:&str,path:&str)->Result<String,String>{
+async fn original_text(account:&Account,base:&str,path:&str)->Result<String,&'static str>{
     let input=json!({"repository":account.repository,"operation":"file","path":path,"ref":base});
     let (url,_)=net::github_url(&input)?;
     let value=request(&account.token,Method::GET,url,None,true).await?;
     if value.len()>MAX_REVIEW_OLD{return Err("github_review_too_large".into());}
     if value.chars().any(|c|c.is_control()&&!matches!(c,'\n'|'\r'|'\t')){return Err("github_non_text".into());}
     Ok(value)
+}
+fn optional_uint(input:&Value,key:&str,default:u64)->Result<u64,&'static str>{
+    input.get(key).map(|v|v.as_u64().ok_or("github_invalid_range")).transpose().map(|v|v.unwrap_or(default))
+}
+fn text_range(text:&str,offset:usize,length:usize)->Result<Value,&'static str>{
+    if !(1..=MAX_RANGE_CHARS).contains(&length){return Err("github_invalid_range");}
+    let total=text.chars().count();
+    if offset>total{return Err("github_invalid_range");}
+    let start_line=text.chars().take(offset).filter(|c|*c=='\n').count()+1;
+    let chunk:String=text.chars().skip(offset).take(length).collect();
+    let end=offset+chunk.chars().count();
+    Ok(json!({"text":chunk,"offset":offset,"end_offset":end,"total_chars":total,
+        "start_line":start_line,"next_offset":if end<total{Some(end)}else{None},
+        "truncated":end<total}))
+}
+async fn read_range(account:&Account,input:&Value)->Result<Value,&'static str>{
+    let path=string(input,"path")?;
+    if !valid_path(path){return Err("github_invalid_path");}
+    let offset=usize::try_from(optional_uint(input,"offset",0)?).map_err(|_|"github_invalid_range")?;
+    let length=usize::try_from(optional_uint(input,"length",MAX_RANGE_CHARS as u64)?).map_err(|_|"github_invalid_range")?;
+    if !(1..=MAX_RANGE_CHARS).contains(&length)||offset>MAX_REVIEW_OLD{return Err("github_invalid_range");}
+    let base=head(account).await?;
+    if let Some(expected)=input.get("base_sha"){
+        let expected=expected.as_str().ok_or("github_invalid_ref")?;
+        if !sha(expected){return Err("github_invalid_ref");}
+        if expected!=base{return Err("github_head_changed");}
+    }
+    let (_,tree)=checked_tree(account,&json!({"base_sha":base})).await?;
+    if previous_file(&tree,path)?.is_none(){return Err("github_file_missing");}
+    let content=original_text(account,&base,path).await?;
+    let mut output=text_range(&content,offset,length)?;
+    output["base_sha"]=json!(base);output["repository"]=json!(account.repository);
+    output["branch"]=json!(account.branch);output["path"]=json!(path);
+    Ok(output)
+}
+fn safe_text(text:&str)->bool{
+    !text.chars().any(|c|c.is_control()&&!matches!(c,'\n'|'\r'|'\t'))
+}
+fn exact_edits(original:&str,edits:&[Value])->Result<String,&'static str>{
+    if edits.is_empty()||edits.len()>MAX_PATCH_EDITS{return Err("github_invalid_patch");}
+    let mut spans=Vec::new();
+    for edit in edits{
+        let old=string(edit,"old")?;let new=string(edit,"new")?;
+        if old.is_empty()||old==new||!safe_text(old)||!safe_text(new){return Err("github_invalid_patch");}
+        let start=original.find(old).ok_or("github_patch_not_found")?;
+        // Search after the first character, not the end of the match: overlapping
+        // occurrences are also ambiguous (e.g. "aa" in "aaa").
+        let advance=old.chars().next().ok_or("github_invalid_patch")?.len_utf8();
+        if original[start+advance..].contains(old){return Err("github_patch_ambiguous");}
+        spans.push((start,start+old.len(),new));
+    }
+    spans.sort_unstable_by_key(|s|s.0);
+    if spans.windows(2).any(|s|s[0].1>s[1].0){return Err("github_patch_overlap");}
+    let mut result=String::new();let mut cursor=0;
+    for (start,end,new) in spans{
+        result.push_str(&original[cursor..start]);result.push_str(new);cursor=end;
+        if result.len()>MAX_PLAN_CONTENT{return Err("github_plan_too_large");}
+    }
+    result.push_str(&original[cursor..]);
+    if result.len()>MAX_PLAN_CONTENT{return Err("github_plan_too_large");}
+    if result==original{return Err("github_no_changes");}
+    Ok(result)
+}
+async fn patch_plan(account:&Account,input:&Value)->Result<Value,&'static str>{
+    let base=string(input,"base_sha")?;let message=string(input,"message")?;
+    if !sha(base)||message.trim().is_empty()||message.len()>500||message.chars().any(|c|c.is_control()&&c!='\n'){
+        return Err("github_invalid_plan");
+    }
+    let files=input["files"].as_array().ok_or("github_invalid_plan")?;
+    if files.is_empty()||files.len()>MAX_FILES{return Err("github_invalid_plan");}
+    let mut seen=std::collections::HashSet::new();let mut count=0usize;
+    for file in files{
+        let path=string(file,"path")?;
+        if !valid_path(path)||!seen.insert(path){return Err("github_invalid_path");}
+        let edits=file["edits"].as_array().ok_or("github_invalid_patch")?;
+        count=count.saturating_add(edits.len());
+        if edits.is_empty()||count>MAX_PATCH_EDITS{return Err("github_invalid_patch");}
+        for e in edits{
+            let old=string(e,"old")?;let new=string(e,"new")?;
+            if old.is_empty()||old==new||!safe_text(old)||!safe_text(new){return Err("github_invalid_patch");}
+        }
+    }
+    let (_,tree)=checked_tree(account,&json!({"base_sha":base})).await?;
+    let mut rows=Vec::new();let(mut before_total,mut after_total)=(0usize,0usize);
+    for file in files{
+        let path=string(file,"path")?;
+        if previous_file(&tree,path)?.is_none(){return Err("github_file_missing");}
+        let original=original_text(account,base,path).await?;
+        before_total=before_total.saturating_add(original.len());
+        if before_total>MAX_REVIEW_OLD{return Err("github_review_too_large");}
+        let changed=exact_edits(&original,file["edits"].as_array().ok_or("github_invalid_patch")?)?;
+        after_total=after_total.saturating_add(changed.len());
+        if after_total>MAX_PLAN_CONTENT{return Err("github_plan_too_large");}
+        rows.push(json!({"path":path,"content":changed}));
+    }
+    if head(account).await?!=base{return Err("github_head_changed");}
+    normalize_plan(&json!({"base_sha":base,"message":message,"files":rows}))
 }
 pub(super) async fn preview(account:&Account,raw:&str)->Result<String,String>{
     let (account,plan)=approved_target(account,raw)?;
@@ -611,6 +727,28 @@ mod tests{
         assert_eq!(previous_file(&tree,"x"),Err("github_unsupported_file_type"));
         assert_eq!(previous_file(&tree,"x/y"),Err("github_path_conflict"));
     }
+    #[test]fn range_preserves_unicode_and_continues_exactly(){
+        let text="aé\n猫🦊z";
+        let a=text_range(text,0,3).unwrap();
+        assert_eq!(a["text"],"aé\n");assert_eq!(a["next_offset"],3);
+        let b=text_range(text,3,3).unwrap();
+        assert_eq!(b["text"],"猫🦊z");assert_eq!(b["start_line"],2);
+        assert!(b["next_offset"].is_null());
+        assert_eq!(text_range(text,6,1).unwrap()["text"],"");
+        assert!(text_range(text,7,1).is_err());assert!(text_range(text,0,4001).is_err());
+    }
+    #[test]fn patches_use_original_offsets_and_preserve_unedited_text(){
+        let original="α\r\nfirst\r\nsecond\r\n";
+        let edits=vec![json!({"old":"second","new":"last"}),json!({"old":"first","new":"first plus"})];
+        assert_eq!(exact_edits(original,&edits).unwrap(),"α\r\nfirst plus\r\nlast\r\n");
+        assert_eq!(exact_edits("a\nb\n",&[json!({"old":"b\n","new":""})]).unwrap(),"a\n");
+        assert_eq!(exact_edits("abc",&[json!({"old":"missing","new":"x"})]),Err("github_patch_not_found"));
+        assert_eq!(exact_edits("aaa",&[json!({"old":"aa","new":"x"})]),Err("github_patch_ambiguous"));
+        assert_eq!(exact_edits("abcdef",&[json!({"old":"abc","new":"x"}),json!({"old":"cde","new":"y"})]),Err("github_patch_overlap"));
+        assert_eq!(exact_edits("abc",&[json!({"old":"","new":"x"})]),Err("github_invalid_patch"));
+        assert_eq!(exact_edits("abc",&[json!({"old":"abc","new":"abc"})]),Err("github_invalid_patch"));
+        assert_eq!(exact_edits("abc",&[json!({"old":"abc","new":"x".repeat(MAX_PLAN_CONTENT+1)})]),Err("github_plan_too_large"));
+    }
     #[test]fn rejects_unsafe_targets(){
         assert!(target("owner/repo","main").is_ok());
         assert!(target("owner/repo","feature/mobile").is_ok());
@@ -625,6 +763,6 @@ mod tests{
         let p=normalize_plan(&v).unwrap();
         assert_eq!(p["files"][0]["delete"],false);assert_eq!(p["files"][1]["delete"],true);
         assert!(normalize_plan(&json!({"base_sha":"a".repeat(40),"message":"x","files":[{"path":"a","content":"1"},{"path":"a/b","content":"2"}]})).is_err());
-        assert!(normalize_plan(&json!({"base_sha":"a".repeat(40),"message":"x","files":[{"path":"a","content":"x".repeat(MAX_CONTENT+1)}]})).is_err());
+        assert!(normalize_plan(&json!({"base_sha":"a".repeat(40),"message":"x","files":[{"path":"a","content":"x".repeat(MAX_PLAN_CONTENT+1)}]})).is_err());
     }
 }
