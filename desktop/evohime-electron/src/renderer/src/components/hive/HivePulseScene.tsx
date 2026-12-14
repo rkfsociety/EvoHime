@@ -1141,7 +1141,22 @@ export function HivePulseScene({
           trail.addColorStop(1, color + Math.round(b.opacity * 255).toString(16).padStart(2, '0'))
           drawLine(ctx, a.x, a.y, b.x, b.y, trail, 4)
         }
-        drawPulseDot(ctx, pose.x, pose.y, color, 7)
+        const radius = Math.max(6, Math.min(14, 4 / cam.zoom))
+        drawPulseDot(ctx, pose.x, pose.y, color, radius)
+        const dx = pose.to.x - pose.from.x
+        const dy = pose.to.y - pose.from.y
+        const length = Math.hypot(dx, dy)
+        if (length > 0) {
+          const x = dx / length * radius
+          const y = dy / length * radius
+          ctx.beginPath()
+          ctx.moveTo(pose.x + 1.65 * x, pose.y + 1.65 * y)
+          ctx.lineTo(pose.x - x - y, pose.y - y + x)
+          ctx.lineTo(pose.x - x + y, pose.y - y - x)
+          ctx.closePath()
+          ctx.fillStyle = '#fff'
+          ctx.fill()
+        }
       }
 
       for (const cityLayout of allCities) {
@@ -1170,11 +1185,20 @@ export function HivePulseScene({
 
           if (agent.busy) {
             const angle = animateActivity ? now * Math.PI / 1400 : 0
-            ctx.lineWidth = 2
+            const ring = Math.max(20, Math.min(30, 10 / cam.zoom))
+            if (animateActivity) {
+              const t = (now % 2400) / 2400
+              ctx.beginPath()
+              ctx.arc(agent.x, agent.y, ring * (1 + t * 0.85), 0, Math.PI * 2)
+              ctx.globalAlpha = dim * (1 - t) ** 2 * 0.65
+              ctx.stroke()
+              ctx.globalAlpha = dim
+            }
+            ctx.lineWidth = Math.max(2, Math.min(4, 1.6 / cam.zoom))
             for (let i = 0; i < 2; i += 1) {
               const start = angle + i * Math.PI
               ctx.beginPath()
-              ctx.arc(agent.x, agent.y, 20, start, start + Math.PI * 0.72)
+              ctx.arc(agent.x, agent.y, ring, start, start + Math.PI * 0.72)
               ctx.stroke()
             }
           }
@@ -1185,7 +1209,7 @@ export function HivePulseScene({
             (hoveredRef.current?.kind === 'agent' && hoveredRef.current.id === agent.id) ||
             (selectedRef.current?.kind === 'agent' && selectedRef.current.id === agent.id)
           if (!overview && showLabels) {
-            drawAgentLabel(ctx, agent.x, agent.y - 25 / cam.zoom, agent.name, cam.zoom, color, 'name')
+            drawAgentLabel(ctx, agent.x, agent.y - Math.max(25 / cam.zoom, 23 + 12 / cam.zoom), agent.name, cam.zoom, color, 'name')
           }
           ctx.globalAlpha = dim
         }

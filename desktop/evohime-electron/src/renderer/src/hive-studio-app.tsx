@@ -35,9 +35,11 @@ export function StudioApp(): React.JSX.Element {
   const [remodelSeed, setRemodelSeed] = useState(0)
   const [timeScale, setTimeScale] = useState<1 | 10 | 100>(1)
 
+  const [betweenEvents, setBetweenEvents] = useState(false)
   const world = useMemo(
     () =>
       buildHoneycombStudioWorld({
+        betweenEvents,
         stage,
         paused,
         primaryProjectConfigured,
@@ -45,7 +47,7 @@ export function StudioApp(): React.JSX.Element {
         agentCount,
         remodelSeed
       }),
-    [stage, paused, primaryProjectConfigured, projectCount, agentCount, remodelSeed]
+    [betweenEvents, stage, primaryProjectConfigured, projectCount, agentCount, remodelSeed]
   )
 
   const primaryCity = world.cities[0]
@@ -148,6 +150,10 @@ export function StudioApp(): React.JSX.Element {
                 onChange={(e) => setPaused(e.target.checked)}
               />
               <span>Пауза Улья (пульсы остановлены)</span>
+            </label>
+            <label className="hive-studio__checkbox">
+              <input type="checkbox" checked={betweenEvents} onChange={(e) => setBetweenEvents(e.target.checked)} />
+              <span>Работа между событиями</span>
             </label>
             <div className="hive-studio__row">
               <button

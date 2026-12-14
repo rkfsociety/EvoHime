@@ -25,6 +25,7 @@ import {
 export type StudioGrowthStage = 'zero' | 'scouting' | 'pipeline' | 'remodeled'
 
 export interface HoneycombStudioOptions {
+  readonly betweenEvents?: boolean
   readonly stage: StudioGrowthStage
   readonly paused: boolean
   readonly primaryProjectConfigured: boolean
@@ -324,7 +325,7 @@ export function buildHoneycombStudioWorld(options: HoneycombStudioOptions): Hone
         sectorId,
         topic: AGENT_TOPICS[globalIdx % AGENT_TOPICS.length]!,
         busy: !options.paused,
-        activeTripId: options.paused ? null : `trip-${globalIdx + 1}`
+        activeTripId: options.paused || options.betweenEvents ? null : `trip-${globalIdx + 1}`
       }
       allAgents.push(agent)
       return agent

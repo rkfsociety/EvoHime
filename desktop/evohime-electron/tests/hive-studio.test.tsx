@@ -614,6 +614,21 @@ describe('Hive Studio app (2D)', () => {
     cleanup()
   })
 
+  it('между событиями агенты остаются активными без повторных поручений', async () => {
+    const user = userEvent.setup()
+    render(<StudioApp />)
+    await user.click(screen.getByRole('button', { name: 'Открыть пульт' }))
+    const toggle = screen.getByRole('checkbox', { name: 'Работа между событиями' })
+    expect(screen.getAllByText('Поручение от Королевы')).toHaveLength(2)
+    expect(screen.getByText('Чтение файла')).toBeTruthy()
+    await user.click(toggle)
+    expect(screen.queryByText('Поручение от Королевы')).toBeNull()
+    expect(screen.queryByText('Чтение файла')).toBeNull()
+    expect(screen.getByTestId('hive-city-scene').getAttribute('data-visible-active-agents')).toBe('5')
+    await user.click(toggle)
+    expect(screen.getByText('Анализ для Королевы')).toBeTruthy()
+  })
+
   it('renders 2D canvas scene and updates sectors when adding/removing agents', async () => {
     const user = userEvent.setup()
     render(<StudioApp />)

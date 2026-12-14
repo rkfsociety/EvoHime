@@ -11240,6 +11240,11 @@ body {
   overflow-wrap: anywhere;
 }
 
+.hive-agent-button__label small.hive-agent-dispatch {
+  color: var(--hive-green);
+  font-weight: 600;
+}
+
 .hive-agent-button__label strong {
   font: inherit;
   font-size: 13px;
@@ -11790,6 +11795,10 @@ body {
 .hive-work-panel .hive-activity-row--warning {
   --hive-activity-accent: var(--hive-amber);
   color: var(--fg);
+}
+
+.hive-work-panel .hive-activity-row[data-failed] {
+  --hive-activity-accent: #fb7185;
 }
 
 .hive-activity-row__meta {

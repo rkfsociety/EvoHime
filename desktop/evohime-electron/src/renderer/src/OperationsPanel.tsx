@@ -1191,6 +1191,19 @@ const HIVE_AGENT_ACTION_LABELS: Record<string, string> = {
   reading: 'Читает файлы'
 }
 
+function dispatchLabel(dispatch: import('@shared/hive-city-map').HoneycombPulseDispatch): string {
+  switch (dispatch.pulseKind) {
+    case 'task': return translate('Поручение от Королевы')
+    case 'report': return translate('Отчёт Королеве')
+    case 'analysis': return translate('Анализ для Королевы')
+    case 'decision': return translate('Решение для Королевы')
+    case 'file_access':
+      if (dispatch.accessKind === 'read') return translate('Чтение файла')
+      if (dispatch.accessKind === 'write') return translate('Запись файла')
+      return translate('Работа с файлом')
+  }
+}
+
 function hiveAgentActionLabel(action: string): string {
   const normalized = action.trim().toLowerCase()
   return translate(HIVE_AGENT_ACTION_LABELS[normalized] ?? TOOL_ACTION_LABELS[normalized] ?? action)
@@ -4335,6 +4348,10 @@ export function HiveDashboard({
     })
     return syncedWorld
   }, [honeycombWorld, selectedHoneycombCity, selectedHiveActiveAgents, paused, proactiveEvolutionEnabled, queenTyping, waitingApproval])
+  const dispatchByAgent = new Map(sceneWorld?.activeDispatches.map((item) => [item.agentId, item] as const))
+  const busyNodes = sceneWorld?.cities.flatMap((city) =>
+    city.sectors.flatMap((sector) => sector.agents.filter((node) => node.busy))
+  ) ?? []
   const liveProjectMap = selectedProjectMap?.source === 'live_workspace'
     && (selectedHoneycombCity?.modules.length ?? 0) === 0
     ? selectedProjectMap
@@ -4458,6 +4475,12 @@ export function HiveDashboard({
             <ul className="hive-agent-list">
               {selectedHiveActiveAgents.map((agent) => {
                 const agentName = agent.displayName || agent.id || translate('Агент улья')
+                const label = agent.displayName?.trim().toLowerCase()
+                const matches = label ? busyNodes.filter((node) =>
+                  node.name.trim().toLowerCase() === label || node.topic.trim().toLowerCase() === label
+                ) : []
+                const dispatch = dispatchByAgent.get(agent.id)
+                  ?? (matches.length === 1 ? dispatchByAgent.get(matches[0]!.id) : undefined)
                 return (
                   <li key={agent.id}>
                     <button
@@ -4468,6 +4491,7 @@ export function HiveDashboard({
                     >
                       <span className="hive-agent-button__label">
                         <strong>{agentName}</strong>
+                        {dispatch ? <small className="hive-agent-dispatch">{dispatchLabel(dispatch)}</small> : null}
                         {agent.currentAction ? <small>{hiveAgentActionLabel(agent.currentAction)}</small> : null}
                       </span>
                       {!FINISHED_AGENT_ACTIONS.has(agent.currentAction.trim().toLowerCase()) ? (
@@ -4698,7 +4722,7 @@ export function HiveDashboard({
             {activity.length ? (
               <ol className="hive-activity-list">
                 {activity.map(({ entry, reads }) => (
-                  <li key={entry.id} className={`hive-activity-row hive-activity-row--${entry.level}`}>
+                  <li key={entry.id} className={`hive-activity-row hive-activity-row--${entry.level}`} data-failed={entry.eventType === 'task.failed' || undefined}>
                     <div className="hive-activity-row__meta">
                       <span
                         className="hive-activity-row__kind"
