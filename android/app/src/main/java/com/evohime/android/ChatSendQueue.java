@@ -10,8 +10,12 @@ final class ChatSendQueue {
         final String chatId,model,prompt,turnId=UUID.randomUUID().toString();
         final RouterProvider provider;
         final ChatEffort effort;
+        final boolean useMemory;
         Item(String chatId,RouterProvider provider,String model,String prompt,ChatEffort effort){
-            this.chatId=chatId;this.provider=provider;this.model=model;this.prompt=prompt;this.effort=effort;
+            this(chatId,provider,model,prompt,effort,false);
+        }
+        Item(String chatId,RouterProvider provider,String model,String prompt,ChatEffort effort,boolean useMemory){
+            this.chatId=chatId;this.provider=provider;this.model=model;this.prompt=prompt;this.effort=effort;this.useMemory=useMemory;
         }
     }
     private final ArrayDeque<Item> items=new ArrayDeque<>();

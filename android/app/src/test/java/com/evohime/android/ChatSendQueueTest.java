@@ -34,4 +34,11 @@ public class ChatSendQueueTest {
         assertTrue(q.isFull());assertFalse(q.offer(item("a","overflow")));
         q.fail(q.begin());q.clearPaused();assertTrue(q.isEmpty());assertFalse(q.isPaused());
     }
+    @Test public void memoryConsentIsCapturedPerQueuedMessage(){
+        ChatSendQueue q=new ChatSendQueue();
+        ChatSendQueue.Item a=new ChatSendQueue.Item("chat",RouterProvider.LITEROUTER,"model","a",ChatEffort.AUTO,true);
+        ChatSendQueue.Item b=item("chat","b");
+        assertTrue(q.offer(a));assertTrue(q.offer(b));
+        assertTrue(q.begin().useMemory);q.complete(a);assertFalse(q.begin().useMemory);
+    }
 }

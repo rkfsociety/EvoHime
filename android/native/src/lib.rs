@@ -1,7 +1,8 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 use evohime_local_storage::{LocalDatabase, SCHEMA_VERSION};
 use jni::{objects::{JClass, JString}, sys::jstring, JNIEnv};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+mod modules;
 use evohime_core::{CoreVersion, EventJournal};
 use std::sync::Mutex;
 use evohime_hive::{honeycomb_db::{HiveDatabase, HIVE_DB_SCHEMA_VERSION}, honeycomb_engine::HoneycombEngine};
@@ -23,15 +24,24 @@ fn android_provider_url(id: &str) -> Option<&'static str> {
 static CHAT_LOCK: Mutex<()> = Mutex::new(());
 static REPORT: Mutex<Option<String>> = Mutex::new(None);
 static STARTUP: Mutex<()> = Mutex::new(());
-static WORKER: Mutex<Option<(tokio::sync::oneshot::Sender<()>, std::thread::JoinHandle<()>)>> = Mutex::new(None);
+struct Worker {
+    root: PathBuf,
+    stop: tokio::sync::oneshot::Sender<()>,
+    requests: tokio::sync::mpsc::Sender<modules::Request>,
+    thread: std::thread::JoinHandle<()>,
+}
+static WORKER: Mutex<Option<Worker>> = Mutex::new(None);
 
 fn probe(root: &Path) -> Result<String, Box<dyn std::error::Error>> {
     let _guard = STARTUP.lock().map_err(|_| "Startup lock poisoned")?;
     let mut worker = WORKER.lock().map_err(|_| "Worker lock poisoned")?;
-    if let Some((_, thread)) = worker.as_ref() {
-        if !thread.is_finished() { return REPORT.lock().map_err(|_| "Report lock poisoned")?.clone().ok_or_else(|| "Core report unavailable".into()); }
+    if let Some(active) = worker.as_ref() {
+        if !active.thread.is_finished() {
+            if active.root != root { return Err("Core root mismatch".into()); }
+            return REPORT.lock().map_err(|_| "Report lock poisoned")?.clone().ok_or_else(|| "Core report unavailable".into());
+        }
     }
-    if let Some((_, thread)) = worker.take() { let _ = thread.join(); }
+    if let Some(active) = worker.take() { let _ = active.thread.join(); }
     let db = LocalDatabase::open(root.join("evohime.db"))?;
     let version = db.schema_version()?;
     if version != SCHEMA_VERSION || !db.has_events_table()? {
@@ -40,7 +50,8 @@ fn probe(root: &Path) -> Result<String, Box<dyn std::error::Error>> {
     drop(db);
     let path = root.join("evohime.db");
     let hive_path = root.join("hive.db");
-    let (stop, shutdown) = tokio::sync::oneshot::channel();
+    let (stop, mut shutdown) = tokio::sync::oneshot::channel();
+    let (requests, mut commands) = tokio::sync::mpsc::channel::<modules::Request>(16);
     let (ready, result) = std::sync::mpsc::sync_channel(1);
     let thread = std::thread::Builder::new().stack_size(8 * 1024 * 1024).spawn(move || {
         let run = || -> Result<(), String> {
@@ -64,7 +75,17 @@ fn probe(root: &Path) -> Result<String, Box<dyn std::error::Error>> {
                 let report = format!("Rust / SQLite: OK\nSchema: {version}\nCore {}: running\nHive: storage ready (schema {HIVE_DB_SCHEMA_VERSION})\nHive city agents: {agents}\nHive dispatch: disabled", CoreVersion::current());
                 *REPORT.lock().map_err(|_| "Report lock poisoned")? = Some(report.clone());
                 let _ = ready.send(Ok(report));
-                let _ = shutdown.await;
+                loop {
+                    tokio::select! {
+                        biased;
+                        _ = &mut shutdown => break,
+                        request = commands.recv() => {
+                            let Some(request) = request else { break; };
+                            let result = modules::handle(&journal, &hive, request.action).await;
+                            let _ = request.reply.send(result);
+                        }
+                    }
+                }
                 drop((retention, ambient, journal, hive));
                 if let Ok(mut report) = REPORT.lock() { *report = None; }
                 Ok(())
@@ -73,7 +94,7 @@ fn probe(root: &Path) -> Result<String, Box<dyn std::error::Error>> {
         if let Err(error) = run() { let _ = ready.send(Err(error)); }
     })?;
     match result.recv() {
-        Ok(Ok(report)) => { *worker = Some((stop, thread)); Ok(report) }
+        Ok(Ok(report)) => { *worker = Some(Worker { root: root.to_path_buf(), stop, requests, thread }); Ok(report) }
         Ok(Err(error)) => { let _ = thread.join(); Err(error.into()) }
         Err(error) => { let _ = thread.join(); Err(error.into()) }
     }
@@ -104,11 +125,46 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_probe(
 fn stop_worker() -> Result<(), String> {
     let _guard = STARTUP.lock().map_err(|_| "Startup lock poisoned")?;
     let mut worker = WORKER.lock().map_err(|_| "Worker lock poisoned")?;
-    if let Some((stop, thread)) = worker.take() {
-        let _ = stop.send(());
-        thread.join().map_err(|_| "Core thread failed")?;
+    if let Some(active) = worker.take() {
+        let _ = active.stop.send(());
+        active.thread.join().map_err(|_| "Core thread failed")?;
     }
     Ok(())
+}
+
+fn module_request(root: &Path, action: modules::Action) -> Result<String, String> {
+    probe(root).map_err(|_| "Ядро недоступно".to_owned())?;
+    let sender = {
+        let worker = WORKER.lock().map_err(|_| "Ядро недоступно")?;
+        let active = worker.as_ref().ok_or("Ядро недоступно")?;
+        if active.root != root { return Err("Неверное хранилище".into()); }
+        active.requests.clone()
+    };
+    let (reply, result) = std::sync::mpsc::channel();
+    sender.try_send(modules::Request { action, reply }).map_err(|_| "Ядро занято")?;
+    result.recv_timeout(std::time::Duration::from_secs(15))
+        .map_err(|_| "Нет ответа ядра. Обновите список перед повтором.".to_owned())?
+}
+
+/// Executes a bounded mobile module request on the existing Core/Hive owner thread.
+#[no_mangle]
+pub extern "system" fn Java_com_evohime_android_NativeBridge_moduleRequest(
+    mut env: JNIEnv, _class: JClass, root: JString, action: JString, id: JString, content: JString,
+) -> jstring {
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<String, String> {
+        let root: String = env.get_string(&root).map_err(|_| "JNI path error")?.into();
+        let action: String = env.get_string(&action).map_err(|_| "JNI action error")?.into();
+        let id: String = env.get_string(&id).map_err(|_| "JNI id error")?.into();
+        let content: String = env.get_string(&content).map_err(|_| "JNI content error")?.into();
+        let action = modules::Action::parse(&action, id, content)?;
+        module_request(Path::new(&root), action)
+    }));
+    let response = match result {
+        Ok(Ok(json)) => format!("OK\n{json}"),
+        Ok(Err(error)) => format!("ERR\n{error}"),
+        Err(_) => "ERR\nОшибка модуля".to_owned(),
+    };
+    env.new_string(response).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut())
 }
 
 /// Initializes the Android system certificate verifier before network requests.
@@ -185,6 +241,11 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         assert!(probe(root.path()).unwrap().contains("Hive: storage ready"));
         assert!(probe(root.path()).unwrap().contains("running"));
+        let snapshot = module_request(root.path(), modules::Action::Snapshot).unwrap();
+        let snapshot: serde_json::Value = serde_json::from_str(&snapshot).unwrap();
+        assert_eq!(snapshot["dispatch_enabled"], false);
+        assert!(snapshot["city_count"].as_u64().unwrap() >= 1);
+        assert_eq!(snapshot["memory_ready"], true);
         stop_worker().unwrap();
         assert!(probe(root.path()).unwrap().contains("OK"));
         stop_worker().unwrap();
@@ -193,7 +254,7 @@ mod tests {
 
 #[no_mangle]
 pub extern "system" fn Java_com_evohime_android_NativeBridge_chat(
-    mut env: JNIEnv, _class: JClass, key: JString, model: JString, prompt: JString, root: JString, turn: JString, chat_id: JString, provider_id: JString, effort: JString,
+    mut env: JNIEnv, _class: JClass, key: JString, model: JString, prompt: JString, root: JString, turn: JString, chat_id: JString, provider_id: JString, effort: JString, use_memory: jni::sys::jboolean,
 ) -> jstring {
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<String, String> {
         use evohime_model_gateway::{config::LiteRouterConfig, providers::{ChatMessage, ChatRole, ChatRequestOptions, ModelProvider, ReasoningEffort, literouter::LiteRouterProvider}};
@@ -219,6 +280,11 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_chat(
             let provider = LiteRouterProvider::new(LiteRouterConfig { api_key: key, model: model.clone(), base_url: base_url.into() }).map_err(|_| "Provider configuration error")?;
             let journal = EventJournal::open(Path::new(&root).join("evohime.db")).map_err(|_| "Хранилище недоступно")?;
             let mut messages = journal.hive_agent_history(&chat_id).await.map_err(|_| "Не удалось прочитать историю")?;
+            if use_memory != jni::sys::JNI_FALSE {
+                if let Some(context) = modules::memory_context(&journal).await? {
+                    messages.insert(0, ChatMessage::text(ChatRole::System, context));
+                }
+            }
             messages.push(ChatMessage::text(ChatRole::User, prompt.clone()));
             let response = tokio::time::timeout(std::time::Duration::from_secs(120), provider.chat_with_tools_with_options(Some(&model), &messages, &[], options)).await.map_err(|_| "Provider timeout")?.map_err(|_| "Provider request failed")?;
             if response.content.trim().is_empty() { return Err("Модель вернула пустой ответ".into()); }

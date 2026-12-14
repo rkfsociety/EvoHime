@@ -22,7 +22,11 @@ import java.util.List;
 
 public final class MainActivity extends Activity {
     private TextView status, nativeStatus, homeState, hiveState, agentsState, modulesState;
-    private LinearLayout pages, moduleRows;
+    private LinearLayout pages, moduleRows, hiveRows, agentRows, memoryRows;
+    private TextView memoryStatus;
+    private EditText memoryInput;
+    private Button memoryAdd, memoryRefresh;
+    private boolean memoryBusy, memoryLoaded;
     private ChatCatalog catalog;
     private TextView projectTitle, chatTitle, hiveProjects;
     private LinearLayout messages;
@@ -127,9 +131,9 @@ public final class MainActivity extends Activity {
         layout.addView(subtitle);appSubtitle=subtitle; subtitle.setPadding(0,dp(2),0,dp(8));
         pages=new LinearLayout(this); pages.setOrientation(LinearLayout.VERTICAL); layout.addView(pages,new LinearLayout.LayoutParams(-1,0,1));
         homeState=evaScreen();
-        hiveState=screen("Улей","Локальные проекты","Диспетчеризация задач пока отключена.");
-        agentsState=screen("Агенты","Реестр агентов","Список активных исполнителей пока недоступен. Количество получено из ядра.");
-        modulesState=screen("Модули","Компоненты устройства","Состояние по последнему ответу ядра.");
+        hiveState=screen("Улей","Мир Улья","Автономная диспетчеризация пока отключена.");
+        agentsState=screen("Агенты","Улей","Состояние агентов из локального движка.");
+        modulesState=screen("Модули","Компоненты устройства","");
         ScrollView settingsScroll=new ScrollView(this); settingsScroll.setFillViewport(false); settingsScroll.setVerticalScrollBarEnabled(false); screens.add(settingsScroll); pages.addView(settingsScroll,new LinearLayout.LayoutParams(-1,-1));
         LinearLayout settingsContent=new LinearLayout(this); settingsContent.setOrientation(LinearLayout.VERTICAL); settingsContent.setPadding(0,dp(8),0,dp(12)); settingsScroll.addView(settingsContent,new ScrollView.LayoutParams(-1,-2));
         settingsContent.addView(heading("Настройки",26));
@@ -887,7 +891,7 @@ public final class MainActivity extends Activity {
         if(model.trim().isEmpty()||!ProviderSecret.isSaved(this,route)){
             composer.setError("Выберите модель и сохраните ключ в настройках");return;
         }
-        ChatSendQueue.Item item=new ChatSendQueue.Item(catalog.chatId(),route,model,prompt,reasoningEffort);
+        ChatSendQueue.Item item=new ChatSendQueue.Item(catalog.chatId(),route,model,prompt,reasoningEffort,getPreferences(0).getBoolean("use_local_memory",false));
         if(!sendQueue.offer(item))return;
         closeComposerMenu();
         if(emptyChat!=null){messages.removeView(emptyChat);emptyChat=null;}
@@ -902,7 +906,7 @@ public final class MainActivity extends Activity {
         setPendingLabel(item,"Ожидает ответа");updateQueueUi();
         new Thread(()->{
             String reply;
-            try{reply=NativeBridge.chat(ProviderSecret.load(this,item.provider),item.model,item.prompt,getFilesDir().getAbsolutePath(),item.turnId,item.chatId,item.provider.id,item.effort.id);}
+            try{reply=NativeBridge.chat(ProviderSecret.load(this,item.provider),item.model,item.prompt,getFilesDir().getAbsolutePath(),item.turnId,item.chatId,item.provider.id,item.effort.id,item.useMemory);}
             catch(Exception|LinkageError e){reply=null;}
             final String result=reply;
             runOnUiThread(()->{
@@ -975,9 +979,13 @@ public final class MainActivity extends Activity {
         ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);scroll.setVerticalScrollBarEnabled(false);LinearLayout content=vertical();content.setPadding(0,dp(4),0,dp(12));scroll.addView(content);screens.add(scroll);pages.addView(scroll,new LinearLayout.LayoutParams(-1,-1));
         content.addView(heading(title,24));content.addView(label(eyebrow,13,0xffa5b4cf));
         LinearLayout card=section(content,title.equals("Модули")?"Состояние":title.equals("Улей")?"Мир Улья":"Агенты мира",title.equals("Модули")?10:title.equals("Улей")?1:2);
-        TextView state=heading("Подключение…",20);card.addView(state);TextView desc=label(description,13,0xffa5b4cf);desc.setPadding(0,dp(4),0,0);card.addView(desc);styleSection(card);
+        TextView state=heading("Подключение…",20);card.addView(state);
+        if(!description.isEmpty()){TextView desc=label(description,13,0xffa5b4cf);desc.setPadding(0,dp(4),0,0);card.addView(desc);}
+        styleSection(card);
         if(title.equals("Улей")){LinearLayout projects=section(content,"Проекты чатов",6);hiveProjects=label("Локальные проекты: "+catalog.projects().size(),15,0xffdbeafe);projects.addView(hiveProjects);Button open=action("Открыть проекты в Еве");projects.addView(open);open.setOnClickListener(v->selectPage(0));projects.addView(label("Проекты группируют диалоги. Автономные задачи Улья пока не подключены.",13,0xffa5b4cf));styleSection(projects);stylePrimaryButton(open);}
-        if(title.equals("Модули")){moduleRows=vertical();content.addView(moduleRows);}
+        if(title.equals("Улей")){hiveRows=vertical();content.addView(hiveRows);}
+        if(title.equals("Агенты")){agentRows=vertical();content.addView(agentRows);}
+        if(title.equals("Модули")){moduleRows=vertical();content.addView(moduleRows);buildMemoryPanel(content);}
         return state;
     }
     private GradientDrawable rounded(int fill,int stroke,int radius){GradientDrawable d=new GradientDrawable();d.setColor(fill);d.setCornerRadius(dp(radius));d.setStroke(dp(1),stroke);return d;}
@@ -1014,7 +1022,7 @@ public final class MainActivity extends Activity {
         GradientDrawable bg=user?gradient(new int[]{0xff294c68,0xff403c75},0xff6986b4,18):glass();bubble.setBackground(bg);
         LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-2,-2);lp.gravity=user?android.view.Gravity.END:android.view.Gravity.START;lp.topMargin=dp(10);lp.leftMargin=user?dp(30):0;lp.rightMargin=user?0:dp(12);parent.addView(bubble,index,lp);return bubble;
     }
-    private void selectPage(int index){if(currentPage==0||index==0)showHome();currentPage=Math.max(0,Math.min(index,screens.size()-1));for(int i=0;i<screens.size();i++){screens.get(i).setVisibility(i==currentPage?View.VISIBLE:View.GONE);tabs.get(i).setTextColor(i==currentPage?0xffecf4ff:0xffa5b4cf);tabs.get(i).setSelected(i==currentPage);tabs.get(i).setBackground(i==currentPage?accent():null);}updateChatChrome();}
+    private void selectPage(int index){if(currentPage==0||index==0)showHome();currentPage=Math.max(0,Math.min(index,screens.size()-1));for(int i=0;i<screens.size();i++){screens.get(i).setVisibility(i==currentPage?View.VISIBLE:View.GONE);tabs.get(i).setTextColor(i==currentPage?0xffecf4ff:0xffa5b4cf);tabs.get(i).setSelected(i==currentPage);tabs.get(i).setBackground(i==currentPage?accent():null);}updateChatChrome();if(currentPage==3&&!memoryLoaded&&memoryRefresh!=null)refreshMemory();}
     @Override protected void onResume(){
         super.onResume();coreMonitoring=true;ensureCore();
     }
@@ -1027,10 +1035,16 @@ public final class MainActivity extends Activity {
         coreChanging=true;
         new Thread(()->{
             String result;try{result=NativeBridge.probe(getFilesDir().getAbsolutePath());}catch(LinkageError | RuntimeException e){result="Ошибка: "+e.getMessage();}
-            final String report=result;runOnUiThread(()->{
+            String snapshot=null;
+            if(CoreReport.state(result)==1){
+                try{snapshot=NativeBridge.moduleRequest(getFilesDir().getAbsolutePath(),"snapshot","","");}
+                catch(LinkageError|RuntimeException ignored){}
+            }
+            final String report=result, moduleSnapshot=snapshot;runOnUiThread(()->{
                 coreChanging=false;if(isDestroyed()||isFinishing())return;
                 int state=CoreReport.state(report);
-                showReport(report==null?"Состояние недоступно":report);
+                showReport(report==null?"Состояние недоступно":report,moduleSnapshot);
+                if(state==1&&currentPage==3&&!memoryLoaded)refreshMemory();
                 coreSummary.setText(state==1?"●  Ядро работает":"●  Восстановление ядра…");
                 coreSummary.setTextColor(state==1?0xff80dfb4:0xffffc38a);
                 storageSummary.setText(CoreReport.storage(report));hiveSummary.setText(CoreReport.hive(report));
@@ -1038,15 +1052,129 @@ public final class MainActivity extends Activity {
             });
         }).start();
     }
-    private void showReport(String report){
+    private void showReport(String report,String snapshot){
         nativeStatus.setText(report);int state=CoreReport.state(report);
         homeState.setText(state==1?"● Ядро работает":state==0?"● Остановлено":"● Нет статуса");homeState.setTextColor(state==1?0xff80dfb4:0xffa5b4cf);
-        hiveState.setText(CoreReport.hive(report));String agents="Количество неизвестно";
-        if(report!=null)for(String line:report.split("\\n"))if(line.startsWith("Hive city agents:"))agents="Агенты мира: "+line.substring(line.indexOf(':')+1).trim();
-        agentsState.setText(agents);modulesState.setText(state==1?"Ядро работает":state==0?"Ядро остановлено":"Состояние не подтверждено");
-        moduleRows.removeAllViews();moduleCard("Ядро",state==1?"Работает":state==0?"Остановлено":"Нет статуса",state==1);moduleCard("SQLite",CoreReport.storage(report),report!=null&&report.contains("Rust / SQLite: OK"));moduleCard("Улей",CoreReport.hive(report),report!=null&&report.contains("Hive: storage ready"));
+        modulesState.setText(state==1?"Ядро работает":state==0?"Ядро остановлено":"Состояние не подтверждено");
+        moduleRows.removeAllViews();
+        moduleCard("Ядро",state==1?"Работает":state==0?"Остановлено":"Нет статуса",state==1);
+        moduleCard("SQLite",CoreReport.storage(report),report.contains("Rust / SQLite: OK"));
+        moduleCard("Шлюз моделей",state==1&&tlsVerifierReady?"Подключён к чату":"Не готов",state==1&&tlsVerifierReady);
+        hiveRows.removeAllViews();agentRows.removeAllViews();
+        try{
+            if(snapshot==null||!snapshot.startsWith("OK\n"))throw new JSONException("No snapshot");
+            JSONObject data=new JSONObject(snapshot.substring(3));
+            JSONArray cities=data.getJSONArray("cities"),agents=data.getJSONArray("agents");
+            int cityCount=data.getInt("city_count"),agentCount=data.getInt("agent_count"),busyCount=data.getInt("busy_count");
+            hiveState.setText("Города: "+cityCount+(data.optBoolean("paused")?" · Пауза":""));
+            agentsState.setText("Агенты: "+agentCount+" · Заняты: "+busyCount);
+            moduleCard("Улей","Мир доступен · диспетчеризация отключена",true);
+            moduleCard("Память",data.optBoolean("memory_ready")?"Хранилище доступно":"Недоступна",data.optBoolean("memory_ready"));
+            for(int i=0;i<cities.length();i++){
+                JSONObject city=cities.getJSONObject(i);
+                String name=city.optString("name");if(name.isEmpty())name=city.optBoolean("primary")?"Главный город":"Город";
+                LinearLayout card=section(hiveRows,name,1);
+                card.addView(label("Секторы: "+city.getInt("sectors")+" · Модули: "+city.getInt("modules")+" · Агенты: "+city.getInt("agents"),13,0xffb0bfd8));
+                styleSection(card);
+            }
+            if(cityCount>cities.length())hiveRows.addView(label("Показано "+cities.length()+" из "+cityCount,12,0xffa5b4cf));
+            if(agentCount==0)agentRows.addView(label("В мире пока нет агентов.",14,0xffa5b4cf));
+            for(int i=0;i<agents.length();i++){
+                JSONObject agent=agents.getJSONObject(i);boolean active=agent.optBoolean("busy");
+                LinearLayout card=section(agentRows,agent.getString("name"),2);
+                card.addView(label(agent.optString("role")+" · "+agent.optString("city")+" · "+agent.optString("sector"),12,0xffa5b4cf));
+                card.addView(label(active?"● Занят":"○ Свободен",13,active?0xff80dfb4:0xffa5b4cf));styleSection(card);
+            }
+            if(agentCount>agents.length())agentRows.addView(label("Показано "+agents.length()+" из "+agentCount,12,0xffa5b4cf));
+        }catch(JSONException|RuntimeException e){
+            hiveRows.removeAllViews();agentRows.removeAllViews();
+            hiveState.setText(CoreReport.hive(report));agentsState.setText("Список недоступен");
+            moduleCard("Улей","Данные мира недоступны",false);moduleCard("Память","Состояние не подтверждено",false);
+        }
     }
-    private void moduleCard(String title,String value,boolean ready){LinearLayout card=section(moduleRows,title,title.equals("SQLite")?7:title.equals("Ядро")?8:1);TextView status=label("● "+value,14,ready?0xff80dfb4:0xffa5b4cf);card.addView(status);styleSection(card);}
+    private void moduleCard(String title,String value,boolean ready){LinearLayout card=section(moduleRows,title,title.equals("SQLite")||title.equals("Память")?7:title.equals("Ядро")?8:1);TextView status=label("● "+value,14,ready?0xff80dfb4:0xffa5b4cf);card.addView(status);styleSection(card);}
+
+    private void buildMemoryPanel(LinearLayout parent){
+        LinearLayout card=section(parent,"Заметки памяти",7);
+        CheckBox use=new CheckBox(this);
+        use.setText("Учитывать память в новых сообщениях");
+        use.setTextColor(0xffe6edff);use.setTextSize(14);
+        use.setChecked(getPreferences(0).getBoolean("use_local_memory",false));
+        use.setOnCheckedChangeListener((button,checked)->getPreferences(0).edit().putBoolean("use_local_memory",checked).apply());
+        card.addView(use);
+        card.addView(label("При включении заметки могут передаваться выбранному провайдеру. Не сохраняйте секреты.",12,0xffa5b4cf));
+        memoryInput=new EditText(this);memoryInput.setHint("Что запомнить?");
+        memoryInput.setMaxLines(5);memoryInput.setSaveEnabled(false);
+        memoryInput.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        card.addView(memoryInput);
+        LinearLayout controls=new LinearLayout(this);
+        memoryAdd=action("Запомнить");memoryRefresh=iconAction("↻","Обновить память");
+        controls.addView(memoryAdd,new LinearLayout.LayoutParams(0,dp(TOUCH_SIZE),1));
+        LinearLayout.LayoutParams refreshParams=new LinearLayout.LayoutParams(dp(TOUCH_SIZE),dp(TOUCH_SIZE));refreshParams.leftMargin=dp(SMALL_SPACE);
+        controls.addView(memoryRefresh,refreshParams);card.addView(controls);
+        memoryStatus=label("",12,0xffa5b4cf);memoryStatus.setVisibility(View.GONE);card.addView(memoryStatus);
+        memoryRows=vertical();card.addView(memoryRows);
+        memoryRefresh.setOnClickListener(v->refreshMemory());
+        memoryAdd.setOnClickListener(v->{
+            String content=memoryInput.getText().toString().trim();
+            if(content.isEmpty()||content.getBytes(StandardCharsets.UTF_8).length>2000){memoryInput.setError("От 1 до 2000 байт текста");return;}
+            runMemoryRequest("saveMemory","android-memory-"+java.util.UUID.randomUUID(),content,true);
+        });
+        styleSection(card);stylePrimaryButton(memoryAdd);
+    }
+    private void refreshMemory(){runMemoryRequest("listMemory","","",false);}
+    private void setMemoryBusy(boolean value){
+        memoryBusy=value;memoryInput.setEnabled(!value);memoryAdd.setEnabled(!value);memoryRefresh.setEnabled(!value);
+        for(int i=0;i<memoryRows.getChildCount();i++){
+            View child=memoryRows.getChildAt(i);
+            if(child instanceof LinearLayout){View remove=((LinearLayout)child).getChildAt(1);if(remove!=null)remove.setEnabled(!value);}
+        }
+    }
+    private void memoryMessage(String text){memoryStatus.setText(text);memoryStatus.setVisibility(text.isEmpty()?View.GONE:View.VISIBLE);}
+    private void runMemoryRequest(String action,String id,String content,boolean clearInput){
+        if(memoryBusy||memoryInput==null||isDestroyed()||isFinishing())return;
+        setMemoryBusy(true);memoryMessage("Загрузка…");
+        new Thread(()->{
+            String reply;
+            try{reply=NativeBridge.moduleRequest(getFilesDir().getAbsolutePath(),action,id,content);}
+            catch(LinkageError|RuntimeException e){reply=null;}
+            final String response=reply;
+            runOnUiThread(()->{
+                if(isDestroyed()||isFinishing())return;
+                setMemoryBusy(false);
+                if(response==null||!response.startsWith("OK\n")){
+                    memoryMessage(response!=null&&response.startsWith("ERR\n")?response.substring(4):"Память недоступна");
+                    return;
+                }
+                if("listMemory".equals(action)){
+                    try{renderMemory(new JSONArray(response.substring(3)));memoryLoaded=true;memoryMessage("");}
+                    catch(JSONException e){memoryLoaded=false;memoryMessage("Не удалось прочитать заметки");}
+                }else{
+                    if(clearInput)memoryInput.setText("");
+                    memoryLoaded=false;refreshMemory();
+                }
+            });
+        }).start();
+    }
+    private void renderMemory(JSONArray notes) throws JSONException {
+        memoryRows.removeAllViews();
+        if(notes.length()==0){memoryRows.addView(label("Нет сохранённых заметок",13,0xffa5b4cf));return;}
+        for(int i=0;i<notes.length();i++){
+            JSONObject note=notes.getJSONObject(i);
+            String id=note.getString("id"),body=note.getString("content");
+            LinearLayout row=new LinearLayout(this);row.setGravity(android.view.Gravity.CENTER_VERTICAL);
+            row.setPadding(dp(SPACE),dp(SPACE),dp(SMALL_SPACE),dp(SPACE));row.setBackground(rounded(0x551b2940,0x30435676,ROW_RADIUS));
+            TextView value=label(body,14,0xffe6edff);value.setTextIsSelectable(true);
+            row.addView(value,new LinearLayout.LayoutParams(0,-2,1));
+            Button remove=iconAction("×","Удалить заметку");
+            row.addView(remove,new LinearLayout.LayoutParams(dp(TOUCH_SIZE),dp(TOUCH_SIZE)));
+            remove.setOnClickListener(v->{if(memoryBusy)return;new android.app.AlertDialog.Builder(this).setTitle("Удалить заметку?")
+                .setMessage("Она больше не будет использоваться в новых запросах.")
+                .setNegativeButton("Отмена",null).setPositiveButton("Удалить",(dialog,which)->runMemoryRequest("forgetMemory",id,"",false)).show();});
+            LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.topMargin=dp(SMALL_SPACE);memoryRows.addView(row,lp);
+        }
+    }
+
     private AndroidUpdate readUpdateMetadata() throws Exception {
         try {
             JSONObject release=new JSONObject(readText(RELEASE_API,true));
