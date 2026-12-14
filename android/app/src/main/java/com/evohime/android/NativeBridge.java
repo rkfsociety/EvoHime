@@ -7,5 +7,6 @@ final class NativeBridge {
     static native String chat(String key,String model,String prompt,String root,String turn,String chatId,String provider);
     static native String history(String root,String chatId);
     static native String title(String key,String model,String firstMessage,String provider);
+    static native String deleteChat(String root,String chatId);
     private NativeBridge() {}
 }

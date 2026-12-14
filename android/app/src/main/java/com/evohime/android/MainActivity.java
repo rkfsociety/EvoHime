@@ -42,6 +42,7 @@ public final class MainActivity extends Activity {
     private int historyGeneration;
     private String firstUserPrompt="";
     private final HashSet<String> titleRequests=new HashSet<>();
+    private final HashSet<String> expandedArchives=new HashSet<>();
     private final java.util.ArrayList<View> screens=new java.util.ArrayList<>();
     private final java.util.ArrayList<TextView> tabs=new java.util.ArrayList<>();
     private Button check, download;
@@ -353,7 +354,7 @@ public final class MainActivity extends Activity {
     private LinearLayout vertical(){LinearLayout view=new LinearLayout(this);view.setOrientation(LinearLayout.VERTICAL);return view;}
     private Button action(String title){Button button=new Button(this);button.setText(title);styleChatButton(button);return button;}
     private final ChatDrafts chatDrafts=new ChatDrafts();
-    private void rememberDraft(){chatDrafts.put(catalog.chatId(),composer.getText().toString());}
+    private void rememberDraft(){if(!catalog.chatId().isEmpty())chatDrafts.put(catalog.chatId(),composer.getText().toString());}
     private void restoreDraft(){composer.setText(chatDrafts.get(catalog.chatId()));composer.setSelection(composer.length());}
     private TextView evaScreen(){
         LinearLayout page=vertical();screens.add(page);pages.addView(page,new LinearLayout.LayoutParams(-1,-1));
@@ -404,32 +405,88 @@ public final class MainActivity extends Activity {
             Button renameProject=action("Переименовать проект");
             renameProject.setContentDescription("Переименовать проект "+project.name);card.addView(renameProject);homeActions.add(renameProject);
             renameProject.setOnClickListener(v->{if(!chatBusy)askName("Переименовать проект",project.name,"Сохранить",name->{catalog.renameProject(project.id,name);renderHome();});});
-            for(ChatCatalog.Item chat:catalog.chats(project.id)){
-                String displayName=ChatTitle.display(chat.name);
-                Button open=action(displayName+"  ›");open.setGravity(android.view.Gravity.CENTER_VERTICAL|android.view.Gravity.START);
-                open.setContentDescription("Открыть чат "+displayName+", проект "+project.name);
-                LinearLayout chatRow=new LinearLayout(this);chatRow.setGravity(android.view.Gravity.CENTER_VERTICAL);
-                chatRow.addView(open,new LinearLayout.LayoutParams(0,-2,1));homeActions.add(open);
-                Button rename=action("⋯");rename.setContentDescription("Переименовать чат "+displayName);
-                LinearLayout.LayoutParams menuParams=new LinearLayout.LayoutParams(dp(48),-2);menuParams.leftMargin=dp(6);chatRow.addView(rename,menuParams);homeActions.add(rename);card.addView(chatRow);
-                rename.setOnClickListener(v->{if(!chatBusy)askName("Переименовать чат",chat.name,"Сохранить",name->{catalog.renameChat(chat.id,name);renderHome();});});
-                open.setOnClickListener(v->{
-                    if(chatBusy)return;
-                    rememberDraft();
-                    catalog.selectProject(project.id);catalog.selectChat(chat.id);
-                    restoreDraft();
-                    showSelectedChat();
-                });
-            }
+            for(ChatCatalog.Item chat:catalog.chats(project.id))addChatRow(card,project,chat);
+            if(catalog.chats(project.id).isEmpty())card.addView(label("Нет активных чатов",13,0xffa5b4cf));
             Button add=action("+ Новый чат");add.setContentDescription("Создать чат в проекте "+project.name);
             card.addView(add);homeActions.add(add);
             add.setOnClickListener(v->{if(!chatBusy){
                 rememberDraft();catalog.addChat(project.id);restoreDraft();showSelectedChat();
             }});
+            List<ChatCatalog.Item> archived=catalog.archivedChats(project.id);
+            if(!archived.isEmpty()){
+                boolean expanded=expandedArchives.contains(project.id);
+                Button archive=action("Архив ("+archived.size()+") "+(expanded?"▴":"▾"));
+                archive.setContentDescription((expanded?"Свернуть":"Открыть")+" архив проекта "+project.name);
+                card.addView(archive);homeActions.add(archive);
+                archive.setOnClickListener(v->{if(chatBusy)return;if(!expandedArchives.add(project.id))expandedArchives.remove(project.id);renderHome();});
+                if(expanded)for(ChatCatalog.Item chat:archived)addChatRow(card,project,chat);
+            }
             styleSection(card);stylePrimaryButton(add);
         }
         if(hiveProjects!=null)hiveProjects.setText("Локальные проекты: "+catalog.projects().size());
         updateHomeAvailability();
+    }
+    private void addChatRow(LinearLayout card,ChatCatalog.Item project,ChatCatalog.Item chat){
+        String displayName=ChatTitle.display(chat.name);
+        Button open=action(displayName+(chat.archived?"":"  ›"));
+        open.setGravity(android.view.Gravity.CENTER_VERTICAL|android.view.Gravity.START);
+        open.setContentDescription((chat.archived?"Архивный чат ":"Открыть чат ")+displayName+", проект "+project.name);
+        LinearLayout row=new LinearLayout(this);row.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        row.addView(open,new LinearLayout.LayoutParams(0,-2,1));homeActions.add(open);
+        Button menu=action("⋯");menu.setContentDescription("Действия с чатом "+displayName);
+        LinearLayout.LayoutParams params=new LinearLayout.LayoutParams(dp(48),-2);params.leftMargin=dp(6);
+        row.addView(menu,params);homeActions.add(menu);card.addView(row);
+        menu.setOnClickListener(v->showChatMenu(menu,chat));
+        open.setOnLongClickListener(v->{showChatMenu(open,chat);return true;});
+        row.setOnLongClickListener(v->{showChatMenu(open,chat);return true;});
+        open.setOnClickListener(v->{
+            if(chatBusy)return;
+            if(chat.archived){showChatMenu(open,chat);return;}
+            rememberDraft();catalog.selectProject(project.id);catalog.selectChat(chat.id);restoreDraft();showSelectedChat();
+        });
+    }
+    private void showChatMenu(View anchor,ChatCatalog.Item chat){
+        if(chatBusy)return;
+        PopupMenu menu=new PopupMenu(this,anchor);
+        menu.getMenu().add(0,1,0,"Переименовать");
+        menu.getMenu().add(0,2,1,chat.archived?"Восстановить из архива":"Архивировать");
+        menu.getMenu().add(0,3,2,"Удалить");
+        menu.setOnMenuItemClickListener(item->{
+            if(chatBusy)return true;
+            switch(item.getItemId()){
+                case 1:
+                    askName("Переименовать чат",chat.name,"Сохранить",name->{catalog.renameChat(chat.id,name);renderHome();});return true;
+                case 2:
+                    rememberDraft();catalog.setArchived(chat.id,!chat.archived);restoreDraft();renderHome();
+                    Toast.makeText(this,chat.archived?"Чат восстановлен":"Чат перемещён в архив",Toast.LENGTH_SHORT).show();return true;
+                case 3: confirmDeleteChat(chat);return true;
+                default: return false;
+            }
+        });
+        menu.show();
+    }
+    private void confirmDeleteChat(ChatCatalog.Item chat){
+        if(chatBusy)return;
+        new android.app.AlertDialog.Builder(this).setTitle("Удалить чат?")
+            .setMessage("«"+ChatTitle.display(chat.name)+"» и его история будут удалены. Восстановить чат не получится.")
+            .setNegativeButton("Отмена",null).setPositiveButton("Удалить",(dialog,which)->deleteChat(chat)).show();
+    }
+    private void deleteChat(ChatCatalog.Item chat){
+        if(chatBusy)return;
+        rememberDraft();setChatBusy(true);
+        new Thread(()->{
+            String result;
+            try{result=NativeBridge.deleteChat(getFilesDir().getAbsolutePath(),chat.id);}catch(Exception|LinkageError e){result=null;}
+            final boolean deleted="OK".equals(result);
+            runOnUiThread(()->{
+                if(isDestroyed())return;
+                if(deleted){
+                    catalog.removeChat(chat.id);chatDrafts.put(chat.id,"");restoreDraft();
+                    Toast.makeText(this,"Чат удалён",Toast.LENGTH_SHORT).show();
+                }else Toast.makeText(this,"Не удалось удалить чат. Повторите попытку.",Toast.LENGTH_LONG).show();
+                setChatBusy(false);renderHome();
+            });
+        }).start();
     }
     private void updateHomeAvailability(){
         for(Button button:homeActions)button.setEnabled(!chatBusy);

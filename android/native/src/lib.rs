@@ -158,6 +158,29 @@ mod tests {
         assert!(!valid_chat_id("android-chat-../../"));
     }
     #[test]
+    fn deletes_only_the_requested_android_chat() {
+        let root = tempfile::tempdir().unwrap();
+        let journal = EventJournal::open(root.path().join("evohime.db")).unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let target = "android-eva-chat";
+        let other = "android-chat-12345678-1234-1234-1234-123456789abc";
+        let foreign = "android-chat-22345678-1234-1234-1234-123456789abc";
+        runtime.block_on(async {
+            journal.accept_hive_agent_turn(target, "android-local", "delete-turn", "first").await.unwrap();
+            journal.append_hive_agent_result(target, "android-local", "delete-turn", "answer").await.unwrap();
+            journal.accept_hive_agent_turn(other, "android-local", "other-turn", "keep").await.unwrap();
+            journal.accept_hive_agent_turn(foreign, "other-workspace", "foreign-turn", "keep").await.unwrap();
+            assert!(!journal.hive_agent_history(target).await.unwrap().is_empty());
+            assert!(delete_android_chat(root.path(), foreign).is_err());
+            assert!(delete_android_chat(root.path(), "other-agent").is_err());
+            delete_android_chat(root.path(), target).unwrap();
+            delete_android_chat(root.path(), target).unwrap();
+            assert!(journal.hive_agent_history(target).await.unwrap().is_empty());
+            assert!(!journal.hive_agent_history(other).await.unwrap().is_empty());
+            assert!(!journal.hive_agent_history(foreign).await.unwrap().is_empty());
+        });
+    }
+    #[test]
     fn opens_and_reopens_shared_schema() {
         let root = tempfile::tempdir().unwrap();
         assert!(probe(root.path()).unwrap().contains("Hive: storage ready"));
@@ -262,6 +285,51 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_title(
         Ok(Ok(text)) => format!("OK\n{text}"),
         Ok(Err(error)) => format!("ERR\n{error}"),
         Err(_) => "ERR\nTitle unavailable".to_owned(),
+    };
+    env.new_string(value).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut())
+}
+
+/// Deletes the journal for a single Android-local conversation, never another workspace.
+fn delete_android_chat(root: &Path, chat_id: &str) -> Result<(), String> {
+    if !valid_chat_id(chat_id) {
+        return Err("Invalid chat ID".into());
+    }
+    let db = LocalDatabase::open(root.join("evohime.db")).map_err(|_| "Storage unavailable")?;
+    let conn = db.connection();
+    let transaction = conn.unchecked_transaction().map_err(|_| "Storage unavailable")?;
+    let other_workspace: bool = transaction.query_row(
+        "SELECT EXISTS(SELECT 1 FROM conversation_log_metadata WHERE conversation_id = ?1 AND workspace_id <> ?2)",
+        [chat_id, "android-local"],
+        |row| row.get(0),
+    ).map_err(|_| "Conversation lookup failed")?;
+    if other_workspace {
+        return Err("Invalid workspace".into());
+    }
+    transaction.execute(
+        "DELETE FROM conversation_log_metadata WHERE conversation_id = ?1 AND workspace_id = ?2",
+        [chat_id, "android-local"],
+    ).map_err(|_| "Conversation deletion failed")?;
+    transaction.commit().map_err(|_| "Conversation deletion failed")?;
+    Ok(())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_evohime_android_NativeBridge_deleteChat(
+    mut env: JNIEnv, _class: JClass, root: JString, chat_id: JString,
+) -> jstring {
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<(), String> {
+        let _guard = CHAT_LOCK.try_lock().map_err(|_| "Другой запрос уже выполняется")?;
+        let root: String = env.get_string(&root).map_err(|_| "JNI path error")?.into();
+        let chat_id: String = env.get_string(&chat_id).map_err(|_| "JNI chat error")?.into();
+        delete_android_chat(Path::new(&root), &chat_id)
+    }));
+    let value = match result {
+        Ok(Ok(())) => "OK".to_owned(),
+        Ok(Err(error)) => format!("ERR\n{error}"),
+        Err(_) => {
+            CHAT_LOCK.clear_poison();
+            "ERR\nConversation deletion failed".to_owned()
+        }
     };
     env.new_string(value).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut())
 }
