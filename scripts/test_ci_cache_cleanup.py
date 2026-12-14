@@ -63,6 +63,34 @@ class CacheCleanupTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 ci.positive_number(value, "budget", maximum=10)
 
+    def test_inventory_separates_core_and_retired_cache(self):
+        caches = [
+            cache(1, 100, "v0-rust-rust-windows-core-release-X64"),
+            cache(2, 20, "sccache-small"),
+            cache(3, 5, "native"),
+            cache(4, 10, ref="refs/pull/42/merge"),
+        ]
+        self.assertEqual(ci.inventory(caches, False), {
+            "other-refs": [1, 10], "retired-sccache": [1, 20],
+            "main-other": [1, 5], "main-core": [1, 100],
+        })
+        self.assertEqual(ci.inventory(caches, True)["main-other"], [2, 25])
+
+    @patch.object(ci, "delete_cache", return_value=True)
+    @patch.object(ci.time, "monotonic", side_effect=[0, 1, 121])
+    def test_apply_plan_stops_at_time_limit(self, clock, delete):
+        plan = [(cache(1, 10), "budget"), (cache(2, 20), "budget")]
+        self.assertEqual(ci.apply_plan("owner/repo", plan), (1, 0))
+        delete.assert_called_once_with("owner/repo", 1)
+
+    @patch.object(ci, "MAX_DELETIONS", 1)
+    @patch.object(ci, "delete_cache", return_value=False)
+    @patch.object(ci.time, "monotonic", return_value=0)
+    def test_apply_plan_stops_at_count_limit(self, clock, delete):
+        plan = [(cache(1, 10), "budget"), (cache(2, 20), "budget")]
+        self.assertEqual(ci.apply_plan("owner/repo", plan), (0, 1))
+        delete.assert_called_once_with("owner/repo", 1)
+
     @patch.object(ci.subprocess, "run")
     def test_delete_handles_only_confirmed_missing(self, run):
         run.return_value = subprocess.CompletedProcess([], 1, "", "gh: Not Found (HTTP 404)")

@@ -5,11 +5,13 @@ import math
 import os
 import re
 import subprocess
+import time
 from datetime import datetime, timedelta, timezone
 
 GIB = 1024 ** 3
 MAIN = "refs/heads/main"
-MAX_DELETIONS = 60
+MAX_DELETIONS = 240
+DELETE_WINDOW_SECONDS = 120
 SCCACHE_KEY = re.compile(r"(?:^|[-_/:])sccache(?:$|[-_/:])", re.I)
 CORE_KEY = re.compile(r"(?:^|-)rust-(?:windows-core-|linux-core-runtime-)")
 
@@ -96,7 +98,7 @@ def list_caches(repository):
             f"repos/{repository}/actions/caches?per_page=100",
             "--jq", ".actions_caches[] | @json",
         ],
-        capture_output=True, text=True, check=True, timeout=90,
+        capture_output=True, text=True, check=True, timeout=45,
     )
     return [json.loads(line) for line in result.stdout.splitlines() if line.strip()]
 
@@ -114,6 +116,35 @@ def delete_cache(repository, cache_id):
     raise RuntimeError(f"Cache deletion failed for id={cache_id}, exit={result.returncode}")
 
 
+def inventory(caches, sccache_enabled):
+    totals = {"other-refs": [0, 0], "retired-sccache": [0, 0],
+              "main-other": [0, 0], "main-core": [0, 0]}
+    groups = tuple(totals)
+    for cache in caches:
+        row = totals[groups[priority(cache, sccache_enabled)]]
+        row[0] += 1
+        row[1] += cache["size_in_bytes"]
+    return totals
+
+
+def apply_plan(repository, plan):
+    """Bound API mutations by both count and elapsed time, without parallel writes."""
+    deadline = time.monotonic() + DELETE_WINDOW_SECONDS
+    deleted = missing = 0
+    for cache, reason in plan[:MAX_DELETIONS]:
+        if time.monotonic() >= deadline:
+            break
+        removed = delete_cache(repository, cache["id"])
+        deleted += int(removed)
+        missing += int(not removed)
+        print(
+            f"{reason}: id={cache['id']}, {cache['size_in_bytes'] / GIB:.3f} GiB"
+            f", {'deleted' if removed else 'already absent'}",
+            flush=True,
+        )
+    return deleted, missing
+
+
 def main():
     repository = os.environ["REPOSITORY"]
     age = positive_number(os.environ.get("MAX_AGE_HOURS") or "168", "max_age_hours")
@@ -125,32 +156,33 @@ def main():
     plan = deletion_plan(caches, datetime.now(timezone.utc), age, budget, enabled)
     total = sum(cache["size_in_bytes"] for cache in caches)
     print(f"Before: {len(caches)} caches, {total / GIB:.3f} GiB; target: {budget / GIB:.3f} GiB", flush=True)
-    deleted = missing = 0
-    for cache, reason in plan[:MAX_DELETIONS]:
-        removed = delete_cache(repository, cache["id"])
-        deleted += int(removed)
-        missing += int(not removed)
-        print(
-            f"{reason}: id={cache['id']}, {cache['size_in_bytes'] / GIB:.3f} GiB"
-            f", {'deleted' if removed else 'already absent'}",
-            flush=True,
-        )
+    before = inventory(caches, enabled)
+    deleted, missing = apply_plan(repository, plan)
     # Refresh the inventory rather than assuming no other runner wrote a cache.
     remaining = list_caches(repository)
     size = sum(cache["size_in_bytes"] for cache in remaining)
+    after = inventory(remaining, enabled)
     summary = (
         f"Cache quota: {total / GIB:.3f} → {size / GIB:.3f} GiB "
         f"(target {budget / GIB:.3f} GiB); "
         f"deleted {deleted}, already absent {missing}, remaining {len(remaining)}."
     )
-    print(summary)
-    if len(plan) > MAX_DELETIONS:
-        print("::warning::Cache maintenance reached the per-run deletion limit.")
+    lines = [summary, "", "| Cache group | Before | After |",
+             "| --- | ---: | ---: |"]
+    for group, (count, count_bytes) in before.items():
+        new_count, new_bytes = after[group]
+        lines.append(
+            f"| {group} | {count} / {count_bytes / GIB:.3f} GiB "
+            f"| {new_count} / {new_bytes / GIB:.3f} GiB |"
+        )
+    print(*lines, sep="\n")
+    if len(plan) > deleted + missing:
+        print("::warning::Cache maintenance reached the count or elapsed-time limit.")
     if size > budget:
         print("::warning::Cache usage is still above target; subsequent maintenance will reclaim more.")
     if os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as output:
-            output.write(summary + "\n")
+            output.write("\n".join(lines) + "\n")
 
 
 if __name__ == "__main__":

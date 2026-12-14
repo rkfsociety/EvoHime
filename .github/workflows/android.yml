@@ -92,6 +92,10 @@ jobs:
 
   native-tests:
     runs-on: ubuntu-latest
+    env:
+      # Preserve actionable backtraces without full debug symbols in cached tests.
+      CARGO_PROFILE_TEST_DEBUG: line-tables-only
+      CARGO_INCREMENTAL: '0'
     permissions:
       contents: read
     steps:
