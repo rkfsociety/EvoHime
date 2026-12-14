@@ -571,10 +571,10 @@ fn scopes_overlap(left: &str, right: &str) -> bool {
     let right = right.to_ascii_lowercase();
     left == right
         || left
-            .strip_prefix(right)
+            .strip_prefix(right.as_str())
             .is_some_and(|suffix| suffix.starts_with('/'))
         || right
-            .strip_prefix(left)
+            .strip_prefix(left.as_str())
             .is_some_and(|suffix| suffix.starts_with('/'))
 }
 
