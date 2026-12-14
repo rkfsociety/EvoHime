@@ -121,7 +121,13 @@ def rust_stats(raw):
     else:
         state = "?"
     size = re.search(rb"Cache Size: .*?\((\d+) B\)", text)
+    compiler = {}
+    for label, key in (("Compile requests", "requests"), ("Cache hits", "hits"), ("Cache misses", "misses"), ("Cache errors", "errors"), ("Non-cacheable calls", "non_cacheable")):
+        value = re.search(rb"(?m)^\S+Z\s+" + label.encode() + rb"\s+(\d+)\s*$", text)
+        if value:
+            compiler[key] = int(value[1])
     return {
+        "sccache": compiler or None,
         "cache": state,
         "bytes": int(size[1]) if size else None,
         "compilations": len(re.findall(rb"(?m)^\S+Z\s+Compiling \S+ v\d", text)),
@@ -292,6 +298,10 @@ def render(report, url):
                 f"| {label(job['name'])} | {rust.get('cache', '?')}{warning} | {mib(rust.get('bytes'))} "
                 f"| {duration(job['cache_seconds'])} | {rust.get('compilations', '—')} |"
             )
+        for job in cached:
+            compiler = (job["rust"] or {}).get("sccache")
+            if compiler:
+                lines.append(f"- sccache · {label(job['name'])}: " + ", ".join(f"{key}={value}" for key, value in compiler.items()))
         states = [(j["rust"] or {}).get("cache") for j in cached]
         known = sum(s in ("HIT", "PARTIAL", "MISS") for s in states)
         if known:
