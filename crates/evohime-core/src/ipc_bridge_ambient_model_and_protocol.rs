@@ -167,21 +167,41 @@ impl IpcBridge {
                 // «нет связи». Теперь превышение лимита деградирует до
                 // поштучной отправки тех же событий.
                 let snapshot = if request.include_full_snapshot {
-                    let snapshot_json = serde_json::to_vec(&serde_json::json!({
-                        "schema_version": 1,
-                        "core_instance_id": self.core_instance_id,
-                        "session_epoch": self.session_epoch,
-                        "snapshot_sequence_id": last_sequence,
-                        "after_sequence": request.after_sequence,
-                        "actions": typed_snapshot_actions(&batch.events),
-                        "events": batch.events.iter().map(|record| serde_json::json!({
-                            "sequence_id": record.sequence_id,
-                            "task_id": record.task_id,
-                            "event_type": record.event_type,
-                            "payload": record.payload,
-                            "created_at": record.created_at,
-                        })).collect::<Vec<_>>(),
-                    }))
+                    // Serialize borrowed fields directly: a JSON Value per payload
+                    // byte is unnecessarily expensive for large replay batches.
+                    #[derive(serde::Serialize)]
+                    struct SnapshotEvent<'a, T: serde::Serialize> {
+                        sequence_id: i64,
+                        task_id: &'a T,
+                        event_type: &'a str,
+                        payload: &'a [u8],
+                        created_at: serde_json::Value,
+                    }
+                    #[derive(serde::Serialize)]
+                    struct Snapshot<'a, T: serde::Serialize> {
+                        schema_version: u32,
+                        core_instance_id: &'a str,
+                        session_epoch: u64,
+                        snapshot_sequence_id: u64,
+                        after_sequence: u64,
+                        actions: Vec<serde_json::Value>,
+                        events: Vec<SnapshotEvent<'a, T>>,
+                    }
+                    let snapshot_json = serde_json::to_vec(&Snapshot {
+                        schema_version: 1,
+                        core_instance_id: &self.core_instance_id,
+                        session_epoch: self.session_epoch,
+                        snapshot_sequence_id: last_sequence,
+                        after_sequence: request.after_sequence,
+                        actions: typed_snapshot_actions(&batch.events),
+                        events: batch.events.iter().map(|record| SnapshotEvent {
+                            sequence_id: record.sequence_id,
+                            task_id: &record.task_id,
+                            event_type: &record.event_type,
+                            payload: &record.payload,
+                            created_at: serde_json::json!(record.created_at),
+                        }).collect(),
+                    })
                     .map_err(|error| FrameError::Io(error.to_string()))?;
                     let candidate = generated::FullSnapshot {
                         sequence_id: last_sequence,
