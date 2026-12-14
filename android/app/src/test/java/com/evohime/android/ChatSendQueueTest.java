@@ -53,6 +53,16 @@ public class ChatSendQueueTest {
         assertTrue(q.offer(a));assertTrue(q.offer(item("chat","b")));
         assertTrue(q.begin().useNetwork);assertFalse(a.useTools);q.complete(a);assertFalse(q.begin().useNetwork);
     }
+    @Test public void accessGrantIsFrozenAndLegacyItemsRequireConfirmation(){
+        ChatSendQueue q=new ChatSendQueue();ChatWorkMode.Session mode=new ChatWorkMode.Session();
+        mode.select(ChatWorkMode.FULL);
+        ChatSendQueue.Item a=new ChatSendQueue.Item("chat",RouterProvider.LITEROUTER,"model","a",ChatEffort.AUTO,false,false,false,"session","owner/repo","main",1,mode.grant());
+        assertTrue(q.offer(a));assertTrue(q.offer(item("chat","b")));
+        long grant=q.begin().accessGrant;assertTrue(grant>0);
+        mode.select(ChatWorkMode.ASK);q.fail(a);q.resume();assertEquals(grant,q.begin().accessGrant);
+        assertFalse(mode.allowsAutomaticPublish(grant,"owner/repo","main","owner/repo","main"));
+        q.complete(a);assertEquals(0,q.begin().accessGrant);
+    }
     @Test public void githubScopeIsFrozenPerTurn(){
         ChatSendQueue q=new ChatSendQueue();
         ChatSendQueue.Item a=new ChatSendQueue.Item("chat",RouterProvider.LITEROUTER,"model","a",ChatEffort.AUTO,false,false,false,"session-a");

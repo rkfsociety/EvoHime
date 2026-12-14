@@ -45,8 +45,10 @@ public final class MainActivity extends Activity {
     private static final int PANEL_RADIUS=18, CONTROL_RADIUS=14, ROW_RADIUS=12;
     private static final int TOUCH_SIZE=48, SPACE=8, SMALL_SPACE=4;
     private Button composerProvider,composerModel,composerEffort;
+    private ImageButton composerAccess;
+    private final ChatWorkMode.Session accessMode=new ChatWorkMode.Session();
     private LinearLayout composerMenuHeader;
-    private enum ComposerMenu { NONE, PROVIDER, MODEL, EFFORT }
+    private enum ComposerMenu { NONE, PROVIDER, MODEL, EFFORT, ACCESS }
     private ComposerMenu openMenu=ComposerMenu.NONE;
     private FrameLayout chatBody;
     private LinearLayout composerMenuPanel,mainNavigation;
@@ -503,6 +505,9 @@ public final class MainActivity extends Activity {
         LinearLayout row=new LinearLayout(this);row.setGravity(android.view.Gravity.BOTTOM);
         LinearLayout.LayoutParams inputRowParams=new LinearLayout.LayoutParams(-1,-2);inputRowParams.topMargin=dp(SMALL_SPACE);
         composerPanel.addView(row,inputRowParams);chatPane.addView(composerPanel);
+        composerAccess=new ImageButton(this);composerAccess.setScaleType(ImageView.ScaleType.CENTER);composerAccess.setPadding(0,0,0,0);
+        LinearLayout.LayoutParams accessParams=new LinearLayout.LayoutParams(dp(TOUCH_SIZE),dp(TOUCH_SIZE));accessParams.rightMargin=dp(SMALL_SPACE);
+        row.addView(composerAccess,accessParams);composerAccess.setOnClickListener(v->chooseComposerAccess());
         composer=new EditText(this);composer.setHint("Сообщение Еве");composer.setMaxLines(5);composer.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE);composer.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEND);styleField(composer);
         composer.setSaveEnabled(false);
         composer.setOnFocusChangeListener((v,focused)->{if(focused&&openMenu!=ComposerMenu.NONE)closeComposerMenu();});
@@ -562,6 +567,33 @@ public final class MainActivity extends Activity {
         button.setTextColor(selected?0xfff1f8ff:0xffced9ed);
         button.setPadding(dp(6),dp(SMALL_SPACE),dp(6),dp(SMALL_SPACE));
     }
+    private void refreshComposerAccess(){
+        if(composerAccess==null)return;
+        ChatWorkMode mode=accessMode.current();
+        composerAccess.setImageDrawable(new AccessIcon(mode));
+        composerAccess.setBackgroundTintList(null);
+        composerAccess.setBackground(new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x33ffffff),
+            rounded(openMenu==ComposerMenu.ACCESS?mode.selectedFill:mode.fill,mode.stroke,CONTROL_RADIUS),null));
+        composerAccess.setContentDescription("Режим работы: "+mode.label+(openMenu==ComposerMenu.ACCESS?", свернуть":", раскрыть"));
+        composerAccess.setSelected(openMenu==ComposerMenu.ACCESS);
+    }
+    private final class AccessIcon extends android.graphics.drawable.Drawable {
+        private final ChatWorkMode mode;
+        AccessIcon(ChatWorkMode mode){this.mode=mode;}
+        @Override public int getIntrinsicWidth(){return dp(22);}
+        @Override public int getIntrinsicHeight(){return dp(22);}
+        @Override public void draw(android.graphics.Canvas canvas){
+            canvas.save();canvas.translate(getBounds().left,getBounds().top);canvas.scale(getBounds().width()/24f,getBounds().height()/24f);
+            android.graphics.Paint p=new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+            p.setColor(mode.color);p.setStyle(android.graphics.Paint.Style.STROKE);p.setStrokeWidth(1.7f);p.setStrokeCap(android.graphics.Paint.Cap.ROUND);p.setStrokeJoin(android.graphics.Paint.Join.ROUND);
+            android.graphics.Path shield=new android.graphics.Path();shield.moveTo(12,2.5f);shield.lineTo(20,6);shield.lineTo(20,12);shield.cubicTo(20,16.5f,16.5f,19.5f,12,22);shield.cubicTo(7.5f,19.5f,4,16.5f,4,12);shield.lineTo(4,6);shield.close();canvas.drawPath(shield,p);
+            if(mode==ChatWorkMode.ASK){canvas.drawLine(8.5f,12,11,14.5f,p);canvas.drawLine(11,14.5f,15.5f,9.5f,p);}else{canvas.drawLine(12,8,12,13,p);canvas.drawPoint(12,16,p);}
+            canvas.restore();
+        }
+        @Override public void setAlpha(int alpha){}
+        @Override public void setColorFilter(android.graphics.ColorFilter filter){}
+        @Override public int getOpacity(){return android.graphics.PixelFormat.TRANSLUCENT;}
+    }
     private void refreshComposerOptions(){
         if(composerProvider==null||composerModel==null||composerEffort==null)return;
         String model=getPreferences(0).getString(activeProvider.modelPref(),"");
@@ -579,6 +611,7 @@ public final class MainActivity extends Activity {
         styleMenuChip(composerProvider,openMenu==ComposerMenu.PROVIDER);
         styleMenuChip(composerModel,openMenu==ComposerMenu.MODEL);
         styleMenuChip(composerEffort,openMenu==ComposerMenu.EFFORT);
+        refreshComposerAccess();
         if(openMenu==ComposerMenu.MODEL)refreshModelMenu();
     }
     private void hideKeyboard(View anchor){
@@ -762,6 +795,27 @@ public final class MainActivity extends Activity {
         }
         composerMenuHeader.setContentDescription("Уровень размышления. Поддержка зависит от модели.");
     }
+    private void chooseComposerAccess(){
+        if(!beginComposerMenu(ComposerMenu.ACCESS,"Режим работы"))return;
+        LinearLayout rows=menuScroll();
+        for(ChatWorkMode mode:ChatWorkMode.values()){
+            LinearLayout choice=(LinearLayout)menuChoice(mode.label,mode.detail,accessMode.current()==mode);
+            LinearLayout texts=(LinearLayout)choice.getChildAt(0);
+            TextView title=(TextView)texts.getChildAt(0);title.setTextColor(mode.color);
+            AccessIcon icon=new AccessIcon(mode);icon.setBounds(0,0,dp(22),dp(22));title.setCompoundDrawables(icon,null,null,null);title.setCompoundDrawablePadding(dp(8));
+            ((TextView)texts.getChildAt(1)).setMaxLines(3);
+            choice.setFocusable(true);rows.addView(choice,new LinearLayout.LayoutParams(-1,-2));
+            choice.setOnClickListener(v->{
+                if(mode==ChatWorkMode.ASK||mode==accessMode.current()){
+                    accessMode.select(mode);closeComposerMenu();return;
+                }
+                closeComposerMenu();
+                new android.app.AlertDialog.Builder(this).setTitle("Полный доступ")
+                    .setMessage("Ева сможет публиковать проверенные изменения в привязанный репозиторий и ветку без дополнительных запросов. Другие репозитории и ветки требуют подтверждения. Разрешения инструментов не меняются. Режим сбрасывается при выходе из чата.")
+                    .setNegativeButton("Отмена",null).setPositiveButton("Разрешить",(dialog,which)->{accessMode.select(ChatWorkMode.FULL);refreshComposerAccess();}).show();
+            });
+        }
+    }
     private void renderHome(){
         homeProjects.removeAllViews();
         while(homeActions.size()>1)homeActions.remove(homeActions.size()-1);
@@ -899,6 +953,7 @@ public final class MainActivity extends Activity {
         closeComposerMenu();
         if(!sendQueue.isEmpty())return;
         if(chatPane.getVisibility()==View.VISIBLE){
+            accessMode.reset();refreshComposerAccess();
             rememberDraft();
             android.view.inputmethod.InputMethodManager keyboard=(android.view.inputmethod.InputMethodManager)getSystemService(INPUT_METHOD_SERVICE);
             if(keyboard!=null)keyboard.hideSoftInputFromWindow(composer.getWindowToken(),0);
@@ -907,6 +962,7 @@ public final class MainActivity extends Activity {
         chatPane.setVisibility(View.GONE);homeScroll.setVisibility(View.VISIBLE);homeScroll.requestFocus();updateChatChrome();renderHome();
     }
     private void showSelectedChat(){
+        accessMode.reset();refreshComposerAccess();
         homeScroll.setVisibility(View.GONE);chatPane.setVisibility(View.VISIBLE);chatPane.requestFocus();updateChatChrome();refreshChat();
     }
     private void updateChatTitles(){
@@ -967,7 +1023,7 @@ public final class MainActivity extends Activity {
         }
         if(githubAccountBusy){composer.setError("Дождитесь завершения операции GitHub");return;}
         ChatCatalog.Item project=catalog.activeProject();
-        ChatSendQueue.Item item=new ChatSendQueue.Item(catalog.chatId(),route,model,prompt,reasoningEffort,getPreferences(0).getBoolean("use_local_memory",false),getPreferences(0).getBoolean("use_local_tools",false),getPreferences(0).getBoolean("use_public_network",false),getPreferences(0).getBoolean("use_github_account",false)?githubSession:"",project.repository,project.branch,project.githubAccountId);
+        ChatSendQueue.Item item=new ChatSendQueue.Item(catalog.chatId(),route,model,prompt,reasoningEffort,getPreferences(0).getBoolean("use_local_memory",false),getPreferences(0).getBoolean("use_local_tools",false),getPreferences(0).getBoolean("use_public_network",false),getPreferences(0).getBoolean("use_github_account",false)?githubSession:"",project.repository,project.branch,project.githubAccountId,accessMode.grant());
         if(!sendQueue.offer(item))return;
         closeComposerMenu();
         if(emptyChat!=null){messages.removeView(emptyChat);emptyChat=null;}
@@ -1241,7 +1297,7 @@ public final class MainActivity extends Activity {
 
         githubDisconnect=action("Отключить аккаунт");card.addView(githubDisconnect);
         githubEnabled=new CheckBox(this);githubEnabled.setText("Разрешить Еве читать и предлагать правки");githubEnabled.setTextColor(0xffe6edff);card.addView(githubEnabled);
-        card.addView(label("Доступны репозитории аккаунта. Привязка выбирается в проекте. Код может передаваться выбранной модели; push требует подтверждения. Публичные сетевые инструменты в этом режиме отключены.",12,0xffa5b4cf));
+        card.addView(label("Доступны репозитории аккаунта. Привязка выбирается в проекте. Код может передаваться выбранной модели. Публикация зависит от режима работы в чате. Публичные сетевые инструменты в этом режиме отключены.",12,0xffa5b4cf));
         githubEnabled.setOnCheckedChangeListener((button,checked)->getPreferences(0).edit().putBoolean("use_github_account",checked&&!githubSession.isEmpty()).apply());
         githubConnect.setOnClickListener(v->connectGithub());
         githubDisconnect.setOnClickListener(v->{
@@ -1604,6 +1660,12 @@ public final class MainActivity extends Activity {
             }
             if(lines.length()==0)diff.append("Нет изменённых строк. Операция: ").append(caption);
             diffs[i]=diff;
+        }
+        // The same native preview and complete diff validation precede both publication paths.
+        if(item.chatId.equals(catalog.chatId())&&item.githubSession.equals(githubSession)
+            &&accessMode.allowsAutomaticPublish(item.accessGrant,item.githubRepository,item.githubBranch,plan.getString("repository"),plan.getString("branch"))){
+            chatStatus.setText("GitHub: публикация проверенных изменений · полный доступ");chatStatus.setVisibility(View.VISIBLE);
+            publishGithub(item,approved);return;
         }
         Spinner picker=new Spinner(this);picker.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,names));content.addView(picker);
         TextView detail=label("",13,0xffe6edff);detail.setTypeface(android.graphics.Typeface.MONOSPACE);detail.setTextIsSelectable(true);
