@@ -60,6 +60,7 @@ jobs:
         with:
           name: module-ui-bundle
           path: ui-bundle.zip
+          compression-level: 0
           if-no-files-found: error
 
   publish:

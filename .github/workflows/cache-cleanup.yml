@@ -11,7 +11,7 @@ on:
       max_age_hours:
         description: 'Удалять кэши, не использовавшиеся дольше указанного числа часов'
         required: false
-        default: '24'
+        default: '168'
         type: string
 
 concurrency:
@@ -23,7 +23,7 @@ permissions:
 
 jobs:
   cleanup:
-    name: Удалить неиспользуемые кэши старше суток
+    name: Удалить неиспользуемые кэши старше недели
     if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -37,7 +37,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
 
-          $maxAgeHours = 24.0
+          $maxAgeHours = 168.0
           if (-not [string]::IsNullOrWhiteSpace($env:MAX_AGE_HOURS)) {
             if (-not [double]::TryParse($env:MAX_AGE_HOURS, [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$maxAgeHours) -or $maxAgeHours -le 0) {
               throw "Некорректное значение max_age_hours: $($env:MAX_AGE_HOURS)"
