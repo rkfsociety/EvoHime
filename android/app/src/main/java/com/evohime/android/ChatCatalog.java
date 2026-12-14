@@ -26,7 +26,8 @@ final class ChatCatalog {
     }
     private Item find(ArrayList<Item> items,String id){for(Item item:items)if(item.id.equals(id))return item;return null;}
     ArrayList<Item> projects(){return new ArrayList<>(projects);}
-    ArrayList<Item> chats(){ArrayList<Item> items=new ArrayList<>();for(Item item:chats)if(item.project.equals(projectId))items.add(item);return items;}
+    ArrayList<Item> chats(){return chats(projectId);}
+    ArrayList<Item> chats(String project){ArrayList<Item> items=new ArrayList<>();for(Item item:chats)if(item.project.equals(project))items.add(item);return items;}
     String projectName(){return find(projects,projectId).name;}
     String chatName(){return find(chats,chatId).name;}
     String chatId(){return chatId;}
