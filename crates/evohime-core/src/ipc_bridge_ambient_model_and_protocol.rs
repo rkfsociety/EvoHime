@@ -1259,7 +1259,7 @@ mod tests {
         );
 
         let raw = bridge
-            .set_hive_setting("hive_model", "openai/gpt-6-luna@main")
+            .set_hive_setting("hive_model", "openai/gpt-6-luna@main", "shell")
             .await
             .expect("set hive_model");
         let parsed: serde_json::Value = serde_json::from_slice(&raw).expect("parse response");

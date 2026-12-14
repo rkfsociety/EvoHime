@@ -311,6 +311,7 @@ impl IpcBridge {
     pub(crate) async fn save_proactive_evolution_enabled(
         &self,
         value: &str,
+        client_role: &str,
     ) -> Result<Vec<u8>, String> {
         let mut settings = self.journal.hive_settings().await?;
         let enabled = match value.trim().to_ascii_lowercase().as_str() {
@@ -332,7 +333,7 @@ impl IpcBridge {
         if previous_enabled != enabled {
             tracing::info!(
                 target: "hive.settings",
-                client_role = %self.client_role,
+                client_role = %client_role,
                 previous_enabled,
                 enabled,
                 "proactive_evolution_enabled changed"
@@ -836,7 +837,12 @@ impl IpcBridge {
     }
 
     /// Updates a named HiveSettings entry in Core durable storage.
-    pub(crate) async fn set_hive_setting(&self, key: &str, value: &str) -> Result<Vec<u8>, String> {
+    pub(crate) async fn set_hive_setting(
+        &self,
+        key: &str,
+        value: &str,
+        client_role: &str,
+    ) -> Result<Vec<u8>, String> {
         let normalized_key = key.trim();
         let response = match normalized_key {
             "watched_repositories" => self.save_watched_repositories(value).await,
@@ -862,7 +868,10 @@ impl IpcBridge {
             "hive_quota_reset_utc_midnight" | "hive_fallback_quota_reset_utc_midnight" => {
                 self.save_hive_quota_reset(key, value).await
             }
-            "proactive_evolution_enabled" => self.save_proactive_evolution_enabled(value).await,
+            "proactive_evolution_enabled" => {
+                self.save_proactive_evolution_enabled(value, client_role)
+                    .await
+            }
             "hive_reasoning_effort" => self.save_hive_reasoning_effort(value).await,
             "hive_max_context_tokens" | "hive_context_compression_tokens" => {
                 self.save_hive_context_tokens_setting(key, value).await

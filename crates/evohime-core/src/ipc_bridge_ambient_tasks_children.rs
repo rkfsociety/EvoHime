@@ -538,8 +538,11 @@ impl IpcBridge {
                     .await?;
             }
             Some(generated::command_envelope::Command::SetHiveSetting(request)) => {
+                let client_role = authenticated_client
+                    .map(|identity| identity.client_role.clone())
+                    .unwrap_or_else(|| "unknown".to_owned());
                 let payload = self
-                    .set_hive_setting(&request.key, &request.value)
+                    .set_hive_setting(&request.key, &request.value, &client_role)
                     .await
                     .unwrap_or_else(error_response_payload);
                 self.write_response(writer, "hive_settings.saved", payload)

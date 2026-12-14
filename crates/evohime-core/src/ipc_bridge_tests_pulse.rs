@@ -111,7 +111,7 @@ async fn observation_daemon_reports_status_and_wakes_on_settings_change_via_ipc(
     assert_eq!(payload["enabled"], true);
 
     bridge
-        .set_hive_setting("proactive_evolution_enabled", "true")
+        .set_hive_setting("proactive_evolution_enabled", "true", "shell")
         .await
         .expect("setting saves");
     for _ in 0..50 {
@@ -145,7 +145,7 @@ async fn rejects_legacy_eva_workspace_setting_key_without_special_path() {
     // The Hive has no special "Eva sources" path anymore: any checkout is
     // registered as an ordinary project, and the legacy setting key is gone.
     let rejected = bridge
-        .set_hive_setting("eva_workspace_path", "C:\\some\\checkout")
+        .set_hive_setting("eva_workspace_path", "C:\\some\\checkout", "shell")
         .await
         .expect("unknown key is reported to UI");
     let rejected: serde_json::Value = serde_json::from_slice(&rejected).expect("rejection payload");
@@ -220,7 +220,7 @@ async fn hive_snapshot_preserves_saved_parallel_limit() {
     let journal = EventJournal::open(directory.path().join("limits.db")).expect("journal opens");
     let bridge = IpcBridge::new(journal);
     bridge
-        .set_hive_setting("max_parallel_subagents", "7")
+        .set_hive_setting("max_parallel_subagents", "7", "shell")
         .await
         .expect("save agent limit");
     let snapshot = bridge
@@ -238,7 +238,7 @@ async fn set_hive_setting_daily_budget_usd() {
     let bridge = IpcBridge::new(journal.clone());
 
     let saved = bridge
-        .set_hive_setting("daily_budget_usd", "2.5")
+        .set_hive_setting("daily_budget_usd", "2.5", "shell")
         .await
         .expect("valid daily budget saves");
     let saved: serde_json::Value = serde_json::from_slice(&saved).expect("saved json");
@@ -254,7 +254,7 @@ async fn set_hive_setting_daily_budget_usd() {
     );
 
     let rejected = bridge
-        .set_hive_setting("daily_budget_usd", "10001")
+        .set_hive_setting("daily_budget_usd", "10001", "shell")
         .await
         .expect("out-of-range budget returns rejection payload");
     let rejected: serde_json::Value = serde_json::from_slice(&rejected).expect("rejected json");
@@ -294,6 +294,7 @@ async fn hive_limits_are_saved_per_provider_and_model() {
                 "fallback_quota_reset_utc_midnight": false
             })
             .to_string(),
+            "shell",
         )
         .await
         .expect("save first model limits");
@@ -303,7 +304,7 @@ async fn hive_limits_are_saved_per_provider_and_model() {
     );
 
     let switched = bridge
-        .set_hive_setting("hive_model", "model-b")
+        .set_hive_setting("hive_model", "model-b", "shell")
         .await
         .expect("switch model");
     assert_eq!(
@@ -338,6 +339,7 @@ async fn hive_limits_are_saved_per_provider_and_model() {
                 "fallback_quota_reset_utc_midnight": false
             })
             .to_string(),
+            "shell",
         )
         .await
         .expect("save second model limits");
@@ -347,7 +349,7 @@ async fn hive_limits_are_saved_per_provider_and_model() {
     );
 
     bridge
-        .set_hive_setting("hive_model", "model-a")
+        .set_hive_setting("hive_model", "model-a", "shell")
         .await
         .expect("restore first model");
     assert_eq!(
@@ -360,7 +362,7 @@ async fn hive_limits_are_saved_per_provider_and_model() {
         28
     );
     bridge
-        .set_hive_setting("hive_model", "model-b")
+        .set_hive_setting("hive_model", "model-b", "shell")
         .await
         .expect("restore second model");
     let settings = journal.hive_settings().await.expect("settings");
@@ -380,11 +382,11 @@ async fn hive_limits_are_saved_per_provider_and_model() {
     );
 
     bridge
-        .set_hive_setting("hive_fallback_provider_profile", "deepseek")
+        .set_hive_setting("hive_fallback_provider_profile", "deepseek", "shell")
         .await
         .expect("select fallback provider");
     bridge
-        .set_hive_setting("hive_fallback_model", "shared-model")
+        .set_hive_setting("hive_fallback_model", "shared-model", "shell")
         .await
         .expect("select fallback model");
     let saved_fallback = bridge
@@ -405,6 +407,7 @@ async fn hive_limits_are_saved_per_provider_and_model() {
                 "fallback_quota_reset_utc_midnight": true
             })
             .to_string(),
+            "shell",
         )
         .await
         .expect("save fallback model limits");
@@ -423,7 +426,7 @@ async fn hive_limits_are_saved_per_provider_and_model() {
     );
 
     bridge
-        .set_hive_setting("hive_fallback_model", "shared-model-b")
+        .set_hive_setting("hive_fallback_model", "shared-model-b", "shell")
         .await
         .expect("switch fallback model");
     assert_eq!(
@@ -436,7 +439,7 @@ async fn hive_limits_are_saved_per_provider_and_model() {
         0
     );
     bridge
-        .set_hive_setting("hive_fallback_model", "shared-model")
+        .set_hive_setting("hive_fallback_model", "shared-model", "shell")
         .await
         .expect("restore fallback model");
     assert_eq!(
@@ -467,6 +470,7 @@ async fn hive_limits_are_saved_per_provider_and_model() {
                 "fallback_quota_reset_utc_midnight": true
             })
             .to_string(),
+            "shell",
         )
         .await
         .expect("save limits for inactive provider");
@@ -538,6 +542,7 @@ async fn hive_limits_are_saved_per_provider_and_model() {
                 "fallback_quota_reset_utc_midnight": false
             })
             .to_string(),
+            "shell",
         )
         .await
         .expect("save settings from an older client");
