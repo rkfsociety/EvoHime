@@ -68,7 +68,7 @@ const TRANSIENT_MARKERS: &[&str] = &[
 ];
 
 /// Upper bound applied to a provider-supplied pacing hint.
-const MAX_RATE_LIMIT_DELAY_SECS: u64 = 300;
+const MAX_RATE_LIMIT_DELAY_SECS: u64 = 86_400;
 
 /// Classifies a provider status/body as a known rate limit, when applicable.
 pub fn classify_rate_limit(status: StatusCode, body: &str) -> Option<RateLimitClass> {
@@ -321,11 +321,11 @@ pub fn is_retryable_status(status: StatusCode) -> bool {
     matches!(status.as_u16(), 408 | 429 | 500 | 502 | 503 | 504)
 }
 
-/// Parse `Retry-After` as delta-seconds. HTTP-date forms are ignored (use backoff).
+/// Parse `Retry-After` as bounded delta-seconds. HTTP-date forms are ignored (use backoff).
 pub fn parse_retry_after_seconds(headers: &HeaderMap) -> Option<Duration> {
     let value = headers.get(RETRY_AFTER)?.to_str().ok()?.trim();
     let seconds: u64 = value.parse().ok()?;
-    Some(Duration::from_secs(seconds.min(300)))
+    Some(Duration::from_secs(seconds.min(MAX_RATE_LIMIT_DELAY_SECS)))
 }
 
 /// Delay before the next attempt. `attempt` is 0-based (0 = first retry after failure).
@@ -343,6 +343,15 @@ pub fn compute_backoff(
         .checked_mul(factor)
         .unwrap_or(policy.max_delay);
     clamp_delay(scaled, policy)
+}
+
+/// Delay using the provider's full `Retry-After` hint, without the local retry cap.
+pub fn compute_backoff_with_retry_after(
+    attempt: u32,
+    policy: &RetryPolicy,
+    retry_after: Option<Duration>,
+) -> Duration {
+    retry_after.unwrap_or_else(|| compute_backoff(attempt, policy, None))
 }
 
 fn clamp_delay(delay: Duration, policy: &RetryPolicy) -> Duration {
@@ -476,6 +485,21 @@ mod tests {
         assert_eq!(
             parse_retry_after_seconds(&headers),
             Some(Duration::from_secs(2))
+        );
+    }
+
+    #[test]
+    fn retry_after_hint_is_not_shortened_by_local_backoff_maximum() {
+        let policy = RetryPolicy {
+            max_retries: 3,
+            base_delay: Duration::from_millis(250),
+            max_delay: Duration::from_secs(5),
+        };
+        let mut headers = HeaderMap::new();
+        headers.insert(RETRY_AFTER, HeaderValue::from_static("30"));
+        assert_eq!(
+            compute_backoff_with_retry_after(0, &policy, parse_retry_after_seconds(&headers)),
+            Duration::from_secs(30)
         );
     }
 

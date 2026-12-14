@@ -1817,6 +1817,7 @@ impl ToolAgent {
             agent_depth,
             child_role,
             child_allowed_tools,
+            child_scope,
             inherited_permission_session_id: _,
             child_plan_summary,
             hive_project_id,
@@ -1858,6 +1859,7 @@ impl ToolAgent {
             });
         let ledger_route = session_route_pin.as_deref().or(preferred_route.as_deref());
         let is_hive_queen = hive_world && agent_depth == 0 && child_role.is_none();
+        let is_scoped_implementer = child_scope.is_some() && child_role.as_deref() == Some("implementer");
         let task_id = task_id.into();
         let context_session_id = context_session_id.unwrap_or_else(|| task_id.clone());
         let prompt = prompt.into();
@@ -2081,6 +2083,30 @@ impl ToolAgent {
                 // Queen is a pure router/orchestrator and delegates workspace,
                 // shell, git and browser work to specialized child roles. The
                 // configured automatic push is the only direct Git exception.
+                preflight.push((
+                    tool.name,
+                    Ok(evohime_tool_runtime::ToolPreflightDecision::Denied(
+                        evohime_permissions::Permission::ShellExecute,
+                    )),
+                ));
+                continue;
+            }
+            if is_scoped_implementer
+                && !matches!(
+                    tool.name,
+                    "list_dir"
+                        | "glob"
+                        | "read"
+                        | "read_many"
+                        | "grep"
+                        | "file_stat"
+                        | "write"
+                        | "edit"
+                        | "file_delete"
+                        | "tool_search"
+                        | "tool_describe"
+                )
+            {
                 preflight.push((
                     tool.name,
                     Ok(evohime_tool_runtime::ToolPreflightDecision::Denied(
@@ -2401,10 +2427,29 @@ impl ToolAgent {
 
         // Fail closed: an empty authorized snapshot stays empty. Never replace
         // it with a legacy/default schema set, which could widen authority.
-        let tool_names = specs
+        let mut tool_names = specs
             .iter()
             .map(|spec| spec.function.name.clone())
             .collect::<Vec<_>>();
+        if is_scoped_implementer {
+            tool_names.retain(|name| {
+                matches!(
+                    name.as_str(),
+                    "list_dir"
+                        | "glob"
+                        | "read"
+                        | "read_many"
+                        | "grep"
+                        | "file_stat"
+                        | "write"
+                        | "edit"
+                        | "file_delete"
+                        | "tool_search"
+                        | "tool_describe"
+                )
+            });
+            specs.retain(|spec| tool_names.contains(&spec.function.name));
+        }
         if reconciliation.mutation_skipped {
             write_model_trace(
                 "task.delivery_mutation_skipped",
@@ -2551,7 +2596,7 @@ impl ToolAgent {
             if let Some(settings) = hive_settings_loaded.as_ref() {
                 let request_limits = settings.active_provider_config(false).limits;
                 system_prompt.push_str(&format!(
-                    "\n\nВыбирай число параллельных агентов по сложности задачи и числу независимых частей. Пользовательский максимум: {} (0 означает автоматический выбор). Настроенные лимиты активного провайдера — RPM {}, RPH {}, RP4H {}, RPD {}. Запускай независимые делегирования вместе, если это оправдано задачей и укладывается в эти лимиты.",
+                    "\n\nВыбирай число параллельных агентов по сложности задачи и числу независимых частей; указанные значения — только потолки, а не план заполнения. Пользовательский максимум: {} (0 означает автоматический выбор). Настроенные лимиты активного провайдера — RPM {}, RPH {}, RP4H {}, RPD {}. Запускай независимые делегирования вместе, если это оправдано задачей и укладывается в эти лимиты. Параллельные implementer допускаются только для непересекающихся workspace-relative scope: каждому Core ограничивает файлы его каталога, выдаёт отдельную роль-сессию и убирает команды и Git. Передавай scope явно; пересекающиеся или неизвестные области выполняй последовательно.",
                     settings.max_parallel_subagents,
                     request_limits.rpm,
                     request_limits.rph,
@@ -3099,7 +3144,23 @@ impl ToolAgent {
         let mut goal_completed_in_run = false;
         let mut created_goal_id_in_run: Option<String> = None;
         let hive_parallel_limit = hive_settings_loaded.as_ref().map_or(1, |settings| {
-            settings.effective_parallel_limit().max(1) as usize
+            let configured = settings.effective_parallel_limit().max(1) as usize;
+            let provider_limits = settings.active_provider_config(false).limits;
+            let rpm_budget = [
+                (provider_limits.rpm, 1_u32),
+                (provider_limits.rph, 60),
+                (provider_limits.rp4h, 240),
+                (provider_limits.rpd, 1_440),
+            ]
+            .into_iter()
+            .filter(|(limit, _)| *limit > 0)
+            .map(|(limit, minutes)| (limit / minutes).max(1) as usize)
+            .min();
+            if let Some(budget) = rpm_budget {
+                configured.min(budget)
+            } else {
+                configured
+            }
         });
         let mut survey_pair_pending = is_hive_queen
             && project_read_allowed
@@ -4312,8 +4373,9 @@ impl ToolAgent {
                 ChatMessage::assistant_tool_calls(result.content, tool_calls.clone())
                     .with_reasoning_content(result.thinking),
             );
-            // Only prefetch whole read-only turns. A mixed turn must preserve
-            // ordering around writes, role registration and pending pushes.
+            // Only prefetch complete independent delegation turns. A mixed
+            // turn must preserve ordering around writes, role registration
+            // and pending pushes.
             let mut prefetched_hive_delegations: std::collections::HashMap<
                 usize,
                 Result<evohime_tool_runtime::ToolResult, evohime_tool_runtime::ToolError>,
@@ -4351,17 +4413,25 @@ impl ToolAgent {
                         continue;
                     }
                     let raw_input = tool_call_arguments(&call.arguments);
-                    if let Ok((redacted, _)) = sensitive_data_guardrails::redact_json(
+                    if let Ok((mut redacted, _)) = sensitive_data_guardrails::redact_json(
                         &sensitive_data_guardrails::default_policy("tool"),
                         &raw_input,
                     ) {
+                        if let Some(scope) = redacted.get("scope").and_then(serde_json::Value::as_str)
+                        {
+                            redacted["scope"] = serde_json::Value::String(
+                                scope.trim().replace('\\', "/"),
+                            );
+                        }
                         parallel_batch.push((call_idx, call.name.clone(), redacted));
                     }
                 }
+                let batch_inputs = parallel_batch
+                    .iter()
+                    .map(|(_, _, input)| input.clone())
+                    .collect::<Vec<_>>();
                 if parallel_batch.len() == tool_calls.len()
-                    && parallel_batch
-                        .iter()
-                        .all(|(_, _, input)| super::hive_delegation::parallel_read_only(input))
+                    && super::hive_delegation::parallel_batch_allowed(&batch_inputs)
                 {
                     let context_ref = &context;
                     let delivery_ref = &hive_delivery;
@@ -4644,6 +4714,10 @@ impl ToolAgent {
                     && !matches!(call.name.as_str(), "git_push" | "eva_workspace_git_push");
                 // Plan 193.2: the dispatch chain below hands the arguments over
                 // to individual tools, so the gate target is resolved once here.
+                let child_scope_error = child_scope.as_deref().and_then(|scope| {
+                    super::hive_delegation::apply_hive_child_scope(&call.name, &mut input, scope)
+                        .err()
+                });
                 let file_gate_path = file_gate_target(&call.name, &input).map(|(path, _)| path);
                 let outcome = if untyped_git_push_blocked {
                     recovery::ToolOutcome {
@@ -4795,6 +4869,27 @@ impl ToolAgent {
                             "previous_step": hit.first_step,
                         }),
                     }
+                } else if is_scoped_implementer
+                    && !matches!(
+                        call.name.as_str(),
+                        "list_dir"
+                            | "glob"
+                            | "read"
+                            | "read_many"
+                            | "grep"
+                            | "file_stat"
+                            | "write"
+                            | "edit"
+                            | "file_delete"
+                            | "tool_search"
+                            | "tool_describe"
+                    )
+                {
+                    recovery::ToolOutcome::from_error(
+                        evohime_tool_runtime::ToolError::PermissionDenied(
+                            evohime_permissions::Permission::ShellExecute,
+                        ),
+                    )
                 } else if read_only_subagent && !subagent_tool_allowed(&call.name) {
                     // Executed branches are selected by name, so a hallucinated
                     // `workflow_start` or `run_agent` must be stopped here even
@@ -4804,6 +4899,8 @@ impl ToolAgent {
                             evohime_permissions::Permission::ShellExecute,
                         ),
                     )
+                } else if let Some(error) = child_scope_error {
+                    recovery::ToolOutcome::from_error(error)
                 } else if enforce_project_permission_session
                     && !hive_project_read_allowed(effective_hive_permissions, true)
                     && matches!(

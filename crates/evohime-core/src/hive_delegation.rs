@@ -480,7 +480,7 @@ fn resolve_agent_display_name(requested: Option<&str>, role: &str) -> String {
 /// project reuses the same context session and prompt-cache prefix. The
 /// returned id is also a valid conversation id and stays below the 128-byte
 /// Core contract limit.
-fn hive_agent_session_id(project_key: &str, role: &str) -> String {
+fn hive_agent_session_id(project_key: &str, role: &str, scope: Option<&str>) -> String {
     use sha2::{Digest, Sha256};
 
     let mut hasher = Sha256::new();
@@ -488,6 +488,10 @@ fn hive_agent_session_id(project_key: &str, role: &str) -> String {
     hasher.update(project_key.as_bytes());
     hasher.update(b"\0");
     hasher.update(role.as_bytes());
+    if let Some(scope) = scope {
+        hasher.update(b"\0scoped\0");
+        hasher.update(scope.replace('\\', "/").to_ascii_lowercase().as_bytes());
+    }
     format!("hive-agent-{}", hex::encode(hasher.finalize()))
 }
 
@@ -547,13 +551,156 @@ pub(super) async fn run_read_batch<F: std::future::Future>(
         .await
 }
 
-/// Only independent, built-in read-only roles can bypass sequential dispatch.
-pub(super) fn parallel_read_only(input: &serde_json::Value) -> bool {
-    let Ok(parsed) = evohime_tool_runtime::agent::parse_hive_delegate_input(input) else {
+/// Validates a workspace-relative implementer scope for controlled fan-out.
+fn normalized_implementer_scope(scope: Option<&str>) -> Option<String> {
+    let scope = scope?.trim().replace('\\', "/");
+    if scope.is_empty()
+        || scope.starts_with('/')
+        || scope.contains(':')
+        || scope.split('/').any(|part| part.is_empty() || matches!(part, "." | ".."))
+    {
+        return None;
+    }
+    Some(scope.to_ascii_lowercase())
+}
+
+fn scopes_overlap(left: &str, right: &str) -> bool {
+    let left = left.to_ascii_lowercase();
+    let right = right.to_ascii_lowercase();
+    left == right
+        || left
+            .strip_prefix(right)
+            .is_some_and(|suffix| suffix.starts_with('/'))
+        || right
+            .strip_prefix(left)
+            .is_some_and(|suffix| suffix.starts_with('/'))
+}
+
+pub(super) fn apply_hive_child_scope(
+    tool_name: &str,
+    input: &mut serde_json::Value,
+    scope: &str,
+) -> Result<(), ToolError> {
+    const SCOPED_TOOLS: &[&str] = &[
+        "read", "write", "edit", "file_delete", "file_stat", "list_dir", "glob", "grep",
+        "read_many",
+    ];
+    let denied = || {
+        ToolError::Execution("tool call is outside the scoped implementer file boundary".into())
+    };
+    let scope = normalized_implementer_scope(Some(scope)).ok_or_else(denied)?;
+    if matches!(tool_name, "tool_search" | "tool_describe") {
+        return Ok(());
+    }
+    if tool_name == "read_many" {
+        let Some(files) = input.get("files").and_then(serde_json::Value::as_array) else {
+            return Err(denied());
+        };
+        let mut rewritten = Vec::with_capacity(files.len());
+        for file in files {
+            let Some(path) = file.get("path").and_then(serde_json::Value::as_str) else {
+                return Err(denied());
+            };
+            let mut one = serde_json::json!({"path": path});
+            apply_hive_child_scope("read", &mut one, scope)?;
+            let mut file = file.clone();
+            file["path"] = one["path"].clone();
+            rewritten.push(file);
+        }
+        input["files"] = serde_json::Value::Array(rewritten);
+        return Ok(());
+    }
+    if !SCOPED_TOOLS.contains(&tool_name) {
+        return Err(denied());
+    }
+    let requested = input
+        .get("path")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or(".");
+    let (namespace, relative) =
+        evohime_tool_runtime::revision_safe_workspace_files::parse_logical_path(requested)
+            .map_err(|_| denied())?;
+    if namespace != evohime_tool_runtime::revision_safe_workspace_files::Namespace::Workspace {
+        return Err(denied());
+    }
+    let relative = relative.replace('\\', "/");
+    if relative
+        .split('/')
+        .any(|part| matches!(part, "..") || part.contains(':'))
+    {
+        return Err(denied());
+    }
+    let target = relative
+        .split('/')
+        .filter(|part| !part.is_empty() && *part != ".")
+        .collect::<Vec<_>>()
+        .join("/");
+    let target_lower = target.to_ascii_lowercase();
+    let scope_lower = scope.to_ascii_lowercase();
+    let scoped_target = if target.is_empty() || target_lower == scope_lower {
+        scope.clone()
+    } else if target_lower
+        .strip_prefix(&scope_lower)
+        .is_some_and(|suffix| suffix.starts_with('/'))
+    {
+        target
+    } else {
+        format!("{scope}/{target}")
+    };
+    let Some(object) = input.as_object_mut() else {
+        return Err(denied());
+    };
+    object.insert(
+        "path".to_owned(),
+        serde_json::Value::String(format!("workspace/{scoped_target}")),
+    );
+    Ok(())
+}
+
+/// Accepts a batch of independent read-only jobs or disjoint scoped implementers.
+pub(super) fn parallel_batch_allowed(inputs: &[serde_json::Value]) -> bool {
+    if inputs.is_empty() {
+        return false;
+    }
+    let parsed = inputs
+        .iter()
+        .map(evohime_tool_runtime::agent::parse_hive_delegate_input)
+        .collect::<Result<Vec<_>, _>>();
+    let Ok(parsed) = parsed else {
         return false;
     };
-    builtin_role_allowed_tools(&parsed.role)
-        .is_some_and(|tools| !role_requires_mutation_session(&parsed.role, &tools))
+    if parsed.iter().all(|item| {
+        builtin_role_allowed_tools(&item.role)
+            .is_some_and(|tools| !role_requires_mutation_session(&item.role, &tools))
+    }) && inputs.iter().all(|input| {
+        evohime_tool_runtime::agent::parse_hive_delegate_input(input)
+            .ok()
+            .is_some_and(|item| item.scope.is_none())
+    }) {
+        return true;
+    }
+    if !parsed.iter().all(|item| {
+        item.role == "implementer"
+            && item
+                .scope
+                .as_deref()
+                .is_some_and(|scope| !scope.trim().is_empty())
+    }) {
+        return false;
+    }
+    let Some(scopes) = parsed
+        .iter()
+        .map(|item| normalized_implementer_scope(item.scope.as_deref()))
+        .collect::<Option<Vec<_>>>()
+    else {
+        return false;
+    };
+    scopes.iter().enumerate().all(|(index, scope)| {
+        scopes
+            .iter()
+            .skip(index + 1)
+            .all(|other| !scopes_overlap(scope, other))
+    })
 }
 
 /// Recognizes the read-only Pulse survey independently of parallel capacity.
@@ -837,12 +984,36 @@ impl ToolAgent {
                 "unknown Hive role '{role}'; use a built-in role or register it first via hive_register_role"
             )));
         };
+        let scoped_implementer = role
+            .eq("implementer")
+            .then(|| normalized_implementer_scope(parsed.scope.as_deref()))
+            .flatten();
+        if role == "implementer" && parsed.scope.is_some() && scoped_implementer.is_none() {
+            return Err(ToolError::InvalidInput {
+                tool: evohime_tool_runtime::agent::HIVE_DELEGATE_NAME.to_owned(),
+                message: "implementer scope must be a workspace-relative path without `.` or `..` components".into(),
+            });
+        }
         let read_only = !role_requires_mutation_session(&role, &allowed_tools);
         let _plan_summary = parsed.plan_summary.as_deref();
 
-        let max_steps = effective_hive_child_max_steps(&role, parsed.max_steps);
+        let max_steps = if scoped_implementer.is_some() {
+            parsed.max_steps.unwrap_or(8).clamp(1, 12)
+        } else {
+            effective_hive_child_max_steps(&role, parsed.max_steps)
+        };
         let project_key = hive_agent_project_key(project_id, project_root, &context.workspace_root);
-        let agent_session_id = hive_agent_session_id(&project_key, &role);
+        let mut allowed_tools = allowed_tools;
+        if scoped_implementer.is_some() {
+            allowed_tools.retain(|tool| {
+                matches!(
+                    tool.as_str(),
+                    "list_dir" | "glob" | "read" | "read_many" | "grep" | "file_stat" | "write" | "edit" | "file_delete"
+                )
+            });
+        }
+        let agent_session_id =
+            hive_agent_session_id(&project_key, &role, scoped_implementer.as_deref());
         let workspace_id =
             hive_agent_workspace_id(project_id, project_root, &context.workspace_root);
         let child_task_id = format!("{parent_task_id}:role-{role}-{}", uuid::Uuid::new_v4());
@@ -922,6 +1093,7 @@ impl ToolAgent {
             agent_depth: 1,
             child_role: Some(role.clone()),
             child_allowed_tools: Some(allowed_tools.clone()),
+            child_scope: scoped_implementer.clone(),
             inherited_permission_session_id: if read_only { None } else { context.session_id },
             child_plan_summary: parsed.plan_summary.clone(),
             context_session_id: Some(agent_session_id.clone()),
@@ -1311,18 +1483,50 @@ mod tests {
     #[test]
     fn only_known_read_only_roles_can_run_together() {
         for role in ["researcher", "architect", "planner", "reviewer"] {
-            assert!(parallel_read_only(
-                &serde_json::json!({"role": role, "prompt": "inspect"})
-            ));
+            assert!(parallel_batch_allowed(&[
+                serde_json::json!({"role": role, "prompt": "inspect"}),
+                serde_json::json!({"role": role, "prompt": "inspect second"}),
+            ]));
         }
         for role in ["implementer", "releaser", "tester", "custom"] {
-            assert!(!parallel_read_only(
-                &serde_json::json!({"role": role, "prompt": "do"})
-            ));
+            assert!(!parallel_batch_allowed(&[
+                serde_json::json!({"role": role, "prompt": "do"}),
+                serde_json::json!({"role": role, "prompt": "do second"}),
+            ]));
         }
-        assert!(!parallel_read_only(
-            &serde_json::json!({"role": "researcher"})
-        ));
+        assert!(!parallel_batch_allowed(&[serde_json::json!({"role": "researcher"})]));
+    }
+
+    #[test]
+    fn parallel_implementers_require_non_overlapping_safe_scopes() {
+        let implementer = |scope: &str| {
+            serde_json::json!({"role":"implementer","scope":scope,"prompt":"edit files"})
+        };
+        assert!(parallel_batch_allowed(&[implementer("src/core"), implementer("docs/api")]));
+        assert!(!parallel_batch_allowed(&[implementer("src"), implementer("src/core")]));
+        assert!(!parallel_batch_allowed(&[implementer("src/core"), implementer("src/core")]));
+        assert!(!parallel_batch_allowed(&[implementer("../outside"), implementer("docs")]));
+        assert!(!parallel_batch_allowed(&[
+            implementer("src/core"),
+            serde_json::json!({"role":"researcher","prompt":"inspect"}),
+        ]));
+    }
+
+    #[test]
+    fn child_file_scope_rewrites_paths_and_denies_other_capabilities() {
+        let mut read = serde_json::json!({"path":"lib.rs"});
+        apply_hive_child_scope("read", &mut read, "crates/core").expect("within scope");
+        assert_eq!(read["path"], "workspace/crates/core/lib.rs");
+
+        let mut nested = serde_json::json!({"path":"crates/core/src/lib.rs"});
+        apply_hive_child_scope("edit", &mut nested, "crates/core")
+            .expect("already scoped path");
+        assert_eq!(nested["path"], "workspace/crates/core/src/lib.rs");
+
+        let mut escape = serde_json::json!({"path":"../outside.txt"});
+        assert!(apply_hive_child_scope("write", &mut escape, "crates/core").is_err());
+        let mut command = serde_json::json!({"command":"ls"});
+        assert!(apply_hive_child_scope("bash", &mut command, "crates/core").is_err());
     }
 
     #[test]
@@ -1348,7 +1552,7 @@ mod tests {
         for worker in [first, second] {
             assert_eq!(worker["max_steps"], 5);
             assert!(worker["prompt"].as_str().unwrap().contains("delta only"));
-            assert!(parallel_read_only(&worker));
+            assert!(parallel_batch_allowed(&[worker]));
         }
         assert!(split_survey(&serde_json::json!({"role":"architect","prompt":"map"})).is_none());
     }
@@ -1476,10 +1680,14 @@ mod tests {
 
     #[test]
     fn hive_agent_session_is_stable_per_project_and_role() {
-        let first = hive_agent_session_id("project-a", "researcher");
-        assert_eq!(first, hive_agent_session_id("project-a", "researcher"));
-        assert_ne!(first, hive_agent_session_id("project-a", "architect"));
-        assert_ne!(first, hive_agent_session_id("project-b", "researcher"));
+        let first = hive_agent_session_id("project-a", "researcher", None);
+        assert_eq!(first, hive_agent_session_id("project-a", "researcher", None));
+        assert_ne!(first, hive_agent_session_id("project-a", "architect", None));
+        assert_ne!(first, hive_agent_session_id("project-b", "researcher", None));
+        assert_ne!(
+            hive_agent_session_id("project-a", "implementer", Some("src/one")),
+            hive_agent_session_id("project-a", "implementer", Some("src/two"))
+        );
         assert!(first.starts_with("hive-agent-"));
         assert!(first.len() <= 128);
     }

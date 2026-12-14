@@ -10,11 +10,16 @@ use crate::providers::{
     ProviderKind, TokenStream,
 };
 use crate::retry::{
-    compute_backoff, is_retryable_status, read_bounded_provider_error_body, RetryPolicy,
+    classify_rate_limit, compute_backoff, compute_backoff_with_retry_after,
+    is_retryable_status, parse_rate_limit_delay, parse_retry_after_seconds,
+    read_bounded_provider_error_body, RateLimitClass, RetryPolicy,
 };
 use crate::tools::{ChatResult, ChatStreamItem, LlmUsage, NativeToolCall, ToolSpec};
 use async_stream::stream;
 use futures_util::StreamExt;
+use crate::rate_limit_signal::{
+    record_quota_window_for, record_request_cooldown_for, request_cooldown_until,
+};
 use reqwest::Client;
 use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
@@ -100,12 +105,27 @@ impl OpenAIResponsesProvider {
             .map(ModelRateLimitConfig::reset_schedule)
             .unwrap_or_default();
         loop {
-            let mut delay = self.pacing.interval_for_model(model).and_then(|interval| {
+            let mut delay = request_cooldown_until(model)
+                .or_else(|| {
+                    self.model_rate_limits
+                        .get("*")
+                        .filter(|limits| limits.enabled)
+                        .and_then(|_| request_cooldown_until("*"))
+                })
+                .map(|until| {
+                    Duration::from_millis(
+                        until.saturating_sub(super::current_unix_ms()).max(0) as u64,
+                    )
+                });
+            let pacing_delay = self.pacing.interval_for_model(model).and_then(|interval| {
                 previous.last_request.and_then(|started| {
                     let elapsed = started.elapsed();
                     (elapsed < interval).then_some(interval - elapsed)
                 })
             });
+            if let Some(wait) = pacing_delay {
+                delay = Some(delay.map_or(wait, |current| current.max(wait)));
+            }
             if let Some(limits) = self
                 .model_rate_limits
                 .get(model)
@@ -204,6 +224,7 @@ impl OpenAIResponsesProvider {
         let max_retries = options.max_retries.unwrap_or(self.retry.max_retries);
         let mut attempt = 0;
         loop {
+            crate::rate_limit_signal::wait_for_any_request_cooldown().await;
             self.wait_for_request_slot(model).await;
             match self
                 .client
@@ -216,14 +237,46 @@ impl OpenAIResponsesProvider {
                 Ok(response) if response.status().is_success() => return Ok(response),
                 Ok(response) => {
                     let status = response.status();
-                    if is_retryable_status(status) && attempt < max_retries {
-                        tokio::time::sleep(compute_backoff(attempt, &self.retry, None)).await;
-                        attempt = attempt.saturating_add(1);
-                        continue;
-                    }
+                    let retry_after = parse_retry_after_seconds(response.headers());
                     let body = read_bounded_provider_error_body(response).await;
                     let mut diagnostics = body.diagnostics;
                     diagnostics.provider_attempts = attempt.saturating_add(1);
+                    let rate_limit = classify_rate_limit(status, &body.text);
+                    if let Some(class) = rate_limit {
+                        let cooldown = retry_after
+                            .into_iter()
+                            .chain(parse_rate_limit_delay(&body.text))
+                            .max()
+                            .unwrap_or_else(|| match class {
+                                RateLimitClass::Exhausted => Duration::from_secs(86_400),
+                                RateLimitClass::Transient | RateLimitClass::Unknown => {
+                                    Duration::from_secs(8)
+                                }
+                            });
+                        if class == RateLimitClass::Exhausted {
+                            record_quota_window_for(model, cooldown);
+                        } else {
+                            record_request_cooldown_for(model, cooldown);
+                            diagnostics.error_type = Some("rate_limit_error".into());
+                            diagnostics.message = Some("rate limit exceeded".into());
+                            return Err(ProviderError::api_with_diagnostics(
+                                status.as_u16(),
+                                &diagnostics,
+                            ));
+                        }
+                        diagnostics.error_type = Some("rate_limit_error".into());
+                        diagnostics.message = Some("provider quota exhausted".into());
+                    }
+                    if rate_limit.is_none() && is_retryable_status(status) && attempt < max_retries {
+                        tokio::time::sleep(compute_backoff_with_retry_after(
+                            attempt,
+                            &self.retry,
+                            retry_after,
+                        ))
+                        .await;
+                        attempt = attempt.saturating_add(1);
+                        continue;
+                    }
                     return Err(ProviderError::api_with_diagnostics(
                         status.as_u16(),
                         &diagnostics,

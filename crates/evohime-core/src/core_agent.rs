@@ -92,6 +92,8 @@ pub struct ConversationExecutionContext {
     pub child_role: Option<String>,
     /// Optional explicit allowlist of tool names for a delegated Hive child agent.
     pub child_allowed_tools: Option<Vec<String>>,
+    /// Workspace-relative file boundary for a scoped Hive implementer.
+    pub child_scope: Option<String>,
     /// Optional parent permission session ID inherited by a delegated Hive child agent
     /// so one user approval covers the delegated steps in the same task.
     pub inherited_permission_session_id: Option<uuid::Uuid>,

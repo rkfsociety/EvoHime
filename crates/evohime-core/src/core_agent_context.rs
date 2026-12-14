@@ -1465,15 +1465,16 @@ impl ToolAgent {
             .loadout
             .as_ref()
             .map(|loadout| loadout.loadout_id.clone());
-        let timeout_duration = model_timeout_duration(config.model_timeout_secs);
         let mut last_error: Option<String> = None;
+        let mut rate_limit_attempt = 0_u32;
         let logical_request_id = match sample_index {
             Some(index) => format!("{task_id}:{}:sample-{index}", ledger.model_call_id),
             None => format!("{task_id}:{}", ledger.model_call_id),
         };
         let mut previous_request: Option<(String, String)> = None;
 
-        for attempt in 0..=config.retry_max {
+        let mut attempt = 0_u32;
+        loop {
             if attempt > 0 {
                 let backoff = provider_resilience::provider_backoff(attempt - 1, config);
                 write_model_trace(
@@ -1485,6 +1486,16 @@ impl ToolAgent {
                     }),
                 );
                 tokio::time::sleep(backoff).await;
+            }
+
+            // Cooldown is scheduling time, not provider request time. Waiting
+            // here keeps ordinary request deadlines from terminating work.
+            evohime_model_gateway::wait_for_any_request_cooldown().await;
+            let quota_wait = evohime_model_gateway::quota_window_wait_duration();
+            if !quota_wait.is_zero() {
+                return Err(AgentRunError::Provider(ProviderError::Api(
+                    "provider quota exhausted".into(),
+                )));
             }
 
             write_model_trace(
@@ -1663,7 +1674,12 @@ impl ToolAgent {
                 effective_route_pin,
             );
             let result: Result<evohime_model_gateway::PolicyChatResult, ProviderError> =
-                match await_with_optional_timeout(timeout_duration, model_request).await {
+                match await_with_optional_timeout(
+                    model_timeout_duration(config.model_timeout_secs),
+                    model_request,
+                )
+                .await
+                {
                     Ok(Ok(result)) => Ok(result),
                     Ok(Err(error)) => Err(error),
                     Err(_) => Err(ProviderError::Http(format!(
@@ -1742,9 +1758,26 @@ impl ToolAgent {
                             "will_retry": attempt < config.retry_max,
                         }),
                     );
+                    if error.failure_code() == "provider_rate_limited"
+                        || error.failure_code() == "all_models_exhausted"
+                    {
+                        let cooldown = evohime_model_gateway::request_cooldown_wait_duration();
+                        if !cooldown.is_zero() {
+                            tokio::time::sleep(cooldown).await;
+                            rate_limit_attempt = rate_limit_attempt.saturating_add(1);
+                            if rate_limit_attempt
+                                % config.retry_max.saturating_add(1).max(1)
+                                == 0
+                            {
+                                attempt = 0;
+                            }
+                            continue;
+                        }
+                    }
                     if attempt >= config.retry_max {
                         return Err(AgentRunError::Provider(error));
                     }
+                    attempt = attempt.saturating_add(1);
                 }
                 Ok(result) => {
                     let mut response_id = None;
