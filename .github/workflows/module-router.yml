@@ -286,7 +286,7 @@ jobs:
             throw "Не удалось определить запуск workflow модуля $($item.Module) после dispatch."
           }
 
-          $dispatched = [System.Collections.Generic.List[object]]::new()
+          $pending = [System.Collections.Generic.List[object]]::new()
           foreach ($module in $selected.Keys) {
             if ($module -eq 'installer' -or $selected[$module] -ne 'true') { continue }
             $workflow = $workflowFiles[$module]
@@ -296,9 +296,14 @@ jobs:
               gh workflow run $workflow --repo $env:REPOSITORY --ref $env:REF
             } | Out-Null
             Write-Host "Запущен отдельный workflow: $module"
-            [void]$dispatched.Add((Resolve-DispatchedRun $item $baselineRunId))
+            [void]$pending.Add([PSCustomObject]@{ Item = $item; BaselineRunId = $baselineRunId })
           }
 
+          # Start every independent module before waiting for API run registration.
+          $dispatched = [System.Collections.Generic.List[object]]::new()
+          foreach ($entry in $pending) {
+            [void]$dispatched.Add((Resolve-DispatchedRun $entry.Item $entry.BaselineRunId))
+          }
           $runs = @($dispatched)
           $workflowFailures = [System.Collections.Generic.List[string]]::new()
           foreach ($run in $runs) {
