@@ -809,11 +809,11 @@ mod tests {
         let workspace = root.join("workspace-1");
         std::fs::create_dir_all(&workspace).unwrap();
         let _root_guard = TemporaryBenchmarkRoot(root.clone());
-        let result: Result<(), &str> = (|| {
+        let result: Result<(), &str> = {
             let _workspace_guard = TemporaryBenchmarkRoot(workspace.clone());
             std::fs::write(workspace.join("fixture.txt"), "fixture").unwrap();
             Err("invalid_trace")
-        })();
+        };
         assert_eq!(result, Err("invalid_trace"));
         assert!(!workspace.exists());
         assert!(root.exists());
