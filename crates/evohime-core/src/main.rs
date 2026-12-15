@@ -81,8 +81,39 @@ async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let data_dir = evohime_core::get_data_directory();
     #[cfg(target_os = "linux")]
     prepare_linux_data_directory(&data_dir)?;
+    let logs_dir = data_dir.join("logs");
+    let logger = std::sync::Arc::new(evohime_core::StructuredLogger::open_dated(
+        &logs_dir, "core",
+    ));
+    logger
+        .write(
+            "info",
+            "core.log_layout",
+            serde_json::json!({"layout": "dated", "logs_dir": logs_dir.display().to_string()}),
+        )
+        .ok();
+    let _ = logger.write(
+        "info",
+        "core.startup.begin",
+        serde_json::json!({"pid": std::process::id()}),
+    );
+    let record_phase = |phase: &str, elapsed: std::time::Duration| {
+        let _ = logger.write(
+            "info",
+            "core.startup.phase",
+            serde_json::json!({
+                "pid": std::process::id(),
+                "phase": phase,
+                "elapsed_ms": elapsed.as_millis() as u64,
+                "total_ms": startup_started.elapsed().as_millis() as u64,
+            }),
+        );
+    };
     let storage_started = std::time::Instant::now();
-    let journal = match evohime_core::EventJournal::open(data_dir.join("events.db")) {
+    let journal = match evohime_core::EventJournal::open_with_startup_observer(
+        data_dir.join("events.db"),
+        record_phase,
+    ) {
         Ok(journal) => journal,
         Err(error) => return Err(format!("storage failed: {error}").into()),
     };
@@ -90,7 +121,9 @@ async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         elapsed_ms = storage_started.elapsed().as_millis() as u64,
         "core storage opened"
     );
+    record_phase("storage_total", storage_started.elapsed());
     let recovery_started = std::time::Instant::now();
+    let phase_started = std::time::Instant::now();
     let receipt_keys = std::sync::Arc::new(
         evohime_receipts::key_lifecycle::ReceiptKeyManager::new(&data_dir),
     );
@@ -129,50 +162,75 @@ async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             }
         }
     }
+    record_phase("receipt_recovery", phase_started.elapsed());
+    let phase_started = std::time::Instant::now();
     journal
         .recover_and_reconcile_after_restart()
         .await
         .map_err(|e| format!("recovery failed: {e}"))?;
+    record_phase("task_effects", phase_started.elapsed());
+    let phase_started = std::time::Instant::now();
     journal
         .recover_grounded_research_sessions()
         .await
         .map_err(|e| format!("grounded research recovery failed: {e}"))?;
+    record_phase("research", phase_started.elapsed());
+    let phase_started = std::time::Instant::now();
     journal
         .recover_persistent_agent_registry()
         .await
         .map_err(|e| format!("persistent agent registry recovery failed: {e}"))?;
+    record_phase("agents", phase_started.elapsed());
+    let phase_started = std::time::Instant::now();
     journal
         .recover_execution_environment_profiles()
         .await
         .map_err(|e| format!("execution environment profile recovery failed: {e}"))?;
+    record_phase("execution_profiles", phase_started.elapsed());
+    let phase_started = std::time::Instant::now();
     journal
         .recover_model_provenance_on_startup()
         .await
         .map_err(|e| format!("model provenance recovery failed: {e}"))?;
+    record_phase("model_provenance", phase_started.elapsed());
+    let phase_started = std::time::Instant::now();
     journal
         .recover_continuation_runs()
         .await
         .map_err(|e| format!("continuation recovery failed: {e}"))?;
+    record_phase("continuations", phase_started.elapsed());
+    let phase_started = std::time::Instant::now();
     journal
         .recover_retained_children()
         .await
         .map_err(|e| format!("retained child recovery failed: {e}"))?;
+    record_phase("retained_children", phase_started.elapsed());
+    let phase_started = std::time::Instant::now();
     journal
         .recover_analysis_kernels()
         .await
         .map_err(|e| format!("analysis-kernel recovery failed: {e}"))?;
+    record_phase("analysis_kernels", phase_started.elapsed());
+    let phase_started = std::time::Instant::now();
     journal
         .recover_durable_background_execution(evohime_core::task_memory::now_millis() as i64)
         .await
         .map_err(|e| format!("durable background execution recovery failed: {e}"))?;
+    record_phase("durable_background", phase_started.elapsed());
     #[cfg(windows)]
-    evohime_core::local_model_adaptation::recover_after_restart(&journal, &data_dir.join("models"))
-        .await
-        .map_err(|e| format!("local model adaptation recovery failed: {e}"))?;
+    {
+        let phase_started = std::time::Instant::now();
+        let models_dir = data_dir.join("models");
+        evohime_core::local_model_adaptation::recover_after_restart(&journal, &models_dir)
+            .await
+            .map_err(|e| format!("local model adaptation recovery failed: {e}"))?;
+        record_phase("local_model_adaptation", phase_started.elapsed());
+    }
     tracing::info!(
         elapsed_ms = recovery_started.elapsed().as_millis() as u64,
         "core durable recovery completed"
     );
+    record_phase("durable_recovery", recovery_started.elapsed());
     let tool_setup_started = std::time::Instant::now();
     let _model_provenance_retention_task =
         evohime_core::spawn_model_provenance_retention(journal.clone());
@@ -264,6 +322,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         elapsed_ms = tool_setup_started.elapsed().as_millis() as u64,
         "core tool and asset setup completed"
     );
+    record_phase("tools_and_assets", tool_setup_started.elapsed());
     let gateway_setup_started = std::time::Instant::now();
     let approvals = evohime_core::ApprovalCoordinator::default();
     let routing_approvals = evohime_core::RoutingApprovalRegistry::default();
@@ -529,6 +588,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         elapsed_ms = gateway_setup_started.elapsed().as_millis() as u64,
         "core model gateway setup completed"
     );
+    record_phase("model_gateway", gateway_setup_started.elapsed());
     let coordinator_setup_started = std::time::Instant::now();
     let (coordinator, _events) =
         evohime_core::TaskCoordinator::new_with_journal(256, executor, journal.clone());
@@ -558,23 +618,13 @@ async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         }
     }
     let background_journal = journal.clone();
-    let logs_dir = data_dir.join("logs");
-    let logger = std::sync::Arc::new(evohime_core::StructuredLogger::open_dated(
-        &logs_dir, "core",
-    ));
-    logger
-        .write(
-            "info",
-            "core.log_layout",
-            serde_json::json!({"layout": "dated", "logs_dir": logs_dir.display().to_string()}),
-        )
-        .ok();
     let observation_proxy =
         std::sync::Arc::new(evohime_core::external_pulse::ExternalHiveObservationProxy::new());
     tracing::info!(
         elapsed_ms = coordinator_setup_started.elapsed().as_millis() as u64,
         "core coordinator setup completed"
     );
+    record_phase("coordinator", coordinator_setup_started.elapsed());
     let bridge_setup_started = std::time::Instant::now();
     let mut bridge = evohime_core::IpcBridge::with_coordinator_and_approvals(
         journal,
@@ -598,6 +648,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     if let Some(slot) = shared_gateway {
         bridge = bridge.with_shared_gateway(slot);
     }
+    let phase_started = std::time::Instant::now();
     {
         let recovered =
             evohime_core::image_generation::ImageGenerationRuntime::recover_durable_jobs(
@@ -613,6 +664,8 @@ async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         // часа, чтобы брошенные картинки не лежали на диске.
         evohime_core::image_generation::prune_media_spool(std::time::Duration::from_secs(3600));
     }
+    record_phase("image_recovery", phase_started.elapsed());
+    let phase_started = std::time::Instant::now();
     let workflow_recovery = bridge
         .recover_workflow_runs_on_startup()
         .await
@@ -622,8 +675,13 @@ async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         unknown_attempts = workflow_recovery.unknown_attempts.len(),
         "workflow recovery completed before IPC startup"
     );
+    record_phase("workflow_recovery", phase_started.elapsed());
+    let phase_started = std::time::Instant::now();
     let recovered_provider_catalogs = bridge.hydrate_provider_catalog_snapshots().await;
+    record_phase("provider_catalogs", phase_started.elapsed());
+    let phase_started = std::time::Instant::now();
     let recovered_free_access_evidence = bridge.hydrate_free_access_evidence().await;
+    record_phase("free_access_evidence", phase_started.elapsed());
     tracing::info!(
         recovered = recovered_provider_catalogs,
         "provider catalog recovery completed before IPC startup"
@@ -636,6 +694,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     // незавершённых typed actions по dispatch marker в run_effects. Должно
     // идти после конструирования bridge — именно оно фиксирует
     // core_instance_id, который этот Core будет ставить на каждый EventEnvelope.
+    let phase_started = std::time::Instant::now();
     if let Err(error) = bridge
         .journal()
         .record_ledger_core_start(bridge.core_instance_id())
@@ -646,6 +705,8 @@ async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     if let Err(error) = bridge.journal().reconcile_ledger_on_startup().await {
         tracing::error!("evohime-core ledger reconciliation failed: {error}");
     }
+    record_phase("ledger_reconciliation", phase_started.elapsed());
+    record_phase("ipc_bridge", bridge_setup_started.elapsed());
     tracing::info!(
         elapsed_ms = bridge_setup_started.elapsed().as_millis() as u64,
         "core IPC bridge recovery completed"
@@ -659,9 +720,11 @@ async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let pipe_config = pipe_config.ok_or("pipe configuration missing for a server launch")?;
     #[cfg(windows)]
     {
+        let phase_started = std::time::Instant::now();
         if let Err(error) = probe_supervisor(pipe_config.context()).await {
             tracing::error!("evohime-core supervisor lifecycle probe failed: {error}");
         }
+        record_phase("supervisor_probe", phase_started.elapsed());
     }
     #[cfg(windows)]
     let authenticated = pipe_config.context().is_authenticated();
@@ -675,6 +738,8 @@ async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         serde_json::json!({
             "protocol_major": 1,
             "protocol_minor": 0,
+            "pid": std::process::id(),
+            "startup_elapsed_ms": startup_started.elapsed().as_millis() as u64,
             "authenticated": authenticated,
             "platform": if cfg!(target_os = "linux") { "linux" } else { "windows" },
         }),

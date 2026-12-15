@@ -326,6 +326,15 @@ recovery. Best-effort old-log pruning runs on the blocking worker pool after
 Core initialization rather than delaying IPC. Mandatory recovery, database
 migrations and module integrity checks remain in the critical path. No
 startup latency improvement is claimed until Windows measurements exist.
+Core now opens the dated structured logger before storage initialization.
+`core.startup.begin`, `core.startup.phase` and `core.started` record process
+identity and monotonic elapsed milliseconds, including separate database
+preparation, settings synchronization, read pool, per-subsystem recovery,
+model gateway, coordinator and IPC bridge phases. The observer is optional
+for other journal callers. Startup ledger reconciliation skips history when
+no dispatch marker is open; otherwise it joins open markers and checks the
+latest action state with the existing action/sequence index before preserving
+the same reconciliation rules. No schema or recovery contract is changed.
 
 Updater reads the fixed compatibility release directly, validates the entire
 manifest and computes the update plan before requesting module release assets.

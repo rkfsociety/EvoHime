@@ -1,5 +1,4 @@
 use crate::{execution_ledger, LocalDatabase, StorageError};
-use rusqlite::OptionalExtension;
 
 impl LocalDatabase {
     /// Публикует один bounded `core_start` event для нового Core instance
@@ -52,17 +51,34 @@ impl LocalDatabase {
     pub fn reconcile_ledger_on_startup(
         &self,
     ) -> Result<Vec<(String, execution_ledger::ActionState)>, StorageError> {
+        // A clean shutdown normally leaves no open markers. Avoid reading
+        // the accumulated event history at all in that common case.
+        let has_open_markers: bool = self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM run_effects
+               WHERE started_at IS NOT NULL AND completed_at IS NULL)",
+            [],
+            |row| row.get(0),
+        )?;
+        if !has_open_markers {
+            return Ok(Vec::new());
+        }
+
+        // Join only open markers, and use the indexed action/sequence lookup
+        // to ensure a later state (including a terminal one) never gets ignored.
         let mut statement = self.connection.prepare(
             "SELECT e.action_id, e.effect_id, e.state_after, e.task_id, e.run_scope,
                     e.run_id, e.session_id, e.workflow_run_id
                FROM events e
-               JOIN (
-                   SELECT action_id, MAX(sequence_id) AS latest_sequence
-                     FROM events
-                    WHERE action_id IS NOT NULL AND state_after IS NOT NULL
-                    GROUP BY action_id
-               ) latest ON latest.action_id = e.action_id
-                       AND latest.latest_sequence = e.sequence_id",
+               JOIN run_effects marker ON marker.effect_id = e.effect_id
+              WHERE marker.started_at IS NOT NULL AND marker.completed_at IS NULL
+                AND e.action_id IS NOT NULL AND e.state_after IS NOT NULL
+                AND NOT EXISTS (
+                    SELECT 1 FROM events newer
+                     WHERE newer.action_id = e.action_id
+                       AND newer.state_after IS NOT NULL
+                       AND newer.sequence_id > e.sequence_id
+                )
+              ORDER BY e.action_id",
         )?;
         struct LedgerActionRow {
             action_id: String,
@@ -117,22 +133,7 @@ impl LocalDatabase {
             ) {
                 continue;
             }
-            let marker: Option<(Option<String>, Option<String>)> = self
-                .connection
-                .query_row(
-                    "SELECT started_at, completed_at FROM run_effects WHERE effect_id = ?1",
-                    [&effect_id],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
-                )
-                .optional()?;
-            let status = match marker {
-                None => execution_ledger::DispatchMarkerStatus::Absent,
-                Some((_, Some(_))) => execution_ledger::DispatchMarkerStatus::Completed,
-                Some((Some(_), None)) => {
-                    execution_ledger::DispatchMarkerStatus::StartedNotCompleted
-                }
-                Some((None, None)) => execution_ledger::DispatchMarkerStatus::Absent,
-            };
+            let status = execution_ledger::DispatchMarkerStatus::StartedNotCompleted;
             let Some(new_state) = execution_ledger::reconcile_action_state(previous, status) else {
                 continue;
             };

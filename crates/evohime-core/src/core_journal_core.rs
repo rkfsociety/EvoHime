@@ -32,9 +32,25 @@ impl EventJournal {
     /// Returns [`StorageError`] if database migration, settings synchronization,
     /// pool setup, or writer startup fails.
     pub fn open(path: impl AsRef<std::path::Path>) -> Result<Self, StorageError> {
+        Self::open_with_startup_observer(path, |_, _| {})
+    }
+
+    /// Opens the journal and reports completed startup stages to the caller.
+    ///
+    /// The observer receives only a stable stage name and elapsed duration;
+    /// it cannot change the storage or recovery contract.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same storage errors as [Self::open].
+    pub fn open_with_startup_observer(
+        path: impl AsRef<std::path::Path>,
+        mut observe: impl FnMut(&'static str, std::time::Duration),
+    ) -> Result<Self, StorageError> {
         let path = path.as_ref().to_path_buf();
         let started = std::time::Instant::now();
         let database = LocalDatabase::open_with_migrations(&path)?;
+        observe("database_prepare", started.elapsed());
         tracing::info!(
             elapsed_ms = started.elapsed().as_millis() as u64,
             "core journal database prepared"
@@ -44,6 +60,7 @@ impl EventJournal {
         let settings_database =
             evohime_local_storage::settings_database::SettingsDatabase::open(settings_path)?;
         settings_database.synchronize_legacy(&database)?;
+        observe("settings_sync", started.elapsed());
         tracing::info!(
             elapsed_ms = started.elapsed().as_millis() as u64,
             "core settings synchronized"
@@ -52,6 +69,7 @@ impl EventJournal {
         let settings_database = Arc::new(Mutex::new(settings_database));
         let started = std::time::Instant::now();
         let database_pool = PreparedDatabasePool::new(&path)?;
+        observe("database_read_pool", started.elapsed());
         tracing::info!(
             elapsed_ms = started.elapsed().as_millis() as u64,
             "core database read pool prepared"
@@ -624,6 +642,22 @@ impl EventJournal {
 #[cfg(test)]
 mod workspace_index_bootstrap_tests {
     use super::*;
+
+    #[test]
+    fn startup_observer_reports_completed_storage_stages_in_order() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let mut phases = Vec::new();
+        let journal = EventJournal::open_with_startup_observer(
+            directory.path().join("journal.db"),
+            |phase, _| phases.push(phase),
+        )
+        .expect("journal");
+        assert_eq!(
+            phases,
+            ["database_prepare", "settings_sync", "database_read_pool"]
+        );
+        drop(journal);
+    }
 
     #[tokio::test]
     async fn separated_index_is_visible_to_new_pool_connections() {

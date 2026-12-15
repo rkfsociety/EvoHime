@@ -1640,6 +1640,28 @@ fn record_core_start_publishes_one_system_scope_event() {
 }
 
 #[test]
+fn reconcile_startup_without_open_markers_preserves_running_events() {
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let database = LocalDatabase::open(directory.path().join("events.db")).expect("database");
+    let mut event = sample_ledger_event(
+        "missing-marker-event",
+        "run-1",
+        "missing-marker-action",
+        crate::execution_ledger::ActionState::Running,
+    );
+    event.effect_id = Some("missing-marker".into());
+    let sequence = database.append_ledger_event(&event).expect("event");
+    assert!(database
+        .reconcile_ledger_on_startup()
+        .expect("reconciliation")
+        .is_empty());
+    assert!(database
+        .read_events_after(sequence, 10)
+        .expect("read events")
+        .is_empty());
+}
+
+#[test]
 fn reconcile_startup_flags_open_dispatch_marker_as_unknown_outcome() {
     let path = temp_database_path("ledger-reconcile");
     let _ = std::fs::remove_file(&path);
@@ -1716,6 +1738,37 @@ fn reconcile_startup_flags_open_dispatch_marker_as_unknown_outcome() {
         .append_ledger_event(&running_event)
         .expect("running action recorded");
 
+    // Older running rows with an open marker must not be reconciled if the
+    // latest state is terminal or waiting for approval, even without a marker.
+    for (action, latest) in [
+        (
+            "action-terminal",
+            crate::execution_ledger::ActionState::Succeeded,
+        ),
+        (
+            "action-awaiting-approval",
+            crate::execution_ledger::ActionState::WaitingApproval,
+        ),
+    ] {
+        let mut previous = sample_ledger_event(
+            &format!("{action}-running"),
+            "run-1",
+            action,
+            crate::execution_ledger::ActionState::Running,
+        );
+        previous.effect_id = Some("effect-open-1".into());
+        database
+            .append_ledger_event(&previous)
+            .expect("older running event");
+        database
+            .append_ledger_event(&sample_ledger_event(
+                &format!("{action}-latest"),
+                "run-1",
+                action,
+                latest,
+            ))
+            .expect("latest event");
+    }
     let reconciled = database
         .reconcile_ledger_on_startup()
         .expect("reconciliation runs");

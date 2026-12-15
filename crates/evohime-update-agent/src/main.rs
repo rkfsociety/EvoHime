@@ -863,7 +863,10 @@ fn remote_updates(data_dir: &Path, install_dir: &Path) -> Result<Vec<UpdateCandi
             }
         };
         if release.tag_name != component.release_tag {
-            return Err(format!("updater: неверный release tag для {}", component.id));
+            return Err(format!(
+                "updater: неверный release tag для {}",
+                component.id
+            ));
         }
         let manifest_asset = release
             .assets
