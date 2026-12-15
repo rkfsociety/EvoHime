@@ -4,6 +4,8 @@ on:
   workflow_run:
     workflows:
       - module router
+      - Android APK
+      - Rust documentation
     types: [completed]
     branches: [main]
   workflow_dispatch:
@@ -30,7 +32,6 @@ permissions:
 jobs:
   cleanup:
     name: Очистить кэши с учётом бюджета 10 ГиБ
-    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

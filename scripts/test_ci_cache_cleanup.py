@@ -35,16 +35,48 @@ class CacheCleanupTests(unittest.TestCase):
 
     def test_priority_and_largest_retired_compiler_cache_first(self):
         caches = [
-            cache(1, 40, "v0-rust-rust-windows-core-release-X64", hours=10),
-            cache(2, 20, "native", hours=8),
-            cache(3, 10, "sccache-small", hours=9),
-            cache(4, 30, "/sccache/large"),
-            cache(5, 15, ref="refs/pull/42/merge"),
+            cache(1, 40 * ci.MIB, "v0-rust-rust-windows-core-release-X64", hours=10),
+            cache(2, 20 * ci.MIB, "native", hours=8),
+            cache(3, 10 * ci.MIB, "sccache-small", hours=9),
+            cache(4, 30 * ci.MIB, "/sccache/large"),
+            cache(5, 15 * ci.MIB, ref="refs/pull/42/merge"),
         ]
-        self.assertEqual(self.plan(caches, 65), [(5, "budget"), (4, "budget"), (3, "budget")])
+        self.assertEqual(self.plan(caches, 65 * ci.MIB), [(5, "budget"), (4, "budget"), (3, "budget")])
         self.assertEqual(self.plan(caches, 0), [
             (5, "budget"), (4, "budget"), (3, "budget"), (2, "budget"), (1, "budget")
         ])
+
+    def test_tiny_retired_entries_do_not_starve_budget_recovery(self):
+        caches = [cache(i, 10, "sccache-small") for i in range(1, 277)]
+        caches += [cache(300, 500 * ci.MIB, "native", hours=3),
+                   cache(301, 500 * ci.MIB, "v0-rust-rust-windows-core-release-X64")]
+        self.assertEqual(self.plan(caches, 501 * ci.MIB), [(300, "budget")])
+
+    def test_older_rust_generation_evicted_before_independent_cache(self):
+        old = "v0-rust-android-host-tests-Linux-x64-aaaaaaaa-bbbbbbbb"
+        new = "v0-rust-android-host-tests-Linux-x64-cccccccc-bbbbbbbb"
+        caches = [cache(1, 500 * ci.MIB, old, hours=3),
+                  cache(2, 400 * ci.MIB, new, hours=1),
+                  cache(3, 300 * ci.MIB, "native", hours=10)]
+        self.assertEqual(ci.older_rust_generations(caches), {1})
+        self.assertEqual(self.plan(caches, 700 * ci.MIB), [(1, "budget")])
+
+    @patch.object(ci.subprocess, "run")
+    def test_active_build_guard_ignores_own_workflow(self, run):
+        run.side_effect = [
+            subprocess.CompletedProcess([], 0, '{"id":1,"name":"cache cleanup"}\n', ""),
+            subprocess.CompletedProcess([], 0, '{"id":2,"name":"Android APK"}\n', ""),
+        ]
+        self.assertEqual(ci.active_builds("owner/repo")["id"], 2)
+
+    @patch.object(ci.subprocess, "run")
+    def test_active_build_guard_handles_empty_and_fails_closed(self, run):
+        run.return_value = subprocess.CompletedProcess([], 0, "", "")
+        self.assertIsNone(ci.active_builds("owner/repo"))
+        self.assertEqual(run.call_count, len(ci.ACTIVE_STATUSES))
+        run.side_effect = subprocess.CalledProcessError(1, ["gh"])
+        with self.assertRaises(subprocess.CalledProcessError):
+            ci.active_builds("owner/repo")
 
     def test_active_compiler_cache_uses_normal_lru(self):
         caches = [cache(1, 10, "native", hours=3), cache(2, 10, "sccache-large", hours=1)]

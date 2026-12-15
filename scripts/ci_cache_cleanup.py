@@ -8,12 +8,15 @@ import subprocess
 import time
 from datetime import datetime, timedelta, timezone
 
+MIB = 1024 ** 2
 GIB = 1024 ** 3
 MAIN = "refs/heads/main"
 MAX_DELETIONS = 240
 DELETE_WINDOW_SECONDS = 120
 SCCACHE_KEY = re.compile(r"(?:^|[-_/:])sccache(?:$|[-_/:])", re.I)
 CORE_KEY = re.compile(r"(?:^|-)rust-(?:windows-core-|linux-core-runtime-)")
+RUST_GENERATION = re.compile(r"^(v\d+-rust-.+)-[0-9a-f]{8}-[0-9a-f]{8}$")
+ACTIVE_STATUSES = ("in_progress", "queued", "waiting", "requested", "pending")
 
 
 def positive_number(value, name, maximum=None):
@@ -43,6 +46,20 @@ def priority(cache, sccache_enabled):
     return 2
 
 
+def older_rust_generations(caches):
+    """Recognize only rust-cache's observed two-hash key format."""
+    families = {}
+    for cache in caches:
+        match = RUST_GENERATION.fullmatch(cache["key"])
+        if cache["ref"] == MAIN and match:
+            families.setdefault(match[1], []).append(cache)
+    older = set()
+    for family in families.values():
+        newest = max(family, key=lambda cache: (timestamp(cache), cache["id"]))
+        older.update(cache["id"] for cache in family if cache["id"] != newest["id"])
+    return older
+
+
 def deletion_plan(caches, now, max_age_hours, budget, sccache_enabled=False):
     """Return a deterministic list of (cache, reason) without mutating inputs."""
     ids = set()
@@ -69,12 +86,29 @@ def deletion_plan(caches, now, max_age_hours, budget, sccache_enabled=False):
     total -= sum(cache["size_in_bytes"] for cache in stale)
     stale_ids = {cache["id"] for cache in stale}
 
+    older = older_rust_generations(
+        [cache for cache in caches if cache["id"] not in stale_ids]
+    )
+
     def budget_order(cache):
         tier = priority(cache, sccache_enabled)
-        # Hundreds of compiler-cache entries can accumulate. Reclaim the
-        # biggest retired entries first to limit API mutations.
-        size_order = -cache["size_in_bytes"] if tier == 1 else 0
-        return (tier, size_order, timestamp(cache), cache["id"])
+        size = cache["size_in_bytes"]
+        # Do not let hundreds of sub-MiB retired entries consume the entire
+        # deletion allowance while main is near its storage quota.
+        if tier == 0:
+            rank = 0
+        elif tier == 1 and size >= MIB:
+            rank = 1
+        elif tier == 2 and cache["id"] in older:
+            rank = 2
+        elif tier == 2:
+            rank = 3
+        elif tier == 1:
+            rank = 4
+        else:
+            rank = 5
+        size_order = -size if tier == 1 or rank == 2 else 0
+        return (rank, size_order, timestamp(cache), cache["id"])
 
     candidates = sorted(
         (
@@ -89,6 +123,25 @@ def deletion_plan(caches, now, max_age_hours, budget, sccache_enabled=False):
         plan.append((cache, "budget"))
         total -= cache["size_in_bytes"]
     return plan
+
+
+def active_builds(repository):
+    """Avoid eviction while another main-branch CI run can still write caches."""
+    for status in ACTIVE_STATUSES:
+        result = subprocess.run(
+            [
+                "gh", "api", "--paginate",
+                f"repos/{repository}/actions/runs?branch=main&status={status}&per_page=100",
+                "--jq", ".workflow_runs[] | {id,name} | @json",
+            ],
+            capture_output=True, text=True, check=True, timeout=15,
+        )
+        for line in result.stdout.splitlines():
+            if line.strip():
+                run = json.loads(line)
+                if run["name"] != "cache cleanup":
+                    return run
+    return None
 
 
 def list_caches(repository):
@@ -152,6 +205,10 @@ def main():
         os.environ.get("MAX_SIZE_GIB") or "9", "max_size_gib", maximum=10,
     ) * GIB)
     enabled = os.environ.get("CORE_SCCACHE", "").lower() == "true"
+    active = active_builds(repository)
+    if active is not None:
+        print(f"Skip cache eviction: main CI run {active['id']} is active.")
+        return
     caches = list_caches(repository)
     plan = deletion_plan(caches, datetime.now(timezone.utc), age, budget, enabled)
     total = sum(cache["size_in_bytes"] for cache in caches)
