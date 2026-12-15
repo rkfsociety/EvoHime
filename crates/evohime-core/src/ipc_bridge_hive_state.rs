@@ -747,7 +747,7 @@ impl IpcBridge {
         .map_err(|serialization_error| serialization_error.to_string())
     }
 
-    fn notify_observation_settings_changed(&self) {
+    pub(super) fn notify_observation_settings_changed(&self) {
         if let Some(proxy) = self.pulse.as_ref() {
             let proxy = std::sync::Arc::clone(proxy);
             tokio::spawn(async move {
@@ -1320,7 +1320,11 @@ impl IpcBridge {
                 let mut routes = std::collections::HashMap::new();
                 if let Some(config) = self.gateway_config_snapshot() {
                     for route_name in ["hive", "hive_fallback"] {
-                        if let Some(route) = config.routes.get(route_name).filter(|route| route.configured()) {
+                        if let Some(route) = config
+                            .routes
+                            .get(route_name)
+                            .filter(|route| route.configured())
+                        {
                             let mut public_route = route.clone();
                             public_route.literouter.api_key = "configured".into();
                             public_route.literouter.base_url = "configured".into();
@@ -1331,13 +1335,9 @@ impl IpcBridge {
                         }
                     }
                 }
-                let config = evohime_model_gateway::ModelGatewayConfig {
-                    default_route: "hive".into(),
-                    routes,
-                };
                 serde_json::to_vec(&serde_json::json!({
                     "ok": true,
-                    "config": config,
+                    "routes": routes,
                 }))
                 .map_err(|error| error.to_string())
             }

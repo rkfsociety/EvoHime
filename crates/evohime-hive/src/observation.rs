@@ -191,14 +191,26 @@ pub async fn effective_hive_gateway_config(
         settings
             .active_model_token_weights(false)
             .into_iter()
-            .map(|(model, weights)| (model, weights.token_multiplier, weights.cache_token_multiplier)),
+            .map(|(model, weights)| {
+                (
+                    model,
+                    weights.token_multiplier,
+                    weights.cache_token_multiplier,
+                )
+            }),
     );
     config.apply_hive_route_model_weights(
         "hive_fallback",
         settings
             .active_model_token_weights(true)
             .into_iter()
-            .map(|(model, weights)| (model, weights.token_multiplier, weights.cache_token_multiplier)),
+            .map(|(model, weights)| {
+                (
+                    model,
+                    weights.token_multiplier,
+                    weights.cache_token_multiplier,
+                )
+            }),
     );
     Some(config)
 }

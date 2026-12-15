@@ -2641,17 +2641,18 @@ impl CoordinatorObservationTaskSink {
             } else {
                 None
             };
-            let config = if let (Some(journal), Some(settings)) = (journal.as_ref(), settings.as_ref()) {
-                observation::effective_hive_gateway_config(
-                    journal.as_ref(),
-                    gateway_config.as_ref(),
-                    settings,
-                )
-                .await
-            } else {
-                gateway_config
-            }
-            .ok_or_else(|| "fallback_route_unavailable".to_owned())?;
+            let config =
+                if let (Some(journal), Some(settings)) = (journal.as_ref(), settings.as_ref()) {
+                    observation::effective_hive_gateway_config(
+                        journal.as_ref(),
+                        gateway_config.as_ref(),
+                        settings,
+                    )
+                    .await
+                } else {
+                    gateway_config
+                }
+                .ok_or_else(|| "fallback_route_unavailable".to_owned())?;
             let fallback_profile = settings
                 .as_ref()
                 .and_then(|s| s.hive_fallback_provider_profile.as_deref())
@@ -3156,16 +3157,17 @@ mod tests {
         }
     }
 
-
     #[tokio::test]
     async fn observation_uses_live_hive_route_added_after_daemon_start() {
         let journal = Arc::new(MockJournal::default());
-        let mut settings = HiveSettings::default();
-        settings.hive_provider_profile = Some("deepseek".into());
-        settings.hive_model = Some("deepseek-flash".into());
-        settings.hive_provider_limits = evohime_model_gateway::ProviderLimits {
-            rpm: 100,
-            ..Default::default()
+        let settings = HiveSettings {
+            hive_provider_profile: Some("deepseek".into()),
+            hive_model: Some("deepseek-flash".into()),
+            hive_provider_limits: evohime_model_gateway::ProviderLimits {
+                rpm: 100,
+                ..Default::default()
+            },
+            ..HiveSettings::default()
         };
         journal.save_settings(&settings);
 
@@ -3190,23 +3192,24 @@ mod tests {
         *journal
             .live_gateway
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) =
-            Some(ModelGatewayConfig {
-                default_route: "hive".into(),
-                routes: std::collections::HashMap::from([("hive".into(), route)]),
-            });
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(ModelGatewayConfig {
+            default_route: "hive".into(),
+            routes: std::collections::HashMap::from([("hive".into(), route)]),
+        });
 
         let after = probe.observe().await.expect("live observation");
         assert_eq!(after.selected_provider.as_deref(), Some("deepseek"));
-        let effective = observation::effective_hive_gateway_config(
-            journal.as_ref(),
-            None,
-            &settings,
-        )
-        .await
-        .expect("live Core route");
+        let effective =
+            observation::effective_hive_gateway_config(journal.as_ref(), None, &settings)
+                .await
+                .expect("live Core route");
         assert_eq!(effective.routes["hive"].literouter.model, "deepseek-flash");
-        assert_eq!(effective.routes["hive"].effective_limits("deepseek-flash").rpm, 100);
+        assert_eq!(
+            effective.routes["hive"]
+                .effective_limits("deepseek-flash")
+                .rpm,
+            100
+        );
     }
 
     impl HiveJournalProvider for MockJournal {
@@ -3214,7 +3217,8 @@ mod tests {
             &self,
         ) -> evohime_hive_contract::BoxFuture<'_, Option<ModelGatewayConfig>> {
             Box::pin(async move {
-                self.live_gateway.lock()
+                self.live_gateway
+                    .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .clone()
             })

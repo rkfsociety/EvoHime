@@ -934,27 +934,31 @@ impl HiveJournalProvider for RealIpcJournalProvider {
 
     fn active_hive_gateway_config(&self) -> BoxFuture<'_, Option<ModelGatewayConfig>> {
         Box::pin(async move {
-            let response = self.client.get_hive_model_usage(generated::GetHiveModelUsageCommand {
-                schema_version: 1,
-                request_id: uuid::Uuid::new_v4().to_string(),
-                operation: "hive_routes".into(),
-                provider: String::new(),
-                model: String::new(),
-                route_scope: String::new(),
-                start_ms: 0,
-                now_ms: 0,
-                minute_window_ms: 0,
-                hour_window_ms: 0,
-                day_window_ms: 0,
-            }).await;
-            let config = response.ok()
-                .and_then(|value| value.get("config").cloned())
-                .and_then(|value| serde_json::from_value::<ModelGatewayConfig>(value).ok());
+            let response = self
+                .client
+                .get_hive_model_usage(generated::GetHiveModelUsageCommand {
+                    schema_version: 1,
+                    request_id: uuid::Uuid::new_v4().to_string(),
+                    operation: "hive_routes".into(),
+                    provider: String::new(),
+                    model: String::new(),
+                    route_scope: String::new(),
+                    start_ms: 0,
+                    now_ms: 0,
+                    minute_window_ms: 0,
+                    hour_window_ms: 0,
+                    day_window_ms: 0,
+                })
+                .await;
+            let routes = response
+                .ok()
+                .and_then(|value| value.get("routes").cloned())
+                .and_then(|value| serde_json::from_value(value).ok());
             // Fail closed on Core/IPC errors, never back to stale daemon credentials.
-            Some(config.unwrap_or_else(|| ModelGatewayConfig {
+            Some(ModelGatewayConfig {
                 default_route: "hive".into(),
-                routes: std::collections::HashMap::new(),
-            }))
+                routes: routes.unwrap_or_default(),
+            })
         })
     }
 

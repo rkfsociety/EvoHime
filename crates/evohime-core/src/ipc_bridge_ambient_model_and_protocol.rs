@@ -1463,7 +1463,10 @@ mod tests {
             "HIVE_API_KEYS_JSON": "{\"deepseek\":\"sk-private-hive-credential\"}"
         });
         let payload = serde_json::to_vec(&vars).expect("env");
-        assert_eq!(bridge.apply_live_provider_config(&payload).await["applied"], true);
+        assert_eq!(
+            bridge.apply_live_provider_config(&payload).await["applied"],
+            true
+        );
         let response = bridge
             .get_hive_model_usage(&generated::GetHiveModelUsageCommand {
                 schema_version: 1,
@@ -1482,9 +1485,15 @@ mod tests {
             .expect("route metadata");
         let decoded: serde_json::Value = serde_json::from_slice(&response).expect("decode");
         assert_eq!(decoded["ok"], true);
-        assert_eq!(decoded["config"]["routes"]["hive"]["literouter"]["model"], "deepseek-flash");
-        assert_eq!(decoded["config"]["routes"]["hive"]["literouter"]["api_key"], "configured");
-        assert!(decoded["config"]["routes"]["default"].is_null());
+        assert_eq!(
+            decoded["routes"]["hive"]["literouter"]["model"],
+            "deepseek-flash"
+        );
+        assert_eq!(
+            decoded["routes"]["hive"]["literouter"]["api_key"],
+            "configured"
+        );
+        assert!(decoded["routes"]["default"].is_null());
         let serialized = String::from_utf8(response).expect("utf8");
         assert!(!serialized.contains("sk-private-hive-credential"));
         assert!(!serialized.contains("sk-chat-credential"));
