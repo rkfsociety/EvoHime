@@ -588,6 +588,57 @@ fn approval_gc_deletes_only_terminal_intents_past_ttl_and_spares_pending_recover
 }
 
 #[test]
+fn startup_recovery_checks_main_without_scanning_attached_workspace_index() {
+    let mut db = Connection::open_in_memory().unwrap();
+    install_schema(&db).unwrap();
+    db.execute_batch(
+        "ATTACH DATABASE ':memory:' AS workspace_index;
+         CREATE TABLE workspace_index.derived_index(value INTEGER CHECK(value > 0));
+         PRAGMA ignore_check_constraints=ON;
+         INSERT INTO workspace_index.derived_index VALUES(-1);
+         PRAGMA ignore_check_constraints=OFF;",
+    )
+    .unwrap();
+    let attached_check: String = db
+        .query_row("PRAGMA workspace_index.quick_check", [], |row| row.get(0))
+        .unwrap();
+    assert_ne!(attached_check, "ok");
+    let mut phases = Vec::new();
+    assert_eq!(
+        recover_database_with_observer(&mut db, |phase, _| phases.push(phase)).unwrap(),
+        0
+    );
+    assert_eq!(
+        phases,
+        [
+            "receipt_schema",
+            "receipt_integrity_check",
+            "receipt_reconciliation",
+        ]
+    );
+
+    db.execute_batch(
+        "CREATE TABLE main.authoritative_state(value INTEGER CHECK(value > 0));
+         PRAGMA ignore_check_constraints=ON;
+         INSERT INTO main.authoritative_state VALUES(-1);
+         PRAGMA ignore_check_constraints=OFF;",
+    )
+    .unwrap();
+    assert!(matches!(
+        recover_database(&mut db),
+        Err(RuntimeError::Code("schema_violation"))
+    ));
+    let phase: String = db
+        .query_row(
+            "SELECT phase FROM receipt_runtime_guard WHERE id=1",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(phase, "read_only_recovery");
+}
+
+#[test]
 fn startup_recovery_quarantines_started_without_pre_and_preserves_unknown_result() {
     let mut db = Connection::open_in_memory().unwrap();
     install_schema(&db).unwrap();

@@ -6,20 +6,39 @@ use std::time::{Duration, Instant};
 
 /// Reconciles interrupted receipt actions and returns the number of recovered rows.
 pub fn recover_database(connection: &mut Connection) -> Result<i64, RuntimeError> {
+    recover_database_with_observer(connection, |_, _| {})
+}
+
+/// Recovers receipts while reporting the elapsed time of completed stages.
+///
+/// Only the authoritative main database contains receipt state. An attached,
+/// rebuildable workspace index is not part of the receipt integrity gate.
+pub fn recover_database_with_observer(
+    connection: &mut Connection,
+    mut observe: impl FnMut(&'static str, Duration),
+) -> Result<i64, RuntimeError> {
     let recovery_started = Instant::now();
+    let schema_started = Instant::now();
     install_schema(connection)?;
+    observe("receipt_schema", schema_started.elapsed());
     // Recovery must not wait indefinitely behind another writer. SQLite still
     // reports a busy/error condition; the guard remains non-ready on failure.
     connection.busy_timeout(Duration::from_secs(2))?;
     let tx = connection.unchecked_transaction()?;
     tx.execute("UPDATE receipt_runtime_guard SET phase='recovery_in_progress',generation=generation+1,updated_at_ms=?1 WHERE id=1", [now_ms()])?;
-    let quick: String = tx.query_row("PRAGMA quick_check(100)", [], |r| r.get(0))?;
+    // An unqualified quick_check also scans attached databases, including
+    // potentially large derived workspace indexes. Keep the full structural
+    // check of the authoritative main database before enabling receipt writes.
+    let integrity_started = Instant::now();
+    let quick: String = tx.query_row("PRAGMA main.quick_check(100)", [], |r| r.get(0))?;
+    observe("receipt_integrity_check", integrity_started.elapsed());
     if quick != "ok" {
         increment_metric_tx(&tx, "recovery_safe_mode", 1)?;
         tx.execute("UPDATE receipt_runtime_guard SET phase='read_only_recovery',updated_at_ms=?1 WHERE id=1", [now_ms()])?;
         tx.commit()?;
         return Err(RuntimeError::Code("schema_violation"));
     }
+    let reconciliation_started = Instant::now();
     let wall_now = now_ms();
     let mono_now = monotonic_ms()?;
     tx.execute("UPDATE receipt_approval_intents SET state='expired' WHERE state IN ('pending','granted') AND ((clock_boot_id=?1 AND deadline_monotonic_ms<=?2) OR (clock_boot_id<>?1 AND expires_at_ms<=?3))", params![boot_id()?, mono_now, wall_now])?;
@@ -106,5 +125,6 @@ pub fn recover_database(connection: &mut Connection) -> Result<i64, RuntimeError
         [now_ms()],
     )?;
     tx.commit()?;
+    observe("receipt_reconciliation", reconciliation_started.elapsed());
     Ok(pending)
 }

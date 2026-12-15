@@ -129,12 +129,18 @@ async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     );
     {
         let mut database = journal.database().lock().await;
+        let keys_started = std::time::Instant::now();
         if let Err(error) = receipt_keys.startup_with_database(database.connection_mut()) {
             return Err(format!("receipt key lifecycle failed: {error}").into());
         }
-        if let Err(error) = evohime_receipts::runtime::recover_database(database.connection_mut()) {
+        record_phase("receipt_keys", keys_started.elapsed());
+        if let Err(error) = evohime_receipts::runtime::recover_database_with_observer(
+            database.connection_mut(),
+            record_phase,
+        ) {
             tracing::error!("evohime-core receipt recovery failed: {error}");
         }
+        let rotation_started = std::time::Instant::now();
         if receipt_keys.scheduled_rotation_due().unwrap_or(false) {
             let trusted = receipt_keys
                 .load_history()
@@ -161,6 +167,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 tracing::error!("scheduled receipt key rotation blocked: key.trust_required");
             }
         }
+        record_phase("receipt_rotation", rotation_started.elapsed());
     }
     record_phase("receipt_recovery", phase_started.elapsed());
     let phase_started = std::time::Instant::now();

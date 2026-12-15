@@ -61,7 +61,7 @@ pub(crate) use crate::runtime_projection::valid_recovery_code;
 pub use crate::runtime_projection::{
     bounded_result_marker, protect_action_row, sampled_read_only, unprotect_action_row,
 };
-pub use crate::runtime_recovery::recover_database;
+pub use crate::runtime_recovery::{recover_database, recover_database_with_observer};
 pub use crate::runtime_request_contract::ModelRequestReceiptInput;
 pub use crate::runtime_schema::install_schema;
 

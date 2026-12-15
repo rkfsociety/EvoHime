@@ -335,6 +335,11 @@ for other journal callers. Startup ledger reconciliation skips history when
 no dispatch marker is open; otherwise it joins open markers and checks the
 latest action state with the existing action/sequence index before preserving
 the same reconciliation rules. No schema or recovery contract is changed.
+Receipt recovery now logs key lifecycle, schema installation, main-database
+integrity check, reconciliation and scheduled key rotation separately. Its
+SQLite integrity gate explicitly checks the entire main database instead of
+also scanning the attached rebuildable workspace index; main-database
+integrity violations still enter read-only recovery.
 
 Updater reads the fixed compatibility release directly, validates the entire
 manifest and computes the update plan before requesting module release assets.

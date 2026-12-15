@@ -24,6 +24,9 @@ trusted genesis, signed checkpoint contract и `evohime-verify.exe`. Core
 terminal post/refusal append-ятся в SQLite hash-chain. Startup recovery
 устанавливает guard, истекает старые approval intents и переводит незакрытые
 вызовы в `pending_recovery`; raw input/result в receipt runtime не сохраняются.
+Проверка `main.quick_check` охватывает всю authoritative БД, включая receipts,
+но не сканирует подключённый производный workspace index. Проверка ключей,
+условия safe mode и восстановление незавершённых действий сохраняются.
 Для восстановления результата Core предоставляет authenticated
 `ReconcilePendingReceiptAction`: он создаёт новый read-only action с собственным
 hash/call binding и атомарно связывает его с историческим action; исходный tool
