@@ -85,6 +85,21 @@ pub(super) fn clear_plan(root:&Path,chat:&str,turn:&str)->Result<(),String>{
 pub(super) fn load_plan(root:&Path,chat:&str)->Result<Option<(Value,String)>,String>{
     load_checkpoint(root,chat,PLAN_CHECKPOINT,None)
 }
+// A same-turn retry must not pick up a checkpoint belonging to another task.
+pub(super) fn load_plan_for_turn(root:&Path,chat:&str,turn:&str)->Result<Option<(Value,String)>,String>{
+    if !super::valid_chat_id(chat)||turn.is_empty(){return Err("Invalid checkpoint turn".into());}
+    let db=LocalDatabase::open(root.join("evohime.db")).map_err(|_|"Storage unavailable")?;
+    let latest:Option<String>={
+        let mut stmt=db.connection().prepare("SELECT e.turn_id FROM conversation_log_events e JOIN conversation_log_metadata m ON m.conversation_id=e.conversation_id WHERE e.conversation_id=?1 AND m.workspace_id='android-local' AND e.kind=?2 ORDER BY e.sequence DESC LIMIT 1").map_err(|_|"Checkpoint lookup failed")?;
+        let mut rows=stmt.query((chat,PLAN_CHECKPOINT)).map_err(|_|"Checkpoint lookup failed")?;
+        match rows.next().map_err(|_|"Checkpoint lookup failed")?{
+            Some(row)=>row.get(0).map_err(|_|"Invalid checkpoint turn")?,
+            None=>None,
+        }
+    };
+    if latest.as_deref()!=Some(turn){return Ok(None);}
+    load_checkpoint(root,chat,PLAN_CHECKPOINT,Some(turn))
+}
 pub(super) fn load_ready_plan(root:&Path,chat:&str,turn:&str)->Result<Value,String>{
     if !super::valid_chat_id(chat)||turn.is_empty(){return Err("github_no_saved_plan".into());}
     let bytes:Vec<u8>={
@@ -157,9 +172,12 @@ pub(super) fn checkpoint(root:&Path,chat:&str,turn:&str,elapsed:u64,calls:u64,st
 pub(super) fn save_usage(root:&Path,chat:&str,turn:&str,usage:&Value)->Result<(),String>{
     record(root,chat,turn,ACTIVITY,&json!({"usage":usage}))
 }
-pub(super) fn turn_usage(root:&Path,chat:&str,turn:&str)->Result<Value,String>{
+pub(super) fn turn_activity(root:&Path,chat:&str,turn:&str)->Result<Value,String>{
     Ok(rows(root,chat,false)?.into_iter().find(|r|r["role"]=="activity"&&r["turn"]==turn)
-        .map(|r|r["data"]["usage"].clone()).unwrap_or_default())
+        .map(|r|r["data"].clone()).unwrap_or_default())
+}
+pub(super) fn turn_usage(root:&Path,chat:&str,turn:&str)->Result<Value,String>{
+    Ok(turn_activity(root,chat,turn)?["usage"].clone())
 }
 pub(super) fn cancel_turn(root:&Path,chat:&str,turn:&str)->Result<(),String>{
     record(root,chat,turn,ACTIVITY,&json!({"state":"cancelled"}))
@@ -249,6 +267,7 @@ pub(super) fn rows(root: &Path, chat: &str, all: bool) -> Result<Vec<Value>, Str
         }
     }
     if !all && transcript.len()>40 {transcript.drain(..transcript.len()-40);}
+    let latest_user=transcript.iter().rfind(|(_,role,_)|*role=="user").map(|(turn,_,_)|turn.as_str());
     let mut result=Vec::new();
     for (index,(turn,role,content)) in transcript.iter().enumerate() {
         result.push(json!({"role":role,"content":content,"turn":turn}));
@@ -257,7 +276,7 @@ pub(super) fn rows(root: &Path, chat: &str, all: bool) -> Result<Vec<Value>, Str
                 let answered=transcript.iter().any(|(id,role,_)|id==turn&&*role=="assistant");
                 if answered&&matches!(activity["state"].as_str(),Some("interrupted"|"failed")){activity["state"]=json!("completed");}
                 if activity["state"]=="prepared"&&outcomes.get(turn).is_some_and(|o|o["state"]=="published"){activity["state"]=json!("completed");}
-                if !answered&&matches!(activity["state"].as_str(),Some("interrupted"|"failed")){activity["recover_prompt"]=json!(content);}
+                if !answered&&latest_user==Some(turn.as_str())&&!outcomes.contains_key(turn)&&matches!(activity["state"].as_str(),Some("interrupted"|"failed")){activity["recover_prompt"]=json!(content);}
                 result.push(json!({"role":"activity","data":activity,"turn":turn}));
             }
         }
@@ -296,6 +315,23 @@ pub(super) fn model_outcomes(root: &Path, chat: &str) -> Result<String,String> {
 mod tests {
     use super::*;
     #[test]
+    fn interrupted_recovery_only_applies_to_latest_unanswered_turn(){
+        let root=tempfile::tempdir().unwrap();
+        let chat="android-eva-chat";
+        let journal=evohime_core::EventJournal::open(root.path().join("evohime.db")).unwrap();
+        let rt=tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async{
+            journal.accept_hive_agent_turn(chat,"android-local","turn-1","first").await.unwrap();
+            journal.accept_hive_agent_turn(chat,"android-local","turn-2","second").await.unwrap();
+        });
+        activity(root.path(),chat,"turn-1","interrupted",14,5,&[]).unwrap();
+        activity(root.path(),chat,"turn-2","interrupted",20,3,&[]).unwrap();
+        assert!(turn_activity(root.path(),chat,"turn-1").unwrap()["recover_prompt"].is_null());
+        assert_eq!(turn_activity(root.path(),chat,"turn-2").unwrap()["recover_prompt"],"second");
+        github(root.path(),chat,"turn-2","publishing",&json!({"repository":"owner/repo","branch":"main"}),&Value::Null).unwrap();
+        assert!(turn_activity(root.path(),chat,"turn-2").unwrap()["recover_prompt"].is_null());
+    }
+    #[test]
     fn persisted_outcomes_are_turn_scoped_and_latest_wins(){
         let root=tempfile::tempdir().unwrap();
         let chat="android-eva-chat";
@@ -332,10 +368,13 @@ mod tests {
         assert_eq!(load_plan(root.path(),chat).unwrap(),Some((large_plan,"original task".to_owned())));
         save_plan(root.path(),chat,"turn-1",&plan,"second task").unwrap();
         assert_eq!(load_plan(root.path(),chat).unwrap(),Some((plan.clone(),"second task".to_owned())));
+        assert_eq!(load_plan_for_turn(root.path(),chat,"turn-1").unwrap(),Some((plan.clone(),"second task".to_owned())));
+        assert!(load_plan_for_turn(root.path(),chat,"other-turn").unwrap().is_none());
         assert!(load_plan(root.path(),other).unwrap().is_none());
         assert_eq!(rows(root.path(),chat,true).unwrap().len(),4);
         clear_plan(root.path(),chat,"turn-1").unwrap();
         assert!(load_plan(root.path(),chat).unwrap().is_none());
+        assert!(load_plan_for_turn(root.path(),chat,"turn-1").unwrap().is_none());
         let ready=json!({"ready":true,"files":[{"path":"ci.yml","content":"x".repeat(90000)}]});
         save_ready_plan(root.path(),chat,"turn-1",&ready,"audit").unwrap();
         github(root.path(),chat,"turn-1","pending",&plan,&json!({"recoverable":true})).unwrap();

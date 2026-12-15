@@ -38,6 +38,12 @@ final class ChatSendQueue {
         static Item recovery(String chat,String turn,String session,String repo,String branch,long accountId){
             return new Item(chat,RouterProvider.LITEROUTER,"","",ChatEffort.AUTO,false,false,false,session,repo,branch,accountId,0,turn);
         }
+        // Retrying an accepted prompt preserves its identity and never inherits an automatic write grant.
+        static Item retryAccepted(String chat,String turn,RouterProvider provider,String model,String prompt,ChatEffort effort,
+                boolean useMemory,boolean useTools,boolean useNetwork,String session,String repo,String branch,long accountId){
+            Item item=new Item(chat,provider,model,prompt,effort,useMemory,useTools,useNetwork,session,repo,branch,accountId,0,turn);
+            item.persisted=true;return item;
+        }
         private Item(String chatId,RouterProvider provider,String model,String prompt,ChatEffort effort,boolean useMemory,boolean useTools,boolean useNetwork,String githubSession,String repository,String branch,long accountId,long accessGrant,String turnId){
             this.turnId=turnId;
             this.accessGrant=accessGrant;this.chatId=chatId;this.provider=provider;this.model=model;this.prompt=prompt;this.effort=effort;this.useMemory=useMemory;this.useTools=useTools;this.useNetwork=useNetwork;this.githubSession=githubSession;this.githubRepository=repository;this.githubBranch=branch;this.githubAccountId=accountId;

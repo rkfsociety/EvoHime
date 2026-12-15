@@ -568,7 +568,15 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_chat(
                 return Ok(format!("OK\n{text}"));
             }
             let root_path=Path::new(&root);
-            mobile_history::activity(root_path,&chat_id,&turn,"interrupted",0,0,&[])?;
+            let previous=mobile_history::turn_activity(root_path,&chat_id,&turn)?;
+            let previous_seconds=previous["seconds"].as_u64().unwrap_or_default();
+            let mut calls=previous["calls"].as_u64().unwrap_or_default();
+            let mut steps=previous["steps"].as_array().cloned().unwrap_or_default();
+            if !previous.is_null(){
+                if steps.len()>=mobile_history::MAX_ACTIVITY_STEPS{steps.remove(0);}
+                steps.push(serde_json::json!({"kind":"attempt_resumed","detail":""}));
+            }
+            mobile_history::activity(root_path,&chat_id,&turn,"interrupted",previous_seconds,calls,&steps)?;
             let mut messages = journal.hive_agent_history(&chat_id).await.map_err(|_| "Не удалось прочитать историю")?;
             // Never mix private note context with public web query tools.
             if use_memory != jni::sys::JNI_FALSE && use_network != jni::sys::JNI_FALSE && account.is_none(){
@@ -582,9 +590,7 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_chat(
             let outcomes=mobile_history::model_outcomes(root_path,&chat_id)?;
             if !outcomes.is_empty(){messages.insert(0,ChatMessage::text(ChatRole::System,outcomes));}
             let started=std::time::Instant::now();
-            let mut steps=Vec::new();
-            let mut calls=0u64;
-            let mut usage=mobile_usage::Totals::from_value(&mobile_history::turn_usage(root_path,&chat_id,&turn)?);
+            let mut usage=mobile_usage::Totals::from_value(&previous["usage"]);
             let mut usage_saved=true;
             chat_progress(&mut env,&progress,"usage_total",&usage.value().to_string());
             let mut activity_saved=true;
@@ -607,7 +613,7 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_chat(
                     if steps.len()>=mobile_history::MAX_ACTIVITY_STEPS{steps.remove(0);}
                     steps.push(serde_json::json!({"kind":kind,"detail":safe_detail.chars().take(160).collect::<String>()}));
                     if let Some(step)=steps.last(){
-                        if mobile_history::checkpoint(root_path,&chat_id,&turn,started.elapsed().as_secs(),calls,step).is_err(){activity_saved=false;}
+                        if mobile_history::checkpoint(root_path,&chat_id,&turn,previous_seconds.saturating_add(started.elapsed().as_secs()),calls,step).is_err(){activity_saved=false;}
                     }
                 }
                 chat_progress(&mut env, &progress, kind, detail);
@@ -631,7 +637,7 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_chat(
                 Ok(value)=>value,
                 Err(error)=>{
                     task.block(&journal,&registry).await?;
-                    mobile_history::activity(root_path,&chat_id,&turn,"failed",started.elapsed().as_secs(),calls,&steps)?;
+                    mobile_history::activity(root_path,&chat_id,&turn,"failed",previous_seconds.saturating_add(started.elapsed().as_secs()),calls,&steps)?;
                     return Err(error.into());
                 }
             };
@@ -639,11 +645,11 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_chat(
             let text = response.content;
             if text.trim().is_empty() {
                 task.block(&journal,&registry).await?;
-                mobile_history::activity(root_path,&chat_id,&turn,"failed",started.elapsed().as_secs(),calls,&steps)?;
+                mobile_history::activity(root_path,&chat_id,&turn,"failed",previous_seconds.saturating_add(started.elapsed().as_secs()),calls,&steps)?;
                 return Err("Модель вернула пустой ответ".into());
             }
             task.complete(&journal,&registry,&text).await?;
-            mobile_history::activity(root_path,&chat_id,&turn,if partial{"partial"}else if proposal.is_some(){"prepared"}else{"completed"},started.elapsed().as_secs(),calls,&steps)?;
+            mobile_history::activity(root_path,&chat_id,&turn,if partial{"partial"}else if proposal.is_some(){"prepared"}else{"completed"},previous_seconds.saturating_add(started.elapsed().as_secs()),calls,&steps)?;
             if proposal.is_some(){chat_progress(&mut env,&progress,"prepared","");}
             if let Some(plan) = proposal {
                 return Ok(format!("OK_PLAN\n{}", serde_json::json!({"text":text,"plan":plan})));
@@ -671,9 +677,25 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_history(
         let chat_id: String = env.get_string(&chat_id).map_err(|_| "JNI chat error")?.into();
         if !valid_chat_id(&chat_id) { return Err("Invalid chat ID".into()); }
         let mut rows=mobile_history::rows(Path::new(&root),&chat_id,false)?;
-        // Project only the latest valid checkpoint metadata; never expose its contents.
-        if let Ok(Some((plan,_)))=mobile_history::load_plan(Path::new(&root),&chat_id){
-            rows.push(serde_json::json!({"role":"resume","data":{"repository":plan["repository"],"branch":plan["branch"]}}));
+        // Prefer continuing an interrupted accepted turn over creating a /continue turn.
+        // Project only safe checkpoint metadata, never its source or tool observations.
+        let mut same_turn=false;
+        for row in &mut rows{
+            if row["role"]!="activity"{continue;}
+            if let Some(prompt)=row["data"]["recover_prompt"].as_str().filter(|p|p.trim()!="/continue"){
+                let turn=row["turn"].as_str().unwrap_or("");
+                if let Ok(Some((_,original)))=mobile_history::load_plan_for_turn(Path::new(&root),&chat_id,turn){
+                    if original==prompt{
+                        row["data"]["recover_has_plan"]=serde_json::json!(true);
+                        same_turn=true;
+                    }
+                }
+            }
+        }
+        if !same_turn{
+            if let Ok(Some((plan,_)))=mobile_history::load_plan(Path::new(&root),&chat_id){
+                rows.push(serde_json::json!({"role":"resume","data":{"repository":plan["repository"],"branch":plan["branch"]}}));
+            }
         }
         serde_json::to_string(&rows).map_err(|_|"History encoding failed".into())
     })();

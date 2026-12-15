@@ -76,6 +76,15 @@ public class ChatActivityTraceTest {
         assertEquals("Готово · Редактирование файлов (без push) · index.html",trace.recentRows(1).get(0));
         assertEquals("Неизвестный инструмент",ChatActivityTrace.toolLabel("unknown||secret"));
     }
+    @Test public void newAttemptMarksOldRunningActionInterrupted(){
+        ChatActivityTrace trace=new ChatActivityTrace();
+        trace.accept("tool_start","github_find_files");
+        trace.accept("attempt_resumed","");
+        assertEquals("Прервано · Поиск файлов GitHub",trace.rows().get(0));
+        assertEquals("Возобновление задачи",trace.current());assertFalse(trace.finished());
+        trace.accept("tool_start","github_read_file_range");trace.accept("tool_ok","github_read_file_range");
+        assertEquals(2,trace.calls());
+    }
     @Test public void skippedReadsAndBudgetDoNotPretendCompletion(){
         ChatActivityTrace trace=new ChatActivityTrace();
         trace.accept("tool_start","github_find_files");trace.accept("tool_ok","github_find_files");

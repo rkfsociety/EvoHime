@@ -129,6 +129,9 @@ fn tool_activity(call:&NativeToolCall)->String{
 // Platform permissions and proposal ownership stay outside the Core loop.
 struct AndroidToolHost<'a>{
     root:&'a Path,
+    chat:&'a str,
+    turn:&'a str,
+    checkpoint_prompt:String,
     registry:Option<ToolRegistry>,
     ctx:ToolContext,
     network:bool,
@@ -148,6 +151,18 @@ impl PortableToolHost for AndroidToolHost<'_>{
                 let result=super::mobile_github::execute(account,call,&mut self.proposal).await;
                 if matches!(call.name.as_str(),"github_propose_commit"|"github_propose_patch"|"github_finalize_changes"){
                     self.write_failed=result.is_err();
+                    if result.is_ok(){
+                        if let Some(plan)=self.proposal.as_ref(){
+                            // A crash between staged batches must not lose the entire plan.
+                            // This is a private unfinished checkpoint, never an approval.
+                            let mut checkpoint=plan.clone();
+                            checkpoint["ready"]=json!(false);
+                            if super::mobile_history::save_plan(self.root,self.chat,self.turn,&checkpoint,&self.checkpoint_prompt).is_err(){
+                                self.write_failed=true;
+                                return Err("github_checkpoint_storage_failed");
+                            }
+                        }
+                    }
                 }
                 result
             }else{Err("github_account_disabled")}
@@ -171,20 +186,26 @@ pub(super) async fn complete(
     let modules=super::linked_registry()?;
     // Authenticated turns never advertise public network tools.
     let network=network&&account.is_none();
-    let mut host=AndroidToolHost{root,registry:enabled.then(ToolRegistry::bootstrap),ctx:context(root),network,account,proposal:None,write_failed:false};
+    let mut host=AndroidToolHost{root,chat,turn,checkpoint_prompt:String::new(),registry:enabled.then(ToolRegistry::bootstrap),ctx:context(root),network,account,proposal:None,write_failed:false};
     let resume=prompt.trim()=="/continue";
-    let original_prompt=if resume{
+    let saved=if resume{
+        Some(super::mobile_history::load_plan(root,chat)?.ok_or("Нет сохранённого незавершённого плана в этом чате.")?)
+    }else{
+        super::mobile_history::load_plan_for_turn(root,chat,turn)?
+    };
+    let original_prompt=if let Some((plan,original))=saved{
+        if !resume&&original!=prompt{return Err("Сохранённый план принадлежит другой задаче.".into());}
         let account=account.ok_or("Для продолжения подключите прежний аккаунт GitHub и проект.")?;
-        let (plan,original)=super::mobile_history::load_plan(root,chat)?.ok_or("Нет сохранённого незавершённого плана в этом чате.")?;
         host.proposal=Some(super::mobile_github::restore_plan(account,&plan.to_string()).await?);
         let resume_message=ChatMessage::text(evohime_model_gateway::providers::ChatRole::User,
             format!("Продолжи исходную задачу, используя сохранённый незавершённый план. Сначала вызови github_staged. Не повторяй готовые изменения; проверь их и заверши оставшуюся работу. Исходная задача:\n{original}"));
         // The journal already contains the user's /continue turn.
-        if let Some(last)=messages.last_mut().filter(|m|m.role.as_str()=="user"&&m.content.trim()=="/continue"){
+        if let Some(last)=messages.last_mut().filter(|m|m.role.as_str()=="user"&&m.content.trim()==prompt.trim()){
             *last=resume_message;
         }else{messages.push(resume_message);}
         original
     }else{prompt.to_owned()};
+    host.checkpoint_prompt=original_prompt.clone();
     let mut specs = if enabled { specs() } else { Vec::new() };
     if network {
         specs.extend(super::mobile_network::specs());

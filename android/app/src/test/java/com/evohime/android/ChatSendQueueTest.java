@@ -13,6 +13,13 @@ public class ChatSendQueueTest {
         ChatWorkMode.Session mode=new ChatWorkMode.Session();mode.select(ChatWorkMode.FULL);
         assertFalse(mode.allowsAutomaticPublish(a.accessGrant,a.githubRepository,a.githubBranch,a.githubRepository,a.githubBranch));
     }
+    @Test public void acceptedRetryPreservesPromptAndDoesNotGrantAutomaticPublish(){
+        ChatSendQueue.Item item=ChatSendQueue.Item.retryAccepted("chat","turn",RouterProvider.UNOROUTER,"model","prompt",ChatEffort.HIGH,true,true,false,"session","owner/repo","main",42);
+        assertEquals("turn",item.turnId);assertEquals("prompt",item.prompt);
+        assertTrue(item.persisted);assertEquals(0L,item.accessGrant);
+        assertEquals(RouterProvider.UNOROUTER,item.provider);assertTrue(item.useTools);
+        assertEquals("draft",ChatSendQueue.recoverUnstored(java.util.Collections.singletonList(item),"draft"));
+    }
     @Test public void acceptsDuringActiveTurnAndPreservesOrder(){
         ChatSendQueue q=new ChatSendQueue();
         ChatSendQueue.Item a=item("chat","first"),b=item("chat","second");

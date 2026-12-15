@@ -18,15 +18,16 @@ final class ChatActivityPanel extends LinearLayout {
     private final LinearLayout timeline;
     private final ProgressBar busy;
     private final long started=SystemClock.elapsedRealtime();
-    private long stopped,restoredSeconds=-1;
-    private int restoredCalls=-1;
+    private long stopped,restoredSeconds=-1,elapsedOffset;
+    private int restoredCalls=-1,callOffset;
     private String restoredState="",usageText="",usageWarning="";
-    private boolean expanded;
+    private boolean expanded,metricsExpanded;
     private final Runnable tick=new Runnable(){public void run(){
         updateHeader();if(!trace.finished()&&isAttachedToWindow())postDelayed(this,1000);
     }};
     ChatActivityPanel(Context context){
-        super(context);setOrientation(VERTICAL);setPadding(dp(6),dp(10),dp(6),dp(10));
+        super(context);setOrientation(VERTICAL);setPadding(dp(12),dp(12),dp(12),dp(10));
+        GradientDrawable surface=new GradientDrawable();surface.setColor(0x40172236);surface.setStroke(dp(1),0x44576f91);surface.setCornerRadius(dp(18));setBackground(surface);
         LinearLayout header=new LinearLayout(context);header.setGravity(Gravity.CENTER_VERTICAL);
         busy=new ProgressBar(context,null,android.R.attr.progressBarStyleSmall);
         busy.setIndeterminateTintList(ColorStateList.valueOf(0xff91d8ee));
@@ -43,6 +44,7 @@ final class ChatActivityPanel extends LinearLayout {
         metrics=new TextView(context);metrics.setTextColor(0xffa5b4cf);metrics.setTextSize(12);metrics.setLineSpacing(dp(2),1.05f);
         metrics.setPadding(dp(12),dp(9),dp(12),dp(9));
         GradientDrawable bg=new GradientDrawable();bg.setColor(0x30293751);bg.setStroke(dp(1),0x55465775);bg.setCornerRadius(dp(12));metrics.setBackground(bg);
+        metrics.setFocusable(true);metrics.setOnClickListener(v->{metricsExpanded=!metricsExpanded;updateHeader();});
         addView(metrics,new LayoutParams(-1,-2));
         refresh();
     }
@@ -56,12 +58,21 @@ final class ChatActivityPanel extends LinearLayout {
         refresh();
     }
     void finish(boolean success){trace.finish(success);stopped=SystemClock.elapsedRealtime();removeCallbacks(tick);refresh();}
-    void restore(org.json.JSONObject data){
+    private void seed(org.json.JSONObject data){
         org.json.JSONArray steps=data.optJSONArray("steps");
         if(steps!=null)for(int i=0;i<steps.length();i++){
             org.json.JSONObject step=steps.optJSONObject(i);if(step!=null)trace.accept(step.optString("kind"),step.optString("detail"));
         }
         org.json.JSONObject usage=data.optJSONObject("usage");if(usage!=null)usageText=ChatUsageText.format(usage);
+    }
+    void resume(org.json.JSONObject data){
+        seed(data);trace.accept("attempt_resumed","");
+        elapsedOffset=Math.max(0,data.optLong("seconds"));
+        callOffset=Math.max(0,data.optInt("calls")-trace.calls());
+        refresh();
+    }
+    void restore(org.json.JSONObject data){
+        seed(data);
         String state=data.optString("state");
         restoredSeconds=Math.max(0,data.optLong("seconds"));restoredCalls=Math.max(0,data.optInt("calls"));
         restoredState=state.equals("cancelled")?"Отменено":state.equals("interrupted")?"Работа прервана":state.equals("failed")?"Ошибка выполнения":"";
@@ -70,14 +81,20 @@ final class ChatActivityPanel extends LinearLayout {
         finish(state.equals("completed")||state.equals("partial")||state.equals("prepared"));
     }
     private void updateHeader(){
-        long seconds=restoredSeconds>=0?restoredSeconds:((stopped==0?SystemClock.elapsedRealtime():stopped)-started)/1000;
+        long seconds=restoredSeconds>=0?restoredSeconds:elapsedOffset+((stopped==0?SystemClock.elapsedRealtime():stopped)-started)/1000;
         String time=seconds<60?seconds+" с":(seconds/60)+" мин "+(seconds%60)+" с";
-        int calls=restoredCalls>=0?restoredCalls:trace.calls();
+        int calls=restoredCalls>=0?restoredCalls:callOffset+trace.calls();
         String action=restoredState.isEmpty()?trace.current():restoredState;
         current.setText(action);
         current.setTextColor(trace.failed()?0xffe6aaa8:trace.limited()?0xffffc38a:0xffe6edff);
         current.setContentDescription(action);
-        metrics.setText(time+" · Инструменты: "+calls+(usageText.isEmpty()?"":"\n"+usageText)+(usageWarning.isEmpty()?"":"\n"+usageWarning));
+        String summary=time+" · Инструменты: "+calls;
+        if(!usageText.isEmpty()){
+            String compact=usageText.substring(usageText.lastIndexOf('\n')+1);
+            summary+="\n"+(metricsExpanded?usageText+"  ▴":compact+"  ▾");
+        }
+        metrics.setText(summary+(usageWarning.isEmpty()?"":"\n"+usageWarning));
+        metrics.setContentDescription(metrics.getText()+", "+(metricsExpanded?"свернуть статистику":"раскрыть статистику"));
         busy.setVisibility(trace.finished()?View.GONE:View.VISIBLE);
     }
     private void addEvent(String event){
@@ -93,12 +110,12 @@ final class ChatActivityPanel extends LinearLayout {
     }
     private void refresh(){
         updateHeader();timeline.removeAllViews();
-        int limit=trace.finished()?3:6;
+        int limit=trace.finished()?3:5;
         for(String event:trace.recentRows(limit))addEvent(event);
         int hidden=Math.max(0,trace.rows().size()-limit);
         boolean hasDetails=hidden>0||trace.omittedRows()>0;
         toggle.setVisibility(hasDetails?VISIBLE:GONE);
-        toggle.setText(expanded?"Свернуть историю  ▴":"Показать предыдущие действия  ▾");
+        toggle.setText(expanded?"Свернуть историю  ▴":"Предыдущие действия ("+hidden+")  ▾");
         toggle.setContentDescription(toggle.getText());
         details.setVisibility(expanded&&hasDetails?VISIBLE:GONE);
         if(expanded&&hasDetails){
