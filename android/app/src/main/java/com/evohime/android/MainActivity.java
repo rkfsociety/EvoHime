@@ -131,6 +131,7 @@ public final class MainActivity extends Activity {
             exportProjectTitle=state.getString("export_project_title","");
         }
         android.content.SharedPreferences draftPrefs=getSharedPreferences("chat_drafts",MODE_PRIVATE);
+        pendingDrafts=new ChatPendingDrafts(new AndroidPendingDraftStore(draftPrefs));
         chatDrafts=new ChatDrafts(id->draftPrefs.getString(id,""),(id,value)->{
             android.content.SharedPreferences.Editor edit=draftPrefs.edit();
             if(value.isEmpty())edit.remove(id);else edit.putString(id,value);
@@ -273,7 +274,10 @@ public final class MainActivity extends Activity {
             nav.addView(tab,navItem);
         }
         LinearLayout.LayoutParams navParams=new LinearLayout.LayoutParams(-1,-2); navParams.topMargin=dp(6); layout.addView(nav,navParams); selectPage(state==null?0:state.getInt("page",0)); setContentView(layout);
-        if(state!=null&&currentPage==0&&!catalog.chatId().isEmpty()&&catalog.chatId().equals(state.getString("open_chat"))){
+        String launchAction=getIntent()==null?null:getIntent().getAction();
+        boolean regularLaunch=!AssistantPrompt.ACTION.equals(launchAction)&&!EvaTaskNotice.ACTION.equals(launchAction);
+        String openChat=state==null?getPreferences(0).getString("last_open_chat",""):state.getString("open_chat","");
+        if(regularLaunch&&currentPage==0&&!catalog.chatId().isEmpty()&&catalog.chatId().equals(openChat)){
             restoreDraft();showSelectedChat();
         }
         consumeAssistantIntent(getIntent());
@@ -346,9 +350,11 @@ public final class MainActivity extends Activity {
             return;
         }
         // Never overwrite drafts or inherit elevated access in an existing project.
+        rememberDraft();
         pendingAssistantPrompt=prompt;
         catalog.selectProject("local");
         catalog.addChat("local");
+        chatDrafts.put(catalog.chatId(),prompt);restoreDraft();
         selectPage(0);
         showSelectedChat();
     }
@@ -420,7 +426,6 @@ public final class MainActivity extends Activity {
     @Override protected void onSaveInstanceState(Bundle out){
         rememberDraft();super.onSaveInstanceState(out);out.putInt("page",currentPage);
         if(currentPage==0&&chatPane.getVisibility()==View.VISIBLE)out.putString("open_chat",catalog.chatId());
-        out.putBoolean("queue_interrupted",!sendQueue.isEmpty());
         out.putString("export_chat_id",exportChatId);
         out.putString("export_chat_title",exportChatTitle);
         out.putString("export_project_title",exportProjectTitle);
@@ -529,6 +534,7 @@ public final class MainActivity extends Activity {
     private LinearLayout vertical(){LinearLayout view=new LinearLayout(this);view.setOrientation(LinearLayout.VERTICAL);return view;}
     private Button action(String title){Button button=new Button(this);button.setText(title);styleChatButton(button);return button;}
     private ChatDrafts chatDrafts;
+    private ChatPendingDrafts pendingDrafts;
     private void rememberDraft(){
         // The hidden composer may belong to a different or previously selected chat.
         if(chatPane.getVisibility()==View.VISIBLE)chatDrafts.put(catalog.chatId(),composer.getText().toString());
@@ -1034,7 +1040,9 @@ public final class MainActivity extends Activity {
             runOnUiThread(()->{
                 if(isDestroyed())return;
                 if(deleted){
-                    catalog.removeChat(chat.id);chatDrafts.put(chat.id,"");restoreDraft();
+                    catalog.removeChat(chat.id);chatDrafts.put(chat.id,"");
+                    try{pendingDrafts.clear(chat.id);}catch(Exception ignored){}
+                    restoreDraft();
                     Toast.makeText(this,"Чат удалён",Toast.LENGTH_SHORT).show();
                 }else Toast.makeText(this,"Не удалось удалить чат. Повторите попытку.",Toast.LENGTH_LONG).show();
                 setChatBusy(false);renderHome();
@@ -1063,9 +1071,11 @@ public final class MainActivity extends Activity {
             if(keyboard!=null)keyboard.hideSoftInputFromWindow(composer.getWindowToken(),0);
             composer.clearFocus();
         }
+        getPreferences(0).edit().remove("last_open_chat").apply();
         chatPane.setVisibility(View.GONE);homeScroll.setVisibility(View.VISIBLE);homeScroll.requestFocus();updateChatChrome();renderHome();
     }
     private void showSelectedChat(){
+        getPreferences(0).edit().putString("last_open_chat",catalog.chatId()).apply();
         accessMode.reset();refreshComposerAccess();
         homeScroll.setVisibility(View.GONE);chatPane.setVisibility(View.VISIBLE);deactivateChatInput();updateChatChrome();refreshChat();
     }
@@ -1095,7 +1105,9 @@ public final class MainActivity extends Activity {
         if(!id.equals(renderedChatId)){messages.removeAllViews();resumeCard=null;interruptedRecovery=null;emptyChat=null;renderedChatId=id;}
         chatStatus.setVisibility(View.VISIBLE);chatStatus.setText("Загрузка истории…");
         new Thread(()->{
-            String result;try{result=NativeBridge.history(getFilesDir().getAbsolutePath(),id);}catch(Exception|LinkageError e){result=null;}
+            String result;try{
+                result=NativeBridge.history(getFilesDir().getAbsolutePath(),id,new JSONArray(pendingDrafts.ids(id)).toString());
+            }catch(Exception|LinkageError e){result=null;}
             final String reply=result;
             runOnUiThread(()->{
                 if(isDestroyed()||generation!=historyGeneration)return;
@@ -1103,7 +1115,18 @@ public final class MainActivity extends Activity {
                     if(reply==null||!reply.startsWith("OK\n"))throw new IOException();
                     JSONArray rows=new JSONArray(reply.substring(3));
                     boolean hasSavedPlan=false;
-                    for(int i=0;i<rows.length();i++)if("resume".equals(rows.getJSONObject(i).optString("role")))hasSavedPlan=true;
+                    HashSet<String> acceptedPending=new HashSet<>();boolean reconciled=false;
+                    for(int i=0;i<rows.length();i++){
+                        JSONObject row=rows.getJSONObject(i);
+                        if("resume".equals(row.optString("role")))hasSavedPlan=true;
+                        if("pending_accepted".equals(row.optString("role"))){
+                            JSONArray accepted=row.getJSONArray("data");
+                            for(int k=0;k<accepted.length();k++)acceptedPending.add(accepted.getString(k));
+                            reconciled=true;
+                        }
+                    }
+                    if(!reconciled)throw new IOException("Missing pending reconciliation");
+                    List<ChatPendingDrafts.Entry> recovered=pendingDrafts.reconcile(id,acceptedPending);
                     messages.removeAllViews();resumeCard=null;interruptedRecovery=null;emptyChat=null;
                     for(int i=0;i<rows.length();i++){
                         JSONObject item=rows.getJSONObject(i);
@@ -1117,6 +1140,7 @@ public final class MainActivity extends Activity {
                             addBubble(messages,user?displayPrompt((String)body):(String)body,user);
                         }
                     }
+                    renderRecoveredDrafts(id,recovered);
                     if(messages.getChildCount()==0){
                         emptyChat=label("Начните новый разговор с Евой",15,0xffa5b4cf);
                         emptyChat.setGravity(android.view.Gravity.CENTER);emptyChat.setPadding(0,dp(32),0,dp(20));messages.addView(emptyChat);
@@ -1130,9 +1154,47 @@ public final class MainActivity extends Activity {
                         if(!sendQueue.isEmpty())return;
                         Toast.makeText(this,"Выберите модель и ключ в настройках, затем отправьте запрос.",Toast.LENGTH_LONG).show();
                     }
-                }catch(Exception e){chatStatus.setText("История недоступна · нажмите для повтора");setChatBusy(false);}
+                }catch(Exception e){
+                    historyReady=false;
+                    chatStatus.setText("История пока недоступна · нажмите для повтора");chatStatus.setVisibility(View.VISIBLE);setChatBusy(false);
+                }
             });
         }).start();
+    }
+    private void renderRecoveredDrafts(String chat,List<ChatPendingDrafts.Entry> recovered){
+        for(ChatPendingDrafts.Entry entry:recovered){
+            LinearLayout card=vertical();card.setPadding(dp(12),dp(10),dp(12),dp(10));card.setBackground(glass());
+            card.addView(heading("Неотправленное сообщение",15));
+            TextView preview=label(entry.prompt,14,0xffd5e0f5);preview.setMaxLines(3);
+            preview.setEllipsize(android.text.TextUtils.TruncateAt.END);card.addView(preview);
+            TextView info=label("Ева ещё не получила этот запрос. Он не будет отправлен автоматически.",12,0xffa5b4cf);card.addView(info);
+            LinearLayout controls=new LinearLayout(this);
+            Button restore=action("В черновик");stylePrimaryButton(restore);
+            Button discard=action("Удалить");
+            controls.addView(restore,new LinearLayout.LayoutParams(0,-2,1.3f));
+            LinearLayout.LayoutParams discardLp=new LinearLayout.LayoutParams(0,-2,1);discardLp.leftMargin=dp(8);controls.addView(discard,discardLp);card.addView(controls);
+            restore.setOnClickListener(v->{
+                if(!historyReady||chatBusy||!sendQueue.isEmpty()||!chat.equals(catalog.chatId()))return;
+                if(composer.length()!=0){info.setText("Сначала отправьте или очистите текущий черновик.");return;}
+                try{
+                    if(!pendingDrafts.moveToDraft(chat,entry.turn))throw new IOException();
+                    composer.setText(entry.prompt);composer.setSelection(composer.length());messages.removeView(card);
+                }catch(Exception e){info.setText("Не удалось восстановить черновик. Повторите попытку.");}
+            });
+            discard.setOnClickListener(v->{
+                if(!historyReady||chatBusy||!sendQueue.isEmpty()||!chat.equals(catalog.chatId()))return;
+                new EvaDialogBuilder().setTitle("Удалить неотправленное сообщение?").setDangerousPositive()
+                    .setMessage("Этот запрос ещё не был передан Еве.").setNegativeButton("Назад",null)
+                    .setPositiveButton("Удалить",(dialog,which)->{
+                        if(chatBusy||!sendQueue.isEmpty()||!chat.equals(catalog.chatId()))return;
+                        try{
+                            if(!pendingDrafts.remove(chat,entry.turn))throw new IOException();
+                            messages.removeView(card);
+                        }catch(Exception e){info.setText("Не удалось удалить сообщение. Повторите попытку.");}
+                    }).show();
+            });
+            LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.topMargin=dp(8);messages.addView(card,lp);
+        }
     }
     private void clearInterruptedRecovery(){
         if(interruptedRecovery!=null){messages.removeView(interruptedRecovery);interruptedRecovery=null;}
@@ -1351,6 +1413,14 @@ public final class MainActivity extends Activity {
         if(githubAccountBusy){composer.setError("Дождитесь завершения операции GitHub");return;}
         ChatCatalog.Item project=catalog.activeProject();
         ChatSendQueue.Item item=new ChatSendQueue.Item(catalog.chatId(),route,model,prompt,reasoningEffort,getPreferences(0).getBoolean("use_local_memory",false),getPreferences(0).getBoolean("use_local_tools",false),getPreferences(0).getBoolean("use_public_network",false),getPreferences(0).getBoolean("use_github_account",false)?githubSession:"",project.repository,project.branch,project.githubAccountId,accessMode.grant());
+        if(!sendQueue.canOffer(item))return;
+        if(!"/continue".equals(prompt)){
+            try{
+                if(!pendingDrafts.enqueue(item.chatId,item.turnId,item.prompt))throw new IOException();
+            }catch(Exception e){
+                composer.setError("Не удалось сохранить очередь. Восстановите черновики или повторите попытку.");return;
+            }
+        }
         if(!sendQueue.offer(item))return;
         clearInterruptedRecovery();
         if(!assistantRequest)requestTaskNotices(false);
@@ -1392,17 +1462,25 @@ public final class MainActivity extends Activity {
             DiagnosticLog.record(DiagnosticLog.Event.CHAT_START,(item.useTools?1:0)|(item.useNetwork?2:0));
             String reply;
             try{
+                if(isDestroyed())throw new IllegalStateException("Activity destroyed before dispatch");
                 if(!item.githubSession.isEmpty()&&!getPreferences(0).getBoolean("use_github_account",false))throw new IllegalStateException("GitHub disabled");
                 GithubAccount account=item.githubSession.isEmpty()?null:GithubAccount.require(this,item.githubSession);
-                reply=NativeBridge.chat(ProviderSecret.load(this,item.provider),item.model,item.prompt,getFilesDir().getAbsolutePath(),item.turnId,item.chatId,item.provider.id,item.effort.id,item.useMemory,item.useTools,item.useNetwork,account==null?"":account.token,account==null?"":scopeForTurn(account,item),automatic,(kind,detail)->runOnUiThread(()->{
-                    if(isDestroyed())return;
-                    if("accepted".equals(kind))item.persisted=true;
-                    if("resume_available".equals(kind))resumeSaved[0]=true;
-                    if("resume_cleared".equals(kind)){resumeSaved[0]=false;clearResumeCard();}
-                    boolean follow=!messageScroll.canScrollVertically(1);
-                    activity.accept(kind,detail);
-                    if(follow)scrollToLatest();
-                }));
+                if(isDestroyed()||isFinishing())throw new IllegalStateException("Activity unavailable before dispatch");
+                reply=NativeBridge.chat(ProviderSecret.load(this,item.provider),item.model,item.prompt,getFilesDir().getAbsolutePath(),item.turnId,item.chatId,item.provider.id,item.effort.id,item.useMemory,item.useTools,item.useNetwork,account==null?"":account.token,account==null?"":scopeForTurn(account,item),automatic,(kind,detail)->{
+                    if("accepted".equals(kind)){
+                        // Native has durably accepted the turn; remove the UI-only draft even if the screen is gone.
+                        try{pendingDrafts.remove(item.chatId,item.turnId);}catch(Exception ignored){}
+                    }
+                    runOnUiThread(()->{
+                        if(isDestroyed())return;
+                        if("accepted".equals(kind))item.persisted=true;
+                        if("resume_available".equals(kind))resumeSaved[0]=true;
+                        if("resume_cleared".equals(kind)){resumeSaved[0]=false;clearResumeCard();}
+                        boolean follow=!messageScroll.canScrollVertically(1);
+                        activity.accept(kind,detail);
+                        if(follow)scrollToLatest();
+                    });
+                });
             }catch(GithubDeviceLogin.ReauthRequired e){reply="ERR\nСессия GitHub истекла. Отмените очередь, отключите аккаунт и войдите снова в настройках.";}
             catch(Exception|LinkageError e){reply=null;}
             JSONObject proposal=null;
@@ -1412,6 +1490,9 @@ public final class MainActivity extends Activity {
             }
             DiagnosticLog.record(reply!=null&&reply.startsWith("OK\n")?DiagnosticLog.Event.CHAT_OK:DiagnosticLog.Event.CHAT_ERROR,0);
             final String result=reply;final JSONObject review=proposal;
+            if(result!=null&&result.startsWith("OK\n")){
+                try{pendingDrafts.remove(item.chatId,item.turnId);}catch(Exception ignored){}
+            }
             runOnUiThread(()->{
                 if(isDestroyed()){
                     EvaTaskNotice.post(getApplicationContext(),item.chatId,item.turnId,
@@ -1476,19 +1557,17 @@ public final class MainActivity extends Activity {
     private void confirmCancelQueue(){
         if(!sendQueue.isPaused())return;
         new EvaDialogBuilder().setTitle("Отменить очередь?")
-            .setMessage("Выполнение остановится. Сохранённые сообщения останутся в истории, ещё не сохранённые вернутся в черновик.")
+            .setMessage("Принятые запросы останутся в истории, неотправленные сообщения будут доступны по отдельности в чате.")
             .setNegativeButton("Назад",null).setPositiveButton("Отменить очередь",(dialog,which)->{
                 if(!sendQueue.isPaused())return;
                 java.util.List<ChatSendQueue.Item> cancelled=sendQueue.clearPaused();
-                String draft=ChatSendQueue.recoverUnstored(cancelled,composer.getText().toString());
                 for(ChatSendQueue.Item item:cancelled){
-                    setPendingLabel(item,item.persisted?"Отменено":"Отменено · возвращено в черновик");
+                    setPendingLabel(item,item.persisted?"Отменено":"Отменено · сохранено отдельно");
                     if(item.persisted&&!saveChatOutcome(item,"cancelled_turn"))Toast.makeText(this,"Не удалось сохранить статус отмены",Toast.LENGTH_LONG).show();
+                    EvaTaskNotice.clear(getApplicationContext(),item.chatId,item.turnId);
                 }
-                chatDrafts.put(catalog.chatId(),draft);composer.setText(draft);
                 assistantVoiceTurn=null;
-                pendingBubbles.clear();failedActivity.clear();retryActivity.clear();updateQueueUi();
-                chatStatus.setText("Очередь отменена · переписка сохранена");chatStatus.setVisibility(View.VISIBLE);
+                pendingBubbles.clear();failedActivity.clear();retryActivity.clear();updateQueueUi();refreshChat();
             }).show();
     }
     private void maybeGenerateTitle(ChatSendQueue.Item item,String firstPrompt){

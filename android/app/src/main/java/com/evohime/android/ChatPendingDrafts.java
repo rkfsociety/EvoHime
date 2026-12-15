@@ -1,0 +1,71 @@
+package com.evohime.android;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Set;
+
+/** Unaccepted outgoing prompts only. The Core journal owns accepted turns. */
+final class ChatPendingDrafts {
+    static final int LIMIT=20;
+    private static final Object LOCK=new Object();
+    static final class Entry {
+        final String turn,prompt;
+        Entry(String turn,String prompt){this.turn=turn;this.prompt=prompt;}
+    }
+    interface Store {
+        List<Entry> read(String chat)throws Exception;
+        String draft(String chat);
+        // A non-null draft must be updated atomically with the pending list.
+        boolean write(String chat,List<Entry> entries,String draft)throws Exception;
+    }
+    private final Store store;
+    ChatPendingDrafts(Store store){this.store=store;}
+    List<String> ids(String chat)throws Exception{
+        synchronized(LOCK){
+            List<String> ids=new ArrayList<>();
+            for(Entry entry:store.read(chat))ids.add(entry.turn);
+            return ids;
+        }
+    }
+    boolean enqueue(String chat,String turn,String prompt)throws Exception{
+        synchronized(LOCK){
+            List<Entry> entries=new ArrayList<>(store.read(chat));
+            if(entries.size()>=LIMIT||chat.isEmpty()||turn.isEmpty()||prompt.trim().isEmpty())return false;
+            for(Entry entry:entries)if(entry.turn.equals(turn))return false;
+            entries.add(new Entry(turn,prompt));
+            return store.write(chat,entries,"");
+        }
+    }
+    boolean remove(String chat,String turn)throws Exception{
+        synchronized(LOCK){
+            List<Entry> entries=new ArrayList<>(store.read(chat));
+            if(!entries.removeIf(e->e.turn.equals(turn)))return true;
+            return store.write(chat,entries,null);
+        }
+    }
+    List<Entry> reconcile(String chat,Set<String> accepted)throws Exception{
+        synchronized(LOCK){
+            List<Entry> entries=new ArrayList<>(store.read(chat));
+            if(entries.removeIf(e->accepted.contains(e.turn))&&!store.write(chat,entries,null))
+                throw new IllegalStateException("Pending draft reconciliation failed");
+            return entries;
+        }
+    }
+    boolean moveToDraft(String chat,String turn)throws Exception{
+        synchronized(LOCK){
+            if(!store.draft(chat).isEmpty())return false;
+            List<Entry> entries=new ArrayList<>(store.read(chat));
+            for(int i=0;i<entries.size();i++){
+                Entry entry=entries.get(i);
+                if(entry.turn.equals(turn)){
+                    entries.remove(i);
+                    return store.write(chat,entries,entry.prompt);
+                }
+            }
+            return false;
+        }
+    }
+    boolean clear(String chat)throws Exception{
+        synchronized(LOCK){return store.write(chat,new ArrayList<>(),"");}
+    }
+}

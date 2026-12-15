@@ -10,6 +10,7 @@ public final class LauncherActivity extends Activity {
         super.onCreate(savedInstanceState);
         Intent open=new Intent(this, MainActivity.class);
         open.setAction(Intent.ACTION_MAIN);
+        open.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP|Intent.FLAG_ACTIVITY_SINGLE_TOP);
         startActivity(open);
         finish();
     }

@@ -12,6 +12,25 @@ const CHECKPOINT_CHUNK: usize = 8192; // JSON escaping can expand a byte up to s
 const MAX_CHECKPOINT: usize = evohime_tools_workspace::remote_edit::MAX_PLAN_JSON + 128 * 1024;
 const MAX_CHECKPOINT_PARTS: usize = MAX_CHECKPOINT / (CHECKPOINT_CHUNK - 4) + 1;
 
+// Verify exact pending identities against the authoritative accepted-message journal.
+pub(super) fn accepted_pending(root:&Path,chat:&str,turns:&[String])->Result<Vec<String>,String>{
+    if !super::valid_chat_id(chat)||turns.len()>20||turns.iter().any(|id|id.is_empty()||id.len()>64){
+        return Err("Invalid pending turns".into());
+    }
+    if turns.is_empty(){return Ok(Vec::new());}
+    let db=LocalDatabase::open(root.join("evohime.db")).map_err(|_|"Storage unavailable")?;
+    let tx=db.connection().unchecked_transaction().map_err(|_|"Storage unavailable")?;
+    let mut accepted=Vec::new();
+    {
+        let mut stmt=tx.prepare("SELECT EXISTS(SELECT 1 FROM conversation_log_events e JOIN conversation_log_metadata m ON m.conversation_id=e.conversation_id WHERE e.conversation_id=?1 AND m.workspace_id='android-local' AND e.turn_id=?2 AND e.kind='user_message_accepted')").map_err(|_|"Turn lookup failed")?;
+        for turn in turns{
+            let exists:bool=stmt.query_row([chat,turn.as_str()],|row|row.get(0)).map_err(|_|"Turn lookup failed")?;
+            if exists{accepted.push(turn.clone());}
+        }
+    }
+    tx.commit().map_err(|_|"Pending turn snapshot failed")?;
+    Ok(accepted)
+}
 pub(super) fn record(root: &Path, chat: &str, turn: &str, kind: &str, value: &Value) -> Result<(), String> {
     if !super::valid_chat_id(chat) || turn.is_empty() || !matches!(kind, ACTIVITY | GITHUB | PLAN_CHECKPOINT) {
         return Err("Invalid Android turn".into());
@@ -173,7 +192,7 @@ pub(super) fn save_usage(root:&Path,chat:&str,turn:&str,usage:&Value)->Result<()
     record(root,chat,turn,ACTIVITY,&json!({"usage":usage}))
 }
 pub(super) fn turn_activity(root:&Path,chat:&str,turn:&str)->Result<Value,String>{
-    Ok(rows(root,chat,false)?.into_iter().find(|r|r["role"]=="activity"&&r["turn"]==turn)
+    Ok(rows_with_missing_activity(root,chat,false,false)?.into_iter().find(|r|r["role"]=="activity"&&r["turn"]==turn)
         .map(|r|r["data"].clone()).unwrap_or_default())
 }
 pub(super) fn turn_usage(root:&Path,chat:&str,turn:&str)->Result<Value,String>{
@@ -211,6 +230,10 @@ pub(super) fn publication_error(error:&str)->Value{
 }
 
 pub(super) fn rows(root: &Path, chat: &str, all: bool) -> Result<Vec<Value>, String> {
+    rows_with_missing_activity(root,chat,all,true)
+}
+// Internal accounting must not confuse a synthetic recovery card with actual prior execution.
+fn rows_with_missing_activity(root:&Path,chat:&str,all:bool,project_missing:bool)->Result<Vec<Value>,String>{
     if !super::valid_chat_id(chat) { return Err("Invalid chat ID".into()); }
     let db=LocalDatabase::open(root.join("evohime.db")).map_err(|_|"Storage unavailable")?;
     let tx=db.connection().unchecked_transaction().map_err(|_|"Storage unavailable")?;
@@ -236,9 +259,10 @@ pub(super) fn rows(root: &Path, chat: &str, all: bool) -> Result<Vec<Value>, Str
     let mut transcript=Vec::new();
     let mut activities=HashMap::<String,Value>::new();
     let mut outcomes=HashMap::<String,Value>::new();
+    let mut task_states=HashMap::<String,String>::new();
     for event in pages.into_iter().rev().flatten() {
         let turn=event.turn_id.or(event.task_id).unwrap_or_default();
-        if !matches!(event.kind.as_str(),"user_message_accepted"|"assistant_message_finalized"|ACTIVITY|GITHUB) {continue;}
+        if !matches!(event.kind.as_str(),"user_message_accepted"|"assistant_message_finalized"|"portable_task_state"|ACTIVITY|GITHUB) {continue;}
         let data:Value=serde_json::from_slice(&event.authoritative_payload).map_err(|_|"Invalid history payload")?;
         match event.kind.as_str() {
             ACTIVITY=>{
@@ -254,6 +278,10 @@ pub(super) fn rows(root: &Path, chat: &str, all: bool) -> Result<Vec<Value>, Str
                         }else{entry[key.as_str()]=value.clone();}
                     }
                 }
+            }
+            "portable_task_state"=>{
+                let state=data["state"].as_str().ok_or("Invalid task state")?;
+                task_states.insert(turn,state.to_owned());
             }
             GITHUB=>{
                 let entry=outcomes.entry(turn).or_insert_with(||json!({}));
@@ -272,11 +300,20 @@ pub(super) fn rows(root: &Path, chat: &str, all: bool) -> Result<Vec<Value>, Str
     for (index,(turn,role,content)) in transcript.iter().enumerate() {
         result.push(json!({"role":role,"content":content,"turn":turn}));
         if *role=="user" {
-            if let Some(mut activity)=activities.remove(turn) {
-                let answered=transcript.iter().any(|(id,role,_)|id==turn&&*role=="assistant");
+            let answered=transcript.iter().any(|(id,role,_)|id==turn&&*role=="assistant");
+            let task_state=task_states.get(turn).map(String::as_str);
+            let retryable=matches!(task_state,None|Some("accepted"|"running"|"blocked"));
+            let can_recover=!answered&&latest_user==Some(turn.as_str())&&!outcomes.contains_key(turn)&&retryable;
+            // Admission may commit the prompt just before a crash, before the first activity event.
+            let mut projected=activities.remove(turn);
+            if project_missing&&projected.is_none()&&can_recover{
+                projected=Some(json!({"state":"interrupted","seconds":0,"calls":0,"steps":[]}));
+            }
+            if let Some(mut activity)=projected{
+                if !answered&&task_state==Some("cancelled"){activity["state"]=json!("cancelled");}
                 if answered&&matches!(activity["state"].as_str(),Some("interrupted"|"failed")){activity["state"]=json!("completed");}
                 if activity["state"]=="prepared"&&outcomes.get(turn).is_some_and(|o|o["state"]=="published"){activity["state"]=json!("completed");}
-                if !answered&&latest_user==Some(turn.as_str())&&!outcomes.contains_key(turn)&&matches!(activity["state"].as_str(),Some("interrupted"|"failed")){activity["recover_prompt"]=json!(content);}
+                if can_recover&&matches!(activity["state"].as_str(),Some("interrupted"|"failed")){activity["recover_prompt"]=json!(content);}
                 result.push(json!({"role":"activity","data":activity,"turn":turn}));
             }
         }
@@ -314,6 +351,27 @@ pub(super) fn model_outcomes(root: &Path, chat: &str) -> Result<String,String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn pending_reconciliation_is_exact_and_handles_crash_before_activity(){
+        let root=tempfile::tempdir().unwrap();
+        let chat="android-eva-chat";
+        let other="android-chat-12345678-1234-1234-1234-123456789abc";
+        let journal=evohime_core::EventJournal::open(root.path().join("evohime.db")).unwrap();
+        let rt=tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async{
+            journal.accept_hive_agent_turn(chat,"android-local","accepted","first").await.unwrap();
+            journal.accept_hive_agent_turn(other,"android-local","foreign","other").await.unwrap();
+        });
+        let ids=vec!["accepted".to_owned(),"foreign".to_owned(),"unsent".to_owned()];
+        assert_eq!(accepted_pending(root.path(),chat,&ids).unwrap(),vec!["accepted".to_owned()]);
+        assert_eq!(accepted_pending(root.path(),other,&ids).unwrap(),vec!["foreign".to_owned()]);
+        // A missing event appears only in the recovery projection, not in internal accounting.
+        assert!(turn_activity(root.path(),chat,"accepted").unwrap().is_null());
+        let projected=rows(root.path(),chat,false).unwrap();
+        assert_eq!(projected[1]["data"]["state"],"interrupted");
+        assert_eq!(projected[1]["data"]["recover_prompt"],"first");
+        assert!(accepted_pending(root.path(),chat,&vec!["x".to_owned();21]).is_err());
+    }
     #[test]
     fn interrupted_recovery_only_applies_to_latest_unanswered_turn(){
         let root=tempfile::tempdir().unwrap();
@@ -393,7 +451,9 @@ mod tests {
         save_usage(root.path(),chat,"turn-1",&json!({"requests":2,"input":123,"max_nanos":1000})).unwrap();
         assert_eq!(turn_usage(root.path(),chat,"turn-1").unwrap()["input"],123);
         assert_eq!(rows(root.path(),chat,true).unwrap()[1]["data"]["state"],"cancelled");
-        assert_eq!(rows(root.path(),other,true).unwrap().len(),1);
+        let other_rows=rows(root.path(),other,true).unwrap();
+        assert_eq!(other_rows.len(),2);
+        assert_eq!(other_rows[1]["data"]["recover_prompt"],"other");
         assert!(github(root.path(),other,"turn-1","cancelled",&plan,&Value::Null).is_err());
     }
 }

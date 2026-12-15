@@ -14,7 +14,7 @@ final class NativeBridge {
     static native String moduleRequest(String root,String action,String id,String content);
     static native String modelCatalog(String provider,String key);
     static native String voiceRequest(String capability,String text);
-    static native String history(String root,String chatId);
+    static native String history(String root,String chatId,String pendingTurnIds);
     static native String exportChat(String root,String chatId);
     static native String deleteChat(String root,String chatId);
     private NativeBridge() {}

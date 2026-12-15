@@ -52,8 +52,9 @@ final class ChatSendQueue {
     private final ArrayDeque<Item> items=new ArrayDeque<>();
     private Item running;
     private boolean paused;
+    boolean canOffer(Item item){return !isFull()&&(items.isEmpty()||items.peekFirst().chatId.equals(item.chatId));}
     boolean offer(Item item){
-        if(isFull()||(!items.isEmpty()&&!items.peekFirst().chatId.equals(item.chatId)))return false;
+        if(!canOffer(item))return false;
         items.addLast(item);return true;
     }
     boolean isFull(){return items.size()>=LIMIT;}

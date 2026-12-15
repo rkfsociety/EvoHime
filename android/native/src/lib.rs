@@ -670,13 +670,20 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_chat(
 
 #[no_mangle]
 pub extern "system" fn Java_com_evohime_android_NativeBridge_history(
-    mut env: JNIEnv, _class: JClass, root: JString, chat_id: JString,
+    mut env: JNIEnv, _class: JClass, root: JString, chat_id: JString, pending_ids:JString,
 ) -> jstring {
     let result = (|| -> Result<String, String> {
         let root: String = env.get_string(&root).map_err(|_| "JNI path error")?.into();
         let chat_id: String = env.get_string(&chat_id).map_err(|_| "JNI chat error")?.into();
         if !valid_chat_id(&chat_id) { return Err("Invalid chat ID".into()); }
+        let pending_json:String=env.get_string(&pending_ids).map_err(|_|"JNI pending turns error")?.into();
+        if pending_json.len()>2048{return Err("Invalid pending turns".into());}
+        let pending:Vec<String>=serde_json::from_str(&pending_json).map_err(|_|"Invalid pending turns")?;
+        // Never project a still-running turn as interrupted or recover its pending draft.
+        let _guard=CHAT_LOCK.try_lock().map_err(|_|"Ева ещё выполняет запрос")?;
         let mut rows=mobile_history::rows(Path::new(&root),&chat_id,false)?;
+        let accepted=mobile_history::accepted_pending(Path::new(&root),&chat_id,&pending)?;
+        rows.push(serde_json::json!({"role":"pending_accepted","data":accepted}));
         // Prefer continuing an interrupted accepted turn over creating a /continue turn.
         // Project only safe checkpoint metadata, never its source or tool observations.
         let mut same_turn=false;
