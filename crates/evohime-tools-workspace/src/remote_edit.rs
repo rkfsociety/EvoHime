@@ -216,7 +216,9 @@ pub(crate) fn invoke(capability: &str, payload: &Value) -> Result<Value, &'stati
             let edits = payload["edits"].as_array().ok_or("github_invalid_patch")?;
             Ok(json!({"content": exact_edits(original, edits)?}))
         }
-        "workspace.remote_diff" => diff_lines(string(payload, "before")?, string(payload, "after")?),
+        "workspace.remote_diff" => {
+            diff_lines(string(payload, "before")?, string(payload, "after")?)
+        }
         _ => Err("tool_not_allowed"),
     }
 }

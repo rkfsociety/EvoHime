@@ -181,3 +181,10 @@ Android 0.0.69 использует Tools Workspace для нормализац�
 и локальных путей в payload. Проверка привязки аккаунта/репозитория/ветки и
 реальная публикация пока остаются в мобильном адаптере. Модуль не расширяет
 разрешения Android на локальную файловую систему или shell.
+Android 0.0.70 переносит последовательность подтверждённой GitHub-публикации
+в общий Tools Workspace (remote_publish). Узкий PublicationBackend сохраняет
+платформенные credentials и привязку к ветке; модуль формирует tree/commit,
+проверяет HEAD и результат non-force advance. Это типизированный API внутри
+процесса, а не произвольный вызов записи через модель или IPC. Desktop local
+Git transport не заменён. Core coordinator, memory/workflow/Hive dispatch и
+остальные применимые capability остаются в плане переноса.

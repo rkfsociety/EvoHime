@@ -10,6 +10,7 @@ use std::net::IpAddr;
 const API: &str = "https://api.github.com/";
 const LIMIT: usize = 4*1024*1024;
 use evohime_tools_workspace::remote_edit::{valid_path,safe_text,MAX_FILES,MAX_PLAN_CONTENT,MAX_PATCH_EDITS};
+use evohime_tools_workspace::remote_publish::{self,previous_file,PublicationBackend};
 #[cfg(test)]
 use evohime_tools_workspace::remote_edit::{normalize_plan,exact_edits,diff_lines,MAX_REVIEW_LINES};
 const MAX_CONTENT: usize = 48*1024;
@@ -449,18 +450,6 @@ async fn checked_tree(account:&Account,plan:&Value)->Result<(String,Vec<Value>),
     let old=existing["tree"].as_array().ok_or("github_invalid_response")?.clone();
     Ok((base_tree,old))
 }
-fn previous_file<'a>(old:&'a [Value],path:&str)->Result<Option<&'a Value>,&'static str>{
-    if old.iter().any(|e|e["path"].as_str().is_some_and(|p|path.starts_with(&format!("{p}/")))&&e["type"]!="tree"){
-        return Err("github_path_conflict");
-    }
-    let previous=old.iter().find(|e|e["path"]==path);
-    if let Some(entry)=previous{
-        if entry["type"]!="blob"||!matches!(string(entry,"mode")?,"100644"|"100755")||!sha(string(entry,"sha")?){
-            return Err("github_unsupported_file_type");
-        }
-    }
-    Ok(previous)
-}
 const MAX_REVIEW_OLD:usize=96*1024;
 async fn original_text(account:&Account,base:&str,path:&str)->Result<String,&'static str>{
     let input=json!({"repository":account.repository,"operation":"file","path":path,"ref":base});
@@ -670,44 +659,32 @@ pub(super) async fn preview(account:&Account,raw:&str)->Result<String,String>{
     if result.len()>768*1024{return Err("github_review_too_large".into());}
     Ok(result)
 }
+// The only platform-specific part of publication is the credential-bound HTTP
+// transport. The shared workspace module owns sequencing and verification.
+impl PublicationBackend for Account{
+    async fn checked_tree(&self,base:&str)->Result<(String,Vec<Value>),&'static str>{
+        checked_tree(self,&json!({"base_sha":base})).await
+    }
+    async fn create_tree(&self,base_tree:&str,entries:Vec<Value>)->Result<String,&'static str>{
+        let result=mutate(self,Method::POST,repo_route(self,&["git","trees"])?,json!({"base_tree":base_tree,"tree":entries})).await?;
+        Ok(string(&result,"sha")?.to_owned())
+    }
+    async fn create_commit(&self,parent:&str,tree:&str,message:&str)->Result<String,&'static str>{
+        let result=mutate(self,Method::POST,repo_route(self,&["git","commits"])?,json!({"message":message,"tree":tree,"parents":[parent]})).await?;
+        Ok(string(&result,"sha")?.to_owned())
+    }
+    async fn head(&self)->Result<String,&'static str>{head(self).await}
+    async fn advance_non_force(&self,commit:&str)->Result<(),&'static str>{
+        let mut parts=vec!["git","refs","heads"];parts.extend(self.branch.split('/'));
+        mutate(self,Method::PATCH,repo_route(self,&parts)?,json!({"sha":commit,"force":false})).await?;
+        Ok(())
+    }
+}
 pub(super) async fn publish(account:&Account,raw:&str)->Result<String,String>{
     let (selected,plan)=approved_target(account,raw).await?;
-    let account=&selected;
-    let (base_tree,old)=checked_tree(account,&plan).await?;
-    let base=string(&plan,"base_sha")?;
-    let files=plan["files"].as_array().ok_or("github_invalid_plan")?;
-    let mut entries=Vec::new();
-    for file in files{
-        let path=string(file,"path")?;
-        let previous=previous_file(&old,path)?;
-        let mode=if let Some(entry)=previous{string(entry,"mode")?}else{"100644"};
-        if file["delete"]==true{
-            if previous.is_none(){return Err("github_file_missing".into());}
-            entries.push(json!({"path":path,"mode":mode,"type":"blob","sha":null}));
-        }else{
-            entries.push(json!({"path":path,"mode":mode,"type":"blob","content":string(file,"content")?}));
-        }
-    }
-    let tree=mutate(account,Method::POST,repo_route(account,&["git","trees"])?,json!({"base_tree":base_tree,"tree":entries})).await?;
-    let tree_sha=string(&tree,"sha")?;
-    if !sha(tree_sha)||tree_sha==base_tree{return Err("github_no_changes".into());}
-    // Keep the authenticated user as author/committer; credit the agent with
-    // the same official Git co-author trailer used by desktop EvoHime.
     let message=attributed_commit_message(&plan)?;
-    let created=mutate(account,Method::POST,repo_route(account,&["git","commits"])?,json!({"message":message,"tree":tree_sha,"parents":[base]})).await?;
-    let commit_sha=string(&created,"sha")?;
-    if !sha(commit_sha){return Err("github_invalid_response".into());}
-    if head(account).await?!=base{return Err("github_head_changed".into());}
-    let mut parts=vec!["git","refs","heads"];parts.extend(account.branch.split('/'));
-    // Never force. A concurrent ordinary branch advance rejects this update.
-    let result=mutate(account,Method::PATCH,repo_route(account,&parts)?,json!({"sha":commit_sha,"force":false})).await;
-    // A transport failure may occur after GitHub applied the update. Verify
-    // instead of retrying a mutation or reporting success on speculation.
-    let actual=head(account).await.map_err(|_|format!("github_push_unconfirmed:{commit_sha}"))?;
-    if actual!=commit_sha{
-        return Err(match result{Ok(_)=>format!("github_push_unconfirmed:{commit_sha}"),Err(e)=>format!("{e}:{commit_sha}")});
-    }
-    Ok(json!({"sha":commit_sha,"url":format!("https://github.com/{}/commit/{commit_sha}",account.repository),"branch":account.branch}).to_string())
+    let commit_sha=remote_publish::publish(&selected,&plan,&message).await?;
+    Ok(json!({"sha":commit_sha,"url":format!("https://github.com/{}/commit/{commit_sha}",selected.repository),"branch":selected.branch}).to_string())
 }
 
 #[cfg(test)]

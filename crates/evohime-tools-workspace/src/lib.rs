@@ -12,10 +12,12 @@ pub(crate) mod architecture_snapshot;
 pub(crate) mod architecture_snapshot_runtime;
 #[allow(dead_code)]
 pub(crate) mod code_diagnostics_feedback_loop;
-#[allow(dead_code)]
-pub(crate) mod static_analysis_packs;
 /// Pure bounded remote edit, plan and review operations.
 pub mod remote_edit;
+/// Shared approved remote Git publication protocol.
+pub mod remote_publish;
+#[allow(dead_code)]
+pub(crate) mod static_analysis_packs;
 /// Verified Git checkpoint metadata contracts.
 pub mod verified_git_checkpoints;
 
@@ -251,7 +253,8 @@ impl ServiceHandler for ToolsWorkspaceService {
     ) -> Result<serde_json::Value, ServiceContractError> {
         match capability {
             "workspace.remote_plan" | "workspace.remote_patch" | "workspace.remote_diff" => {
-                remote_edit::invoke(capability, &payload).map_err(ServiceContractError::invalid_input)
+                remote_edit::invoke(capability, &payload)
+                    .map_err(ServiceContractError::invalid_input)
             }
             "fs.read" => {
                 let path = payload
