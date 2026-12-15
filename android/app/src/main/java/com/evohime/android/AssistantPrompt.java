@@ -8,6 +8,13 @@ final class AssistantPrompt {
     static final String EXTRA_TEXT = "com.evohime.android.extra.ASSISTANT_TEXT";
     private AssistantPrompt() {}
 
+    /** JNI replies use a real line feed, not the two literal characters backslash and n. */
+    static String preparedText(String reply) {
+        if (reply == null || !reply.startsWith("OK\n")) return "";
+        String text = reply.substring(3);
+        return text.trim().isEmpty() ? "" : text;
+    }
+
     static String normalize(String value) {
         if (value == null) return "";
         String text = value.trim();

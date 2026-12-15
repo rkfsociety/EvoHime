@@ -4,6 +4,19 @@ import org.junit.Test;
 import static org.junit.Assert.assertEquals;
 
 public final class AssistantPromptTest {
+    @Test public void acceptsNativeVoiceReplyWithRealLineFeed() {
+        assertEquals("Ева, привет", AssistantPrompt.preparedText("OK\nЕва, привет"));
+        assertEquals("Ответ\nВторая строка", AssistantPrompt.preparedText("OK\nОтвет\nВторая строка"));
+    }
+
+    @Test public void rejectsMalformedOrFailedVoiceReplies() {
+        assertEquals("", AssistantPrompt.preparedText(null));
+        assertEquals("", AssistantPrompt.preparedText("OK\\nЕва"));
+        assertEquals("", AssistantPrompt.preparedText("ERR\nVoice permission denied"));
+        assertEquals("", AssistantPrompt.preparedText("OK"));
+        assertEquals("", AssistantPrompt.preparedText("OK\n   "));
+    }
+
     @Test public void refusesEmptyAndOversizedInput() {
         assertEquals("", AssistantPrompt.normalize(null));
         assertEquals("", AssistantPrompt.normalize("   "));

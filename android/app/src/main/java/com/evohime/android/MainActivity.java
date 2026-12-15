@@ -304,9 +304,12 @@ public final class MainActivity extends Activity {
         if(prompt.isEmpty())return;
         try{
             String normalized=NativeBridge.voiceRequest("voice.input_prepare",prompt);
-            if(normalized==null||!normalized.startsWith("OK\\n"))return;
-            prompt=normalized.substring(3);
-        }catch(Exception|LinkageError e){return;}
+            prompt=AssistantPrompt.normalize(AssistantPrompt.preparedText(normalized));
+        }catch(Exception|LinkageError e){prompt="";}
+        if(prompt.isEmpty()){
+            Toast.makeText(this,"Не удалось подготовить голосовой запрос. Вызовите Еву ещё раз.",Toast.LENGTH_LONG).show();
+            return;
+        }
         if(!sendQueue.isEmpty()||githubReview||githubAccountBusy){
             Toast.makeText(this,"Сначала завершите текущую очередь. Голосовой запрос не отправлен.",Toast.LENGTH_LONG).show();
             return;
@@ -321,9 +324,12 @@ public final class MainActivity extends Activity {
     private void speakAssistantReply(String answer){
         String prepared;
         try{prepared=NativeBridge.voiceRequest("voice.output_prepare",answer);}
-        catch(Exception|LinkageError e){return;}
-        if(prepared==null||!prepared.startsWith("OK\\n"))return;
-        String text=prepared.substring(3);
+        catch(Exception|LinkageError e){prepared=null;}
+        String text=AssistantPrompt.preparedText(prepared);
+        if(text.isEmpty()){
+            Toast.makeText(this,"Не удалось подготовить озвучивание. Ответ доступен в чате.",Toast.LENGTH_LONG).show();
+            return;
+        }
         pendingSpokenReply=text;
         if(assistantTts==null){
             try{
@@ -331,7 +337,13 @@ public final class MainActivity extends Activity {
                     runOnUiThread(()->{
                         if(isDestroyed())return;
                         assistantTtsReady=result==android.speech.tts.TextToSpeech.SUCCESS;
-                        if(assistantTtsReady&&assistantTts!=null&&!pendingSpokenReply.isEmpty()){
+                        if(!assistantTtsReady){
+                            pendingSpokenReply="";
+                            if(assistantTts!=null){assistantTts.shutdown();assistantTts=null;}
+                            Toast.makeText(this,"Синтез речи недоступен. Ответ доступен в чате.",Toast.LENGTH_LONG).show();
+                            return;
+                        }
+                        if(assistantTts!=null&&!pendingSpokenReply.isEmpty()){
                             assistantTts.speak(pendingSpokenReply,android.speech.tts.TextToSpeech.QUEUE_FLUSH,null,"eva-assistant-reply");
                             pendingSpokenReply="";
                         }
