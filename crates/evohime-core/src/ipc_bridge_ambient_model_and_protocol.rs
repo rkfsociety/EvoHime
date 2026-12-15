@@ -1,14 +1,16 @@
 use super::*;
 use evohime_desktop_ipc::MAX_FRAME_BYTES;
 
-/// Filters catalog entries by free/paid tier only for LiteRouter, which uses
-/// the `:free` model ID suffix convention. Other providers return all models.
+/// Filters catalogs using the explicit `:free` suffix for LiteRouter and UnoRouter.
 fn filter_catalog_entries_by_tier(
     provider: evohime_model_gateway::providers::ProviderKind,
+    profile: Option<evohime_model_gateway::ProviderProfileId>,
     mode: &str,
     entries: Vec<evohime_model_gateway::ModelCatalogEntry>,
 ) -> Vec<evohime_model_gateway::ModelCatalogEntry> {
-    if provider != evohime_model_gateway::providers::ProviderKind::LiteRouter {
+    if provider != evohime_model_gateway::providers::ProviderKind::LiteRouter
+        && profile != Some(evohime_model_gateway::ProviderProfileId::UnoRouter)
+    {
         return entries;
     }
     entries
@@ -478,17 +480,19 @@ impl IpcBridge {
                     };
                     let mut adjusted_config = self.gateway_config_snapshot();
                     if let Some(config) = adjusted_config.as_mut() {
-                        if is_fallback {
-                            config.apply_hive_fallback_route_overrides(
-                                requested_profile,
-                                settings.hive_fallback_model.as_deref(),
-                            );
+                        let live_env = self.live_hive_env_snapshot();
+                        let model = if is_fallback {
+                            settings.hive_fallback_model.as_deref()
                         } else {
-                            config.apply_hive_route_overrides(
-                                requested_profile,
-                                settings.hive_model.as_deref(),
-                            );
-                        }
+                            settings.hive_model.as_deref()
+                        };
+                        apply_hive_route(
+                            config,
+                            is_fallback,
+                            requested_profile,
+                            model,
+                            live_env.as_ref(),
+                        );
                         if is_fallback {
                             config.apply_hive_route_limits(
                                 route_key,
@@ -530,6 +534,7 @@ impl IpcBridge {
                                 Ok(entries) => (
                                     filter_catalog_entries_by_tier(
                                         route.provider,
+                                        route.provider_profile_id,
                                         tier_mode,
                                         entries,
                                     )
@@ -701,7 +706,12 @@ impl IpcBridge {
             }
             Some(route) => match evohime_model_gateway::fetch_model_catalog(route).await {
                 Ok(entries) => (
-                    filter_catalog_entries_by_tier(route.provider, mode, entries),
+                    filter_catalog_entries_by_tier(
+                        route.provider,
+                        route.provider_profile_id,
+                        mode,
+                        entries,
+                    ),
                     None,
                     None,
                     None,
@@ -726,7 +736,12 @@ impl IpcBridge {
                 .await;
             if entries.is_empty() {
                 if let Some(cached_entries) = cached_entries {
-                    entries = filter_catalog_entries_by_tier(route.provider, mode, cached_entries);
+                    entries = filter_catalog_entries_by_tier(
+                        route.provider,
+                        route.provider_profile_id,
+                        mode,
+                        cached_entries,
+                    );
                 }
             }
         }
@@ -773,6 +788,10 @@ impl IpcBridge {
         })
     }
 
+    fn live_hive_env_snapshot(&self) -> Option<HashMap<String, String>> {
+        self.live_hive_env.read().ok().and_then(|v| v.clone())
+    }
+
     async fn apply_live_provider_config(&self, env_json: &[u8]) -> serde_json::Value {
         const MAX_ENV_JSON_BYTES: usize = 512 * 1024;
         if env_json.len() > MAX_ENV_JSON_BYTES {
@@ -790,8 +809,28 @@ impl IpcBridge {
                 });
             }
         };
+        let mut hive_env: HashMap<String, String> = vars
+            .iter()
+            .filter(|(name, _)| {
+                matches!(
+                    name.as_str(),
+                    "HIVE_API_KEYS_JSON" | "HIVE_FALLBACK_API_KEYS_JSON"
+                )
+            })
+            .map(|(name, value)| (name.clone(), value.clone()))
+            .collect();
+        // Missing maps mean no keys in the modern store, not stale startup credentials.
+        // Preserve the legacy single-key input when explicitly provided.
+        for (map, legacy) in [
+            ("HIVE_API_KEYS_JSON", "HIVE_API_KEY"),
+            ("HIVE_FALLBACK_API_KEYS_JSON", "HIVE_FALLBACK_API_KEY"),
+        ] {
+            if !vars.contains_key(legacy) {
+                hive_env.entry(map.into()).or_insert_with(|| "{}".into());
+            }
+        }
         if let Ok(hive_settings) = self.journal.hive_settings().await {
-            apply_hive_settings_to_gateway_config(&mut config, &hive_settings);
+            apply_hive_settings_to_gateway_config(&mut config, &hive_settings, Some(&hive_env));
         }
         let gateway = match evohime_model_gateway::ModelGateway::from_config(&config) {
             Ok(gateway) => gateway,
@@ -848,6 +887,9 @@ impl IpcBridge {
                 model: route.literouter.model.clone(),
                 configured: route.configured(),
             });
+        if let Ok(mut guard) = self.live_hive_env.write() {
+            *guard = Some(hive_env);
+        }
         if let Ok(mut guard) = self.gateway_config.write() {
             *guard = Some(config);
         }
@@ -875,7 +917,8 @@ impl IpcBridge {
         let Some(mut config) = self.gateway_config_snapshot() else {
             return;
         };
-        apply_hive_settings_to_gateway_config(&mut config, hive_settings);
+        let live_env = self.live_hive_env_snapshot();
+        apply_hive_settings_to_gateway_config(&mut config, hive_settings, live_env.as_ref());
         let gateway = match evohime_model_gateway::ModelGateway::from_config(&config) {
             Ok(gateway) => gateway,
             Err(error) => {
@@ -936,17 +979,40 @@ impl IpcBridge {
     }
 }
 
+fn apply_hive_route(
+    config: &mut evohime_model_gateway::ModelGatewayConfig,
+    fallback: bool,
+    profile: Option<&str>,
+    model: Option<&str>,
+    live_env: Option<&HashMap<String, String>>,
+) {
+    if let Some(vars) = live_env {
+        config.apply_hive_route_from_env_map(fallback, profile, model, vars);
+    } else if fallback {
+        config.apply_hive_fallback_route_overrides(profile, model);
+    } else {
+        config.apply_hive_route_overrides(profile, model);
+    }
+}
+
 fn apply_hive_settings_to_gateway_config(
     config: &mut evohime_model_gateway::ModelGatewayConfig,
     hive_settings: &crate::hive_settings::HiveSettings,
+    live_env: Option<&HashMap<String, String>>,
 ) {
-    config.apply_hive_route_overrides(
+    apply_hive_route(
+        config,
+        false,
         hive_settings.hive_provider_profile.as_deref(),
         hive_settings.hive_model.as_deref(),
+        live_env,
     );
-    config.apply_hive_fallback_route_overrides(
+    apply_hive_route(
+        config,
+        true,
         hive_settings.hive_fallback_provider_profile.as_deref(),
         hive_settings.hive_fallback_model.as_deref(),
+        live_env,
     );
     config.apply_hive_route_limits_with_schedule(
         "hive",
@@ -1125,7 +1191,7 @@ mod tests {
     }
 
     #[test]
-    fn filter_catalog_entries_by_tier_applies_only_to_literouter() {
+    fn filter_catalog_entries_by_tier_applies_only_to_suffix_based_providers() {
         let entry = |id: &str| evohime_model_gateway::ModelCatalogEntry {
             id: id.into(),
             context_tokens: None,
@@ -1134,6 +1200,7 @@ mod tests {
         let literouter_entries = vec![entry("deepseek:free"), entry("gpt-4o")];
         let free_only = filter_catalog_entries_by_tier(
             evohime_model_gateway::providers::ProviderKind::LiteRouter,
+            None,
             "free",
             literouter_entries.clone(),
         );
@@ -1143,6 +1210,7 @@ mod tests {
         );
         let paid_only = filter_catalog_entries_by_tier(
             evohime_model_gateway::providers::ProviderKind::LiteRouter,
+            None,
             "paid",
             literouter_entries,
         );
@@ -1151,9 +1219,21 @@ mod tests {
             vec!["gpt-4o"]
         );
 
+        for (mode, expected) in [("free", "model:free"), ("paid", "model")] {
+            let entries = filter_catalog_entries_by_tier(
+                evohime_model_gateway::providers::ProviderKind::OpenAICompatible,
+                Some(evohime_model_gateway::ProviderProfileId::UnoRouter),
+                mode,
+                vec![entry("model:free"), entry("model")],
+            );
+            assert_eq!(entries.len(), 1);
+            assert_eq!(entries[0].id, expected);
+        }
+
         let deepseek_entries = vec![entry("deepseek-flash(1)"), entry("deepseek-v4-pro")];
         let filtered_deepseek = filter_catalog_entries_by_tier(
             evohime_model_gateway::providers::ProviderKind::OpenAICompatible,
+            None,
             "free",
             deepseek_entries,
         );
@@ -1168,6 +1248,7 @@ mod tests {
         let responses_entries = vec![entry("gpt-4.1"), entry("o3-mini")];
         let filtered_responses = filter_catalog_entries_by_tier(
             evohime_model_gateway::providers::ProviderKind::OpenAIResponses,
+            None,
             "free",
             responses_entries,
         );
@@ -1250,6 +1331,51 @@ mod tests {
         assert_eq!(
             bridge.current_model_config().map(|cfg| cfg.model),
             Some("gpt-4o-mini".to_string())
+        );
+    }
+
+    #[tokio::test]
+    async fn live_hive_credentials_support_switching_and_clearing_profiles() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let journal = EventJournal::open(dir.path().join("events.db")).expect("open journal");
+        let bridge = IpcBridge::new(journal);
+        let mut vars = serde_json::json!({
+            "MODEL_PROVIDER": "openai_compatible",
+            "OPENAI_API_KEY": "sk-chat-key",
+            "OPENAI_BASE_URL": "https://api.example.com/v1",
+            "HIVE_API_KEYS_JSON": r#"{"unorouter":"sk-primary"}"#,
+            "HIVE_FALLBACK_API_KEYS_JSON": r#"{"unorouter":"sk-fallback"}"#
+        });
+        let payload = serde_json::to_vec(&vars).expect("serialize env map");
+        assert_eq!(
+            bridge.apply_live_provider_config(&payload).await["applied"],
+            true
+        );
+        for key in ["hive_provider_profile", "hive_fallback_provider_profile"] {
+            let raw = bridge
+                .set_hive_setting(key, "unorouter", "shell")
+                .await
+                .expect("save profile");
+            let result: serde_json::Value = serde_json::from_slice(&raw).expect("response");
+            assert_eq!(result["accepted"], true);
+        }
+        let config = bridge.gateway_config_snapshot().expect("gateway config");
+        assert_eq!(config.routes["hive"].literouter.api_key, "sk-primary");
+        assert_eq!(
+            config.routes["hive_fallback"].literouter.api_key,
+            "sk-fallback"
+        );
+        vars["HIVE_API_KEYS_JSON"] = serde_json::json!("{}");
+        let payload = serde_json::to_vec(&vars).expect("serialize cleared keys");
+        assert_eq!(
+            bridge.apply_live_provider_config(&payload).await["applied"],
+            true
+        );
+        let config = bridge.gateway_config_snapshot().expect("gateway config");
+        assert!(!config.routes.contains_key("hive"));
+        assert_eq!(
+            config.routes["hive_fallback"].literouter.api_key,
+            "sk-fallback"
         );
     }
 

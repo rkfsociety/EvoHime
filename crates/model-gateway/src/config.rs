@@ -1409,6 +1409,7 @@ impl ModelGatewayConfig {
         route_key: &str,
         profile: Option<&str>,
         model: Option<&str>,
+        lookup: &dyn Fn(&str) -> Option<String>,
     ) {
         let normalized_profile = profile.map(str::trim).filter(|value| !value.is_empty());
         let explicit_model = model
@@ -1420,9 +1421,7 @@ impl ModelGatewayConfig {
         } else {
             "HIVE_API_KEYS_JSON"
         };
-        if let Some(keys) =
-            parse_hive_provider_keys_from_lookup(&|name| env::var(name).ok(), keys_env_var)
-        {
+        if let Some(keys) = parse_hive_provider_keys_from_lookup(lookup, keys_env_var) {
             let Some(target_profile) = (if route_key == "hive_fallback" {
                 normalized_profile
             } else {
@@ -1537,7 +1536,25 @@ impl ModelGatewayConfig {
     /// or when Hive explicitly targets local `ollama`) using the durable
     /// `hive_provider_profile` and `hive_model` settings.
     pub fn apply_hive_route_overrides(&mut self, profile: Option<&str>, model: Option<&str>) {
-        self.apply_named_hive_route_override("hive", profile, model);
+        self.apply_named_hive_route_override("hive", profile, model, &|name| {
+            env::var(name).ok()
+        });
+    }
+
+    /// Rebuilds an isolated Hive route from a live credential snapshot instead of startup environment.
+    ///
+    /// An empty per-provider map removes a cloud route; primary and fallback keys stay separate.
+    pub fn apply_hive_route_from_env_map(
+        &mut self,
+        fallback: bool,
+        profile: Option<&str>,
+        model: Option<&str>,
+        vars: &HashMap<String, String>,
+    ) {
+        let route = if fallback { "hive_fallback" } else { "hive" };
+        self.apply_named_hive_route_override(route, profile, model, &|name| {
+            vars.get(name).cloned()
+        });
     }
 
     /// Applies durable request, token caps, and reset schedule to the isolated Hive routes.
@@ -1596,7 +1613,9 @@ impl ModelGatewayConfig {
         profile: Option<&str>,
         model: Option<&str>,
     ) {
-        self.apply_named_hive_route_override("hive_fallback", profile, model);
+        self.apply_named_hive_route_override("hive_fallback", profile, model, &|name| {
+            env::var(name).ok()
+        });
     }
 }
 

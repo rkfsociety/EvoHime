@@ -332,7 +332,10 @@ export function ProviderForm({ connection = 'starting', events = [] }: ProviderF
     const models = Array.isArray(parsed['models'])
       ? parsed['models'].filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
       : []
-    setCatalogModels([...new Set(models)])
+    const visibleModels = profileId === 'unorouter' && provider === 'openai_compatible'
+      ? models.filter((id) => tier === 'free' ? id.endsWith(':free') : !id.endsWith(':free'))
+      : models
+    setCatalogModels([...new Set(visibleModels)])
     const freeAccess = asRecord(parsed['free_access'])
     const state = typeof catalog?.['state'] === 'string' ? catalog['state'] : null
     const failureCode = typeof catalog?.['failure_code'] === 'string'
@@ -343,7 +346,7 @@ export function ProviderForm({ connection = 'starting', events = [] }: ProviderF
       : null
     setCatalogStatus(state ? catalogStatusLabel(state, credentialStatus, failureCode) : null)
     setFreeEvidenceStatus(freeAccess ? freeAccessStatusLabel(freeAccess) : null)
-  }, [events, profileId, provider])
+  }, [events, profileId, provider, tier])
 
   useEffect(() => {
     if (!api || !['connected', 'replaying', 'resyncing'].includes(connection)) return

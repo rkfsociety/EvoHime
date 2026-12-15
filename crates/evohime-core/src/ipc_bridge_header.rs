@@ -642,6 +642,8 @@ pub struct IpcBridge {
     tools: Option<Arc<ToolRegistry>>,
     model_config: Arc<std::sync::RwLock<Option<ModelConfigSnapshot>>>,
     gateway_config: Arc<std::sync::RwLock<Option<ModelGatewayConfig>>>,
+    // Live Hive credentials supersede the immutable process environment.
+    live_hive_env: std::sync::RwLock<Option<HashMap<String, String>>>,
     /// Shared process-wide gateway slot read by new tasks/sessions so live
     /// provider config updates apply to new sessions without interrupting
     /// already-running tasks.

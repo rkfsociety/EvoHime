@@ -56,6 +56,8 @@ are independent of global chat credentials. Model discovery uses `/v1/models`
 with the configured key; model IDs ending in `:free` are free according to the
 provider's [quickstart](https://unorouter.com/ru/docs/platform/quickstart).
 Other model IDs default to paid; no automatic free-access probe is enabled.
+The global provider settings and both Hive routes expose free/paid catalog filters.
+Saving a Hive key refreshes its catalog using the live credential snapshot.
 
 ## DeepSeek
 

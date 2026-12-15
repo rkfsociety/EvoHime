@@ -2500,7 +2500,7 @@ export function HiveDashboard({
       ?? ''
     ).trim()
     setHiveModelDraft(configuredModel)
-    if (effectiveHiveProvider === 'literouter') {
+    if ((effectiveHiveProvider === 'literouter' || effectiveHiveProvider === 'unorouter')) {
       setHiveTier(configuredModel.length === 0 || configuredModel.endsWith(':free') ? 'free' : 'paid')
     }
   }, [Boolean(hive), effectiveHiveProvider, savedPrimaryProviderConfigKey, hive?.hiveModel])
@@ -2577,7 +2577,7 @@ export function HiveDashboard({
       ?? ''
     ).trim()
     setHiveFallbackModelDraft(configuredModel)
-    if (effectiveHiveFallbackProvider === 'literouter') {
+    if ((effectiveHiveFallbackProvider === 'literouter' || effectiveHiveFallbackProvider === 'unorouter')) {
       setHiveFallbackTier(configuredModel.length === 0 || configuredModel.endsWith(':free') ? 'free' : 'paid')
     }
   }, [Boolean(hive), effectiveHiveFallbackProvider, savedFallbackProviderConfigKey, hive?.hiveFallbackModel])
@@ -2628,14 +2628,14 @@ export function HiveDashboard({
       fallbackWeights && fallbackWeights.cache_token_multiplier !== 1 ? String(fallbackWeights.cache_token_multiplier) : ''
     )
   }, [Boolean(hive), selectedFallbackConfigKey])
-  useEffect(() => {
+  const loadHiveCatalog = useCallback((): void => {
     if (!api || !connected || !hiveSettingsOpen) return
     setHiveCatalogModels([])
     setHiveCatalogError(null)
     setHiveCatalogLoading(true)
     const trimmedProfile = hiveProviderProfile.trim()
-    const profileArg = trimmedProfile === 'literouter'
-      ? `literouter:${hiveTier}`
+    const profileArg = (trimmedProfile === 'literouter' || trimmedProfile === 'unorouter')
+      ? `${trimmedProfile}:${hiveTier}`
       : trimmedProfile
     void api.invoke('core.listModelCatalog', {
       mode: 'hive_catalog',
@@ -2646,6 +2646,9 @@ export function HiveDashboard({
       setHiveCatalogError('Не удалось получить каталог моделей.')
     }).finally(() => setHiveCatalogLoading(false))
   }, [api, connected, hiveProviderProfile, hiveTier, hiveSettingsOpen])
+  useEffect(() => {
+    loadHiveCatalog()
+  }, [loadHiveCatalog])
   const loadHiveFallbackCatalog = useCallback(async (): Promise<void> => {
     if (!api || !connected || !hiveSettingsOpen) return
     const trimmedProfile = hiveFallbackProviderProfile.trim()
@@ -2658,8 +2661,8 @@ export function HiveDashboard({
     setHiveFallbackCatalogModels([])
     setHiveFallbackCatalogError(null)
     setHiveFallbackCatalogLoading(true)
-    const profileArg = trimmedProfile === 'literouter'
-      ? `literouter:${hiveFallbackTier}`
+    const profileArg = (trimmedProfile === 'literouter' || trimmedProfile === 'unorouter')
+      ? `${trimmedProfile}:${hiveFallbackTier}`
       : trimmedProfile
     try {
       const outcome = await api.invoke('core.listModelCatalog', {
@@ -2685,13 +2688,13 @@ export function HiveDashboard({
       if (trimmedProfile.length > 0 && typeof parsed.profile === 'string' && parsed.profile.trim().length > 0 && parsed.profile.trim() !== trimmedProfile) {
         return
       }
-      if (trimmedProfile === 'literouter' && typeof parsed.tier === 'string' && parsed.tier !== hiveTier) {
+      if ((trimmedProfile === 'literouter' || trimmedProfile === 'unorouter') && typeof parsed.tier === 'string' && parsed.tier !== hiveTier) {
         return
       }
       setHiveCatalogLoading(false)
       if (Array.isArray(parsed.models)) {
         let models = parsed.models.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
-        if (trimmedProfile === 'literouter') {
+        if ((trimmedProfile === 'literouter' || trimmedProfile === 'unorouter')) {
           models = models.filter((modelId) => (hiveTier === 'free' ? modelId.endsWith(':free') : !modelId.endsWith(':free')))
         }
         setHiveCatalogModels([...new Set(models)])
@@ -2711,13 +2714,13 @@ export function HiveDashboard({
       if (typeof parsed.profile === 'string' && parsed.profile.trim().length > 0 && parsed.profile.trim() !== trimmedProfile) {
         return
       }
-      if (trimmedProfile === 'literouter' && typeof parsed.tier === 'string' && parsed.tier !== hiveFallbackTier) {
+      if ((trimmedProfile === 'literouter' || trimmedProfile === 'unorouter') && typeof parsed.tier === 'string' && parsed.tier !== hiveFallbackTier) {
         return
       }
       setHiveFallbackCatalogLoading(false)
       if (Array.isArray(parsed.models)) {
         let models = parsed.models.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
-        if (trimmedProfile === 'literouter') {
+        if ((trimmedProfile === 'literouter' || trimmedProfile === 'unorouter')) {
           models = models.filter((modelId) => (hiveFallbackTier === 'free' ? modelId.endsWith(':free') : !modelId.endsWith(':free')))
         }
         setHiveFallbackCatalogModels([...new Set(models)])
@@ -3826,12 +3829,13 @@ export function HiveDashboard({
         void refreshProviderSummary()
       }
       requestSnapshot()
+      loadHiveCatalog()
     } catch {
       setHiveApiKeyError('Не удалось сохранить API-ключ Улья: Core не ответил.')
     } finally {
       setHiveApiKeyBusy(false)
     }
-  }, [api, applyProviderSummary, effectiveHiveProvider, hiveApiKeyDraft, providerSummary, refreshProviderSummary, requestSnapshot])
+  }, [api, applyProviderSummary, effectiveHiveProvider, hiveApiKeyDraft, loadHiveCatalog, providerSummary, refreshProviderSummary, requestSnapshot])
 
   const saveHiveFallbackProviderSettings = useCallback(async (): Promise<void> => {
     if (!api) return
@@ -3905,9 +3909,7 @@ export function HiveDashboard({
         void refreshProviderSummary()
       }
       requestSnapshot()
-      if (trimmedKey.length > 0 && effectiveHiveFallbackProvider.length > 0) {
-        void loadHiveFallbackCatalog()
-      }
+      void loadHiveFallbackCatalog()
     } catch {
       setHiveFallbackApiKeyError('Не удалось сохранить резервный API-ключ Улья: Core не ответил.')
     } finally {
@@ -5253,7 +5255,7 @@ export function HiveDashboard({
               {hiveSettingsTab === 'providers' ? (
                 <div className="hive-settings-columns">
                   <section className="hive-settings-section">
-                <div className={`hive-settings-modal__grid${hiveProviderProfile.trim() === 'literouter' ? ' hive-settings-modal__grid--with-tier' : ''}`}>
+                <div className={`hive-settings-modal__grid${(hiveProviderProfile.trim() === 'literouter' || hiveProviderProfile.trim() === 'unorouter') ? ' hive-settings-modal__grid--with-tier' : ''}`}>
                   <label className="hive-provider" htmlFor="hive-provider-profile-select">
                     <span>{translate('Провайдер Улья')}</span>
                     <select
@@ -5281,7 +5283,7 @@ export function HiveDashboard({
                       <option value="ollama">Ollama</option>
                     </select>
                   </label>
-                  {hiveProviderProfile.trim() === 'literouter' ? (
+                  {(hiveProviderProfile.trim() === 'literouter' || hiveProviderProfile.trim() === 'unorouter') ? (
                     <label className="hive-provider" htmlFor="hive-tier-select">
                       <span>{translate('Режим моделей Улья')}</span>
                       <select
@@ -5347,7 +5349,7 @@ export function HiveDashboard({
                         <option value="">{translate('По умолчанию провайдера')}</option>
                         {hiveModelDraft.trim().length > 0 &&
                           !hiveCatalogModels.includes(hiveModelDraft.trim()) &&
-                          (hiveProviderProfile.trim() !== 'literouter' ||
+                          ((hiveProviderProfile.trim() !== 'literouter' && hiveProviderProfile.trim() !== 'unorouter') ||
                             (hiveTier === 'free' ? hiveModelDraft.trim().endsWith(':free') : !hiveModelDraft.trim().endsWith(':free'))) ? (
                           <option value={hiveModelDraft.trim()}>{hiveModelDraft.trim()}</option>
                         ) : null}
@@ -5427,7 +5429,7 @@ export function HiveDashboard({
               </section>
 
               <section className="hive-settings-section">
-                <div className={`hive-settings-modal__grid${hiveFallbackProviderProfile.trim() === 'literouter' ? ' hive-settings-modal__grid--with-tier' : ''}`}>
+                <div className={`hive-settings-modal__grid${(hiveFallbackProviderProfile.trim() === 'literouter' || hiveFallbackProviderProfile.trim() === 'unorouter') ? ' hive-settings-modal__grid--with-tier' : ''}`}>
                   <label className="hive-provider" htmlFor="hive-fallback-provider-profile-select">
                     <span>{translate('Резервный провайдер Улья')}</span>
                     <select
@@ -5455,7 +5457,7 @@ export function HiveDashboard({
                       <option value="ollama">Ollama</option>
                     </select>
                   </label>
-                  {hiveFallbackProviderProfile.trim() === 'literouter' ? (
+                  {(hiveFallbackProviderProfile.trim() === 'literouter' || hiveFallbackProviderProfile.trim() === 'unorouter') ? (
                     <label className="hive-provider" htmlFor="hive-fallback-tier-select">
                       <span>{translate('Режим резервных моделей')}</span>
                       <select
@@ -5520,7 +5522,7 @@ export function HiveDashboard({
                         <option value="">{translate('По умолчанию провайдера')}</option>
                         {hiveFallbackModelDraft.trim().length > 0 &&
                           !hiveFallbackCatalogModels.includes(hiveFallbackModelDraft.trim()) &&
-                          (hiveFallbackProviderProfile.trim() !== 'literouter' ||
+                          ((hiveFallbackProviderProfile.trim() !== 'literouter' && hiveFallbackProviderProfile.trim() !== 'unorouter') ||
                             (hiveFallbackTier === 'free' ? hiveFallbackModelDraft.trim().endsWith(':free') : !hiveFallbackModelDraft.trim().endsWith(':free'))) ? (
                           <option value={hiveFallbackModelDraft.trim()}>{hiveFallbackModelDraft.trim()}</option>
                         ) : null}

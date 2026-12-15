@@ -67,7 +67,7 @@ function buildOpenAICompatibleProfileSchema(profileId: ProviderProfileId): Provi
     requiresBaseUrl: isCustom,
     editableBaseUrl: isCustom,
     requiresAccountId: isCloudflare,
-    showTierSelector: false,
+    showTierSelector: profileId === 'unorouter',
     supportsRequestPacing: false,
     supportsFreeAccessProbe: isOpenRouter || isCloudflare,
     supportsModelLimits: true,

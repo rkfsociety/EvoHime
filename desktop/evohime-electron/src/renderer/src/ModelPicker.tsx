@@ -245,6 +245,8 @@ export function ModelPicker({ connection, events, provider = 'literouter', profi
     // operations panel and the composer ask for different routes, so an event
     // of another vendor must not overwrite this picker's list.
     if (!catalogMatchesScope(parsed, provider, profileId)) return
+    if (provider === 'openai_compatible' && profileId === 'unorouter'
+      && typeof parsed['mode'] === 'string' && parsed['mode'] !== tier) return
     catalogAnswered.current = true
     setCatalogLoaded(true)
     const catalogModels = Array.isArray(parsed['models'])
@@ -294,7 +296,7 @@ export function ModelPicker({ connection, events, provider = 'literouter', profi
       ? catalogProjection['configured_model_eligible']
       : null
     setCatalogStatus(state ? { state, credentialStatus, failureCode, configuredModelEligible, providerIdentity } : null)
-  }, [catalog, chatScoped, current, profileId, provider, use])
+  }, [catalog, chatScoped, current, profileId, provider, tier, use])
 
   useEffect(() => {
     if (provider === 'codex_cli') return

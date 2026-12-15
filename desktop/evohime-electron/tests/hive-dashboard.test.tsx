@@ -2186,6 +2186,24 @@ describe('hive dashboard', () => {
     expect(within(dialog).getByLabelText('API-ключ Улья (обязателен для работы Улья)')).toBeTruthy()
   })
 
+  it('refreshes UnoRouter catalog after saving a primary key and switches free tier', async () => {
+    render(<HiveDashboard connection="connected" events={[event('hive_state.snapshot', snapshot({ hive_provider_profile: 'unorouter' }))]} />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Настройки улья' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Настройки улья' })
+    await userEvent.click(within(dialog).getByRole('tab', { name: 'Провайдеры' }))
+    const before = calls.filter((call) => call.command === 'core.listModelCatalog' && (call.payload as { profile?: string }).profile === 'unorouter:free').length
+    await userEvent.type(within(dialog).getByLabelText('API-ключ Улья (обязателен для работы Улья)'), 'sk-uno-key')
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Сохранить ключ' }))
+    await waitFor(() => {
+      expect(calls.filter((call) => call.command === 'core.listModelCatalog' && (call.payload as { profile?: string }).profile === 'unorouter:free').length).toBeGreaterThan(before)
+    })
+    await userEvent.selectOptions(within(dialog).getByLabelText('Режим моделей Улья'), 'paid')
+    await waitFor(() => expect(calls).toContainEqual({
+      command: 'core.listModelCatalog',
+      payload: { mode: 'hive_catalog', profile: 'unorouter:paid' }
+    }))
+  })
+
   it('ui_switches_saved_model_and_limits_per_provider', async () => {
     render(
       <HiveDashboard

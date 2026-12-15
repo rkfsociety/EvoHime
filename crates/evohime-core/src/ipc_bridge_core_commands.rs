@@ -1097,6 +1097,7 @@ impl IpcBridge {
             tools: None,
             model_config: Arc::new(std::sync::RwLock::new(None)),
             gateway_config: Arc::new(std::sync::RwLock::new(None)),
+            live_hive_env: std::sync::RwLock::new(None),
             shared_gateway: None,
             image_generation_runtime: std::sync::OnceLock::new(),
             provider_catalog_snapshots:
@@ -1153,6 +1154,7 @@ impl IpcBridge {
             tools: None,
             model_config: Arc::new(std::sync::RwLock::new(None)),
             gateway_config: Arc::new(std::sync::RwLock::new(None)),
+            live_hive_env: std::sync::RwLock::new(None),
             shared_gateway: None,
             image_generation_runtime: std::sync::OnceLock::new(),
             provider_catalog_snapshots:
@@ -1216,6 +1218,7 @@ impl IpcBridge {
             tools: Some(tools),
             model_config: Arc::new(std::sync::RwLock::new(model_config)),
             gateway_config: Arc::new(std::sync::RwLock::new(gateway_config)),
+            live_hive_env: std::sync::RwLock::new(None),
             shared_gateway: None,
             image_generation_runtime: std::sync::OnceLock::new(),
             provider_catalog_snapshots:
