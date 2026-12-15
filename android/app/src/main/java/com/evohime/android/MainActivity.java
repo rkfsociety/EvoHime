@@ -81,6 +81,7 @@ public final class MainActivity extends Activity {
     private String exportChatId="",exportChatTitle="",exportProjectTitle="";
     private final ChatSendQueue sendQueue=new ChatSendQueue();
     private final java.util.IdentityHashMap<ChatSendQueue.Item,TextView> pendingBubbles=new java.util.IdentityHashMap<>();
+    private final java.util.IdentityHashMap<ChatSendQueue.Item,View> pendingActions=new java.util.IdentityHashMap<>();
     private final java.util.IdentityHashMap<ChatSendQueue.Item,ChatActivityPanel> failedActivity=new java.util.IdentityHashMap<>();
     private final java.util.IdentityHashMap<ChatSendQueue.Item,JSONObject> retryActivity=new java.util.IdentityHashMap<>();
     private View interruptedRecovery;
@@ -1334,11 +1335,11 @@ public final class MainActivity extends Activity {
             TextView preview=label(entry.prompt,14,0xffd5e0f5);preview.setMaxLines(3);
             preview.setEllipsize(android.text.TextUtils.TruncateAt.END);card.addView(preview);
             TextView info=label("Ева ещё не получила этот запрос. Он не будет отправлен автоматически.",12,0xffa5b4cf);card.addView(info);
-            LinearLayout controls=new LinearLayout(this);
-            Button restore=action("В черновик");stylePrimaryButton(restore);
-            Button discard=action("Удалить");
-            controls.addView(restore,new LinearLayout.LayoutParams(0,-2,1.3f));
-            LinearLayout.LayoutParams discardLp=new LinearLayout.LayoutParams(0,-2,1);discardLp.leftMargin=dp(8);controls.addView(discard,discardLp);card.addView(controls);
+            LinearLayout controls=new LinearLayout(this);controls.setGravity(android.view.Gravity.END|android.view.Gravity.CENTER_VERTICAL);
+            ImageButton restore=queueIcon(R.drawable.ic_queue_edit,"Редактировать сообщение",false);
+            ImageButton discard=queueIcon(R.drawable.ic_queue_cancel,"Удалить сообщение",true);
+            controls.addView(restore,new LinearLayout.LayoutParams(dp(48),dp(48)));
+            LinearLayout.LayoutParams discardLp=new LinearLayout.LayoutParams(dp(48),dp(48));discardLp.leftMargin=dp(6);controls.addView(discard,discardLp);card.addView(controls);
             restore.setOnClickListener(v->{
                 // Recovered entries are unaccepted drafts, separate from the live FIFO.
                 if(!historyReady||!chat.equals(catalog.chatId())||card.getParent()!=messages){
@@ -1347,7 +1348,7 @@ public final class MainActivity extends Activity {
                 if(composer.length()!=0){info.setText("Сначала отправьте или очистите текущий черновик.");return;}
                 try{
                     if(!pendingDrafts.moveToDraft(chat,entry.turn))throw new IOException();
-                    composer.setText(entry.prompt);composer.setSelection(composer.length());removeRecoveredCard(entry,card);
+                    composer.setText(entry.prompt);composer.setSelection(composer.length());removeRecoveredCard(entry,card);focusQueueDraft();
                 }catch(Exception e){info.setText("Не удалось восстановить черновик. Повторите попытку.");}
             });
             discard.setOnClickListener(v->{
@@ -1404,7 +1405,8 @@ public final class MainActivity extends Activity {
         recoveredCards.clear();syncRecoveredQueue();
         for(ChatSendQueue.Item item:batch){
             TextView bubble=addBubble(messages,displayPrompt(item.prompt),true);pendingBubbles.put(item,bubble);
-            setPendingLabel(item,"Ожидает отправки · удерживайте для отмены");
+            setPendingLabel(item,"Ожидает отправки");
+            addPendingActions(item);
         }
         requestTaskNotices(false);updateQueueUi();scrollToLatest();return true;
     }
@@ -1643,7 +1645,8 @@ public final class MainActivity extends Activity {
         closeComposerMenu();
         if(emptyChat!=null){messages.removeView(emptyChat);emptyChat=null;}
         TextView bubble=addBubble(messages,displayPrompt(prompt),true);pendingBubbles.put(item,bubble);
-        setPendingLabel(item,"Ожидает отправки · удерживайте для отмены");
+        setPendingLabel(item,"Ожидает отправки");
+        addPendingActions(item);
         chatDrafts.put(item.chatId,"");composer.setText("");composer.setError(null);
         setChatBusy(true);scrollToLatest();startNextMessage();
     }
@@ -1659,6 +1662,7 @@ public final class MainActivity extends Activity {
         if("/continue".equals(item.prompt)||item.persisted)EvaTaskNotice.clearChat(getApplicationContext(),item.chatId);
         ChatActivityPanel previous=failedActivity.remove(item);
         if(previous!=null)messages.removeView(previous);
+        removePendingActions(item);
         TextView outgoing=pendingBubbles.get(item);
         ChatActivityPanel activity=new ChatActivityPanel(this);
         JSONObject previousData=retryActivity.remove(item);
@@ -1774,6 +1778,59 @@ public final class MainActivity extends Activity {
         else if(historyReady)chatStatus.setText(tlsVerifierReady?"":tlsVerifierError);
         chatStatus.setVisibility(chatStatus.length()==0?View.GONE:View.VISIBLE);
     }
+    private ImageButton queueIcon(int resource,String description,boolean destructive){
+        ImageButton button=new ImageButton(this);
+        button.setImageResource(resource);button.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        button.setImageTintList(android.content.res.ColorStateList.valueOf(destructive?0xffffa9b5:0xffbfd8f5));
+        button.setContentDescription(description);button.setTooltipText(description);
+        button.setPadding(dp(12),dp(12),dp(12),dp(12));
+        button.setBackgroundTintList(null);
+        button.setBackground(new android.graphics.drawable.RippleDrawable(
+            android.content.res.ColorStateList.valueOf(0x33ffffff),
+            rounded(destructive?0x402b1828:0x50223047,destructive?0x60ce7788:0x604b5c7d,12),null));
+        return button;
+    }
+    private void addPendingActions(ChatSendQueue.Item item){
+        TextView bubble=pendingBubbles.get(item);
+        if(bubble==null||!sendQueue.canCancelWaiting(item)||pendingActions.containsKey(item))return;
+        int index=messages.indexOfChild(bubble);if(index<0)return;
+        LinearLayout row=new LinearLayout(this);row.setGravity(android.view.Gravity.END|android.view.Gravity.CENTER_VERTICAL);
+        ImageButton edit=queueIcon(R.drawable.ic_queue_edit,"Редактировать сообщение",false);
+        ImageButton cancel=queueIcon(R.drawable.ic_queue_cancel,"Отменить отправку",true);
+        row.addView(edit,new LinearLayout.LayoutParams(dp(48),dp(48)));
+        LinearLayout.LayoutParams cancelLp=new LinearLayout.LayoutParams(dp(48),dp(48));cancelLp.leftMargin=dp(6);row.addView(cancel,cancelLp);
+        LinearLayout.LayoutParams rowLp=new LinearLayout.LayoutParams(-2,-2);
+        rowLp.gravity=android.view.Gravity.END;rowLp.topMargin=dp(4);
+        messages.addView(row,index+1,rowLp);pendingActions.put(item,row);
+        edit.setOnClickListener(v->editWaitingMessage(item));
+        cancel.setOnClickListener(v->confirmCancelWaiting(item));
+    }
+    private void removePendingActions(ChatSendQueue.Item item){
+        View row=pendingActions.remove(item);if(row!=null)messages.removeView(row);
+    }
+    private void removeWaitingBubble(ChatSendQueue.Item item){
+        removePendingActions(item);
+        TextView bubble=pendingBubbles.remove(item);if(bubble!=null)messages.removeView(bubble);
+        if(assistantVoiceTurn==item)assistantVoiceTurn=null;
+    }
+    private void focusQueueDraft(){
+        composer.setError(null);composer.requestFocus();
+        android.view.inputmethod.InputMethodManager ime=getSystemService(android.view.inputmethod.InputMethodManager.class);
+        if(ime!=null)ime.showSoftInput(composer,android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT);
+    }
+    private void editWaitingMessage(ChatSendQueue.Item item){
+        if(!sendQueue.canCancelWaiting(item)||!item.chatId.equals(catalog.chatId())){
+            Toast.makeText(this,"Сообщение уже выполняется или недоступно.",Toast.LENGTH_SHORT).show();return;
+        }
+        if(composer.length()!=0){
+            focusQueueDraft();composer.setError("Сначала отправьте или очистите текущий черновик.");return;
+        }
+        try{if(!sendQueue.editWaiting(item,pendingDrafts))throw new IOException();}
+        catch(Exception e){Toast.makeText(this,"Не удалось перенести сообщение в черновик.",Toast.LENGTH_LONG).show();return;}
+        removeWaitingBubble(item);
+        composer.setText(item.prompt);composer.setSelection(composer.length());focusQueueDraft();
+        updateQueueUi();startNextMessage();
+    }
     private ChatSendQueue.Item cancellableBubble(TextView bubble){
         for(java.util.Map.Entry<ChatSendQueue.Item,TextView> entry:pendingBubbles.entrySet())
             if(entry.getValue()==bubble&&sendQueue.canCancelWaiting(entry.getKey()))return entry.getKey();
@@ -1781,15 +1838,15 @@ public final class MainActivity extends Activity {
     }
     private void confirmCancelWaiting(ChatSendQueue.Item item){
         if(!sendQueue.canCancelWaiting(item))return;
-        new EvaDialogBuilder().setTitle("Отменить отправку?").setMessage("Это сообщение будет удалено из очереди. Текущая задача продолжится.")
+        new EvaDialogBuilder().setTitle("Отменить отправку?").setDangerousPositive().setMessage("Это сообщение будет удалено из очереди. Текущая задача продолжится.")
             .setNegativeButton("Назад",null).setPositiveButton("Отменить отправку",(dialog,which)->{
-                // Recheck after the dialog: the message may have started while it was open.
-                if(!sendQueue.canCancelWaiting(item))return;
-                try{if(!pendingDrafts.remove(item.chatId,item.turnId))throw new IOException();}
+                if(!sendQueue.canCancelWaiting(item)){
+                    Toast.makeText(this,"Сообщение уже выполняется.",Toast.LENGTH_SHORT).show();return;
+                }
+                try{if(!sendQueue.discardWaiting(item,pendingDrafts))throw new IOException();}
                 catch(Exception e){Toast.makeText(this,"Не удалось удалить сообщение. Повторите попытку.",Toast.LENGTH_LONG).show();return;}
-                if(!sendQueue.cancelWaiting(item))return;
-                TextView bubble=pendingBubbles.remove(item);if(bubble!=null)messages.removeView(bubble);
-                if(assistantVoiceTurn==item)assistantVoiceTurn=null;
+                removeWaitingBubble(item);
+                Toast.makeText(this,"Сообщение удалено из очереди",Toast.LENGTH_SHORT).show();
                 updateQueueUi();startNextMessage();
             }).show();
     }
@@ -1806,7 +1863,8 @@ public final class MainActivity extends Activity {
                     EvaTaskNotice.clear(getApplicationContext(),item.chatId,item.turnId);
                 }
                 assistantVoiceTurn=null;
-                pendingBubbles.clear();failedActivity.clear();retryActivity.clear();updateQueueUi();refreshChat();
+                for(View row:pendingActions.values())messages.removeView(row);
+                pendingActions.clear();pendingBubbles.clear();failedActivity.clear();retryActivity.clear();updateQueueUi();refreshChat();
             }).show();
     }
     private void maybeGenerateTitle(ChatSendQueue.Item item,String firstPrompt){

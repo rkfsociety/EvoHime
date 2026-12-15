@@ -53,6 +53,24 @@ public class ChatPendingDraftsTest {
         assertEquals(1,live.size());assertNull(live.begin());live.complete(active);
         assertTrue(live.isEmpty());
     }
+    @Test public void visibleQueueActionsPersistBeforeChangingLiveOrder()throws Exception{
+        Store store=new Store();ChatPendingDrafts drafts=new ChatPendingDrafts(store);
+        ChatSendQueue q=new ChatSendQueue();
+        ChatSendQueue.Item a=new ChatSendQueue.Item("chat",RouterProvider.LITEROUTER,"model","active",ChatEffort.AUTO);
+        ChatSendQueue.Item b=new ChatSendQueue.Item("chat",RouterProvider.LITEROUTER,"model","edit",ChatEffort.AUTO);
+        ChatSendQueue.Item c=new ChatSendQueue.Item("chat",RouterProvider.LITEROUTER,"model","cancel",ChatEffort.AUTO);
+        ChatSendQueue.Item d=new ChatSendQueue.Item("chat",RouterProvider.LITEROUTER,"model","keep",ChatEffort.AUTO);
+        for(ChatSendQueue.Item item:List.of(a,b,c,d)){assertTrue(drafts.enqueue("chat",item.turnId,item.prompt));assertTrue(q.offer(item));}
+        assertSame(a,q.begin());assertTrue(drafts.remove("chat",a.turnId));
+        assertFalse(q.editWaiting(a,drafts));assertFalse(q.discardWaiting(a,drafts));
+        store.drafts.put("chat","existing");assertFalse(q.editWaiting(b,drafts));assertEquals(4,q.size());
+        assertEquals("existing",store.draft("chat"));store.drafts.remove("chat");
+        store.fail=true;assertFalse(q.editWaiting(b,drafts));assertFalse(q.discardWaiting(c,drafts));assertEquals(4,q.size());store.fail=false;
+        assertTrue(q.editWaiting(b,drafts));assertEquals("edit",store.draft("chat"));
+        assertTrue(q.discardWaiting(c,drafts));assertEquals(1,q.waitingCount());assertEquals(List.of(d.turnId),drafts.ids("chat"));
+        assertEquals("edit",store.draft("chat"));
+        q.complete(a);assertSame(d,q.begin());assertFalse(q.discardWaiting(d,drafts));q.complete(d);assertTrue(q.isEmpty());
+    }
     @Test public void failedPersistenceDoesNotClearDraftAndCapacityIsBounded()throws Exception{
         Store store=new Store();ChatPendingDrafts queue=new ChatPendingDrafts(store);
         store.drafts.put("chat","typed");store.fail=true;

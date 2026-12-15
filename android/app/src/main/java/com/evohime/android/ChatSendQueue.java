@@ -83,6 +83,13 @@ final class ChatSendQueue {
             &&!(paused&&items.peekFirst()==item)&&!"/continue".equals(item.prompt);
     }
     boolean cancelWaiting(Item item){return canCancelWaiting(item)&&items.remove(item);}
+    // Persist first: a storage failure must leave the live FIFO unchanged.
+    boolean editWaiting(Item item,ChatPendingDrafts drafts)throws Exception{
+        return canCancelWaiting(item)&&drafts.moveToDraft(item.chatId,item.turnId)&&cancelWaiting(item);
+    }
+    boolean discardWaiting(Item item,ChatPendingDrafts drafts)throws Exception{
+        return canCancelWaiting(item)&&drafts.remove(item.chatId,item.turnId)&&cancelWaiting(item);
+    }
     Item begin(){
         if(paused||running!=null)return null;
         running=items.peekFirst();return running;
