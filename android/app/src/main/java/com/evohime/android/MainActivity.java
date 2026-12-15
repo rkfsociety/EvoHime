@@ -36,7 +36,7 @@ public final class MainActivity extends Activity {
     private EditText githubToken;
     private Button githubConnect,githubDisconnect,githubBrowser,githubManual;
     private GithubDeviceLogin githubLogin;
-    private android.app.AlertDialog githubLoginDialog;
+    private EvaDialog githubLoginDialog;
     private boolean githubManualVisible;
     private CheckBox githubEnabled;
     private ChatCatalog catalog;
@@ -413,7 +413,7 @@ public final class MainActivity extends Activity {
                 TextView t=(TextView)super.getView(position,convertView,parent);t.setTextColor(0xffe8efff);t.setTextSize(14);t.setSingleLine(true);t.setEllipsize(android.text.TextUtils.TruncateAt.END);return t;
             }
             @Override public View getDropDownView(int position,View convertView,android.view.ViewGroup parent){
-                TextView t=(TextView)super.getDropDownView(position,convertView,parent);t.setTextColor(0xffe8efff);t.setTextSize(14);t.setSingleLine(false);t.setMinHeight(dp(48));return t;
+                TextView t=(TextView)super.getDropDownView(position,convertView,parent);t.setTextColor(0xffe8efff);t.setTextSize(14);t.setSingleLine(false);t.setMinHeight(dp(48));t.setPadding(dp(14),dp(8),dp(14),dp(8));return t;
             }
         };
     }
@@ -454,7 +454,7 @@ public final class MainActivity extends Activity {
         chatTitle=heading("",19);chatTitle.setMaxLines(2);chatTitle.setEllipsize(android.text.TextUtils.TruncateAt.END);titles.addView(chatTitle);chatHeader.addView(titles,new LinearLayout.LayoutParams(0,-2,1));
         Button chatActions=iconAction("⋮","Действия чата");chatHeader.addView(chatActions,new LinearLayout.LayoutParams(dp(TOUCH_SIZE),dp(TOUCH_SIZE)));
         chatActions.setOnClickListener(v->{
-            android.widget.PopupMenu menu=new android.widget.PopupMenu(this,chatActions);
+            EvaPopupMenu menu=new EvaPopupMenu(chatActions);
             menu.getMenu().add(0,1,0,"Обновить историю").setEnabled(!chatBusy&&sendQueue.isEmpty());
             menu.getMenu().add(0,2,1,"Экспорт чата в Markdown (.md)").setEnabled(historyReady&&!chatBusy&&sendQueue.isEmpty()&&exportChatId.isEmpty());
             menu.setOnMenuItemClickListener(item->{
@@ -804,8 +804,8 @@ public final class MainActivity extends Activity {
                     accessMode.select(mode);closeComposerMenu();return;
                 }
                 closeComposerMenu();
-                new android.app.AlertDialog.Builder(this).setTitle("Полный доступ")
-                    .setMessage("Ева сможет публиковать проверенные изменения в привязанный репозиторий и ветку без дополнительных запросов. Другие репозитории и ветки требуют подтверждения. Разрешения инструментов не меняются. Режим сбрасывается при выходе из чата.")
+                new EvaDialogBuilder().setTitle("Полный доступ").setDangerousPositive()
+                    .setMessage("Ева сможет публиковать проверенные изменения в привязанный репозиторий и ветку без дополнительных запросов. Запись в другие репозитории и ветки заблокирована. Разрешения инструментов не меняются. Режим сбрасывается при выходе из чата.")
                     .setNegativeButton("Отмена",null).setPositiveButton("Разрешить",(dialog,which)->{accessMode.select(ChatWorkMode.FULL);refreshComposerAccess();}).show();
             });
         }
@@ -848,7 +848,7 @@ public final class MainActivity extends Activity {
     }
     private void showProjectMenu(View anchor,ChatCatalog.Item project){
         if(chatBusy||githubAccountBusy)return;
-        PopupMenu menu=new PopupMenu(this,anchor);
+        EvaPopupMenu menu=new EvaPopupMenu(anchor);
         menu.getMenu().add(0,1,0,"Переименовать");
         menu.getMenu().add(0,2,1,project.repository.isEmpty()?"Подключить репозиторий":"Изменить репозиторий");
         if(!project.repository.isEmpty())menu.getMenu().add(0,3,2,"Открыть на GitHub");
@@ -890,7 +890,7 @@ public final class MainActivity extends Activity {
     }
     private void showChatMenu(View anchor,ChatCatalog.Item chat){
         if(chatBusy||githubAccountBusy)return;
-        PopupMenu menu=new PopupMenu(this,anchor);
+        EvaPopupMenu menu=new EvaPopupMenu(anchor);
         menu.getMenu().add(0,1,0,"Переименовать");
         menu.getMenu().add(0,2,1,chat.archived?"Восстановить из архива":"Архивировать");
         menu.getMenu().add(0,3,2,"Удалить");
@@ -910,7 +910,7 @@ public final class MainActivity extends Activity {
     }
     private void confirmDeleteChat(ChatCatalog.Item chat){
         if(chatBusy)return;
-        new android.app.AlertDialog.Builder(this).setTitle("Удалить чат?")
+        new EvaDialogBuilder().setTitle("Удалить чат?").setDangerousPositive()
             .setMessage("«"+ChatTitle.display(chat.name)+"» и его история будут удалены. Восстановить чат не получится.")
             .setNegativeButton("Отмена",null).setPositiveButton("Удалить",(dialog,which)->deleteChat(chat)).show();
     }
@@ -974,9 +974,9 @@ public final class MainActivity extends Activity {
     private void askName(String title,java.util.function.Consumer<String> save){askName(title,"","Создать",save);}
     private void askName(String title,String initial,String positive,java.util.function.Consumer<String> save){
         EditText name=new EditText(this);name.setSingleLine(true);name.setHint("Название");name.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(80)});
-        name.setText(initial);name.selectAll();
-        android.app.AlertDialog dialog=new android.app.AlertDialog.Builder(this).setTitle(title).setView(name).setNegativeButton("Отмена",null).setPositiveButton(positive,null).create();
-        dialog.setOnShowListener(d->dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{String value=name.getText().toString().trim();if(value.isEmpty()){name.setError("Введите название");return;}if(chatBusy)return;save.accept(value);dialog.dismiss();}));dialog.show();
+        name.setText(initial);name.setSelection(0,name.length());
+        EvaDialog dialog=new EvaDialogBuilder().setTitle(title).setView(name).setNegativeButton("Отмена",null).setPositiveButton(positive,null).create();
+        dialog.setOnShowListener(d->dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).setOnClickListener(v->{String value=name.getText().toString().trim();if(value.isEmpty()){name.setError("Введите название");return;}if(chatBusy)return;save.accept(value);dialog.dismiss();}));dialog.show();
     }
     private void refreshChat(){
         if(githubReview||!sendQueue.isEmpty())return;
@@ -1123,7 +1123,7 @@ public final class MainActivity extends Activity {
     }
     private void confirmCancelQueue(){
         if(!sendQueue.isPaused())return;
-        new android.app.AlertDialog.Builder(this).setTitle("Отменить очередь?")
+        new EvaDialogBuilder().setTitle("Отменить очередь?")
             .setMessage("Выполнение остановится. Сохранённые сообщения останутся в истории, ещё не сохранённые вернутся в черновик.")
             .setNegativeButton("Назад",null).setPositiveButton("Отменить очередь",(dialog,which)->{
                 if(!sendQueue.isPaused())return;
@@ -1193,9 +1193,163 @@ public final class MainActivity extends Activity {
         body.setVisibility(initiallyOpen?View.VISIBLE:View.GONE);update.run();
         title.setOnClickListener(v->{body.setVisibility(body.getVisibility()==View.VISIBLE?View.GONE:View.VISIBLE);update.run();});
     }
+    // One visual surface for every app-owned confirmation and form. Android still
+    // owns the window lifecycle, back handling, accessibility and IME resizing.
+    private GradientDrawable dialogSurface(){
+        return gradient(new int[]{0xff233149,0xff172236,0xff26243d},0xff4a5d7d,24);
+    }
+    private void styleDialogContent(View view){
+        if(view instanceof EditText){styleField(view);return;}
+        if(view instanceof CheckBox){
+            CheckBox check=(CheckBox)view;
+            check.setTextColor(0xffe6edff);check.setTextSize(14);check.setMinHeight(dp(48));
+            check.setButtonTintList(new android.content.res.ColorStateList(
+                new int[][]{new int[]{android.R.attr.state_checked},new int[]{}},
+                new int[]{0xff91d8ee,0xffa5b4cf}));return;
+        }
+        // Buttons and labels supplied by existing screens already have semantic styles.
+        if(view instanceof android.view.ViewGroup&&!(view instanceof AdapterView)){
+            android.view.ViewGroup group=(android.view.ViewGroup)view;
+            for(int i=0;i<group.getChildCount();i++)styleDialogContent(group.getChildAt(i));
+        }
+    }
+    private void styleDangerButton(Button button){
+        styleChatButton(button);
+        android.graphics.drawable.StateListDrawable states=new android.graphics.drawable.StateListDrawable();
+        states.addState(new int[]{-android.R.attr.state_enabled},rounded(0xff222a3a,0x5030394c,CONTROL_RADIUS));
+        states.addState(new int[]{},gradient(new int[]{0xff803f50,0xff58304b},0xffbc7184,CONTROL_RADIUS));
+        button.setBackground(new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x33ffffff),states,null));
+    }
+    private final class EvaDialogBuilder {
+        private String title="",message="";
+        private View content;
+        private String[] items;
+        private android.content.DialogInterface.OnClickListener itemListener;
+        private final java.util.LinkedHashMap<Integer,String> labels=new java.util.LinkedHashMap<>();
+        private final java.util.HashMap<Integer,android.content.DialogInterface.OnClickListener> listeners=new java.util.HashMap<>();
+        private boolean cancelable=true,pickerBody,dangerousPositive;
+        EvaDialogBuilder setTitle(String value){title=value;return this;}
+        EvaDialogBuilder setMessage(String value){message=value;return this;}
+        EvaDialogBuilder setView(View value){content=value;return this;}
+        EvaDialogBuilder setItems(String[] value,android.content.DialogInterface.OnClickListener listener){items=value;itemListener=listener;return this;}
+        EvaDialogBuilder setCancelable(boolean value){cancelable=value;return this;}
+        EvaDialogBuilder setPickerBody(){pickerBody=true;return this;}
+        EvaDialogBuilder setDangerousPositive(){dangerousPositive=true;return this;}
+        private EvaDialogBuilder button(int which,String text,android.content.DialogInterface.OnClickListener listener){
+            labels.put(which,text);listeners.put(which,listener);return this;
+        }
+        EvaDialogBuilder setPositiveButton(String text,android.content.DialogInterface.OnClickListener listener){return button(android.content.DialogInterface.BUTTON_POSITIVE,text,listener);}
+        EvaDialogBuilder setNegativeButton(String text,android.content.DialogInterface.OnClickListener listener){return button(android.content.DialogInterface.BUTTON_NEGATIVE,text,listener);}
+        EvaDialogBuilder setNeutralButton(String text,android.content.DialogInterface.OnClickListener listener){return button(android.content.DialogInterface.BUTTON_NEUTRAL,text,listener);}
+        EvaDialog create(){return new EvaDialog(this);}
+        EvaDialog show(){EvaDialog dialog=create();dialog.show();return dialog;}
+    }
+    private final class EvaDialog extends android.app.Dialog {
+        private final java.util.HashMap<Integer,Button> buttons=new java.util.HashMap<>();
+        private final boolean pickerBody;
+        EvaDialog(EvaDialogBuilder spec){
+            super(MainActivity.this);
+            pickerBody=spec.pickerBody;
+            requestWindowFeature(android.view.Window.FEATURE_NO_TITLE);
+            setCancelable(spec.cancelable);setCanceledOnTouchOutside(false);
+            LinearLayout root=vertical();root.setPadding(dp(20),dp(18),dp(20),dp(16));
+            root.setBackground(dialogSurface());root.setFocusableInTouchMode(true);
+            root.setDescendantFocusability(android.view.ViewGroup.FOCUS_BEFORE_DESCENDANTS);
+            TextView title=heading(spec.title,21);title.setAccessibilityHeading(true);
+            root.addView(title,new LinearLayout.LayoutParams(-1,-2));
+            LinearLayout body=vertical();body.setPadding(0,dp(14),0,dp(14));
+            if(!spec.message.isEmpty()){
+                TextView text=label(spec.message,15,0xffd5e0f5);text.setLineSpacing(dp(2),1.08f);
+                body.addView(text,new LinearLayout.LayoutParams(-1,-2));
+            }
+            if(spec.content!=null){
+                styleDialogContent(spec.content);
+                // The dialog owns outer spacing; form content should not double it.
+                if(spec.content instanceof LinearLayout)spec.content.setPadding(0,0,0,0);
+                body.addView(spec.content,new LinearLayout.LayoutParams(-1,pickerBody?0:-2,pickerBody?1:0));
+            }
+            if(spec.items!=null){
+                for(int i=0;i<spec.items.length;i++){
+                    final int index=i;
+                    Button choice=action(spec.items[i]);choice.setGravity(android.view.Gravity.START|android.view.Gravity.CENTER_VERTICAL);
+                    LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.topMargin=dp(6);body.addView(choice,lp);
+                    choice.setOnClickListener(v->{dismiss();if(spec.itemListener!=null)spec.itemListener.onClick(this,index);});
+                }
+            }
+            if(pickerBody)root.addView(body,new LinearLayout.LayoutParams(-1,0,1));
+            else{
+                ScrollView scroll=new ScrollView(MainActivity.this);scroll.setFillViewport(false);
+                scroll.addView(body,new ScrollView.LayoutParams(-1,-2));
+                root.addView(scroll,new LinearLayout.LayoutParams(-1,-2,1));
+            }
+            LinearLayout actions=new LinearLayout(MainActivity.this);
+            actions.setGravity(android.view.Gravity.END|android.view.Gravity.CENTER_VERTICAL);
+            int[] order={android.content.DialogInterface.BUTTON_NEGATIVE,android.content.DialogInterface.BUTTON_NEUTRAL,android.content.DialogInterface.BUTTON_POSITIVE};
+            for(int which:order){
+                String text=spec.labels.get(which);if(text==null)continue;
+                Button button=action(text);button.setMinWidth(0);button.setMinimumWidth(0);button.setPadding(dp(8),dp(8),dp(8),dp(8));
+                if(which==android.content.DialogInterface.BUTTON_POSITIVE){
+                    if(spec.dangerousPositive)styleDangerButton(button);else stylePrimaryButton(button);
+                }
+                LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,-2,1);
+                if(actions.getChildCount()>0)lp.leftMargin=dp(8);
+                actions.addView(button,lp);buttons.put(which,button);
+                button.setOnClickListener(v->{
+                    android.content.DialogInterface.OnClickListener listener=spec.listeners.get(which);
+                    dismiss();if(listener!=null)listener.onClick(this,which);
+                });
+            }
+            if(actions.getChildCount()>0)root.addView(actions,new LinearLayout.LayoutParams(-1,-2));
+            setContentView(root);root.requestFocus();
+            android.view.Window window=getWindow();
+            if(window!=null){
+                window.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT));
+                window.addFlags(android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND);window.setDimAmount(.62f);
+                window.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN|android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+            }
+        }
+        Button getButton(int which){return buttons.get(which);}
+        @Override public void show(){
+            super.show();
+            android.view.Window window=getWindow();if(window==null)return;
+            android.content.res.Configuration config=getResources().getConfiguration();
+            int width=dp(EvaSurfaceSize.dialogWidth(config.screenWidthDp));
+            int height=pickerBody?dp(EvaSurfaceSize.pickerHeight(config.screenHeightDp)):-2;
+            window.setGravity(android.view.Gravity.CENTER);
+            window.setLayout(width,height);
+        }
+    }
+    // Native Menu is only a data model; the actual popup is an Eva surface.
+    private final class EvaPopupMenu {
+        private final View anchor;
+        private final android.widget.PopupMenu model;
+        private android.widget.PopupMenu.OnMenuItemClickListener listener;
+        EvaPopupMenu(View anchor){this.anchor=anchor;model=new android.widget.PopupMenu(MainActivity.this,anchor);}
+        android.view.Menu getMenu(){return model.getMenu();}
+        void setOnMenuItemClickListener(android.widget.PopupMenu.OnMenuItemClickListener value){listener=value;}
+        void show(){
+            if(!anchor.isAttachedToWindow())return;
+            LinearLayout content=vertical();content.setPadding(dp(8),dp(8),dp(8),dp(8));content.setBackground(dialogSurface());
+            int width=dp(EvaSurfaceSize.menuWidth(getResources().getConfiguration().screenWidthDp));
+            PopupWindow popup=new PopupWindow(content,width,-2,true);
+            popup.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT));
+            popup.setOutsideTouchable(true);popup.setElevation(dp(8));popup.setClippingEnabled(true);
+            android.view.Menu menu=getMenu();
+            for(int i=0;i<menu.size();i++){
+                android.view.MenuItem item=menu.getItem(i);if(!item.isVisible())continue;
+                Button button=action(item.getTitle().toString());button.setGravity(android.view.Gravity.START|android.view.Gravity.CENTER_VERTICAL);
+                if(item.getTitle().toString().equals("Удалить")){button.setTextColor(0xffffb1bc);}
+                button.setEnabled(item.isEnabled());
+                LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);if(content.getChildCount()>0)lp.topMargin=dp(4);
+                content.addView(button,lp);
+                button.setOnClickListener(v->{if(!item.isEnabled())return;popup.dismiss();if(listener!=null)listener.onMenuItemClick(item);});
+            }
+            if(content.getChildCount()>0)popup.showAsDropDown(anchor,0,dp(4),android.view.Gravity.END);
+        }
+    }
     private void styleField(View field){
         field.setBackground(rounded(0xff121c30,0x70465775,CONTROL_RADIUS));field.setPadding(dp(12),dp(SPACE),dp(12),dp(SPACE));field.setMinimumHeight(dp(TOUCH_SIZE));
-        if(field instanceof EditText){EditText input=(EditText)field;input.setTextSize(15);input.setTextColor(0xfff1f5ff);input.setHintTextColor(0xffa5b4cf);}
+        if(field instanceof EditText){EditText input=(EditText)field;input.setTextSize(15);input.setTextColor(0xfff1f5ff);input.setHintTextColor(0xffa5b4cf);input.setHighlightColor(0x806289bd);}
     }
     private void styleSection(LinearLayout card){
         for(int i=0;i<card.getChildCount();i++){View child=card.getChildAt(i);LinearLayout.LayoutParams lp=(LinearLayout.LayoutParams)child.getLayoutParams();if(i>0)lp.topMargin=dp(5);child.setLayoutParams(lp);
@@ -1402,7 +1556,7 @@ public final class MainActivity extends Activity {
             try{startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse(GithubDeviceLogin.VERIFY_URL)));}
             catch(android.content.ActivityNotFoundException e){githubStatus.setText("Браузер недоступен");}
         });
-        githubLoginDialog=new android.app.AlertDialog.Builder(this).setTitle("Вход через GitHub").setView(content)
+        githubLoginDialog=new EvaDialogBuilder().setTitle("Вход через GitHub").setView(content)
             .setNegativeButton("Отмена",(d,w)->finishGithubLogin(login,"Вход отменён")).setCancelable(false).create();
         githubLoginDialog.show();open.performClick();
         githubStatus.setText("Ожидается подтверждение GitHub");
@@ -1421,7 +1575,7 @@ public final class MainActivity extends Activity {
             projectGithubError("Войдите в GitHub в настройках, чтобы изменить привязку");return;
         }
         String[] options=githubSession.isEmpty()?new String[]{"Без GitHub"}:new String[]{"Без GitHub","Выбрать репозиторий","Создать репозиторий"};
-        new android.app.AlertDialog.Builder(this).setTitle("Репозиторий проекта").setItems(options,(d,index)->{
+        new EvaDialogBuilder().setTitle("Репозиторий проекта").setItems(options,(d,index)->{
             if(chatBusy||githubAccountBusy)return;
             if(index==0){finishProjectBinding(projectId,name,"","",0);return;}
             if(index==1)loadProjectRepositories(projectId,name,githubSession,1);
@@ -1440,11 +1594,15 @@ public final class MainActivity extends Activity {
         LinearLayout content=vertical();content.setPadding(dp(16),dp(8),dp(16),dp(8));
         EditText search=new EditText(this);search.setSingleLine(true);search.setHint("Поиск на этой странице");content.addView(search);
         TextView info=label("",12,0xffa5b4cf);content.addView(info);
-        ListView list=new ListView(this);list.setDividerHeight(dp(1));
-        content.addView(list,new LinearLayout.LayoutParams(-1,dp(300)));
+        ListView list=new ListView(this);list.setDivider(null);list.setDividerHeight(0);
+        content.addView(list,new LinearLayout.LayoutParams(-1,0,1));
         ArrayList<Integer> indices=new ArrayList<>();
         ArrayList<String> visible=new ArrayList<>();
-        ArrayAdapter<String> adapter=new ArrayAdapter<>(this,android.R.layout.simple_list_item_1,visible);
+        ArrayAdapter<String> adapter=new ArrayAdapter<String>(this,android.R.layout.simple_list_item_1,visible){
+            @Override public View getView(int position,View convertView,android.view.ViewGroup parent){
+                return menuChoice(getItem(position),"",false);
+            }
+        };
         list.setAdapter(adapter);
         Runnable filter=()->{
             indices.clear();visible.clear();String query=search.getText().toString();
@@ -1460,8 +1618,8 @@ public final class MainActivity extends Activity {
         Button prev=action("Назад"),more=action("Далее");nav.addView(prev,new LinearLayout.LayoutParams(0,-2,1));nav.addView(more,new LinearLayout.LayoutParams(0,-2,1));content.addView(nav);
         styleChatButton(prev);styleChatButton(more);prev.setEnabled(page>1);more.setEnabled(next>0);
         styleSection(content);
-        android.app.AlertDialog dialog=new android.app.AlertDialog.Builder(this).setTitle(title).setView(content)
-            .setNegativeButton("Отмена",null).setNeutralButton("Вручную",(d,w)->manual.run()).create();
+        EvaDialog dialog=new EvaDialogBuilder().setTitle(title).setView(content)
+            .setNegativeButton("Отмена",null).setNeutralButton("Вручную",(d,w)->manual.run()).setPickerBody().create();
         list.setOnItemClickListener((parent,view,position,id)->{
             if(position<0||position>=indices.size())return;
             int index=indices.get(position);dialog.dismiss();select.accept(index);
@@ -1539,9 +1697,9 @@ public final class MainActivity extends Activity {
     }
     private void enterProjectBranch(String projectId,String name,String session,String repository,String initial){
         EditText branch=new EditText(this);branch.setSingleLine(true);branch.setHint("Ветка");branch.setText(initial);styleField(branch);
-        android.app.AlertDialog dialog=new android.app.AlertDialog.Builder(this).setTitle(repository).setView(branch)
+        EvaDialog dialog=new EvaDialogBuilder().setTitle(repository).setView(branch)
             .setNegativeButton("Отмена",null).setPositiveButton("Подключить",null).create();
-        dialog.setOnShowListener(d->dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+        dialog.setOnShowListener(d->dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).setOnClickListener(v->{
             String value=branch.getText().toString().trim();if(value.isEmpty()){branch.setError("Укажите ветку");return;}
             dialog.dismiss();verifyProjectRepository(projectId,name,session,repository,value);
         }));dialog.show();
@@ -1550,9 +1708,9 @@ public final class MainActivity extends Activity {
         LinearLayout content=vertical();content.setPadding(dp(16),dp(8),dp(16),dp(8));
         EditText repo=new EditText(this);repo.setSingleLine(true);repo.setHint("owner/repository");content.addView(repo);
         styleSection(content);
-        android.app.AlertDialog dialog=new android.app.AlertDialog.Builder(this).setTitle("Репозиторий").setView(content)
+        EvaDialog dialog=new EvaDialogBuilder().setTitle("Репозиторий").setView(content)
             .setPositiveButton("Выбрать ветку",null).setNegativeButton("Отмена",null).create();
-        dialog.setOnShowListener(d->dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+        dialog.setOnShowListener(d->dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).setOnClickListener(v->{
             String value=repo.getText().toString().trim();if(value.isEmpty()){repo.setError("Укажите owner/repository");return;}
             dialog.dismiss();loadProjectBranches(projectId,name,session,value,1);
         }));dialog.show();
@@ -1566,7 +1724,7 @@ public final class MainActivity extends Activity {
         EditText repo=new EditText(this);repo.setSingleLine(true);repo.setHint("Название репозитория");repo.setText(name.replaceAll("[^A-Za-z0-9._-]+","-"));content.addView(repo);
         CheckBox privateRepo=new CheckBox(this);privateRepo.setText("Приватный репозиторий");privateRepo.setChecked(true);content.addView(privateRepo);
         content.addView(label("Будет создан новый репозиторий в вашем аккаунте с начальным README.",13,0xffa5b4cf));
-        new android.app.AlertDialog.Builder(this).setTitle("Создать репозиторий GitHub").setView(content)
+        new EvaDialogBuilder().setTitle("Создать репозиторий GitHub").setView(content)
             .setPositiveButton("Создать",(d,w)->runProjectGithub(projectId,name,session,"create_repository",repo.getText().toString().trim(),"",privateRepo.isChecked()))
             .setNegativeButton("Отмена",null).show();
     }
@@ -1953,7 +2111,7 @@ public final class MainActivity extends Activity {
             row.addView(value,new LinearLayout.LayoutParams(0,-2,1));
             Button remove=iconAction("×","Удалить заметку");
             row.addView(remove,new LinearLayout.LayoutParams(dp(TOUCH_SIZE),dp(TOUCH_SIZE)));
-            remove.setOnClickListener(v->{if(memoryBusy)return;new android.app.AlertDialog.Builder(this).setTitle("Удалить заметку?")
+            remove.setOnClickListener(v->{if(memoryBusy)return;new EvaDialogBuilder().setTitle("Удалить заметку?").setDangerousPositive()
                 .setMessage("Она больше не будет использоваться в новых запросах.")
                 .setNegativeButton("Отмена",null).setPositiveButton("Удалить",(dialog,which)->runMemoryRequest("forgetMemory",id,"",false)).show();});
             LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.topMargin=dp(SMALL_SPACE);memoryRows.addView(row,lp);
