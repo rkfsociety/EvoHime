@@ -146,6 +146,8 @@ fn load_checkpoint(root:&Path,chat:&str,kind:&str,turn:Option<&str>)->Result<Opt
     if !data["plan"].is_object(){return Err("Invalid checkpoint plan".into());}
     Ok(Some((data["plan"].clone(),prompt.to_owned())))
 }
+pub(super) const MAX_ACTIVITY_STEPS:usize=160;
+
 pub(super) fn activity(root: &Path, chat: &str, turn: &str, status: &str, elapsed: u64, calls: u64, steps: &[Value]) -> Result<(), String> {
     record(root,chat,turn,ACTIVITY,&json!({"state":status,"seconds":elapsed,"calls":calls,"steps":steps}))
 }
@@ -228,7 +230,8 @@ pub(super) fn rows(root: &Path, chat: &str, all: bool) -> Result<Vec<Value>, Str
                         if key=="step"{
                             if !entry["steps"].is_array(){entry["steps"]=json!([]);}
                             if let Some(steps)=entry["steps"].as_array_mut(){
-                                if steps.len()<300{steps.push(value.clone());}
+                                if steps.len()>=MAX_ACTIVITY_STEPS{steps.remove(0);}
+                                steps.push(value.clone());
                             }
                         }else{entry[key.as_str()]=value.clone();}
                     }

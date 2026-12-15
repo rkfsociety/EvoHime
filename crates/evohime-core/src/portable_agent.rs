@@ -82,6 +82,11 @@ pub trait PortableToolHost {
     /// Whether a successful identical read may be suppressed in this turn.
     fn repeatable_read(&self, name: &str) -> bool;
 
+    /// Returns safe display metadata for an advertised tool, never its raw arguments.
+    fn activity_detail(&self, call: &NativeToolCall) -> String {
+        call.name.clone()
+    }
+
     /// Executes one permitted call and returns its bounded observation.
     async fn execute(
         &mut self,
@@ -541,18 +546,23 @@ pub async fn run(
             } else {
                 "unknown_tool"
             };
+            let detail = if advertised {
+                host.activity_detail(&call)
+            } else {
+                name.to_owned()
+            };
             let signature = read_signature(&call, advertised && host.repeatable_read(name));
             let output = if state.output_full {
-                progress("tool_limited", name);
+                progress("tool_limited", &detail);
                 json!({"ok": false, "error": "tool_budget_exhausted"}).to_string()
             } else if !advertised {
-                progress("tool_error", name);
+                progress("tool_error", &detail);
                 host.diagnostic("tool_not_allowed", state.calls as u64);
                 json!({"ok": false, "error": "tool_not_allowed"}).to_string()
             } else if state.guard.repeated(&signature) {
                 state.skipped += 1;
                 host.diagnostic("tool_repeat_no_progress", state.skipped as u64);
-                progress("tool_skipped", name);
+                progress("tool_skipped", &detail);
                 json!({
                     "ok": false,
                     "error": "tool_repeat_no_progress",
@@ -561,7 +571,7 @@ pub async fn run(
                 .to_string()
             } else {
                 state.calls += 1;
-                progress("tool_start", name);
+                progress("tool_start", &detail);
                 let result = host.execute(&call, state.calls as u64).await;
                 // Expand before accounting for a large result, but only
                 // using progress that has already been accepted into context.
@@ -576,7 +586,7 @@ pub async fn run(
                 let remaining = limits.remaining_output(&state);
                 match result {
                     Ok(value) if value.len() <= MAX_RESULT_BYTES && value.len() <= remaining => {
-                        progress("tool_ok", name);
+                        progress("tool_ok", &detail);
                         host.diagnostic("tool_success", state.calls as u64);
                         state.guard.record(signature);
                         if budget.adaptive {
@@ -585,18 +595,18 @@ pub async fn run(
                         value
                     }
                     Ok(value) if value.len() <= MAX_RESULT_BYTES => {
-                        progress("tool_error", name);
+                        progress("tool_error", &detail);
                         host.diagnostic("tool_budget_exhausted", state.calls as u64);
                         state.output_full = true;
                         json!({"ok": false, "error": "tool_result_budget_exhausted"}).to_string()
                     }
                     Ok(_) => {
-                        progress("tool_error", name);
+                        progress("tool_error", &detail);
                         host.diagnostic("tool_output_too_large", state.calls as u64);
                         json!({"ok": false, "error": "tool_output_too_large"}).to_string()
                     }
                     Err(code) => {
-                        progress("tool_error", name);
+                        progress("tool_error", &detail);
                         host.diagnostic(code, state.calls as u64);
                         json!({"ok": false, "error": code}).to_string()
                     }

@@ -600,10 +600,12 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_chat(
                     chat_progress(&mut env,&progress,"usage_total",&total.to_string());
                     return;
                 }
-                // Do not persist provider reasoning, arguments, or raw tool output.
-                if steps.len()<300 && matches!(kind,"model"|"pacing"|"tool_start"|"tool_ok"|"tool_error"|"tool_skipped"|"tool_limited"|"budget"|"budget_expanded"){
+                // Retain the latest bounded activity, not just the first steps.
+                // Tool detail is selected display metadata, not raw arguments or output.
+                if matches!(kind,"model"|"pacing"|"tool_start"|"tool_ok"|"tool_error"|"tool_skipped"|"tool_limited"|"budget"|"budget_expanded"){
                     let safe_detail=if matches!(kind,"model"|"pacing"){""}else{detail};
-                    steps.push(serde_json::json!({"kind":kind,"detail":safe_detail.chars().take(100).collect::<String>()}));
+                    if steps.len()>=mobile_history::MAX_ACTIVITY_STEPS{steps.remove(0);}
+                    steps.push(serde_json::json!({"kind":kind,"detail":safe_detail.chars().take(160).collect::<String>()}));
                     if let Some(step)=steps.last(){
                         if mobile_history::checkpoint(root_path,&chat_id,&turn,started.elapsed().as_secs(),calls,step).is_err(){activity_saved=false;}
                     }

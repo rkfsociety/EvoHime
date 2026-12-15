@@ -69,6 +69,63 @@ async fn execute(registry: &ToolRegistry, ctx: &ToolContext, call: &NativeToolCa
     Ok(encoded)
 }
 
+// Only narrowly selected, bounded repository metadata enters the activity
+// journal. Never include queries, prompts, arbitrary URLs, source or tokens.
+fn activity_path(value:&Value)->Option<&str>{
+    let s=value.as_str()?;
+    if s.is_empty()||s.len()>96||!evohime_tools_workspace::remote_edit::valid_path(s)
+        ||!s.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'/'|b'.'|b'_'|b'-'|b' '))
+        ||["ghp_","gho_","ghu_","ghs_","ghr_","github_pat_","sk-"].iter().any(|prefix|s.contains(prefix)){
+        return None;
+    }
+    Some(s)
+}
+fn tool_activity(call:&NativeToolCall)->String{
+    let name=call.name.as_str();
+    if call.arguments.len()>256*1024+8192{return name.to_owned();}
+    let Ok(input)=serde_json::from_str::<Value>(&call.arguments)else{return name.to_owned();};
+    let (operation,target)=match name{
+        "github_account_read"=>{
+            let op=match input["operation"].as_str(){
+                Some("file")=>"file",Some("directory")=>"directory",Some("commits")=>"commits",
+                Some("issues")=>"issues",Some("pulls")=>"pulls",Some("repo")=>"repo",_=>"",
+            };
+            (op,activity_path(&input["path"]).unwrap_or("").to_owned())
+        },
+        "github_read_file_range"|"github_search_file"|"github_staged"=>
+            ("",activity_path(&input["path"]).unwrap_or("").to_owned()),
+        "github_find_files"=>("",activity_path(&input["prefix"]).unwrap_or("").to_owned()),
+        "github_propose_commit"|"github_propose_patch"=>{
+            let files=input["files"].as_array();
+            let count=files.map_or(0,Vec::len).min(100);
+            let first=files.and_then(|rows|rows.first()).and_then(|row|activity_path(&row["path"]));
+            let target=match (first,count){
+                (Some(path),1)=>path.to_owned(),
+                (Some(path),n)=>format!("{path} (+{})",n.saturating_sub(1)),
+                (None,n) if n>0=>format!("({n})"),
+                _=>String::new(),
+            };
+            ("",target)
+        },
+        "github_actions"=>{
+            let op=match input["operation"].as_str(){
+                Some("runs")=>"runs",Some("run")=>"run",Some("jobs")=>"jobs",
+                Some("job")=>"job",Some("logs")=>"logs",Some("annotations")=>"annotations",_=>"",
+            };
+            let id=["job_id","run_id","check_run_id"].iter().find_map(|k|input[*k].as_u64()).map(|n|format!("#{n}")).unwrap_or_default();
+            (op,id)
+        },
+        "git_cli"=>{
+            let op=match input["command"].as_str(){
+                Some("show")=>"file",Some("log")=>"commits",Some("ls-tree")=>"directory",Some("ls-remote")=>"refs",_=>"",
+            };
+            (op,activity_path(&input["path"]).unwrap_or("").to_owned())
+        },
+        _=>return name.to_owned(),
+    };
+    if operation.is_empty()&&target.is_empty(){name.to_owned()}else{format!("{name}|{operation}|{target}")}
+}
+
 // Platform permissions and proposal ownership stay outside the Core loop.
 struct AndroidToolHost<'a>{
     root:&'a Path,
@@ -84,6 +141,7 @@ impl PortableToolHost for AndroidToolHost<'_>{
         matches!(name,"github_account_read"|"github_find_files"|"github_read_file_range"|
             "github_search_file"|"github_inspect"|"github_list_repositories"|"github_list_branches")
     }
+    fn activity_detail(&self,call:&NativeToolCall)->String{tool_activity(call)}
     async fn execute(&mut self,call:&NativeToolCall,call_number:u64)->Result<String,&'static str>{
         if super::mobile_github::is_tool(&call.name){
             if let Some(account)=self.account{
@@ -193,6 +251,16 @@ pub(super) async fn complete(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn activity_metadata_is_specific_and_not_raw_arguments(){
+        let call=|name:&str,args:&str|NativeToolCall{id:"1".into(),name:name.into(),arguments:args.into()};
+        assert_eq!(tool_activity(&call("github_read_file_range",r#"{"path":"js/data/model.js","content":"private"}"#)),"github_read_file_range||js/data/model.js");
+        assert_eq!(tool_activity(&call("github_search_file",r#"{"path":"a.js","query":"secret search"}"#)),"github_search_file||a.js");
+        assert_eq!(tool_activity(&call("github_read_file_range",r#"{"path":"ghp_secret123"}"#)),"github_read_file_range");
+        assert_eq!(tool_activity(&call("github_actions",r#"{"operation":"logs","job_id":12}"#)),"github_actions|logs|#12");
+        assert_eq!(tool_activity(&call("github_propose_patch",r#"{"files":[{"path":"a.js","edits":[{"old":"private","new":"secret"}]},{"path":"b.js"}]}"#)),"github_propose_patch||a.js (+1)");
+        assert_eq!(tool_activity(&call("web_search",r#"{"query":"private"}"#)),"web_search");
+    }
     #[test]
     fn only_pure_tools_are_exposed() {
         assert_eq!(specs().len(), 8);

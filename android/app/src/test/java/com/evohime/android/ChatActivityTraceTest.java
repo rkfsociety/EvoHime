@@ -59,6 +59,23 @@ public class ChatActivityTraceTest {
         assertTrue(trace.limited());assertTrue(trace.rows().get(1).contains("нет новых результатов"));
         assertEquals("Проверка GitHub Actions",ChatActivityTrace.toolLabel("github_actions"));
     }
+    @Test public void concreteActivityAndRecentHistoryRemainVisible(){
+        ChatActivityTrace trace=new ChatActivityTrace();
+        trace.accept("tool_start","github_read_file_range||js/data/model.js");
+        assertEquals("Чтение файла GitHub · js/data/model.js",trace.current());
+        trace.accept("tool_ok","github_read_file_range||js/data/model.js");
+        assertEquals("Готово · Чтение файла GitHub · js/data/model.js",trace.recentRows(1).get(0));
+        trace.accept("tool_start","github_actions|logs|#42");
+        assertEquals("Чтение журнала CI · #42",trace.current());
+        trace.accept("tool_error","github_actions|logs|#42");
+        for(int i=0;i<200;i++)trace.accept("model","");
+        trace.accept("tool_start","github_propose_patch||index.html");
+        assertTrue(trace.omittedRows()>0);assertEquals(160,trace.rows().size());
+        assertTrue(trace.recentRows(1).get(0).contains("index.html"));
+        trace.accept("tool_ok","github_propose_patch||index.html");
+        assertEquals("Готово · Редактирование файлов (без push) · index.html",trace.recentRows(1).get(0));
+        assertEquals("Неизвестный инструмент",ChatActivityTrace.toolLabel("unknown||secret"));
+    }
     @Test public void skippedReadsAndBudgetDoNotPretendCompletion(){
         ChatActivityTrace trace=new ChatActivityTrace();
         trace.accept("tool_start","github_find_files");trace.accept("tool_ok","github_find_files");

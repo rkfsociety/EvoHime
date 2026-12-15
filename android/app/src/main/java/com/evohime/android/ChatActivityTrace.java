@@ -6,8 +6,8 @@ import java.util.List;
 
 /** A bounded projection of actual native events, owned by a single visible turn. */
 final class ChatActivityTrace {
-    private static final int MAX_ROWS=320,MAX_REASONING_ROWS=12;
-    private int reasoningRows;
+    private static final int MAX_ROWS=160,MAX_REASONING_ROWS=12;
+    private int reasoningRows,omittedRows;
     private final ArrayList<String> rows=new ArrayList<>();
     private String current="Подготовка контекста";
     private int calls, rounds, running=-1;
@@ -50,7 +50,15 @@ final class ChatActivityTrace {
         if(running>=0&&running<rows.size())rows.set(running,rows.get(running).replace("Выполняется · ","Прервано · "));
         running=-1;finished=true;failed=!success;current=!success?"Работа прервана":limited?"Результат ограничен лимитом":partial?"Неполный результат":prepared?"Изменения подготовлены":"Ответ получен";
     }
-    private int append(String row){if(rows.size()>=MAX_ROWS)return -1;rows.add(row);return rows.size()-1;}
+    private int append(String row){
+        if(rows.size()>=MAX_ROWS){rows.remove(0);omittedRows++;if(running>=0)running--;}
+        rows.add(row);return rows.size()-1;
+    }
+    int omittedRows(){return omittedRows;}
+    List<String> recentRows(int limit){
+        int from=Math.max(0,rows.size()-Math.max(0,limit));
+        return Collections.unmodifiableList(rows.subList(from,rows.size()));
+    }
     String current(){return current;}
     int calls(){return calls;}
     boolean finished(){return finished;}
@@ -66,19 +74,50 @@ final class ChatActivityTrace {
             default:return "лимит ресурсов";
         }
     }
-    static String toolLabel(String name){
+    static String toolLabel(String detail){
+        String[] parts=detail.split("\\|",3);
+        String name=parts[0],operation=parts.length>1?parts[1]:"",target=parts.length>2?parts[2]:"";
+        // Only native allowlisted metadata; do not show unknown payloads.
+        String action=actionLabel(name,operation);
+        if(!target.isEmpty()&&!action.equals("Неизвестный инструмент")&&target.length()<=110
+                &&target.matches("[a-zA-Z0-9._/ #()+-]+"))return action+" · "+target;
+        return action;
+    }
+    private static String actionLabel(String name,String operation){
         switch(name){
             case "github_list_repositories":case "github_search":return "Поиск репозиториев GitHub";
             case "github_list_branches":return "Чтение веток GitHub";
-            case "github_account_read":case "github_read":return "Изучение репозитория GitHub";
+            case "github_account_read":case "github_read":
+                switch(operation){
+                    case "file":return "Чтение файла GitHub";
+                    case "directory":return "Просмотр папки GitHub";
+                    case "commits":return "Чтение коммитов GitHub";
+                    case "issues":return "Чтение задач GitHub";
+                    case "pulls":return "Чтение pull requests";
+                    default:return "Изучение репозитория GitHub";
+                }
             case "github_read_file_range":return "Чтение файла GitHub";
             case "github_find_files":return "Поиск файлов GitHub";
             case "github_search_file":return "Поиск текста в файле";
             case "github_inspect":return "Изучение изменений и обсуждений";
-            case "github_actions":return "Проверка GitHub Actions";
-            case "git_cli":return "Чтение истории Git";
+            case "github_actions":
+                switch(operation){
+                    case "logs":return "Чтение журнала CI";
+                    case "annotations":return "Чтение ошибок CI";
+                    case "jobs":case "job":return "Проверка заданий CI";
+                    case "runs":case "run":return "Проверка запусков CI";
+                    default:return "Проверка GitHub Actions";
+                }
+            case "git_cli":
+                switch(operation){
+                    case "file":return "Чтение файла GitHub";
+                    case "directory":return "Просмотр дерева Git";
+                    case "refs":return "Проверка ветки Git";
+                    default:return "Чтение истории Git";
+                }
             case "gh_cli":return "Запрос к GitHub";
-            case "github_propose_commit":case "github_propose_patch":return "Подготовка изменений (без push)";
+            case "github_propose_commit":return "Подготовка файлов (без push)";
+            case "github_propose_patch":return "Редактирование файлов (без push)";
             case "github_staged":return "Проверка подготовленных файлов";
             case "github_finalize_changes":return "Завершение плана изменений";
             case "web_search":return "Поиск в интернете";
