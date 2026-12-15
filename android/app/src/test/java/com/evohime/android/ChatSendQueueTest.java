@@ -48,6 +48,23 @@ public class ChatSendQueueTest {
         q.complete(first);assertSame(next,q.begin());assertEquals(ChatEffort.OFF,next.effort);
         assertEquals(RouterProvider.UNOROUTER,next.provider);assertEquals("next-model",next.model);
     }
+    @Test public void recoveredBatchPreservesIdsOrderAndDoesNotGrantPublication(){
+        ChatSendQueue q=new ChatSendQueue();ChatSendQueue.Item a=item("chat","first");
+        ChatSendQueue.Item b=ChatSendQueue.Item.restoredPending("chat","old-b",RouterProvider.LITEROUTER,"model","second",ChatEffort.AUTO,false,true,false,"session","owner/repo","main",42);
+        ChatSendQueue.Item c=ChatSendQueue.Item.restoredPending("chat","old-c",RouterProvider.LITEROUTER,"model","third",ChatEffort.AUTO,false,true,false,"session","owner/repo","main",42);
+        assertTrue(q.offer(a));assertSame(a,q.begin());
+        assertFalse(q.offerRecovered(java.util.List.of(b,b)));assertEquals(1,q.size());
+        assertTrue(q.offerRecovered(java.util.List.of(b,c)));assertFalse(q.offerRecovered(java.util.List.of(b)));
+        assertEquals(0L,b.accessGrant);assertFalse(b.persisted);assertEquals("old-b",b.turnId);
+        q.fail(a);assertTrue(q.isPaused());assertNull(q.begin());q.resume();assertSame(a,q.begin());
+        q.complete(a);assertSame(b,q.begin());q.complete(b);assertSame(c,q.begin());q.complete(c);assertTrue(q.isEmpty());
+    }
+    @Test public void restoredBatchRejectsDifferentChatAndCapacityAtomically(){
+        ChatSendQueue q=new ChatSendQueue();q.offer(item("chat","first"));
+        assertFalse(q.offerRecovered(java.util.List.of(item("chat","second"),item("other","third"))));assertEquals(1,q.size());
+        for(int i=1;i<ChatSendQueue.LIMIT;i++)q.offer(item("chat","more"));
+        assertFalse(q.offerRecovered(java.util.List.of(item("chat","overflow"))));assertEquals(ChatSendQueue.LIMIT,q.size());
+    }
     @Test public void failurePausesHeadAndRetryKeepsIdentity(){
         ChatSendQueue q=new ChatSendQueue();
         ChatSendQueue.Item a=item("chat","first"),b=item("chat","next");

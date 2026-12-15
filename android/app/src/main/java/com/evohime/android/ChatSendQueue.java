@@ -38,6 +38,11 @@ final class ChatSendQueue {
         static Item recovery(String chat,String turn,String session,String repo,String branch,long accountId){
             return new Item(chat,RouterProvider.LITEROUTER,"","",ChatEffort.AUTO,false,false,false,session,repo,branch,accountId,0,turn);
         }
+        // Reconciled, unaccepted prompts keep their original ID but no automatic grant.
+        static Item restoredPending(String chat,String turn,RouterProvider provider,String model,String prompt,ChatEffort effort,
+                boolean useMemory,boolean useTools,boolean useNetwork,String session,String repo,String branch,long accountId){
+            return new Item(chat,provider,model,prompt,effort,useMemory,useTools,useNetwork,session,repo,branch,accountId,0,turn);
+        }
         // Retrying an accepted prompt preserves its identity and never inherits an automatic write grant.
         static Item retryAccepted(String chat,String turn,RouterProvider provider,String model,String prompt,ChatEffort effort,
                 boolean useMemory,boolean useTools,boolean useNetwork,String session,String repo,String branch,long accountId){
@@ -56,6 +61,17 @@ final class ChatSendQueue {
     boolean offer(Item item){
         if(!canOffer(item))return false;
         items.addLast(item);return true;
+    }
+    boolean offerRecovered(java.util.List<Item> recovered){
+        if(recovered.isEmpty()||recovered.size()>LIMIT-items.size())return false;
+        String chat=items.isEmpty()?recovered.get(0).chatId:items.peekFirst().chatId;
+        java.util.HashSet<String> ids=new java.util.HashSet<>();
+        for(Item item:items)ids.add(item.turnId);
+        for(Item item:recovered){
+            if(!chat.equals(item.chatId)||item.persisted||item.accessGrant!=0||item.turnId.isEmpty()
+                    ||item.prompt.trim().isEmpty()||"/continue".equals(item.prompt)||!ids.add(item.turnId))return false;
+        }
+        items.addAll(recovered);return true;
     }
     boolean isFull(){return items.size()>=LIMIT;}
     boolean isEmpty(){return items.isEmpty();}
