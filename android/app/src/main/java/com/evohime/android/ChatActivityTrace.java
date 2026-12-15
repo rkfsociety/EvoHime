@@ -11,7 +11,7 @@ final class ChatActivityTrace {
     private final ArrayList<String> rows=new ArrayList<>();
     private String current="Подготовка контекста";
     private int calls, rounds, running=-1;
-    private boolean finished, failed, limited;
+    private boolean finished, failed, limited, prepared, partial;
 
     void accept(String kind,String detail){
         if(finished||kind==null)return;
@@ -37,6 +37,8 @@ final class ChatActivityTrace {
                 current="Инструмент пропущен из-за лимита";append(current+" · "+toolLabel(detail));break;
             case "budget":
                 limited=true;current="Итог без инструментов";append("Достигнут лимит работы: "+budgetLabel(detail));break;
+            case "partial":partial=true;current="Неполный результат";break;
+            case "prepared":prepared=true;current="Изменения подготовлены";break;
             case "saving":current="Сохранение ответа";break;
             default:break;
         }
@@ -44,7 +46,7 @@ final class ChatActivityTrace {
     void finish(boolean success){
         if(finished)return;
         if(running>=0&&running<rows.size())rows.set(running,rows.get(running).replace("Выполняется · ","Прервано · "));
-        running=-1;finished=true;failed=!success;current=!success?"Работа прервана":limited?"Результат ограничен лимитом":"Работа завершена";
+        running=-1;finished=true;failed=!success;current=!success?"Работа прервана":limited?"Результат ограничен лимитом":partial?"Неполный результат":prepared?"Изменения подготовлены":"Ответ получен";
     }
     private int append(String row){if(rows.size()>=MAX_ROWS)return -1;rows.add(row);return rows.size()-1;}
     String current(){return current;}
@@ -73,6 +75,8 @@ final class ChatActivityTrace {
             case "git_cli":return "Чтение истории Git";
             case "gh_cli":return "Запрос к GitHub";
             case "github_propose_commit":case "github_propose_patch":return "Подготовка изменений (без push)";
+            case "github_staged":return "Проверка подготовленных файлов";
+            case "github_finalize_changes":return "Завершение плана изменений";
             case "web_search":return "Поиск в интернете";
             case "web_open":return "Чтение веб-страницы";
             case "utility_base64_encode":return "Кодирование Base64";

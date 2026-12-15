@@ -559,8 +559,10 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_chat(
             let mut usage_saved=true;
             chat_progress(&mut env,&progress,"usage_total",&usage.value().to_string());
             let mut activity_saved=true;
+            let mut partial=false;
             let mut report = |kind: &str, detail: &str| {
                 if kind=="tool_start"{calls+=1;}
+                if kind=="partial"||kind=="budget"{partial=true;}
                 if kind=="usage_start"||kind=="usage"{
                     if kind=="usage_start"{usage.start();}
                     else if let Ok(value)=serde_json::from_str::<serde_json::Value>(detail){usage.response(&provider_id,&model,&value);}
@@ -610,7 +612,8 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_chat(
                 return Err("Модель вернула пустой ответ".into());
             }
             task.complete(&journal,&registry,&text).await?;
-            mobile_history::activity(root_path,&chat_id,&turn,"completed",started.elapsed().as_secs(),calls,&steps)?;
+            mobile_history::activity(root_path,&chat_id,&turn,if partial{"partial"}else if proposal.is_some(){"prepared"}else{"completed"},started.elapsed().as_secs(),calls,&steps)?;
+            if proposal.is_some(){chat_progress(&mut env,&progress,"prepared","");}
             if let Some(plan) = proposal {
                 mobile_history::github(root_path,&chat_id,&turn,"pending",&plan,&serde_json::Value::Null)?;
                 return Ok(format!("OK_PLAN\n{}", serde_json::json!({"text":text,"plan":plan})));

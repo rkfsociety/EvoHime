@@ -4,6 +4,14 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class ChatActivityTraceTest {
+    @Test public void responseAndPreparedPlanAreNotTaskCompletion(){
+        ChatActivityTrace trace=new ChatActivityTrace();trace.finish(true);
+        assertEquals("Ответ получен",trace.current());
+        ChatActivityTrace prepared=new ChatActivityTrace();prepared.accept("prepared","");prepared.finish(true);
+        assertEquals("Изменения подготовлены",prepared.current());
+        ChatActivityTrace partial=new ChatActivityTrace();partial.accept("partial","");partial.finish(true);
+        assertEquals("Неполный результат",partial.current());
+    }
     @Test public void showsActualCallsAndReplacesRunningRow(){
         ChatActivityTrace trace=new ChatActivityTrace();
         assertEquals(0,trace.calls());

@@ -4,11 +4,15 @@ use serde_json::{json, Value};
 use std::collections::HashSet;
 
 /// Maximum files in one remote change proposal.
-pub const MAX_FILES: usize = 5;
+pub const MAX_FILES: usize = 100;
 /// Maximum UTF-8 bytes in one normalized plan.
-pub const MAX_PLAN_CONTENT: usize = 96 * 1024;
+pub const MAX_PLAN_CONTENT: usize = 384 * 1024;
+/// Maximum text size of an individual file, including staged replacements.
+pub const MAX_FILE_CONTENT: usize = 96 * 1024;
+/// Bound encoded plans below the one-MiB service frame ceiling.
+pub const MAX_PLAN_JSON: usize = 768 * 1024;
 /// Maximum exact replacements in a proposal.
-pub const MAX_PATCH_EDITS: usize = 20;
+pub const MAX_PATCH_EDITS: usize = 200;
 /// Maximum total lines in a preview.
 pub const MAX_REVIEW_LINES: usize = 12_000;
 const MAX_DIFF_CELLS: usize = 250_000;
@@ -68,7 +72,7 @@ pub fn normalize_plan(input: &Value) -> Result<Value, &'static str> {
         } else {
             let content = string(file, "content")?;
             total = total.saturating_add(content.len());
-            if total > MAX_PLAN_CONTENT || content.contains('\0') {
+            if total > MAX_PLAN_CONTENT || content.len() > MAX_FILE_CONTENT || !safe_text(content) {
                 return Err("github_plan_too_large");
             }
             rows.push(json!({"path": path, "content": content, "delete": false}));
@@ -82,7 +86,37 @@ pub fn normalize_plan(input: &Value) -> Result<Value, &'static str> {
             }
         }
     }
-    Ok(json!({"base_sha": base, "message": message, "files": rows}))
+    let plan = json!({"base_sha": base, "message": message, "files": rows});
+    if plan.to_string().len() > MAX_PLAN_JSON {
+        return Err("github_plan_too_large");
+    }
+    Ok(plan)
+}
+
+/// Merges another validated batch into a single plan at the same immutable base.
+/// A later complete replacement supersedes the earlier version of that path.
+pub fn merge_plans(current: &Value, incoming: &Value) -> Result<Value, &'static str> {
+    let current = normalize_plan(current)?;
+    let incoming = normalize_plan(incoming)?;
+    if current["base_sha"] != incoming["base_sha"] {
+        return Err("github_head_changed");
+    }
+    let mut files = current["files"]
+        .as_array()
+        .ok_or("github_invalid_plan")?
+        .clone();
+    for file in incoming["files"].as_array().ok_or("github_invalid_plan")? {
+        if let Some(index) = files.iter().position(|old| old["path"] == file["path"]) {
+            files[index] = file.clone();
+        } else {
+            files.push(file.clone());
+        }
+    }
+    normalize_plan(&json!({
+        "base_sha": current["base_sha"],
+        "message": incoming["message"],
+        "files": files
+    }))
 }
 
 /// Checks that a replacement is text without binary control characters.
@@ -94,7 +128,7 @@ pub fn safe_text(text: &str) -> bool {
 
 /// Applies exact unique non-overlapping replacements against the original text.
 pub fn exact_edits(original: &str, edits: &[Value]) -> Result<String, &'static str> {
-    if original.len() > MAX_PLAN_CONTENT {
+    if original.len() > MAX_FILE_CONTENT {
         return Err("github_review_too_large");
     }
     if edits.is_empty() || edits.len() > MAX_PATCH_EDITS {
@@ -123,14 +157,14 @@ pub fn exact_edits(original: &str, edits: &[Value]) -> Result<String, &'static s
     let mut cursor = 0;
     for (start, end, new) in spans {
         result.push_str(&original[cursor..start]);
-        if result.len().saturating_add(new.len()) > MAX_PLAN_CONTENT {
+        if result.len().saturating_add(new.len()) > MAX_FILE_CONTENT {
             return Err("github_plan_too_large");
         }
         result.push_str(new);
         cursor = end;
     }
     result.push_str(&original[cursor..]);
-    if result.len() > MAX_PLAN_CONTENT {
+    if result.len() > MAX_FILE_CONTENT {
         return Err("github_plan_too_large");
     }
     if result == original {
@@ -228,6 +262,30 @@ mod tests {
     use super::*;
     use crate::ToolsWorkspaceService;
     use evohime_service_contract::ServiceHandler;
+
+    #[test]
+    fn batches_merge_atomically_and_keep_the_same_base() {
+        let base = "a".repeat(40);
+        let first = json!({
+            "base_sha": base,
+            "message": "first",
+            "files": (0..20).map(|i| json!({"path":format!("f{i}.js"),"content":"a"})).collect::<Vec<_>>()
+        });
+        let second = json!({
+            "base_sha": base,
+            "message": "all changes",
+            "files": [{"path":"f0.js","content":"updated"},{"path":"README.md","content":"docs"}]
+        });
+        let merged = merge_plans(&first, &second).expect("merged");
+        assert_eq!(merged["files"].as_array().expect("files").len(), 21);
+        assert_eq!(merged["files"][0]["content"], "updated");
+        let mut wrong = second;
+        wrong["base_sha"] = json!("b".repeat(40));
+        assert_eq!(merge_plans(&first, &wrong), Err("github_head_changed"));
+        wrong["base_sha"] = json!(base);
+        wrong["files"][0]["path"] = json!("f0.js/child");
+        assert!(merge_plans(&first, &wrong).is_err());
+    }
 
     #[test]
     fn actual_service_normalizes_and_rejects_unsafe_plans() {

@@ -29,7 +29,7 @@ final class ChatActivityPanel extends LinearLayout {
         busy=new ProgressBar(context,null,android.R.attr.progressBarStyleSmall);
         busy.setIndeterminateTintList(android.content.res.ColorStateList.valueOf(0xff91d8ee));
         LinearLayout.LayoutParams icon=new LinearLayout.LayoutParams(dp(16),dp(16));icon.rightMargin=dp(10);header.addView(busy,icon);
-        summary=new TextView(context);summary.setTextSize(13);summary.setTextColor(0xffd5e0f5);summary.setMaxLines(6);
+        summary=new TextView(context);summary.setTextSize(13);summary.setTextColor(0xffd5e0f5);summary.setMaxLines(8);
         header.addView(summary,new LinearLayout.LayoutParams(0,-2,1));addView(header,new LayoutParams(-1,-2));
         details=new TextView(context);details.setTextColor(0xffaebed8);details.setTextSize(13);details.setLineSpacing(dp(2),1.1f);details.setPadding(0,dp(6),0,dp(12));details.setTextIsSelectable(true);details.setVisibility(GONE);addView(details,new LayoutParams(-1,-2));
         header.setOnClickListener(v->{expanded=!expanded;refresh();});refresh();
@@ -51,13 +51,15 @@ final class ChatActivityPanel extends LinearLayout {
         String state=data.optString("state");
         restoredSeconds=Math.max(0,data.optLong("seconds"));restoredCalls=Math.max(0,data.optInt("calls"));
         restoredState=state.equals("cancelled")?"Отменено":state.equals("interrupted")?"Работа прервана":state.equals("failed")?"Ошибка выполнения":"";
-        finish(state.equals("completed"));
+        if(state.equals("partial"))trace.accept("partial","");
+        if(state.equals("prepared"))trace.accept("prepared","");
+        finish(state.equals("completed")||state.equals("partial")||state.equals("prepared"));
     }
     private void updateHeader(){
         long seconds=restoredSeconds>=0?restoredSeconds:((stopped==0?SystemClock.elapsedRealtime():stopped)-started)/1000;
         String time=seconds<60?seconds+" с":(seconds/60)+" мин "+(seconds%60)+" с";
         int calls=restoredCalls>=0?restoredCalls:trace.calls();
-        String count=calls==0?"":" · Вызовов: "+calls;
+        String count=" · Инструменты: "+calls;
         String current=restoredState.isEmpty()?trace.current():restoredState;
         summary.setText(current+"\n"+time+count+(expanded?"   ▴":"   ▾")+(usageText.isEmpty()?"":"\n"+usageText)+(usageWarning.isEmpty()?"":"\n"+usageWarning));
         summary.setTextColor(trace.failed()?0xffe6aaa8:trace.limited()?0xffffc38a:0xffd5e0f5);
