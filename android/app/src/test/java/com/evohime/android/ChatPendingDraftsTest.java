@@ -38,6 +38,21 @@ public class ChatPendingDraftsTest {
         assertFalse(reopened.moveToDraft("chat","three"));
         assertTrue(reopened.remove("chat","three"));assertTrue(reopened.ids("chat").isEmpty());
     }
+    @Test public void recoveredDraftCanBeMovedWhileLiveTurnRuns()throws Exception{
+        Store store=new Store();ChatPendingDrafts drafts=new ChatPendingDrafts(store);
+        assertTrue(drafts.enqueue("chat","old","recovered"));
+        assertTrue(drafts.enqueue("chat","other-old","discard"));
+        ChatSendQueue live=new ChatSendQueue();
+        ChatSendQueue.Item active=new ChatSendQueue.Item("chat",RouterProvider.LITEROUTER,"model","active",ChatEffort.AUTO);
+        assertTrue(live.offer(active));assertSame(active,live.begin());
+        assertTrue(drafts.enqueue("chat",active.turnId,active.prompt));
+        assertTrue(drafts.moveToDraft("chat","old"));
+        assertTrue(drafts.remove("chat","other-old"));
+        assertEquals("recovered",store.draft("chat"));
+        assertEquals(List.of(active.turnId),drafts.ids("chat"));
+        assertEquals(1,live.size());assertNull(live.begin());live.complete(active);
+        assertTrue(live.isEmpty());
+    }
     @Test public void failedPersistenceDoesNotClearDraftAndCapacityIsBounded()throws Exception{
         Store store=new Store();ChatPendingDrafts queue=new ChatPendingDrafts(store);
         store.drafts.put("chat","typed");store.fail=true;

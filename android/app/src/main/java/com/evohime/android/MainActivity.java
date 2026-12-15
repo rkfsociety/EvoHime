@@ -1175,7 +1175,10 @@ public final class MainActivity extends Activity {
             controls.addView(restore,new LinearLayout.LayoutParams(0,-2,1.3f));
             LinearLayout.LayoutParams discardLp=new LinearLayout.LayoutParams(0,-2,1);discardLp.leftMargin=dp(8);controls.addView(discard,discardLp);card.addView(controls);
             restore.setOnClickListener(v->{
-                if(!historyReady||chatBusy||!sendQueue.isEmpty()||!chat.equals(catalog.chatId()))return;
+                // Recovered entries are unaccepted drafts, separate from the live FIFO.
+                if(!historyReady||!chat.equals(catalog.chatId())||card.getParent()!=messages){
+                    info.setText("История чата ещё не готова. Повторите попытку.");return;
+                }
                 if(composer.length()!=0){info.setText("Сначала отправьте или очистите текущий черновик.");return;}
                 try{
                     if(!pendingDrafts.moveToDraft(chat,entry.turn))throw new IOException();
@@ -1183,11 +1186,13 @@ public final class MainActivity extends Activity {
                 }catch(Exception e){info.setText("Не удалось восстановить черновик. Повторите попытку.");}
             });
             discard.setOnClickListener(v->{
-                if(!historyReady||chatBusy||!sendQueue.isEmpty()||!chat.equals(catalog.chatId()))return;
+                if(!historyReady||!chat.equals(catalog.chatId())||card.getParent()!=messages){
+                    info.setText("История чата ещё не готова. Повторите попытку.");return;
+                }
                 new EvaDialogBuilder().setTitle("Удалить неотправленное сообщение?").setDangerousPositive()
                     .setMessage("Этот запрос ещё не был передан Еве.").setNegativeButton("Назад",null)
                     .setPositiveButton("Удалить",(dialog,which)->{
-                        if(chatBusy||!sendQueue.isEmpty()||!chat.equals(catalog.chatId()))return;
+                        if(!historyReady||!chat.equals(catalog.chatId())||card.getParent()!=messages)return;
                         try{
                             if(!pendingDrafts.remove(chat,entry.turn))throw new IOException();
                             messages.removeView(card);
