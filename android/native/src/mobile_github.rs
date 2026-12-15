@@ -699,6 +699,11 @@ async fn patch_plan(account:&Account,input:&Value)->Result<Value,&'static str>{
     if head(account).await?!=base{return Err("github_head_changed");}
     normalize_plan(&json!({"base_sha":base,"message":message,"files":rows}))
 }
+// Both preview and publication derive the same attributed message from the
+// validated proposal. Attribution does not change the authenticated author.
+fn attributed_commit_message(plan:&Value)->Result<String,&'static str>{
+    Ok(evohime_tool_runtime::with_evohime_co_author(string(plan,"message")?))
+}
 pub(super) async fn preview(account:&Account,raw:&str)->Result<String,String>{
     let (account,plan)=approved_target(account,raw)?;
     let (_,old)=checked_tree(&account,&plan).await?;
@@ -722,7 +727,7 @@ pub(super) async fn preview(account:&Account,raw:&str)->Result<String,String>{
     }
     if !changed{return Err("github_no_changes".into());}
     if head(&account).await?!=base{return Err("github_head_changed".into());}
-    let result=json!({"repository":account.repository,"branch":account.branch,"base_sha":base,"files":rows}).to_string();
+    let result=json!({"repository":account.repository,"branch":account.branch,"base_sha":base,"message":attributed_commit_message(&plan)?,"files":rows}).to_string();
     if result.len()>768*1024{return Err("github_review_too_large".into());}
     Ok(result)
 }
@@ -747,8 +752,10 @@ pub(super) async fn publish(account:&Account,raw:&str)->Result<String,String>{
     let tree=mutate(account,Method::POST,repo_route(account,&["git","trees"])?,json!({"base_tree":base_tree,"tree":entries})).await?;
     let tree_sha=string(&tree,"sha")?;
     if !sha(tree_sha)||tree_sha==base_tree{return Err("github_no_changes".into());}
-    // Omitting author/committer uses GitHub's authenticated-user attribution.
-    let created=mutate(account,Method::POST,repo_route(account,&["git","commits"])?,json!({"message":plan["message"],"tree":tree_sha,"parents":[base]})).await?;
+    // Keep the authenticated user as author/committer; credit the agent with
+    // the same official Git co-author trailer used by desktop EvoHime.
+    let message=attributed_commit_message(&plan)?;
+    let created=mutate(account,Method::POST,repo_route(account,&["git","commits"])?,json!({"message":message,"tree":tree_sha,"parents":[base]})).await?;
     let commit_sha=string(&created,"sha")?;
     if !sha(commit_sha){return Err("github_invalid_response".into());}
     if head(account).await?!=base{return Err("github_head_changed".into());}
@@ -931,6 +938,15 @@ mod tests{
         assert!(target("owner/repo/other","main").is_err());
         assert!(!valid_path("../file"));assert!(!valid_path(".git/config"));
         assert!(!valid_path("a/%2e%2e/b"));
+    }
+    #[test]fn attributed_commit_message_matches_desktop_and_is_idempotent(){
+        let trailer=evohime_tool_runtime::EVOHIME_CO_AUTHOR_TRAILER;
+        let plain=attributed_commit_message(&json!({"message":"Add page"})).unwrap();
+        assert_eq!(plain,format!("Add page\n\n{trailer}"));
+        assert_eq!(attributed_commit_message(&json!({"message":plain})).unwrap(),plain);
+        let signed="Add page\n\nSigned-off-by: Dev <dev@example.com>";
+        assert_eq!(attributed_commit_message(&json!({"message":signed})).unwrap(),format!("{signed}\n{trailer}"));
+        assert!(attributed_commit_message(&json!({})).is_err());
     }
     #[test]fn proposal_is_bounded_and_normalized(){
         let base="a".repeat(40);

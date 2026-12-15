@@ -336,6 +336,7 @@ public final class MainActivity extends Activity {
                 if(key.isEmpty())throw new IOException("Сначала сохраните API-ключ.");
                 connection=(HttpURLConnection)new URL(route.baseUrl+"/models").openConnection();
                 connection.setRequestMethod("GET");connection.setConnectTimeout(10000);connection.setReadTimeout(15000);connection.setInstanceFollowRedirects(false);
+                ProviderRequestIdentity.apply(connection,BuildConfig.VERSION_NAME);
                 connection.setRequestProperty("Authorization","Bearer "+key);connection.setRequestProperty("Accept","application/json");
                 int code=connection.getResponseCode();
                 if(code!=200)throw new IOException(code==401?"Провайдер отклонил API-ключ (HTTP 401). Проверьте его и сохраните заново.":code==403?"У ключа нет доступа к списку моделей (HTTP 403).":"Провайдер вернул HTTP "+code+" при запросе списка моделей.");
@@ -1831,7 +1832,7 @@ public final class MainActivity extends Activity {
         LinearLayout content=githubReviewBody;
         if(content==null)throw new JSONException("Review card unavailable");
         content.removeAllViews();
-        content.addView(label(visibleReviewText(plan.getString("message")),15,0xffe6edff));
+        content.addView(label(visibleReviewText(data.getString("message")),15,0xffe6edff));
         TextView base=label("HEAD: "+visibleReviewText(plan.getString("base_sha")),11,0xffa5b4cf);base.setTextIsSelectable(true);content.addView(base);
         long additions=0,deletions=0;
         String[] names=new String[files.length()];

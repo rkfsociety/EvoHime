@@ -6,6 +6,7 @@ mod modules;
 mod mobile_tools;
 mod mobile_network;
 mod mobile_github;
+mod mobile_identity;
 use evohime_core::{CoreVersion, EventJournal};
 use std::sync::Mutex;
 use evohime_hive::{honeycomb_db::{HiveDatabase, HIVE_DB_SCHEMA_VERSION}, honeycomb_engine::HoneycombEngine};
@@ -403,7 +404,7 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_chat(
             let timeout_seconds = if evohime_model_gateway::config::is_free_tier_model(&model) { 600 } else { 120 };
             let (response, proposal) = tokio::time::timeout(
                 std::time::Duration::from_secs(timeout_seconds),
-                mobile_tools::complete(&provider, &model, messages, options, Path::new(&root), use_tools != jni::sys::JNI_FALSE, use_network != jni::sys::JNI_FALSE && account.is_none(), account.as_ref(), &mut report),
+                mobile_tools::complete(&provider, &provider_id, &model, messages, options, Path::new(&root), use_tools != jni::sys::JNI_FALSE, use_network != jni::sys::JNI_FALSE && account.is_none(), account.as_ref(), &mut report),
             ).await.map_err(|_| {
                 mobile_tools::diagnostic(Path::new(&root), "chat_timeout", 0);
                 "Provider timeout"
@@ -536,7 +537,7 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_title(
         runtime.block_on(async {
             let provider = LiteRouterProvider::new(LiteRouterConfig { api_key: key, model: model.clone(), base_url: base_url.into() }).map_err(|_| "Provider configuration error")?;
             let messages = [
-                ChatMessage::text(ChatRole::System, TITLE_INSTRUCTION.to_owned()),
+                ChatMessage::text(ChatRole::System, format!("{}\n\n{}", mobile_identity::context(&provider_id, &model, false, false, false), TITLE_INSTRUCTION)),
                 ChatMessage::text(ChatRole::User, first_message),
             ];
             let response = tokio::time::timeout(std::time::Duration::from_secs(30), provider.chat_with_tools(Some(&model), &messages, &[])).await.map_err(|_| "Title timeout")?.map_err(|_| "Title request failed")?;
