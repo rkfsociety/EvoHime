@@ -265,7 +265,10 @@ mod tests {
         let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(value["health"][0]["status"], "FAIL");
         assert_eq!(value["health"][1]["status"], "SKIPPED");
-        assert!(value["issue_draft"].as_str().unwrap().contains("1 failed health checks"));
+        assert!(value["issue_draft"]
+            .as_str()
+            .unwrap()
+            .contains("1 failed health checks"));
     }
 
     #[test]
