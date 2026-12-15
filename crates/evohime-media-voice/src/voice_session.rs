@@ -39,7 +39,10 @@ mod tests {
     #[test]
     fn rejects_empty_or_oversized_input() {
         assert_eq!(prepare_input("  "), Err(VoiceSessionError::OutOfBounds));
-        assert_eq!(prepare_input(&"я".repeat(9000)), Err(VoiceSessionError::OutOfBounds));
+        assert_eq!(
+            prepare_input(&"я".repeat(9000)),
+            Err(VoiceSessionError::OutOfBounds)
+        );
     }
     #[test]
     fn preserves_non_ascii_utterances() {

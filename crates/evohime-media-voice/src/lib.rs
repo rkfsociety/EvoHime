@@ -14,10 +14,10 @@ pub mod optional_voice_output_adapter;
 pub mod vision_contract;
 /// Deterministic parser for wake-word voice commands.
 pub mod voice_command;
-/// Portable spoken-text preparation shared by desktop and mobile adapters.
-pub mod voice_session;
 /// Voice input dictation profile contract and validation.
 pub mod voice_input_dictation;
+/// Portable spoken-text preparation shared by desktop and mobile adapters.
+pub mod voice_session;
 
 use evohime_service_contract::{
     ServiceCapabilityDescriptor, ServiceContractError, ServiceDescriptor, ServiceHandler,
@@ -108,7 +108,9 @@ impl ServiceHandler for MediaVoiceService {
                 },
                 ServiceCapabilityDescriptor {
                     name: "voice.input_prepare".to_owned(),
-                    description: "Validates an explicit spoken utterance for the common agent path.".to_owned(),
+                    description:
+                        "Validates an explicit spoken utterance for the common agent path."
+                            .to_owned(),
                     input_schema: serde_json::json!({
                         "type": "object",
                         "required": ["text"],
@@ -119,7 +121,8 @@ impl ServiceHandler for MediaVoiceService {
                 },
                 ServiceCapabilityDescriptor {
                     name: "voice.output_prepare".to_owned(),
-                    description: "Prepares a bounded response for a platform TTS adapter.".to_owned(),
+                    description: "Prepares a bounded response for a platform TTS adapter."
+                        .to_owned(),
                     input_schema: serde_json::json!({
                         "type": "object",
                         "required": ["text"],
@@ -277,14 +280,18 @@ impl ServiceHandler for MediaVoiceService {
                 }))
             }
             "voice.input_prepare" => {
-                let text = payload.get("text").and_then(|v| v.as_str())
+                let text = payload
+                    .get("text")
+                    .and_then(|v| v.as_str())
                     .ok_or_else(|| ServiceContractError::invalid_input("text must be a string"))?;
                 let prepared = voice_session::prepare_input(text)
                     .map_err(|e| ServiceContractError::invalid_input(e.to_string()))?;
                 Ok(serde_json::json!({"text":prepared,"source":"platform_recognizer"}))
             }
             "voice.output_prepare" => {
-                let text = payload.get("text").and_then(|v| v.as_str())
+                let text = payload
+                    .get("text")
+                    .and_then(|v| v.as_str())
                     .ok_or_else(|| ServiceContractError::invalid_input("text must be a string"))?;
                 let prepared = voice_session::prepare_output(text)
                     .map_err(|e| ServiceContractError::invalid_input(e.to_string()))?;
@@ -404,11 +411,29 @@ mod tests {
     #[test]
     fn portable_voice_contract_is_invoked_with_permissions() {
         let service = MediaVoiceService::new();
-        let input = service.invoke("voice.input_prepare", serde_json::json!({"text":"  Ева, привет  "}), None).unwrap();
+        let input = service
+            .invoke(
+                "voice.input_prepare",
+                serde_json::json!({"text":"  Ева, привет  "}),
+                None,
+            )
+            .unwrap();
         assert_eq!(input["text"], "Ева, привет");
-        let output = service.invoke("voice.output_prepare", serde_json::json!({"text":"Добрый день"}), None).unwrap();
+        let output = service
+            .invoke(
+                "voice.output_prepare",
+                serde_json::json!({"text":"Добрый день"}),
+                None,
+            )
+            .unwrap();
         assert_eq!(output["text"], "Добрый день");
-        assert!(service.invoke("voice.input_prepare", serde_json::json!({"text":"  "}), None).is_err());
+        assert!(service
+            .invoke(
+                "voice.input_prepare",
+                serde_json::json!({"text":"  "}),
+                None
+            )
+            .is_err());
     }
 
     #[test]
