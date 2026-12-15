@@ -225,7 +225,7 @@ if (process.argv.includes('--evohime-browser-backend')) {
           waiter.resolve(event)
         }
       }
-      repair?.observe(event)
+      repair?.observe(event, lastShellState?.connection === 'connected', recentCoreEvents)
       broadcast({ kind: 'core-event', event })
       observeAmbientEvent(event.eventType, event.payload)
       notifyWhenHidden(event.eventType)

@@ -184,7 +184,7 @@ pub fn build_snapshot(
 fn map_status(value: &str) -> String {
     match value {
         "OK" => "PASS",
-        "BLOCKED" => "SKIPPED",
+        "BLOCKED" => "FAIL",
         "WARN" => "WARN",
         "FAIL" => "FAIL",
         _ => "SKIPPED",
@@ -248,6 +248,24 @@ mod tests {
         let text = String::from_utf8(bytes).unwrap();
         assert!(text.contains("0 failed health checks, 1 warnings"));
         assert!(text.contains("RESUMABLE"));
+    }
+
+    #[test]
+    fn blocked_checks_are_failed_not_skipped() {
+        let bytes = build_snapshot(
+            br#"{"checks":[{"id":"storage","status":"BLOCKED","summary":"unavailable"},{"id":"pipe","status":"SKIPPED","summary":"not checked"}]}"#,
+            String::new(),
+            String::new(),
+            String::new(),
+            0,
+            0,
+            0,
+        )
+        .unwrap();
+        let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(value["health"][0]["status"], "FAIL");
+        assert_eq!(value["health"][1]["status"], "SKIPPED");
+        assert!(value["issue_draft"].as_str().unwrap().contains("1 failed health checks"));
     }
 
     #[test]

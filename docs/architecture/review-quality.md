@@ -34,6 +34,13 @@ provider SDK или network sink: diagnostics и потенциальная exte
 
 ## Reliability, recovery и diagnostics
 
+Support snapshots distinguish blocked checks from skipped checks, report bounded
+recovery and tool-registry counts, and explicitly label provider metadata checks
+as non-network checks. Repair's bounded persistent failure digest deduplicates
+live internal task failures across reconnects and restart; provider/user failures
+and the repair task itself do not increase the repair threshold. Interrupted
+mutating stages require explicit retry, while read-only CI polling can resume.
+
 Electron main maintains only a bounded diagnostic projection. The additive shell command `shell.exportDiagnostics` opens a native save dialog and writes `evohime-support-bundle-v2` as a local ZIP with manifest, health, runtime, errors, bounded events/logs, issue draft and redaction report. It never reads workspace files, prompts, tool output or credential payloads; a final whole-archive scan fails closed before saving. ZIP entries use deflate when it reduces size and the destination is created with restrictive permissions. Log collection remains bounded to at most four files, 64 KiB from each file, 120 total lines and a 512 KiB v1-compatible shell projection.
 
 The authenticated additive `CreateDiagnosticsSnapshot` command (tag 202) asks

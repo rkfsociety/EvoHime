@@ -1,11 +1,12 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 
 import type { ChatProviderMode, CoreEvent } from '@shared/api'
 import type { RepairEvidenceEntry, RepairPhase, RepairStatus, RepairTestResult } from '@shared/api'
 
 import type { ShellLog } from './diagnostics/logger'
+import { isExternalOrUserFailure } from './diagnostics/support-bundle'
 import { githubApiBase, readCommitState } from './update/commit-status'
 import { resolveGithubToken } from './update/github-token'
 import type { UpdateConfig } from './update/config'
@@ -14,6 +15,13 @@ import { describeFailure, runCommand } from './update/run-command'
 
 const ERROR_THRESHOLD = 3
 const MAX_SUMMARY_CHARS = 240
+const MAX_FAILURE_KEYS = 4096
+const MAX_FAILURE_PATTERNS = 64
+
+type StoredRepairStatus = RepairStatus & {
+  readonly failureKeys?: readonly string[]
+  readonly failurePatterns?: readonly (readonly [string, number])[]
+}
 
 export interface RepairServiceOptions {
   readonly filePath: string
@@ -40,10 +48,21 @@ export class RepairService {
   private current: RepairStatus
   private operation: RepairOperation | null = null
   private readonly errorPatterns = new Map<string, number>()
+  private readonly failureKeys = new Set<string>()
 
   constructor(private readonly options: RepairServiceOptions) {
-    this.current = readStatus(options.filePath)
-    if (['preparing', 'diagnosing', 'committing', 'pushing', 'waiting_ci'].includes(this.current.phase)) {
+    const { failureKeys, failurePatterns, ...status } = readStatus(options.filePath)
+    this.current = status
+    for (const key of Array.isArray(failureKeys) ? failureKeys.slice(-MAX_FAILURE_KEYS) : []) {
+      if (typeof key === 'string' && /^[a-f0-9]{64}$/.test(key)) this.failureKeys.add(key)
+    }
+    for (const entry of Array.isArray(failurePatterns) ? failurePatterns.slice(-MAX_FAILURE_PATTERNS) : []) {
+      if (Array.isArray(entry) && typeof entry[0] === 'string' && Number.isSafeInteger(entry[1]) && entry[1] > 0) {
+        this.errorPatterns.set(entry[0].slice(0, 80), entry[1])
+      }
+    }
+    // An interrupted mutation still needs explicit review; polling CI is read-only.
+    if (['preparing', 'diagnosing', 'committing', 'pushing'].includes(this.current.phase)) {
       this.current = {
         ...this.current,
         phase: 'failed',
@@ -52,7 +71,7 @@ export class RepairService {
         summary: 'Предыдущий repair-run был прерван.',
         updatedAtMs: Date.now()
       }
-      writeStatus(options.filePath, this.current)
+      this.persist()
     }
   }
 
@@ -60,21 +79,35 @@ export class RepairService {
     return this.current
   }
 
-  observe(event: CoreEvent): void {
-    if (event.eventType === 'task.failed') {
-      const summary = extractError(event.payload)
-      const pattern = (summary.split(':').at(0) ?? '').trim().slice(0, 80) || 'unknown'
-      this.errorPatterns.set(pattern, (this.errorPatterns.get(pattern) ?? 0) + 1)
-      const nextCount = this.current.errorCount + 1
-      this.set({
-        errorCount: nextCount,
-        repeatedPatterns: [...this.errorPatterns.values()].filter((count) => count > 1).length,
-        summary,
-        phase: this.isActive() ? this.current.phase : nextCount >= ERROR_THRESHOLD ? 'available' : 'idle'
-      })
+  observe(event: CoreEvent, isLive = true, recentEvents?: readonly CoreEvent[]): void {
+    const isRepairTask = !!this.current.taskId && event.taskId === this.current.taskId
+    if (event.eventType === 'task.failed' && isLive && !isRepairTask &&
+        event.taskId && !isExternalOrUserFailure(event, recentEvents)) {
+      const key = createHash('sha256').update(event.taskId).digest('hex')
+      if (!this.failureKeys.has(key)) {
+        this.failureKeys.add(key)
+        if (this.failureKeys.size > MAX_FAILURE_KEYS) {
+          const oldest = this.failureKeys.values().next().value
+          if (oldest !== undefined) this.failureKeys.delete(oldest)
+        }
+        const summary = extractError(event.payload)
+        const pattern = (summary.split(':').at(0) ?? '').trim().slice(0, 80) || 'unknown'
+        if (!this.errorPatterns.has(pattern) && this.errorPatterns.size >= MAX_FAILURE_PATTERNS) {
+          const oldest = this.errorPatterns.keys().next().value
+          if (oldest !== undefined) this.errorPatterns.delete(oldest)
+        }
+        this.errorPatterns.set(pattern, (this.errorPatterns.get(pattern) ?? 0) + 1)
+        const nextCount = this.current.errorCount + 1
+        const idle = this.current.phase === 'idle' || this.current.phase === 'available'
+        this.set({
+          errorCount: nextCount,
+          repeatedPatterns: [...this.errorPatterns.values()].filter((count) => count > 1).length,
+          ...(idle ? { summary, phase: nextCount >= ERROR_THRESHOLD ? 'available' : 'idle' } : {})
+        })
+      }
     }
 
-    if (!this.current.taskId || event.taskId !== this.current.taskId) return
+    if (!isRepairTask || !this.operation) return
     if (event.eventType === 'task.completed') {
       if (this.operation === 'diagnose') {
         void this.inspectEvidence(extractTests(event.payload))
@@ -99,7 +132,9 @@ export class RepairService {
     if (selection.model.trim().length === 0) {
       return this.fail('Перед repair-run выбери модель для анализа.')
     }
-    const failureSummary = this.current.summary
+    const failureSummary = [...this.errorPatterns.entries()]
+      .sort((a, b) => b[1] - a[1]).slice(0, 8)
+      .map(([pattern, count]) => `${pattern} (${count})`).join('; ') || this.current.summary
     const repairId = randomUUID()
     // The checkout is isolated, so the only branch that can be published by a
     // separately approved push is the configured product branch.
@@ -263,9 +298,13 @@ export class RepairService {
       next.evidence = [...(this.current.evidence ?? []), entry].slice(-64)
     }
     this.current = next
-    writeStatus(this.options.filePath, this.current)
+    this.persist()
     this.options.emit(this.current)
     return this.current
+  }
+
+  private persist(): void {
+    writeStatus(this.options.filePath, { ...this.current, failureKeys: [...this.failureKeys], failurePatterns: [...this.errorPatterns] })
   }
 
   private fail(error: string): RepairStatus {
@@ -278,16 +317,16 @@ function emptyStatus(): RepairStatus {
   return { phase: 'idle', repairId: null, workspacePath: null, baseCommit: null, branch: null, taskId: null, errorCount: 0, repeatedPatterns: 0, summary: 'Ошибок для repair-run пока нет.', diffStat: '', tests: [], commit: null, ciState: 'unknown', error: null, updatedAtMs: 0, provider: null, model: null, evidence: [] }
 }
 
-function readStatus(filePath: string): RepairStatus {
+function readStatus(filePath: string): StoredRepairStatus {
   try {
-    const value = JSON.parse(readFileSync(filePath, 'utf8')) as Partial<RepairStatus>
+    const value = JSON.parse(readFileSync(filePath, 'utf8')) as Partial<StoredRepairStatus>
     return { ...emptyStatus(), ...value }
   } catch {
     return emptyStatus()
   }
 }
 
-function writeStatus(filePath: string, value: RepairStatus): void {
+function writeStatus(filePath: string, value: StoredRepairStatus): void {
   mkdirSync(dirname(filePath), { recursive: true })
   const temporary = `${filePath}.tmp`
   writeFileSync(temporary, JSON.stringify(value), { encoding: 'utf8', mode: 0o600 })
@@ -297,9 +336,20 @@ function writeStatus(filePath: string, value: RepairStatus): void {
 function extractError(payload: string): string {
   try {
     const value = JSON.parse(payload) as Record<string, unknown>
+    const code = diagnosticToken(value.error_code)
+    if (code) {
+      const source = diagnosticToken(value.source) ?? 'core'
+      const operation = diagnosticToken(value.operation) ?? 'task.execute'
+      return `${code}: ${source}/${operation}`.slice(0, MAX_SUMMARY_CHARS)
+    }
     if (typeof value.error === 'string') return value.error.replace(/[\r\n]/g, ' ').slice(0, MAX_SUMMARY_CHARS)
   } catch { /* redacted event may be plain text */ }
   return payload.replace(/[\r\n]/g, ' ').slice(0, MAX_SUMMARY_CHARS) || 'Неизвестная ошибка задачи.'
+}
+
+function diagnosticToken(value: unknown): string | null {
+  if (typeof value !== 'string' || !/^[a-zA-Z0-9_.-]{1,80}$/.test(value) || /secret|token|password|bearer|sk-/i.test(value)) return null
+  return value
 }
 
 function safeError(error: unknown): string {
@@ -330,11 +380,11 @@ function extractTests(payload: string): RepairTestResult[] {
 }
 
 function repairPrompt(summary: string, baseCommit: string): string {
-  return `Пользователь запустил repair-run EvoHime для собственного репозитория. Базовый commit: ${baseCommit}. Найди и исправь причину накопившихся ошибок: ${summary}. Работай только в текущем workspace. Сначала изучи фактические файлы и git status/diff, затем внеси минимальный patch через edit или write, запусти подходящие тесты и git diff --check. Не выполняй git_commit, git_push, удаление веток, изменение GitHub Actions, policy, updater, supervisor, receipt-кода или секретных файлов: commit и push будут отдельными действиями пользователя. Не объявляй успех без фактического результата тестов.`
+  return `Пользователь запустил repair-run EvoHime для собственного репозитория. Базовый commit: ${baseCommit}. Найди и исправь причину накопившихся ошибок: ${summary}. Работай только в текущем workspace. Сначала изучи фактические файлы и git status/diff, затем внеси минимальный patch через edit или write, следуй AGENTS.md, выполни разрешённые некомпилирующие проверки и git diff --check; сборку и тесты выполняет CI после отдельного подтверждения push. Не выполняй git_commit, git_push, удаление веток, изменение GitHub Actions, policy, updater, supervisor, receipt-кода или секретных файлов: commit и push будут отдельными действиями пользователя. Не объявляй тесты успешными без фактического результата CI.`
 }
 
 function commitPrompt(branch: string): string {
-  return `Пользователь подтвердил commit repair-run в ветке ${branch}. Проверь git_status и git_diff, убедись, что изменены только относящиеся к ошибке файлы, запусти обязательные targeted checks и git diff --check. Затем выполни git_commit с task-only сообщением. Не выполняй git_push и не меняй release/security policy.`
+  return `Пользователь подтвердил commit repair-run в ветке ${branch}. Проверь git_status и git_diff, убедись, что изменены только относящиеся к ошибке файлы, выполни разрешённые AGENTS.md некомпилирующие проверки и git diff --check. Затем выполни git_commit с task-only сообщением. Не выполняй git_push и не меняй release/security policy.`
 }
 
 function pushPrompt(): string {

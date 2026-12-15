@@ -6,10 +6,12 @@ import { describe, expect, it } from 'vitest'
 
 import { RepairService, type RepairServiceOptions } from '../src/main/repair-service'
 
+let eventSequence = 0
 function event(error: string) {
+  const sequenceId = ++eventSequence
   return {
-    sequenceId: 1,
-    taskId: 'task-1',
+    sequenceId,
+    taskId: `task-${sequenceId}`,
     eventType: 'task.failed',
     payload: JSON.stringify({ error }),
     executionEvent: null
@@ -76,6 +78,47 @@ describe('RepairService', () => {
       const reopened = makeService(directory)
       expect(reopened.status.errorCount).toBe(3)
       expect(reopened.status.phase).toBe('available')
+    } finally {
+      rmSync(directory, { recursive: true, force: true })
+    }
+  })
+
+  it('не считает повторную доставку, replay и ошибки провайдера новыми сбоями', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'evohime-repair-'))
+    try {
+      const service = makeService(directory)
+      const failed = { ...event('ignored'), payload: JSON.stringify({ error_code: 'task_failed', source: 'core', operation: 'task.execute' }) }
+      service.observe(failed)
+      service.observe({ ...failed, sequenceId: failed.sequenceId + 100 })
+      service.observe(event('historical'), false)
+      service.observe({ ...event('provider'), payload: JSON.stringify({ error_code: 'provider_unavailable' }) })
+      expect(service.status.errorCount).toBe(1)
+      expect(service.status.summary).toBe('task_failed: core/task.execute')
+      const reopened = makeService(directory)
+      reopened.observe(failed)
+      expect(reopened.status.errorCount).toBe(1)
+      reopened.observe({ ...event('second'), payload: failed.payload })
+      expect(reopened.status.repeatedPatterns).toBe(1)
+    } finally {
+      rmSync(directory, { recursive: true, force: true })
+    }
+  })
+
+  it('сохраняет ожидание CI после перезапуска без повторного push', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'evohime-repair-'))
+    try {
+      const service = makeService(directory)
+      service.observe(event('failure'))
+      const file = join(directory, 'repair.json')
+      const state = JSON.parse(readFileSync(file, 'utf8'))
+      state.phase = 'waiting_ci'
+      state.ciState = 'pending'
+      writeFileSync(file, JSON.stringify(state))
+      const reopened = makeService(directory)
+      expect(reopened.status.phase).toBe('waiting_ci')
+      expect(reopened.status.ciState).toBe('pending')
+      reopened.observe(event('unrelated failure'))
+      expect(reopened.status.phase).toBe('waiting_ci')
     } finally {
       rmSync(directory, { recursive: true, force: true })
     }

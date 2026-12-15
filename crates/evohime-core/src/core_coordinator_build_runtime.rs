@@ -18,13 +18,18 @@ pub(super) async fn handle(state: Arc<Mutex<CoordinatorState>>, command: CoreCom
             let journal = state.lock().await.journal.clone();
             let result = async {
                     let started = std::time::Instant::now();
-                    let (schema_version, recovery_state) = match &journal {
+                    let (schema_version, recovery) = match &journal {
                         Some(journal) => {
                             let (_, version) = journal.storage_snapshot().await.map_err(|e| e.to_string())?;
                             let recovery = journal.recovery_probe().await.map_err(|e| e.to_string())?;
-                            (version, recovery.state)
+                            (version, recovery)
                         }
-                        None => (0, "NOT_CONFIGURED".to_owned()),
+                        None => (0, crate::doctor::RecoveryProbe {
+                            state: "NOT_CONFIGURED".into(),
+                            unknown_effects: 0,
+                            lease_expired: false,
+                            resumable_runs: 0,
+                        }),
                     };
                     let tools_ok = tools.registered_tools >= tools.expected_tools
                         && tools.unavailable_tools.is_empty()
@@ -35,10 +40,10 @@ pub(super) async fn handle(state: Arc<Mutex<CoordinatorState>>, command: CoreCom
                         "checks": [
                             {"id":"storage", "status": if schema_version > 0 { "OK" } else { "BLOCKED" }, "summary":"Хранилище и схема доступны", "action":"Действий не требуется"},
                             {"id":"pipe", "status": if protocol_major == Some(expected_protocol_major) { "OK" } else { "BLOCKED" }, "summary":"Core pipe доступен", "action":"Проверь версии UI и Core"},
-                            {"id":"provider", "status": if provider.configured && provider.metadata_valid { "OK" } else { "WARN" }, "summary":"Состояние провайдера проверено", "action":"Проверь настройки провайдера"},
-                            {"id":"recovery", "status": if recovery_state == "CLEAN" { "OK" } else { "WARN" }, "summary": &format!("Состояние recovery: {recovery_state}"), "action":"Проверь recovery state"},
+                            {"id":"provider", "status": if provider.configured && provider.metadata_valid { "OK" } else { "WARN" }, "summary":format!("Метаданные провайдера: configured={}, metadata_valid={}; сетевой запрос не выполнялся", provider.configured, provider.metadata_valid), "action":"Проверь настройки и доступность выбранной модели"},
+                            {"id":"recovery", "status": if recovery.state == "CLEAN" { "OK" } else { "WARN" }, "summary": format!("Recovery: {}; unknown_effects={}; lease_expired={}; resumable_runs={}", recovery.state, recovery.unknown_effects, recovery.lease_expired, recovery.resumable_runs), "action":"Проверь неизвестные эффекты и lease; не повторяй непроверенные операции"},
                             {"id":"permissions", "status": if approval_required { "WARN" } else { "OK" }, "summary":"Политика разрешений проверена", "action":"Подтверди требуемое разрешение явно"},
-                            {"id":"tools", "status": if tools_ok { "OK" } else { "WARN" }, "summary":"Каталог tools проверен", "action":"Проверь регистрацию и доступность tools"}
+                            {"id":"tools", "status": if tools_ok { "OK" } else { "WARN" }, "summary":format!("Tools: registered={}/{}; available={}; degraded={}; unavailable={}; missing_dependencies={}; manifest_issues={}", tools.registered_tools, tools.expected_tools, tools.available_tools, tools.degraded_tools, tools.unavailable_tools.len(), tools.missing_dependencies.len(), tools.manifest_issues.len()), "action":"Открой Doctor для имён недоступных tools и зависимостей"}
                         ]
                     });
                     let doctor_json = serde_json::to_vec(&doctor).map_err(|e| e.to_string())?;

@@ -76,7 +76,8 @@ function parseRecord(payload: string | undefined): Record<string, unknown> | nul
   }
 }
 
-function isExternalOrUserFailure(
+/** Classifies expected external/provider and user failures without exposing raw payloads. */
+export function isExternalOrUserFailure(
   event: { readonly taskId: string; readonly payload?: string },
   recentEvents?: readonly { readonly eventType: string; readonly taskId: string; readonly payload?: string }[]
 ): boolean {
