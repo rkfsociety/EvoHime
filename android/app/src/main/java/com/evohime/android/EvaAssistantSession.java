@@ -1,10 +1,16 @@
 package com.evohime.android;
 
 import android.Manifest;
+import android.animation.ValueAnimator;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.RadialGradient;
+import android.graphics.Shader;
+import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
 import android.service.voice.VoiceInteractionSession;
@@ -13,88 +19,191 @@ import android.speech.RecognizerIntent;
 import android.speech.SpeechRecognizer;
 import android.view.Gravity;
 import android.view.View;
+import android.view.Window;
+import android.view.WindowManager;
 import android.widget.Button;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import java.util.ArrayList;
 import java.util.Locale;
 
-/**
- * Small, permission-gated overlay. Recognition is delegated to the installed
- * system recognition service; all model/tool requests remain in MainActivity
- * and its existing NativeBridge/Core queue.
- */
+/** Transient, frosted assistant sheet. All model requests still go through Core. */
 final class EvaAssistantSession extends VoiceInteractionSession implements RecognitionListener {
+    private static final int CYAN = Color.rgb(80, 218, 255);
+    private static final int VIOLET = Color.rgb(173, 130, 255);
     private final Context context;
     private SpeechRecognizer recognizer;
     private TextView status;
+    private VoiceOrb orb;
+    private Button listenButton;
+    private View card;
     private boolean listening;
+    private boolean visible;
 
     EvaAssistantSession(Context context) {
         super(context);
         this.context = context;
     }
 
-    private int dp(int value) {
+    private int dp(float value) {
         return Math.round(context.getResources().getDisplayMetrics().density * value);
     }
 
-    private void updateStatus(String value) {
-        if (status != null) status.setText(value);
+    private GradientDrawable glass(int radius, int stroke, int from, int to) {
+        GradientDrawable shape = new GradientDrawable(
+            GradientDrawable.Orientation.TL_BR, new int[]{from, to});
+        shape.setCornerRadius(dp(radius));
+        shape.setStroke(dp(1), stroke);
+        return shape;
+    }
+
+    @Override public void onCreate() {
+        super.onCreate();
+        Window window = getWindow().getWindow();
+        if (window != null) {
+            window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            window.setDimAmount(0.18f);
+            window.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+            window.setGravity(Gravity.BOTTOM);
+            window.setLayout(WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.WRAP_CONTENT);
+            window.setNavigationBarColor(Color.TRANSPARENT);
+        }
     }
 
     @Override public View onCreateContentView() {
-        LinearLayout root = new LinearLayout(context);
-        root.setOrientation(LinearLayout.VERTICAL);
-        root.setPadding(dp(20), dp(18), dp(20), dp(18));
-        GradientDrawable background = new GradientDrawable(
-            GradientDrawable.Orientation.TL_BR,
-            new int[]{0xff22374b, 0xff28253e}
-        );
-        background.setCornerRadius(dp(24));
-        root.setBackground(background);
-        TextView heading = new TextView(context);
-        heading.setText("Ева · голосовой помощник");
-        heading.setTextSize(20);
-        heading.setTextColor(Color.WHITE);
-        root.addView(heading);
+        FrameLayout root = new FrameLayout(context);
+        root.setBackgroundColor(Color.TRANSPARENT);
+        root.setPadding(dp(12), dp(10), dp(12), dp(16));
+
+        LinearLayout sheet = new LinearLayout(context);
+        sheet.setOrientation(LinearLayout.VERTICAL);
+        sheet.setGravity(Gravity.CENTER_HORIZONTAL);
+        sheet.setPadding(dp(22), dp(12), dp(22), dp(18));
+        sheet.setBackground(glass(32, 0x7796dafa, 0xde182d48, 0xe91c1c38));
+        sheet.setElevation(dp(18));
+        sheet.setClipToPadding(false);
+        card = sheet;
+        root.addView(sheet, new FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT));
+
+        View handle = new View(context);
+        handle.setBackground(glass(10, Color.TRANSPARENT, 0x88afc6db, 0x66afc6db));
+        LinearLayout.LayoutParams handleParams = new LinearLayout.LayoutParams(dp(42), dp(4));
+        handleParams.bottomMargin = dp(15);
+        sheet.addView(handle, handleParams);
+
+        TextView title = new TextView(context);
+        title.setText("Ева");
+        title.setGravity(Gravity.CENTER);
+        title.setTextColor(Color.WHITE);
+        title.setTextSize(22);
+        title.setTypeface(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD);
+        sheet.addView(title);
+
+        TextView subtitle = new TextView(context);
+        subtitle.setText("Голосовой помощник");
+        subtitle.setGravity(Gravity.CENTER);
+        subtitle.setTextColor(0xffb7c8e7);
+        subtitle.setTextSize(13);
+        LinearLayout.LayoutParams subParams = new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        subParams.topMargin = dp(3);
+        sheet.addView(subtitle, subParams);
+
+        orb = new VoiceOrb(context);
+        LinearLayout.LayoutParams orbParams = new LinearLayout.LayoutParams(dp(196), dp(176));
+        orbParams.topMargin = dp(5);
+        sheet.addView(orb, orbParams);
+        orb.setOnClickListener(v -> beginListening());
+        orb.setContentDescription("Начать распознавание речи");
+
         status = new TextView(context);
         status.setText("Готова слушать");
-        status.setTextColor(0xffcbd9ed);
+        status.setTextColor(0xffd5e7ff);
         status.setTextSize(15);
-        status.setPadding(0, dp(12), 0, dp(14));
-        root.addView(status);
+        status.setGravity(Gravity.CENTER);
+        status.setMaxLines(3);
+        LinearLayout.LayoutParams statusParams = new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        statusParams.topMargin = dp(1);
+        statusParams.bottomMargin = dp(18);
+        sheet.addView(status, statusParams);
+
         LinearLayout actions = new LinearLayout(context);
         actions.setGravity(Gravity.CENTER_VERTICAL);
-        Button listen = new Button(context);
-        listen.setText("Слушать");
-        listen.setOnClickListener(v -> beginListening());
-        actions.addView(listen, new LinearLayout.LayoutParams(0, dp(52), 1));
-        Button open = new Button(context);
-        open.setText("Открыть Еву");
-        open.setOnClickListener(v -> openEva(""));
-        actions.addView(open, new LinearLayout.LayoutParams(0, dp(52), 1));
-        root.addView(actions);
-        Button close = new Button(context);
-        close.setText("Закрыть");
+        sheet.addView(actions, new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, dp(52)));
+        listenButton = action("Слушать", 0xbb175875, 0xbb394777);
+        listenButton.setOnClickListener(v -> beginListening());
+        LinearLayout.LayoutParams half = new LinearLayout.LayoutParams(0, dp(52), 1f);
+        half.rightMargin = dp(6);
+        actions.addView(listenButton, half);
+
+        Button openButton = action("Открыть Еву", 0xaa49386e, 0xbb503c7d);
+        openButton.setOnClickListener(v -> openEva(""));
+        LinearLayout.LayoutParams otherHalf = new LinearLayout.LayoutParams(0, dp(52), 1f);
+        otherHalf.leftMargin = dp(6);
+        actions.addView(openButton, otherHalf);
+
+        Button close = action("Закрыть", 0x55495c80, 0x55524b80);
         close.setOnClickListener(v -> finish());
-        root.addView(close);
+        LinearLayout.LayoutParams closeParams = new LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT, dp(46));
+        closeParams.topMargin = dp(10);
+        sheet.addView(close, closeParams);
         return root;
+    }
+
+    private Button action(String text, int from, int to) {
+        Button button = new Button(context);
+        button.setText(text);
+        button.setTextSize(14);
+        button.setTextColor(Color.WHITE);
+        button.setAllCaps(false);
+        button.setBackground(glass(18, 0x667db1ea, from, to));
+        button.setStateListAnimator(null);
+        return button;
+    }
+
+    private void updateStatus(String value) {
+        if (status != null) {
+            status.animate().cancel();
+            status.setAlpha(0.65f);
+            status.setText(value);
+            status.animate().alpha(1f).setDuration(220).start();
+        }
     }
 
     @Override public void onShow(Bundle args, int flags) {
         super.onShow(args, flags);
+        visible = true;
+        Window window = getWindow().getWindow();
+        if (window != null) {
+            window.setGravity(Gravity.BOTTOM);
+            window.setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+            window.setLayout(WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.WRAP_CONTENT);
+        }
+        if (card != null) {
+            card.setAlpha(0f);
+            card.setTranslationY(dp(48));
+            card.animate().alpha(1f).translationY(0f).setDuration(340).start();
+        }
+        if (orb != null) orb.start();
         beginListening();
     }
 
     private void beginListening() {
-        if (listening) return;
-        if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            updateStatus("Разрешите микрофон в настройках Евы.");
+        if (!visible || listening) return;
+        if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO)
+                != PackageManager.PERMISSION_GRANTED) {
+            updateStatus("Разрешите микрофон в настройках Евы");
             return;
         }
         if (!SpeechRecognizer.isRecognitionAvailable(context)) {
-            updateStatus("На устройстве нет доступной службы распознавания речи.");
+            updateStatus("Служба распознавания речи недоступна");
             return;
         }
         disposeRecognizer();
@@ -102,20 +211,25 @@ final class EvaAssistantSession extends VoiceInteractionSession implements Recog
             recognizer = SpeechRecognizer.createSpeechRecognizer(context);
             recognizer.setRecognitionListener(this);
             Intent request = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
-            request.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+            request.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
             request.putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag());
             request.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
             listening = true;
-            updateStatus("Слушаю…");
+            if (orb != null) orb.setListening(true);
+            if (listenButton != null) listenButton.setText("Слушаю…");
+            updateStatus("Говорите, я слушаю");
             recognizer.startListening(request);
-        } catch (RuntimeException e) {
+        } catch (RuntimeException error) {
             disposeRecognizer();
-            updateStatus("Не удалось запустить распознавание речи.");
+            updateStatus("Не удалось включить микрофон");
         }
     }
 
     private void disposeRecognizer() {
         listening = false;
+        if (orb != null) orb.setListening(false);
+        if (listenButton != null) listenButton.setText("Слушать");
         if (recognizer != null) {
             recognizer.cancel();
             recognizer.destroy();
@@ -126,37 +240,52 @@ final class EvaAssistantSession extends VoiceInteractionSession implements Recog
     private void openEva(String spokenText) {
         disposeRecognizer();
         Intent intent = new Intent(context, MainActivity.class);
-        intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+            | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
         if (!spokenText.isEmpty()) {
             intent.setAction(AssistantPrompt.ACTION);
             intent.putExtra(AssistantPrompt.EXTRA_TEXT, spokenText);
         }
         try {
-            startVoiceActivity(intent);
+            // MainActivity is a regular app activity, not a VoiceInteractor client.
+            startAssistantActivity(intent);
             finish();
-        } catch (RuntimeException e) {
-            updateStatus("Не удалось открыть Еву. Запустите приложение вручную.");
+        } catch (RuntimeException primary) {
+            try {
+                context.startActivity(intent);
+                finish();
+            } catch (RuntimeException fallback) {
+                updateStatus("Не удалось открыть Еву. Попробуйте ещё раз.");
+            }
         }
     }
 
     @Override public void onHide() {
+        visible = false;
         disposeRecognizer();
+        if (orb != null) orb.stop();
+        if (card != null) card.animate().cancel();
         super.onHide();
     }
 
     @Override public void onDestroy() {
+        visible = false;
         disposeRecognizer();
+        if (orb != null) orb.stop();
+        if (card != null) card.animate().cancel();
         super.onDestroy();
     }
 
-    @Override public void onReadyForSpeech(Bundle params) { updateStatus("Говорите…"); }
-    @Override public void onBeginningOfSpeech() { updateStatus("Распознаю речь…"); }
-    @Override public void onRmsChanged(float rmsdB) {}
+    @Override public void onReadyForSpeech(Bundle params) { updateStatus("Говорите, я слушаю"); }
+    @Override public void onBeginningOfSpeech() { updateStatus("Слышу вас…"); }
+    @Override public void onRmsChanged(float rmsdB) {
+        if (orb != null) orb.setLevel(Math.max(0f, Math.min(1f, (rmsdB + 2f) / 12f)));
+    }
     @Override public void onBufferReceived(byte[] buffer) {}
-    @Override public void onEndOfSpeech() { updateStatus("Обрабатываю речь…"); }
+    @Override public void onEndOfSpeech() { updateStatus("Обрабатываю запрос…"); }
     @Override public void onError(int error) {
         disposeRecognizer();
-        updateStatus("Речь не распознана. Нажмите «Слушать» для повтора.");
+        updateStatus("Не расслышала. Нажмите «Слушать»");
     }
     @Override public void onResults(Bundle results) {
         ArrayList<String> alternatives = results == null ? null :
@@ -165,7 +294,7 @@ final class EvaAssistantSession extends VoiceInteractionSession implements Recog
             alternatives == null || alternatives.isEmpty() ? "" : alternatives.get(0));
         if (prompt.isEmpty()) {
             disposeRecognizer();
-            updateStatus("Не удалось распознать запрос. Попробуйте ещё раз.");
+            updateStatus("Повторите запрос, пожалуйста");
         } else {
             openEva(prompt);
         }
@@ -179,4 +308,90 @@ final class EvaAssistantSession extends VoiceInteractionSession implements Recog
         }
     }
     @Override public void onEvent(int eventType, Bundle params) {}
+
+    /** Lightweight animated voice indicator; no drawable assets or GIF playback. */
+    private static final class VoiceOrb extends View {
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private final ValueAnimator pulse = ValueAnimator.ofFloat(0f, 1f);
+        private float phase;
+        private float level;
+        private boolean active;
+        private final int cyan = CYAN;
+        private final int violet = VIOLET;
+
+        VoiceOrb(Context context) {
+            super(context);
+            pulse.setDuration(1900);
+            pulse.setRepeatCount(ValueAnimator.INFINITE);
+            pulse.setRepeatMode(ValueAnimator.RESTART);
+            pulse.addUpdateListener(animator -> {
+                phase = (float) animator.getAnimatedValue();
+                invalidate();
+            });
+        }
+
+        void start() { if (!pulse.isStarted()) pulse.start(); }
+        void stop() { pulse.cancel(); }
+        void setListening(boolean value) { active = value; invalidate(); }
+        void setLevel(float value) { level = level * 0.62f + value * 0.38f; invalidate(); }
+
+        @Override protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            float density = getResources().getDisplayMetrics().density;
+            float cx = getWidth() / 2f;
+            float cy = getHeight() * 0.47f;
+            float r = Math.min(getWidth() * 0.29f, 55f * density);
+            float breathe = (float) Math.sin(phase * 2f * Math.PI);
+            float radius = r * (1f + 0.035f * breathe + (active ? level * 0.06f : 0f));
+
+            for (int i = 3; i >= 1; i--) {
+                paint.setShader(null);
+                paint.setStyle(Paint.Style.STROKE);
+                paint.setStrokeWidth(1.2f * density);
+                paint.setColor(Color.argb((int) (44 * (1f - phase)), 94, 204, 255));
+                canvas.drawCircle(cx, cy, radius + (10f + i * 12f + phase * 14f) * density, paint);
+            }
+            paint.setStyle(Paint.Style.FILL);
+            paint.setShader(new RadialGradient(cx - radius * 0.33f, cy - radius * 0.36f,
+                radius * 1.65f, new int[]{0xcc54d8ff, 0xa53e66b4, 0xbb7650a8},
+                null, Shader.TileMode.CLAMP));
+            canvas.drawCircle(cx, cy, radius, paint);
+            paint.setShader(null);
+            paint.setColor(0x99a8edff);
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(2f * density);
+            canvas.drawCircle(cx, cy, radius - density, paint);
+            paint.setStyle(Paint.Style.FILL);
+
+            paint.setColor(Color.WHITE);
+            paint.setStrokeWidth(3.2f * density);
+            paint.setStrokeCap(Paint.Cap.ROUND);
+            paint.setStyle(Paint.Style.STROKE);
+            android.graphics.RectF capsule = new android.graphics.RectF(
+                cx - 9f * density, cy - 20f * density,
+                cx + 9f * density, cy + 10f * density);
+            canvas.drawRoundRect(capsule, 9f * density, 9f * density, paint);
+            canvas.drawArc(cx - 17f * density, cy - 7f * density,
+                cx + 17f * density, cy + 19f * density, 0f, 180f, false, paint);
+            canvas.drawLine(cx, cy + 19f * density, cx, cy + 28f * density, paint);
+            canvas.drawLine(cx - 10f * density, cy + 28f * density,
+                cx + 10f * density, cy + 28f * density, paint);
+            paint.setStyle(Paint.Style.FILL);
+
+            float waveformY = getHeight() - 13f * density;
+            float startX = cx - 63f * density;
+            for (int i = 0; i < 21; i++) {
+                float normalized = Math.abs(i - 10) / 10f;
+                float motion = Math.abs((float) Math.sin(phase * 2f * Math.PI + i * 0.55f));
+                float height = (3f + (1f - normalized) * (4f + 13f *
+                    (active ? Math.max(0.25f, level) : 0.18f) * motion)) * density;
+                paint.setColor(i < 11 ? cyan : violet);
+                paint.setAlpha(105 + (int) (85 * (1f - normalized)));
+                canvas.drawRoundRect(startX + i * 6.3f * density, waveformY - height,
+                    startX + (i * 6.3f + 3.2f) * density, waveformY + height,
+                    2f * density, 2f * density, paint);
+            }
+            paint.setAlpha(255);
+        }
+    }
 }
