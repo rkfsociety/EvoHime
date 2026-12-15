@@ -302,6 +302,11 @@ public final class MainActivity extends Activity {
         intent.removeExtra(AssistantPrompt.EXTRA_TEXT);
         intent.setAction(Intent.ACTION_MAIN);
         if(prompt.isEmpty())return;
+        try{
+            String normalized=NativeBridge.voiceRequest("voice.input_prepare",prompt);
+            if(normalized==null||!normalized.startsWith("OK\\n"))return;
+            prompt=normalized.substring(3);
+        }catch(Exception|LinkageError e){return;}
         if(!sendQueue.isEmpty()||githubReview||githubAccountBusy){
             Toast.makeText(this,"Сначала завершите текущую очередь. Голосовой запрос не отправлен.",Toast.LENGTH_LONG).show();
             return;
@@ -314,8 +319,11 @@ public final class MainActivity extends Activity {
         showSelectedChat();
     }
     private void speakAssistantReply(String answer){
-        String text=answer.length()>2500?answer.substring(0,2500):answer;
-        if(text.trim().isEmpty())return;
+        String prepared;
+        try{prepared=NativeBridge.voiceRequest("voice.output_prepare",answer);}
+        catch(Exception|LinkageError e){return;}
+        if(prepared==null||!prepared.startsWith("OK\\n"))return;
+        String text=prepared.substring(3);
         pendingSpokenReply=text;
         if(assistantTts==null){
             try{

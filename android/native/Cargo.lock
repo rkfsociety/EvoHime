@@ -501,6 +501,7 @@ dependencies = [
  "evohime-hive",
  "evohime-local-storage",
  "evohime-model-gateway",
+ "evohime-media-voice",
  "evohime-research",
  "evohime-tool-runtime",
  "evohime-tools-workspace",
@@ -705,6 +706,22 @@ dependencies = [
  "sha2",
  "thiserror 2.0.21",
  "uuid",
+]
+
+[[package]]
+name = "evohime-media-voice"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "evohime-model-gateway",
+ "evohime-service-contract",
+ "hex",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.21",
+ "tokio",
+ "windows",
 ]
 
 [[package]]

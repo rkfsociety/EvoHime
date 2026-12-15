@@ -14,6 +14,8 @@ pub mod optional_voice_output_adapter;
 pub mod vision_contract;
 /// Deterministic parser for wake-word voice commands.
 pub mod voice_command;
+/// Portable spoken-text preparation shared by desktop and mobile adapters.
+pub mod voice_session;
 /// Voice input dictation profile contract and validation.
 pub mod voice_input_dictation;
 
@@ -102,6 +104,28 @@ impl ServiceHandler for MediaVoiceService {
                     description: "Checks voice dictation profile availability.".to_owned(),
                     input_schema: serde_json::json!({ "type": "object" }),
                     required_permissions: vec!["voice.input".to_owned()],
+                    supports_streaming: false,
+                },
+                ServiceCapabilityDescriptor {
+                    name: "voice.input_prepare".to_owned(),
+                    description: "Validates an explicit spoken utterance for the common agent path.".to_owned(),
+                    input_schema: serde_json::json!({
+                        "type": "object",
+                        "required": ["text"],
+                        "properties": {"text": {"type": "string", "maxLength": 16000}}
+                    }),
+                    required_permissions: vec!["voice.input".to_owned()],
+                    supports_streaming: false,
+                },
+                ServiceCapabilityDescriptor {
+                    name: "voice.output_prepare".to_owned(),
+                    description: "Prepares a bounded response for a platform TTS adapter.".to_owned(),
+                    input_schema: serde_json::json!({
+                        "type": "object",
+                        "required": ["text"],
+                        "properties": {"text": {"type": "string", "maxLength": 16000}}
+                    }),
+                    required_permissions: vec!["voice.output".to_owned()],
                     supports_streaming: false,
                 },
                 ServiceCapabilityDescriptor {
@@ -252,6 +276,20 @@ impl ServiceHandler for MediaVoiceService {
                     "status": "accepted"
                 }))
             }
+            "voice.input_prepare" => {
+                let text = payload.get("text").and_then(|v| v.as_str())
+                    .ok_or_else(|| ServiceContractError::invalid_input("text must be a string"))?;
+                let prepared = voice_session::prepare_input(text)
+                    .map_err(|e| ServiceContractError::invalid_input(e.to_string()))?;
+                Ok(serde_json::json!({"text":prepared,"source":"platform_recognizer"}))
+            }
+            "voice.output_prepare" => {
+                let text = payload.get("text").and_then(|v| v.as_str())
+                    .ok_or_else(|| ServiceContractError::invalid_input("text must be a string"))?;
+                let prepared = voice_session::prepare_output(text)
+                    .map_err(|e| ServiceContractError::invalid_input(e.to_string()))?;
+                Ok(serde_json::json!({"text":prepared,"output":"platform_tts"}))
+            }
             "voice.command_parse" => {
                 let text = payload
                     .get("text")
@@ -361,6 +399,16 @@ mod tests {
             }
             other => panic!("unexpected response: {other:?}"),
         }
+    }
+
+    #[test]
+    fn portable_voice_contract_is_invoked_with_permissions() {
+        let service = MediaVoiceService::new();
+        let input = service.invoke("voice.input_prepare", serde_json::json!({"text":"  Ева, привет  "}), None).unwrap();
+        assert_eq!(input["text"], "Ева, привет");
+        let output = service.invoke("voice.output_prepare", serde_json::json!({"text":"Добрый день"}), None).unwrap();
+        assert_eq!(output["text"], "Добрый день");
+        assert!(service.invoke("voice.input_prepare", serde_json::json!({"text":"  "}), None).is_err());
     }
 
     #[test]

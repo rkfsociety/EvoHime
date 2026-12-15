@@ -25,6 +25,7 @@ fn linked_registry()->Result<evohime_core::module_registry::ModuleRegistry,Strin
     if let Some(registry)=slot.as_ref(){return Ok(registry.clone());}
     let registry=evohime_core::module_registry::ModuleRegistry::linked_portable().map_err(|_|"Portable modules unavailable")?;
     registry.register_linked(evohime_research::ResearchService::new()).map_err(|_|"Research module unavailable")?;
+    registry.register_linked(evohime_media_voice::MediaVoiceService::new()).map_err(|_|"Media voice module unavailable")?;
     registry.register_linked(evohime_tools_workspace::ToolsWorkspaceService::new()).map_err(|_|"Workspace module unavailable")?;
     *slot=Some(registry.clone());
     Ok(registry)
@@ -313,9 +314,56 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_stop(
     env.new_string(report).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut())
 }
 
+/// Dispatches a bounded voice text turn through the same module contract as desktop Core.
+#[no_mangle]
+pub extern "system" fn Java_com_evohime_android_NativeBridge_voiceRequest(
+    mut env: JNIEnv, _class: JClass, capability: JString, text: JString,
+) -> jstring {
+    let response = (|| -> Result<String, String> {
+        let capability: String = env.get_string(&capability).map_err(|_| "JNI voice capability error")?.into();
+        let text: String = env.get_string(&text).map_err(|_| "JNI voice text error")?.into();
+        let required = match capability.as_str() {
+            "voice.input_prepare" => "voice.input",
+            "voice.output_prepare" => "voice.output",
+            _ => return Err("Unsupported voice capability".into()),
+        };
+        if text.len() > 64_000 { return Err("Voice text too large".into()); }
+        let registry=linked_registry()?;
+        let rt=tokio::runtime::Builder::new_current_thread().enable_all().build()
+            .map_err(|_| "Voice runtime unavailable")?;
+        let result=rt.block_on(registry.invoke(
+            uuid::Uuid::new_v4().to_string(), &capability,
+            serde_json::json!({"text":text}), None,
+            |permissions| if permissions.len()==1 && permissions[0]==required {
+                Ok(())
+            } else { Err("Voice permission denied".into()) },
+        )).map_err(|_| "Voice request rejected")?;
+        let spoken=result["text"].as_str().ok_or("Invalid voice module reply")?;
+        Ok(format!("OK\n{spoken}"))
+    })();
+    let value=response.unwrap_or_else(|e|format!("ERR\n{e}"));
+    env.new_string(value).map(|s|s.into_raw()).unwrap_or(std::ptr::null_mut())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn shared_voice_module_is_registered_and_enforces_permissions() {
+        let registry = linked_registry().unwrap();
+        let runtime=tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        runtime.block_on(async {
+            let result=registry.invoke(
+                "test-voice", "voice.input_prepare", serde_json::json!({"text":"  Ева  "}),
+                None, |permissions| if permissions.len()==1 && permissions[0]=="voice.input" {Ok(())} else {Err("denied".into())},
+            ).await.unwrap();
+            assert_eq!(result["text"], "Ева");
+            assert!(registry.invoke(
+                "test-voice-denied", "voice.output_prepare", serde_json::json!({"text":"привет"}),
+                None, |_| Err("denied".into()),
+            ).await.is_err());
+        });
+    }
     #[test]
     fn mobile_routes_use_canonical_profiles_and_reject_custom_urls() {
         let runtime=tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
