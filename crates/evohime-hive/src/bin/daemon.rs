@@ -932,6 +932,32 @@ impl HiveJournalProvider for RealIpcJournalProvider {
         })
     }
 
+    fn active_hive_gateway_config(&self) -> BoxFuture<'_, Option<ModelGatewayConfig>> {
+        Box::pin(async move {
+            let response = self.client.get_hive_model_usage(generated::GetHiveModelUsageCommand {
+                schema_version: 1,
+                request_id: uuid::Uuid::new_v4().to_string(),
+                operation: "hive_routes".into(),
+                provider: String::new(),
+                model: String::new(),
+                route_scope: String::new(),
+                start_ms: 0,
+                now_ms: 0,
+                minute_window_ms: 0,
+                hour_window_ms: 0,
+                day_window_ms: 0,
+            }).await;
+            let config = response.ok()
+                .and_then(|value| value.get("config").cloned())
+                .and_then(|value| serde_json::from_value::<ModelGatewayConfig>(value).ok());
+            // Fail closed on Core/IPC errors, never back to stale daemon credentials.
+            Some(config.unwrap_or_else(|| ModelGatewayConfig {
+                default_route: "hive".into(),
+                routes: std::collections::HashMap::new(),
+            }))
+        })
+    }
+
     fn save_hive_settings_json<'a>(
         &'a self,
         settings: &'a serde_json::Value,
@@ -2559,43 +2585,12 @@ async fn build_hive_state_snapshot_in_daemon(
     };
     let projections = evohime_hive::observation::replay_hive_projections(journal).await;
     let roles = evohime_hive::observation::persistent_agent_roles(journal).await;
-    let mut adjusted_config = gateway_config.cloned();
-    if let Some(config) = adjusted_config.as_mut() {
-        config.apply_hive_route_overrides(
-            settings.hive_provider_profile.as_deref(),
-            settings.hive_model.as_deref(),
-        );
-        config.apply_hive_fallback_route_overrides(
-            settings.hive_fallback_provider_profile.as_deref(),
-            settings.hive_fallback_model.as_deref(),
-        );
-        config.apply_hive_route_limits_with_schedule(
-            "hive",
-            settings.hive_provider_limits,
-            settings.hive_daily_token_quota,
-            settings.primary_reset_schedule(),
-        );
-        config.apply_hive_route_limits_with_schedule(
-            "hive_fallback",
-            settings.hive_fallback_provider_limits,
-            settings.hive_fallback_daily_token_quota,
-            settings.fallback_reset_schedule(),
-        );
-        config.apply_hive_route_model_weights(
-            "hive",
-            settings
-                .active_model_token_weights(false)
-                .into_iter()
-                .map(|(m, w)| (m, w.token_multiplier, w.cache_token_multiplier)),
-        );
-        config.apply_hive_route_model_weights(
-            "hive_fallback",
-            settings
-                .active_model_token_weights(true)
-                .into_iter()
-                .map(|(m, w)| (m, w.token_multiplier, w.cache_token_multiplier)),
-        );
-    }
+    let adjusted_config = evohime_hive::observation::effective_hive_gateway_config(
+        journal,
+        gateway_config,
+        &settings,
+    )
+    .await;
     let mut observation = evohime_hive::observation::build_hive_observation_for_hive(
         journal,
         adjusted_config.as_ref(),

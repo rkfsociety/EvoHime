@@ -220,6 +220,14 @@ pub trait HiveJournalProvider: Send + Sync {
         &self,
     ) -> BoxFuture<'_, Result<Option<serde_json::Value>, HiveContractError>>;
 
+    /// Returns only non-secret live Hive route metadata owned by Core.
+    /// A missing implementation lets offline adapters use their bootstrap config.
+    fn active_hive_gateway_config(
+        &self,
+    ) -> BoxFuture<'_, Option<evohime_model_gateway::ModelGatewayConfig>> {
+        Box::pin(async { None })
+    }
+
     /// Persists serialized `HiveSettings` JSON into the durable configuration store.
     fn save_hive_settings_json<'a>(
         &'a self,

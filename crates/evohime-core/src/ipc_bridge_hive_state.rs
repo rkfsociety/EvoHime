@@ -155,6 +155,7 @@ impl IpcBridge {
             .map_err(|serialization_error| serialization_error.to_string());
         }
         self.journal.save_hive_settings(&settings).await?;
+        self.notify_observation_settings_changed();
         serde_json::to_vec(&serde_json::json!({
             "accepted": true,
             "setting_key": "hive_provider_profile",
@@ -188,6 +189,7 @@ impl IpcBridge {
             .map_err(|serialization_error| serialization_error.to_string());
         }
         self.journal.save_hive_settings(&settings).await?;
+        self.notify_observation_settings_changed();
         serde_json::to_vec(&serde_json::json!({
             "accepted": true,
             "setting_key": "hive_model",
@@ -1312,6 +1314,33 @@ impl IpcBridge {
     ) -> Result<Vec<u8>, String> {
         let rate_limits = evohime_model_gateway::rate_limit_signal::active_rate_limits();
         match request.operation.as_str() {
+            "hive_routes" => {
+                // Observation needs live routing metadata, never executable credentials.
+                // Only the two isolated Hive routes may cross this Core IPC boundary.
+                let mut routes = std::collections::HashMap::new();
+                if let Some(config) = self.gateway_config_snapshot() {
+                    for route_name in ["hive", "hive_fallback"] {
+                        if let Some(route) = config.routes.get(route_name).filter(|route| route.configured()) {
+                            let mut public_route = route.clone();
+                            public_route.literouter.api_key = "configured".into();
+                            public_route.literouter.base_url = "configured".into();
+                            public_route.provider_account_id = None;
+                            public_route.provider_credential_binding = None;
+                            public_route.local_tool_capabilities.clear();
+                            routes.insert(route_name.to_owned(), public_route);
+                        }
+                    }
+                }
+                let config = evohime_model_gateway::ModelGatewayConfig {
+                    default_route: "hive".into(),
+                    routes,
+                };
+                serde_json::to_vec(&serde_json::json!({
+                    "ok": true,
+                    "config": config,
+                }))
+                .map_err(|error| error.to_string())
+            }
             "dispatch_windows" => {
                 match evohime_hive_contract::HiveJournalProvider::model_dispatch_windows(
                     &self.journal,

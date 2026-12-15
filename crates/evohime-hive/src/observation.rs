@@ -153,6 +153,56 @@ fn effective_model_name(route_default: &str, override_model: Option<&str>) -> St
         .to_owned()
 }
 
+/// Reads the authoritative non-secret live Hive routes from Core when available.
+/// The daemon startup config is only a fallback for offline/test adapters.
+/// Never reapply startup environment credentials to a live Core route.
+pub async fn effective_hive_gateway_config(
+    journal: &dyn HiveJournalProvider,
+    bootstrap: Option<&ModelGatewayConfig>,
+    settings: &crate::settings::HiveSettings,
+) -> Option<ModelGatewayConfig> {
+    let live_config = journal.active_hive_gateway_config().await;
+    let is_live = live_config.is_some();
+    let mut config = live_config.or_else(|| bootstrap.cloned())?;
+    if !is_live {
+        config.apply_hive_route_overrides(
+            settings.hive_provider_profile.as_deref(),
+            settings.hive_model.as_deref(),
+        );
+        config.apply_hive_fallback_route_overrides(
+            settings.hive_fallback_provider_profile.as_deref(),
+            settings.hive_fallback_model.as_deref(),
+        );
+    }
+    config.apply_hive_route_limits_with_schedule(
+        "hive",
+        settings.hive_provider_limits,
+        settings.hive_daily_token_quota,
+        settings.primary_reset_schedule(),
+    );
+    config.apply_hive_route_limits_with_schedule(
+        "hive_fallback",
+        settings.hive_fallback_provider_limits,
+        settings.hive_fallback_daily_token_quota,
+        settings.fallback_reset_schedule(),
+    );
+    config.apply_hive_route_model_weights(
+        "hive",
+        settings
+            .active_model_token_weights(false)
+            .into_iter()
+            .map(|(model, weights)| (model, weights.token_multiplier, weights.cache_token_multiplier)),
+    );
+    config.apply_hive_route_model_weights(
+        "hive_fallback",
+        settings
+            .active_model_token_weights(true)
+            .into_iter()
+            .map(|(model, weights)| (model, weights.token_multiplier, weights.cache_token_multiplier)),
+    );
+    Some(config)
+}
+
 /// Collects configured provider limits and committed usage strictly for Hive's
 /// own isolated `"hive"` route.
 ///

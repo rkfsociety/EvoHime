@@ -901,6 +901,7 @@ impl IpcBridge {
                 *guard = gateway;
             }
         }
+        self.notify_observation_settings_changed();
         tracing::info!("live provider configuration applied for upcoming tasks");
         serde_json::json!({
             "applied": true,
@@ -1439,5 +1440,54 @@ mod tests {
                 .expect("existing hive route"),
             "openai/gpt-6-luna"
         );
+    }
+
+    #[tokio::test]
+    async fn live_hive_route_metadata_is_redacted_and_excludes_global_providers() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let journal = EventJournal::open(dir.path().join("events.db")).expect("journal");
+        let bridge = IpcBridge::new(journal);
+        bridge
+            .set_hive_setting("hive_provider_profile", "deepseek", "shell")
+            .await
+            .expect("save Hive provider");
+        bridge
+            .set_hive_setting("hive_model", "deepseek-flash", "shell")
+            .await
+            .expect("save Hive model");
+        let vars = serde_json::json!({
+            "MODEL_PROVIDER": "openai_compatible",
+            "OPENAI_API_KEY": "sk-chat-credential",
+            "OPENAI_BASE_URL": "https://private-chat.example/v1",
+            "OPENAI_MODEL": "chat-only",
+            "HIVE_API_KEYS_JSON": "{\"deepseek\":\"sk-private-hive-credential\"}"
+        });
+        let payload = serde_json::to_vec(&vars).expect("env");
+        assert_eq!(bridge.apply_live_provider_config(&payload).await["applied"], true);
+        let response = bridge
+            .get_hive_model_usage(&generated::GetHiveModelUsageCommand {
+                schema_version: 1,
+                request_id: "hive-route-test".into(),
+                operation: "hive_routes".into(),
+                provider: String::new(),
+                model: String::new(),
+                route_scope: String::new(),
+                start_ms: 0,
+                now_ms: 0,
+                minute_window_ms: 0,
+                hour_window_ms: 0,
+                day_window_ms: 0,
+            })
+            .await
+            .expect("route metadata");
+        let decoded: serde_json::Value = serde_json::from_slice(&response).expect("decode");
+        assert_eq!(decoded["ok"], true);
+        assert_eq!(decoded["config"]["routes"]["hive"]["literouter"]["model"], "deepseek-flash");
+        assert_eq!(decoded["config"]["routes"]["hive"]["literouter"]["api_key"], "configured");
+        assert!(decoded["config"]["routes"]["default"].is_null());
+        let serialized = String::from_utf8(response).expect("utf8");
+        assert!(!serialized.contains("sk-private-hive-credential"));
+        assert!(!serialized.contains("sk-chat-credential"));
+        assert!(!serialized.contains("private-chat.example"));
     }
 }

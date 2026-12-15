@@ -1883,43 +1883,12 @@ impl ObservationProbe for JournalObservationProbe {
             let settings = load_hive_settings(&*self.journal).await;
             let now_ms = now_millis();
             let _selected_model = self.workspace_provider.selected_model_name();
-            let mut adjusted_config = self.gateway_config.clone();
-            if let Some(config) = adjusted_config.as_mut() {
-                config.apply_hive_route_overrides(
-                    settings.hive_provider_profile.as_deref(),
-                    settings.hive_model.as_deref(),
-                );
-                config.apply_hive_fallback_route_overrides(
-                    settings.hive_fallback_provider_profile.as_deref(),
-                    settings.hive_fallback_model.as_deref(),
-                );
-                config.apply_hive_route_limits_with_schedule(
-                    "hive",
-                    settings.hive_provider_limits,
-                    settings.hive_daily_token_quota,
-                    settings.primary_reset_schedule(),
-                );
-                config.apply_hive_route_limits_with_schedule(
-                    "hive_fallback",
-                    settings.hive_fallback_provider_limits,
-                    settings.hive_fallback_daily_token_quota,
-                    settings.fallback_reset_schedule(),
-                );
-                config.apply_hive_route_model_weights(
-                    "hive",
-                    settings
-                        .active_model_token_weights(false)
-                        .into_iter()
-                        .map(|(m, w)| (m, w.token_multiplier, w.cache_token_multiplier)),
-                );
-                config.apply_hive_route_model_weights(
-                    "hive_fallback",
-                    settings
-                        .active_model_token_weights(true)
-                        .into_iter()
-                        .map(|(m, w)| (m, w.token_multiplier, w.cache_token_multiplier)),
-                );
-            }
+            let adjusted_config = observation::effective_hive_gateway_config(
+                self.journal.as_ref(),
+                self.gateway_config.as_ref(),
+                &settings,
+            )
+            .await;
             let observation = observation::build_hive_observation_for_hive(
                 &*self.journal,
                 adjusted_config.as_ref(),
@@ -2605,36 +2574,18 @@ impl CoordinatorObservationTaskSink {
             }
             let mut preferred_route_hint = explicit_hint;
             if preferred_route_hint.is_none() {
-                if let Some(mut config) = gateway_config {
-                    let settings = if let Some(journal) = journal.as_ref() {
-                        Some(load_hive_settings(journal.as_ref()).await)
-                    } else {
-                        None
-                    };
-                    let hive_profile = settings
-                        .as_ref()
-                        .and_then(|s| s.hive_provider_profile.as_deref())
-                        .map(str::trim)
-                        .filter(|value| !value.is_empty());
-                    let hive_model = settings.as_ref().and_then(|s| s.hive_model.as_deref());
-                    config.apply_hive_route_overrides(hive_profile, hive_model);
-                    if let Some(settings) = settings.as_ref() {
-                        config.apply_hive_route_limits(
-                            "hive",
-                            settings.hive_provider_limits,
-                            settings.hive_daily_token_quota,
-                            settings.hive_quota_reset_utc_midnight,
-                        );
-                        config.apply_hive_route_model_weights(
-                            "hive",
-                            settings
-                                .active_model_token_weights(false)
-                                .into_iter()
-                                .map(|(m, w)| (m, w.token_multiplier, w.cache_token_multiplier)),
-                        );
-                    }
-                    preferred_route_hint =
-                        observation::hive_route_name(Some(&config), hive_profile);
+                if let Some(journal) = journal.as_ref() {
+                    let settings = load_hive_settings(journal.as_ref()).await;
+                    let config = observation::effective_hive_gateway_config(
+                        journal.as_ref(),
+                        gateway_config.as_ref(),
+                        &settings,
+                    )
+                    .await;
+                    preferred_route_hint = observation::hive_route_name(
+                        config.as_ref(),
+                        settings.hive_provider_profile.as_deref(),
+                    );
                 } else {
                     preferred_route_hint = primary_route;
                 }
@@ -2685,37 +2636,27 @@ impl CoordinatorObservationTaskSink {
                     return Err("hive_quota_exhausted".to_owned());
                 }
             }
-            let mut config =
-                gateway_config.ok_or_else(|| "fallback_route_unavailable".to_owned())?;
             let settings = if let Some(journal) = journal.as_ref() {
                 Some(load_hive_settings(journal.as_ref()).await)
             } else {
                 None
             };
+            let config = if let (Some(journal), Some(settings)) = (journal.as_ref(), settings.as_ref()) {
+                observation::effective_hive_gateway_config(
+                    journal.as_ref(),
+                    gateway_config.as_ref(),
+                    settings,
+                )
+                .await
+            } else {
+                gateway_config
+            }
+            .ok_or_else(|| "fallback_route_unavailable".to_owned())?;
             let fallback_profile = settings
                 .as_ref()
                 .and_then(|s| s.hive_fallback_provider_profile.as_deref())
                 .map(str::trim)
                 .filter(|value| !value.is_empty());
-            let fallback_model = settings
-                .as_ref()
-                .and_then(|s| s.hive_fallback_model.as_deref());
-            config.apply_hive_fallback_route_overrides(fallback_profile, fallback_model);
-            if let Some(settings) = settings.as_ref() {
-                config.apply_hive_route_limits(
-                    "hive_fallback",
-                    settings.hive_fallback_provider_limits,
-                    settings.hive_fallback_daily_token_quota,
-                    settings.hive_fallback_quota_reset_utc_midnight,
-                );
-                config.apply_hive_route_model_weights(
-                    "hive_fallback",
-                    settings
-                        .active_model_token_weights(true)
-                        .into_iter()
-                        .map(|(m, w)| (m, w.token_multiplier, w.cache_token_multiplier)),
-                );
-            }
             let route_name = observation::hive_fallback_route_name(Some(&config), fallback_profile)
                 .ok_or_else(|| "fallback_route_unavailable".to_owned())?;
             receiver
@@ -3187,6 +3128,7 @@ mod tests {
     struct MockJournal {
         events: std::sync::Mutex<Vec<HiveEventRecord>>,
         settings: std::sync::Mutex<Option<serde_json::Value>>,
+        live_gateway: std::sync::Mutex<Option<ModelGatewayConfig>>,
     }
 
     impl MockJournal {
@@ -3214,7 +3156,70 @@ mod tests {
         }
     }
 
+
+    #[tokio::test]
+    async fn observation_uses_live_hive_route_added_after_daemon_start() {
+        let journal = Arc::new(MockJournal::default());
+        let mut settings = HiveSettings::default();
+        settings.hive_provider_profile = Some("deepseek".into());
+        settings.hive_model = Some("deepseek-flash".into());
+        settings.hive_provider_limits = evohime_model_gateway::ProviderLimits {
+            rpm: 100,
+            ..Default::default()
+        };
+        journal.save_settings(&settings);
+
+        // Startup without a Hive credential: a later Core update must be visible.
+        let probe = JournalObservationProbe::new(
+            journal.clone(),
+            Some(ModelGatewayConfig {
+                default_route: "main".into(),
+                routes: std::collections::HashMap::new(),
+            }),
+            MockWorkspaceProvider::with_model("other-chat-model"),
+        );
+        let before = probe.observe().await.expect("first observation");
+        assert!(before.selected_provider.is_none());
+
+        let route = evohime_model_gateway::ModelRouteConfig::openai_compatible(
+            "configured",
+            "configured",
+            "deepseek-flash",
+        )
+        .with_provider_profile(evohime_model_gateway::ProviderProfileId::DeepSeek, None);
+        *journal
+            .live_gateway
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            Some(ModelGatewayConfig {
+                default_route: "hive".into(),
+                routes: std::collections::HashMap::from([("hive".into(), route)]),
+            });
+
+        let after = probe.observe().await.expect("live observation");
+        assert_eq!(after.selected_provider.as_deref(), Some("deepseek"));
+        let effective = observation::effective_hive_gateway_config(
+            journal.as_ref(),
+            None,
+            &settings,
+        )
+        .await
+        .expect("live Core route");
+        assert_eq!(effective.routes["hive"].literouter.model, "deepseek-flash");
+        assert_eq!(effective.routes["hive"].effective_limits("deepseek-flash").rpm, 100);
+    }
+
     impl HiveJournalProvider for MockJournal {
+        fn active_hive_gateway_config(
+            &self,
+        ) -> evohime_hive_contract::BoxFuture<'_, Option<ModelGatewayConfig>> {
+            Box::pin(async move {
+                self.live_gateway.lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone()
+            })
+        }
+
         fn latest_sequence(&self) -> evohime_hive_contract::BoxFuture<'_, i64> {
             Box::pin(async move {
                 self.events
