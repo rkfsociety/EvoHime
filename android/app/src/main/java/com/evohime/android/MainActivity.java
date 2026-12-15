@@ -109,6 +109,13 @@ public final class MainActivity extends Activity {
     private ProgressBar progress;
     private File readyApk;
     private boolean busy;
+    private TextView assistantState;
+    private String pendingAssistantPrompt="";
+    private ChatSendQueue.Item assistantVoiceTurn;
+    private android.speech.tts.TextToSpeech assistantTts;
+    private boolean assistantTtsReady;
+    private String pendingSpokenReply="";
+    private static final int ASSISTANT_MIC_REQUEST=7341;
     private static final String REPO = "https://github.com/rkfsociety/EvoHime/releases/download/";
     private static final String RELEASE_API="https://api.github.com/repos/rkfsociety/EvoHime/releases/tags/android-latest";
     @Override public void onCreate(Bundle state) {
@@ -162,6 +169,22 @@ public final class MainActivity extends Activity {
         ScrollView settingsScroll=new ScrollView(this); settingsScroll.setFillViewport(false); settingsScroll.setVerticalScrollBarEnabled(false); screens.add(settingsScroll); pages.addView(settingsScroll,new LinearLayout.LayoutParams(-1,-1));
         LinearLayout settingsContent=new LinearLayout(this); settingsContent.setOrientation(LinearLayout.VERTICAL); settingsContent.setPadding(0,dp(8),0,dp(12)); settingsScroll.addView(settingsContent,new ScrollView.LayoutParams(-1,-2));
         settingsContent.addView(heading("Настройки",26));
+        LinearLayout assistantPanel=section(settingsContent,"Системный ассистент",5);
+        assistantState=label("",13,0xffa5b4cf);assistantPanel.addView(assistantState);
+        Button assistantSettings=action("Выбрать Еву помощником");assistantPanel.addView(assistantSettings);
+        assistantSettings.setOnClickListener(v->{
+            try{startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS));}
+            catch(RuntimeException e){Toast.makeText(this,"Откройте настройки приложений по умолчанию вручную",Toast.LENGTH_LONG).show();}
+        });
+        Button microphone=action("Разрешение микрофона");assistantPanel.addView(microphone);
+        microphone.setOnClickListener(v->{
+            if(checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)!=android.content.pm.PackageManager.PERMISSION_GRANTED)
+                requestPermissions(new String[]{android.Manifest.permission.RECORD_AUDIO},ASSISTANT_MIC_REQUEST);
+            else Toast.makeText(this,"Микрофон уже разрешён",Toast.LENGTH_SHORT).show();
+        });
+        assistantPanel.addView(label("Вызывайте Еву кнопкой или гарнитурой. Распознавание речи использует системную службу; запрос отправляется в обычный чат Евы.",12,0xffa5b4cf));
+        styleSection(assistantPanel);foldSection(assistantPanel,false);
+        refreshAssistantStatus();
         LinearLayout panel=section(settingsContent,"Провайдеры моделей",3);
         providerPicker=new Spinner(this);ArrayAdapter<String> providers=pickerAdapter(java.util.Arrays.asList("LiteRouter","rout.my","UnoRouter","DeepSeek"));providers.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);providerPicker.setAdapter(providers);providerPicker.setSelection(providerSelection.settings().ordinal());panel.addView(providerPicker);
         apiKeyInput=new EditText(this);apiKeyInput.setHint("Новый API-ключ");apiKeyInput.setInputType(129);apiKeyInput.setSaveEnabled(false);panel.addView(apiKeyInput);
@@ -253,6 +276,62 @@ public final class MainActivity extends Activity {
         }
         if(state!=null&&state.getBoolean("queue_interrupted")){
             Toast.makeText(this,"Предыдущая очередь могла прерваться. Проверьте историю перед повторной отправкой.",Toast.LENGTH_LONG).show();
+        }
+        consumeAssistantIntent(getIntent());
+    }
+    @Override protected void onNewIntent(Intent intent){
+        super.onNewIntent(intent);
+        setIntent(intent);
+        consumeAssistantIntent(intent);
+    }
+    private void refreshAssistantStatus(){
+        if(assistantState==null)return;
+        boolean active=android.service.voice.VoiceInteractionService.isActiveService(
+            this,new android.content.ComponentName(this,EvaAssistantService.class));
+        boolean audio=checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)==android.content.pm.PackageManager.PERMISSION_GRANTED;
+        assistantState.setText((active?"Ева выбрана системным помощником.":"Ева пока не выбрана помощником.")
+            +" Микрофон: "+(audio?"разрешён.":"требуется разрешение."));
+    }
+    @Override public void onRequestPermissionsResult(int requestCode,String[] permissions,int[] grantResults){
+        super.onRequestPermissionsResult(requestCode,permissions,grantResults);
+        if(requestCode==ASSISTANT_MIC_REQUEST)refreshAssistantStatus();
+    }
+    private void consumeAssistantIntent(Intent intent){
+        if(intent==null||!AssistantPrompt.ACTION.equals(intent.getAction()))return;
+        String prompt=AssistantPrompt.normalize(intent.getStringExtra(AssistantPrompt.EXTRA_TEXT));
+        intent.removeExtra(AssistantPrompt.EXTRA_TEXT);
+        intent.setAction(Intent.ACTION_MAIN);
+        if(prompt.isEmpty())return;
+        if(!sendQueue.isEmpty()||githubReview||githubAccountBusy){
+            Toast.makeText(this,"Сначала завершите текущую очередь. Голосовой запрос не отправлен.",Toast.LENGTH_LONG).show();
+            return;
+        }
+        // Never overwrite drafts or inherit elevated access in an existing project.
+        pendingAssistantPrompt=prompt;
+        catalog.selectProject("local");
+        catalog.addChat("local");
+        selectPage(0);
+        showSelectedChat();
+    }
+    private void speakAssistantReply(String answer){
+        String text=answer.length()>2500?answer.substring(0,2500):answer;
+        if(text.trim().isEmpty())return;
+        pendingSpokenReply=text;
+        if(assistantTts==null){
+            try{
+                assistantTts=new android.speech.tts.TextToSpeech(getApplicationContext(),result->
+                    runOnUiThread(()->{
+                        if(isDestroyed())return;
+                        assistantTtsReady=result==android.speech.tts.TextToSpeech.SUCCESS;
+                        if(assistantTtsReady&&assistantTts!=null&&!pendingSpokenReply.isEmpty()){
+                            assistantTts.speak(pendingSpokenReply,android.speech.tts.TextToSpeech.QUEUE_FLUSH,null,"eva-assistant-reply");
+                            pendingSpokenReply="";
+                        }
+                    }));
+            }catch(RuntimeException e){pendingSpokenReply="";}
+        }else if(assistantTtsReady){
+            assistantTts.speak(pendingSpokenReply,android.speech.tts.TextToSpeech.QUEUE_FLUSH,null,"eva-assistant-reply");
+            pendingSpokenReply="";
         }
     }
     private final class NavIcon extends android.graphics.drawable.Drawable {
@@ -988,6 +1067,14 @@ public final class MainActivity extends Activity {
                         emptyChat.setGravity(android.view.Gravity.CENTER);emptyChat.setPadding(0,dp(32),0,dp(20));messages.addView(emptyChat);
                     }
                     historyReady=true;chatStatus.setText(tlsVerifierReady?"":tlsVerifierError);chatStatus.setVisibility(chatStatus.length()==0?View.GONE:View.VISIBLE);setChatBusy(false);scrollToLatest();
+                    if(!pendingAssistantPrompt.isEmpty()){
+                        String spoken=pendingAssistantPrompt;
+                        pendingAssistantPrompt="";
+                        composer.setText(spoken);
+                        if(tlsVerifierReady)submitChat(true);
+                        if(!sendQueue.isEmpty())return;
+                        Toast.makeText(this,"Выберите модель и ключ в настройках, затем отправьте запрос.",Toast.LENGTH_LONG).show();
+                    }
                 }catch(Exception e){chatStatus.setText("История недоступна · нажмите для повтора");setChatBusy(false);}
             });
         }).start();
@@ -1028,7 +1115,8 @@ public final class MainActivity extends Activity {
         try{return "OK".equals(NativeBridge.recordChatOutcome(getFilesDir().getAbsolutePath(),item.chatId,item.turnId,state));}
         catch(Exception|LinkageError e){return false;}
     }
-    private void submitChat(){
+    private void submitChat(){submitChat(false);}
+    private void submitChat(boolean assistantRequest){
         String prompt=composer.getText().toString().trim();
         if(prompt.isEmpty()||!historyReady||!tlsVerifierReady||githubReview||sendQueue.isFull())return;
         if(prompt.getBytes(StandardCharsets.UTF_8).length>16000){composer.setError("Сообщение слишком длинное");return;}
@@ -1041,6 +1129,7 @@ public final class MainActivity extends Activity {
         ChatCatalog.Item project=catalog.activeProject();
         ChatSendQueue.Item item=new ChatSendQueue.Item(catalog.chatId(),route,model,prompt,reasoningEffort,getPreferences(0).getBoolean("use_local_memory",false),getPreferences(0).getBoolean("use_local_tools",false),getPreferences(0).getBoolean("use_public_network",false),getPreferences(0).getBoolean("use_github_account",false)?githubSession:"",project.repository,project.branch,project.githubAccountId,accessMode.grant(),getPreferences(0).getInt("agent_budget_profile",2));
         if(!sendQueue.offer(item))return;
+        if(assistantRequest)assistantVoiceTurn=item;
         closeComposerMenu();
         if(emptyChat!=null){messages.removeView(emptyChat);emptyChat=null;}
         TextView bubble=addBubble(messages,prompt,true);pendingBubbles.put(item,bubble);
@@ -1107,6 +1196,10 @@ public final class MainActivity extends Activity {
                         if(index>=0)answerBubble=addBubbleAt(messages,result.substring(3),false,index+(messages.indexOfChild(activity)==index+1?2:1));
                     }
                     if(firstUserPrompt.isEmpty())firstUserPrompt=item.prompt;
+                    if(item==assistantVoiceTurn){
+                        assistantVoiceTurn=null;
+                        speakAssistantReply(result.substring(3));
+                    }
                     maybeGenerateTitle(item,firstUserPrompt);
                     if(review!=null)reviewGithub(item,review,answerBubble);else startNextMessage();
                     // Never clear a newer draft or steal focus when a reply arrives.
@@ -1152,6 +1245,7 @@ public final class MainActivity extends Activity {
                     if(item.persisted&&!saveChatOutcome(item,"cancelled_turn"))Toast.makeText(this,"Не удалось сохранить статус отмены",Toast.LENGTH_LONG).show();
                 }
                 chatDrafts.put(catalog.chatId(),draft);composer.setText(draft);
+                assistantVoiceTurn=null;
                 pendingBubbles.clear();failedActivity.clear();updateQueueUi();
                 chatStatus.setText("Очередь отменена · переписка сохранена");chatStatus.setVisibility(View.VISIBLE);
             }).show();
@@ -1396,6 +1490,7 @@ public final class MainActivity extends Activity {
     private void selectPage(int index){if(githubReview&&index!=0)return;boolean returningToChat=currentPage!=0&&index==0;if(currentPage==0&&index!=0&&chatPane.getVisibility()==View.VISIBLE){rememberDraft();deactivateChatInput();}currentPage=Math.max(0,Math.min(index,screens.size()-1));for(int i=0;i<screens.size();i++){screens.get(i).setVisibility(i==currentPage?View.VISIBLE:View.GONE);tabs.get(i).setTextColor(i==currentPage?0xffecf4ff:0xffa5b4cf);tabs.get(i).setSelected(i==currentPage);tabs.get(i).setBackground(MobileNavigation.isPrimary(i)?primaryNavigation(i==currentPage):i==currentPage?rounded(0x302d4766,0x405e799f,CONTROL_RADIUS):null);}if(returningToChat)deactivateChatInput();updateChatChrome();if(currentPage==3&&!memoryLoaded&&memoryRefresh!=null)refreshMemory();}
     @Override protected void onResume(){
         super.onResume();
+        refreshAssistantStatus();
         if(currentPage==0)deactivateChatInput();
         coreMonitoring=true;ensureCore();
     }
@@ -1766,7 +1861,10 @@ public final class MainActivity extends Activity {
         }).start();
     }
     @Override protected void onDestroy(){
-        if(githubLogin!=null){githubLogin.cancel();githubLogin=null;}dismissGithubLoginDialog();super.onDestroy();
+        if(githubLogin!=null){githubLogin.cancel();githubLogin=null;}
+        dismissGithubLoginDialog();
+        if(assistantTts!=null){assistantTts.stop();assistantTts.shutdown();assistantTts=null;}
+        super.onDestroy();
     }
     private void connectGithub(){
         if(githubAccountBusy||githubReview||!sendQueue.isEmpty()||!tlsVerifierReady)return;

@@ -261,7 +261,9 @@ impl ServiceHandler for WorkflowEngineService {
                         durable_background_execution::transition_allowed(pair[0], pair[1])
                     })
                 {
-                    return Err(ServiceContractError::invalid_input("invalid_run_transition"));
+                    return Err(ServiceContractError::invalid_input(
+                        "invalid_run_transition",
+                    ));
                 }
                 Ok(serde_json::json!({"state": states.last()}))
             }

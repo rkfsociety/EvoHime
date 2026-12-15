@@ -176,8 +176,8 @@ impl PortableMemory<'_> {
         let mut selected = Vec::new();
         let mut bytes = 2usize;
         for candidate in ranked {
-            let encoded = serde_json::to_string(&candidate.source_text)
-                .map_err(|_| "Память недоступна")?;
+            let encoded =
+                serde_json::to_string(&candidate.source_text).map_err(|_| "Память недоступна")?;
             if selected.len() >= 12 {
                 break;
             }

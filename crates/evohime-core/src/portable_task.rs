@@ -138,12 +138,18 @@ impl PortableTask<'_> {
     ) -> Result<(), String> {
         use RunState::*;
         match self.state(journal).await? {
-            Accepted => self.transition(journal, registry, &[Accepted, Cancelled]).await,
+            Accepted => {
+                self.transition(journal, registry, &[Accepted, Cancelled])
+                    .await
+            }
             Running => {
                 self.transition(journal, registry, &[Running, Cancelling, Cancelled])
                     .await
             }
-            Blocked => self.transition(journal, registry, &[Blocked, Cancelled]).await,
+            Blocked => {
+                self.transition(journal, registry, &[Blocked, Cancelled])
+                    .await
+            }
             Cancelled => Ok(()),
             _ => Err("Задача уже завершена".into()),
         }
@@ -186,19 +192,27 @@ mod tests {
             turn: "turn-a",
         };
         assert!(matches!(
-            task.begin(&journal, &registry, "prompt").await.expect("begin"),
+            task.begin(&journal, &registry, "prompt")
+                .await
+                .expect("begin"),
             Admission::Ready
         ));
         task.block(&journal, &registry).await.expect("block");
         assert!(matches!(
-            task.begin(&journal, &registry, "prompt").await.expect("retry"),
+            task.begin(&journal, &registry, "prompt")
+                .await
+                .expect("retry"),
             Admission::Ready
         ));
         task.complete(&journal, &registry, "answer")
             .await
             .expect("complete");
         let reopened = EventJournal::open(root.path().join("evohime.db")).expect("reopen");
-        match task.begin(&reopened, &registry, "prompt").await.expect("recover") {
+        match task
+            .begin(&reopened, &registry, "prompt")
+            .await
+            .expect("recover")
+        {
             Admission::Completed(text) => assert_eq!(text, "answer"),
             Admission::Ready => panic!("completed task replayed"),
         }
@@ -216,10 +230,14 @@ mod tests {
             workspace: "workspace-a",
             turn: "turn-b",
         };
-        task.begin(&journal, &registry, "prompt").await.expect("begin");
+        task.begin(&journal, &registry, "prompt")
+            .await
+            .expect("begin");
         let reopened = EventJournal::open(root.path().join("evohime.db")).expect("reopen");
         assert!(matches!(
-            task.begin(&reopened, &registry, "prompt").await.expect("retry"),
+            task.begin(&reopened, &registry, "prompt")
+                .await
+                .expect("retry"),
             Admission::Ready
         ));
         task.cancel(&reopened, &registry).await.expect("cancel");
