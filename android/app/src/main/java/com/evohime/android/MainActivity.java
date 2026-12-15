@@ -67,10 +67,13 @@ public final class MainActivity extends Activity {
     private ChatEffort reasoningEffort=ChatEffort.AUTO;
     private Button send;
     private ScrollView homeScroll;
-    private LinearLayout homeProjects, chatPane;
-    private TextView homeBusyState;
+    private LinearLayout homeProjects, homeRecent, chatPane;
+    private EditText homeSearch;
+    private TextView homeBusyState,homeCurrentChatStatus;
     private final ArrayList<Button> homeActions=new ArrayList<>();
+    private final HashSet<String> expandedProjects=new HashSet<>();
     private Button homeCurrentChatOpen;
+    private int homeHeaderActionCount;
     private TextView chatStatus;
     private boolean chatBusy,historyReady;
     private static final int CHAT_EXPORT_REQUEST=6042, COPY_MESSAGE_ACTION=6043, CANCEL_WAITING_ACTION=6044;
@@ -130,6 +133,8 @@ public final class MainActivity extends Activity {
         DiagnosticLog.initialize(getApplicationContext());
         DiagnosticLog.record(DiagnosticLog.Event.APP_OPEN,android.os.Build.VERSION.SDK_INT);
         catalog=new ChatCatalog(getPreferences(0));
+        expandedProjects.addAll(getPreferences(0).getStringSet("home_expanded_projects",Collections.singleton(catalog.activeProject().id)));
+        expandedArchives.addAll(getPreferences(0).getStringSet("home_expanded_archives",Collections.emptySet()));
         if(state!=null){
             exportChatId=state.getString("export_chat_id","");
             exportChatTitle=state.getString("export_chat_title","");
@@ -262,21 +267,18 @@ public final class MainActivity extends Activity {
         foldSection(panel,!providerKeySaved);
         foldSection(updatePanel,false);
         LinearLayout extra=section(settingsContent,"Дополнительно",4);extra.addView(advanced);foldSection(extra,false);
-        LinearLayout nav=new LinearLayout(this);mainNavigation=nav;nav.setGravity(android.view.Gravity.CENTER);nav.setPadding(dp(SMALL_SPACE),dp(SMALL_SPACE),dp(SMALL_SPACE),dp(SMALL_SPACE));nav.setBackground(glass());
-        // Keep page IDs stable for restored state, while Eva is the primary center destination.
+        LinearLayout nav=new LinearLayout(this);mainNavigation=nav;nav.setGravity(android.view.Gravity.CENTER);nav.setPadding(dp(3),dp(3),dp(3),dp(3));nav.setBackground(compactGlass());
+        // Keep page IDs stable and preserve the central Eva destination.
         for(int i=0;i<5;i++)tabs.add(null);
         for(int index:MobileNavigation.order()){
-            boolean primary=MobileNavigation.isPrimary(index);
-            TextView tab=label(MobileNavigation.label(index),primary?12:10,0xffa5b4cf);
+            TextView tab=label(MobileNavigation.label(index),10,0xffa5b4cf);
             NavIcon icon=new NavIcon(index);
-            int size=dp(primary?30:21);icon.setBounds(0,0,size,size);
-            tab.setCompoundDrawables(null,icon,null,null);tab.setCompoundDrawablePadding(dp(3));
-            tab.setGravity(android.view.Gravity.CENTER);tab.setPadding(dp(1),dp(5),dp(1),dp(5));tab.setMinHeight(dp(primary?60:52));
+            int size=dp(21);icon.setBounds(0,0,size,size);
+            tab.setCompoundDrawables(null,icon,null,null);tab.setCompoundDrawablePadding(dp(2));
+            tab.setGravity(android.view.Gravity.CENTER);tab.setPadding(dp(1),dp(3),dp(1),dp(3));tab.setMinHeight(dp(48));
             tab.setSingleLine(true);tab.setEllipsize(android.text.TextUtils.TruncateAt.END);
             tab.setContentDescription(MobileNavigation.label(index));tab.setOnClickListener(v->selectPage(index));tabs.set(index,tab);
-            LinearLayout.LayoutParams navItem=new LinearLayout.LayoutParams(0,-2,primary?1.26f:1f);
-            if(primary){navItem.leftMargin=dp(3);navItem.rightMargin=dp(3);}
-            nav.addView(tab,navItem);
+            nav.addView(tab,new LinearLayout.LayoutParams(0,-2,1f));
         }
         LinearLayout.LayoutParams navParams=new LinearLayout.LayoutParams(-1,-2); navParams.topMargin=dp(6); layout.addView(nav,navParams); selectPage(state==null?0:state.getInt("page",0)); setContentView(layout);
         String launchAction=getIntent()==null?null:getIntent().getAction();
@@ -430,6 +432,7 @@ public final class MainActivity extends Activity {
     private int currentPage;
     @Override public void onBackPressed(){
         if(openMenu!=ComposerMenu.NONE){closeComposerMenu();return;}
+        if(currentPage==0&&chatPane.getVisibility()!=View.VISIBLE&&homeSearch!=null&&homeSearch.getVisibility()==View.VISIBLE){closeHomeSearch();return;}
         if(currentPage!=0)selectPage(0);else if(chatPane.getVisibility()==View.VISIBLE)showHome();else super.onBackPressed();
     }
     @Override protected void onSaveInstanceState(Bundle out){
@@ -506,24 +509,23 @@ public final class MainActivity extends Activity {
         d.setCornerRadius(dp(radius));d.setStroke(dp(1),stroke);return d;
     }
     private GradientDrawable glass(){return gradient(new int[]{0xe0223048,0xeb172236,0xe024233c},0x49657ca5,PANEL_RADIUS);}
+    private GradientDrawable compactGlass(){return gradient(new int[]{0xe01a293a,0xe0141e30,0xe01b2337},0x405f7c9f,14);}
     private GradientDrawable accent(){return gradient(new int[]{0xff2b5b75,0xff3a4b7c,0xff52417b},0xa090c6ef,CONTROL_RADIUS);}
-    private GradientDrawable primaryNavigation(boolean selected){return gradient(selected?new int[]{0xff347d97,0xff46578f,0xff66519b}:new int[]{0xff28566e,0xff363d68,0xff4d416e},selected?0xffa2d9f4:0x9990b4df,20);}
+    private GradientDrawable primaryNavigation(boolean selected){return selected?gradient(new int[]{0xff294c63,0xff3b405f},0x887bc4e6,12):rounded(0x001b2940,0,12);}
     private final class AuroraBackground extends android.graphics.drawable.Drawable {
         private final android.graphics.Paint paint=new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
-        private final android.graphics.Path wave=new android.graphics.Path();
         private android.graphics.Shader upper,lower;
         @Override protected void onBoundsChange(android.graphics.Rect b){
             super.onBoundsChange(b);
             float w=b.width(),h=b.height();if(w<=0||h<=0)return;
-            upper=new android.graphics.RadialGradient(w*.93f,h*.12f,Math.max(w,h)*.47f,new int[]{0xff302455,0x002c2450},null,android.graphics.Shader.TileMode.CLAMP);
-            lower=new android.graphics.RadialGradient(w*.12f,h*.89f,Math.max(w,h)*.43f,new int[]{0xff153e59,0x00153e59},null,android.graphics.Shader.TileMode.CLAMP);
-            wave.reset();wave.moveTo(0,h*.88f);wave.cubicTo(w*.37f,h*.68f,w*.69f,h*.99f,w,h*.72f);
+            upper=new android.graphics.RadialGradient(w*.93f,h*.12f,Math.max(w,h)*.47f,new int[]{0xff1d203b,0x001d203b},null,android.graphics.Shader.TileMode.CLAMP);
+            lower=new android.graphics.RadialGradient(w*.12f,h*.89f,Math.max(w,h)*.43f,new int[]{0xff102b40,0x00102b40},null,android.graphics.Shader.TileMode.CLAMP);
         }
         @Override public void draw(android.graphics.Canvas c){
             android.graphics.Rect b=getBounds();if(b.isEmpty())return;
-            c.save();c.translate(b.left,b.top);paint.setStyle(android.graphics.Paint.Style.FILL);paint.setShader(null);paint.setColor(0xff0b1021);c.drawRect(0,0,b.width(),b.height(),paint);
+            c.save();c.translate(b.left,b.top);paint.setStyle(android.graphics.Paint.Style.FILL);paint.setShader(null);paint.setColor(0xff0c1320);c.drawRect(0,0,b.width(),b.height(),paint);
             if(upper!=null&&lower!=null){paint.setShader(upper);c.drawRect(0,0,b.width(),b.height(),paint);paint.setShader(lower);c.drawRect(0,0,b.width(),b.height(),paint);}
-            paint.setShader(null);paint.setColor(0x405e8dcc);paint.setStyle(android.graphics.Paint.Style.STROKE);paint.setStrokeWidth(dp(1));c.drawPath(wave,paint);c.restore();
+            paint.setShader(null);c.restore();
         }
         @Override public void setAlpha(int alpha){}
         @Override public void setColorFilter(android.graphics.ColorFilter filter){}
@@ -553,21 +555,41 @@ public final class MainActivity extends Activity {
         LinearLayout page=vertical();screens.add(page);pages.addView(page,new LinearLayout.LayoutParams(-1,-1));
         homeScroll=new ScrollView(this);homeScroll.setFillViewport(true);homeScroll.setVerticalScrollBarEnabled(false);
         homeScroll.setFocusableInTouchMode(true);page.addView(homeScroll,new LinearLayout.LayoutParams(-1,-1));
-        LinearLayout home=vertical();home.setPadding(0,dp(8),0,dp(12));homeScroll.addView(home);
-        LinearLayout hero=new LinearLayout(this);hero.setGravity(android.view.Gravity.CENTER_VERTICAL);hero.setPadding(dp(2),dp(4),dp(2),dp(12));home.addView(hero);
+        LinearLayout home=vertical();home.setPadding(0,0,0,dp(8));homeScroll.addView(home);
+        LinearLayout hero=new LinearLayout(this);hero.setGravity(android.view.Gravity.CENTER_VERTICAL);hero.setPadding(dp(8),0,dp(2),0);hero.setBackground(compactGlass());home.addView(hero);
         ImageView emblem=new ImageView(this);emblem.setImageResource(R.drawable.icon_foreground);
         emblem.setScaleType(ImageView.ScaleType.FIT_CENTER);emblem.setContentDescription("Логотип Евы");
-        emblem.setBackground(accent());emblem.setPadding(dp(4),dp(4),dp(4),dp(4));
-        hero.addView(emblem,new LinearLayout.LayoutParams(dp(54),dp(54)));
-        LinearLayout identity=vertical();identity.setPadding(dp(12),0,0,0);hero.addView(identity,new LinearLayout.LayoutParams(0,-2,1));
-        identity.addView(heading("Ева",24));
-        TextView state=label("● Подключение…",13,0xffa5b4cf);identity.addView(state);
+        emblem.setBackground(accent());emblem.setPadding(dp(2),dp(2),dp(2),dp(2));
+        hero.addView(emblem,new LinearLayout.LayoutParams(dp(32),dp(32)));
+        LinearLayout identity=vertical();identity.setPadding(dp(8),0,0,0);hero.addView(identity,new LinearLayout.LayoutParams(0,-2,1));
+        identity.addView(heading("EvoHime",16));
+        TextView state=label("● Подключение…",11,0xffa5b4cf);identity.addView(state);
+        Button search=homeIcon("⌕","Поиск проектов и чатов");hero.addView(search,new LinearLayout.LayoutParams(dp(TOUCH_SIZE),dp(TOUCH_SIZE)));
+        Button newChat=homeIcon("+","Новый чат в текущем проекте");hero.addView(newChat,new LinearLayout.LayoutParams(dp(TOUCH_SIZE),dp(TOUCH_SIZE)));homeActions.add(newChat);
+        newChat.setOnClickListener(v->createHomeChat(catalog.activeProject().id));
+        homeSearch=new EditText(this);homeSearch.setSingleLine(true);homeSearch.setTextSize(14);homeSearch.setHint("Поиск проектов и чатов");homeSearch.setContentDescription("Поиск проектов и чатов");styleField(homeSearch);homeSearch.setVisibility(View.GONE);home.addView(homeSearch);
+        search.setOnClickListener(v->{
+            if(homeSearch.getVisibility()==View.VISIBLE){
+                closeHomeSearch();
+            }else{
+                homeSearch.setVisibility(View.VISIBLE);homeSearch.requestFocus();
+                android.view.inputmethod.InputMethodManager keyboard=(android.view.inputmethod.InputMethodManager)getSystemService(INPUT_METHOD_SERVICE);
+                if(keyboard!=null)keyboard.showSoftInput(homeSearch,android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT);
+            }
+        });
+        homeSearch.addTextChangedListener(new TextWatcher(){
+            @Override public void beforeTextChanged(CharSequence s,int start,int count,int after){}
+            @Override public void onTextChanged(CharSequence s,int start,int before,int count){renderHome();}
+            @Override public void afterTextChanged(Editable s){}
+        });
         LinearLayout header=new LinearLayout(this);header.setGravity(android.view.Gravity.CENTER_VERTICAL);
-        header.addView(heading("Проекты и чаты",20),new LinearLayout.LayoutParams(0,-2,1));
-        Button addProject=action("+ Проект");stylePrimaryButton(addProject);header.addView(addProject);home.addView(header);
-        addProject.setOnClickListener(v->{if(!chatBusy&&!githubAccountBusy)askName("Новый проект",name->projectGithubOptions(null,name));});
-        homeBusyState=label("Ева завершает текущий запрос…",13,0xffa5b4cf);home.addView(homeBusyState);
-        homeProjects=vertical();home.addView(homeProjects);homeActions.add(addProject);
+        header.addView(heading("Проекты и чаты",14),new LinearLayout.LayoutParams(0,-2,1));
+        Button addProject=action("+ Проект");styleHomeRow(addProject,false);header.addView(addProject);home.addView(header);
+        addProject.setOnClickListener(v->{if(!chatBusy&&!githubAccountBusy)askName("Новый проект",name->projectGithubOptions(null,name));});homeActions.add(addProject);
+        homeHeaderActionCount=homeActions.size();
+        homeBusyState=label("Ева завершает текущий запрос…",12,0xffa5b4cf);home.addView(homeBusyState);
+        homeProjects=vertical();homeProjects.setPadding(dp(4),0,dp(4),0);homeProjects.setBackground(compactGlass());home.addView(homeProjects);
+        homeRecent=vertical();homeRecent.setPadding(0,dp(12),0,0);home.addView(homeRecent);
         chatPane=vertical();chatPane.setFocusableInTouchMode(true);chatPane.setDescendantFocusability(android.view.ViewGroup.FOCUS_BEFORE_DESCENDANTS);chatPane.setVisibility(View.GONE);
         page.addView(chatPane,new LinearLayout.LayoutParams(-1,-1));
         LinearLayout chatHeader=new LinearLayout(this);chatHeader.setGravity(android.view.Gravity.CENTER_VERTICAL);
@@ -639,10 +661,9 @@ public final class MainActivity extends Activity {
         renderHome();return state;
     }
     private void updateChatChrome(){
-        boolean chat=currentPage==0&&chatPane!=null&&chatPane.getVisibility()==View.VISIBLE;
-        if(appHeading!=null)appHeading.setVisibility(!chat&&currentPage==0?View.VISIBLE:View.GONE);
+        if(appHeading!=null)appHeading.setVisibility(View.GONE);
         if(appSubtitle!=null)appSubtitle.setVisibility(View.GONE);
-        if(mainNavigation!=null)mainNavigation.setVisibility(chat&&imeVisible?View.GONE:View.VISIBLE);
+        if(mainNavigation!=null)mainNavigation.setVisibility(currentPage==0&&imeVisible?View.GONE:View.VISIBLE);
     }
     private Button composerOption(LinearLayout parent,float weight){
         Button button=action("");button.setTextSize(12);button.setSingleLine(true);
@@ -941,41 +962,107 @@ public final class MainActivity extends Activity {
             });
         }
     }
+    private void closeHomeSearch(){
+        if(homeSearch==null||homeSearch.getVisibility()!=View.VISIBLE)return;
+        homeSearch.setText("");homeSearch.clearFocus();homeSearch.setVisibility(View.GONE);
+        android.view.inputmethod.InputMethodManager keyboard=(android.view.inputmethod.InputMethodManager)getSystemService(INPUT_METHOD_SERVICE);
+        if(keyboard!=null)keyboard.hideSoftInputFromWindow(homeSearch.getWindowToken(),0);
+    }
+    private void styleHomeRow(Button button,boolean selected){
+        button.setMinWidth(0);button.setMinimumWidth(0);button.setTextSize(14);
+        button.setPadding(dp(4),dp(2),dp(4),dp(2));button.setMinHeight(dp(TOUCH_SIZE));button.setMinimumHeight(dp(TOUCH_SIZE));
+        button.setBackgroundTintList(null);
+        button.setBackground(new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x26ffffff),
+            rounded(selected?0x66324d65:0x001b2940,0,8),rounded(0xffffffff,0,8)));
+    }
+    private Button homeIcon(String symbol,String description){
+        Button button=iconAction(symbol,description);styleHomeRow(button,false);button.setTextSize(21);return button;
+    }
+    private void homeDivider(LinearLayout parent){
+        View line=new View(this);line.setBackgroundColor(0x304f6988);parent.addView(line,new LinearLayout.LayoutParams(-1,dp(1)));
+    }
+    private void persistHomeExpansion(){
+        getPreferences(0).edit().putStringSet("home_expanded_projects",new HashSet<>(expandedProjects))
+            .putStringSet("home_expanded_archives",new HashSet<>(expandedArchives)).apply();
+    }
+    private void createHomeChat(String project){
+        if(chatBusy||githubAccountBusy||githubReview||!sendQueue.isEmpty())return;
+        rememberDraft();catalog.addChat(project);restoreDraft();showSelectedChat();
+    }
+    private List<ChatCatalog.Item> matchingHomeChats(List<ChatCatalog.Item> items,String query,boolean projectMatches){
+        ArrayList<ChatCatalog.Item> result=new ArrayList<>();
+        for(ChatCatalog.Item item:items)if(projectMatches||HomeChatIndex.matches(query,ChatTitle.display(item.name)))result.add(item);
+        return result;
+    }
     private void renderHome(){
-        homeProjects.removeAllViews();homeCurrentChatOpen=null;
-        while(homeActions.size()>1)homeActions.remove(homeActions.size()-1);
+        homeProjects.removeAllViews();homeRecent.removeAllViews();homeCurrentChatOpen=null;homeCurrentChatStatus=null;
+        while(homeActions.size()>homeHeaderActionCount)homeActions.remove(homeActions.size()-1);
+        String query=homeSearch.getText().toString().trim();boolean searching=!query.isEmpty();
+        boolean returnToCurrent=!sendQueue.isEmpty()||githubReview;
         for(ChatCatalog.Item project:catalog.projects()){
-            LinearLayout card=section(homeProjects,project.name,5);
-            View projectTitleView=card.getChildAt(0);card.removeViewAt(0);
-            LinearLayout projectHeader=new LinearLayout(this);projectHeader.setGravity(android.view.Gravity.CENTER_VERTICAL);
-            projectHeader.addView(projectTitleView,new LinearLayout.LayoutParams(0,-2,1));
-            Button menu=iconAction("⋯","Действия с проектом "+project.name);
-            projectHeader.addView(menu,new LinearLayout.LayoutParams(dp(TOUCH_SIZE),dp(TOUCH_SIZE)));card.addView(projectHeader);homeActions.add(menu);
-            menu.setOnClickListener(v->showProjectMenu(menu,project));
+            boolean current=project.id.equals(catalog.activeProject().id);
+            boolean projectMatches=HomeChatIndex.matches(query,project.name,project.repository,project.branch);
+            List<ChatCatalog.Item> active=matchingHomeChats(catalog.chats(project.id),query,projectMatches||(current&&returnToCurrent));
+            List<ChatCatalog.Item> archived=matchingHomeChats(catalog.archivedChats(project.id),query,projectMatches);
+            if(!projectMatches&&active.isEmpty()&&archived.isEmpty()&&!(current&&returnToCurrent))continue;
+            if(homeProjects.getChildCount()>0)homeDivider(homeProjects);
+            boolean expanded=searching||expandedProjects.contains(project.id)||(current&&returnToCurrent);
+            LinearLayout projectHeader=new LinearLayout(this);projectHeader.setGravity(android.view.Gravity.CENTER_VERTICAL);homeProjects.addView(projectHeader);
+            LinearLayout toggle=new LinearLayout(this);toggle.setGravity(android.view.Gravity.CENTER_VERTICAL);toggle.setMinimumHeight(dp(TOUCH_SIZE));toggle.setPadding(dp(4),dp(2),dp(2),dp(2));
+            toggle.setBackground(new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x26ffffff),rounded(0x001b2940,0,8),rounded(0xffffffff,0,8)));
+            toggle.setFocusable(true);toggle.setContentDescription((expanded?"Свернуть проект ":"Раскрыть проект ")+project.name);
+            TextView chevron=label(expanded?"⌄":"›",18,0xff849ab6);chevron.setGravity(android.view.Gravity.CENTER);toggle.addView(chevron,new LinearLayout.LayoutParams(dp(16),-2));
+            ImageView folder=new ImageView(this);folder.setImageDrawable(new NavIcon(5));toggle.addView(folder,new LinearLayout.LayoutParams(dp(20),dp(20)));
+            LinearLayout titles=vertical();titles.setPadding(dp(6),0,0,0);toggle.addView(titles,new LinearLayout.LayoutParams(0,-2,1));
+            TextView name=heading(project.name,14);name.setSingleLine(true);name.setEllipsize(android.text.TextUtils.TruncateAt.END);titles.addView(name);
             if(!project.repository.isEmpty()){
-                TextView binding=label(project.repository+" · "+project.branch,12,0xffa5b4cf);
-                binding.setMaxLines(1);binding.setEllipsize(android.text.TextUtils.TruncateAt.END);card.addView(binding);
+                TextView binding=label(project.repository+" · "+project.branch,11,0xffa5b4cf);binding.setSingleLine(true);binding.setEllipsize(android.text.TextUtils.TruncateAt.END);titles.addView(binding);
             }
-            for(ChatCatalog.Item chat:catalog.chats(project.id))addChatRow(card,project,chat);
-            if(catalog.chats(project.id).isEmpty())card.addView(label("Нет активных чатов",13,0xffa5b4cf));
-            Button add=action("+ Новый чат");add.setContentDescription("Создать чат в проекте "+project.name);
-            card.addView(add);homeActions.add(add);
-            add.setOnClickListener(v->{if(!chatBusy){
-                rememberDraft();catalog.addChat(project.id);restoreDraft();showSelectedChat();
-            }});
-            List<ChatCatalog.Item> archived=catalog.archivedChats(project.id);
+            projectHeader.addView(toggle,new LinearLayout.LayoutParams(0,-2,1));
+            toggle.setOnClickListener(v->{if(searching||(current&&returnToCurrent))return;if(!expandedProjects.add(project.id))expandedProjects.remove(project.id);persistHomeExpansion();renderHome();});
+            Button add=homeIcon("+","Создать чат в проекте "+project.name);projectHeader.addView(add,new LinearLayout.LayoutParams(dp(TOUCH_SIZE),dp(TOUCH_SIZE)));homeActions.add(add);
+            add.setOnClickListener(v->createHomeChat(project.id));
+            Button menu=homeIcon("⋯","Действия с проектом "+project.name);projectHeader.addView(menu,new LinearLayout.LayoutParams(dp(TOUCH_SIZE),dp(TOUCH_SIZE)));homeActions.add(menu);
+            menu.setOnClickListener(v->showProjectMenu(menu,project));
+            if(!expanded)continue;
+            LinearLayout children=vertical();children.setPadding(dp(20),0,0,0);homeProjects.addView(children);
+            for(ChatCatalog.Item chat:active)addChatRow(children,project,chat,false);
             if(!archived.isEmpty()){
-                boolean expanded=expandedArchives.contains(project.id);
-                Button archive=action("Архив ("+archived.size()+") "+(expanded?"▴":"▾"));
-                archive.setContentDescription((expanded?"Свернуть":"Открыть")+" архив проекта "+project.name);
-                card.addView(archive);homeActions.add(archive);
-                archive.setOnClickListener(v->{if(chatBusy)return;if(!expandedArchives.add(project.id))expandedArchives.remove(project.id);renderHome();});
-                if(expanded)for(ChatCatalog.Item chat:archived)addChatRow(card,project,chat);
+                boolean archiveOpen=searching||expandedArchives.contains(project.id);
+                Button archive=action((archiveOpen?"⌄  ":"›  ")+"Архив ("+archived.size()+")");styleHomeRow(archive,false);archive.setTextSize(12);archive.setGravity(android.view.Gravity.CENTER_VERTICAL|android.view.Gravity.START);
+                archive.setContentDescription((archiveOpen?"Свернуть":"Открыть")+" архив проекта "+project.name);
+                children.addView(archive);archive.setOnClickListener(v->{if(searching)return;if(!expandedArchives.add(project.id))expandedArchives.remove(project.id);persistHomeExpansion();renderHome();});
+                if(archiveOpen)for(ChatCatalog.Item chat:archived)addChatRow(children,project,chat,false);
             }
-            styleSection(card);
         }
+        if(homeProjects.getChildCount()==0){TextView empty=label("Ничего не найдено",13,0xffa5b4cf);empty.setPadding(dp(8),dp(12),dp(8),dp(12));homeProjects.addView(empty);}
+        if(!searching)renderRecentHomeChats();
+        homeRecent.setVisibility(homeRecent.getChildCount()>0?View.VISIBLE:View.GONE);
         if(hiveProjects!=null)hiveProjects.setText("Локальные проекты: "+catalog.projects().size());
         updateHomeAvailability();
+    }
+    private List<String> recentHomeIds(){
+        ArrayList<String> ids=new ArrayList<>();
+        try{JSONArray saved=new JSONArray(getPreferences(0).getString("home_recent_chats","[]"));for(int i=0;i<saved.length();i++)ids.add(saved.getString(i));}catch(JSONException ignored){}
+        return ids;
+    }
+    private void recordHomeChat(){
+        String id=catalog.chatId();if(id.isEmpty())return;
+        List<String> previous=recentHomeIds();List<String> updated=HomeChatIndex.touch(previous,id);
+        android.content.SharedPreferences.Editor edit=getPreferences(0).edit().putString("home_recent_chats",new JSONArray(updated).toString()).putLong("home_recent_at_"+id,System.currentTimeMillis());
+        for(String old:previous)if(!updated.contains(old))edit.remove("home_recent_at_"+old);
+        edit.apply();
+    }
+    private void renderRecentHomeChats(){
+        int shown=0;
+        for(String id:recentHomeIds()){
+            for(ChatCatalog.Item project:catalog.projects())for(ChatCatalog.Item chat:catalog.chats(project.id)){
+                if(!id.equals(chat.id))continue;
+                if(shown==0)homeRecent.addView(heading("Недавние чаты",13));
+                addChatRow(homeRecent,project,chat,true);shown++;
+            }
+            if(shown>=5)break;
+        }
     }
     private void showProjectMenu(View anchor,ChatCatalog.Item project){
         if(chatBusy||githubAccountBusy)return;
@@ -997,20 +1084,26 @@ public final class MainActivity extends Activity {
             }
         });menu.show();
     }
-    private void addChatRow(LinearLayout card,ChatCatalog.Item project,ChatCatalog.Item chat){
+    private void addChatRow(LinearLayout card,ChatCatalog.Item project,ChatCatalog.Item chat,boolean recent){
         String displayName=ChatTitle.display(chat.name);
         String draftLabel=chatDrafts.hasDraft(chat.id)?" · Черновик":"";
-        Button open=action(displayName+draftLabel);
-        open.setCompoundDrawablesWithIntrinsicBounds(new NavIcon(6),null,null,null);open.setCompoundDrawablePadding(dp(8));
+        boolean current=!chat.archived&&chat.id.equals(catalog.chatId());
+        Button open=action(displayName+draftLabel);styleHomeRow(open,current&&!recent);
+        if(recent){
+            long at=getPreferences(0).getLong("home_recent_at_"+chat.id,0);
+            String time=at>0?" · "+android.text.format.DateUtils.getRelativeTimeSpanString(at,System.currentTimeMillis(),android.text.format.DateUtils.MINUTE_IN_MILLIS):"";
+            open.setText(displayName+draftLabel+"\n"+project.name+time);
+        }
+        NavIcon chatIcon=new NavIcon(6);chatIcon.setBounds(0,0,dp(18),dp(18));open.setCompoundDrawables(chatIcon,null,null,null);open.setCompoundDrawablePadding(dp(6));
         open.setMaxLines(2);open.setEllipsize(android.text.TextUtils.TruncateAt.END);
         open.setGravity(android.view.Gravity.CENTER_VERTICAL|android.view.Gravity.START);
         open.setContentDescription((chat.archived?"Архивный чат ":"Открыть чат ")+displayName+draftLabel+", проект "+project.name);
         LinearLayout row=new LinearLayout(this);row.setGravity(android.view.Gravity.CENTER_VERTICAL);
         row.addView(open,new LinearLayout.LayoutParams(0,-2,1));homeActions.add(open);
-        if(!chat.archived&&chat.id.equals(catalog.chatId()))homeCurrentChatOpen=open;
-        Button menu=action("⋯");menu.setContentDescription("Действия с чатом "+displayName);
-        LinearLayout.LayoutParams params=new LinearLayout.LayoutParams(dp(48),-2);params.leftMargin=dp(6);
-        row.addView(menu,params);homeActions.add(menu);card.addView(row);
+        if(current&&homeCurrentChatOpen==null)homeCurrentChatOpen=open;
+        Button menu=homeIcon("⋯","Действия с чатом "+displayName);
+        row.addView(menu,new LinearLayout.LayoutParams(dp(TOUCH_SIZE),dp(TOUCH_SIZE)));homeActions.add(menu);card.addView(row);
+        if(current&&!recent){homeCurrentChatStatus=label("",11,0xff80dfb4);homeCurrentChatStatus.setPadding(dp(28),0,dp(4),dp(4));homeCurrentChatStatus.setVisibility(View.GONE);card.addView(homeCurrentChatStatus);}
         menu.setOnClickListener(v->showChatMenu(menu,chat));
         open.setOnLongClickListener(v->{showChatMenu(open,chat);return true;});
         row.setOnLongClickListener(v->{showChatMenu(open,chat);return true;});
@@ -1073,6 +1166,10 @@ public final class MainActivity extends Activity {
         boolean busy=chatBusy||githubAccountBusy;
         for(Button button:homeActions)button.setEnabled(!busy);
         if(homeCurrentChatOpen!=null&&(!sendQueue.isEmpty()||githubReview))homeCurrentChatOpen.setEnabled(true);
+        if(homeCurrentChatStatus!=null){
+            String activity=githubReview?"● Ожидает решения":sendQueue.isPaused()?"● Очередь на паузе":!sendQueue.isEmpty()?"● Ева работает":"";
+            homeCurrentChatStatus.setText(activity);homeCurrentChatStatus.setVisibility(activity.isEmpty()?View.GONE:View.VISIBLE);
+        }
         homeBusyState.setText(githubAccountBusy?"Ева работает с GitHub…":sendQueue.isPaused()?"Очередь на паузе. Откройте текущий чат, чтобы продолжить или отменить запросы.":githubReview?"Ева ожидает решения в текущем чате.":"Ева работает. Текущий чат можно открыть снова.");
         homeBusyState.setVisibility(busy?View.VISIBLE:View.GONE);
     }
@@ -1097,6 +1194,8 @@ public final class MainActivity extends Activity {
     }
     private void showSelectedChat(){
         getPreferences(0).edit().putString("last_open_chat",catalog.chatId()).apply();
+        expandedProjects.add(catalog.activeProject().id);persistHomeExpansion();recordHomeChat();
+        closeHomeSearch();
         accessMode.reset();refreshComposerAccess();
         homeScroll.setVisibility(View.GONE);chatPane.setVisibility(View.VISIBLE);deactivateChatInput();updateChatChrome();refreshChat();
     }
