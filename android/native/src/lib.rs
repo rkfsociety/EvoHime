@@ -465,6 +465,22 @@ mod tests {
         });
     }
     #[test]
+    fn exports_live_steps_and_turn_error_without_final_answer(){
+        let root=tempfile::tempdir().unwrap();let chat="android-eva-chat";let turn="live";
+        let journal=EventJournal::open(root.path().join("evohime.db")).unwrap();
+        let runtime=tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        runtime.block_on(async{journal.accept_hive_agent_turn(chat,"android-local",turn,"audit").await.unwrap();});
+        mobile_history::checkpoint(root.path(),chat,turn,1,1,&serde_json::json!({"kind":"tool_start","detail":"github_read_file_range||src/lib.rs","elapsed_seconds":1})).unwrap();
+        mobile_history::checkpoint(root.path(),chat,turn,2,1,&serde_json::json!({"kind":"tool_ok","detail":"github_read_file_range||src/lib.rs","elapsed_seconds":2})).unwrap();
+        mobile_history::turn_diagnostic(root.path(),chat,turn,"provider_api",0).unwrap();
+        assert!(mobile_history::turn_diagnostic(root.path(),chat,turn,"secret text",0).is_err());
+        let export=export_android_chat(root.path(),chat).unwrap();
+        assert!(export.contains("Хронология сохранённых событий"));
+        assert!(export.contains("+1 с · Начало инструмента"));
+        assert!(export.contains("provider_api · HTTP-статус неизвестен"));
+        assert!(!export.contains("secret text"));assert!(!export.contains("## Ева\n"));
+    }
+    #[test]
     fn exports_all_retained_chat_messages_in_order_and_only_from_local_workspace() {
         let root = tempfile::tempdir().unwrap();
         let journal = EventJournal::open(root.path().join("evohime.db")).unwrap();
@@ -574,7 +590,9 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_chat(
             let mut steps=previous["steps"].as_array().cloned().unwrap_or_default();
             if !previous.is_null(){
                 if steps.len()>=mobile_history::MAX_ACTIVITY_STEPS{steps.remove(0);}
-                steps.push(serde_json::json!({"kind":"attempt_resumed","detail":""}));
+                let step=serde_json::json!({"kind":"attempt_resumed","detail":"","elapsed_seconds":previous_seconds,"at_ms":evohime_core::task_memory::now_millis()});
+                mobile_history::checkpoint(root_path,&chat_id,&turn,previous_seconds,calls,&step)?;
+                steps.push(step);
             }
             mobile_history::activity(root_path,&chat_id,&turn,"interrupted",previous_seconds,calls,&steps)?;
             let mut messages = journal.hive_agent_history(&chat_id).await.map_err(|_| "Не удалось прочитать историю")?;
@@ -611,7 +629,8 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_chat(
                 if matches!(kind,"model"|"pacing"|"tool_start"|"tool_ok"|"tool_error"|"tool_skipped"|"tool_limited"|"budget"|"budget_expanded"|"reads_restored"){
                     let safe_detail=if matches!(kind,"model"|"pacing"){""}else{detail};
                     if steps.len()>=mobile_history::MAX_ACTIVITY_STEPS{steps.remove(0);}
-                    steps.push(serde_json::json!({"kind":kind,"detail":safe_detail.chars().take(160).collect::<String>()}));
+                    steps.push(serde_json::json!({"kind":kind,"detail":safe_detail.chars().take(160).collect::<String>(),
+                        "elapsed_seconds":previous_seconds.saturating_add(started.elapsed().as_secs()),"at_ms":evohime_core::task_memory::now_millis()}));
                     if let Some(step)=steps.last(){
                         if mobile_history::checkpoint(root_path,&chat_id,&turn,previous_seconds.saturating_add(started.elapsed().as_secs()),calls,step).is_err(){activity_saved=false;}
                     }
@@ -625,6 +644,7 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_chat(
                 mobile_tools::complete(&mut provider, &provider_id, &model, messages, options, Path::new(&root), &chat_id, &turn, &prompt, use_tools != jni::sys::JNI_FALSE, use_network != jni::sys::JNI_FALSE && account.is_none(), account.as_ref(), automatic_publish!=jni::sys::JNI_FALSE, budget, &mut report),
             ).await.map_err(|_| {
                 mobile_tools::diagnostic(Path::new(&root), "chat_timeout", 0);
+                let _=mobile_history::turn_diagnostic(root_path,&chat_id,&turn,"chat_timeout",0);
                 "Provider timeout"
             }).map_err(str::to_owned).and_then(|result|result);
             // Release the callback borrows before persisting the bounded activity.
@@ -644,6 +664,7 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_chat(
             chat_progress(&mut env,&progress,"saving","");
             let text = response.content;
             if text.trim().is_empty() {
+                let _=mobile_history::turn_diagnostic(root_path,&chat_id,&turn,"provider_empty_response",0);
                 task.block(&journal,&registry).await?;
                 mobile_history::activity(root_path,&chat_id,&turn,"failed",previous_seconds.saturating_add(started.elapsed().as_secs()),calls,&steps)?;
                 return Err("Модель вернула пустой ответ".into());
@@ -710,6 +731,42 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_history(
     env.new_string(value).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut())
 }
 
+fn export_activity(data:&serde_json::Value)->String{
+    let state=match data["state"].as_str().unwrap_or(""){
+        "completed"=>"Завершено","interrupted"=>"Нет сохранённого завершения (в работе или прервано)",
+        "failed"=>"Ошибка выполнения","partial"=>"Неполный результат","prepared"=>"Изменения подготовлены","cancelled"=>"Отменено",_=>"Неизвестно",
+    };
+    let mut out=format!("Статус: {state} · {} с · вызовов: {}\n{}",data["seconds"].as_u64().unwrap_or_default(),data["calls"].as_u64().unwrap_or_default(),mobile_usage::summary(&data["usage"]));
+    let timeline=data["timeline"].as_array().or_else(||data["steps"].as_array());
+    if let Some(events)=timeline.filter(|e|!e.is_empty()){
+        out.push_str("\n\n### Хронология сохранённых событий\n");
+        let omitted=data["timeline_omitted"].as_u64().unwrap_or_default();
+        if omitted>0{out.push_str(&format!("\nРанних событий не показано: {omitted}.\n"));}
+        for event in events{
+            let kind=event["kind"].as_str().unwrap_or("");
+            let label=match kind{
+                "model"=>"Запрос к модели","pacing"=>"Ожидание лимита запросов","tool_start"=>"Начало инструмента",
+                "tool_ok"=>"Инструмент выполнен","tool_error"=>"Ошибка инструмента","tool_skipped"=>"Повтор пропущен",
+                "tool_limited"=>"Инструмент ограничен бюджетом","budget"=>"Достигнут лимит","budget_expanded"=>"Бюджет расширен",
+                "reads_restored"=>"Восстановлены результаты чтения","attempt_resumed"=>"Задача возобновлена","diagnostic"=>"Диагностика",_=>continue,
+            };
+            let detail=event["detail"].as_str().unwrap_or("");
+            let prefix=event["elapsed_seconds"].as_u64().map(|n|format!("+{n} с · ")).unwrap_or_default();
+            out.push_str(&format!("\n- {prefix}{label}"));
+            if !detail.is_empty(){out.push_str(&format!(" · {detail}"));}
+            if kind=="diagnostic"{
+                let number=event["number"].as_u64().unwrap_or_default();
+                if matches!(detail,"provider_api"|"provider_timeout"|"provider_unreachable"|"provider_transport"|"provider_stream"|"provider_configuration"|"provider_context_length_exceeded"|"provider_quota_exhausted"|"provider_rate_limited"|"provider_model_not_found"|"provider_auth_rejected"|"provider_unavailable"|"provider_request_rejected"){
+                    if (100..=599).contains(&number){out.push_str(&format!(" · HTTP {number}"));}
+                    else if number==0{out.push_str(" · HTTP-статус неизвестен");}
+                    else{out.push_str(&format!(" · код {number}"));}
+                }else{out.push_str(&format!(" · значение {number}"));}
+            }
+        }
+    }
+    out
+}
+
 // Read the durable transcript in a single SQLite snapshot. Model history is
 // deliberately limited to 40 messages and 64 KiB, so it cannot serve exports.
 fn export_android_chat(root: &Path, chat_id: &str) -> Result<String, String> {
@@ -719,7 +776,7 @@ fn export_android_chat(root: &Path, chat_id: &str) -> Result<String, String> {
         let (role,content)=match row["role"].as_str().unwrap_or("") {
             "user"=>("Пользователь",row["content"].as_str().unwrap_or("").to_owned()),
             "assistant"=>("Ева",row["content"].as_str().unwrap_or("").to_owned()),
-            "activity"=>("Активность",format!("Статус: {} · {} с · вызовов: {}\n{}",row["data"]["state"],row["data"]["seconds"],row["data"]["calls"],mobile_usage::summary(&row["data"]["usage"]))),
+            "activity"=>("Активность",export_activity(&row["data"])),
             "github"=>("GitHub",mobile_history::outcome_text(&row["data"])),
             _=>continue,
         };

@@ -182,7 +182,14 @@ impl PortableToolHost for AndroidToolHost<'_>{
             execute(registry,&self.ctx,call).await
         }else{Err("tool_not_allowed")}
     }
-    fn diagnostic(&self,event:&'static str,number:u64){diagnostic(self.root,event,number);}
+    fn diagnostic(&self,event:&'static str,number:u64){
+        diagnostic(self.root,event,number);
+        if !matches!(event,"provider_request"|"provider_response"|"tool_success"){
+            if super::mobile_history::turn_diagnostic(self.root,self.chat,self.turn,event,number).is_err(){
+                diagnostic(self.root,"turn_diagnostic_storage_failed",0);
+            }
+        }
+    }
 }
 
 pub(super) async fn complete(

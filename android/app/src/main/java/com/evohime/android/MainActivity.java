@@ -579,7 +579,7 @@ public final class MainActivity extends Activity {
         chatActions.setOnClickListener(v->{
             EvaPopupMenu menu=new EvaPopupMenu(chatActions);
             menu.getMenu().add(0,1,0,"Обновить историю").setEnabled(!chatBusy&&sendQueue.isEmpty());
-            menu.getMenu().add(0,2,1,"Экспорт чата в Markdown (.md)").setEnabled(historyReady&&!chatBusy&&sendQueue.isEmpty()&&exportChatId.isEmpty());
+            menu.getMenu().add(0,2,1,"Экспорт чата в Markdown (.md)").setEnabled(historyReady&&exportChatId.isEmpty());
             menu.getMenu().add(0,3,2,"Уведомления Евы");
             menu.setOnMenuItemClickListener(item->{
                 if(item.getItemId()==1){if(!chatBusy&&sendQueue.isEmpty())refreshChat();return true;}
@@ -2556,7 +2556,7 @@ public final class MainActivity extends Activity {
         if(android.os.Build.VERSION.SDK_INT<33)Toast.makeText(this,"Сообщение скопировано",Toast.LENGTH_SHORT).show();
     }
     private void beginChatExport(){
-        if(!historyReady||chatBusy||!sendQueue.isEmpty()||!exportChatId.isEmpty())return;
+        if(!historyReady||!exportChatId.isEmpty())return;
         exportChatId=catalog.chatId();exportChatTitle=catalog.chatName();exportProjectTitle=catalog.projectName();
         Intent intent=new Intent(Intent.ACTION_CREATE_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);intent.setType("text/markdown");

@@ -229,6 +229,24 @@ fn load_checkpoint(root:&Path,chat:&str,kind:&str,turn:Option<&str>)->Result<Opt
     Ok(Some((data["plan"].clone(),prompt.to_owned())))
 }
 pub(super) const MAX_ACTIVITY_STEPS:usize=160;
+const MAX_EXPORT_EVENTS:usize=4096;
+
+// Only fixed diagnostic codes and numeric metadata, never provider text.
+pub(super) fn turn_diagnostic(root:&Path,chat:&str,turn:&str,code:&str,number:u64)->Result<(),String>{
+    if code.is_empty()||code.len()>80||!code.bytes().all(|b|b.is_ascii_lowercase()||b==b'_'){
+        return Err("Invalid diagnostic code".into());
+    }
+    record(root,chat,turn,ACTIVITY,&json!({"diagnostic":{"kind":"diagnostic","detail":code,"number":number,"at_ms":evohime_core::task_memory::now_millis()}}))
+}
+fn append_export_event(entry:&mut Value,value:&Value){
+    if !entry["timeline"].is_array(){entry["timeline"]=json!([]);}
+    let mut omitted=entry["timeline_omitted"].as_u64().unwrap_or_default();
+    if let Some(timeline)=entry["timeline"].as_array_mut(){
+        if timeline.len()>=MAX_EXPORT_EVENTS{timeline.remove(0);omitted=omitted.saturating_add(1);}
+        timeline.push(value.clone());
+    }
+    entry["timeline_omitted"]=json!(omitted);
+}
 
 pub(super) fn activity(root: &Path, chat: &str, turn: &str, status: &str, elapsed: u64, calls: u64, steps: &[Value]) -> Result<(), String> {
     record(root,chat,turn,ACTIVITY,&json!({"state":status,"seconds":elapsed,"calls":calls,"steps":steps}))
@@ -317,7 +335,10 @@ fn rows_with_missing_activity(root:&Path,chat:&str,all:bool,project_missing:bool
                 let entry=activities.entry(turn).or_insert_with(||json!({}));
                 if let Some(fields)=data.as_object(){
                     for (key,value) in fields{
-                        if key=="step"{
+                        if key=="diagnostic"{
+                            if all{append_export_event(entry,value);}
+                        }else if key=="step"{
+                            if all{append_export_event(entry,value);}
                             if !entry["steps"].is_array(){entry["steps"]=json!([]);}
                             if let Some(steps)=entry["steps"].as_array_mut(){
                                 if steps.len()>=MAX_ACTIVITY_STEPS{steps.remove(0);}

@@ -45,23 +45,67 @@ final class DiagnosticLog {
     }
     static synchronized void export(File directory,OutputStream out) throws IOException {
         String header="EvoHime Android "+BuildConfig.VERSION_NAME+"\nAndroid SDK "+android.os.Build.VERSION.SDK_INT+
-            "\nExport time (epoch ms): "+System.currentTimeMillis()+
-            "\nAPK_ERROR codes: 1=size, 2=sha256, 3=package/version, 4=signature, 5=timeout, 0=other\n";
+            "\nВремя экспорта (UTC): "+java.time.Instant.now()+
+            "\nДиагностика: время UTC · источник · событие · значение. HTTP 0 означает неизвестный статус.\n"+
+            "Сохраняются только ограниченные технические события, без содержимого запросов и ключей API.\n";
         out.write(header.getBytes(StandardCharsets.UTF_8));
-        copyEvents(directory,"android-ui-diagnostics.log",out);
-        copyEvents(directory,"android-native-diagnostics.log",out);
+        java.util.List<ExportEvent> events=new java.util.ArrayList<>();
+        readEvents(directory,"android-ui-diagnostics.log","UI",events);
+        readEvents(directory,"android-native-diagnostics.log","Core",events);
+        events.sort(java.util.Comparator.comparingLong(event->event.time));
+        for(ExportEvent event:events)out.write(formatEvent(event).getBytes(StandardCharsets.UTF_8));
         out.flush();
     }
-    private static void copyEvents(File directory,String name,OutputStream out) throws IOException {
+    private static final class ExportEvent{
+        final long time,value;final String source,code;
+        ExportEvent(long time,String source,String code,long value){this.time=time;this.source=source;this.code=code;this.value=value;}
+    }
+    static String describe(String code,long value){
+        switch(code){
+            case "APP_OPEN":return "Запуск приложения · Android SDK "+value;
+            case "CORE_OK":return "Ядро доступно";
+            case "MODULE_OK":return "Модули доступны";
+            case "CORE_ERROR":return "Ошибка ядра · код "+value;
+            case "MODULE_ERROR":return "Ошибка модулей · код "+value;
+            case "CHAT_START":return "Начало задачи · флаги инструментов/сети "+value;
+            case "CHAT_OK":return "Ответ сохранён";
+            case "CHAT_ERROR":return "Запрос завершился ошибкой";
+            case "provider_request":return "Запрос к модели №"+(value+1);
+            case "provider_response":return "Ответ модели · инструментов "+value;
+            case "provider_api":return "Ошибка API провайдера · "+(value==0?"HTTP-статус неизвестен":"HTTP "+value);
+            case "provider_timeout":return "Тайм-аут провайдера";
+            case "provider_unreachable":return "Провайдер недоступен";
+            case "provider_context_length_exceeded":return "Превышено окно контекста";
+            case "provider_rate_limited":return "Ограничение частоты запросов";
+            case "provider_quota_exhausted":return "Исчерпан лимит или баланс провайдера";
+            case "provider_auth_rejected":return "Провайдер отклонил авторизацию";
+            case "provider_empty_response":return "Модель вернула пустой ответ";
+            case "chat_timeout":return "Истекло время выполнения задачи";
+            case "tool_success":return "Инструмент выполнен · вызов "+value;
+            case "github_base_required":return "GitHub: требуется базовый SHA · вызов "+value;
+            case "github_invalid_range":return "GitHub: неверный диапазон файла · вызов "+value;
+            case "github_invalid_ref":return "GitHub: неверная ссылка Git · вызов "+value;
+            case "APK_HTTP":return "Скачивание обновления · HTTP "+value;
+            case "APK_VERIFIED":return "Проверка APK · результат "+value;
+            case "APK_ERROR":return "Ошибка APK · "+(value==1?"размер":value==2?"SHA-256":value==3?"пакет/версия":value==4?"подпись":value==5?"тайм-аут":"прочее");
+            default:return "Техническое событие";
+        }
+    }
+    private static String formatEvent(ExportEvent event){
+        return java.time.Instant.ofEpochMilli(event.time)+" · "+event.source+" · "+describe(event.code,event.value)+" ["+event.code+" "+event.value+"]\n";
+    }
+    private static void readEvents(File directory,String name,String source,java.util.List<ExportEvent> events) throws IOException {
         File file=new File(directory,name);
-        out.write(("\n["+name+"]\n").getBytes(StandardCharsets.UTF_8));
         if(!file.isFile())return;
         try(InputStream in=new FileInputStream(file);ByteArrayOutputStream data=new ByteArrayOutputStream()){
             byte[] buffer=new byte[4096];int n;long remaining=LIMIT+512;
             while(remaining>0&&(n=in.read(buffer,0,(int)Math.min(buffer.length,remaining)))!=-1){data.write(buffer,0,n);remaining-=n;}
             for(String line:data.toString("UTF-8").split("\\n")){
-                if(line.matches("[0-9]{1,20} [a-zA-Z_]{1,80} -?[0-9]{1,20}"))
-                    out.write((line+"\n").getBytes(StandardCharsets.UTF_8));
+                if(line.matches("[0-9]{1,20} [a-zA-Z_]{1,80} -?[0-9]{1,20}")){
+                    String[] fields=line.split(" ");
+                    try{events.add(new ExportEvent(Long.parseLong(fields[0]),source,fields[1],Long.parseLong(fields[2])));}
+                    catch(NumberFormatException ignored){}
+                }
             }
         }
     }
