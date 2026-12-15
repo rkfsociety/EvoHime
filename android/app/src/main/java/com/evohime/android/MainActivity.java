@@ -1122,7 +1122,75 @@ public final class MainActivity extends Activity {
             addGithubRetry(card,catalog.chatId(),turn);
         }
         String url=data.optString("url");if(state.equals("published")&&!url.isEmpty()){TextView link=label(url,13,0xff80dfb4);link.setTextIsSelectable(true);card.addView(link);}
+        if(state.equals("published"))addGithubCi(card,catalog.chatId(),data.optString("repository"),data.optString("branch"),data.optString("sha"),false);
         LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.topMargin=dp(8);messages.addView(card,lp);
+    }
+    private void addGithubCi(LinearLayout card,String chat,String repository,String branch,String sha,boolean initial){
+        if(!sha.matches("[0-9a-fA-F]{40}")||repository.isEmpty()||branch.isEmpty())return;
+        TextView status=label("CI: результат ещё не проверен",13,0xffa5b4cf);card.addView(status);
+        Button check=action("Проверить CI");card.addView(check);
+        Button diagnose=action("Разобрать ошибки CI");card.addView(diagnose);diagnose.setVisibility(View.GONE);
+        Runnable inspect=()->{
+            if(isDestroyed()||!chat.equals(catalog.chatId())||githubSession.isEmpty()||!getPreferences(0).getBoolean("use_github_account",false)){
+                status.setText("CI: подключите GitHub и включите доступ.");return;
+            }
+            ChatCatalog.Item project=catalog.activeProject();
+            if(!repository.equalsIgnoreCase(project.repository)||!branch.equals(project.branch)){
+                status.setText("CI: привязка проекта изменилась.");return;
+            }
+            final String session=githubSession;final long accountId=project.githubAccountId;
+            check.setEnabled(false);diagnose.setVisibility(View.GONE);status.setText("CI: проверяем опубликованный коммит…");
+            new Thread(()->{
+                String response;
+                try{
+                    GithubAccount account=GithubAccount.require(this,session);
+                    if(new JSONObject(account.scope).getLong("id")!=accountId)throw new IllegalStateException();
+                    response=NativeBridge.githubAccountRequest(getFilesDir().getAbsolutePath(),"ci_status",account.token,
+                        account.scopeFor(repository,branch),new JSONObject().put("sha",sha).toString());
+                }catch(GithubDeviceLogin.ReauthRequired e){response="ERR\ngithub_auth_failed";}
+                catch(Exception|LinkageError e){response=null;}
+                final String result=response;
+                runOnUiThread(()->{
+                    if(isDestroyed()||!chat.equals(catalog.chatId())||!session.equals(githubSession))return;
+                    check.setEnabled(true);
+                    try{
+                        if(result==null||!result.startsWith("OK\n"))throw new IllegalStateException();
+                        JSONObject value=new JSONObject(result.substring(3));
+                        if(!sha.equals(value.getString("sha")))throw new IllegalStateException();
+                        JSONArray rows=value.getJSONArray("items");int total=value.getInt("total_count");
+                        if(total==0){status.setText("CI: запуски для этого коммита ещё не найдены.");return;}
+                        int passed=0,failed=0,active=0,other=0;
+                        StringBuilder detail=new StringBuilder();
+                        for(int i=0;i<rows.length();i++){
+                            JSONObject run=rows.getJSONObject(i);
+                            String state=run.optString("status"),conclusion=run.optString("conclusion");
+                            if(!state.equals("completed"))active++;
+                            else if(conclusion.equals("success"))passed++;
+                            else if(conclusion.equals("failure")||conclusion.equals("startup_failure")||conclusion.equals("timed_out")||conclusion.equals("action_required"))failed++;
+                            else other++;
+                            if(i<10)detail.append("\n").append(visibleReviewText(run.optString("name"))).append(": ").append(visibleReviewText(state.equals("completed")?conclusion:state));
+                        }
+                        boolean truncated=value.optBoolean("truncated")||total!=rows.length();
+                        status.setText("CI · "+sha.substring(0,7)+" · "+total+" запуск(ов)\nУспех: "+passed+" · Ошибки: "+failed+" · Активные: "+active+" · Другие: "+other
+                            +(truncated?"\nПоказана только часть запусков; общий успех не подтверждён.":"")
+                            +(rows.length()>10?"\nПоказаны первые 10 названий.":"")+detail);
+                        diagnose.setVisibility(failed>0?View.VISIBLE:View.GONE);
+                    }catch(Exception e){status.setText("CI: "+GithubPicker.error(result,"результат не удалось проверить."));}
+                });
+            }).start();
+        };
+        check.setOnClickListener(v->inspect.run());
+        diagnose.setOnClickListener(v->{
+            if(!historyReady||chatBusy||githubReview||githubAccountBusy||!sendQueue.isEmpty()||!chat.equals(catalog.chatId()))return;
+            ChatCatalog.Item project=catalog.activeProject();
+            if(!repository.equalsIgnoreCase(project.repository)||!branch.equals(project.branch)||githubSession.isEmpty()
+                ||!getPreferences(0).getBoolean("use_github_account",false))return;
+            if(composer.getText().length()!=0){Toast.makeText(this,"Сначала сохраните или очистите черновик.",Toast.LENGTH_SHORT).show();return;}
+            composer.setText("Проверь GitHub Actions для опубликованного коммита "+sha+" в "+repository+
+                ". Изучи упавшие задания, логи и аннотации, исправь причины без отключения проверок. Проверь текущий HEAD, подготовь полный исправляющий коммит.");
+            submitChat();
+        });
+        if(initial)inspect.run();
     }
     private void addGithubRetry(LinearLayout card,String chat,String turn){
         if(turn.isEmpty())return;
@@ -2107,7 +2175,14 @@ public final class MainActivity extends Activity {
             runOnUiThread(()->{
                 if(isDestroyed())return;
                 githubLastResult.setText(notice);githubLastResult.setVisibility(View.VISIBLE);
+                LinearLayout resultCard=githubReviewCard;
                 finishGithubReview(notice);
+                if(resultCard!=null&&notice.startsWith("GitHub: commit и push выполнены")&&response!=null){
+                    try{
+                        JSONObject published=new JSONObject(response.substring(3));
+                        addGithubCi(resultCard,item.chatId,item.githubRepository,item.githubBranch,published.getString("sha"),true);
+                    }catch(JSONException ignored){}
+                }
             });
         }).start();
     }

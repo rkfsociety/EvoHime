@@ -244,6 +244,12 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_githubAccountReques
                         let account = mobile_github::Account::parse(token, &scope)?;
                         mobile_github::publish(&account, &plan).await
                     },
+                    "ci_status" => {
+                        let account=mobile_github::Account::parse(token,&scope)?;
+                        let input:serde_json::Value=serde_json::from_str(&plan).map_err(|_|"github_invalid_input")?;
+                        let hash=input["sha"].as_str().ok_or("github_invalid_ref")?;
+                        mobile_github::commit_status(&account,hash).await
+                    },
                     "recover_plan" => {
                         let account=mobile_github::Account::parse(token,&scope)?;
                         let saved=mobile_history::load_ready_plan(Path::new(&root),&chat_id,&turn)?;

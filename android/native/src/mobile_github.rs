@@ -7,6 +7,10 @@ use reqwest::{Method, Url};
 use serde_json::{json, Value};
 use std::net::IpAddr;
 
+#[path = "mobile_github_actions.rs"]
+mod actions;
+
+pub(super) use actions::commit_status;
 const API: &str = "https://api.github.com/";
 const LIMIT: usize = 4*1024*1024;
 use evohime_tools_workspace::remote_edit::{valid_path,safe_text,merge_plans,MAX_FILES,MAX_PLAN_CONTENT,MAX_PLAN_JSON,MAX_PATCH_EDITS};
@@ -207,11 +211,12 @@ pub(super) async fn create_repository(account:&Account,raw:&str)->Result<String,
     let _=head(&selected).await?;
     Ok(json!({"repository":repo,"branch":branch}).to_string())
 }
-pub(super) fn is_tool(name:&str)->bool{matches!(name,"github_account_read"|"github_propose_commit"|"github_list_repositories"|"github_list_branches"|"github_inspect"|"github_find_files"|"github_search_file"|"github_read_file_range"|"github_propose_patch"|"github_staged"|"github_finalize_changes"|"gh_cli"|"git_cli")}
+pub(super) fn is_tool(name:&str)->bool{matches!(name,"github_account_read"|"github_propose_commit"|"github_list_repositories"|"github_list_branches"|"github_inspect"|"github_actions"|"github_find_files"|"github_search_file"|"github_read_file_range"|"github_propose_patch"|"github_staged"|"github_finalize_changes"|"gh_cli"|"git_cli")}
 pub(super) fn specs()->Vec<ToolSpec>{
     vec![
         ToolSpec::function("github_list_repositories","List repositories accessible to the signed-in user; use next_page for additional results.",json!({"type":"object","properties":{"page":{"type":"integer","minimum":1}},"additionalProperties":false})),
         ToolSpec::function("github_list_branches","List accessible branches and their HEADs for a repository. Use next_page for additional results.",json!({"type":"object","properties":{"repository":{"type":"string"},"page":{"type":"integer","minimum":1}},"additionalProperties":false})),
+        actions::spec(),
         ToolSpec::function("github_inspect","Read issue or pull request details, paginated discussions and file changes, or commit details/files. Select repository explicitly or use project default. For issue/pull supply number; for commit supply full SHA. Results are bounded; follow next_page and patch_truncated markers. Read-only.",json!({"type":"object","properties":{"repository":{"type":"string"},"operation":{"type":"string","enum":["issue","issue_comments","pull","pull_comments","pull_reviews","pull_files","commit","commit_files"]},"number":{"type":"integer","minimum":1},"sha":{"type":"string"},"page":{"type":"integer","minimum":1}},"required":["operation"],"additionalProperties":false})),
         ToolSpec::function("gh_cli","Scoped GitHub CLI-style operations: auth status, repo view, issue list, pr list. No shell or arbitrary API calls.",json!({"type":"object","properties":{"repository":{"type":"string"},"branch":{"type":"string"},"command":{"type":"string","enum":["auth status","repo view","issue list","pr list"]}},"required":["command"],"additionalProperties":false})),
         ToolSpec::function("git_cli","Remote Git CLI-style operations: ls-remote, log, show (path), ls-tree (optional path). For commit/push use github_propose_commit, then user review.",json!({"type":"object","properties":{"repository":{"type":"string"},"branch":{"type":"string"},"command":{"type":"string","enum":["ls-remote","log","show","ls-tree"]},"path":{"type":"string"}},"required":["command"],"additionalProperties":false})),
@@ -380,6 +385,7 @@ pub(super) async fn execute(account:&Account,call:&NativeToolCall,proposal:&mut 
         "github_list_repositories"=>serde_json::from_str(&repositories(&account.token,input["page"].as_u64().unwrap_or(1)).await.map_err(|_|"github_list_failed")?).map_err(|_|"github_invalid_response")?,
         "github_list_branches"=>serde_json::from_str(&branches(account,input["repository"].as_str().unwrap_or(&account.repository),input["page"].as_u64().unwrap_or(1)).await.map_err(|_|"github_branch_list_failed")?).map_err(|_|"github_invalid_response")?,
         "github_inspect"=>inspect(account,&input).await?,
+        "github_actions"=>actions::execute(account,&input).await?,
         "github_find_files"=>find_files(&select_target(account,&input).await?,&input).await?,
         "github_search_file"=>search_file(&select_target(account,&input).await?,&input).await?,
         "github_read_file_range"=>read_range(&select_target(account,&input).await?,&input).await?,
