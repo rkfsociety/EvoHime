@@ -104,6 +104,10 @@ pub enum ProviderFamily {
     Nebius,
     /// Rout hosted provider.
     Rout,
+    /// UnoRouter hosted provider.
+    UnoRouter,
+    /// AnyModel hosted provider.
+    AnyModel,
     /// LiteRouter provider.
     LiteRouter,
     /// OpenAI hosted provider.
@@ -139,6 +143,8 @@ impl ProviderFamily {
             Self::SambaNova => "sambanova",
             Self::Nebius => "nebius",
             Self::Rout => "rout",
+            Self::UnoRouter => "unorouter",
+            Self::AnyModel => "anymodel",
             Self::LiteRouter => "literouter",
             Self::OpenAi => "open_ai",
             Self::Ollama => "ollama",
@@ -2290,6 +2296,16 @@ pub fn builtin_provider_profiles() -> Vec<ProviderProfile> {
             "https://api.tokenfactory.nebius.com/v1",
         ),
         ("rout", ProviderFamily::Rout, "https://api.rout.my/v1"),
+        (
+            "unorouter",
+            ProviderFamily::UnoRouter,
+            "https://api.unorouter.com/v1",
+        ),
+        (
+            "anymodel",
+            ProviderFamily::AnyModel,
+            "https://anymodel.org/v1",
+        ),
     ]
     .into_iter()
     .map(|(provider_id, provider_family, endpoint)| {

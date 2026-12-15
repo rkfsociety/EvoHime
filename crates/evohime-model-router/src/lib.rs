@@ -128,8 +128,9 @@ impl ServiceHandler for ModelRouterService {
                 },
                 ServiceCapabilityDescriptor {
                     name: "model_router.resolve_explicit_profile".to_owned(),
-                    description: "Resolves a selected hosted profile without credentials or fallback."
-                        .to_owned(),
+                    description:
+                        "Resolves a selected hosted profile without credentials or fallback."
+                            .to_owned(),
                     input_schema: serde_json::json!({
                         "type": "object",
                         "required": ["profile_id", "model"],
@@ -243,7 +244,9 @@ impl ServiceHandler for ModelRouterService {
                     .filter(|value| {
                         value.chars().count() <= 256 && !value.chars().any(char::is_control)
                     })
-                    .ok_or_else(|| ServiceContractError::invalid_input("invalid model identifier"))?;
+                    .ok_or_else(|| {
+                        ServiceContractError::invalid_input("invalid model identifier")
+                    })?;
                 // Legacy Android credential slot name maps to the canonical profile.
                 let profile = if requested == "routmy" {
                     "rout"
@@ -255,7 +258,9 @@ impl ServiceHandler for ModelRouterService {
                         .and_then(|id| id.default_base_url())
                         .is_none()
                 {
-                    return Err(ServiceContractError::invalid_input("unsupported hosted profile"));
+                    return Err(ServiceContractError::invalid_input(
+                        "unsupported hosted profile",
+                    ));
                 }
                 let route = evohime_model_gateway::ModelGatewayConfig::build_profile_route(
                     String::new(),

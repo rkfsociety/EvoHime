@@ -530,7 +530,7 @@ fn cloudflare_catalog_scope_isolated_by_account_id() {
 #[test]
 fn builtin_profiles_are_bounded_and_versioned() {
     let profiles = builtin_provider_profiles();
-    assert_eq!(profiles.len(), 17);
+    assert_eq!(profiles.len(), 19);
     assert!(profiles.iter().all(|profile| profile.validate().is_ok()));
     assert!(profiles
         .iter()
@@ -552,6 +552,8 @@ fn builtin_profiles_are_bounded_and_versioned() {
         "sambanova",
         "nebius",
         "rout",
+        "unorouter",
+        "anymodel",
     ] {
         assert!(ids.contains(&expected), "{expected}");
     }

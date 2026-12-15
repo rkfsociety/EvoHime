@@ -45,7 +45,8 @@ impl ServiceHandler for ModelAdaptersService {
                 },
                 ServiceCapabilityDescriptor {
                     name: "adapter.validate_tool_batch".to_owned(),
-                    description: "Validates native tool-call identifiers before execution.".to_owned(),
+                    description: "Validates native tool-call identifiers before execution."
+                        .to_owned(),
                     input_schema: serde_json::json!({
                         "type": "object",
                         "required": ["ids"],

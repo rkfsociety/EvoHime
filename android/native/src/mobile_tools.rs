@@ -1,5 +1,6 @@
 //! Android allowlist over the existing stateless ToolRegistry adapters.
-use evohime_model_gateway::{ModelGateway,providers::{ChatMessage, ChatRequestOptions}};
+use evohime_core::portable_model_session::PortableModelSession;
+use evohime_model_gateway::providers::{ChatMessage, ChatRequestOptions};
 use evohime_model_gateway::tools::{ChatResult, ToolSpec, NativeToolCall};
 use evohime_tool_runtime::{developer_utilities as u, ToolContext, ToolRegistry};
 use serde_json::{json, Value};
@@ -157,7 +158,7 @@ fn budget_notice(stop:BudgetStop,rounds:usize,calls:usize,skipped:usize)->String
     format!("Достигнут лимит {}. Дополнительные инструменты не выполнялись. Шагов с инструментами: {rounds}; выполненных вызовов: {calls}; пропущенных повторов: {skipped}. Результат может быть неполным.",stop.label())
 }
 async fn finish_at_budget(
-    provider:&ModelGateway,model:&str,mut messages:Vec<ChatMessage>,options:ChatRequestOptions,
+    provider:&mut PortableModelSession,mut messages:Vec<ChatMessage>,options:ChatRequestOptions,
     root:&Path,progress:&mut impl FnMut(&str,&str),stop:BudgetStop,rounds:usize,calls:usize,skipped:usize,
 )->ChatResult{
     progress("budget",stop.code());
@@ -169,10 +170,11 @@ async fn finish_at_budget(
     let final_seconds=180;
     progress("usage_start","");
     let answer=tokio::time::timeout(std::time::Duration::from_secs(final_seconds),
-        provider.chat_with_tools_for_route_bounded(provider.default_route_id(),Some(model),&messages,&[],options)).await;
+        provider.chat(&messages,&[],options)).await;
     let mut result=match answer{
-        Ok(Ok(response))=>{
+        Ok(Ok((response,saved)))=>{
             report_usage(progress,response.usage);
+            if !saved{progress("usage_warning","Не удалось записать расход в журнал ядра");}
             response
         },
         _=>ChatResult::default(),
@@ -190,7 +192,7 @@ async fn finish_at_budget(
     result
 }
 pub(super) async fn complete(
-    provider: &ModelGateway, provider_id: &str, model: &str, mut messages: Vec<ChatMessage>,
+    provider: &mut PortableModelSession, provider_id: &str, model: &str, mut messages: Vec<ChatMessage>,
     options: ChatRequestOptions, root: &Path, enabled: bool, network: bool, account: Option<&super::mobile_github::Account>, automatic_publish: bool,budget:TaskBudget,
     progress: &mut impl FnMut(&str, &str),
 ) -> Result<(ChatResult, Option<Value>), String> {
@@ -228,7 +230,7 @@ pub(super) async fn complete(
     let mut output_full=false;
     for round in 0..=budget.rounds {
         if let Some(stop)=before_round(budget,round,attempts,output_full){
-            let response=finish_at_budget(provider,model,messages,options,root,progress,stop,round,calls,skipped).await;
+            let response=finish_at_budget(provider,messages,options,root,progress,stop,round,calls,skipped).await;
             return Ok((response,proposal));
         }
         progress("model", "");
@@ -237,12 +239,13 @@ pub(super) async fn complete(
         }
         diagnostic(root, "provider_request", round as u64);
         progress("usage_start","");
-        let response = provider.chat_with_tools_for_route_bounded(provider.default_route_id(),Some(model), &messages, &specs, options).await
+        let (response,saved) = provider.chat(&messages, &specs, options).await
             .map_err(|error| {
                 diagnostic(root, error.failure_code(), u64::from(error.http_status().unwrap_or(0)));
                 format!("Ошибка провайдера: {}", error.failure_code())
             })?;
         report_usage(progress,response.usage);
+        if !saved{progress("usage_warning","Не удалось записать расход в журнал ядра");}
         if let Some(thinking) = response.thinking.as_deref().filter(|value| !value.trim().is_empty()) {
             progress("reasoning", &reasoning_preview(thinking));
         }
@@ -253,7 +256,7 @@ pub(super) async fn complete(
         if !enabled && !network && account.is_none() { return Err("Инструменты отключены".into()); }
         if response.tool_calls.len()>budget.calls.saturating_sub(attempts){
             // Do not append a partially answered assistant tool-call batch.
-            let response=finish_at_budget(provider,model,messages,options,root,progress,BudgetStop::Calls,round+1,calls,skipped).await;
+            let response=finish_at_budget(provider,messages,options,root,progress,BudgetStop::Calls,round+1,calls,skipped).await;
             return Ok((response,proposal));
         }
         super::validate_native_tool_batch(response.tool_calls.iter().map(|call|call.id.as_str()).collect()).await?;

@@ -1410,9 +1410,8 @@ impl ModelGatewayConfig {
                 let base_url = hive_base
                     .or_else(|| profile_id.default_base_url().map(str::to_owned))
                     .unwrap_or_else(|| OPENAI_DEFAULT_BASE_URL.to_string());
-                let mut route =
-                    ModelRouteConfig::openai_compatible(hive_key, base_url, hive_model)
-                        .with_provider_profile(profile_id, None);
+                let mut route = ModelRouteConfig::openai_compatible(hive_key, base_url, hive_model)
+                    .with_provider_profile(profile_id, None);
                 if profile_id == ProviderProfileId::UnoRouter
                     && route.literouter.model == "deepseek-v4.1-flash-1017:free"
                 {

@@ -52,7 +52,11 @@ pub fn deepseek_cost_nano_usd(
     let tariff = deepseek_tariff(model)?;
     let cached = cached.min(input);
     let (hit, miss, out) = if peak {
-        (tariff.cache_hit_peak, tariff.cache_miss_peak, tariff.output_peak)
+        (
+            tariff.cache_hit_peak,
+            tariff.cache_miss_peak,
+            tariff.output_peak,
+        )
     } else {
         (
             tariff.cache_hit_off_peak,

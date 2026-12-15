@@ -15,7 +15,6 @@ final class NativeBridge {
     static native String modelCatalog(String provider,String key);
     static native String history(String root,String chatId);
     static native String exportChat(String root,String chatId);
-    static native String title(String key,String model,String firstMessage,String provider);
     static native String deleteChat(String root,String chatId);
     private NativeBridge() {}
 }
