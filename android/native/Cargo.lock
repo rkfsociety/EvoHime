@@ -503,6 +503,7 @@ dependencies = [
  "evohime-model-gateway",
  "evohime-research",
  "evohime-tool-runtime",
+ "evohime-tools-workspace",
  "futures-util",
  "jni 0.21.1",
  "jni 0.22.4",
@@ -832,6 +833,19 @@ dependencies = [
  "uuid",
  "windows-sys 0.61.2",
  "zip",
+]
+
+[[package]]
+name = "evohime-tools-workspace"
+version = "0.1.0"
+dependencies = [
+ "evohime-service-contract",
+ "hex",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.21",
+ "tracing",
 ]
 
 [[package]]

@@ -14,6 +14,8 @@ pub(crate) mod architecture_snapshot_runtime;
 pub(crate) mod code_diagnostics_feedback_loop;
 #[allow(dead_code)]
 pub(crate) mod static_analysis_packs;
+/// Pure bounded remote edit, plan and review operations.
+pub mod remote_edit;
 /// Verified Git checkpoint metadata contracts.
 pub mod verified_git_checkpoints;
 
@@ -40,6 +42,36 @@ impl ServiceHandler for ToolsWorkspaceService {
             version: env!("CARGO_PKG_VERSION").to_owned(),
             contract_version: SERVICE_CONTRACT_VERSION,
             capabilities: vec![
+                ServiceCapabilityDescriptor {
+                    name: "workspace.remote_plan".to_owned(),
+                    description: "Validates a remote edit proposal.".to_owned(),
+                    input_schema: serde_json::json!({
+                        "type": "object",
+                        "required": ["base_sha", "message", "files"]
+                    }),
+                    required_permissions: vec!["git.read".to_owned()],
+                    supports_streaming: false,
+                },
+                ServiceCapabilityDescriptor {
+                    name: "workspace.remote_patch".to_owned(),
+                    description: "Applies exact edits to supplied text.".to_owned(),
+                    input_schema: serde_json::json!({
+                        "type": "object",
+                        "required": ["original", "edits"]
+                    }),
+                    required_permissions: vec!["git.read".to_owned()],
+                    supports_streaming: false,
+                },
+                ServiceCapabilityDescriptor {
+                    name: "workspace.remote_diff".to_owned(),
+                    description: "Builds a bounded review diff from supplied text.".to_owned(),
+                    input_schema: serde_json::json!({
+                        "type": "object",
+                        "required": ["before", "after"]
+                    }),
+                    required_permissions: vec!["git.read".to_owned()],
+                    supports_streaming: false,
+                },
                 ServiceCapabilityDescriptor {
                     name: "fs.read".to_owned(),
                     description: "Reads a bounded line range from a workspace file.".to_owned(),
@@ -218,6 +250,9 @@ impl ServiceHandler for ToolsWorkspaceService {
         _caller_session_id: Option<&str>,
     ) -> Result<serde_json::Value, ServiceContractError> {
         match capability {
+            "workspace.remote_plan" | "workspace.remote_patch" | "workspace.remote_diff" => {
+                remote_edit::invoke(capability, &payload).map_err(ServiceContractError::invalid_input)
+            }
             "fs.read" => {
                 let path = payload
                     .get("path")

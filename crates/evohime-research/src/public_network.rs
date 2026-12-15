@@ -103,14 +103,12 @@ fn validate_url(url: &Url) -> Result<(), &'static str> {
 pub async fn pinned_client(url: &Url) -> Result<Client, &'static str> {
     validate_url(url)?;
     let host = url.host_str().ok_or("network_invalid_url")?;
-    let addresses: Vec<SocketAddr> = tokio::time::timeout(
-        Duration::from_secs(5),
-        tokio::net::lookup_host((host, 443)),
-    )
-    .await
-    .map_err(|_| "network_dns_timeout")?
-    .map_err(|_| "network_dns_failed")?
-    .collect();
+    let addresses: Vec<SocketAddr> =
+        tokio::time::timeout(Duration::from_secs(5), tokio::net::lookup_host((host, 443)))
+            .await
+            .map_err(|_| "network_dns_timeout")?
+            .map_err(|_| "network_dns_failed")?
+            .collect();
     if addresses.iter().any(|a| match a.ip() {
         IpAddr::V4(ip) => !public_ipv4(ip),
         IpAddr::V6(ip) => {
@@ -239,10 +237,7 @@ fn checked_query(input: &Value) -> Result<&str, &'static str> {
         .and_then(Value::as_str)
         .ok_or("network_invalid_query")?
         .trim();
-    if q.is_empty()
-        || q.len() > 1200
-        || q.chars().count() > 300
-        || q.chars().any(char::is_control)
+    if q.is_empty() || q.len() > 1200 || q.chars().count() > 300 || q.chars().any(char::is_control)
     {
         return Err("network_invalid_query");
     }
@@ -262,8 +257,10 @@ fn search_results(html: &str, base: &Url) -> Result<Vec<Value>, &'static str> {
         let Ok(link) = base.join(href) else {
             continue;
         };
-        let target = if matches!(link.host_str(), Some("duckduckgo.com" | "html.duckduckgo.com"))
-            && link.path().starts_with("/l/")
+        let target = if matches!(
+            link.host_str(),
+            Some("duckduckgo.com" | "html.duckduckgo.com")
+        ) && link.path().starts_with("/l/")
         {
             link.query_pairs()
                 .find(|(k, _)| k == "uddg")
@@ -352,9 +349,7 @@ pub fn github_url(input: &Value) -> Result<(Url, &str), &'static str> {
         .ok_or("github_invalid_operation")?;
     let mut url = Url::parse(GITHUB).map_err(|_| "network_invalid_url")?;
     {
-        let mut segments = url
-            .path_segments_mut()
-            .map_err(|_| "network_invalid_url")?;
+        let mut segments = url.path_segments_mut().map_err(|_| "network_invalid_url")?;
         segments.pop_if_empty().extend(["repos", owner, name]);
         match operation {
             "repo" => {}
@@ -390,9 +385,7 @@ pub fn github_url(input: &Value) -> Result<(Url, &str), &'static str> {
         url.query_pairs_mut().append_pair("state", "open");
     }
     if let Some(reference) = input.get("ref").and_then(Value::as_str) {
-        if reference.is_empty()
-            || reference.len() > 200
-            || reference.chars().any(char::is_control)
+        if reference.is_empty() || reference.len() > 200 || reference.chars().any(char::is_control)
         {
             return Err("github_invalid_ref");
         }
@@ -476,7 +469,8 @@ async fn run(name: &str, input: Value) -> Result<Value, &'static str> {
     match name {
         "research.public_search" => {
             let mut url = Url::parse(SEARCH).map_err(|_| "network_invalid_url")?;
-            url.query_pairs_mut().append_pair("q", checked_query(&input)?);
+            url.query_pairs_mut()
+                .append_pair("q", checked_query(&input)?);
             let page = fetch(url, Some("html.duckduckgo.com"), "text/html").await?;
             let results = search_results(&page.text, &page.url)?;
             if results.is_empty() {

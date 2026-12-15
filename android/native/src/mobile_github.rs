@@ -9,10 +9,10 @@ use std::net::IpAddr;
 
 const API: &str = "https://api.github.com/";
 const LIMIT: usize = 4*1024*1024;
-const MAX_FILES: usize = 5;
+use evohime_tools_workspace::remote_edit::{valid_path,safe_text,MAX_FILES,MAX_PLAN_CONTENT,MAX_PATCH_EDITS};
+#[cfg(test)]
+use evohime_tools_workspace::remote_edit::{normalize_plan,exact_edits,diff_lines,MAX_REVIEW_LINES};
 const MAX_CONTENT: usize = 48*1024;
-const MAX_PLAN_CONTENT: usize = 96*1024;
-const MAX_PATCH_EDITS: usize = 20;
 const MAX_RANGE_CHARS: usize = 4000;
 
 pub(super) struct Account {
@@ -309,35 +309,6 @@ async fn inspect(account:&Account,input:&Value)->Result<Value,&'static str>{
     output["repository"]=json!(repository);output["source"]=json!(source);
     Ok(output)
 }
-fn valid_path(path:&str)->bool{
-    !path.is_empty()&&path.len()<=512&&path.split('/').all(|s|!s.is_empty()&&!matches!(s,"."|".."|".git")&&!s.contains(['\\','\0','%'])&&!s.chars().any(char::is_control))
-}
-fn normalize_plan(input:&Value)->Result<Value,&'static str>{
-    let base=string(input,"base_sha")?;
-    let message=string(input,"message")?;
-    if !sha(base)||message.trim().is_empty()||message.len()>500||message.chars().any(|c|c.is_control()&&c!='\n'){return Err("github_invalid_plan");}
-    let files=input["files"].as_array().ok_or("github_invalid_plan")?;
-    if files.is_empty()||files.len()>MAX_FILES{return Err("github_invalid_plan");}
-    let mut total=0usize;let mut rows=Vec::new();let mut seen=std::collections::HashSet::new();
-    for file in files{
-        let path=string(file,"path")?;
-        if !valid_path(path)||!seen.insert(path){return Err("github_invalid_path");}
-        if file.get("delete").is_some_and(|v|!v.is_boolean()){return Err("github_invalid_plan");}
-        let delete=file["delete"].as_bool().unwrap_or(false);
-        if delete{
-            if file.get("content").is_some(){return Err("github_invalid_plan");}
-            rows.push(json!({"path":path,"delete":true}));
-        }else{
-            let content=string(file,"content")?;
-            total=total.saturating_add(content.len());
-            if total>MAX_PLAN_CONTENT||content.contains('\0'){return Err("github_plan_too_large");}
-            rows.push(json!({"path":path,"content":content,"delete":false}));
-        }
-    }
-    // Reject overlapping file and directory replacements.
-    for a in &seen{for b in &seen{if a!=b&&b.starts_with(&format!("{a}/")){return Err("github_invalid_path");}}}
-    Ok(json!({"base_sha":base,"message":message,"files":rows}))
-}
 async fn read(account:&Account,input:&Value)->Result<Value,&'static str>{
     let operation=string(input,"operation")?;
     let base=head(account).await?;
@@ -402,7 +373,7 @@ pub(super) async fn execute(account:&Account,call:&NativeToolCall,proposal:&mut 
             if proposal.is_some(){return Err("github_one_proposal_per_turn");}
             let selected=select_write_target(account,&input)?;
             let account=&selected;
-            let plan=normalize_plan(&input)?;
+            let plan=workspace_edit("workspace.remote_plan",input).await?;
             if head(account).await?!=string(&plan,"base_sha")?{return Err("github_head_changed");}
             let result=json!({"status":"awaiting_user_review","files":plan["files"].as_array().map(Vec::len).unwrap_or(0)});
             *proposal=Some(tag_plan(account,plan));result
@@ -426,13 +397,43 @@ fn select_write_target(account:&Account,input:&Value)->Result<Account,&'static s
     }
     account.with_target(&account.repository,&account.branch)
 }
-fn approved_target(account:&Account,raw:&str)->Result<(Account,Value),String>{
+fn bound_plan(account:&Account,raw:&str)->Result<(Account,Value),String>{
     if raw.len()>MAX_PLAN_CONTENT*6+16384{return Err("github_plan_too_large".into());}
     let value:Value=serde_json::from_str(raw).map_err(|_|"github_invalid_plan")?;
     if value["login"]!=account.login||value["account_id"]!=account.id{return Err("github_scope_changed".into());}
     string(&value,"repository")?;string(&value,"branch")?;
     let selected=select_write_target(account,&value)?;
-    Ok((selected,normalize_plan(&value)?))
+    Ok((selected,value))
+}
+async fn approved_target(account:&Account,raw:&str)->Result<(Account,Value),String>{
+    let (selected,value)=bound_plan(account,raw)?;
+    let plan=workspace_edit("workspace.remote_plan",value).await?;
+    Ok((selected,plan))
+}
+// Only these pure transformations are permitted. Credentials, account grants
+// and actual GitHub mutations never enter the service payload.
+async fn workspace_edit(capability:&str,payload:Value)->Result<Value,&'static str>{
+    if !matches!(capability,"workspace.remote_plan"|"workspace.remote_patch"|"workspace.remote_diff"){return Err("tool_not_allowed");}
+    let payload=if capability=="workspace.remote_plan"{
+        json!({"base_sha":payload["base_sha"],"message":payload["message"],"files":payload["files"]})
+    }else{payload};
+    let registry=super::linked_registry().map_err(|_|"workspace_unavailable")?;
+    registry.invoke(
+        uuid::Uuid::new_v4().to_string(),capability,payload,None,
+        |permissions|if permissions.len()==1&&permissions[0]=="git.read"{Ok(())}else{Err("Workspace permission denied".into())},
+    ).await.map_err(|error|match error.message.as_str(){
+        "github_invalid_input"=>"github_invalid_input",
+        "github_invalid_plan"=>"github_invalid_plan",
+        "github_invalid_path"=>"github_invalid_path",
+        "github_plan_too_large"=>"github_plan_too_large",
+        "github_invalid_patch"=>"github_invalid_patch",
+        "github_patch_not_found"=>"github_patch_not_found",
+        "github_patch_ambiguous"=>"github_patch_ambiguous",
+        "github_patch_overlap"=>"github_patch_overlap",
+        "github_no_changes"=>"github_no_changes",
+        "github_review_too_large"=>"github_review_too_large",
+        _=>"workspace_unavailable",
+    })
 }
 async fn checked_tree(account:&Account,plan:&Value)->Result<(String,Vec<Value>),&'static str>{
     let user=identity(&account.token).await?;
@@ -461,41 +462,6 @@ fn previous_file<'a>(old:&'a [Value],path:&str)->Result<Option<&'a Value>,&'stat
     Ok(previous)
 }
 const MAX_REVIEW_OLD:usize=96*1024;
-const MAX_REVIEW_LINES:usize=12000;
-const MAX_DIFF_CELLS:usize=250000;
-fn diff_lines(before:&str,after:&str)->Result<Value,&'static str>{
-    let a:Vec<&str>=before.split_inclusive('\n').collect();
-    let b:Vec<&str>=after.split_inclusive('\n').collect();
-    if a.len().saturating_add(b.len())>MAX_REVIEW_LINES{return Err("github_review_too_large");}
-    let prefix=a.iter().zip(&b).take_while(|(x,y)|x==y).count();
-    let suffix=a[prefix..].iter().rev().zip(b[prefix..].iter().rev()).take_while(|(x,y)|x==y).count();
-    let left=&a[prefix..a.len()-suffix];let right=&b[prefix..b.len()-suffix];
-    let (n,m)=(left.len(),right.len());
-    let coarse=(n+1).saturating_mul(m+1)>MAX_DIFF_CELLS;
-    let mut rows=Vec::new();
-    let mut additions=0usize;let mut deletions=0usize;
-    // Show exact changed lines, including line terminators, and original/new line numbers.
-    // Common prefix and suffix are omitted; unchanged interior lines locate the edits.
-    if coarse{
-        for (i,line) in left.iter().enumerate(){rows.push(json!({"kind":"-","old":prefix+i+1,"text":line}));deletions+=1;}
-        for (j,line) in right.iter().enumerate(){rows.push(json!({"kind":"+","new":prefix+j+1,"text":line}));additions+=1;}
-    }else{
-        let width=m+1;let mut lcs=vec![0u32;(n+1)*width];
-        for i in (0..n).rev(){for j in (0..m).rev(){
-            lcs[i*width+j]=if left[i]==right[j]{1+lcs[(i+1)*width+j+1]}else{lcs[(i+1)*width+j].max(lcs[i*width+j+1])};
-        }}
-        let (mut i,mut j)=(0,0);
-        while i<n||j<m{
-            if i<n&&j<m&&left[i]==right[j]{i+=1;j+=1;}
-            else if i<n&&(j==m||lcs[(i+1)*width+j]>=lcs[i*width+j+1]){
-                rows.push(json!({"kind":"-","old":prefix+i+1,"text":left[i]}));i+=1;deletions+=1;
-            }else{
-                rows.push(json!({"kind":"+","new":prefix+j+1,"text":right[j]}));j+=1;additions+=1;
-            }
-        }
-    }
-    Ok(json!({"lines":rows,"additions":additions,"deletions":deletions,"coarse":coarse}))
-}
 async fn original_text(account:&Account,base:&str,path:&str)->Result<String,&'static str>{
     let input=json!({"repository":account.repository,"operation":"file","path":path,"ref":base});
     let (url,_)=net::github_url(&input)?;
@@ -636,34 +602,6 @@ async fn read_range(account:&Account,input:&Value)->Result<Value,&'static str>{
     output["branch"]=json!(account.branch);output["path"]=json!(path);
     Ok(output)
 }
-fn safe_text(text:&str)->bool{
-    !text.chars().any(|c|c.is_control()&&!matches!(c,'\n'|'\r'|'\t'))
-}
-fn exact_edits(original:&str,edits:&[Value])->Result<String,&'static str>{
-    if edits.is_empty()||edits.len()>MAX_PATCH_EDITS{return Err("github_invalid_patch");}
-    let mut spans=Vec::new();
-    for edit in edits{
-        let old=string(edit,"old")?;let new=string(edit,"new")?;
-        if old.is_empty()||old==new||!safe_text(old)||!safe_text(new){return Err("github_invalid_patch");}
-        let start=original.find(old).ok_or("github_patch_not_found")?;
-        // Search after the first character, not the end of the match: overlapping
-        // occurrences are also ambiguous (e.g. "aa" in "aaa").
-        let advance=old.chars().next().ok_or("github_invalid_patch")?.len_utf8();
-        if original[start+advance..].contains(old){return Err("github_patch_ambiguous");}
-        spans.push((start,start+old.len(),new));
-    }
-    spans.sort_unstable_by_key(|s|s.0);
-    if spans.windows(2).any(|s|s[0].1>s[1].0){return Err("github_patch_overlap");}
-    let mut result=String::new();let mut cursor=0;
-    for (start,end,new) in spans{
-        result.push_str(&original[cursor..start]);result.push_str(new);cursor=end;
-        if result.len()>MAX_PLAN_CONTENT{return Err("github_plan_too_large");}
-    }
-    result.push_str(&original[cursor..]);
-    if result.len()>MAX_PLAN_CONTENT{return Err("github_plan_too_large");}
-    if result==original{return Err("github_no_changes");}
-    Ok(result)
-}
 async fn patch_plan(account:&Account,input:&Value)->Result<Value,&'static str>{
     let base=string(input,"base_sha")?;let message=string(input,"message")?;
     if !sha(base)||message.trim().is_empty()||message.len()>500||message.chars().any(|c|c.is_control()&&c!='\n'){
@@ -691,13 +629,14 @@ async fn patch_plan(account:&Account,input:&Value)->Result<Value,&'static str>{
         let original=original_text(account,base,path).await?;
         before_total=before_total.saturating_add(original.len());
         if before_total>MAX_REVIEW_OLD{return Err("github_review_too_large");}
-        let changed=exact_edits(&original,file["edits"].as_array().ok_or("github_invalid_patch")?)?;
+        let patched=workspace_edit("workspace.remote_patch",json!({"original":original,"edits":file["edits"]})).await?;
+        let changed=string(&patched,"content")?;
         after_total=after_total.saturating_add(changed.len());
         if after_total>MAX_PLAN_CONTENT{return Err("github_plan_too_large");}
         rows.push(json!({"path":path,"content":changed}));
     }
     if head(account).await?!=base{return Err("github_head_changed");}
-    normalize_plan(&json!({"base_sha":base,"message":message,"files":rows}))
+    workspace_edit("workspace.remote_plan",json!({"base_sha":base,"message":message,"files":rows})).await
 }
 // Both preview and publication derive the same attributed message from the
 // validated proposal. Attribution does not change the authenticated author.
@@ -705,7 +644,7 @@ fn attributed_commit_message(plan:&Value)->Result<String,&'static str>{
     Ok(evohime_tool_runtime::with_evohime_co_author(string(plan,"message")?))
 }
 pub(super) async fn preview(account:&Account,raw:&str)->Result<String,String>{
-    let (account,plan)=approved_target(account,raw)?;
+    let (account,plan)=approved_target(account,raw).await?;
     let (_,old)=checked_tree(&account,&plan).await?;
     let base=string(&plan,"base_sha")?;
     let files=plan["files"].as_array().ok_or("github_invalid_plan")?;
@@ -721,7 +660,7 @@ pub(super) async fn preview(account:&Account,raw:&str)->Result<String,String>{
         let after=if delete{""}else{string(file,"content")?};
         let status=if delete{"delete"}else if previous.is_none(){"create"}else if before==after{"unchanged"}else{"modify"};
         changed|=status!="unchanged";
-        let mut diff=diff_lines(&before,after)?;
+        let mut diff=workspace_edit("workspace.remote_diff",json!({"before":before,"after":after})).await?;
         diff["path"]=json!(path);diff["status"]=json!(status);
         rows.push(diff);
     }
@@ -732,7 +671,7 @@ pub(super) async fn preview(account:&Account,raw:&str)->Result<String,String>{
     Ok(result)
 }
 pub(super) async fn publish(account:&Account,raw:&str)->Result<String,String>{
-    let (selected,plan)=approved_target(account,raw)?;
+    let (selected,plan)=approved_target(account,raw).await?;
     let account=&selected;
     let (base_tree,old)=checked_tree(account,&plan).await?;
     let base=string(&plan,"base_sha")?;
@@ -800,7 +739,7 @@ mod tests{
         let unbound=Account::parse(token.to_owned(),r#"{"login":"owner","id":123}"#).unwrap();
         assert!(select_write_target(&unbound,&json!({"repository":"owner/test","branch":"main"})).is_err());
         let wrong=json!({"login":"owner","account_id":123,"repository":"owner/EvoHime","branch":"main"});
-        assert!(approved_target(&a,&wrong.to_string()).is_err());
+        assert!(bound_plan(&a,&wrong.to_string()).is_err());
     }
     #[test]fn branch_projection_validates_names_and_head(){
         let rows=vec![

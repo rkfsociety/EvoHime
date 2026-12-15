@@ -25,6 +25,7 @@ fn linked_registry()->Result<evohime_core::module_registry::ModuleRegistry,Strin
     if let Some(registry)=slot.as_ref(){return Ok(registry.clone());}
     let registry=evohime_core::module_registry::ModuleRegistry::linked_portable().map_err(|_|"Portable modules unavailable")?;
     registry.register_linked(evohime_research::ResearchService::new()).map_err(|_|"Research module unavailable")?;
+    registry.register_linked(evohime_tools_workspace::ToolsWorkspaceService::new()).map_err(|_|"Workspace module unavailable")?;
     *slot=Some(registry.clone());
     Ok(registry)
 }
