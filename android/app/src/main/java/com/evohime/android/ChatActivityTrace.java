@@ -6,7 +6,8 @@ import java.util.List;
 
 /** A bounded projection of actual native events, owned by a single visible turn. */
 final class ChatActivityTrace {
-    private static final int MAX_ROWS=48;
+    private static final int MAX_ROWS=320,MAX_REASONING_ROWS=12;
+    private int reasoningRows;
     private final ArrayList<String> rows=new ArrayList<>();
     private String current="Подготовка контекста";
     private int calls, rounds, running=-1;
@@ -22,7 +23,7 @@ final class ChatActivityTrace {
             case "pacing":
                 current="Ожидание модели / лимита запросов";append(current);break;
             case "reasoning":
-                if(!detail.trim().isEmpty())append("Размышления модели\n"+detail);break;
+                if(!detail.trim().isEmpty()&&reasoningRows<MAX_REASONING_ROWS){reasoningRows++;append("Размышления модели\n"+detail);}break;
             case "tool_start":
                 calls++;current=toolLabel(detail);running=append("Выполняется · "+current);break;
             case "tool_ok": case "tool_error":

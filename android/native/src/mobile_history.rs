@@ -30,6 +30,13 @@ pub(super) fn record(root: &Path, chat: &str, turn: &str, kind: &str, value: &Va
 pub(super) fn activity(root: &Path, chat: &str, turn: &str, status: &str, elapsed: u64, calls: u64, steps: &[Value]) -> Result<(), String> {
     record(root,chat,turn,ACTIVITY,&json!({"state":status,"seconds":elapsed,"calls":calls,"steps":steps}))
 }
+pub(super) fn save_usage(root:&Path,chat:&str,turn:&str,usage:&Value)->Result<(),String>{
+    record(root,chat,turn,ACTIVITY,&json!({"usage":usage}))
+}
+pub(super) fn turn_usage(root:&Path,chat:&str,turn:&str)->Result<Value,String>{
+    Ok(rows(root,chat,false)?.into_iter().find(|r|r["role"]=="activity"&&r["turn"]==turn)
+        .map(|r|r["data"]["usage"].clone()).unwrap_or_default())
+}
 pub(super) fn cancel_turn(root:&Path,chat:&str,turn:&str)->Result<(),String>{
     record(root,chat,turn,ACTIVITY,&json!({"state":"cancelled"}))
 }
@@ -157,6 +164,9 @@ mod tests {
         let cancelled=rows(root.path(),chat,true).unwrap();
         assert_eq!(cancelled[1]["data"]["state"],"cancelled");
         assert_eq!(cancelled[1]["data"]["calls"],2);
+        save_usage(root.path(),chat,"turn-1",&json!({"requests":2,"input":123,"max_nanos":1000})).unwrap();
+        assert_eq!(turn_usage(root.path(),chat,"turn-1").unwrap()["input"],123);
+        assert_eq!(rows(root.path(),chat,true).unwrap()[1]["data"]["state"],"cancelled");
         assert_eq!(rows(root.path(),other,true).unwrap().len(),1);
         assert!(github(root.path(),other,"turn-1","cancelled",&plan,&Value::Null).is_err());
     }

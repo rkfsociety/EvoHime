@@ -82,7 +82,6 @@ public final class MainActivity extends Activity {
     private int historyGeneration;
     private String renderedChatId="";
     private String firstUserPrompt="";
-    private final HashSet<String> titleRequests=new HashSet<>();
     private final HashSet<String> expandedArchives=new HashSet<>();
     private final java.util.ArrayList<View> screens=new java.util.ArrayList<>();
     private final java.util.ArrayList<TextView> tabs=new java.util.ArrayList<>();
@@ -164,7 +163,7 @@ public final class MainActivity extends Activity {
         LinearLayout settingsContent=new LinearLayout(this); settingsContent.setOrientation(LinearLayout.VERTICAL); settingsContent.setPadding(0,dp(8),0,dp(12)); settingsScroll.addView(settingsContent,new ScrollView.LayoutParams(-1,-2));
         settingsContent.addView(heading("Настройки",26));
         LinearLayout panel=section(settingsContent,"Провайдеры моделей",3);
-        providerPicker=new Spinner(this);ArrayAdapter<String> providers=pickerAdapter(java.util.Arrays.asList("LiteRouter","rout.my","UnoRouter"));providers.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);providerPicker.setAdapter(providers);providerPicker.setSelection(providerSelection.settings().ordinal());panel.addView(providerPicker);
+        providerPicker=new Spinner(this);ArrayAdapter<String> providers=pickerAdapter(java.util.Arrays.asList("LiteRouter","rout.my","UnoRouter","DeepSeek"));providers.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);providerPicker.setAdapter(providers);providerPicker.setSelection(providerSelection.settings().ordinal());panel.addView(providerPicker);
         apiKeyInput=new EditText(this);apiKeyInput.setHint("Новый API-ключ");apiKeyInput.setInputType(129);apiKeyInput.setSaveEnabled(false);panel.addView(apiKeyInput);
         providerKeyState=label("",13,0xffa5b4cf);panel.addView(providerKeyState);
         providerKeySaved=ProviderSecret.isSaved(this,providerSelection.settings());
@@ -715,7 +714,7 @@ public final class MainActivity extends Activity {
         }
         final RouterProvider provider=providerSelection.chat();
         String current=getPreferences(0).getString(provider.modelPref(),"");
-        modelMenuTier=!current.isEmpty()&&!provider.isFree(current,routFreeModels)?ModelTierFilter.MenuTier.PAID:ModelTierFilter.MenuTier.FREE;
+        modelMenuTier=provider==RouterProvider.DEEPSEEK||(!current.isEmpty()&&!provider.isFree(current,routFreeModels))?ModelTierFilter.MenuTier.PAID:ModelTierFilter.MenuTier.FREE;
         modelSearch=new EditText(this);modelSearch.setSingleLine(true);modelSearch.setHint("Поиск модели");
         modelSearch.setSaveEnabled(false);modelSearch.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE);styleField(modelSearch);modelSearch.setTextSize(14);
         composerMenuPanel.addView(modelSearch,new LinearLayout.LayoutParams(-1,-2));
@@ -1051,7 +1050,7 @@ public final class MainActivity extends Activity {
         }
         if(githubAccountBusy){composer.setError("Дождитесь завершения операции GitHub");return;}
         ChatCatalog.Item project=catalog.activeProject();
-        ChatSendQueue.Item item=new ChatSendQueue.Item(catalog.chatId(),route,model,prompt,reasoningEffort,getPreferences(0).getBoolean("use_local_memory",false),getPreferences(0).getBoolean("use_local_tools",false),getPreferences(0).getBoolean("use_public_network",false),getPreferences(0).getBoolean("use_github_account",false)?githubSession:"",project.repository,project.branch,project.githubAccountId,accessMode.grant());
+        ChatSendQueue.Item item=new ChatSendQueue.Item(catalog.chatId(),route,model,prompt,reasoningEffort,getPreferences(0).getBoolean("use_local_memory",false),getPreferences(0).getBoolean("use_local_tools",false),getPreferences(0).getBoolean("use_public_network",false),getPreferences(0).getBoolean("use_github_account",false)?githubSession:"",project.repository,project.branch,project.githubAccountId,accessMode.grant(),getPreferences(0).getInt("agent_budget_profile",2));
         if(!sendQueue.offer(item))return;
         closeComposerMenu();
         if(emptyChat!=null){messages.removeView(emptyChat);emptyChat=null;}
@@ -1089,7 +1088,7 @@ public final class MainActivity extends Activity {
             try{
                 if(!item.githubSession.isEmpty()&&!getPreferences(0).getBoolean("use_github_account",false))throw new IllegalStateException("GitHub disabled");
                 GithubAccount account=item.githubSession.isEmpty()?null:GithubAccount.require(this,item.githubSession);
-                reply=NativeBridge.chat(ProviderSecret.load(this,item.provider),item.model,item.prompt,getFilesDir().getAbsolutePath(),item.turnId,item.chatId,item.provider.id,item.effort.id,item.useMemory,item.useTools,item.useNetwork,account==null?"":account.token,account==null?"":scopeForTurn(account,item),automatic,(kind,detail)->runOnUiThread(()->{
+                reply=NativeBridge.chat(ProviderSecret.load(this,item.provider),item.model,item.prompt,getFilesDir().getAbsolutePath(),item.turnId,item.chatId,item.provider.id,item.effort.id,item.useMemory,item.useTools,item.useNetwork,account==null?"":account.token,account==null?"":scopeForTurn(account,item),automatic,item.budgetProfile,(kind,detail)->runOnUiThread(()->{
                     if(isDestroyed())return;
                     if("accepted".equals(kind))item.persisted=true;
                     boolean follow=!messageScroll.canScrollVertically(1);
@@ -1170,27 +1169,11 @@ public final class MainActivity extends Activity {
     }
     private void maybeGenerateTitle(ChatSendQueue.Item item,String firstPrompt){
         if(!catalog.needsTitle(item.chatId))return;
-        String modelId=item.model.toLowerCase(java.util.Locale.ROOT);
-        if(modelId.endsWith(":free")||modelId.endsWith("@free")){
-            if(catalog.applyGeneratedTitle(item.chatId,firstPrompt)){
-                if(item.chatId.equals(catalog.chatId()))updateChatTitles();
-                renderHome();
-            }
-            return;
+        // A local short title avoids a hidden billable request for every chat.
+        if(catalog.applyGeneratedTitle(item.chatId,ChatTitle.shortExcerpt(firstPrompt))){
+            if(item.chatId.equals(catalog.chatId()))updateChatTitles();
+            renderHome();
         }
-        if(!titleRequests.add(item.chatId))return;
-        new Thread(()->{
-            String result;
-            try{result=NativeBridge.title(ProviderSecret.load(this,item.provider),item.model,firstPrompt,item.provider.id);}catch(Exception|LinkageError e){result=null;}
-            final String generated=result;
-            runOnUiThread(()->{
-                if(isDestroyed())return;titleRequests.remove(item.chatId);
-                if(generated!=null&&generated.startsWith("OK\n")&&catalog.applyGeneratedTitle(item.chatId,generated.substring(3))){
-                    if(item.chatId.equals(catalog.chatId()))updateChatTitles();
-                    renderHome();
-                }
-            });
-        }).start();
     }
     private TextView screen(String title,String eyebrow,String description){
         ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);scroll.setVerticalScrollBarEnabled(false);
@@ -2015,6 +1998,19 @@ public final class MainActivity extends Activity {
         network.setOnCheckedChangeListener((button,checked)->getPreferences(0).edit().putBoolean("use_public_network",checked).apply());
         card.addView(network);
         card.addView(label("Публичный поиск и чтение. Запросы передаются поисковому сервису и сайтам. Без доступа к аккаунту GitHub.",12,0xffa5b4cf));
+        card.addView(label("Бюджет задачи",14,0xffe6edff));
+        Spinner budget=new Spinner(this);
+        ArrayAdapter<String> budgetOptions=pickerAdapter(java.util.Arrays.asList("Короткий · 5 шагов / 10 мин","Обычный · 15 шагов / 30 мин","Расширенный · 30 шагов / 60 мин"));
+        budgetOptions.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);budget.setAdapter(budgetOptions);
+        budget.setSelection(Math.max(0,Math.min(2,getPreferences(0).getInt("agent_budget_profile",2))));
+        budget.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){
+            @Override public void onItemSelected(AdapterView<?> parent,View view,int position,long id){
+                if(position>=0&&position<=2)getPreferences(0).edit().putInt("agent_budget_profile",position).apply();
+            }
+            @Override public void onNothingSelected(AdapterView<?> parent){}
+        });
+        card.addView(budget);
+        card.addView(label("До 20, 50 или 100 вызовов инструментов. Лимит применяется к новым сообщениям; задача может завершиться раньше.",12,0xffa5b4cf));
         styleSection(card);
     }
     private void copyChatMessage(String body){

@@ -4,6 +4,15 @@ package com.evohime.android;
 final class ChatTitle {
     private ChatTitle(){}
     static String display(String name){return name.isEmpty()?"Новый чат":name;}
+    static String shortExcerpt(String prompt){
+        String text=clean(prompt);
+        String[] words=text.split("\\s+");
+        StringBuilder out=new StringBuilder();
+        for(String word:words){if(out.length()>0)out.append(' ');out.append(word);if(out.toString().split("\\s+").length>=6)break;}
+        String value=out.toString();
+        if(value.length()>48){int end=48;if(Character.isHighSurrogate(value.charAt(end-1)))end--;value=value.substring(0,end).trim();}
+        return value;
+    }
     static String clean(String generated){
         if(generated==null)return "";
         String value=generated.trim().split("\\R",2)[0].trim();

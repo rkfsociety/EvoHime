@@ -18,11 +18,24 @@ const ALLOWED: &[(&str, &str)] = &[
     (u::UUID_V4, "Generate a random UUID v4"),
     (u::TEXT_CASE, "Convert text case: lower, upper, snake, kebab or camel"),
 ];
-const MAX_CALLS: usize = 12;
-const MAX_ROUNDS: usize = 4;
+#[derive(Clone,Copy)]
+pub(super) struct TaskBudget {
+    rounds:usize,
+    calls:usize,
+    output_bytes:usize,
+    pub(super) seconds:u64,
+}
+impl TaskBudget {
+    pub(super) fn from_profile(profile:i32)->Self{
+        match profile{
+            0=>Self{rounds:5,calls:20,output_bytes:64*1024,seconds:600},
+            1=>Self{rounds:15,calls:50,output_bytes:256*1024,seconds:1800},
+            _=>Self{rounds:30,calls:100,output_bytes:512*1024,seconds:3600},
+        }
+    }
+}
 const MAX_ARGUMENT_BYTES: usize = 16 * 1024;
 const MAX_RESULT_BYTES: usize = 32 * 1024;
-const MAX_TOTAL_RESULT_BYTES: usize = 64 * 1024;
 const MAX_LOG_BYTES: u64 = 256 * 1024;
 static LOG_LOCK: Mutex<()> = Mutex::new(());
 
@@ -73,6 +86,10 @@ async fn execute(registry: &ToolRegistry, ctx: &ToolContext, call: &NativeToolCa
 
 // Only the provider's actual optional reasoning field is sent to the local UI.
 // Never log or persist it here. Bound Unicode characters, not UTF-8 bytes.
+fn report_usage(progress:&mut impl FnMut(&str,&str),usage:Option<evohime_model_gateway::tools::LlmUsage>){
+    let value=serde_json::to_string(&usage).unwrap_or_else(|_|"null".to_owned());
+    progress("usage",&value);
+}
 fn reasoning_preview(text: &str) -> String {
     let mut chars = text.chars();
     let mut preview: String = chars.by_ref().take(4000).collect();
@@ -130,10 +147,10 @@ impl BudgetStop {
         match self{Self::Rounds=>"шагов модели",Self::Calls=>"вызовов инструментов",Self::Output=>"объёма результатов"}
     }
 }
-fn before_round(round:usize,attempts:usize,output_full:bool)->Option<BudgetStop>{
+fn before_round(budget:TaskBudget,round:usize,attempts:usize,output_full:bool)->Option<BudgetStop>{
     if output_full{Some(BudgetStop::Output)}
-    else if attempts>=MAX_CALLS{Some(BudgetStop::Calls)}
-    else if round>=MAX_ROUNDS{Some(BudgetStop::Rounds)}
+    else if attempts>=budget.calls{Some(BudgetStop::Calls)}
+    else if round>=budget.rounds{Some(BudgetStop::Rounds)}
     else{None}
 }
 fn budget_notice(stop:BudgetStop,rounds:usize,calls:usize,skipped:usize)->String{
@@ -149,11 +166,15 @@ async fn finish_at_budget(
         "The tool budget is exhausted. No more tools are available. Give a concise final report based only on the evidence already collected. Clearly distinguish verified work, partial findings and unfinished work. Never claim an unexecuted action succeeded. If a GitHub proposal was prepared, publication is handled separately by the application; report it as prepared, not published."));
     // A final answer is useful even if the provider refuses the tool-free request.
     // No tool calls returned by this final request are dispatched.
-    let final_seconds=if evohime_model_gateway::config::is_free_tier_model(model){90}else{18};
+    let final_seconds=180;
+    progress("usage_start","");
     let answer=tokio::time::timeout(std::time::Duration::from_secs(final_seconds),
         provider.chat_with_tools_with_options(Some(model),&messages,&[],options)).await;
     let mut result=match answer{
-        Ok(Ok(response))=>response,
+        Ok(Ok(response))=>{
+            report_usage(progress,response.usage);
+            response
+        },
         _=>ChatResult::default(),
     };
     if let Some(thinking)=result.thinking.as_deref().filter(|v|!v.trim().is_empty()){
@@ -170,7 +191,7 @@ async fn finish_at_budget(
 }
 pub(super) async fn complete(
     provider: &impl ModelProvider, provider_id: &str, model: &str, mut messages: Vec<ChatMessage>,
-    options: ChatRequestOptions, root: &Path, enabled: bool, network: bool, account: Option<&super::mobile_github::Account>, automatic_publish: bool,
+    options: ChatRequestOptions, root: &Path, enabled: bool, network: bool, account: Option<&super::mobile_github::Account>, automatic_publish: bool,budget:TaskBudget,
     progress: &mut impl FnMut(&str, &str),
 ) -> Result<(ChatResult, Option<Value>), String> {
     let registry = enabled.then(ToolRegistry::bootstrap);
@@ -205,8 +226,8 @@ pub(super) async fn complete(
     let mut skipped=0usize;
     let mut output_bytes=0usize;
     let mut output_full=false;
-    for round in 0..=MAX_ROUNDS {
-        if let Some(stop)=before_round(round,attempts,output_full){
+    for round in 0..=budget.rounds {
+        if let Some(stop)=before_round(budget,round,attempts,output_full){
             let response=finish_at_budget(provider,model,messages,options,root,progress,stop,round,calls,skipped).await;
             return Ok((response,proposal));
         }
@@ -215,11 +236,13 @@ pub(super) async fn complete(
             progress("pacing", "");
         }
         diagnostic(root, "provider_request", round as u64);
+        progress("usage_start","");
         let response = provider.chat_with_tools_with_options(Some(model), &messages, &specs, options).await
             .map_err(|error| {
                 diagnostic(root, error.failure_code(), u64::from(error.http_status().unwrap_or(0)));
                 format!("Ошибка провайдера: {}", error.failure_code())
             })?;
+        report_usage(progress,response.usage);
         if let Some(thinking) = response.thinking.as_deref().filter(|value| !value.trim().is_empty()) {
             progress("reasoning", &reasoning_preview(thinking));
         }
@@ -228,7 +251,7 @@ pub(super) async fn complete(
             return Ok((response, proposal));
         }
         if !enabled && !network && account.is_none() { return Err("Инструменты отключены".into()); }
-        if response.tool_calls.len()>MAX_CALLS.saturating_sub(attempts){
+        if response.tool_calls.len()>budget.calls.saturating_sub(attempts){
             // Do not append a partially answered assistant tool-call batch.
             let response=finish_at_budget(provider,model,messages,options,root,progress,BudgetStop::Calls,round+1,calls,skipped).await;
             return Ok((response,proposal));
@@ -254,7 +277,7 @@ pub(super) async fn complete(
                 progress("tool_skipped",name);
                 let output=json!({"ok":false,"error":"tool_repeat_no_progress","message":"The identical successful read is already in this turn. Use that result or change the query/range; no fresh remote read was performed."}).to_string();
                 output_bytes=output_bytes.saturating_add(output.len());
-                if output_bytes>=MAX_TOTAL_RESULT_BYTES-4096{output_full=true;}
+                if output_bytes>=budget.output_bytes-4096{output_full=true;}
                 messages.push(ChatMessage::tool_observation(call.id,output));
                 continue;
             }
@@ -273,7 +296,7 @@ pub(super) async fn complete(
                 execute(registry,&ctx,&call).await
             }else{Err("tool_not_allowed")};
             // Reserve room for short error observations for the rest of the batch.
-            let remaining=(MAX_TOTAL_RESULT_BYTES-4096).saturating_sub(output_bytes);
+            let remaining=(budget.output_bytes-4096).saturating_sub(output_bytes);
             let output=match result{
                 Ok(value) if value.len()<=MAX_RESULT_BYTES&&value.len()<=remaining=>{
                     progress("tool_ok",name);diagnostic(root,"tool_success",calls as u64);
@@ -293,7 +316,7 @@ pub(super) async fn complete(
                 },
             };
             output_bytes=output_bytes.saturating_add(output.len());
-            if output_bytes>=MAX_TOTAL_RESULT_BYTES-4096{output_full=true;}
+            if output_bytes>=budget.output_bytes-4096{output_full=true;}
             messages.push(ChatMessage::tool_observation(call.id,output));
         }
     }
@@ -329,10 +352,15 @@ mod tests {
     }
     #[test]
     fn budget_stops_are_bounded_and_truthful(){
-        assert_eq!(before_round(MAX_ROUNDS-1,MAX_CALLS-1,false),None);
-        assert_eq!(before_round(MAX_ROUNDS,0,false),Some(BudgetStop::Rounds));
-        assert_eq!(before_round(0,MAX_CALLS,false),Some(BudgetStop::Calls));
-        assert_eq!(before_round(0,0,true),Some(BudgetStop::Output));
+        for profile in 0..=2{
+            let budget=TaskBudget::from_profile(profile);
+            assert_eq!(before_round(budget,budget.rounds-1,budget.calls-1,false),None);
+            assert_eq!(before_round(budget,budget.rounds,0,false),Some(BudgetStop::Rounds));
+            assert_eq!(before_round(budget,0,budget.calls,false),Some(BudgetStop::Calls));
+            assert_eq!(before_round(budget,0,0,true),Some(BudgetStop::Output));
+        }
+        let extended=TaskBudget::from_profile(2);
+        assert_eq!((extended.rounds,extended.calls,extended.output_bytes,extended.seconds),(30,100,512*1024,3600));
         let notice=budget_notice(BudgetStop::Calls,2,3,4);
         assert!(notice.contains("Результат может быть неполным"));
         assert!(notice.contains("вызовов: 3"));

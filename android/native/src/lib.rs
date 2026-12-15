@@ -8,6 +8,7 @@ mod mobile_network;
 mod mobile_github;
 mod mobile_identity;
 mod mobile_history;
+mod mobile_usage;
 use evohime_core::{CoreVersion, EventJournal};
 use std::sync::Mutex;
 use evohime_hive::{honeycomb_db::{HiveDatabase, HIVE_DB_SCHEMA_VERSION}, honeycomb_engine::HoneycombEngine};
@@ -23,6 +24,7 @@ fn android_provider_url(id: &str) -> Option<&'static str> {
         "literouter" => Some("https://api.literouter.com/v1"),
         "routmy" => Some("https://api.rout.my/v1"),
         "unorouter" => Some("https://api.unorouter.com/v1"),
+        "deepseek" => Some("https://api.deepseek.com"),
         _ => None,
     }
 }
@@ -293,6 +295,7 @@ mod tests {
         assert_eq!(android_provider_url("literouter"), Some("https://api.literouter.com/v1"));
         assert_eq!(android_provider_url("routmy"), Some("https://api.rout.my/v1"));
         assert_eq!(android_provider_url("unorouter"), Some("https://api.unorouter.com/v1"));
+        assert_eq!(android_provider_url("deepseek"), Some("https://api.deepseek.com"));
         assert_eq!(android_provider_url("https://example.com"), None);
     }
     #[test]
@@ -387,7 +390,7 @@ fn chat_progress(env: &mut JNIEnv, callback: &JObject, kind: &str, detail: &str)
 
 #[no_mangle]
 pub extern "system" fn Java_com_evohime_android_NativeBridge_chat(
-    mut env: JNIEnv, _class: JClass, key: JString, model: JString, prompt: JString, root: JString, turn: JString, chat_id: JString, provider_id: JString, effort: JString, use_memory: jni::sys::jboolean, use_tools: jni::sys::jboolean, use_network: jni::sys::jboolean, github_token: JString, github_scope: JString, automatic_publish: jni::sys::jboolean, progress: JObject,
+    mut env: JNIEnv, _class: JClass, key: JString, model: JString, prompt: JString, root: JString, turn: JString, chat_id: JString, provider_id: JString, effort: JString, use_memory: jni::sys::jboolean, use_tools: jni::sys::jboolean, use_network: jni::sys::jboolean, github_token: JString, github_scope: JString, automatic_publish: jni::sys::jboolean, budget_profile: jni::sys::jint, progress: JObject,
 ) -> jstring {
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<String, String> {
         use evohime_model_gateway::{config::LiteRouterConfig, providers::{ChatMessage, ChatRole, ChatRequestOptions, ModelProvider, ReasoningEffort, literouter::LiteRouterProvider}};
@@ -440,26 +443,41 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_chat(
             let started=std::time::Instant::now();
             let mut steps=Vec::new();
             let mut calls=0u64;
+            let mut usage=mobile_usage::Totals::from_value(&mobile_history::turn_usage(root_path,&chat_id,&turn)?);
+            let mut usage_saved=true;
+            chat_progress(&mut env,&progress,"usage_total",&usage.value().to_string());
             mobile_history::activity(root_path,&chat_id,&turn,"interrupted",0,0,&[])?;
             let mut report = |kind: &str, detail: &str| {
                 if kind=="tool_start"{calls+=1;}
+                if kind=="usage_start"||kind=="usage"{
+                    if kind=="usage_start"{usage.start();}
+                    else if let Ok(value)=serde_json::from_str::<serde_json::Value>(detail){usage.response(&provider_id,&model,&value);}
+                    let total=usage.value();
+                    if mobile_history::save_usage(root_path,&chat_id,&turn,&total).is_err(){usage_saved=false;}
+                    chat_progress(&mut env,&progress,"usage_total",&total.to_string());
+                    return;
+                }
                 // Do not persist provider reasoning, arguments, or raw tool output.
-                if steps.len()<48 && matches!(kind,"model"|"pacing"|"tool_start"|"tool_ok"|"tool_error"|"tool_skipped"|"tool_limited"|"budget"){
+                if steps.len()<300 && matches!(kind,"model"|"pacing"|"tool_start"|"tool_ok"|"tool_error"|"tool_skipped"|"tool_limited"|"budget"){
                     let safe_detail=if matches!(kind,"model"|"pacing"){""}else{detail};
                     steps.push(serde_json::json!({"kind":kind,"detail":safe_detail.chars().take(100).collect::<String>()}));
                 }
                 chat_progress(&mut env, &progress, kind, detail);
             };
-            let timeout_seconds = if evohime_model_gateway::config::is_free_tier_model(&model) { 600 } else { 120 };
+            let budget=mobile_tools::TaskBudget::from_profile(budget_profile);
+            let timeout_seconds = if use_tools!=jni::sys::JNI_FALSE||use_network!=jni::sys::JNI_FALSE||account.is_some(){budget.seconds}else{600};
             let completed = tokio::time::timeout(
                 std::time::Duration::from_secs(timeout_seconds),
-                mobile_tools::complete(&provider, &provider_id, &model, messages, options, Path::new(&root), use_tools != jni::sys::JNI_FALSE, use_network != jni::sys::JNI_FALSE && account.is_none(), account.as_ref(), automatic_publish!=jni::sys::JNI_FALSE, &mut report),
+                mobile_tools::complete(&provider, &provider_id, &model, messages, options, Path::new(&root), use_tools != jni::sys::JNI_FALSE, use_network != jni::sys::JNI_FALSE && account.is_none(), account.as_ref(), automatic_publish!=jni::sys::JNI_FALSE, budget, &mut report),
             ).await.map_err(|_| {
                 mobile_tools::diagnostic(Path::new(&root), "chat_timeout", 0);
                 "Provider timeout"
             }).map_err(str::to_owned).and_then(|result|result);
             // Release the callback borrows before persisting the bounded activity.
             drop(report);
+            if !usage_saved && mobile_history::save_usage(root_path,&chat_id,&turn,&usage.value()).is_err(){
+                chat_progress(&mut env,&progress,"usage_warning","Не удалось сохранить расход");
+            }
             let (response,proposal)=match completed {
                 Ok(value)=>value,
                 Err(error)=>{
@@ -517,7 +535,7 @@ fn export_android_chat(root: &Path, chat_id: &str) -> Result<String, String> {
         let (role,content)=match row["role"].as_str().unwrap_or("") {
             "user"=>("Пользователь",row["content"].as_str().unwrap_or("").to_owned()),
             "assistant"=>("Ева",row["content"].as_str().unwrap_or("").to_owned()),
-            "activity"=>("Активность",format!("Статус: {} · {} с · вызовов: {}",row["data"]["state"],row["data"]["seconds"],row["data"]["calls"])),
+            "activity"=>("Активность",format!("Статус: {} · {} с · вызовов: {}\n{}",row["data"]["state"],row["data"]["seconds"],row["data"]["calls"],mobile_usage::summary(&row["data"]["usage"]))),
             "github"=>("GitHub",mobile_history::outcome_text(&row["data"])),
             _=>continue,
         };
