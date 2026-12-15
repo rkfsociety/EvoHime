@@ -1,13 +1,18 @@
 //! Durable Android turn projections in the shared conversation event journal.
-use evohime_local_storage::{LocalDatabase, domains::audit::{append_event, history_before, NewConversationEvent}};
+use evohime_local_storage::{LocalDatabase, domains::audit::{append_event, append_event_in_transaction, history_before, NewConversationEvent}};
 use serde_json::{json, Value};
 use std::{collections::HashMap, path::Path};
 
 const ACTIVITY: &str = "android_turn_activity";
 const GITHUB: &str = "android_github_outcome";
+const PLAN_CHECKPOINT: &str = "android_github_checkpoint";
+const PLAN_PART: &str = "android_github_checkpoint_part";
+const CHECKPOINT_CHUNK: usize = 8192; // JSON escaping can expand a byte up to sixfold.
+const MAX_CHECKPOINT: usize = evohime_tools_workspace::remote_edit::MAX_PLAN_JSON + 128 * 1024;
+const MAX_CHECKPOINT_PARTS: usize = MAX_CHECKPOINT / (CHECKPOINT_CHUNK - 4) + 1;
 
 pub(super) fn record(root: &Path, chat: &str, turn: &str, kind: &str, value: &Value) -> Result<(), String> {
-    if !super::valid_chat_id(chat) || turn.is_empty() || !matches!(kind, ACTIVITY | GITHUB) {
+    if !super::valid_chat_id(chat) || turn.is_empty() || !matches!(kind, ACTIVITY | GITHUB | PLAN_CHECKPOINT) {
         return Err("Invalid Android turn".into());
     }
     let db = LocalDatabase::open(root.join("evohime.db")).map_err(|_| "Storage unavailable")?;
@@ -18,15 +23,100 @@ pub(super) fn record(root: &Path, chat: &str, turn: &str, kind: &str, value: &Va
     ).map_err(|_| "Turn lookup failed")?;
     if !exists { return Err("Unknown Android turn".into()); }
     let bytes = serde_json::to_vec(value).map_err(|_| "Outcome encoding failed")?;
+    // Keep unpublished source code out of the renderer/export projection.
+    let renderer = if kind == PLAN_CHECKPOINT { b"{}".as_slice() } else { bytes.as_slice() };
     append_event(conn, NewConversationEvent {
         conversation_id:chat,workspace_id:"android-local",kind,category:"android_activity",
-        authoritative_payload:&bytes,renderer_payload:&bytes,correlation_id:Some(turn),
+        authoritative_payload:&bytes,renderer_payload:renderer,correlation_id:Some(turn),
         causation_id:None,task_id:Some(turn),run_id:None,turn_id:Some(turn),client_message_id:None,
         persistence_class:"durable",sensitivity:"user_content",timestamp_ms:evohime_core::task_memory::now_millis() as i64,
     }).map_err(|_| "Outcome storage failed")?;
     Ok(())
 }
 
+pub(super) fn save_plan(root:&Path,chat:&str,turn:&str,plan:&Value,prompt:&str)->Result<(),String>{
+    if !super::valid_chat_id(chat)||turn.is_empty()||prompt.trim().is_empty()||prompt.len()>16000{
+        return Err("Invalid checkpoint".into());
+    }
+    let encoded=serde_json::to_string(&json!({"plan":plan,"prompt":prompt})).map_err(|_|"Checkpoint encoding failed")?;
+    if encoded.len()>MAX_CHECKPOINT{return Err("Checkpoint too large".into());}
+    let db=LocalDatabase::open(root.join("evohime.db")).map_err(|_|"Storage unavailable")?;
+    let tx=db.connection().unchecked_transaction().map_err(|_|"Storage unavailable")?;
+    let exists:bool=tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM conversation_log_events e JOIN conversation_log_metadata m ON m.conversation_id=e.conversation_id WHERE e.conversation_id=?1 AND m.workspace_id='android-local' AND e.turn_id=?2 AND e.kind='user_message_accepted')",
+        [chat,turn],|row|row.get(0)
+    ).map_err(|_|"Turn lookup failed")?;
+    if !exists{return Err("Unknown Android turn".into());}
+    let mut offset=0;
+    let mut count=0usize;
+    let write=|kind:&str,value:Value|->Result<(),String>{
+        let bytes=serde_json::to_vec(&value).map_err(|_|"Checkpoint encoding failed")?;
+        append_event_in_transaction(&tx,NewConversationEvent{
+            conversation_id:chat,workspace_id:"android-local",kind,category:"android_activity",
+            authoritative_payload:&bytes,renderer_payload:b"{}",correlation_id:Some(turn),
+            causation_id:None,task_id:Some(turn),run_id:None,turn_id:Some(turn),client_message_id:None,
+            persistence_class:"durable",sensitivity:"user_content",timestamp_ms:evohime_core::task_memory::now_millis() as i64,
+        }).map_err(|_|"Checkpoint storage failed")?;
+        Ok(())
+    };
+    // A manifest and all its parts commit together. Readers never see a half-plan.
+    while offset<encoded.len(){
+        let mut end=(offset+CHECKPOINT_CHUNK).min(encoded.len());
+        while !encoded.is_char_boundary(end){end-=1;}
+        write(PLAN_PART,json!({"index":count,"text":&encoded[offset..end]}))?;
+        count+=1;
+        offset=end;
+    }
+    write(PLAN_CHECKPOINT,json!({"parts":count,"bytes":encoded.len()}))?;
+    tx.commit().map_err(|_|"Checkpoint storage failed".to_owned())
+}
+pub(super) fn clear_plan(root:&Path,chat:&str,turn:&str)->Result<(),String>{
+    record(root,chat,turn,PLAN_CHECKPOINT,&Value::Null)
+}
+// Only an explicit resume request reads this private journal entry.
+pub(super) fn load_plan(root:&Path,chat:&str)->Result<Option<(Value,String)>,String>{
+    if !super::valid_chat_id(chat){return Err("Invalid chat ID".into());}
+    let db=LocalDatabase::open(root.join("evohime.db")).map_err(|_|"Storage unavailable")?;
+    let tx=db.connection().unchecked_transaction().map_err(|_|"Storage unavailable")?;
+    let latest:Option<(i64,Vec<u8>)>={
+        let mut stmt=tx.prepare(
+            "SELECT e.sequence,e.authoritative_payload FROM conversation_log_events e JOIN conversation_log_metadata m ON m.conversation_id=e.conversation_id WHERE e.conversation_id=?1 AND m.workspace_id='android-local' AND e.kind=?2 ORDER BY e.sequence DESC LIMIT 1"
+        ).map_err(|_|"Checkpoint lookup failed")?;
+        let mut rows=stmt.query([chat,PLAN_CHECKPOINT]).map_err(|_|"Checkpoint lookup failed")?;
+        match rows.next().map_err(|_|"Checkpoint lookup failed")?{
+            Some(row)=>Some((row.get(0).map_err(|_|"Invalid checkpoint sequence")?,row.get(1).map_err(|_|"Invalid checkpoint payload")?)),
+            None=>None,
+        }
+    };
+    let Some((sequence,manifest))=latest else{return Ok(None);};
+    let manifest:Value=serde_json::from_slice(&manifest).map_err(|_|"Invalid checkpoint")?;
+    if manifest.is_null(){return Ok(None);}
+    let count=manifest["parts"].as_u64().and_then(|n|usize::try_from(n).ok()).filter(|n|*n>0&&*n<=MAX_CHECKPOINT_PARTS).ok_or("Invalid checkpoint parts")?;
+    let bytes=manifest["bytes"].as_u64().and_then(|n|usize::try_from(n).ok()).filter(|n|*n>0&&*n<=MAX_CHECKPOINT).ok_or("Invalid checkpoint size")?;
+    let first=sequence.checked_sub(count as i64).filter(|n|*n>0).ok_or("Invalid checkpoint sequence")?;
+    let mut encoded=String::with_capacity(bytes);
+    {
+        let mut stmt=tx.prepare("SELECT sequence,kind,authoritative_payload FROM conversation_log_events WHERE conversation_id=?1 AND sequence>=?2 AND sequence<?3 ORDER BY sequence").map_err(|_|"Checkpoint lookup failed")?;
+        let mut rows=stmt.query((chat,first,sequence)).map_err(|_|"Checkpoint lookup failed")?;
+        for index in 0..count{
+            let row=rows.next().map_err(|_|"Checkpoint lookup failed")?.ok_or("Missing checkpoint part")?;
+            let actual:i64=row.get(0).map_err(|_|"Invalid checkpoint part")?;
+            let kind:String=row.get(1).map_err(|_|"Invalid checkpoint part")?;
+            let payload:Vec<u8>=row.get(2).map_err(|_|"Invalid checkpoint part")?;
+            let part:Value=serde_json::from_slice(&payload).map_err(|_|"Invalid checkpoint part")?;
+            if actual!=first+index as i64||kind!=PLAN_PART||part["index"].as_u64()!=Some(index as u64){return Err("Invalid checkpoint part".into());}
+            let text=part["text"].as_str().filter(|s|s.len()<=CHECKPOINT_CHUNK).ok_or("Invalid checkpoint part")?;
+            if encoded.len().saturating_add(text.len())>bytes{return Err("Invalid checkpoint size".into());}
+            encoded.push_str(text);
+        }
+    }
+    tx.commit().map_err(|_|"Checkpoint snapshot failed")?;
+    if encoded.len()!=bytes{return Err("Incomplete checkpoint".into());}
+    let data:Value=serde_json::from_str(&encoded).map_err(|_|"Invalid checkpoint")?;
+    let prompt=data["prompt"].as_str().filter(|s|!s.trim().is_empty()&&s.len()<=16000).ok_or("Invalid checkpoint prompt")?;
+    if !data["plan"].is_object(){return Err("Invalid checkpoint plan".into());}
+    Ok(Some((data["plan"].clone(),prompt.to_owned())))
+}
 pub(super) fn activity(root: &Path, chat: &str, turn: &str, status: &str, elapsed: u64, calls: u64, steps: &[Value]) -> Result<(), String> {
     record(root,chat,turn,ACTIVITY,&json!({"state":status,"seconds":elapsed,"calls":calls,"steps":steps}))
 }
@@ -119,6 +209,7 @@ pub(super) fn rows(root: &Path, chat: &str, all: bool) -> Result<Vec<Value>, Str
             if let Some(mut activity)=activities.remove(turn) {
                 let answered=transcript.iter().any(|(id,role,_)|id==turn&&*role=="assistant");
                 if answered&&matches!(activity["state"].as_str(),Some("interrupted"|"failed")){activity["state"]=json!("completed");}
+                if activity["state"]=="prepared"&&outcomes.get(turn).is_some_and(|o|o["state"]=="published"){activity["state"]=json!("completed");}
                 if !answered&&matches!(activity["state"].as_str(),Some("interrupted"|"failed")){activity["recover_prompt"]=json!(content);}
                 result.push(json!({"role":"activity","data":activity,"turn":turn}));
             }
@@ -184,6 +275,18 @@ mod tests {
         assert_eq!(result.len(),4);
         assert_eq!(result[1]["role"],"activity");
         assert_eq!(result[3]["data"]["state"],"published");
+        activity(root.path(),chat,"turn-1","prepared",45,2,&[]).unwrap();
+        assert_eq!(rows(root.path(),chat,true).unwrap()[1]["data"]["state"],"completed");
+        // A realistic plan exceeds the journal's 64 KiB single-event limit.
+        let large_plan=json!({"repository":"owner/repo","branch":"main","files":[{"path":"large.js","content":"я\\n".repeat(40000)}]});
+        save_plan(root.path(),chat,"turn-1",&large_plan,"original task").unwrap();
+        assert_eq!(load_plan(root.path(),chat).unwrap(),Some((large_plan,"original task".to_owned())));
+        save_plan(root.path(),chat,"turn-1",&plan,"second task").unwrap();
+        assert_eq!(load_plan(root.path(),chat).unwrap(),Some((plan.clone(),"second task".to_owned())));
+        assert!(load_plan(root.path(),other).unwrap().is_none());
+        assert_eq!(rows(root.path(),chat,true).unwrap().len(),4);
+        clear_plan(root.path(),chat,"turn-1").unwrap();
+        assert!(load_plan(root.path(),chat).unwrap().is_none());
         cancel_turn(root.path(),chat,"turn-1").unwrap();
         let cancelled=rows(root.path(),chat,true).unwrap();
         assert_eq!(cancelled[1]["data"]["state"],"cancelled");

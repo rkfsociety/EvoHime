@@ -585,7 +585,7 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_chat(
             let timeout_seconds = if use_tools!=jni::sys::JNI_FALSE||use_network!=jni::sys::JNI_FALSE||account.is_some(){budget.seconds}else{600};
             let completed = tokio::time::timeout(
                 std::time::Duration::from_secs(timeout_seconds),
-                mobile_tools::complete(&mut provider, &provider_id, &model, messages, options, Path::new(&root), use_tools != jni::sys::JNI_FALSE, use_network != jni::sys::JNI_FALSE && account.is_none(), account.as_ref(), automatic_publish!=jni::sys::JNI_FALSE, budget, &mut report),
+                mobile_tools::complete(&mut provider, &provider_id, &model, messages, options, Path::new(&root), &chat_id, &turn, &prompt, use_tools != jni::sys::JNI_FALSE, use_network != jni::sys::JNI_FALSE && account.is_none(), account.as_ref(), automatic_publish!=jni::sys::JNI_FALSE, budget, &mut report),
             ).await.map_err(|_| {
                 mobile_tools::diagnostic(Path::new(&root), "chat_timeout", 0);
                 "Provider timeout"

@@ -2101,17 +2101,17 @@ public final class MainActivity extends Activity {
         card.addView(label("Публичный поиск и чтение. Запросы передаются поисковому сервису и сайтам. Без доступа к аккаунту GitHub.",12,0xffa5b4cf));
         card.addView(label("Бюджет задачи",14,0xffe6edff));
         Spinner budget=new Spinner(this);
-        ArrayAdapter<String> budgetOptions=pickerAdapter(java.util.Arrays.asList("Короткий · 5 шагов / 10 мин","Обычный · 15 шагов / 30 мин","Расширенный · 30 шагов / 60 мин"));
+        ArrayAdapter<String> budgetOptions=pickerAdapter(java.util.Arrays.asList("Короткий · 15 шагов / 30 мин","Обычный · 50 шагов / 60 мин","Расширенный · 100 шагов / 120 мин","Максимальный · 200 шагов / 180 мин"));
         budgetOptions.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);budget.setAdapter(budgetOptions);
-        budget.setSelection(Math.max(0,Math.min(2,getPreferences(0).getInt("agent_budget_profile",2))));
+        budget.setSelection(Math.max(0,Math.min(3,getPreferences(0).getInt("agent_budget_profile",2))));
         budget.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){
             @Override public void onItemSelected(AdapterView<?> parent,View view,int position,long id){
-                if(position>=0&&position<=2)getPreferences(0).edit().putInt("agent_budget_profile",position).apply();
+                if(position>=0&&position<=3)getPreferences(0).edit().putInt("agent_budget_profile",position).apply();
             }
             @Override public void onNothingSelected(AdapterView<?> parent){}
         });
         card.addView(budget);
-        card.addView(label("До 20, 50 или 100 вызовов инструментов. Лимит применяется к новым сообщениям; задача может завершиться раньше.",12,0xffa5b4cf));
+        card.addView(label("До 50, 200, 400 или 800 вызовов инструментов. Лимит применяется к новым сообщениям. Незавершённый сохранённый план можно продолжить командой /continue в том же чате.",12,0xffa5b4cf));
         styleSection(card);
     }
     private void copyChatMessage(String body){

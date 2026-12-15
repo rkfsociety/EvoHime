@@ -203,7 +203,7 @@ pub(super) fn specs()->Vec<ToolSpec>{
         ToolSpec::function("github_propose_patch","Stage exact unique replacements in existing or already staged UTF-8 files, preserving other text. Read github_staged or the original first and use its base_sha. Every old fragment must be nonempty, occur exactly once in the original, and not overlap another edit. Empty new text deletes the fragment. All edits in a batch refer to the file as staged before that batch, not earlier replacements in the same batch. Never publishes.",json!({"type":"object","properties":{"repository":{"type":"string"},"branch":{"type":"string"},"base_sha":{"type":"string"},"message":{"type":"string"},"files":{"type":"array","minItems":1,"maxItems":16,"items":{"type":"object","properties":{"path":{"type":"string"},"edits":{"type":"array","minItems":1,"maxItems":200,"items":{"type":"object","properties":{"old":{"type":"string"},"new":{"type":"string"}},"required":["old","new"],"additionalProperties":false}}},"required":["path","edits"],"additionalProperties":false}}},"required":["base_sha","message","files"],"additionalProperties":false})),
         ToolSpec::function("github_propose_commit","Stage up to 16 complete UTF-8 files per batch, up to 100 total files and 384 KiB text across the turn. Multiple batches merge at the same base_sha. Never publishes. For deletion set delete=true instead of content. Use a message describing the entire staged change.",json!({"type":"object","properties":{"repository":{"type":"string"},"branch":{"type":"string"},"base_sha":{"type":"string"},"message":{"type":"string"},"files":{"type":"array","maxItems":16,"items":{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"},"delete":{"type":"boolean"}},"required":["path"],"additionalProperties":false}}},"required":["base_sha","message","files"],"additionalProperties":false})),
         ToolSpec::function("github_staged","Inspect the accumulated unpublished plan. Omit path to list staged paths (20 per page, offset); supply path to read staged text (4000 Unicode characters per page). This is not remote HEAD.",json!({"type":"object","properties":{"path":{"type":"string"},"offset":{"type":"integer","minimum":0},"length":{"type":"integer","minimum":1,"maximum":4000}},"additionalProperties":false})),
-        ToolSpec::function("github_finalize_changes","Mark the complete staged plan ready for application review and atomic publication. Call only after verifying all requested changes are staged; subsequent edits invalidate this marker. Never pushes by itself.",json!({"type":"object","properties":{"base_sha":{"type":"string"}},"required":["base_sha"],"additionalProperties":false})),
+        ToolSpec::function("github_finalize_changes","Mark the complete staged plan ready for application review and atomic publication. Call only after verifying all requested changes are staged; supply a message describing the complete change, not the last batch. Subsequent edits invalidate this marker. Never pushes by itself.",json!({"type":"object","properties":{"base_sha":{"type":"string"},"message":{"type":"string","maxLength":500}},"required":["base_sha"],"additionalProperties":false})),
     ]
 }
 const INSPECT_PAGE_SIZE:usize=5;
@@ -386,6 +386,12 @@ pub(super) async fn execute(account:&Account,call:&NativeToolCall,proposal:&mut 
             if string(plan,"base_sha")?!=string(&input,"base_sha")?||head(&selected).await?!=string(plan,"base_sha")?{
                 return Err("github_head_changed");
             }
+            if let Some(message)=input.get("message"){
+                if !message.is_string(){return Err("github_invalid_plan");}
+                let mut candidate=plan.clone();
+                candidate["message"]=message.clone();
+                *plan=tag_plan(&selected,workspace_edit("workspace.remote_plan",candidate).await?);
+            }
             plan["ready"]=json!(true);
             json!({"status":"ready_for_review","files":plan["files"].as_array().map(Vec::len).unwrap_or(0)})
         },
@@ -442,6 +448,17 @@ fn bound_plan(account:&Account,raw:&str)->Result<(Account,Value),String>{
     string(&value,"repository")?;string(&value,"branch")?;
     let selected=select_write_target(account,&value)?;
     Ok((selected,value))
+}
+// A checkpoint is never an approval. Revalidate account, target and HEAD,
+// then reset the readiness marker before allowing additional staging.
+pub(super) async fn restore_plan(account:&Account,raw:&str)->Result<Value,String>{
+    let (selected,value)=bound_plan(account,raw)?;
+    let user=identity(&selected.token).await?;
+    if user["id"]!=selected.id||user["login"]!=selected.login{return Err("github_account_changed".into());}
+    if head(&selected).await?!=string(&value,"base_sha")?{return Err("github_head_changed".into());}
+    let mut plan=tag_plan(&selected,workspace_edit("workspace.remote_plan",value).await?);
+    plan["ready"]=json!(false);
+    Ok(plan)
 }
 async fn approved_target(account:&Account,raw:&str)->Result<(Account,Value),String>{
     let (selected,value)=bound_plan(account,raw)?;

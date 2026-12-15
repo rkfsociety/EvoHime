@@ -107,13 +107,26 @@ impl PortableToolHost for AndroidToolHost<'_>{
 
 pub(super) async fn complete(
     provider: &mut PortableModelSession, provider_id: &str, model: &str, mut messages: Vec<ChatMessage>,
-    options: ChatRequestOptions, root: &Path, enabled: bool, network: bool, account: Option<&super::mobile_github::Account>, automatic_publish: bool,budget:TaskBudget,
+    options: ChatRequestOptions, root: &Path, chat:&str, turn:&str, prompt:&str, enabled: bool, network: bool, account: Option<&super::mobile_github::Account>, automatic_publish: bool,budget:TaskBudget,
     progress: &mut impl FnMut(&str, &str),
 ) -> Result<(ChatResult, Option<Value>), String> {
     let modules=super::linked_registry()?;
     // Authenticated turns never advertise public network tools.
     let network=network&&account.is_none();
     let mut host=AndroidToolHost{root,registry:enabled.then(ToolRegistry::bootstrap),ctx:context(root),network,account,proposal:None,write_failed:false};
+    let resume=prompt.trim()=="/continue";
+    let original_prompt=if resume{
+        let account=account.ok_or("Для продолжения подключите прежний аккаунт GitHub и проект.")?;
+        let (plan,original)=super::mobile_history::load_plan(root,chat)?.ok_or("Нет сохранённого незавершённого плана в этом чате.")?;
+        host.proposal=Some(super::mobile_github::restore_plan(account,&plan.to_string()).await?);
+        let resume_message=ChatMessage::text(evohime_model_gateway::providers::ChatRole::User,
+            format!("Продолжи исходную задачу, используя сохранённый незавершённый план. Сначала вызови github_staged. Не повторяй готовые изменения; проверь их и заверши оставшуюся работу. Исходная задача:\n{original}"));
+        // The journal already contains the user's /continue turn.
+        if let Some(last)=messages.last_mut().filter(|m|m.role.as_str()=="user"&&m.content.trim()=="/continue"){
+            *last=resume_message;
+        }else{messages.push(resume_message);}
+        original
+    }else{prompt.to_owned()};
     let mut specs = if enabled { specs() } else { Vec::new() };
     if network {
         specs.extend(super::mobile_network::specs());
@@ -138,14 +151,32 @@ pub(super) async fn complete(
     messages.insert(0, ChatMessage::text(evohime_model_gateway::providers::ChatRole::System,
         super::mobile_identity::context(provider_id, model, enabled, network, account.is_some())));
     let mut limited=false;
-    let mut report=|kind:&str,detail:&str|{if kind=="budget"{limited=true;}progress(kind,detail);};
-    let mut result=portable_agent::run(provider,model,messages,options,&specs,&modules,&mut host,budget,&mut report).await?;
+    let mut report=|kind:&str,detail:&str|{if matches!(kind,"budget"|"partial"){limited=true;}progress(kind,detail);};
+    let outcome=portable_agent::run(provider,model,messages,options,&specs,&modules,&mut host,budget,&mut report).await;
     drop(report);
+    let mut result=match outcome{
+        Ok(result)=>result,
+        Err(error) if host.proposal.is_some()=>{
+            limited=true;
+            ChatResult{content:format!("Работа прервана: {error}"),..Default::default()}
+        }
+        Err(error)=>return Err(error),
+    };
     if host.proposal.as_ref().is_some_and(|p|p["ready"]!=true)||limited||host.write_failed{
-        if host.proposal.take().is_some()||host.write_failed{
-            result.content.push_str("\n\nИзменения не опубликованы: план не завершён, отклонён или исчерпан бюджет. Подготовьте полный план заново.");
+        if let Some(mut plan)=host.proposal.take(){
+            plan["ready"]=json!(false);
+            if super::mobile_history::save_plan(root,chat,turn,&plan,&original_prompt).is_ok(){
+                result.content.push_str("\n\nИзменения не опубликованы. Незавершённый план сохранён. Чтобы продолжить в этом же чате и проекте, отправьте /continue.");
+            }else{
+                result.content.push_str("\n\nИзменения не опубликованы. Не удалось сохранить незавершённый план; подготовьте его заново.");
+            }
+        }else if host.write_failed{
+            result.content.push_str("\n\nИзменения не опубликованы: подготовка плана завершилась ошибкой.");
         }
         progress("partial","");
+    }else if host.proposal.is_some(){
+        // Do not leave an older checkpoint eligible for later replay.
+        super::mobile_history::clear_plan(root,chat,turn)?;
     }
     Ok((result,host.proposal))
 }

@@ -27,27 +27,34 @@ pub struct TaskBudget {
 }
 
 impl TaskBudget {
-    /// Resolves the supported short, normal and extended profiles.
+    /// Resolves four bounded profiles; existing profile indices remain valid.
     pub fn from_profile(profile: i32) -> Self {
         match profile {
             0 => Self {
-                rounds: 5,
-                calls: 20,
-                output_bytes: 64 * 1024,
-                seconds: 600,
-            },
-            1 => Self {
                 rounds: 15,
                 calls: 50,
                 output_bytes: 256 * 1024,
                 seconds: 1800,
             },
-            _ => Self {
-                rounds: 30,
-                calls: 100,
-                output_bytes: 512 * 1024,
+            1 => Self {
+                rounds: 50,
+                calls: 200,
+                output_bytes: 1024 * 1024,
                 seconds: 3600,
             },
+            2 => Self {
+                rounds: 100,
+                calls: 400,
+                output_bytes: 2 * 1024 * 1024,
+                seconds: 7200,
+            },
+            3 => Self {
+                rounds: 200,
+                calls: 800,
+                output_bytes: 4 * 1024 * 1024,
+                seconds: 10800,
+            },
+            _ => Self::from_profile(2),
         }
     }
 }
@@ -128,8 +135,20 @@ fn report_usage(progress: &mut impl FnMut(&str, &str), usage: Option<LlmUsage>) 
     progress("usage", &value);
 }
 
+// DSML leaked as plain text is not an authenticated native tool call.
+fn visible_provider_text(text: &str) -> (&str, bool) {
+    let marker = ["<｜｜DSML｜｜", "</｜｜DSML｜｜"]
+        .iter()
+        .filter_map(|marker| text.find(*marker))
+        .min();
+    match marker {
+        Some(index) => (&text[..index], true),
+        None => (text, false),
+    }
+}
+
 fn reasoning_preview(text: &str) -> String {
-    let mut chars = text.chars();
+    let mut chars = visible_provider_text(text).0.chars();
     let mut preview: String = chars.by_ref().take(4000).collect();
     if chars.next().is_some() {
         preview.push('…');
@@ -298,6 +317,10 @@ async fn finish_at_budget(
     };
     // Never dispatch any tool returned by the tool-free summary request.
     result.tool_calls.clear();
+    let (visible, leaked) = visible_provider_text(&result.content);
+    if leaked {
+        result.content = visible.trim_end().to_owned();
+    }
     let notice = state.notice(stop, rounds);
     if result.content.trim().is_empty() {
         result.content = format!("Не удалось получить итоговый ответ модели.\n\n{notice}");
@@ -325,6 +348,7 @@ pub async fn run(
     progress: &mut impl FnMut(&str, &str),
 ) -> Result<ChatResult, String> {
     let mut state = TaskState::default();
+    let mut warned = false;
     for round in 0..=budget.rounds {
         if let Some(stop) = state.stop(budget, round) {
             let response = finish_at_budget(
@@ -333,13 +357,27 @@ pub async fn run(
             .await;
             return Ok(response);
         }
+        // One budget warning, rather than a changing prefix on every request.
+        // Never instruct the model to finalize an incomplete write plan.
+        if !warned && !specs.is_empty()
+            && (budget.rounds.saturating_sub(round) <= 5
+                || budget.calls.saturating_sub(state.attempts) <= 10
+                || budget.output_bytes.saturating_sub(state.output_bytes) <= 64 * 1024)
+        {
+            warned = true;
+            messages.insert(0, ChatMessage::text(ChatRole::System,
+                format!("Remaining task budget: {} model steps, {} tool calls, {} bytes of tool observations. Batch related operations where supported; avoid re-reading. Verify and finalize only a fully completed plan. If work is incomplete, report what remains; do not mark it ready.",
+                    budget.rounds.saturating_sub(round),
+                    budget.calls.saturating_sub(state.attempts),
+                    budget.output_bytes.saturating_sub(state.output_bytes))));
+        }
         progress("model", "");
         if evohime_model_gateway::config::is_free_tier_model(model) {
             progress("pacing", "");
         }
         host.diagnostic("provider_request", round as u64);
         progress("usage_start", "");
-        let (response, saved) =
+        let (mut response, saved) =
             provider
                 .chat(&messages, specs, options)
                 .await
@@ -351,6 +389,19 @@ pub async fn run(
                     format!("Ошибка провайдера: {}", error.failure_code())
                 })?;
         report_response(progress, &response, saved);
+        let (visible, leaked) = visible_provider_text(&response.content);
+        if leaked {
+            response.content = visible.trim_end().to_owned();
+            if response.tool_calls.is_empty() {
+                host.diagnostic("provider_unstructured_tool_markup", state.calls as u64);
+                progress("partial", "");
+                if !response.content.is_empty() {
+                    response.content.push_str("\n\n");
+                }
+                response.content.push_str("Провайдер вернул служебную разметку вместо корректного вызова инструмента. Действие не выполнялось; результат может быть неполным.");
+                return Ok(response);
+            }
+        }
         if response.tool_calls.is_empty() {
             host.diagnostic("provider_response", state.calls as u64);
             return Ok(response);
@@ -557,13 +608,13 @@ mod tests {
         let mut provider = Model {
             responses: VecDeque::from([
                 ChatResult {
-                    tool_calls: (0..21)
+                    tool_calls: (0..51)
                         .map(|index| call(&index.to_string(), "read", "{}"))
                         .collect(),
                     ..Default::default()
                 },
                 ChatResult {
-                    content: "partial".into(),
+                    content: "partial\n<｜｜DSML｜｜ calls>not executed".into(),
                     tool_calls: vec![call("ignored", "read", "{}")],
                     ..Default::default()
                 },
@@ -592,11 +643,37 @@ mod tests {
         assert_eq!(provider.tool_counts, [1, 0]);
         assert!(result.tool_calls.is_empty());
         assert!(result.content.contains("Результат может быть неполным"));
+        assert!(!result.content.contains("DSML"));
+        assert!(!result.content.contains("not executed"));
+    }
+
+    #[tokio::test]
+    async fn raw_tool_markup_is_partial_and_never_dispatched() {
+        let registry = ModuleRegistry::linked_portable().expect("modules");
+        let mut host = Host::default();
+        let mut provider = Model {
+            responses: VecDeque::from([ChatResult {
+                content: "<｜｜DSML｜｜ calls>secret".into(),
+                ..Default::default()
+            }]),
+            tool_counts: Vec::new(),
+        };
+        let mut partial = false;
+        let result = run(
+            &mut provider, "test-model", Vec::new(), ChatRequestOptions::default(),
+            &[ToolSpec::function("read", "Read", json!({"type":"object"}))],
+            &registry, &mut host, TaskBudget::from_profile(0),
+            &mut |kind, _| { if kind == "partial" { partial = true; } },
+        ).await.expect("partial response");
+        assert!(partial);
+        assert!(host.executed.is_empty());
+        assert!(!result.content.contains("secret"));
+        assert!(!result.content.contains("DSML"));
     }
 
     #[test]
     fn budgets_and_reasoning_are_bounded() {
-        for profile in 0..=2 {
+        for profile in 0..=3 {
             let budget = TaskBudget::from_profile(profile);
             let state = TaskState::default();
             assert_eq!(state.stop(budget, budget.rounds - 1), None);
@@ -611,8 +688,12 @@ mod tests {
             assert_eq!(output.stop(budget, 0), Some(BudgetStop::Output));
         }
         let budget = TaskBudget::from_profile(2);
-        assert_eq!(budget.calls, 100);
-        assert_eq!(budget.seconds, 3600);
+        assert_eq!(budget.calls, 400);
+        assert_eq!(budget.seconds, 7200);
+        assert_eq!(TaskBudget::from_profile(3).rounds, 200);
+        assert_eq!(TaskBudget::from_profile(-1).rounds, 100);
+        assert_eq!(visible_provider_text("result\n<｜｜DSML｜｜ calls>secret"), ("result\n", true));
+        assert_eq!(visible_provider_text("ordinary text"), ("ordinary text", false));
         let preview = reasoning_preview(&"я".repeat(4001));
         assert_eq!(preview.chars().count(), 4001);
         assert!(preview.ends_with('…'));
