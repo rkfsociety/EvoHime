@@ -389,7 +389,7 @@ pub(super) async fn execute(account:&Account,call:&NativeToolCall,proposal:&mut 
         "github_read_file_range"=>read_range(&select_target(account,&input).await?,&input).await?,
         "github_propose_patch"=>{
             if proposal.is_some(){return Err("github_one_proposal_per_turn");}
-            let selected=select_target(account,&input).await?;
+            let selected=select_write_target(account,&input)?;
             let plan=patch_plan(&selected,&input).await?;
             let count=plan["files"].as_array().map(Vec::len).unwrap_or(0);
             *proposal=Some(tag_plan(&selected,plan));
@@ -400,7 +400,7 @@ pub(super) async fn execute(account:&Account,call:&NativeToolCall,proposal:&mut 
         "gh_cli"|"git_cli"=>cli(&select_target(account,&input).await?,&call.name,&input).await?,
         "github_propose_commit"=>{
             if proposal.is_some(){return Err("github_one_proposal_per_turn");}
-            let selected=select_target(account,&input).await?;
+            let selected=select_write_target(account,&input)?;
             let account=&selected;
             let plan=normalize_plan(&input)?;
             if head(account).await?!=string(&plan,"base_sha")?{return Err("github_head_changed");}
@@ -417,11 +417,21 @@ fn tag_plan(account:&Account,mut plan:Value)->Value{
     plan["login"]=json!(account.login);plan["account_id"]=json!(account.id);
     plan
 }
+fn select_write_target(account:&Account,input:&Value)->Result<Account,&'static str>{
+    if account.repository.is_empty()||account.branch.is_empty(){return Err("github_project_binding_required");}
+    let repository=input["repository"].as_str().unwrap_or(&account.repository);
+    let branch=input["branch"].as_str().unwrap_or(&account.branch);
+    if !repository.eq_ignore_ascii_case(&account.repository)||branch!=account.branch{
+        return Err("github_project_target_mismatch");
+    }
+    account.with_target(&account.repository,&account.branch)
+}
 fn approved_target(account:&Account,raw:&str)->Result<(Account,Value),String>{
     if raw.len()>MAX_PLAN_CONTENT*6+16384{return Err("github_plan_too_large".into());}
     let value:Value=serde_json::from_str(raw).map_err(|_|"github_invalid_plan")?;
     if value["login"]!=account.login||value["account_id"]!=account.id{return Err("github_scope_changed".into());}
-    let selected=account.with_target(string(&value,"repository")?,string(&value,"branch")?)?;
+    string(&value,"repository")?;string(&value,"branch")?;
+    let selected=select_write_target(account,&value)?;
     Ok((selected,normalize_plan(&value)?))
 }
 async fn checked_tree(account:&Account,plan:&Value)->Result<(String,Vec<Value>),&'static str>{
@@ -772,6 +782,18 @@ mod tests{
         assert_eq!(account.with_target("owner/one","main").unwrap().repository,"owner/one");
         assert_eq!(account.with_target("owner/two","dev").unwrap().id,123);
         assert!(account.with_target("owner/../bad","main").is_err());
+    }
+    #[test]fn write_target_requires_exact_project_binding(){
+        let token="gho_abcdefghijklmnopqrstuvwxyz123456";
+        let a=Account::parse(token.to_owned(),r#"{"login":"owner","id":123,"repository":"owner/test","branch":"main"}"#).unwrap();
+        assert_eq!(select_write_target(&a,&json!({})).unwrap().repository,"owner/test");
+        assert_eq!(select_write_target(&a,&json!({"repository":"OWNER/TEST","branch":"main"})).unwrap().repository,"owner/test");
+        assert!(select_write_target(&a,&json!({"repository":"owner/EvoHime","branch":"main"})).is_err());
+        assert!(select_write_target(&a,&json!({"branch":"dev"})).is_err());
+        let unbound=Account::parse(token.to_owned(),r#"{"login":"owner","id":123}"#).unwrap();
+        assert!(select_write_target(&unbound,&json!({"repository":"owner/test","branch":"main"})).is_err());
+        let wrong=json!({"login":"owner","account_id":123,"repository":"owner/EvoHime","branch":"main"});
+        assert!(approved_target(&a,&wrong.to_string()).is_err());
     }
     #[test]fn branch_projection_validates_names_and_head(){
         let rows=vec![

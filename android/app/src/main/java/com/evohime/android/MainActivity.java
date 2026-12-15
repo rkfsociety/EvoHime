@@ -29,6 +29,9 @@ public final class MainActivity extends Activity {
     private boolean memoryBusy, memoryLoaded;
     private String githubSession="";
     private boolean githubReview,githubAccountBusy;
+    private LinearLayout githubReviewCard,githubReviewBody;
+    private TextView githubReviewState;
+    private boolean githubPublishing;
     private TextView githubStatus,githubLastResult;
     private EditText githubToken;
     private Button githubConnect,githubDisconnect,githubBrowser,githubManual;
@@ -987,7 +990,9 @@ public final class MainActivity extends Activity {
         homeScroll.setVisibility(View.GONE);chatPane.setVisibility(View.VISIBLE);chatPane.requestFocus();updateChatChrome();refreshChat();
     }
     private void updateChatTitles(){
-        projectTitle.setText(catalog.projectName());chatTitle.setText(catalog.chatName());
+        ChatCatalog.Item project=catalog.activeProject();
+        projectTitle.setText(project.repository.isEmpty()?catalog.projectName()+" · без GitHub":project.repository+" / "+project.branch);
+        chatTitle.setText(catalog.chatName());
         if(hiveProjects!=null)hiveProjects.setText("Локальные проекты: "+catalog.projects().size());
     }
     private void setChatBusy(boolean value){chatBusy=value;updateHomeAvailability();updateSendAvailability();}
@@ -1107,14 +1112,15 @@ public final class MainActivity extends Activity {
                     activity.finish(true);
                     sendQueue.complete(item);
                     TextView bubble=pendingBubbles.remove(item);
+                    TextView answerBubble=null;
                     if(bubble!=null){
                         bubble.setText(item.prompt);
                         int index=messages.indexOfChild(bubble);
-                        if(index>=0)addBubbleAt(messages,result.substring(3),false,index+(messages.indexOfChild(activity)==index+1?2:1));
+                        if(index>=0)answerBubble=addBubbleAt(messages,result.substring(3),false,index+(messages.indexOfChild(activity)==index+1?2:1));
                     }
                     if(firstUserPrompt.isEmpty())firstUserPrompt=item.prompt;
                     maybeGenerateTitle(item,firstUserPrompt);
-                    if(review!=null)reviewGithub(item,review);else startNextMessage();
+                    if(review!=null)reviewGithub(item,review,answerBubble);else startNextMessage();
                     // Never clear a newer draft or steal focus when a reply arrives.
                     if(follow)scrollToLatest();
                 }else{
@@ -1642,14 +1648,27 @@ public final class MainActivity extends Activity {
             });
         }).start();
     }
-    private void reviewGithub(ChatSendQueue.Item item,JSONObject plan){
-        if(item.githubSession.isEmpty()||!item.githubSession.equals(githubSession)){startNextMessage();return;}
-        githubReview=true;updateQueueUi();
+    private void reviewGithub(ChatSendQueue.Item item,JSONObject plan,View anchor){
+        if(!item.chatId.equals(catalog.chatId())||item.githubSession.isEmpty()||!item.githubSession.equals(githubSession)){startNextMessage();return;}
+        githubReview=true;githubPublishing=false;updateQueueUi();closeComposerMenu();
         final String approved=plan.toString();
-        android.app.AlertDialog loading=new android.app.AlertDialog.Builder(this).setTitle("Проверка изменений")
-            .setMessage("Получаем исходные файлы и сравниваем изменения…").setCancelable(false)
-            .setNegativeButton("Отменить",(d,w)->finishGithubReview("GitHub: отменено")).create();
-        loading.show();
+        LinearLayout card=vertical();card.setPadding(dp(14),dp(12),dp(14),dp(12));card.setBackground(glass());
+        githubReviewCard=card;
+        card.addView(heading("Изменения GitHub",18));
+        TextView destination=label(visibleReviewText(plan.optString("repository")+" / "+plan.optString("branch")),14,0xffd5e0f5);
+        destination.setTextIsSelectable(true);card.addView(destination);
+        githubReviewState=label("Проверяем исходные файлы…",13,0xffa5b4cf);card.addView(githubReviewState);
+        githubReviewBody=vertical();card.addView(githubReviewBody,new LinearLayout.LayoutParams(-1,-2));
+        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.topMargin=dp(8);
+        int index=anchor==null?-1:messages.indexOfChild(anchor);
+        messages.addView(card,index<0?messages.getChildCount():index+1,lp);
+        Button cancel=action("Отменить");githubReviewBody.addView(cancel);
+        cancel.setOnClickListener(v->{if(githubReviewCard==card&&!githubPublishing)finishGithubReview("Отменено. Изменения не опубликованы.");});
+        if(item.githubRepository.isEmpty()||!item.githubRepository.equalsIgnoreCase(plan.optString("repository"))||!item.githubBranch.equals(plan.optString("branch"))){
+            finishGithubReview("Публикация заблокирована: выберите нужный репозиторий и ветку в проекте.");
+            return;
+        }
+        card.post(()->{if(githubReviewCard==card)card.requestRectangleOnScreen(new android.graphics.Rect(0,0,card.getWidth(),card.getHeight()),false);});
         new Thread(()->{
             String result;
             try{
@@ -1660,9 +1679,8 @@ public final class MainActivity extends Activity {
             catch(Exception|LinkageError e){result=null;}
             final String response=result;
             runOnUiThread(()->{
-                if(isDestroyed()||!loading.isShowing())return;
-                loading.dismiss();
-                if(!githubReview||!item.githubSession.equals(githubSession)){finishGithubReview("GitHub: аккаунт изменился");return;}
+                if(isDestroyed()||githubReviewCard!=card||!githubReview)return;
+                if(!item.githubSession.equals(githubSession)){finishGithubReview("GitHub: аккаунт изменился");return;}
                 try{
                     if(response==null||!response.startsWith("OK\n"))throw new IllegalStateException();
                     JSONObject data=new JSONObject(response.substring(3));
@@ -1679,12 +1697,12 @@ public final class MainActivity extends Activity {
     private void showGithubDiff(ChatSendQueue.Item item,JSONObject plan,JSONObject data,String approved)throws JSONException{
         JSONArray files=data.getJSONArray("files");
         if(files.length()==0||files.length()!=plan.getJSONArray("files").length())throw new JSONException("Invalid review");
-        StringBuilder header=new StringBuilder("@").append(plan.getString("login"))
-            .append(" · ").append(plan.getString("repository")).append(" / ").append(plan.getString("branch"))
-            .append("\nHEAD: ").append(plan.getString("base_sha")).append("\n").append(plan.getString("message"));
-        LinearLayout content=vertical();content.setPadding(dp(12),dp(8),dp(12),dp(8));
-        content.addView(label(visibleReviewText(header.toString()),13,0xffe6edff));
-        content.addView(label("Зелёные строки добавляются, красные удаляются. Неизменённые строки скрыты.",12,0xffa5b4cf));
+        LinearLayout content=githubReviewBody;
+        if(content==null)throw new JSONException("Review card unavailable");
+        content.removeAllViews();
+        content.addView(label(visibleReviewText(plan.getString("message")),15,0xffe6edff));
+        TextView base=label("HEAD: "+visibleReviewText(plan.getString("base_sha")),11,0xffa5b4cf);base.setTextIsSelectable(true);content.addView(base);
+        long additions=0,deletions=0;
         String[] names=new String[files.length()];
         CharSequence[] diffs=new CharSequence[files.length()];
         for(int i=0;i<files.length();i++){
@@ -1699,6 +1717,7 @@ public final class MainActivity extends Activity {
                 case "unchanged":caption="Без изменений";break;
                 default:throw new JSONException("Invalid review status");
             }
+            additions+=file.getInt("additions");deletions+=file.getInt("deletions");
             names[i]=visibleReviewText(file.getString("path"))+" · "+caption+" · +"+file.getInt("additions")+" / −"+file.getInt("deletions");
             android.text.SpannableStringBuilder diff=new android.text.SpannableStringBuilder();
             if(file.getBoolean("coarse"))diff.append("Большой блок: сравнение показывает полную замену блока.\n\n");
@@ -1714,23 +1733,50 @@ public final class MainActivity extends Activity {
             if(lines.length()==0)diff.append("Нет изменённых строк. Операция: ").append(caption);
             diffs[i]=diff;
         }
-        // The same native preview and complete diff validation precede both publication paths.
+        githubReviewState.setText(files.length()+" файл(ов) · +"+additions+" / −"+deletions+" · Ожидает подтверждения");
+        LinearLayout card=githubReviewCard;
+        TextView detail=label("",12,0xffe6edff);detail.setTypeface(android.graphics.Typeface.MONOSPACE);detail.setTextIsSelectable(true);
+        detail.setPadding(dp(10),dp(8),dp(10),dp(8));detail.setBackground(rounded(0xff111a29,0x405b7397,ROW_RADIUS));
+        LinearLayout diffArea=vertical();diffArea.setVisibility(View.GONE);
+        ArrayList<Button> fileButtons=new ArrayList<>();
+        int[] selected={-1},page={0};
+        LinearLayout paging=new LinearLayout(this);
+        Button previous=action("‹ Назад"),next=action("Далее ›");
+        TextView pageInfo=label("",12,0xffa5b4cf);pageInfo.setGravity(android.view.Gravity.CENTER);
+        paging.addView(previous,new LinearLayout.LayoutParams(0,-2,1));paging.addView(pageInfo,new LinearLayout.LayoutParams(0,-1,1));paging.addView(next,new LinearLayout.LayoutParams(0,-2,1));
+        diffArea.addView(detail,new LinearLayout.LayoutParams(-1,-2));diffArea.addView(paging,new LinearLayout.LayoutParams(-1,-2));
+        Runnable renderDiff=()->{
+            if(selected[0]<0){diffArea.setVisibility(View.GONE);return;}
+            CharSequence full=diffs[selected[0]];
+            java.util.List<Integer> boundaries=GithubDiffPages.boundaries(full);
+            int count=boundaries.size()-1;page[0]=Math.max(0,Math.min(page[0],count-1));
+            detail.setText(full.subSequence(boundaries.get(page[0]),boundaries.get(page[0]+1)));
+            pageInfo.setText((page[0]+1)+" / "+count);previous.setEnabled(page[0]>0);next.setEnabled(page[0]+1<count);
+            paging.setVisibility(count>1?View.VISIBLE:View.GONE);diffArea.setVisibility(View.VISIBLE);
+        };
+        previous.setOnClickListener(v->{page[0]--;renderDiff.run();});next.setOnClickListener(v->{page[0]++;renderDiff.run();});
+        for(int i=0;i<names.length;i++){
+            final int fileIndex=i;Button fileButton=action("▸ "+names[i]);fileButton.setGravity(android.view.Gravity.START|android.view.Gravity.CENTER_VERTICAL);
+            fileButton.setMinWidth(0);fileButton.setMinimumWidth(0);fileButtons.add(fileButton);content.addView(fileButton,new LinearLayout.LayoutParams(-1,-2));
+            fileButton.setOnClickListener(v->{
+                selected[0]=selected[0]==fileIndex?-1:fileIndex;page[0]=0;
+                for(int k=0;k<fileButtons.size();k++)fileButtons.get(k).setText((selected[0]==k?"▾ ":"▸ ")+names[k]);
+                renderDiff.run();
+            });
+        }
+        content.addView(diffArea,new LinearLayout.LayoutParams(-1,-2));
+        LinearLayout actions=new LinearLayout(this);
+        Button cancel=action("Отменить"),publish=action("Commit и push");
+        actions.addView(cancel,new LinearLayout.LayoutParams(0,-2,1));
+        LinearLayout.LayoutParams publishLp=new LinearLayout.LayoutParams(0,-2,1.4f);publishLp.leftMargin=dp(8);actions.addView(publish,publishLp);
+        content.addView(actions,new LinearLayout.LayoutParams(-1,-2));styleSection(content);stylePrimaryButton(publish);
+        cancel.setOnClickListener(v->{if(githubReviewCard==card&&!githubPublishing)finishGithubReview("Отменено. Изменения не опубликованы.");});
+        publish.setOnClickListener(v->{if(githubReviewCard==card&&!githubPublishing)publishGithub(item,approved);});
+        // Full mode still requires native preview and the frozen grant and target.
         if(item.chatId.equals(catalog.chatId())&&item.githubSession.equals(githubSession)
             &&accessMode.allowsAutomaticPublish(item.accessGrant,item.githubRepository,item.githubBranch,plan.getString("repository"),plan.getString("branch"))){
-            chatStatus.setText("GitHub: публикация проверенных изменений · полный доступ");chatStatus.setVisibility(View.VISIBLE);
-            publishGithub(item,approved);return;
+            publishGithub(item,approved);
         }
-        Spinner picker=new Spinner(this);picker.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,names));content.addView(picker);
-        TextView detail=label("",13,0xffe6edff);detail.setTypeface(android.graphics.Typeface.MONOSPACE);detail.setTextIsSelectable(true);
-        ScrollView scroll=new ScrollView(this);scroll.addView(detail);content.addView(scroll,new LinearLayout.LayoutParams(-1,dp(300)));
-        picker.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){
-            public void onItemSelected(android.widget.AdapterView<?> parent,View view,int position,long id){detail.setText(diffs[position]);scroll.scrollTo(0,0);}
-            public void onNothingSelected(android.widget.AdapterView<?> parent){}
-        });
-        detail.setText(diffs[0]);styleSection(content);
-        new android.app.AlertDialog.Builder(this).setTitle("Проверить изменения GitHub").setView(content).setCancelable(false)
-            .setNegativeButton("Отменить",(d,w)->finishGithubReview("GitHub: отменено"))
-            .setPositiveButton("Commit и push",(d,w)->publishGithub(item,approved)).show();
     }
     private static String visibleReviewText(String text){
         StringBuilder safe=new StringBuilder(text.length());
@@ -1743,6 +1789,10 @@ public final class MainActivity extends Activity {
         return safe.toString();
     }
     private void publishGithub(ChatSendQueue.Item item,String plan){
+        if(!githubReview||githubPublishing||githubReviewCard==null)return;
+        githubPublishing=true;
+        githubReviewState.setText("Публикуем проверенные изменения…");
+        githubReviewBody.removeAllViews();
         new Thread(()->{
             String result;
             try{
@@ -1769,10 +1819,14 @@ public final class MainActivity extends Activity {
         }).start();
     }
     private void finishGithubReview(String message){
-        githubReview=false;
+        githubReview=false;githubPublishing=false;
         if(!isDestroyed()){
-            if(chatPane.getVisibility()==View.VISIBLE)addBubble(messages,message,false);
-            Toast.makeText(this,message,Toast.LENGTH_LONG).show();
+            if(githubReviewState!=null){
+                githubReviewState.setText(message);githubReviewState.setTextIsSelectable(true);
+                githubReviewState.setTextColor(message.startsWith("GitHub: commit и push выполнены")?0xff80dfb4:0xffe6edff);
+                githubReviewBody.removeAllViews();
+            }
+            githubReviewCard=null;githubReviewState=null;githubReviewBody=null;
             startNextMessage();
         }
     }

@@ -16,6 +16,8 @@ final class GithubPicker {
         if(response==null||!response.startsWith("ERR\n"))return fallback;
         switch(response.substring(4)){
             case "github_auth_failed":return "Войдите в GitHub повторно";
+            case "github_project_binding_required":return "Подключите репозиторий к текущему проекту перед публикацией";
+            case "github_project_target_mismatch":return "Репозиторий или ветка не совпадают с привязкой проекта";
             case "github_head_changed":return "Ветка изменилась. Попросите Еву заново подготовить правки.";
             case "github_review_too_large":return "Изменения слишком большие для безопасного просмотра. Разделите задачу.";
             case "github_no_changes":return "Нет изменений для публикации";
