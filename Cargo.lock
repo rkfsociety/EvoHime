@@ -1183,6 +1183,7 @@ dependencies = [
  "futures-util",
  "hex",
  "reqwest",
+ "scraper",
  "serde",
  "serde_json",
  "sha2",

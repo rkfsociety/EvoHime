@@ -24,6 +24,7 @@ fn linked_registry()->Result<evohime_core::module_registry::ModuleRegistry,Strin
     let mut slot=LINKED_MODULES.lock().map_err(|_|"Module registry unavailable")?;
     if let Some(registry)=slot.as_ref(){return Ok(registry.clone());}
     let registry=evohime_core::module_registry::ModuleRegistry::linked_portable().map_err(|_|"Portable modules unavailable")?;
+    registry.register_linked(evohime_research::ResearchService::new()).map_err(|_|"Research module unavailable")?;
     *slot=Some(registry.clone());
     Ok(registry)
 }
@@ -331,6 +332,26 @@ mod tests {
         assert_eq!(route.request_pacing.free_interval_ms,60_250);
         assert!(validate_native_tool_batch(vec!["same","same"]).await.is_err());
         assert!(validate_native_tool_batch(vec!["one","two"]).await.is_ok());
+        });
+    }
+    #[test]
+    fn public_network_uses_registered_research_contract(){
+        let runtime=tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        runtime.block_on(async{
+            let registry=linked_registry().unwrap();
+            let specs=mobile_network::specs();
+            assert_eq!(specs.len(),4);
+            let schema=registry.capability("research.public_open").unwrap();
+            assert_eq!(schema.required_permissions,vec!["network.fetch".to_owned()]);
+            let denied=registry.invoke(
+                "test-denied","research.public_open",serde_json::json!({"url":"https://127.0.0.1"}),None,
+                |_|Err("not authorized".into()),
+            ).await.unwrap_err();
+            assert_eq!(denied.message,"not authorized");
+            let call=evohime_model_gateway::tools::NativeToolCall{
+                id:"test".into(),name:"web_open".into(),arguments:r#"{"url":"https://127.0.0.1"}"#.into(),
+            };
+            assert_eq!(mobile_network::execute(&call).await,Err("network_target_denied"));
         });
     }
     #[test]

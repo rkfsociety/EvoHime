@@ -246,14 +246,24 @@ mod tests {
         let first = ChatMessage::text(ChatRole::User, "private first");
         let second = ChatMessage::text(ChatRole::Assistant, "private second");
         let build = |messages: &[ChatMessage]| {
-            request_ledger("turn", "chat", "deepseek", "deepseek-flash", messages, &[], None)
-                .expect("ledger")
+            request_ledger(
+                "turn",
+                "chat",
+                "deepseek",
+                "deepseek-flash",
+                messages,
+                &[],
+                None,
+            )
+            .expect("ledger")
         };
         let ledger = build(&[first.clone(), second.clone()]);
         let reversed = build(&[second, first]);
         assert_ne!(ledger.context_ledger_hash, reversed.context_ledger_hash);
         assert!(ledger.estimated_prompt_tokens > 0);
         assert!(ledger.fallback_estimator);
-        assert!(!serde_json::to_string(&ledger).unwrap().contains("private first"));
+        assert!(!serde_json::to_string(&ledger)
+            .unwrap()
+            .contains("private first"));
     }
 }

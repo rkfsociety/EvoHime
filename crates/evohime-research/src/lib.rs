@@ -7,6 +7,8 @@
 //! Isolated `research` service module implementing `evohime-service-contract`.
 
 pub mod external_source_acquisition_runtime;
+/// Portable, bounded public web and repository transport.
+pub mod public_network;
 pub(crate) mod research_fetch;
 pub(crate) mod research_gate;
 pub(crate) mod research_pipeline;
@@ -36,6 +38,26 @@ impl ServiceHandler for ResearchService {
             version: env!("CARGO_PKG_VERSION").to_owned(),
             contract_version: SERVICE_CONTRACT_VERSION,
             capabilities: vec![
+                public_network::descriptor(
+                    "research.public_search",
+                    "Search public web pages and return source URLs.",
+                    "network.search",
+                ),
+                public_network::descriptor(
+                    "research.public_open",
+                    "Read bounded text from a public HTTPS page.",
+                    "network.fetch",
+                ),
+                public_network::descriptor(
+                    "research.public_github_search",
+                    "Search public GitHub repositories.",
+                    "network.search",
+                ),
+                public_network::descriptor(
+                    "research.public_github_read",
+                    "Read public GitHub repository data.",
+                    "network.fetch",
+                ),
                 ServiceCapabilityDescriptor {
                     name: "research.web_search".to_owned(),
                     description: "Executes a bounded web search query.".to_owned(),
@@ -153,6 +175,10 @@ impl ServiceHandler for ResearchService {
         _caller_session_id: Option<&str>,
     ) -> Result<serde_json::Value, ServiceContractError> {
         match capability {
+            "research.public_search"
+            | "research.public_open"
+            | "research.public_github_search"
+            | "research.public_github_read" => public_network::invoke(capability, payload),
             "research.web_search" => {
                 let query = payload
                     .get("query")

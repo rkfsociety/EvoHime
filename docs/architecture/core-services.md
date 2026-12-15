@@ -170,3 +170,9 @@ Android 0.0.67 использует Core PortableModelSession для каждо�
 Снимок каталога ограничен одной задачей и не разделяется между ключами.
 Это учёт метаданных контекста, а не полный provenance envelope ToolAgent;
 настройки квот и перенос координатора остаются открытыми.
+Android 0.0.68 подключает реальные capability Research для публичного поиска,
+чтения страниц и открытых GitHub-репозиториев через ModuleRegistry. Сетевой
+адаптер перемещён в Research; Android хранит только отображение tool schemas
+из зарегистрированных descriptor и проверку разрешённого режима. Авторизованные GitHub-запросы используют
+общие DNS/HTTPS и read projection helpers, но их write/approval orchestration
+ещё нужно перенести. Старый desktop research pipeline не заменён.
