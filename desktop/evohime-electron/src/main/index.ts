@@ -9,7 +9,7 @@ import { ChatStore } from './chat-store'
 import { CodexService } from './codex-service'
 import { JsonlLogger } from './diagnostics/logger'
 import { buildSupportBundleFiles, claimAutomaticSupportReport, serializeSupportBundle } from './diagnostics/support-bundle'
-import { hasLiveSupervisor, isSupervisorImageName, readLaunchContext } from './ipc/launch-context'
+import { hasLiveSupervisorAsync, isSupervisorImageName, readLaunchContext } from './ipc/launch-context'
 import { CorePipeClient } from './ipc/pipe-client'
 import { createHiveDaemonClient } from './hive-daemon-client'
 import { scheduleHiveAutonomyRestore } from './hive-autonomy-session'
@@ -139,6 +139,7 @@ if (process.argv.includes('--evohime-browser-backend')) {
   })
 
   app.whenReady().then(async () => {
+    const startupStarted = performance.now()
   shellLocale = app.getLocale().toLowerCase().startsWith('en') ? 'en' : 'ru'
     hardenSession(hardening)
 
@@ -191,6 +192,7 @@ if (process.argv.includes('--evohime-browser-backend')) {
     })
     lastRepairStatus = repair.status
 
+    let initialConnectionLogged = false
     let previousConnectionState: ShellState['connection'] | null = null
     client.on('state', (state: ShellState) => {
       const becameConnected =
@@ -199,6 +201,10 @@ if (process.argv.includes('--evohime-browser-backend')) {
       lastShellState = state
       broadcast({ kind: 'state', state })
       if (state.connection === 'connected' && client instanceof CorePipeClient) {
+        if (!initialConnectionLogged) {
+          initialConnectionLogged = true
+          log('info', 'shell.startup_connected', { elapsedMs: Math.round(performance.now() - startupStarted) })
+        }
         writeUpdateHealth(updateHealthFile)
         if (becameConnected) {
           // Демон при своём старте сбрасывает автономность Улья; если пользователь
@@ -254,6 +260,7 @@ if (process.argv.includes('--evohime-browser-backend')) {
     // non-blocking status for its compact background-update control.
     relaunchHiddenOnStart = consumeRelaunchHiddenFlag()
     updates = createUpdateService()
+    const gateStarted = performance.now()
     const launchGate = updates.runLaunchGate()
     let launchGateCompleted = false
     let launchGateOutcome: Awaited<ReturnType<UpdateController['runLaunchGate']>> = 'continue'
@@ -420,6 +427,7 @@ if (process.argv.includes('--evohime-browser-backend')) {
     } catch (error) {
       log('error', 'shell.update_gate_failed', { error })
     }
+    log('info', 'shell.startup_update_gate', { elapsedMs: Math.round(performance.now() - gateStarted), outcome: gate })
     launchGateOutcome = gate
     launchGateCompleted = true
     if (gate === 'applying') {
@@ -433,7 +441,9 @@ if (process.argv.includes('--evohime-browser-backend')) {
       focusWindow(mainWindow)
     }
 
+    const supervisorStarted = performance.now()
     const launch = await ensureSupervisorSession()
+    log('info', 'shell.startup_supervisor', { elapsedMs: Math.round(performance.now() - supervisorStarted) })
     supervisorLivenessTimer = monitorSupervisorLiveness()
 
     log('info', 'shell.started', {
@@ -868,7 +878,7 @@ async function ensureSupervisorSession(
   force = false
 ): Promise<ReturnType<typeof readLaunchContext>> {
   const current = readLaunchContext()
-  if (!force && hasLiveSupervisor(current, processIsSupervisor)) {
+  if (!force && await hasLiveSupervisorAsync(current, processIsSupervisorAsync)) {
     return current
   }
   if (!current.developerLaunch) {
@@ -922,7 +932,7 @@ async function ensureSupervisorSession(
     // a short time after spawn. Returning it immediately makes the liveness
     // monitor kill the freshly started client because it observes the stale
     // PID. Accept only the context whose recorded owner is alive.
-    if (!next.developerLaunch && hasLiveSupervisor(next, processIsSupervisor)) return next
+    if (await hasLiveSupervisorAsync(next, processIsSupervisorAsync)) return next
   }
   log('warn', 'shell.supervisor_context_timeout', {})
   return readLaunchContext()

@@ -169,6 +169,11 @@ async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     evohime_core::local_model_adaptation::recover_after_restart(&journal, &data_dir.join("models"))
         .await
         .map_err(|e| format!("local model adaptation recovery failed: {e}"))?;
+    tracing::info!(
+        elapsed_ms = recovery_started.elapsed().as_millis() as u64,
+        "core durable recovery completed"
+    );
+    let tool_setup_started = std::time::Instant::now();
     let _model_provenance_retention_task =
         evohime_core::spawn_model_provenance_retention(journal.clone());
     let heartbeat_task = spawn_heartbeat(data_dir.join("core-heartbeat"));
@@ -255,6 +260,11 @@ async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             });
         }
     }
+    tracing::info!(
+        elapsed_ms = tool_setup_started.elapsed().as_millis() as u64,
+        "core tool and asset setup completed"
+    );
+    let gateway_setup_started = std::time::Instant::now();
     let approvals = evohime_core::ApprovalCoordinator::default();
     let routing_approvals = evohime_core::RoutingApprovalRegistry::default();
     let mut model_config = match evohime_model_gateway::ModelGatewayConfig::from_env() {
@@ -515,6 +525,11 @@ async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         ambient_retention_task.abort();
         return Ok(());
     }
+    tracing::info!(
+        elapsed_ms = gateway_setup_started.elapsed().as_millis() as u64,
+        "core model gateway setup completed"
+    );
+    let coordinator_setup_started = std::time::Instant::now();
     let (coordinator, _events) =
         evohime_core::TaskCoordinator::new_with_journal(256, executor, journal.clone());
     coordinator
@@ -544,7 +559,6 @@ async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     }
     let background_journal = journal.clone();
     let logs_dir = data_dir.join("logs");
-    evohime_core::prune_old_logs(&logs_dir, evohime_core::now_unix_millis());
     let logger = std::sync::Arc::new(evohime_core::StructuredLogger::open_dated(
         &logs_dir, "core",
     ));
@@ -557,6 +571,11 @@ async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         .ok();
     let observation_proxy =
         std::sync::Arc::new(evohime_core::external_pulse::ExternalHiveObservationProxy::new());
+    tracing::info!(
+        elapsed_ms = coordinator_setup_started.elapsed().as_millis() as u64,
+        "core coordinator setup completed"
+    );
+    let bridge_setup_started = std::time::Instant::now();
     let mut bridge = evohime_core::IpcBridge::with_coordinator_and_approvals(
         journal,
         coordinator,
@@ -628,6 +647,10 @@ async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         tracing::error!("evohime-core ledger reconciliation failed: {error}");
     }
     tracing::info!(
+        elapsed_ms = bridge_setup_started.elapsed().as_millis() as u64,
+        "core IPC bridge recovery completed"
+    );
+    tracing::info!(
         elapsed_ms = recovery_started.elapsed().as_millis() as u64,
         total_ms = startup_started.elapsed().as_millis() as u64,
         "core initialization completed before IPC startup"
@@ -656,6 +679,11 @@ async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             "platform": if cfg!(target_os = "linux") { "linux" } else { "windows" },
         }),
     );
+    // Log retention is best-effort filesystem maintenance, not part of recovery.
+    // Keep synchronous directory traversal off the async IPC startup path.
+    let _log_retention_task = tokio::task::spawn_blocking(move || {
+        evohime_core::prune_old_logs(&logs_dir, evohime_core::now_unix_millis());
+    });
     let bridge = std::sync::Arc::new(bridge);
     let event_trigger_bridge = std::sync::Arc::clone(&bridge);
     let event_trigger_cancellation = tokio_util::sync::CancellationToken::new();

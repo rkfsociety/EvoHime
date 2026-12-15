@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { hasLiveSupervisor, isSupervisorImageName, readLaunchContext } from '../src/main/ipc/launch-context'
+import { hasLiveSupervisor, hasLiveSupervisorAsync, isSupervisorImageName, readLaunchContext } from '../src/main/ipc/launch-context'
 
 /**
  * The shell starts a supervisor unless one is proven to be running.
@@ -38,6 +38,22 @@ describe('supervisor liveness', () => {
 
     expect(context.developerLaunch).toBe(false)
     expect(hasLiveSupervisor(context, (pid) => pid === 4242)).toBe(true)
+  })
+
+  it('checks a recorded supervisor asynchronously', async () => {
+    const context = contextFrom({ ...base, supervisor_pid: 4242 })
+    expect(await hasLiveSupervisorAsync(context, async (pid) => pid === 4242)).toBe(true)
+    expect(await hasLiveSupervisorAsync(context, async () => false)).toBe(false)
+  })
+
+  it('skips the async process lookup for missing and developer contexts', async () => {
+    const lookup = async (): Promise<boolean> => {
+      throw new Error('unexpected process lookup')
+    }
+    const missingPid = contextFrom(base)
+    const developer = { ...contextFrom({ ...base, supervisor_pid: 4242 }), developerLaunch: true }
+    expect(await hasLiveSupervisorAsync(missingPid, lookup)).toBe(false)
+    expect(await hasLiveSupervisorAsync(developer, lookup)).toBe(false)
   })
 
   it('starts a supervisor when the context records no pid', () => {

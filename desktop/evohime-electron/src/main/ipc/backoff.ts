@@ -24,3 +24,18 @@ export function backoffDelayMs(
   const jitter = capped * options.jitterRatio * random()
   return Math.round(Math.min(capped + jitter, options.maxMs))
 }
+
+/** During bounded initial startup, a missing pipe is expected until Core is ready. */
+export function coreConnectRetryDelayMs(
+  attempt: number,
+  options: BackoffOptions,
+  awaitingInitialCore: boolean,
+  error: unknown,
+  random: () => number = Math.random
+): number {
+  const delay = backoffDelayMs(attempt, options, random)
+  const code = error !== null && typeof error === 'object' && 'code' in error ? error.code : null
+  return awaitingInitialCore && (code === 'ENOENT' || code === 'ECONNREFUSED')
+    ? Math.min(delay, 500)
+    : delay
+}

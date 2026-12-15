@@ -310,6 +310,23 @@ generation fence. SQLite schema и IPC не изменялись.
 также использует этот batch-путь. Это устраняет лишние commit-затраты в связанных
 операциях ledger, не перенося runtime-состояние из Rust Core.
 
+## Desktop startup performance
+
+Electron validates the supervisor process image asynchronously on the startup
+path and preserves the existing authenticated IPC handshake. During the first
+60 seconds of a client start, missing or refused pipe connections retry with
+a delay capped at 500 ms (existing shorter delays remain unchanged); after
+readiness or the startup window, ordinary backoff applies. Authentication,
+update gates and post-update health checks retain their existing behavior.
+
+Shell startup logs expose elapsed time for the update gate, supervisor context
+and first connected state. Core traces distinguish storage opening, durable
+recovery, tool/assets setup, model gateway setup, coordinator setup and bridge
+recovery. Best-effort old-log pruning runs on the blocking worker pool after
+Core initialization rather than delaying IPC. Mandatory recovery, database
+migrations and module integrity checks remain in the critical path. No
+startup latency improvement is claimed until Windows measurements exist.
+
 ## Durable event delivery
 
 События, которые обязаны попасть в журнал, проходят через bounded ожидающую

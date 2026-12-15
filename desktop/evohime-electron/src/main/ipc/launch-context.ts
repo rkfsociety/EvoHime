@@ -64,6 +64,17 @@ export function hasLiveSupervisor(
   return isAlive(context.supervisorPid)
 }
 
+/** Async counterpart for startup, where a Windows process lookup must not block Electron. */
+export async function hasLiveSupervisorAsync(
+  context: LaunchContext,
+  isAlive: (pid: number) => Promise<boolean>
+): Promise<boolean> {
+  if (context.developerLaunch || context.supervisorPid === undefined) {
+    return false
+  }
+  return isAlive(context.supervisorPid)
+}
+
 /** Accepts only the process image returned for the supervisor PID lookup. */
 export function isSupervisorImageName(imageName: string | undefined): boolean {
   return imageName?.trim().toLowerCase() === 'evohime-supervisor.exe'

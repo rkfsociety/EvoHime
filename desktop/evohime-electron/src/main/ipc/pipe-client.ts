@@ -55,7 +55,7 @@ import type {
 } from '@shared/api'
 
 import type { ShellLog } from '../diagnostics/logger'
-import { backoffDelayMs, DEFAULT_BACKOFF, type BackoffOptions } from './backoff'
+import { coreConnectRetryDelayMs, DEFAULT_BACKOFF, type BackoffOptions } from './backoff'
 import { CommandQueue, type EnqueueResult } from './command-queue'
 import { encodeFrame, FrameError, MAX_FRAME_BYTES } from './frame-codec'
 import { FrameReader } from './frame-reader'
@@ -88,6 +88,7 @@ export const CLIENT_CAPABILITIES = ['conversation_event_log', 'conversation_work
 export const DEFAULT_CONNECT_TIMEOUT_MS = 5_000
 export const DEFAULT_HANDSHAKE_TIMEOUT_MS = 5_000
 export const DEFAULT_PLANNED_RESTART_GRACE_MS = 5_000
+const INITIAL_CORE_RETRY_GRACE_MS = 60_000
 export const DEFAULT_PLANNED_RESTART_RETRY_MS = 60
 
 export const MAX_AUTH_REJECTIONS = 3
@@ -148,6 +149,7 @@ export class CorePipeClient extends EventEmitter<PipeClientEvents> {
   private availability: CoreAvailabilityCode | null = null
   private limits: EffectiveLimits | null = null
   private reconnectAttempts = 0
+  private initialCoreRetryDeadline = 0
   private coreInstanceId = ''
   private sessionEpoch = 0
   private stopped = true
@@ -217,6 +219,7 @@ export class CorePipeClient extends EventEmitter<PipeClientEvents> {
       return
     }
     this.stopped = false
+    this.initialCoreRetryDeadline = performance.now() + INITIAL_CORE_RETRY_GRACE_MS
     this.openConnection()
   }
 
@@ -224,6 +227,7 @@ export class CorePipeClient extends EventEmitter<PipeClientEvents> {
     this.clearPlannedRestart()
     this.resolveConnectedWaiters(false)
     this.stopped = true
+    this.initialCoreRetryDeadline = 0
     this.clearTimers()
     this.destroySocket()
     this.setState('starting', null)
@@ -665,6 +669,7 @@ export class CorePipeClient extends EventEmitter<PipeClientEvents> {
     this.coreInstanceId = event.coreInstanceId ?? ''
     this.sessionEpoch = Number(event.sessionEpoch ?? 0)
     this.reconnectAttempts = 0
+    this.initialCoreRetryDeadline = 0
     this.authRejections = 0
     this.clearPlannedRestart()
     this.resolveConnectedWaiters(true)
@@ -801,7 +806,8 @@ export class CorePipeClient extends EventEmitter<PipeClientEvents> {
     this.setState('reconnecting', reason)
     this.log('warn', 'ipc.reconnect_scheduled', { reason, error, attempt: this.reconnectAttempts })
 
-    const delay = backoffDelayMs(this.reconnectAttempts - 1, this.options.backoff)
+    const awaitingInitialCore = this.authRejections === 0 && performance.now() < this.initialCoreRetryDeadline
+    const delay = coreConnectRetryDelayMs(this.reconnectAttempts - 1, this.options.backoff, awaitingInitialCore, error)
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null
       this.openConnection()

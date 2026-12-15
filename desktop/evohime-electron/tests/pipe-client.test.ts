@@ -9,6 +9,7 @@ import { FrameReader } from '../src/main/ipc/frame-reader'
 import { evohime } from '../src/main/ipc/generated/protocol.js'
 import type { LaunchContext } from '../src/main/ipc/launch-context'
 import { CorePipeClient, MAX_REPLAY_GAP_RECOVERIES } from '../src/main/ipc/pipe-client'
+import { coreConnectRetryDelayMs, DEFAULT_BACKOFF } from '../src/main/ipc/backoff'
 
 /**
  * Contract tests for the named-pipe adapter against a stub Core that speaks the
@@ -18,6 +19,21 @@ import { CorePipeClient, MAX_REPLAY_GAP_RECOVERIES } from '../src/main/ipc/pipe-
  */
 
 const { CommandEnvelope, EventEnvelope } = evohime.desktop.v1
+
+describe('initial Core connection retry', () => {
+  it('caps missing-pipe backoff during initial startup only', () => {
+    const error = { code: 'ENOENT' }
+    expect(coreConnectRetryDelayMs(0, DEFAULT_BACKOFF, true, error, () => 0)).toBe(250)
+    expect(coreConnectRetryDelayMs(8, DEFAULT_BACKOFF, true, error, () => 0)).toBe(500)
+    expect(coreConnectRetryDelayMs(8, DEFAULT_BACKOFF, false, error, () => 0)).toBe(10_000)
+  })
+
+  it('preserves ordinary backoff for other errors and does not increase custom delays', () => {
+    expect(coreConnectRetryDelayMs(8, DEFAULT_BACKOFF, true, { code: 'EACCES' }, () => 0)).toBe(10_000)
+    expect(coreConnectRetryDelayMs(8, DEFAULT_BACKOFF, true, null, () => 0)).toBe(10_000)
+    expect(coreConnectRetryDelayMs(8, { baseMs: 20, maxMs: 60, jitterRatio: 0 }, true, { code: 'ECONNREFUSED' }, () => 0)).toBe(60)
+  })
+})
 
 const CORE_INSTANCE = 'core-instance-1'
 const SESSION_EPOCH = 7
