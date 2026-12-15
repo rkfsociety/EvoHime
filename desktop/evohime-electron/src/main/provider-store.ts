@@ -1267,6 +1267,7 @@ const PAID_COMPATIBLE_PROFILES: ReadonlySet<ProviderProfileId> = new Set([
   'zai',
   'nebius',
   'anymodel',
+  'unorouter',
   'custom'
 ])
 
@@ -1280,6 +1281,7 @@ export function defaultTierForProfile(
   profileId: ProviderProfileId,
   model: string
 ): ModelTier {
+  if (profileId === 'unorouter') return model.trim().toLowerCase().endsWith(':free') ? 'free' : 'paid'
   if (model.toLowerCase().includes(':free')) return 'free'
   if (provider === 'ollama' || provider === 'literouter') return 'free'
   if (provider === 'openai_responses') return 'paid'

@@ -21,5 +21,6 @@ export const PROVIDER_PROFILE_LABELS: Record<ProviderProfileId, string> = {
   nebius: 'Nebius Token Factory',
   rout: 'Rout',
   anymodel: 'AnyModel',
+  unorouter: 'UnoRouter',
   custom: 'Другой OpenAI-compatible API'
 }

@@ -427,6 +427,9 @@ pub enum ProviderProfileId {
     /// AnyModel hosted API profile.
     #[serde(rename = "anymodel")]
     AnyModel,
+    /// UnoRouter hosted API profile.
+    #[serde(rename = "unorouter")]
+    UnoRouter,
 }
 
 impl ProviderProfileId {
@@ -453,6 +456,7 @@ impl ProviderProfileId {
             Self::Nebius => "nebius",
             Self::Rout => "rout",
             Self::AnyModel => "anymodel",
+            Self::UnoRouter => "unorouter",
         }
     }
 
@@ -479,6 +483,7 @@ impl ProviderProfileId {
             "nebius" => Self::Nebius,
             "rout" => Self::Rout,
             "anymodel" => Self::AnyModel,
+            "unorouter" => Self::UnoRouter,
             _ => return None,
         })
     }
@@ -506,6 +511,7 @@ impl ProviderProfileId {
             Self::Nebius => Some("https://api.tokenfactory.nebius.com/v1"),
             Self::Rout => Some("https://api.rout.my/v1"),
             Self::AnyModel => Some("https://anymodel.org/v1"),
+            Self::UnoRouter => Some("https://api.unorouter.com/v1"),
         }
     }
 
@@ -1912,6 +1918,7 @@ mod tests {
             ProviderProfileId::Nebius,
             ProviderProfileId::Rout,
             ProviderProfileId::AnyModel,
+            ProviderProfileId::UnoRouter,
         ];
 
         for profile in profiles {
@@ -1976,6 +1983,11 @@ mod tests {
                 "anymodel",
                 "https://anymodel.org/v1",
             ),
+            (
+                ProviderProfileId::UnoRouter,
+                "unorouter",
+                "https://api.unorouter.com/v1",
+            ),
         ];
 
         for (profile, id, endpoint) in profiles {
@@ -1986,6 +1998,21 @@ mod tests {
                 .with_provider_profile(profile, None);
             assert!(route.validate_provider_profile().is_ok(), "{id}");
         }
+    }
+
+    #[test]
+    fn unorouter_hive_route_uses_fixed_endpoint_and_profile() {
+        let route = ModelGatewayConfig::build_hive_route(
+            "hive-test-key".into(),
+            Some("unorouter"),
+            None,
+            "gpt-oss-120b:free".into(),
+        );
+        assert_eq!(route.provider_profile_id, Some(ProviderProfileId::UnoRouter));
+        assert_eq!(route.literouter.base_url, "https://api.unorouter.com/v1");
+        assert_eq!(route.literouter.model, "gpt-oss-120b:free");
+        assert_eq!(route.literouter.api_key, "hive-test-key");
+        assert!(route.validate_provider_profile().is_ok());
     }
 
     #[test]

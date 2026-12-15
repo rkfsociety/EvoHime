@@ -4,7 +4,7 @@
 vendor is a separate entry in one provider list: OpenAI, OpenRouter, Groq,
 Google Gemini, Mistral, Cloudflare Workers AI, NVIDIA NIM, Cerebras, Hugging
 Face Inference Providers, DeepSeek, xAI, Together AI, Fireworks AI, Moonshot
-(Kimi), Z.AI (GLM), SambaNova, Nebius Token Factory, Rout and AnyModel. Picking a vendor sets
+(Kimi), Z.AI (GLM), SambaNova, Nebius Token Factory, Rout, AnyModel and UnoRouter. Picking a vendor sets
 its OpenAI-compatible profile internally: the profile identifies the vendor
 independently from the transport. Fixed profiles use their trusted base URL;
 only the `custom` entry accepts a user-supplied HTTPS or loopback URL.
@@ -30,6 +30,7 @@ only the `custom` entry accepts a user-supplied HTTPS or loopback URL.
 | Nebius Token Factory | `https://api.tokenfactory.nebius.com/v1` |
 | Rout | `https://api.rout.my/v1` |
 | AnyModel | `https://anymodel.org/v1` |
+| UnoRouter | `https://api.unorouter.com/v1` |
 
 Core tool ids are provider-safe by construction: `read`,
 `git_status`. The declared function name is sent unchanged, so a returned
@@ -45,6 +46,16 @@ state.
 Прикреплённые PNG, JPEG и WebP отправляются как image input в формате
 OpenAI-compatible Chat Completions. Доступность анализа определяется выбранной
 моделью провайдера; модели без vision могут отклонить такой запрос.
+
+## UnoRouter
+
+UnoRouter uses the shared OpenAI-compatible chat transport. Create an API key
+in [UnoRouter](https://unorouter.com/) and select the UnoRouter profile in
+provider settings or as the primary or fallback Hive provider. Hive credentials
+are independent of global chat credentials. Model discovery uses `/v1/models`
+with the configured key; model IDs ending in `:free` are free according to the
+provider's [quickstart](https://unorouter.com/ru/docs/platform/quickstart).
+Other model IDs default to paid; no automatic free-access probe is enabled.
 
 ## DeepSeek
 

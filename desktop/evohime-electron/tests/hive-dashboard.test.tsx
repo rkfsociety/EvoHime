@@ -693,6 +693,8 @@ describe('hive dashboard', () => {
     const dialog = await screen.findByRole('dialog', { name: 'Настройки улья' })
     await userEvent.click(within(dialog).getByRole('tab', { name: 'Провайдеры' }))
     const providerSelect = within(dialog).getByLabelText('Провайдер Улья')
+    expect(within(providerSelect).getByRole('option', { name: 'UnoRouter' })).toHaveProperty('value', 'unorouter')
+    expect(within(within(dialog).getByLabelText('Резервный провайдер Улья')).getByRole('option', { name: 'UnoRouter' })).toHaveProperty('value', 'unorouter')
     const modelSelect = within(dialog).getByLabelText('Модель Улья')
     await userEvent.selectOptions(providerSelect, 'ollama')
     await userEvent.selectOptions(modelSelect, 'qwen2.5-coder:7b')

@@ -801,7 +801,7 @@ fallback не включается. Без пути остаётся обычн�
 Поддерживаются LiteRouter, OpenAI Responses API, Ollama и OpenAI-compatible
 транспорт с явными профилями OpenAI, OpenRouter, Groq, Gemini, Mistral,
 Cloudflare Workers AI, NVIDIA NIM, Cerebras, Hugging Face, DeepSeek, xAI,
-Together AI, Fireworks AI, Moonshot, Z.AI, SambaNova, Nebius, Rout, AnyModel и
+Together AI, Fireworks AI, Moonshot, Z.AI, SambaNova, Nebius, Rout, AnyModel, UnoRouter и
 generic custom;
 `mock` используется только в тестах. В настройках все вендоры выбираются одним
 списком, а профиль OpenAI-compatible применяется внутри выбранного пункта.

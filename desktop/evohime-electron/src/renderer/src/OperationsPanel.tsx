@@ -5275,6 +5275,7 @@ export function HiveDashboard({
                       <option value="literouter">LiteRouter</option>
                       <option value="rout">Rout.my</option>
                       <option value="deepseek">DeepSeek</option>
+                      <option value="unorouter">UnoRouter</option>
                       <option value="openai_compatible">OpenAI-Compatible</option>
                       <option value="openai_responses">OpenAI Responses</option>
                       <option value="ollama">Ollama</option>
@@ -5448,6 +5449,7 @@ export function HiveDashboard({
                       <option value="rout">Rout.my</option>
                       <option value="literouter">LiteRouter</option>
                       <option value="deepseek">DeepSeek</option>
+                      <option value="unorouter">UnoRouter</option>
                       <option value="openai_compatible">OpenAI-Compatible</option>
                       <option value="openai_responses">OpenAI Responses</option>
                       <option value="ollama">Ollama</option>

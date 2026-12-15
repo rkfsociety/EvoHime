@@ -51,6 +51,7 @@ const PAID_OPENAI_COMPATIBLE_PROFILES: ReadonlySet<ProviderProfileId> = new Set(
   'zai',
   'nebius',
   'anymodel',
+  'unorouter',
   'custom'
 ])
 
