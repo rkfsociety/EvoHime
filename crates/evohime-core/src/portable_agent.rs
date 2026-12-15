@@ -359,7 +359,8 @@ pub async fn run(
         }
         // One budget warning, rather than a changing prefix on every request.
         // Never instruct the model to finalize an incomplete write plan.
-        if !warned && !specs.is_empty()
+        if !warned
+            && !specs.is_empty()
             && (budget.rounds.saturating_sub(round) <= 5
                 || budget.calls.saturating_sub(state.attempts) <= 10
                 || budget.output_bytes.saturating_sub(state.output_bytes) <= 64 * 1024)
@@ -660,11 +661,22 @@ mod tests {
         };
         let mut partial = false;
         let result = run(
-            &mut provider, "test-model", Vec::new(), ChatRequestOptions::default(),
+            &mut provider,
+            "test-model",
+            Vec::new(),
+            ChatRequestOptions::default(),
             &[ToolSpec::function("read", "Read", json!({"type":"object"}))],
-            &registry, &mut host, TaskBudget::from_profile(0),
-            &mut |kind, _| { if kind == "partial" { partial = true; } },
-        ).await.expect("partial response");
+            &registry,
+            &mut host,
+            TaskBudget::from_profile(0),
+            &mut |kind, _| {
+                if kind == "partial" {
+                    partial = true;
+                }
+            },
+        )
+        .await
+        .expect("partial response");
         assert!(partial);
         assert!(host.executed.is_empty());
         assert!(!result.content.contains("secret"));
@@ -692,8 +704,14 @@ mod tests {
         assert_eq!(budget.seconds, 7200);
         assert_eq!(TaskBudget::from_profile(3).rounds, 200);
         assert_eq!(TaskBudget::from_profile(-1).rounds, 100);
-        assert_eq!(visible_provider_text("result\n<｜｜DSML｜｜ calls>secret"), ("result\n", true));
-        assert_eq!(visible_provider_text("ordinary text"), ("ordinary text", false));
+        assert_eq!(
+            visible_provider_text("result\n<｜｜DSML｜｜ calls>secret"),
+            ("result\n", true)
+        );
+        assert_eq!(
+            visible_provider_text("ordinary text"),
+            ("ordinary text", false)
+        );
         let preview = reasoning_preview(&"я".repeat(4001));
         assert_eq!(preview.chars().count(), 4001);
         assert!(preview.ends_with('…'));
