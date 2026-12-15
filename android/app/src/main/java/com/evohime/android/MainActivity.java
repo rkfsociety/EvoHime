@@ -32,6 +32,7 @@ public final class MainActivity extends Activity {
     private LinearLayout githubReviewCard,githubReviewBody;
     private TextView githubReviewState;
     private boolean githubPublishing;
+    private ChatSendQueue.Item githubReviewItem;
     private TextView githubStatus,githubLastResult;
     private EditText githubToken;
     private Button githubConnect,githubDisconnect,githubBrowser,githubManual;
@@ -996,7 +997,10 @@ public final class MainActivity extends Activity {
                     for(int i=0;i<rows.length();i++)rows.getJSONObject(i);
                     messages.removeAllViews();emptyChat=null;
                     for(int i=0;i<rows.length();i++){
-                        JSONObject item=rows.getJSONObject(i);Object body=item.opt("content");
+                        JSONObject item=rows.getJSONObject(i);
+                        if("activity".equals(item.optString("role"))){restoreActivity(item.getJSONObject("data"));continue;}
+                        if("github".equals(item.optString("role"))){restoreGithubOutcome(item.getJSONObject("data"));continue;}
+                        Object body=item.opt("content");
                         if(body instanceof String&&!((String)body).isEmpty()){
                             boolean user=item.optString("role").equalsIgnoreCase("user");
                             if(user&&firstUserPrompt.isEmpty())firstUserPrompt=(String)body;
@@ -1011,6 +1015,30 @@ public final class MainActivity extends Activity {
                 }catch(Exception e){chatStatus.setText("История недоступна · нажмите для повтора");setChatBusy(false);}
             });
         }).start();
+    }
+    private void restoreActivity(JSONObject data){
+        ChatActivityPanel panel=new ChatActivityPanel(this);panel.restore(data);
+        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.topMargin=dp(8);lp.rightMargin=dp(12);messages.addView(panel,lp);
+    }
+    private void restoreGithubOutcome(JSONObject data){
+        LinearLayout card=vertical();card.setPadding(dp(14),dp(12),dp(14),dp(12));card.setBackground(glass());
+        card.addView(heading("Изменения GitHub",18));
+        card.addView(label(data.optString("repository")+" / "+data.optString("branch"),14,0xffd5e0f5));
+        String state=data.optString("state"),notice;
+        switch(state){
+            case "published":notice="GitHub: commit и push выполнены";break;
+            case "cancelled":notice="Публикация отменена";break;
+            case "pending":notice="Предложение не опубликовано. Подготовьте его заново.";break;
+            case "publishing":case "uncertain":notice="Результат не подтверждён. Проверьте ветку перед повтором.";break;
+            default:notice="Публикация заблокирована или не выполнена";
+        }
+        TextView status=label(notice,14,state.equals("published")?0xff80dfb4:0xffe6edff);card.addView(status);
+        String url=data.optString("url");if(state.equals("published")&&!url.isEmpty()){TextView link=label(url,13,0xff80dfb4);link.setTextIsSelectable(true);card.addView(link);}
+        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.topMargin=dp(8);messages.addView(card,lp);
+    }
+    private boolean saveChatOutcome(ChatSendQueue.Item item,String state){
+        try{return "OK".equals(NativeBridge.recordChatOutcome(getFilesDir().getAbsolutePath(),item.chatId,item.turnId,state));}
+        catch(Exception|LinkageError e){return false;}
     }
     private void submitChat(){
         String prompt=composer.getText().toString().trim();
@@ -1054,13 +1082,14 @@ public final class MainActivity extends Activity {
             }
         }
         updateQueueUi();
+        final boolean automatic=accessMode.allowsAutomaticPublish(item.accessGrant,item.githubRepository,item.githubBranch,item.githubRepository,item.githubBranch);
         new Thread(()->{
             DiagnosticLog.record(DiagnosticLog.Event.CHAT_START,(item.useTools?1:0)|(item.useNetwork?2:0));
             String reply;
             try{
                 if(!item.githubSession.isEmpty()&&!getPreferences(0).getBoolean("use_github_account",false))throw new IllegalStateException("GitHub disabled");
                 GithubAccount account=item.githubSession.isEmpty()?null:GithubAccount.require(this,item.githubSession);
-                reply=NativeBridge.chat(ProviderSecret.load(this,item.provider),item.model,item.prompt,getFilesDir().getAbsolutePath(),item.turnId,item.chatId,item.provider.id,item.effort.id,item.useMemory,item.useTools,item.useNetwork,account==null?"":account.token,account==null?"":scopeForTurn(account,item),(kind,detail)->runOnUiThread(()->{
+                reply=NativeBridge.chat(ProviderSecret.load(this,item.provider),item.model,item.prompt,getFilesDir().getAbsolutePath(),item.turnId,item.chatId,item.provider.id,item.effort.id,item.useMemory,item.useTools,item.useNetwork,account==null?"":account.token,account==null?"":scopeForTurn(account,item),automatic,(kind,detail)->runOnUiThread(()->{
                     if(isDestroyed())return;
                     if("accepted".equals(kind))item.persisted=true;
                     boolean follow=!messageScroll.canScrollVertically(1);
@@ -1130,7 +1159,10 @@ public final class MainActivity extends Activity {
                 if(!sendQueue.isPaused())return;
                 java.util.List<ChatSendQueue.Item> cancelled=sendQueue.clearPaused();
                 String draft=ChatSendQueue.recoverUnstored(cancelled,composer.getText().toString());
-                for(ChatSendQueue.Item item:cancelled)setPendingLabel(item,item.persisted?"Отменено":"Отменено · возвращено в черновик");
+                for(ChatSendQueue.Item item:cancelled){
+                    setPendingLabel(item,item.persisted?"Отменено":"Отменено · возвращено в черновик");
+                    if(item.persisted&&!saveChatOutcome(item,"cancelled_turn"))Toast.makeText(this,"Не удалось сохранить статус отмены",Toast.LENGTH_LONG).show();
+                }
                 chatDrafts.put(catalog.chatId(),draft);composer.setText(draft);
                 pendingBubbles.clear();failedActivity.clear();updateQueueUi();
                 chatStatus.setText("Очередь отменена · переписка сохранена");chatStatus.setVisibility(View.VISIBLE);
@@ -1782,7 +1814,7 @@ public final class MainActivity extends Activity {
     }
     private void reviewGithub(ChatSendQueue.Item item,JSONObject plan,View anchor){
         if(!item.chatId.equals(catalog.chatId())||item.githubSession.isEmpty()||!item.githubSession.equals(githubSession)){startNextMessage();return;}
-        githubReview=true;githubPublishing=false;updateQueueUi();closeComposerMenu();
+        githubReview=true;githubPublishing=false;githubReviewItem=item;updateQueueUi();closeComposerMenu();
         final String approved=plan.toString();
         LinearLayout card=vertical();card.setPadding(dp(14),dp(12),dp(14),dp(12));card.setBackground(glass());
         githubReviewCard=card;
@@ -1927,12 +1959,16 @@ public final class MainActivity extends Activity {
         githubReviewBody.removeAllViews();
         new Thread(()->{
             String result;
+            boolean enteredNative=false;
             try{
                 if(!getPreferences(0).getBoolean("use_github_account",false))throw new IllegalStateException();
                 GithubAccount account=GithubAccount.require(this,item.githubSession);
-                result=NativeBridge.githubAccountRequest(getFilesDir().getAbsolutePath(),"publish",account.token,scopeForTurn(account,item),plan);
+                String scope=scopeForTurn(account,item);
+                enteredNative=true;
+                result=NativeBridge.githubAccountRequestWithTurn(getFilesDir().getAbsolutePath(),"publish",account.token,scope,plan,item.chatId,item.turnId);
             }catch(GithubDeviceLogin.ReauthRequired e){result="ERR\nСессия истекла. Войдите в GitHub повторно.";}
             catch(Exception|LinkageError e){result=null;}
+            if(!enteredNative)saveChatOutcome(item,"rejected");
             final String response=result;
             String message="GitHub: результат не подтверждён. Проверьте ветку перед повтором.";
             if(response!=null&&response.startsWith("OK\n")){
@@ -1951,7 +1987,11 @@ public final class MainActivity extends Activity {
         }).start();
     }
     private void finishGithubReview(String message){
-        githubReview=false;githubPublishing=false;
+        if(!githubPublishing&&githubReviewItem!=null){
+            boolean saved=saveChatOutcome(githubReviewItem,message.startsWith("Отменено")?"cancelled":"rejected");
+            if(!saved)message+="\nНе удалось сохранить статус.";
+        }
+        githubReviewItem=null;githubReview=false;githubPublishing=false;
         if(!isDestroyed()){
             if(githubReviewState!=null){
                 githubReviewState.setText(message);githubReviewState.setTextIsSelectable(true);

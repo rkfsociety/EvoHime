@@ -15,7 +15,9 @@ final class ChatActivityPanel extends LinearLayout {
     private final TextView summary,details;
     private final ProgressBar busy;
     private final long started=SystemClock.elapsedRealtime();
-    private long stopped;
+    private long stopped,restoredSeconds=-1;
+    private int restoredCalls=-1;
+    private String restoredState="";
     private boolean expanded;
     private final Runnable tick=new Runnable(){public void run(){
         updateHeader();if(!trace.finished()&&isAttachedToWindow())postDelayed(this,1000);
@@ -35,13 +37,25 @@ final class ChatActivityPanel extends LinearLayout {
     private int dp(int value){return Math.round(value*getResources().getDisplayMetrics().density);}
     void accept(String kind,String detail){trace.accept(kind,detail);refresh();}
     void finish(boolean success){trace.finish(success);stopped=SystemClock.elapsedRealtime();removeCallbacks(tick);refresh();}
+    void restore(org.json.JSONObject data){
+        org.json.JSONArray steps=data.optJSONArray("steps");
+        if(steps!=null)for(int i=0;i<steps.length();i++){
+            org.json.JSONObject step=steps.optJSONObject(i);if(step!=null)trace.accept(step.optString("kind"),step.optString("detail"));
+        }
+        String state=data.optString("state");
+        restoredSeconds=Math.max(0,data.optLong("seconds"));restoredCalls=Math.max(0,data.optInt("calls"));
+        restoredState=state.equals("cancelled")?"Отменено":state.equals("interrupted")?"Работа прервана":state.equals("failed")?"Ошибка выполнения":"";
+        finish(state.equals("completed"));
+    }
     private void updateHeader(){
-        long seconds=((stopped==0?SystemClock.elapsedRealtime():stopped)-started)/1000;
+        long seconds=restoredSeconds>=0?restoredSeconds:((stopped==0?SystemClock.elapsedRealtime():stopped)-started)/1000;
         String time=seconds<60?seconds+" с":(seconds/60)+" мин "+(seconds%60)+" с";
-        String count=trace.calls()==0?"":" · Вызовов: "+trace.calls();
-        summary.setText(trace.current()+"\n"+time+count+(expanded?"   ▴":"   ▾"));
+        int calls=restoredCalls>=0?restoredCalls:trace.calls();
+        String count=calls==0?"":" · Вызовов: "+calls;
+        String current=restoredState.isEmpty()?trace.current():restoredState;
+        summary.setText(current+"\n"+time+count+(expanded?"   ▴":"   ▾"));
         summary.setTextColor(trace.failed()?0xffe6aaa8:trace.limited()?0xffffc38a:0xffd5e0f5);
-        summary.setContentDescription(trace.current()+", "+time+count+(expanded?", свернуть подробности":", раскрыть подробности"));
+        summary.setContentDescription(current+", "+time+count+(expanded?", свернуть подробности":", раскрыть подробности"));
         busy.setVisibility(trace.finished()?View.GONE:View.VISIBLE);
     }
     private void refresh(){

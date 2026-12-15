@@ -5,8 +5,12 @@ final class NativeBridge {
     static native String stop();
     static native boolean initialize(android.content.Context context);
     interface ChatProgress { void onProgress(String kind,String detail); }
-    static native String chat(String key,String model,String prompt,String root,String turn,String chatId,String provider,String effort,boolean useMemory,boolean useTools,boolean useNetwork,String githubToken,String githubScope,ChatProgress progress);
-    static native String githubAccountRequest(String root,String action,String token,String scope,String plan);
+    static native String chat(String key,String model,String prompt,String root,String turn,String chatId,String provider,String effort,boolean useMemory,boolean useTools,boolean useNetwork,String githubToken,String githubScope,boolean automaticPublish,ChatProgress progress);
+    static String githubAccountRequest(String root,String action,String token,String scope,String plan){
+        return githubAccountRequestWithTurn(root,action,token,scope,plan,"","");
+    }
+    static native String githubAccountRequestWithTurn(String root,String action,String token,String scope,String plan,String chatId,String turnId);
+    static native String recordChatOutcome(String root,String chatId,String turnId,String state);
     static native String moduleRequest(String root,String action,String id,String content);
     static native String history(String root,String chatId);
     static native String exportChat(String root,String chatId);

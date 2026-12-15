@@ -7,6 +7,7 @@ mod mobile_tools;
 mod mobile_network;
 mod mobile_github;
 mod mobile_identity;
+mod mobile_history;
 use evohime_core::{CoreVersion, EventJournal};
 use std::sync::Mutex;
 use evohime_hive::{honeycomb_db::{HiveDatabase, HIVE_DB_SCHEMA_VERSION}, honeycomb_engine::HoneycombEngine};
@@ -173,8 +174,8 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_moduleRequest(
 
 /// User-triggered GitHub account verification or explicitly reviewed publication.
 #[no_mangle]
-pub extern "system" fn Java_com_evohime_android_NativeBridge_githubAccountRequest(
-    mut env: JNIEnv, _class: JClass, root: JString, action: JString, token: JString, scope: JString, plan: JString,
+pub extern "system" fn Java_com_evohime_android_NativeBridge_githubAccountRequestWithTurn(
+    mut env: JNIEnv, _class: JClass, root: JString, action: JString, token: JString, scope: JString, plan: JString, chat_id: JString, turn: JString,
 ) -> jstring {
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<String, String> {
         let root: String = env.get_string(&root).map_err(|_| "JNI error")?.into();
@@ -182,6 +183,13 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_githubAccountReques
         let token: String = env.get_string(&token).map_err(|_| "JNI error")?.into();
         let scope: String = env.get_string(&scope).map_err(|_| "JNI error")?.into();
         let plan: String = env.get_string(&plan).map_err(|_| "JNI error")?.into();
+        let chat_id:String=env.get_string(&chat_id).map_err(|_|"JNI error")?.into();
+        let turn:String=env.get_string(&turn).map_err(|_|"JNI error")?.into();
+        let proposal:serde_json::Value=if action=="publish" {
+            let value=serde_json::from_str(&plan).map_err(|_|"github_invalid_plan")?;
+            mobile_history::github(Path::new(&root),&chat_id,&turn,"publishing",&value,&serde_json::Value::Null)?;
+            value
+        }else{serde_json::Value::Null};
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|_| "Runtime unavailable")?;
         let result = runtime.block_on(async {
             tokio::time::timeout(std::time::Duration::from_secs(100), async {
@@ -209,8 +217,15 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_githubAccountReques
                     },
                     _ => Err("github_invalid_action".into()),
                 }
-            }).await.map_err(|_| "github_timeout_check_remote".to_owned())?
+            }).await.map_err(|_| "github_timeout_check_remote".to_owned()).and_then(|result|result)
         });
+        if action=="publish" {
+            let data=result.as_ref().ok().and_then(|text|serde_json::from_str::<serde_json::Value>(text).ok()).unwrap_or_default();
+            let state=if result.is_ok() && data["sha"].as_str().is_some() {"published"}else{"uncertain"};
+            if mobile_history::github(Path::new(&root),&chat_id,&turn,state,&proposal,&data).is_err(){
+                return Err("github_outcome_storage_failed_check_remote".into());
+            }
+        }
         mobile_tools::diagnostic(Path::new(&root), if result.is_ok() { "github_account_ok" } else { "github_account_error" }, 0);
         result
     }));
@@ -220,6 +235,25 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_githubAccountReques
         Err(_) => "ERR\ngithub_internal_error".to_owned(),
     };
     env.new_string(response).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_evohime_android_NativeBridge_recordChatOutcome(
+    mut env:JNIEnv,_class:JClass,root:JString,chat:JString,turn:JString,state:JString,
+)->jstring{
+    let result=(||->Result<(),String>{
+        let root:String=env.get_string(&root).map_err(|_|"JNI error")?.into();
+        let chat:String=env.get_string(&chat).map_err(|_|"JNI error")?.into();
+        let turn:String=env.get_string(&turn).map_err(|_|"JNI error")?.into();
+        let state:String=env.get_string(&state).map_err(|_|"JNI error")?.into();
+        if state=="cancelled_turn" {
+            return mobile_history::cancel_turn(Path::new(&root),&chat,&turn);
+        }
+        if !matches!(state.as_str(),"cancelled"|"rejected"|"uncertain"){return Err("Invalid outcome".into());}
+        mobile_history::github(Path::new(&root),&chat,&turn,&state,&serde_json::Value::Null,&serde_json::Value::Null)
+    })();
+    let value=if result.is_ok(){"OK"}else{"ERR"};
+    env.new_string(value).map(|s|s.into_raw()).unwrap_or(std::ptr::null_mut())
 }
 
 /// Initializes the Android system certificate verifier before network requests.
@@ -353,7 +387,7 @@ fn chat_progress(env: &mut JNIEnv, callback: &JObject, kind: &str, detail: &str)
 
 #[no_mangle]
 pub extern "system" fn Java_com_evohime_android_NativeBridge_chat(
-    mut env: JNIEnv, _class: JClass, key: JString, model: JString, prompt: JString, root: JString, turn: JString, chat_id: JString, provider_id: JString, effort: JString, use_memory: jni::sys::jboolean, use_tools: jni::sys::jboolean, use_network: jni::sys::jboolean, github_token: JString, github_scope: JString, progress: JObject,
+    mut env: JNIEnv, _class: JClass, key: JString, model: JString, prompt: JString, root: JString, turn: JString, chat_id: JString, provider_id: JString, effort: JString, use_memory: jni::sys::jboolean, use_tools: jni::sys::jboolean, use_network: jni::sys::jboolean, github_token: JString, github_scope: JString, automatic_publish: jni::sys::jboolean, progress: JObject,
 ) -> jstring {
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<String, String> {
         use evohime_model_gateway::{config::LiteRouterConfig, providers::{ChatMessage, ChatRole, ChatRequestOptions, ModelProvider, ReasoningEffort, literouter::LiteRouterProvider}};
@@ -400,23 +434,49 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_chat(
                     messages.insert(0, ChatMessage::text(ChatRole::System, context));
                 }
             }
-            let mut report = |kind: &str, detail: &str| chat_progress(&mut env, &progress, kind, detail);
+            let root_path=Path::new(&root);
+            let outcomes=mobile_history::model_outcomes(root_path,&chat_id)?;
+            if !outcomes.is_empty(){messages.insert(0,ChatMessage::text(ChatRole::System,outcomes));}
+            let started=std::time::Instant::now();
+            let mut steps=Vec::new();
+            let mut calls=0u64;
+            mobile_history::activity(root_path,&chat_id,&turn,"interrupted",0,0,&[])?;
+            let mut report = |kind: &str, detail: &str| {
+                if kind=="tool_start"{calls+=1;}
+                // Do not persist provider reasoning, arguments, or raw tool output.
+                if steps.len()<48 && matches!(kind,"model"|"pacing"|"tool_start"|"tool_ok"|"tool_error"|"tool_skipped"|"tool_limited"|"budget"){
+                    let safe_detail=if matches!(kind,"model"|"pacing"){""}else{detail};
+                    steps.push(serde_json::json!({"kind":kind,"detail":safe_detail.chars().take(100).collect::<String>()}));
+                }
+                chat_progress(&mut env, &progress, kind, detail);
+            };
             let timeout_seconds = if evohime_model_gateway::config::is_free_tier_model(&model) { 600 } else { 120 };
-            let (response, proposal) = tokio::time::timeout(
+            let completed = tokio::time::timeout(
                 std::time::Duration::from_secs(timeout_seconds),
-                mobile_tools::complete(&provider, &provider_id, &model, messages, options, Path::new(&root), use_tools != jni::sys::JNI_FALSE, use_network != jni::sys::JNI_FALSE && account.is_none(), account.as_ref(), &mut report),
+                mobile_tools::complete(&provider, &provider_id, &model, messages, options, Path::new(&root), use_tools != jni::sys::JNI_FALSE, use_network != jni::sys::JNI_FALSE && account.is_none(), account.as_ref(), automatic_publish!=jni::sys::JNI_FALSE, &mut report),
             ).await.map_err(|_| {
                 mobile_tools::diagnostic(Path::new(&root), "chat_timeout", 0);
                 "Provider timeout"
-            })??;
-            report("saving", "");
-            let mut text = response.content;
-            if proposal.is_some() {
-                text.push_str("\n\nGitHub: изменения подготовлены. Commit и push ещё не выполнены.");
+            }).map_err(str::to_owned).and_then(|result|result);
+            // Release the callback borrows before persisting the bounded activity.
+            drop(report);
+            let (response,proposal)=match completed {
+                Ok(value)=>value,
+                Err(error)=>{
+                    mobile_history::activity(root_path,&chat_id,&turn,"failed",started.elapsed().as_secs(),calls,&steps)?;
+                    return Err(error.into());
+                }
+            };
+            chat_progress(&mut env,&progress,"saving","");
+            let text = response.content;
+            if text.trim().is_empty() {
+                mobile_history::activity(root_path,&chat_id,&turn,"failed",started.elapsed().as_secs(),calls,&steps)?;
+                return Err("Модель вернула пустой ответ".into());
             }
-            if text.trim().is_empty() { return Err("Модель вернула пустой ответ".into()); }
             journal.append_hive_agent_result(&chat_id, "android-local", &turn, &text).await.map_err(|_| "Не удалось сохранить ответ")?;
+            mobile_history::activity(root_path,&chat_id,&turn,"completed",started.elapsed().as_secs(),calls,&steps)?;
             if let Some(plan) = proposal {
+                mobile_history::github(root_path,&chat_id,&turn,"pending",&plan,&serde_json::Value::Null)?;
                 return Ok(format!("OK_PLAN\n{}", serde_json::json!({"text":text,"plan":plan})));
             }
             Ok(format!("OK\n{text}"))
@@ -441,12 +501,8 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_history(
         let root: String = env.get_string(&root).map_err(|_| "JNI path error")?.into();
         let chat_id: String = env.get_string(&chat_id).map_err(|_| "JNI chat error")?.into();
         if !valid_chat_id(&chat_id) { return Err("Invalid chat ID".into()); }
-        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|_| "Runtime unavailable")?;
-        runtime.block_on(async {
-            let journal = EventJournal::open(Path::new(&root).join("evohime.db")).map_err(|_| "Storage unavailable")?;
-            let history = journal.hive_agent_history(&chat_id).await.map_err(|_| "History unavailable")?;
-            serde_json::to_string(&history).map_err(|_| "History encoding failed".into())
-        })
+        let rows=mobile_history::rows(Path::new(&root),&chat_id,false)?;
+        serde_json::to_string(&rows).map_err(|_|"History encoding failed".into())
     })();
     let value = match result { Ok(text) => format!("OK\n{text}"), Err(error) => format!("ERR\n{error}") };
     env.new_string(value).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut())
@@ -455,53 +511,19 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_history(
 // Read the durable transcript in a single SQLite snapshot. Model history is
 // deliberately limited to 40 messages and 64 KiB, so it cannot serve exports.
 fn export_android_chat(root: &Path, chat_id: &str) -> Result<String, String> {
-    use evohime_local_storage::domains::audit::model_history_before;
-    if !valid_chat_id(chat_id) { return Err("Invalid chat ID".into()); }
-    let db = LocalDatabase::open(root.join("evohime.db")).map_err(|_| "Storage unavailable")?;
-    let transaction = db.connection().unchecked_transaction().map_err(|_| "Storage unavailable")?;
-    let workspace: Option<String> = {
-        let mut statement = transaction.prepare("SELECT workspace_id FROM conversation_log_metadata WHERE conversation_id = ?1")
-            .map_err(|_| "Conversation lookup failed")?;
-        let mut rows = statement.query([chat_id]).map_err(|_| "Conversation lookup failed")?;
-        match rows.next().map_err(|_| "Conversation lookup failed")? {
-            Some(row) => Some(row.get(0).map_err(|_| "Conversation lookup failed")?),
-            None => None,
-        }
-    };
-    match workspace.as_deref() {
-        None => return Ok(String::new()),
-        Some("android-local") => {}
-        _ => return Err("Invalid workspace".into()),
+    let rows=mobile_history::rows(root,chat_id,true)?;
+    let mut output=String::new();
+    for row in rows {
+        let (role,content)=match row["role"].as_str().unwrap_or("") {
+            "user"=>("Пользователь",row["content"].as_str().unwrap_or("").to_owned()),
+            "assistant"=>("Ева",row["content"].as_str().unwrap_or("").to_owned()),
+            "activity"=>("Активность",format!("Статус: {} · {} с · вызовов: {}",row["data"]["state"],row["data"]["seconds"],row["data"]["calls"])),
+            "github"=>("GitHub",mobile_history::outcome_text(&row["data"])),
+            _=>continue,
+        };
+        output.push_str(&format!("## {role}\n\n{content}\n\n---\n\n"));
     }
-    let mut before = i64::MAX as u64;
-    let mut pages = Vec::new();
-    loop {
-        let events = model_history_before(&transaction, chat_id, before, 100)
-            .map_err(|_| "History unavailable")?;
-        let Some(first) = events.first() else { break; };
-        before = first.sequence;
-        let mut page = String::new();
-        for event in events {
-            let role = match event.kind.as_str() {
-                "user_message_accepted" => "Пользователь",
-                "assistant_message_finalized" => "Ева",
-                _ => continue,
-            };
-            let payload: serde_json::Value = serde_json::from_slice(&event.authoritative_payload)
-                .map_err(|_| "Invalid message payload")?;
-            let content = payload.get("content").and_then(serde_json::Value::as_str)
-                .ok_or("Missing message content")?;
-            page.push_str("## ");
-            page.push_str(role);
-            page.push_str("\n\n");
-            page.push_str(content);
-            page.push_str("\n\n---\n\n");
-        }
-        pages.push(page);
-    }
-    transaction.commit().map_err(|_| "History snapshot failed")?;
-    pages.reverse();
-    Ok(pages.concat())
+    Ok(output)
 }
 
 #[no_mangle]
