@@ -4,6 +4,11 @@ use serde_json::{json, Value};
 use std::{collections::HashMap, path::Path};
 
 const ACTIVITY: &str = "android_turn_activity";
+const READ_OBSERVATION:&str="android_recovery_read";
+const MAX_READ_RECORDS:i64=64;
+const MAX_READ_BYTES:i64=256*1024;
+const MAX_READ_EVENT:usize=48*1024;
+const MAX_RESUME_CONTEXT:usize=48*1024;
 const GITHUB: &str = "android_github_outcome";
 const PLAN_CHECKPOINT: &str = "android_github_checkpoint";
 const PLAN_PART: &str = "android_github_checkpoint_part";
@@ -54,6 +59,49 @@ pub(super) fn record(root: &Path, chat: &str, turn: &str, kind: &str, value: &Va
     Ok(())
 }
 
+// Bounded private observations use the existing journal, never the activity/export projection.
+pub(super) fn save_read(root:&Path,chat:&str,turn:&str,value:&Value)->Result<(),String>{
+    if !super::valid_chat_id(chat)||turn.is_empty(){return Err("Invalid recovery turn".into());}
+    let bytes=serde_json::to_vec(value).map_err(|_|"Recovery encoding failed")?;
+    if bytes.len()>MAX_READ_EVENT{return Ok(());}
+    let db=LocalDatabase::open(root.join("evohime.db")).map_err(|_|"Storage unavailable")?;
+    let tx=db.connection().unchecked_transaction().map_err(|_|"Storage unavailable")?;
+    let exists:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM conversation_log_events e JOIN conversation_log_metadata m ON m.conversation_id=e.conversation_id WHERE e.conversation_id=?1 AND m.workspace_id='android-local' AND e.turn_id=?2 AND e.kind='user_message_accepted')",[chat,turn],|row|row.get(0)).map_err(|_|"Turn lookup failed")?;
+    if !exists{return Err("Unknown Android turn".into());}
+    let (count,total,duplicate):(i64,i64,bool)=tx.query_row(
+        "SELECT COUNT(*),COALESCE(SUM(length(authoritative_payload)),0),COALESCE(MAX(authoritative_payload=?4),0) FROM conversation_log_events WHERE conversation_id=?1 AND turn_id=?2 AND kind=?3",
+        (chat,turn,READ_OBSERVATION,bytes.as_slice()),|row|Ok((row.get(0)?,row.get(1)?,row.get(2)?))
+    ).map_err(|_|"Recovery lookup failed")?;
+    if duplicate||count>=MAX_READ_RECORDS||total.saturating_add(bytes.len() as i64)>MAX_READ_BYTES{return Ok(());}
+    append_event_in_transaction(&tx,NewConversationEvent{
+        conversation_id:chat,workspace_id:"android-local",kind:READ_OBSERVATION,category:"android_activity",
+        authoritative_payload:&bytes,renderer_payload:b"{}",correlation_id:Some(turn),
+        causation_id:None,task_id:Some(turn),run_id:None,turn_id:Some(turn),client_message_id:None,
+        persistence_class:"durable",sensitivity:"user_content",timestamp_ms:evohime_core::task_memory::now_millis() as i64,
+    }).map_err(|_|"Recovery storage failed")?;
+    tx.commit().map_err(|_|"Recovery storage failed".into())
+}
+pub(super) fn has_reads(root:&Path,chat:&str,turn:&str)->Result<bool,String>{
+    if !super::valid_chat_id(chat)||turn.is_empty(){return Err("Invalid recovery turn".into());}
+    let db=LocalDatabase::open(root.join("evohime.db")).map_err(|_|"Storage unavailable")?;
+    db.connection().query_row("SELECT EXISTS(SELECT 1 FROM conversation_log_events e JOIN conversation_log_metadata m ON m.conversation_id=e.conversation_id WHERE e.conversation_id=?1 AND m.workspace_id='android-local' AND e.turn_id=?2 AND e.kind=?3)",(chat,turn,READ_OBSERVATION),|row|row.get(0)).map_err(|_|"Recovery lookup failed".into())
+}
+pub(super) fn recovered_reads(root:&Path,chat:&str,turn:&str,scope:&Value)->Result<Vec<Value>,String>{
+    if !super::valid_chat_id(chat)||turn.is_empty(){return Err("Invalid recovery turn".into());}
+    let db=LocalDatabase::open(root.join("evohime.db")).map_err(|_|"Storage unavailable")?;
+    let mut stmt=db.connection().prepare("SELECT e.authoritative_payload FROM conversation_log_events e JOIN conversation_log_metadata m ON m.conversation_id=e.conversation_id WHERE e.conversation_id=?1 AND m.workspace_id='android-local' AND e.turn_id=?2 AND e.kind=?3 ORDER BY e.sequence DESC LIMIT 64").map_err(|_|"Recovery lookup failed")?;
+    let mut rows=stmt.query((chat,turn,READ_OBSERVATION)).map_err(|_|"Recovery lookup failed")?;
+    let mut output=Vec::new();let mut size=2usize;
+    while let Some(row)=rows.next().map_err(|_|"Recovery lookup failed")?{
+        let bytes:Vec<u8>=row.get(0).map_err(|_|"Invalid recovery record")?;
+        if bytes.len()>MAX_READ_EVENT{continue;}
+        let value:Value=serde_json::from_slice(&bytes).map_err(|_|"Invalid recovery record")?;
+        if value["scope"]!=*scope||!matches!(value["operation"].as_str(),Some("file"|"directory"|"range"|"tree")){continue;}
+        if size.saturating_add(bytes.len()+1)>MAX_RESUME_CONTEXT{continue;}
+        size+=bytes.len()+1;output.push(value);
+    }
+    output.reverse();Ok(output)
+}
 pub(super) fn save_plan(root:&Path,chat:&str,turn:&str,plan:&Value,prompt:&str)->Result<(),String>{
     save_checkpoint(root,chat,turn,plan,prompt,PLAN_CHECKPOINT)
 }
@@ -351,6 +399,36 @@ pub(super) fn model_outcomes(root: &Path, chat: &str) -> Result<String,String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn private_reads_are_scoped_bounded_and_not_exported(){
+        let root=tempfile::tempdir().unwrap();
+        let chat="android-eva-chat";
+        let journal=evohime_core::EventJournal::open(root.path().join("evohime.db")).unwrap();
+        let rt=tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async{
+            journal.accept_hive_agent_turn(chat,"android-local","turn-1","first").await.unwrap();
+            journal.accept_hive_agent_turn(chat,"android-local","turn-2","second").await.unwrap();
+        });
+        let scope=json!({"account_id":42,"repository":"owner/repo","branch":"main","base_sha":"a".repeat(40)});
+        let record=json!({"scope":scope,"operation":"file","path":"a.js","output":{"text":"private source"}});
+        assert!(!has_reads(root.path(),chat,"turn-1").unwrap());
+        save_read(root.path(),chat,"turn-1",&record).unwrap();
+        save_read(root.path(),chat,"turn-1",&record).unwrap();
+        assert!(has_reads(root.path(),chat,"turn-1").unwrap());
+        assert_eq!(recovered_reads(root.path(),chat,"turn-1",&scope).unwrap(),vec![record.clone()]);
+        assert!(recovered_reads(root.path(),chat,"turn-2",&scope).unwrap().is_empty());
+        let mut changed=scope.clone();changed["base_sha"]=json!("b".repeat(40));
+        assert!(recovered_reads(root.path(),chat,"turn-1",&changed).unwrap().is_empty());
+        changed=scope.clone();changed["account_id"]=json!(43);
+        assert!(recovered_reads(root.path(),chat,"turn-1",&changed).unwrap().is_empty());
+        assert!(!json!(rows(root.path(),chat,true).unwrap()).to_string().contains("private source"));
+        assert!(save_read(root.path(),chat,"missing",&record).is_err());
+        for i in 0..70{
+            save_read(root.path(),chat,"turn-1",&json!({"scope":scope,"operation":"range","path":"b.js","output":{"offset":i,"text":"x".repeat(6000)}})).unwrap();
+        }
+        let context=recovered_reads(root.path(),chat,"turn-1",&scope).unwrap();
+        assert!(json!(context).to_string().len()<=MAX_RESUME_CONTEXT);
+    }
     #[test]
     fn pending_reconciliation_is_exact_and_handles_crash_before_activity(){
         let root=tempfile::tempdir().unwrap();

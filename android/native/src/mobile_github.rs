@@ -149,6 +149,41 @@ async fn head(account:&Account)->Result<String,&'static str>{
     if !sha(value)||v["ref"]!=format!("refs/heads/{}",account.branch){return Err("github_invalid_response");}
     Ok(value.to_owned())
 }
+// Recovery is permitted only with a fresh authenticated identity and branch read.
+pub(super) async fn recovery_scope(account:&Account)->Result<Value,&'static str>{
+    if account.repository.is_empty(){return Err("github_repository_required");}
+    let user=identity(&account.token).await?;
+    if user["id"]!=account.id||user["login"]!=account.login{return Err("github_account_changed");}
+    Ok(json!({"account_id":account.id,"repository":account.repository,"branch":account.branch,"base_sha":head(account).await?}))
+}
+// Persist only successful, commit-pinned observations from the bound repository.
+// Never persist tool arguments wholesale, live issues/CI, other repositories or write results.
+pub(super) fn recovery_observation(account:&Account,call:&NativeToolCall,result:&str)->Option<Value>{
+    if account.repository.is_empty()||result.len()>32*1024{return None;}
+    let input:Value=serde_json::from_str(&call.arguments).ok()?;
+    let data:Value=serde_json::from_str(result).ok()?;
+    let output=&data["output"];
+    if data["ok"]!=true||output["repository"]!=account.repository||output["branch"]!=account.branch{return None;}
+    let base=output["base_sha"].as_str().filter(|s|sha(s))?;
+    // Avoid persisting commonly credential-bearing files, even if the user asked to read them.
+    let path_hint=input["path"].as_str().unwrap_or("").to_ascii_lowercase();
+    let leaf=path_hint.rsplit('/').next().unwrap_or("");
+    if leaf==".env"||leaf.starts_with(".env.")||leaf.ends_with(".pem")||leaf.ends_with(".key")
+        ||leaf.ends_with(".p12")||leaf.ends_with(".pfx")||leaf=="id_rsa"||leaf=="id_ed25519"
+        ||leaf=="credentials.json"||leaf=="secrets.json"||leaf==".npmrc"||leaf==".netrc"{
+        return None;
+    }
+    let operation=match call.name.as_str(){
+        "github_account_read"=>match input["operation"].as_str()?{"file"=>"file","directory"=>"directory",_=>return None},
+        "github_read_file_range"=>"range",
+        "github_find_files" if input["query"].as_str().unwrap_or("").is_empty()=>"tree",
+        _=>return None,
+    };
+    let path=if operation=="tree"{input["prefix"].as_str().unwrap_or("")}else{input["path"].as_str().unwrap_or("")};
+    if !path.is_empty()&&(!valid_path(path)||path.len()>512){return None;}
+    Some(json!({"scope":{"account_id":account.id,"repository":account.repository,"branch":account.branch,"base_sha":base},
+        "operation":operation,"path":path,"output":output}))
+}
 pub(super) async fn verify(token:String,scope:&str)->Result<String,String>{
     let v:Value=serde_json::from_str(scope).map_err(|_|"github_invalid_scope")?;
     let repository=string(&v,"repository")?.to_owned();let branch=string(&v,"branch")?.to_owned();
@@ -786,6 +821,19 @@ pub(super) async fn publish(account:&Account,raw:&str)->Result<String,String>{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn recovery_observations_only_include_bound_immutable_reads(){
+        let account=Account::parse("gho_abcdefghijklmnopqrstuvwxyz123456".to_owned(),r#"{"login":"owner","id":123,"repository":"owner/repo","branch":"main"}"#).unwrap();
+        let call=|name:&str,args:&str|NativeToolCall{id:"1".into(),name:name.into(),arguments:args.into()};
+        let result=json!({"ok":true,"output":{"repository":"owner/repo","branch":"main","base_sha":"a".repeat(40),"text":"source"}}).to_string();
+        let saved=recovery_observation(&account,&call("github_account_read",r#"{"operation":"file","path":"a.js"}"#),&result).unwrap();
+        assert_eq!(saved["scope"]["account_id"],123);
+        assert_eq!(saved["path"],"a.js");
+        assert!(recovery_observation(&account,&call("github_account_read",r#"{"operation":"file","path":"config/.env.local"}"#),&result).is_none());
+        assert!(recovery_observation(&account,&call("github_account_read",r#"{"operation":"issues"}"#),&result).is_none());
+        assert!(recovery_observation(&account,&call("github_find_files",r#"{"query":"private"}"#),&result).is_none());
+        assert!(recovery_observation(&account,&call("github_propose_patch","{}"),&result).is_none());
+        assert!(recovery_observation(&account,&call("github_account_read",r#"{"operation":"file","path":"a.js"}"#),&result.replace("owner/repo","owner/other")).is_none());
+    }
     #[test]fn workflow_permission_errors_are_distinguished(){
         assert_eq!(github_rejection(403,br#"{"message":"refusing to allow an OAuth App to create workflow without workflow scope"}"#),"github_workflow_permission");
         assert_eq!(github_rejection(422,br#"{"message":"Reference update failed","errors":[{"message":"workflow permission required"}]}"#),"github_workflow_permission");

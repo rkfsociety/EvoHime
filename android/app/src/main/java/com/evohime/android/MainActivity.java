@@ -1210,7 +1210,7 @@ public final class MainActivity extends Activity {
             recovery.addView(heading("Задача прервана",16));
             recovery.addView(label(data.optBoolean("recover_has_plan")?
                 "Подготовленные правки и расход сохранены. Ева продолжит план; публикация потребует подтверждения.":
-                "История и расход сохранены. Ева проверит прочитанные файлы заново; публикация потребует подтверждения.",13,0xffa5b4cf));
+                "История и расход сохранены. Ева использует доступные проверенные результаты; публикация потребует подтверждения.",13,0xffa5b4cf));
             Button resume=action("Продолжить работу");stylePrimaryButton(resume);recovery.addView(resume);
             TextView inline=label("",12,0xffa5b4cf);recovery.addView(inline);inline.setVisibility(View.GONE);
             resume.setOnClickListener(v->{

@@ -17,6 +17,9 @@ final class ChatActivityTrace {
         if(finished||kind==null)return;
         if(detail==null)detail="";
         switch(kind){
+            case "reads_restored":
+                if(detail.matches("[1-9][0-9]?")){current="Восстановлен контекст GitHub";append(current+" · "+detail);}
+                break;
             case "attempt_resumed":
                 if(running>=0&&running<rows.size())rows.set(running,rows.get(running).replace("Выполняется · ","Прервано · "));
                 running=-1;limited=false;prepared=false;partial=false;current="Возобновление задачи";append(current);break;

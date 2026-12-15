@@ -608,7 +608,7 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_chat(
                 }
                 // Retain the latest bounded activity, not just the first steps.
                 // Tool detail is selected display metadata, not raw arguments or output.
-                if matches!(kind,"model"|"pacing"|"tool_start"|"tool_ok"|"tool_error"|"tool_skipped"|"tool_limited"|"budget"|"budget_expanded"){
+                if matches!(kind,"model"|"pacing"|"tool_start"|"tool_ok"|"tool_error"|"tool_skipped"|"tool_limited"|"budget"|"budget_expanded"|"reads_restored"){
                     let safe_detail=if matches!(kind,"model"|"pacing"){""}else{detail};
                     if steps.len()>=mobile_history::MAX_ACTIVITY_STEPS{steps.remove(0);}
                     steps.push(serde_json::json!({"kind":kind,"detail":safe_detail.chars().take(160).collect::<String>()}));
