@@ -35,6 +35,8 @@ final class ChatActivityTrace {
                 current="Повторный запрос пропущен";append(current+" · "+toolLabel(detail));break;
             case "tool_limited":
                 current="Инструмент пропущен из-за лимита";append(current+" · "+toolLabel(detail));break;
+            case "budget_expanded":
+                current="Продолжаю сложную задачу";append(current);break;
             case "budget":
                 limited=true;current="Итог без инструментов";append("Достигнут лимит работы: "+budgetLabel(detail));break;
             case "partial":partial=true;current="Неполный результат";break;
@@ -60,6 +62,7 @@ final class ChatActivityTrace {
             case "rounds":return "шаги модели";
             case "calls":return "вызовы инструментов";
             case "output":return "объём результатов";
+            case "stalled":return "нет новых результатов";
             default:return "лимит ресурсов";
         }
     }
@@ -72,6 +75,7 @@ final class ChatActivityTrace {
             case "github_find_files":return "Поиск файлов GitHub";
             case "github_search_file":return "Поиск текста в файле";
             case "github_inspect":return "Изучение изменений и обсуждений";
+            case "github_actions":return "Проверка GitHub Actions";
             case "git_cli":return "Чтение истории Git";
             case "gh_cli":return "Запрос к GitHub";
             case "github_propose_commit":case "github_propose_patch":return "Подготовка изменений (без push)";

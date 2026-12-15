@@ -51,6 +51,14 @@ public class ChatActivityTraceTest {
         org.junit.Assert.assertEquals("Поиск файлов GitHub",ChatActivityTrace.toolLabel("github_find_files"));
         org.junit.Assert.assertEquals("Поиск текста в файле",ChatActivityTrace.toolLabel("github_search_file"));
     }
+    @Test public void automaticExpansionIsNotALimitOrAToolCall(){
+        ChatActivityTrace trace=new ChatActivityTrace();
+        trace.accept("budget_expanded","");
+        assertEquals("Продолжаю сложную задачу",trace.current());assertFalse(trace.limited());assertEquals(0,trace.calls());
+        trace.accept("budget","stalled");trace.finish(true);
+        assertTrue(trace.limited());assertTrue(trace.rows().get(1).contains("нет новых результатов"));
+        assertEquals("Проверка GitHub Actions",ChatActivityTrace.toolLabel("github_actions"));
+    }
     @Test public void skippedReadsAndBudgetDoNotPretendCompletion(){
         ChatActivityTrace trace=new ChatActivityTrace();
         trace.accept("tool_start","github_find_files");trace.accept("tool_ok","github_find_files");

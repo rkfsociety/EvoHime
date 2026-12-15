@@ -152,7 +152,11 @@ pub(super) async fn complete(
         super::mobile_identity::context(provider_id, model, enabled, network, account.is_some())));
     let mut limited=false;
     let mut report=|kind:&str,detail:&str|{if matches!(kind,"budget"|"partial"){limited=true;}progress(kind,detail);};
-    let outcome=portable_agent::run(provider,model,messages,options,&specs,&modules,&mut host,budget,&mut report).await;
+    // Leave time for durable checkpoint persistence before the enclosing JNI deadline.
+    let seconds=if enabled||network||account.is_some(){budget.seconds}else{600};
+    let outcome=tokio::time::timeout(std::time::Duration::from_secs(seconds.saturating_sub(60)),
+        portable_agent::run(provider,model,messages,options,&specs,&modules,&mut host,budget,&mut report))
+        .await.unwrap_or_else(|_|Err("Достигнут безопасный предел времени задачи".to_owned()));
     drop(report);
     let mut result=match outcome{
         Ok(result)=>result,
@@ -166,7 +170,8 @@ pub(super) async fn complete(
         if let Some(mut plan)=host.proposal.take(){
             plan["ready"]=json!(false);
             if super::mobile_history::save_plan(root,chat,turn,&plan,&original_prompt).is_ok(){
-                result.content.push_str("\n\nИзменения не опубликованы. Незавершённый план сохранён. Чтобы продолжить в этом же чате и проекте, отправьте /continue.");
+                progress("resume_available","");
+                result.content.push_str("\n\nИзменения не опубликованы. Незавершённый план сохранён. Продолжить работу можно с помощью кнопки в чате.");
             }else{
                 result.content.push_str("\n\nИзменения не опубликованы. Не удалось сохранить незавершённый план; подготовьте его заново.");
             }
@@ -180,6 +185,7 @@ pub(super) async fn complete(
         super::mobile_history::save_ready_plan(root,chat,turn,plan,&original_prompt)?;
         super::mobile_history::github(root,chat,turn,"pending",plan,&json!({"recoverable":true}))?;
         super::mobile_history::clear_plan(root,chat,turn)?;
+        progress("resume_cleared","");
     }
     Ok((result,host.proposal))
 }

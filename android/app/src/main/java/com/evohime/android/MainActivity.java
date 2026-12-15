@@ -29,7 +29,7 @@ public final class MainActivity extends Activity {
     private boolean memoryBusy, memoryLoaded;
     private String githubSession="";
     private boolean githubReview,githubAccountBusy;
-    private LinearLayout githubReviewCard,githubReviewBody;
+    private LinearLayout githubReviewCard,githubReviewBody,resumeCard;
     private TextView githubReviewState;
     private boolean githubPublishing;
     private ChatSendQueue.Item githubReviewItem;
@@ -1047,7 +1047,7 @@ public final class MainActivity extends Activity {
         if(githubReview||!sendQueue.isEmpty())return;
         updateChatTitles();firstUserPrompt="";historyReady=false;setChatBusy(true);
         final String id=catalog.chatId();final int generation=++historyGeneration;
-        if(!id.equals(renderedChatId)){messages.removeAllViews();emptyChat=null;renderedChatId=id;}
+        if(!id.equals(renderedChatId)){messages.removeAllViews();resumeCard=null;emptyChat=null;renderedChatId=id;}
         chatStatus.setVisibility(View.VISIBLE);chatStatus.setText("Загрузка истории…");
         new Thread(()->{
             String result;try{result=NativeBridge.history(getFilesDir().getAbsolutePath(),id);}catch(Exception|LinkageError e){result=null;}
@@ -1058,16 +1058,17 @@ public final class MainActivity extends Activity {
                     if(reply==null||!reply.startsWith("OK\n"))throw new IOException();
                     JSONArray rows=new JSONArray(reply.substring(3));
                     for(int i=0;i<rows.length();i++)rows.getJSONObject(i);
-                    messages.removeAllViews();emptyChat=null;
+                    messages.removeAllViews();resumeCard=null;emptyChat=null;
                     for(int i=0;i<rows.length();i++){
                         JSONObject item=rows.getJSONObject(i);
                         if("activity".equals(item.optString("role"))){restoreActivity(item.getJSONObject("data"));continue;}
                         if("github".equals(item.optString("role"))){restoreGithubOutcome(item.getJSONObject("data"),item.optString("turn"));continue;}
+                        if("resume".equals(item.optString("role"))){JSONObject plan=item.getJSONObject("data");showResumeCard(id,plan.optString("repository"),plan.optString("branch"));continue;}
                         Object body=item.opt("content");
                         if(body instanceof String&&!((String)body).isEmpty()){
                             boolean user=item.optString("role").equalsIgnoreCase("user");
                             if(user&&firstUserPrompt.isEmpty())firstUserPrompt=(String)body;
-                            addBubble(messages,(String)body,user);
+                            addBubble(messages,user?displayPrompt((String)body):(String)body,user);
                         }
                     }
                     if(messages.getChildCount()==0){
@@ -1192,6 +1193,45 @@ public final class MainActivity extends Activity {
         });
         if(initial)inspect.run();
     }
+    private static String displayPrompt(String prompt){return "/continue".equals(prompt)?"Продолжить сохранённую задачу":prompt;}
+    private void clearResumeCard(){
+        if(resumeCard!=null){messages.removeView(resumeCard);resumeCard=null;}
+    }
+    private void showResumeCard(String chat,String repository,String branch){
+        if(!chat.equals(catalog.chatId())||repository.isEmpty()||branch.isEmpty())return;
+        clearResumeCard();
+        LinearLayout card=vertical();resumeCard=card;
+        card.setPadding(dp(14),dp(12),dp(14),dp(12));card.setBackground(glass());
+        card.addView(heading("Работа приостановлена",18));
+        card.addView(label("Ева сохранила подготовленные изменения. Можно продолжить задачу без повторной подготовки всего плана.",14,0xffd5e0f5));
+        card.addView(label(repository+" / "+branch,13,0xffa5b4cf));
+        card.addView(label("Продолжение использует выбранную модель, её токены и текущие разрешения GitHub.",12,0xffa5b4cf));
+        Button resume=action("Продолжить работу");card.addView(resume);
+        Button later=action("Не сейчас");card.addView(later);
+        later.setOnClickListener(v->{
+            if(resumeCard!=card)return;
+            clearResumeCard();
+            Toast.makeText(this,"План сохранён. Карточка появится при повторном открытии чата.",Toast.LENGTH_LONG).show();
+        });
+        resume.setOnClickListener(v->{
+            if(resumeCard!=card||!historyReady||chatBusy||githubReview||githubAccountBusy||!sendQueue.isEmpty()||!chat.equals(catalog.chatId())){
+                Toast.makeText(this,"Завершите текущую операцию перед продолжением.",Toast.LENGTH_SHORT).show();return;
+            }
+            ChatCatalog.Item project=catalog.activeProject();
+            if(!repository.equalsIgnoreCase(project.repository)||!branch.equals(project.branch)||githubSession.isEmpty()
+                ||!getPreferences(0).getBoolean("use_github_account",false)){
+                Toast.makeText(this,"Подключите прежний аккаунт и репозиторий GitHub.",Toast.LENGTH_LONG).show();return;
+            }
+            if(composer.getText().length()!=0){Toast.makeText(this,"Сначала сохраните или очистите черновик.",Toast.LENGTH_SHORT).show();return;}
+            RouterProvider route=providerSelection.chat();
+            if(!ProviderSecret.isSaved(this,route)||getPreferences(0).getString(route.modelPref(),"").trim().isEmpty()){
+                Toast.makeText(this,"Выберите модель и сохраните ключ.",Toast.LENGTH_LONG).show();return;
+            }
+            // Internal compatibility command; no command is exposed in the composer.
+            submitChat(false,"/continue");
+        });
+        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.topMargin=dp(8);messages.addView(card,lp);
+    }
     private void addGithubRetry(LinearLayout card,String chat,String turn){
         if(turn.isEmpty())return;
         Button retry=action("Проверить и повторить публикацию");card.addView(retry);
@@ -1233,8 +1273,8 @@ public final class MainActivity extends Activity {
         catch(Exception|LinkageError e){return false;}
     }
     private void submitChat(){submitChat(false);}
-    private void submitChat(boolean assistantRequest){
-        String prompt=composer.getText().toString().trim();
+    private void submitChat(boolean assistantRequest){submitChat(assistantRequest,composer.getText().toString().trim());}
+    private void submitChat(boolean assistantRequest,String prompt){
         if(prompt.isEmpty()||!historyReady||!tlsVerifierReady||githubReview||sendQueue.isFull())return;
         if(prompt.getBytes(StandardCharsets.UTF_8).length>16000){composer.setError("Сообщение слишком длинное");return;}
         RouterProvider route=providerSelection.chat();
@@ -1244,12 +1284,12 @@ public final class MainActivity extends Activity {
         }
         if(githubAccountBusy){composer.setError("Дождитесь завершения операции GitHub");return;}
         ChatCatalog.Item project=catalog.activeProject();
-        ChatSendQueue.Item item=new ChatSendQueue.Item(catalog.chatId(),route,model,prompt,reasoningEffort,getPreferences(0).getBoolean("use_local_memory",false),getPreferences(0).getBoolean("use_local_tools",false),getPreferences(0).getBoolean("use_public_network",false),getPreferences(0).getBoolean("use_github_account",false)?githubSession:"",project.repository,project.branch,project.githubAccountId,accessMode.grant(),getPreferences(0).getInt("agent_budget_profile",2));
+        ChatSendQueue.Item item=new ChatSendQueue.Item(catalog.chatId(),route,model,prompt,reasoningEffort,getPreferences(0).getBoolean("use_local_memory",false),getPreferences(0).getBoolean("use_local_tools",false),getPreferences(0).getBoolean("use_public_network",false),getPreferences(0).getBoolean("use_github_account",false)?githubSession:"",project.repository,project.branch,project.githubAccountId,accessMode.grant());
         if(!sendQueue.offer(item))return;
         if(assistantRequest)assistantVoiceTurn=item;
         closeComposerMenu();
         if(emptyChat!=null){messages.removeView(emptyChat);emptyChat=null;}
-        TextView bubble=addBubble(messages,prompt,true);pendingBubbles.put(item,bubble);
+        TextView bubble=addBubble(messages,displayPrompt(prompt),true);pendingBubbles.put(item,bubble);
         setPendingLabel(item,"В очереди");
         chatDrafts.put(item.chatId,"");composer.setText("");composer.setError(null);
         setChatBusy(true);scrollToLatest();startNextMessage();
@@ -1268,7 +1308,7 @@ public final class MainActivity extends Activity {
         TextView outgoing=pendingBubbles.get(item);
         ChatActivityPanel activity=new ChatActivityPanel(this);
         if(outgoing!=null){
-            outgoing.setText(item.prompt);
+            outgoing.setText(displayPrompt(item.prompt));
             int index=messages.indexOfChild(outgoing);
             if(index>=0){
                 LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);
@@ -1277,15 +1317,18 @@ public final class MainActivity extends Activity {
         }
         updateQueueUi();
         final boolean automatic=accessMode.allowsAutomaticPublish(item.accessGrant,item.githubRepository,item.githubBranch,item.githubRepository,item.githubBranch);
+        final boolean[] resumeSaved={false};
         new Thread(()->{
             DiagnosticLog.record(DiagnosticLog.Event.CHAT_START,(item.useTools?1:0)|(item.useNetwork?2:0));
             String reply;
             try{
                 if(!item.githubSession.isEmpty()&&!getPreferences(0).getBoolean("use_github_account",false))throw new IllegalStateException("GitHub disabled");
                 GithubAccount account=item.githubSession.isEmpty()?null:GithubAccount.require(this,item.githubSession);
-                reply=NativeBridge.chat(ProviderSecret.load(this,item.provider),item.model,item.prompt,getFilesDir().getAbsolutePath(),item.turnId,item.chatId,item.provider.id,item.effort.id,item.useMemory,item.useTools,item.useNetwork,account==null?"":account.token,account==null?"":scopeForTurn(account,item),automatic,item.budgetProfile,(kind,detail)->runOnUiThread(()->{
+                reply=NativeBridge.chat(ProviderSecret.load(this,item.provider),item.model,item.prompt,getFilesDir().getAbsolutePath(),item.turnId,item.chatId,item.provider.id,item.effort.id,item.useMemory,item.useTools,item.useNetwork,account==null?"":account.token,account==null?"":scopeForTurn(account,item),automatic,(kind,detail)->runOnUiThread(()->{
                     if(isDestroyed())return;
                     if("accepted".equals(kind))item.persisted=true;
+                    if("resume_available".equals(kind))resumeSaved[0]=true;
+                    if("resume_cleared".equals(kind)){resumeSaved[0]=false;clearResumeCard();}
                     boolean follow=!messageScroll.canScrollVertically(1);
                     activity.accept(kind,detail);
                     if(follow)scrollToLatest();
@@ -1308,7 +1351,7 @@ public final class MainActivity extends Activity {
                     TextView bubble=pendingBubbles.remove(item);
                     TextView answerBubble=null;
                     if(bubble!=null){
-                        bubble.setText(item.prompt);
+                        bubble.setText(displayPrompt(item.prompt));
                         int index=messages.indexOfChild(bubble);
                         if(index>=0)answerBubble=addBubbleAt(messages,result.substring(3),false,index+(messages.indexOfChild(activity)==index+1?2:1));
                     }
@@ -1318,6 +1361,7 @@ public final class MainActivity extends Activity {
                         speakAssistantReply(result.substring(3));
                     }
                     maybeGenerateTitle(item,firstUserPrompt);
+                    if(resumeSaved[0])showResumeCard(item.chatId,item.githubRepository,item.githubBranch);
                     if(review!=null)reviewGithub(item,review,answerBubble);else startNextMessage();
                     // Never clear a newer draft or steal focus when a reply arrives.
                     if(follow)scrollToLatest();
@@ -2218,19 +2262,6 @@ public final class MainActivity extends Activity {
         network.setOnCheckedChangeListener((button,checked)->getPreferences(0).edit().putBoolean("use_public_network",checked).apply());
         card.addView(network);
         card.addView(label("Публичный поиск и чтение. Запросы передаются поисковому сервису и сайтам. Без доступа к аккаунту GitHub.",12,0xffa5b4cf));
-        card.addView(label("Бюджет задачи",14,0xffe6edff));
-        Spinner budget=new Spinner(this);
-        ArrayAdapter<String> budgetOptions=pickerAdapter(java.util.Arrays.asList("Короткий · 15 шагов / 30 мин","Обычный · 50 шагов / 60 мин","Расширенный · 100 шагов / 120 мин","Максимальный · 200 шагов / 180 мин"));
-        budgetOptions.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);budget.setAdapter(budgetOptions);
-        budget.setSelection(Math.max(0,Math.min(3,getPreferences(0).getInt("agent_budget_profile",2))));
-        budget.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){
-            @Override public void onItemSelected(AdapterView<?> parent,View view,int position,long id){
-                if(position>=0&&position<=3)getPreferences(0).edit().putInt("agent_budget_profile",position).apply();
-            }
-            @Override public void onNothingSelected(AdapterView<?> parent){}
-        });
-        card.addView(budget);
-        card.addView(label("До 50, 200, 400 или 800 вызовов инструментов. Лимит применяется к новым сообщениям. Незавершённый сохранённый план можно продолжить командой /continue в том же чате.",12,0xffa5b4cf));
         styleSection(card);
     }
     private void copyChatMessage(String body){

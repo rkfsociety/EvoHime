@@ -526,7 +526,7 @@ fn chat_progress(env: &mut JNIEnv, callback: &JObject, kind: &str, detail: &str)
 
 #[no_mangle]
 pub extern "system" fn Java_com_evohime_android_NativeBridge_chat(
-    mut env: JNIEnv, _class: JClass, key: JString, model: JString, prompt: JString, root: JString, turn: JString, chat_id: JString, provider_id: JString, effort: JString, use_memory: jni::sys::jboolean, use_tools: jni::sys::jboolean, use_network: jni::sys::jboolean, github_token: JString, github_scope: JString, automatic_publish: jni::sys::jboolean, budget_profile: jni::sys::jint, progress: JObject,
+    mut env: JNIEnv, _class: JClass, key: JString, model: JString, prompt: JString, root: JString, turn: JString, chat_id: JString, provider_id: JString, effort: JString, use_memory: jni::sys::jboolean, use_tools: jni::sys::jboolean, use_network: jni::sys::jboolean, github_token: JString, github_scope: JString, automatic_publish: jni::sys::jboolean, progress: JObject,
 ) -> jstring {
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<String, String> {
         use evohime_model_gateway::providers::{ChatMessage, ChatRole, ChatRequestOptions, ReasoningEffort};
@@ -601,7 +601,7 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_chat(
                     return;
                 }
                 // Do not persist provider reasoning, arguments, or raw tool output.
-                if steps.len()<300 && matches!(kind,"model"|"pacing"|"tool_start"|"tool_ok"|"tool_error"|"tool_skipped"|"tool_limited"|"budget"){
+                if steps.len()<300 && matches!(kind,"model"|"pacing"|"tool_start"|"tool_ok"|"tool_error"|"tool_skipped"|"tool_limited"|"budget"|"budget_expanded"){
                     let safe_detail=if matches!(kind,"model"|"pacing"){""}else{detail};
                     steps.push(serde_json::json!({"kind":kind,"detail":safe_detail.chars().take(100).collect::<String>()}));
                     if let Some(step)=steps.last(){
@@ -610,7 +610,7 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_chat(
                 }
                 chat_progress(&mut env, &progress, kind, detail);
             };
-            let budget=evohime_core::portable_agent::TaskBudget::from_profile(budget_profile);
+            let budget=evohime_core::portable_agent::TaskBudget::adaptive();
             let timeout_seconds = if use_tools!=jni::sys::JNI_FALSE||use_network!=jni::sys::JNI_FALSE||account.is_some(){budget.seconds}else{600};
             let completed = tokio::time::timeout(
                 std::time::Duration::from_secs(timeout_seconds),
@@ -668,7 +668,11 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_history(
         let root: String = env.get_string(&root).map_err(|_| "JNI path error")?.into();
         let chat_id: String = env.get_string(&chat_id).map_err(|_| "JNI chat error")?.into();
         if !valid_chat_id(&chat_id) { return Err("Invalid chat ID".into()); }
-        let rows=mobile_history::rows(Path::new(&root),&chat_id,false)?;
+        let mut rows=mobile_history::rows(Path::new(&root),&chat_id,false)?;
+        // Project only the latest valid checkpoint metadata; never expose its contents.
+        if let Ok(Some((plan,_)))=mobile_history::load_plan(Path::new(&root),&chat_id){
+            rows.push(serde_json::json!({"role":"resume","data":{"repository":plan["repository"],"branch":plan["branch"]}}));
+        }
         serde_json::to_string(&rows).map_err(|_|"History encoding failed".into())
     })();
     let value = match result { Ok(text) => format!("OK\n{text}"), Err(error) => format!("ERR\n{error}") };

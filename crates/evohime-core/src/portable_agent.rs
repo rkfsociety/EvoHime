@@ -10,23 +10,33 @@ use evohime_model_gateway::providers::{ChatMessage, ChatRequestOptions, ChatRole
 use evohime_model_gateway::tools::{ChatResult, LlmUsage, NativeToolCall, ToolSpec};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::time::Duration;
 
 const MAX_SIGNATURE_BYTES: usize = 16 * 1024;
 const MAX_RESULT_BYTES: usize = 32 * 1024;
 const ERROR_RESERVE: usize = 4096;
 
-/// Frozen model and tool budget for a single task.
+/// Model and tool budget policy for a single task.
 #[derive(Clone, Copy)]
 pub struct TaskBudget {
     rounds: usize,
     calls: usize,
     output_bytes: usize,
+    adaptive: bool,
     /// Maximum wall-clock time for the platform's enclosing task.
     pub seconds: u64,
 }
 
 impl TaskBudget {
+    /// Starts small and expands only on observed progress, within the maximum profile.
+    pub fn adaptive() -> Self {
+        Self {
+            adaptive: true,
+            ..Self::from_profile(3)
+        }
+    }
+
     /// Resolves four bounded profiles; existing profile indices remain valid.
     pub fn from_profile(profile: i32) -> Self {
         match profile {
@@ -34,24 +44,28 @@ impl TaskBudget {
                 rounds: 15,
                 calls: 50,
                 output_bytes: 256 * 1024,
+                adaptive: false,
                 seconds: 1800,
             },
             1 => Self {
                 rounds: 50,
                 calls: 200,
                 output_bytes: 1024 * 1024,
+                adaptive: false,
                 seconds: 3600,
             },
             2 => Self {
                 rounds: 100,
                 calls: 400,
                 output_bytes: 2 * 1024 * 1024,
+                adaptive: false,
                 seconds: 7200,
             },
             3 => Self {
                 rounds: 200,
                 calls: 800,
                 output_bytes: 4 * 1024 * 1024,
+                adaptive: false,
                 seconds: 10800,
             },
             _ => Self::from_profile(2),
@@ -222,6 +236,7 @@ enum BudgetStop {
     Rounds,
     Calls,
     Output,
+    Stalled,
 }
 
 impl BudgetStop {
@@ -230,6 +245,7 @@ impl BudgetStop {
             Self::Rounds => "rounds",
             Self::Calls => "calls",
             Self::Output => "output",
+            Self::Stalled => "stalled",
         }
     }
 
@@ -238,6 +254,7 @@ impl BudgetStop {
             Self::Rounds => "шагов модели",
             Self::Calls => "вызовов инструментов",
             Self::Output => "объёма результатов",
+            Self::Stalled => "работы без прогресса",
         }
     }
 }
@@ -250,9 +267,25 @@ struct TaskState {
     skipped: usize,
     output_bytes: usize,
     output_full: bool,
+    observed: HashSet<u64>,
+    last_progress_round: usize,
 }
 
 impl TaskState {
+    fn observe(&mut self, call: &NativeToolCall, output: &str, round: usize) {
+        let mut hash = DefaultHasher::new();
+        call.name.hash(&mut hash);
+        if let Ok(value) = serde_json::from_str::<Value>(&call.arguments) {
+            canonical_json(&value).to_string().hash(&mut hash);
+        } else {
+            call.arguments.hash(&mut hash);
+        }
+        output.hash(&mut hash);
+        if self.observed.insert(hash.finish()) {
+            self.last_progress_round = round + 1;
+        }
+    }
+
     fn stop(&self, budget: TaskBudget, round: usize) -> Option<BudgetStop> {
         if self.output_full {
             Some(BudgetStop::Output)
@@ -263,6 +296,10 @@ impl TaskState {
         } else {
             None
         }
+    }
+
+    fn stalled(&self, round: usize) -> bool {
+        round.saturating_sub(self.last_progress_round) >= 6
     }
 
     fn add_output(&mut self, output: &str, budget: TaskBudget) {
@@ -279,6 +316,52 @@ impl TaskState {
             self.calls,
             self.skipped
         )
+    }
+}
+
+// The ceiling is never raised by the model or the host. A tier must earn
+// the next tier with at least two distinct successful observations and
+// recent progress. Failed, skipped and identical observations earn nothing.
+struct AdaptiveBudget {
+    active: TaskBudget,
+    tier: i32,
+    credited: usize,
+}
+
+impl AdaptiveBudget {
+    fn new(policy: TaskBudget) -> Self {
+        Self {
+            active: if policy.adaptive {
+                TaskBudget::from_profile(0)
+            } else {
+                policy
+            },
+            tier: if policy.adaptive { 0 } else { 3 },
+            credited: 0,
+        }
+    }
+
+    fn expand(&mut self, state: &TaskState, round: usize) -> bool {
+        if self.tier >= 3
+            || state.observed.len().saturating_sub(self.credited) < 2
+            || state.stalled(round)
+        {
+            return false;
+        }
+        self.tier += 1;
+        self.credited = state.observed.len();
+        self.active = TaskBudget::from_profile(self.tier);
+        true
+    }
+
+    fn remaining_output(&self, state: &TaskState) -> usize {
+        (self.active.output_bytes - ERROR_RESERVE).saturating_sub(state.output_bytes)
+    }
+
+    fn near(&self, state: &TaskState, round: usize) -> bool {
+        self.active.rounds.saturating_sub(round) <= 5
+            || self.active.calls.saturating_sub(state.attempts) <= 10
+            || self.active.output_bytes.saturating_sub(state.output_bytes) <= 64 * 1024
     }
 }
 
@@ -349,8 +432,18 @@ pub async fn run(
 ) -> Result<ChatResult, String> {
     let mut state = TaskState::default();
     let mut warned = false;
+    let mut limits = AdaptiveBudget::new(budget);
     for round in 0..=budget.rounds {
-        if let Some(stop) = state.stop(budget, round) {
+        if budget.adaptive && limits.near(&state, round) && limits.expand(&state, round) {
+            host.diagnostic("task_budget_expanded", limits.active.rounds as u64);
+            progress("budget_expanded", "");
+        }
+        let stop = if budget.adaptive && state.stalled(round) {
+            Some(BudgetStop::Stalled)
+        } else {
+            state.stop(limits.active, round)
+        };
+        if let Some(stop) = stop {
             let response = finish_at_budget(
                 provider, messages, options, host, progress, stop, round, &state,
             )
@@ -359,18 +452,14 @@ pub async fn run(
         }
         // One budget warning, rather than a changing prefix on every request.
         // Never instruct the model to finalize an incomplete write plan.
-        if !warned
-            && !specs.is_empty()
-            && (budget.rounds.saturating_sub(round) <= 5
-                || budget.calls.saturating_sub(state.attempts) <= 10
-                || budget.output_bytes.saturating_sub(state.output_bytes) <= 64 * 1024)
-        {
+        let near_ceiling = limits.tier == 3 && limits.near(&state, round);
+        if !warned && !specs.is_empty() && near_ceiling {
             warned = true;
             messages.insert(0, ChatMessage::text(ChatRole::System,
                 format!("Remaining task budget: {} model steps, {} tool calls, {} bytes of tool observations. Batch related operations where supported; avoid re-reading. Verify and finalize only a fully completed plan. If work is incomplete, report what remains; do not mark it ready.",
-                    budget.rounds.saturating_sub(round),
-                    budget.calls.saturating_sub(state.attempts),
-                    budget.output_bytes.saturating_sub(state.output_bytes))));
+                    limits.active.rounds.saturating_sub(round),
+                    limits.active.calls.saturating_sub(state.attempts),
+                    limits.active.output_bytes.saturating_sub(state.output_bytes))));
         }
         progress("model", "");
         if evohime_model_gateway::config::is_free_tier_model(model) {
@@ -410,7 +499,13 @@ pub async fn run(
         if specs.is_empty() {
             return Err("Инструменты отключены".into());
         }
-        if response.tool_calls.len() > budget.calls.saturating_sub(state.attempts) {
+        if response.tool_calls.len() > limits.active.calls.saturating_sub(state.attempts)
+            && limits.expand(&state, round)
+        {
+            host.diagnostic("task_budget_expanded", limits.active.rounds as u64);
+            progress("budget_expanded", "");
+        }
+        if response.tool_calls.len() > limits.active.calls.saturating_sub(state.attempts) {
             // Do not add a partially answered assistant batch to context.
             let response = finish_at_budget(
                 provider,
@@ -468,13 +563,25 @@ pub async fn run(
                 state.calls += 1;
                 progress("tool_start", name);
                 let result = host.execute(&call, state.calls as u64).await;
-                let remaining =
-                    (budget.output_bytes - ERROR_RESERVE).saturating_sub(state.output_bytes);
+                // Expand before accounting for a large result, but only
+                // using progress that has already been accepted into context.
+                let needs_expansion = result.as_ref().is_ok_and(|value| {
+                    value.len() <= MAX_RESULT_BYTES
+                        && value.len() >= limits.remaining_output(&state)
+                });
+                if needs_expansion && limits.expand(&state, round) {
+                    host.diagnostic("task_budget_expanded", limits.active.rounds as u64);
+                    progress("budget_expanded", "");
+                }
+                let remaining = limits.remaining_output(&state);
                 match result {
                     Ok(value) if value.len() <= MAX_RESULT_BYTES && value.len() <= remaining => {
                         progress("tool_ok", name);
                         host.diagnostic("tool_success", state.calls as u64);
                         state.guard.record(signature);
+                        if budget.adaptive {
+                            state.observe(&call, &value, round);
+                        }
                         value
                     }
                     Ok(value) if value.len() <= MAX_RESULT_BYTES => {
@@ -495,7 +602,14 @@ pub async fn run(
                     }
                 }
             };
-            state.add_output(&output, budget);
+            if !state.output_full
+                && output.len() >= limits.remaining_output(&state)
+                && limits.expand(&state, round)
+            {
+                host.diagnostic("task_budget_expanded", limits.active.rounds as u64);
+                progress("budget_expanded", "");
+            }
+            state.add_output(&output, limits.active);
             messages.push(ChatMessage::tool_observation(call.id, output));
         }
     }
@@ -681,6 +795,113 @@ mod tests {
         assert!(host.executed.is_empty());
         assert!(!result.content.contains("secret"));
         assert!(!result.content.contains("DSML"));
+    }
+
+    #[tokio::test]
+    async fn adaptive_task_continues_past_initial_budget() {
+        let registry = ModuleRegistry::linked_portable().expect("modules");
+        let mut host = Host::default();
+        let mut responses: VecDeque<_> = (0..20)
+            .map(|index| ChatResult {
+                tool_calls: vec![call(
+                    &index.to_string(),
+                    "read",
+                    &json!({"page": index}).to_string(),
+                )],
+                ..Default::default()
+            })
+            .collect();
+        responses.push_back(ChatResult {
+            content: "done".into(),
+            ..Default::default()
+        });
+        let mut provider = Model {
+            responses,
+            tool_counts: Vec::new(),
+        };
+        let mut expanded = 0;
+        let result = run(
+            &mut provider,
+            "test-model",
+            Vec::new(),
+            ChatRequestOptions::default(),
+            &[ToolSpec::function("read", "Read", json!({"type":"object"}))],
+            &registry,
+            &mut host,
+            TaskBudget::adaptive(),
+            &mut |kind, _| {
+                if kind == "budget_expanded" {
+                    expanded += 1;
+                }
+            },
+        )
+        .await
+        .expect("answer");
+        assert_eq!(result.content, "done");
+        assert_eq!(host.executed.len(), 20);
+        assert_eq!(expanded, 1);
+    }
+
+    #[tokio::test]
+    async fn adaptive_repeated_reads_stop_without_expansion() {
+        let registry = ModuleRegistry::linked_portable().expect("modules");
+        let mut host = Host::default();
+        let mut provider = Model {
+            responses: (0..12)
+                .map(|index| ChatResult {
+                    content: "still working".into(),
+                    tool_calls: vec![call(&index.to_string(), "read", "{}")],
+                    ..Default::default()
+                })
+                .collect(),
+            tool_counts: Vec::new(),
+        };
+        let mut stop = String::new();
+        let result = run(
+            &mut provider,
+            "test-model",
+            Vec::new(),
+            ChatRequestOptions::default(),
+            &[ToolSpec::function("read", "Read", json!({"type":"object"}))],
+            &registry,
+            &mut host,
+            TaskBudget::adaptive(),
+            &mut |kind, detail| {
+                if kind == "budget" {
+                    stop = detail.to_owned();
+                }
+            },
+        )
+        .await
+        .expect("summary");
+        assert_eq!(stop, "stalled");
+        assert_eq!(host.executed.len(), 1);
+        assert!(result.tool_calls.is_empty());
+    }
+
+    #[test]
+    fn adaptive_ceiling_and_fresh_progress_are_required() {
+        let mut limits = AdaptiveBudget::new(TaskBudget::adaptive());
+        let mut state = TaskState::default();
+        assert_eq!(limits.active.rounds, 15);
+        assert!(!limits.expand(&state, 0));
+        for tier in 1..=3 {
+            state.observe(
+                &call("1", "read", &json!({"tier":tier,"n":1}).to_string()),
+                "ok",
+                1,
+            );
+            state.observe(
+                &call("2", "read", &json!({"tier":tier,"n":2}).to_string()),
+                "ok",
+                1,
+            );
+            assert!(limits.expand(&state, 2));
+            assert!(!limits.expand(&state, 2));
+        }
+        assert_eq!(limits.active.rounds, 200);
+        assert_eq!(limits.active.calls, 800);
+        assert!(!limits.expand(&state, 10));
     }
 
     #[test]
