@@ -23,7 +23,8 @@ final class EvaTaskNotice {
     }
     private EvaTaskNotice(){}
     static String tag(String chat,String turn){return "eva:"+chat+":"+turn;}
-    static void post(Context context,String chat,String turn,Kind kind){
+    static boolean belongsToChat(String tag,String chat){return tag!=null&&!chat.isEmpty()&&tag.startsWith("eva:"+chat+":");}
+    static synchronized void post(Context context,String chat,String turn,Kind kind){
         if(chat.isEmpty()||turn.isEmpty())return;
         if(Build.VERSION.SDK_INT>=33&&context.checkSelfPermission("android.permission.POST_NOTIFICATIONS")
                 !=android.content.pm.PackageManager.PERMISSION_GRANTED)return;
@@ -38,13 +39,26 @@ final class EvaTaskNotice {
                 .putExtra(EXTRA_CHAT,chat).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP|Intent.FLAG_ACTIVITY_SINGLE_TOP);
             PendingIntent pending=PendingIntent.getActivity(context,0,open,PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
             Notification notification=new Notification.Builder(context,CHANNEL)
-                .setSmallIcon(android.R.drawable.ic_dialog_info).setContentTitle(kind.title).setContentText(kind.body)
+                .setSmallIcon(R.drawable.ic_eva_notification).setContentTitle(kind.title).setContentText(kind.body)
                 .setVisibility(Notification.VISIBILITY_PRIVATE).setOnlyAlertOnce(true).setAutoCancel(true)
                 .setContentIntent(pending).build();
+            // A newer state supersedes earlier notices in the same conversation.
+            for(android.service.notification.StatusBarNotification active:manager.getActiveNotifications()){
+                if(active.getId()==1&&belongsToChat(active.getTag(),chat)&&!tag(chat,turn).equals(active.getTag()))
+                    manager.cancel(active.getTag(),active.getId());
+            }
             manager.notify(tag(chat,turn),1,notification);
         }catch(RuntimeException ignored){/* Notification denial must not alter task execution. */}
     }
-    static void clear(Context context,String chat,String turn){
+    static synchronized void clearChat(Context context,String chat){
+        if(chat.isEmpty())return;
+        NotificationManager manager=context.getSystemService(NotificationManager.class);
+        if(manager!=null)try{
+            for(android.service.notification.StatusBarNotification active:manager.getActiveNotifications())
+                if(active.getId()==1&&belongsToChat(active.getTag(),chat))manager.cancel(active.getTag(),active.getId());
+        }catch(RuntimeException ignored){}
+    }
+    static synchronized void clear(Context context,String chat,String turn){
         NotificationManager manager=context.getSystemService(NotificationManager.class);
         if(manager!=null)try{manager.cancel(tag(chat,turn),1);}catch(RuntimeException ignored){}
     }

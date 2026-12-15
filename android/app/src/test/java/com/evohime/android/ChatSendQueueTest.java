@@ -26,6 +26,19 @@ public class ChatSendQueueTest {
         assertTrue(q.offer(a));assertSame(a,q.begin());assertTrue(q.offer(b));
         assertNull(q.begin());q.complete(a);assertSame(b,q.begin());q.complete(b);assertTrue(q.isEmpty());
     }
+    @Test public void cancelWaitingNeverCancelsRunningOrAcceptedTurn(){
+        ChatSendQueue q=new ChatSendQueue();
+        ChatSendQueue.Item a=item("chat","first"),b=item("chat","second"),c=item("chat","third");
+        q.offer(a);q.begin();q.offer(b);q.offer(c);
+        assertEquals(2,q.waitingCount());assertFalse(q.cancelWaiting(a));
+        assertTrue(q.cancelWaiting(b));assertFalse(q.cancelWaiting(b));
+        q.complete(a);assertSame(c,q.begin());q.fail(c);
+        assertFalse(q.cancelWaiting(c));
+        q.clearPaused();assertTrue(q.isEmpty());
+        ChatSendQueue.Item accepted=item("chat","accepted");accepted.persisted=true;
+        q.offer(accepted);assertFalse(q.cancelWaiting(accepted));
+        ChatSendQueue.Item continuation=item("chat","/continue");q.offer(continuation);assertFalse(q.cancelWaiting(continuation));
+    }
     @Test public void eachQueuedMessageKeepsItsOwnRouteAndEffort(){
         ChatSendQueue q=new ChatSendQueue();
         ChatSendQueue.Item first=new ChatSendQueue.Item("chat",RouterProvider.LITEROUTER,"first-model","first",ChatEffort.HIGH);

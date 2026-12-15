@@ -72,7 +72,7 @@ public final class MainActivity extends Activity {
     private final ArrayList<Button> homeActions=new ArrayList<>();
     private TextView chatStatus;
     private boolean chatBusy,historyReady;
-    private static final int CHAT_EXPORT_REQUEST=6042, COPY_MESSAGE_ACTION=6043;
+    private static final int CHAT_EXPORT_REQUEST=6042, COPY_MESSAGE_ACTION=6043, CANCEL_WAITING_ACTION=6044;
     private String exportChatId="",exportChatTitle="",exportProjectTitle="";
     private final ChatSendQueue sendQueue=new ChatSendQueue();
     private final java.util.IdentityHashMap<ChatSendQueue.Item,TextView> pendingBubbles=new java.util.IdentityHashMap<>();
@@ -676,7 +676,8 @@ public final class MainActivity extends Activity {
         composerAccess.setBackgroundTintList(null);
         composerAccess.setBackground(new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x33ffffff),
             rounded(openMenu==ComposerMenu.ACCESS?mode.selectedFill:mode.fill,mode.stroke,CONTROL_RADIUS),null));
-        composerAccess.setContentDescription("Режим работы: "+mode.label+(openMenu==ComposerMenu.ACCESS?", свернуть":", раскрыть"));
+        composerAccess.setContentDescription("Режим работы: "+mode.label+". "+mode.detail+(openMenu==ComposerMenu.ACCESS?", свернуть":", раскрыть"));
+        composerAccess.setTooltipText(mode.label+" · "+mode.detail);
         composerAccess.setSelected(openMenu==ComposerMenu.ACCESS);
     }
     private final class AccessIcon extends android.graphics.drawable.Drawable {
@@ -1428,7 +1429,7 @@ public final class MainActivity extends Activity {
         closeComposerMenu();
         if(emptyChat!=null){messages.removeView(emptyChat);emptyChat=null;}
         TextView bubble=addBubble(messages,displayPrompt(prompt),true);pendingBubbles.put(item,bubble);
-        setPendingLabel(item,"В очереди");
+        setPendingLabel(item,"Ожидает отправки · удерживайте для отмены");
         chatDrafts.put(item.chatId,"");composer.setText("");composer.setError(null);
         setChatBusy(true);scrollToLatest();startNextMessage();
     }
@@ -1441,6 +1442,7 @@ public final class MainActivity extends Activity {
         if(githubReview)return;
         ChatSendQueue.Item item=sendQueue.begin();
         if(item==null){updateQueueUi();return;}
+        if("/continue".equals(item.prompt)||item.persisted)EvaTaskNotice.clearChat(getApplicationContext(),item.chatId);
         ChatActivityPanel previous=failedActivity.remove(item);
         if(previous!=null)messages.removeView(previous);
         TextView outgoing=pendingBubbles.get(item);
@@ -1549,10 +1551,29 @@ public final class MainActivity extends Activity {
         int size=sendQueue.size();setChatBusy(size>0||githubReview);
         cancelQueue.setVisibility(sendQueue.isPaused()?View.VISIBLE:View.GONE);
         if(sendQueue.isPaused())chatStatus.setText("Очередь на паузе · нажмите для повтора ("+size+")");
-        else if(githubReview)chatStatus.setText("GitHub: ожидается подтверждение или результат push");
-        else if(size>0)chatStatus.setText(size>1?"В очереди: "+(size-1)+(sendQueue.isFull()?" · Лимит очереди":""):"");
+        else if(githubReview)chatStatus.setText(sendQueue.waitingCount()>0?"После подтверждения: "+sendQueue.waitingCount():"");
+        else if(size>0)chatStatus.setText(sendQueue.waitingCount()>0?"Следом: "+sendQueue.waitingCount()+(sendQueue.isFull()?" · Лимит очереди":""):"");
         else if(historyReady)chatStatus.setText(tlsVerifierReady?"":tlsVerifierError);
         chatStatus.setVisibility(chatStatus.length()==0?View.GONE:View.VISIBLE);
+    }
+    private ChatSendQueue.Item cancellableBubble(TextView bubble){
+        for(java.util.Map.Entry<ChatSendQueue.Item,TextView> entry:pendingBubbles.entrySet())
+            if(entry.getValue()==bubble&&sendQueue.canCancelWaiting(entry.getKey()))return entry.getKey();
+        return null;
+    }
+    private void confirmCancelWaiting(ChatSendQueue.Item item){
+        if(!sendQueue.canCancelWaiting(item))return;
+        new EvaDialogBuilder().setTitle("Отменить отправку?").setMessage("Это сообщение будет удалено из очереди. Текущая задача продолжится.")
+            .setNegativeButton("Назад",null).setPositiveButton("Отменить отправку",(dialog,which)->{
+                // Recheck after the dialog: the message may have started while it was open.
+                if(!sendQueue.canCancelWaiting(item))return;
+                try{if(!pendingDrafts.remove(item.chatId,item.turnId))throw new IOException();}
+                catch(Exception e){Toast.makeText(this,"Не удалось удалить сообщение. Повторите попытку.",Toast.LENGTH_LONG).show();return;}
+                if(!sendQueue.cancelWaiting(item))return;
+                TextView bubble=pendingBubbles.remove(item);if(bubble!=null)messages.removeView(bubble);
+                if(assistantVoiceTurn==item)assistantVoiceTurn=null;
+                updateQueueUi();startNextMessage();
+            }).show();
     }
     private void confirmCancelQueue(){
         if(!sendQueue.isPaused())return;
@@ -1794,10 +1815,17 @@ public final class MainActivity extends Activity {
             private void addCopy(android.view.Menu menu){
                 if(menu.findItem(COPY_MESSAGE_ACTION)==null)menu.add(0,COPY_MESSAGE_ACTION,0,"Копировать сообщение")
                     .setShowAsAction(android.view.MenuItem.SHOW_AS_ACTION_IF_ROOM);
+                if(user&&cancellableBubble(bubble)!=null){
+                    if(menu.findItem(CANCEL_WAITING_ACTION)==null)menu.add(0,CANCEL_WAITING_ACTION,1,"Отменить отправку");
+                }else menu.removeItem(CANCEL_WAITING_ACTION);
             }
             @Override public boolean onCreateActionMode(android.view.ActionMode mode,android.view.Menu menu){addCopy(menu);return true;}
             @Override public boolean onPrepareActionMode(android.view.ActionMode mode,android.view.Menu menu){addCopy(menu);return true;}
             @Override public boolean onActionItemClicked(android.view.ActionMode mode,android.view.MenuItem item){
+                if(item.getItemId()==CANCEL_WAITING_ACTION){
+                    ChatSendQueue.Item waiting=cancellableBubble(bubble);mode.finish();
+                    if(waiting!=null)confirmCancelWaiting(waiting);return true;
+                }
                 if(item.getItemId()!=COPY_MESSAGE_ACTION)return false;
                 copyChatMessage(body);mode.finish();return true;
             }
@@ -2262,8 +2290,13 @@ public final class MainActivity extends Activity {
         LinearLayout content=githubReviewBody;
         if(content==null)throw new JSONException("Review card unavailable");
         content.removeAllViews();
-        content.addView(label(visibleReviewText(data.getString("message")),15,0xffe6edff));
-        TextView base=label("HEAD: "+visibleReviewText(plan.getString("base_sha")),11,0xffa5b4cf);base.setTextIsSelectable(true);content.addView(base);
+        String commitMessage=visibleReviewText(data.getString("message"));
+        TextView subject=label(commitMessage.split("\\r?\\n",2)[0],15,0xffe6edff);
+        subject.setMaxLines(2);subject.setEllipsize(android.text.TextUtils.TruncateAt.END);content.addView(subject);
+        Button technical=action("Подробности коммита ▾");content.addView(technical);
+        TextView base=label(commitMessage+"\n\nHEAD: "+visibleReviewText(plan.getString("base_sha")),12,0xffa5b4cf);
+        base.setTextIsSelectable(true);base.setVisibility(View.GONE);content.addView(base);
+        technical.setOnClickListener(v->{boolean open=base.getVisibility()!=View.VISIBLE;base.setVisibility(open?View.VISIBLE:View.GONE);technical.setText(open?"Подробности коммита ▴":"Подробности коммита ▾");});
         long additions=0,deletions=0;
         String[] names=new String[files.length()];
         CharSequence[] diffs=new CharSequence[files.length()];
@@ -2328,7 +2361,7 @@ public final class MainActivity extends Activity {
         }
         content.addView(diffArea,new LinearLayout.LayoutParams(-1,-2));
         LinearLayout actions=new LinearLayout(this);
-        Button cancel=action("Отменить"),publish=action("Commit и push");
+        Button cancel=action("Отменить"),publish=action("Опубликовать");
         actions.addView(cancel,new LinearLayout.LayoutParams(0,-2,1));
         LinearLayout.LayoutParams publishLp=new LinearLayout.LayoutParams(0,-2,1.4f);publishLp.leftMargin=dp(8);actions.addView(publish,publishLp);
         content.addView(actions,new LinearLayout.LayoutParams(-1,-2));styleSection(content);stylePrimaryButton(publish);
@@ -2353,6 +2386,7 @@ public final class MainActivity extends Activity {
     private void publishGithub(ChatSendQueue.Item item,String plan){
         if(!githubReview||githubPublishing||githubReviewCard==null)return;
         githubPublishing=true;
+        EvaTaskNotice.clearChat(getApplicationContext(),item.chatId);
         githubReviewState.setText("Публикуем проверенные изменения…");
         githubReviewBody.removeAllViews();
         new Thread(()->{

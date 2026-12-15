@@ -61,6 +61,12 @@ final class ChatSendQueue {
     boolean isEmpty(){return items.isEmpty();}
     int size(){return items.size();}
     boolean isPaused(){return paused;}
+    int waitingCount(){return items.size()-(running==null?0:1);}
+    boolean canCancelWaiting(Item item){
+        return item!=null&&items.contains(item)&&item!=running&&!item.persisted
+            &&!(paused&&items.peekFirst()==item)&&!"/continue".equals(item.prompt);
+    }
+    boolean cancelWaiting(Item item){return canCancelWaiting(item)&&items.remove(item);}
     Item begin(){
         if(paused||running!=null)return null;
         running=items.peekFirst();return running;

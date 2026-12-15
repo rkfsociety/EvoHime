@@ -110,12 +110,12 @@ final class ChatActivityPanel extends LinearLayout {
     }
     private void refresh(){
         updateHeader();timeline.removeAllViews();
-        int limit=trace.finished()?3:5;
+        int limit=trace.finished()?2:3;
         for(String event:trace.recentRows(limit))addEvent(event);
         int hidden=Math.max(0,trace.rows().size()-limit);
         boolean hasDetails=hidden>0||trace.omittedRows()>0;
         toggle.setVisibility(hasDetails?VISIBLE:GONE);
-        toggle.setText(expanded?"Свернуть историю  ▴":"Предыдущие действия ("+hidden+")  ▾");
+        toggle.setText(expanded?"Свернуть историю  ▴":"История действий ("+hidden+")  ▾");
         toggle.setContentDescription(toggle.getText());
         details.setVisibility(expanded&&hasDetails?VISIBLE:GONE);
         if(expanded&&hasDetails){
