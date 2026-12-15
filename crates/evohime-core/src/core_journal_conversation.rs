@@ -128,6 +128,80 @@ impl EventJournal {
         }
     }
 
+    /// Reads the latest state or finalized answer of a scoped portable turn.
+    pub(crate) async fn portable_turn_payload(
+        &self,
+        chat: &str,
+        workspace: &str,
+        turn: &str,
+        kind: &str,
+    ) -> Result<Option<serde_json::Value>, StorageError> {
+        use rusqlite::OptionalExtension;
+        let database = self.database.lock().await;
+        let bytes: Option<Vec<u8>> = database
+            .connection()
+            .query_row(
+                "SELECT e.authoritative_payload FROM conversation_log_events e
+                 JOIN conversation_log_metadata m ON m.conversation_id=e.conversation_id
+                 WHERE e.conversation_id=?1 AND m.workspace_id=?2 AND e.turn_id=?3
+                 AND e.kind=?4 ORDER BY e.sequence DESC LIMIT 1",
+                [chat, workspace, turn, kind],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|_| StorageError::InvalidInput("portable turn lookup failed".into()))?;
+        bytes
+            .map(|data| serde_json::from_slice(&data).map_err(StorageError::from))
+            .transpose()
+    }
+
+    /// Appends a validated lifecycle transition to the common conversation journal.
+    pub(crate) async fn record_portable_turn_state(
+        &self,
+        chat: &str,
+        workspace: &str,
+        turn: &str,
+        payload: &serde_json::Value,
+    ) -> Result<(), StorageError> {
+        let database = self.database.lock().await;
+        let connection = database.connection();
+        let accepted: bool = connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM conversation_log_events e
+                 JOIN conversation_log_metadata m ON m.conversation_id=e.conversation_id
+                 WHERE e.conversation_id=?1 AND m.workspace_id=?2 AND e.turn_id=?3
+                 AND e.kind='user_message_accepted')",
+                [chat, workspace, turn],
+                |row| row.get(0),
+            )
+            .map_err(|_| StorageError::InvalidInput("portable turn lookup failed".into()))?;
+        if !accepted {
+            return Err(StorageError::InvalidInput("unknown portable turn".into()));
+        }
+        let bytes = serde_json::to_vec(payload)?;
+        evohime_local_storage::domains::audit::append_event(
+            connection,
+            evohime_local_storage::domains::audit::NewConversationEvent {
+                conversation_id: chat,
+                workspace_id: workspace,
+                kind: "portable_task_state",
+                category: "task",
+                authoritative_payload: &bytes,
+                renderer_payload: &bytes,
+                correlation_id: Some(turn),
+                causation_id: None,
+                task_id: Some(turn),
+                run_id: None,
+                turn_id: Some(turn),
+                client_message_id: None,
+                persistence_class: "durable",
+                sensitivity: "user_content",
+                timestamp_ms: task_memory::now_millis() as i64,
+            },
+        )?;
+        Ok(())
+    }
+
     /// Stores the current prompt of a Hive role-agent session.
     ///
     /// The turn id is intentionally separate from the delegated task id so

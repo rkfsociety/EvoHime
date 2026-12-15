@@ -86,3 +86,6 @@ self-repair, обход approval или изменение установлен�
 - Границы и последовательность переноса: [core-services.md](architecture/core-services.md).
 - Android 0.0.71: ограниченный модельный цикл перенесён в Core portable_agent;
   далее интегрировать общий жизненный цикл задач, память и workflow/Hive.
+- Android 0.0.72: общие заметки и ranking RAG, foreground lifecycle Workflow,
+  восстановление сохранённого запроса без автоматического replay. Полный
+  workflow runtime, checkpoint/resume и Hive dispatch остаются открытыми.

@@ -339,16 +339,17 @@ pub async fn run(
         }
         host.diagnostic("provider_request", round as u64);
         progress("usage_start", "");
-        let (response, saved) = provider
-            .chat(&messages, specs, options)
-            .await
-            .map_err(|error| {
-                host.diagnostic(
-                    error.failure_code(),
-                    u64::from(error.http_status().unwrap_or(0)),
-                );
-                format!("Ошибка провайдера: {}", error.failure_code())
-            })?;
+        let (response, saved) =
+            provider
+                .chat(&messages, specs, options)
+                .await
+                .map_err(|error| {
+                    host.diagnostic(
+                        error.failure_code(),
+                        u64::from(error.http_status().unwrap_or(0)),
+                    );
+                    format!("Ошибка провайдера: {}", error.failure_code())
+                })?;
         report_response(progress, &response, saved);
         if response.tool_calls.is_empty() {
             host.diagnostic("provider_response", state.calls as u64);
@@ -526,7 +527,11 @@ mod tests {
             ]),
             tool_counts: Vec::new(),
         };
-        let specs = [ToolSpec::function("read", "Read", json!({"type": "object"}))];
+        let specs = [ToolSpec::function(
+            "read",
+            "Read",
+            json!({"type": "object"}),
+        )];
         let result = run(
             &mut provider,
             "test-model",
@@ -565,7 +570,11 @@ mod tests {
             ]),
             tool_counts: Vec::new(),
         };
-        let specs = [ToolSpec::function("read", "Read", json!({"type": "object"}))];
+        let specs = [ToolSpec::function(
+            "read",
+            "Read",
+            json!({"type": "object"}),
+        )];
         let result = run(
             &mut provider,
             "test-model",

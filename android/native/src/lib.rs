@@ -266,6 +266,15 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_recordChatOutcome(
         let turn:String=env.get_string(&turn).map_err(|_|"JNI error")?.into();
         let state:String=env.get_string(&state).map_err(|_|"JNI error")?.into();
         if state=="cancelled_turn" {
+            if !valid_chat_id(&chat){return Err("Invalid chat ID".into());}
+            let _guard=CHAT_LOCK.try_lock().map_err(|_|"Другой запрос уже выполняется")?;
+            let registry=linked_registry()?;
+            let rt=tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|_|"Runtime unavailable")?;
+            rt.block_on(async{
+                let journal=EventJournal::open(Path::new(&root).join("evohime.db")).map_err(|_|"Хранилище недоступно")?;
+                let task=evohime_core::portable_task::PortableTask{chat:&chat,workspace:"android-local",turn:&turn};
+                task.cancel(&journal,&registry).await
+            })?;
             return mobile_history::cancel_turn(Path::new(&root),&chat,&turn);
         }
         if !matches!(state.as_str(),"cancelled"|"rejected"|"uncertain"){return Err("Invalid outcome".into());}
@@ -472,17 +481,27 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_chat(
             let mut provider=evohime_core::portable_model_session::PortableModelSession::new(
                 &provider_id,route,journal.clone(),turn.clone(),chat_id.clone(),
             ).map_err(|_|"Provider configuration error")?;
-            // Acceptance is idempotent by turn ID. Read history after accepting so a
-            // retry sees the same durable prompt exactly once.
-            journal.accept_hive_agent_turn(&chat_id, "android-local", &turn, &prompt).await.map_err(|_| "Не удалось сохранить сообщение")?;
+            let task=evohime_core::portable_task::PortableTask{chat:&chat_id,workspace:"android-local",turn:&turn};
+            let registry=linked_registry()?;
+            let admission=task.begin(&journal,&registry,&prompt).await?;
             chat_progress(&mut env, &progress, "accepted", "");
+            if let evohime_core::portable_task::Admission::Completed(text)=admission{
+                let stored=mobile_history::turn_usage(Path::new(&root),&chat_id,&turn)?;
+                chat_progress(&mut env,&progress,"usage_total",&stored.to_string());
+                return Ok(format!("OK\n{text}"));
+            }
+            let root_path=Path::new(&root);
+            mobile_history::activity(root_path,&chat_id,&turn,"interrupted",0,0,&[])?;
             let mut messages = journal.hive_agent_history(&chat_id).await.map_err(|_| "Не удалось прочитать историю")?;
-            if use_memory != jni::sys::JNI_FALSE {
-                if let Some(context) = modules::memory_context(&journal).await? {
+            // Never mix private note context with public web query tools.
+            if use_memory != jni::sys::JNI_FALSE && use_network != jni::sys::JNI_FALSE && account.is_none(){
+                chat_progress(&mut env,&progress,"usage_warning","Локальная память не используется вместе с публичным поиском");
+            }
+            if use_memory != jni::sys::JNI_FALSE && (use_network == jni::sys::JNI_FALSE || account.is_some()) {
+                if let Some(context) = modules::memory_context(&journal,&prompt).await? {
                     messages.insert(0, ChatMessage::text(ChatRole::System, context));
                 }
             }
-            let root_path=Path::new(&root);
             let outcomes=mobile_history::model_outcomes(root_path,&chat_id)?;
             if !outcomes.is_empty(){messages.insert(0,ChatMessage::text(ChatRole::System,outcomes));}
             let started=std::time::Instant::now();
@@ -491,7 +510,7 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_chat(
             let mut usage=mobile_usage::Totals::from_value(&mobile_history::turn_usage(root_path,&chat_id,&turn)?);
             let mut usage_saved=true;
             chat_progress(&mut env,&progress,"usage_total",&usage.value().to_string());
-            mobile_history::activity(root_path,&chat_id,&turn,"interrupted",0,0,&[])?;
+            let mut activity_saved=true;
             let mut report = |kind: &str, detail: &str| {
                 if kind=="tool_start"{calls+=1;}
                 if kind=="usage_start"||kind=="usage"{
@@ -506,6 +525,9 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_chat(
                 if steps.len()<300 && matches!(kind,"model"|"pacing"|"tool_start"|"tool_ok"|"tool_error"|"tool_skipped"|"tool_limited"|"budget"){
                     let safe_detail=if matches!(kind,"model"|"pacing"){""}else{detail};
                     steps.push(serde_json::json!({"kind":kind,"detail":safe_detail.chars().take(100).collect::<String>()}));
+                    if let Some(step)=steps.last(){
+                        if mobile_history::checkpoint(root_path,&chat_id,&turn,started.elapsed().as_secs(),calls,step).is_err(){activity_saved=false;}
+                    }
                 }
                 chat_progress(&mut env, &progress, kind, detail);
             };
@@ -520,12 +542,14 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_chat(
             }).map_err(str::to_owned).and_then(|result|result);
             // Release the callback borrows before persisting the bounded activity.
             drop(report);
+            if !activity_saved{chat_progress(&mut env,&progress,"usage_warning","Не удалось сохранить часть активности");}
             if !usage_saved && mobile_history::save_usage(root_path,&chat_id,&turn,&usage.value()).is_err(){
                 chat_progress(&mut env,&progress,"usage_warning","Не удалось сохранить расход");
             }
             let (response,proposal)=match completed {
                 Ok(value)=>value,
                 Err(error)=>{
+                    task.block(&journal,&registry).await?;
                     mobile_history::activity(root_path,&chat_id,&turn,"failed",started.elapsed().as_secs(),calls,&steps)?;
                     return Err(error.into());
                 }
@@ -533,10 +557,11 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_chat(
             chat_progress(&mut env,&progress,"saving","");
             let text = response.content;
             if text.trim().is_empty() {
+                task.block(&journal,&registry).await?;
                 mobile_history::activity(root_path,&chat_id,&turn,"failed",started.elapsed().as_secs(),calls,&steps)?;
                 return Err("Модель вернула пустой ответ".into());
             }
-            journal.append_hive_agent_result(&chat_id, "android-local", &turn, &text).await.map_err(|_| "Не удалось сохранить ответ")?;
+            task.complete(&journal,&registry,&text).await?;
             mobile_history::activity(root_path,&chat_id,&turn,"completed",started.elapsed().as_secs(),calls,&steps)?;
             if let Some(plan) = proposal {
                 mobile_history::github(root_path,&chat_id,&turn,"pending",&plan,&serde_json::Value::Null)?;

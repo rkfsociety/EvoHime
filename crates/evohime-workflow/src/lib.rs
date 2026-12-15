@@ -91,6 +91,16 @@ impl ServiceHandler for WorkflowEngineService {
             contract_version: SERVICE_CONTRACT_VERSION,
             capabilities: vec![
                 ServiceCapabilityDescriptor {
+                    name: "workflow.run_transition_validate".to_owned(),
+                    description: "Validates an ordered run lifecycle transition.".to_owned(),
+                    input_schema: serde_json::json!({
+                        "type": "object",
+                        "required": ["states"]
+                    }),
+                    required_permissions: vec!["workflow.execute".to_owned()],
+                    supports_streaming: false,
+                },
+                ServiceCapabilityDescriptor {
                     name: "workflow.schedule_decide".to_owned(),
                     description: "Determines the due state of one daily automation schedule."
                         .to_owned(),
@@ -241,6 +251,20 @@ impl ServiceHandler for WorkflowEngineService {
         _caller_session_id: Option<&str>,
     ) -> Result<serde_json::Value, ServiceContractError> {
         match capability {
+            "workflow.run_transition_validate" => {
+                let states: Vec<durable_background_execution::RunState> =
+                    serde_json::from_value(payload["states"].clone()).map_err(|_| {
+                        ServiceContractError::invalid_input("invalid_run_transition")
+                    })?;
+                if !(2..=6).contains(&states.len())
+                    || !states.windows(2).all(|pair| {
+                        durable_background_execution::transition_allowed(pair[0], pair[1])
+                    })
+                {
+                    return Err(ServiceContractError::invalid_input("invalid_run_transition"));
+                }
+                Ok(serde_json::json!({"state": states.last()}))
+            }
             "workflow.schedule_decide" => {
                 #[derive(serde::Deserialize)]
                 struct ScheduleRequest {

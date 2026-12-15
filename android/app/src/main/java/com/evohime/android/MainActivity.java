@@ -995,6 +995,18 @@ public final class MainActivity extends Activity {
     private void restoreActivity(JSONObject data){
         ChatActivityPanel panel=new ChatActivityPanel(this);panel.restore(data);
         LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.topMargin=dp(8);lp.rightMargin=dp(12);messages.addView(panel,lp);
+        String recover=data.optString("recover_prompt","");
+        if(!recover.isEmpty()){
+            TextView recoverAction=label("Восстановить запрос в черновик",13,0xff94eeff);
+            recoverAction.setPadding(dp(12),dp(10),dp(12),dp(10));
+            recoverAction.setOnClickListener(v->{
+                if(!historyReady||githubReview||!sendQueue.isEmpty())return;
+                if(composer.getText().length()!=0){Toast.makeText(this,"Сначала сохраните или очистите текущий черновик",Toast.LENGTH_SHORT).show();return;}
+                composer.setText(recover);chatDrafts.put(catalog.chatId(),recover);
+                Toast.makeText(this,"Запрос восстановлен. Проверьте модель и разрешения перед отправкой.",Toast.LENGTH_LONG).show();
+            });
+            messages.addView(recoverAction);
+        }
     }
     private void restoreGithubOutcome(JSONObject data){
         LinearLayout card=vertical();card.setPadding(dp(14),dp(12),dp(14),dp(12));card.setBackground(glass());

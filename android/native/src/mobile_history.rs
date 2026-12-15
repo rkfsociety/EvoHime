@@ -30,6 +30,9 @@ pub(super) fn record(root: &Path, chat: &str, turn: &str, kind: &str, value: &Va
 pub(super) fn activity(root: &Path, chat: &str, turn: &str, status: &str, elapsed: u64, calls: u64, steps: &[Value]) -> Result<(), String> {
     record(root,chat,turn,ACTIVITY,&json!({"state":status,"seconds":elapsed,"calls":calls,"steps":steps}))
 }
+pub(super) fn checkpoint(root:&Path,chat:&str,turn:&str,elapsed:u64,calls:u64,step:&Value)->Result<(),String>{
+    record(root,chat,turn,ACTIVITY,&json!({"state":"interrupted","seconds":elapsed,"calls":calls,"step":step}))
+}
 pub(super) fn save_usage(root:&Path,chat:&str,turn:&str,usage:&Value)->Result<(),String>{
     record(root,chat,turn,ACTIVITY,&json!({"usage":usage}))
 }
@@ -86,7 +89,16 @@ pub(super) fn rows(root: &Path, chat: &str, all: bool) -> Result<Vec<Value>, Str
         match event.kind.as_str() {
             ACTIVITY=>{
                 let entry=activities.entry(turn).or_insert_with(||json!({}));
-                if let Some(fields)=data.as_object(){for (key,value) in fields{entry[key.as_str()]=value.clone();}}
+                if let Some(fields)=data.as_object(){
+                    for (key,value) in fields{
+                        if key=="step"{
+                            if !entry["steps"].is_array(){entry["steps"]=json!([]);}
+                            if let Some(steps)=entry["steps"].as_array_mut(){
+                                if steps.len()<300{steps.push(value.clone());}
+                            }
+                        }else{entry[key.as_str()]=value.clone();}
+                    }
+                }
             }
             GITHUB=>{
                 let entry=outcomes.entry(turn).or_insert_with(||json!({}));
@@ -104,7 +116,12 @@ pub(super) fn rows(root: &Path, chat: &str, all: bool) -> Result<Vec<Value>, Str
     for (index,(turn,role,content)) in transcript.iter().enumerate() {
         result.push(json!({"role":role,"content":content,"turn":turn}));
         if *role=="user" {
-            if let Some(activity)=activities.remove(turn) {result.push(json!({"role":"activity","data":activity,"turn":turn}));}
+            if let Some(mut activity)=activities.remove(turn) {
+                let answered=transcript.iter().any(|(id,role,_)|id==turn&&*role=="assistant");
+                if answered&&matches!(activity["state"].as_str(),Some("interrupted"|"failed")){activity["state"]=json!("completed");}
+                if !answered&&matches!(activity["state"].as_str(),Some("interrupted"|"failed")){activity["recover_prompt"]=json!(content);}
+                result.push(json!({"role":"activity","data":activity,"turn":turn}));
+            }
         }
         let followed_by_answer=transcript.get(index+1).is_some_and(|(next,role,_)|next==turn && *role=="assistant");
         if *role=="assistant" || !followed_by_answer {
@@ -151,6 +168,13 @@ mod tests {
             journal.accept_hive_agent_turn(other,"android-local","turn-2","other").await.unwrap();
         });
         let plan=json!({"repository":"owner/repo","branch":"main"});
+        activity(root.path(),chat,"turn-1","interrupted",0,0,&[]).unwrap();
+        checkpoint(root.path(),chat,"turn-1",20,1,&json!({"kind":"tool_start","detail":"read"})).unwrap();
+        checkpoint(root.path(),chat,"turn-1",21,1,&json!({"kind":"tool_ok","detail":"read"})).unwrap();
+        let recovered=rows(root.path(),chat,true).unwrap();
+        assert_eq!(recovered[1]["data"]["steps"].as_array().unwrap().len(),2);
+        // Durable final answer wins over an interrupted marker.
+        assert_eq!(recovered[1]["data"]["state"],"completed");
         activity(root.path(),chat,"turn-1","completed",45,2,&[]).unwrap();
         github(root.path(),chat,"turn-1","pending",&plan,&Value::Null).unwrap();
         github(root.path(),chat,"turn-1","publishing",&plan,&Value::Null).unwrap();
