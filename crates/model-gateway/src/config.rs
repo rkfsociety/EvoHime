@@ -2008,7 +2008,10 @@ mod tests {
             None,
             "gpt-oss-120b:free".into(),
         );
-        assert_eq!(route.provider_profile_id, Some(ProviderProfileId::UnoRouter));
+        assert_eq!(
+            route.provider_profile_id,
+            Some(ProviderProfileId::UnoRouter)
+        );
         assert_eq!(route.literouter.base_url, "https://api.unorouter.com/v1");
         assert_eq!(route.literouter.model, "gpt-oss-120b:free");
         assert_eq!(route.literouter.api_key, "hive-test-key");
