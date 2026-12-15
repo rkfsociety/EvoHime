@@ -46,6 +46,7 @@ async fn android_provider_route(id:&str,key:String,model:String)->Result<evohime
     Ok(route)
 }
 static CHAT_LOCK: Mutex<()> = Mutex::new(());
+static GITHUB_PUBLICATION_LOCK: Mutex<()> = Mutex::new(());
 static REPORT: Mutex<Option<String>> = Mutex::new(None);
 static STARTUP: Mutex<()> = Mutex::new(());
 struct Worker {
@@ -205,8 +206,16 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_githubAccountReques
         let plan: String = env.get_string(&plan).map_err(|_| "JNI error")?.into();
         let chat_id:String=env.get_string(&chat_id).map_err(|_|"JNI error")?.into();
         let turn:String=env.get_string(&turn).map_err(|_|"JNI error")?.into();
+        let _publication_guard=if matches!(action.as_str(),"publish"|"recover_plan")||(action=="preview"&&!turn.is_empty()){
+            Some(GITHUB_PUBLICATION_LOCK.try_lock().map_err(|_|"github_publication_busy")?)
+        }else{None};
+        if action=="preview"&&!turn.is_empty(){
+            let value:serde_json::Value=serde_json::from_str(&plan).map_err(|_|"github_invalid_plan")?;
+            if mobile_history::load_ready_plan(Path::new(&root),&chat_id,&turn)?!=value{return Err("github_invalid_plan".into());}
+        }
         let proposal:serde_json::Value=if action=="publish" {
-            let value=serde_json::from_str(&plan).map_err(|_|"github_invalid_plan")?;
+            let value:serde_json::Value=serde_json::from_str(&plan).map_err(|_|"github_invalid_plan")?;
+            if mobile_history::load_ready_plan(Path::new(&root),&chat_id,&turn)?!=value{return Err("github_invalid_plan".into());}
             mobile_history::github(Path::new(&root),&chat_id,&turn,"publishing",&value,&serde_json::Value::Null)?;
             value
         }else{serde_json::Value::Null};
@@ -235,15 +244,28 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_githubAccountReques
                         let account = mobile_github::Account::parse(token, &scope)?;
                         mobile_github::publish(&account, &plan).await
                     },
+                    "recover_plan" => {
+                        let account=mobile_github::Account::parse(token,&scope)?;
+                        let saved=mobile_history::load_ready_plan(Path::new(&root),&chat_id,&turn)?;
+                        mobile_github::recover_ready(&account,&saved.to_string()).await
+                    },
                     _ => Err("github_invalid_action".into()),
                 }
             }).await.map_err(|_| "github_timeout_check_remote".to_owned()).and_then(|result|result)
         });
         if action=="publish" {
-            let data=result.as_ref().ok().and_then(|text|serde_json::from_str::<serde_json::Value>(text).ok()).unwrap_or_default();
+            let data=match &result{
+                Ok(text)=>serde_json::from_str::<serde_json::Value>(text).unwrap_or_default(),
+                Err(error)=>mobile_history::publication_error(error),
+            };
             let state=if result.is_ok() && data["sha"].as_str().is_some() {"published"}else{"uncertain"};
             if mobile_history::github(Path::new(&root),&chat_id,&turn,state,&proposal,&data).is_err(){
                 return Err("github_outcome_storage_failed_check_remote".into());
+            }
+        }
+        if action=="preview"&&!turn.is_empty(){
+            if let Err(error)=&result{
+                mobile_history::github(Path::new(&root),&chat_id,&turn,"rejected",&serde_json::Value::Null,&mobile_history::publication_error(error))?;
             }
         }
         mobile_tools::diagnostic(Path::new(&root), if result.is_ok() { "github_account_ok" } else { "github_account_error" }, 0);
@@ -279,6 +301,7 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_recordChatOutcome(
             return mobile_history::cancel_turn(Path::new(&root),&chat,&turn);
         }
         if !matches!(state.as_str(),"cancelled"|"rejected"|"uncertain"){return Err("Invalid outcome".into());}
+        let _guard=GITHUB_PUBLICATION_LOCK.try_lock().map_err(|_|"github_publication_busy")?;
         mobile_history::github(Path::new(&root),&chat,&turn,&state,&serde_json::Value::Null,&serde_json::Value::Null)
     })();
     let value=if result.is_ok(){"OK"}else{"ERR"};
@@ -615,7 +638,6 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_chat(
             mobile_history::activity(root_path,&chat_id,&turn,if partial{"partial"}else if proposal.is_some(){"prepared"}else{"completed"},started.elapsed().as_secs(),calls,&steps)?;
             if proposal.is_some(){chat_progress(&mut env,&progress,"prepared","");}
             if let Some(plan) = proposal {
-                mobile_history::github(root_path,&chat_id,&turn,"pending",&plan,&serde_json::Value::Null)?;
                 return Ok(format!("OK_PLAN\n{}", serde_json::json!({"text":text,"plan":plan})));
             }
             Ok(format!("OK\n{text}"))

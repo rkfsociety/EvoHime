@@ -14,7 +14,8 @@ final class GithubPicker {
     }
     static String error(String response,String fallback){
         if(response==null||!response.startsWith("ERR\n"))return fallback;
-        switch(response.substring(4)){
+        String code=response.substring(4).split(":",2)[0];
+        switch(code){
             case "github_auth_failed":return "Войдите в GitHub повторно";
             case "github_project_binding_required":return "Подключите репозиторий к текущему проекту перед публикацией";
             case "github_project_target_mismatch":return "Репозиторий или ветка не совпадают с привязкой проекта";
@@ -25,6 +26,9 @@ final class GithubPicker {
             case "github_unsupported_file_type":return "Этот тип файла нельзя безопасно проверить";
             case "github_tree_truncated":return "Не удалось получить полное дерево файлов. Публикация отменена.";
             case "github_not_found":return "Репозиторий или ветка недоступны";
+            case "github_workflow_permission":return "Нет права изменять GitHub Actions. Войдите заново с разрешением workflow или используйте токен с правом Workflows: write.";
+            case "github_no_saved_plan":return "Сохранённый план недоступен или уже закрыт.";
+            case "github_publication_busy":return "Публикация уже выполняется.";
             case "github_permission_or_rate_limit":return "GitHub отклонил запрос: проверьте права или лимит";
             case "github_rate_limit":return "Лимит GitHub исчерпан. Повторите позже";
             case "github_conflict_or_validation":return "GitHub не принял запрос: проверьте репозиторий и ветку";

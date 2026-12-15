@@ -174,8 +174,11 @@ pub(super) async fn complete(
             result.content.push_str("\n\nИзменения не опубликованы: подготовка плана завершилась ошибкой.");
         }
         progress("partial","");
-    }else if host.proposal.is_some(){
-        // Do not leave an older checkpoint eligible for later replay.
+    }else if let Some(plan)=host.proposal.as_ref(){
+        // Persist the complete ready plan before clearing the unfinished checkpoint.
+        // Publication recovery is turn-scoped and never reuses a previous grant.
+        super::mobile_history::save_ready_plan(root,chat,turn,plan,&original_prompt)?;
+        super::mobile_history::github(root,chat,turn,"pending",plan,&json!({"recoverable":true}))?;
         super::mobile_history::clear_plan(root,chat,turn)?;
     }
     Ok((result,host.proposal))

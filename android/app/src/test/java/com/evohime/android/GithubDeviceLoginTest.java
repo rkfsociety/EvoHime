@@ -2,6 +2,9 @@ package com.evohime.android;
 import org.junit.Test;
 import static org.junit.Assert.*;
 public class GithubDeviceLoginTest {
+    @Test public void oauthRequestsWorkflowScope(){
+        assertEquals("repo workflow",GithubDeviceLogin.OAUTH_SCOPES);
+    }
     @Test public void configurationRejectsMissingOrInjectedClientId(){
         assertFalse(GithubDeviceLogin.configured(""));
         assertFalse(GithubDeviceLogin.configured("abc\";evil"));

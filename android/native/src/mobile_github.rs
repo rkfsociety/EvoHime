@@ -91,11 +91,13 @@ async fn request(token:&str, method:Method, url:Url, body:Option<Value>, raw:boo
     if let Some(value)=body{req=req.json(&value);}
     let res=req.send().await.map_err(|_| "github_network_error")?;
     if !res.remote_addr().is_some_and(|a|matches!(a.ip(),IpAddr::V4(ip) if net::public_ipv4(ip))){return Err("github_peer_denied");}
-    match res.status().as_u16(){
-        200..=299=>{},401=>return Err("github_auth_failed"),403=>return Err("github_permission_or_rate_limit"),
-        404=>return Err("github_not_found"),409|422=>return Err("github_conflict_or_validation"),429=>return Err("github_rate_limit"),
-        _=>return Err("github_http_error")
-    }
+    let status=res.status().as_u16();
+    let rate_limited=res.headers().get("x-ratelimit-remaining").is_some_and(|v|v.as_bytes()==b"0")
+        ||res.headers().contains_key("retry-after");
+    if status==401{return Err("github_auth_failed");}
+    if status==404{return Err("github_not_found");}
+    if status==429||(status==403&&rate_limited){return Err("github_rate_limit");}
+    if !matches!(status,200..=299|403|409|422){return Err("github_http_error");}
     if res.content_length().is_some_and(|n|n>LIMIT as u64){return Err("github_response_too_large");}
     let mut bytes=Vec::new();let mut stream=res.bytes_stream();
     while let Some(chunk)=stream.next().await{
@@ -103,7 +105,24 @@ async fn request(token:&str, method:Method, url:Url, body:Option<Value>, raw:boo
         if bytes.len().saturating_add(chunk.len())>LIMIT{return Err("github_response_too_large");}
         bytes.extend_from_slice(&chunk);
     }
+    if !matches!(status,200..=299){
+        return Err(github_rejection(status,&bytes));
+    }
     String::from_utf8(bytes).map_err(|_|"github_non_text")
+}
+// Classify only known signals; never persist GitHub's raw response or credentials.
+fn github_rejection(status:u16,body:&[u8])->&'static str{
+    if let Ok(value)=serde_json::from_slice::<Value>(body){
+        let denied=|message:&str|{
+            let message=message.to_ascii_lowercase();
+            message.contains("workflow")&&(message.contains("scope")||message.contains("permission")||message.contains("refusing to allow"))
+        };
+        if value["message"].as_str().is_some_and(denied)
+            ||value["errors"].as_array().is_some_and(|errors|errors.iter().any(|e|e.as_str().or_else(||e["message"].as_str()).is_some_and(denied))){
+            return "github_workflow_permission";
+        }
+    }
+    if status==403{"github_permission_or_rate_limit"}else{"github_conflict_or_validation"}
 }
 async fn get(account:&Account,url:Url)->Result<Value,&'static str>{
     let text=request(&account.token,Method::GET,url,None,false).await?;
@@ -460,6 +479,15 @@ pub(super) async fn restore_plan(account:&Account,raw:&str)->Result<Value,String
     plan["ready"]=json!(false);
     Ok(plan)
 }
+// Recovery is read-only and requires the original account and project binding.
+pub(super) async fn recover_ready(account:&Account,raw:&str)->Result<String,String>{
+    let (selected,value)=bound_plan(account,raw)?;
+    if value["ready"]!=true{return Err("github_plan_not_finalized".into());}
+    let user=identity(&selected.token).await?;
+    if user["id"]!=selected.id||user["login"]!=selected.login{return Err("github_account_changed".into());}
+    let _=workspace_edit("workspace.remote_plan",value.clone()).await?;
+    Ok(value.to_string())
+}
 async fn approved_target(account:&Account,raw:&str)->Result<(Account,Value),String>{
     let (selected,value)=bound_plan(account,raw)?;
     if value["ready"]!=true{return Err("github_plan_not_finalized".into());}
@@ -752,6 +780,12 @@ pub(super) async fn publish(account:&Account,raw:&str)->Result<String,String>{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn workflow_permission_errors_are_distinguished(){
+        assert_eq!(github_rejection(403,br#"{"message":"refusing to allow an OAuth App to create workflow without workflow scope"}"#),"github_workflow_permission");
+        assert_eq!(github_rejection(422,br#"{"message":"Reference update failed","errors":[{"message":"workflow permission required"}]}"#),"github_workflow_permission");
+        assert_eq!(github_rejection(403,br#"{"message":"denied"}"#),"github_permission_or_rate_limit");
+        assert_eq!(github_rejection(422,b"invalid"),"github_conflict_or_validation");
+    }
     #[test]fn staged_projection_reads_unpublished_files_and_paginates(){
         let plan=json!({"base_sha":"a".repeat(40),"ready":false,"files":(0..23).map(|i|json!({"path":format!("f{i}.js"),"content":"aé\n猫"})).collect::<Vec<_>>()});
         assert_eq!(staged_projection(Some(&plan),&json!({})).unwrap()["next_offset"],20);

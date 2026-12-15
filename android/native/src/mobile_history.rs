@@ -7,6 +7,7 @@ const ACTIVITY: &str = "android_turn_activity";
 const GITHUB: &str = "android_github_outcome";
 const PLAN_CHECKPOINT: &str = "android_github_checkpoint";
 const PLAN_PART: &str = "android_github_checkpoint_part";
+const READY_PLAN: &str = "android_github_ready_plan";
 const CHECKPOINT_CHUNK: usize = 8192; // JSON escaping can expand a byte up to sixfold.
 const MAX_CHECKPOINT: usize = evohime_tools_workspace::remote_edit::MAX_PLAN_JSON + 128 * 1024;
 const MAX_CHECKPOINT_PARTS: usize = MAX_CHECKPOINT / (CHECKPOINT_CHUNK - 4) + 1;
@@ -35,6 +36,13 @@ pub(super) fn record(root: &Path, chat: &str, turn: &str, kind: &str, value: &Va
 }
 
 pub(super) fn save_plan(root:&Path,chat:&str,turn:&str,plan:&Value,prompt:&str)->Result<(),String>{
+    save_checkpoint(root,chat,turn,plan,prompt,PLAN_CHECKPOINT)
+}
+pub(super) fn save_ready_plan(root:&Path,chat:&str,turn:&str,plan:&Value,prompt:&str)->Result<(),String>{
+    if plan["ready"]!=true{return Err("github_plan_not_finalized".into());}
+    save_checkpoint(root,chat,turn,plan,prompt,READY_PLAN)
+}
+fn save_checkpoint(root:&Path,chat:&str,turn:&str,plan:&Value,prompt:&str,kind:&str)->Result<(),String>{
     if !super::valid_chat_id(chat)||turn.is_empty()||prompt.trim().is_empty()||prompt.len()>16000{
         return Err("Invalid checkpoint".into());
     }
@@ -67,7 +75,7 @@ pub(super) fn save_plan(root:&Path,chat:&str,turn:&str,plan:&Value,prompt:&str)-
         count+=1;
         offset=end;
     }
-    write(PLAN_CHECKPOINT,json!({"parts":count,"bytes":encoded.len()}))?;
+    write(kind,json!({"parts":count,"bytes":encoded.len()}))?;
     tx.commit().map_err(|_|"Checkpoint storage failed".to_owned())
 }
 pub(super) fn clear_plan(root:&Path,chat:&str,turn:&str)->Result<(),String>{
@@ -75,14 +83,35 @@ pub(super) fn clear_plan(root:&Path,chat:&str,turn:&str)->Result<(),String>{
 }
 // Only an explicit resume request reads this private journal entry.
 pub(super) fn load_plan(root:&Path,chat:&str)->Result<Option<(Value,String)>,String>{
+    load_checkpoint(root,chat,PLAN_CHECKPOINT,None)
+}
+pub(super) fn load_ready_plan(root:&Path,chat:&str,turn:&str)->Result<Value,String>{
+    if !super::valid_chat_id(chat)||turn.is_empty(){return Err("github_no_saved_plan".into());}
+    let bytes:Vec<u8>={
+        let db=LocalDatabase::open(root.join("evohime.db")).map_err(|_|"Storage unavailable")?;
+        let conn=db.connection();
+        let mut stmt=conn.prepare("SELECT e.authoritative_payload FROM conversation_log_events e JOIN conversation_log_metadata m ON m.conversation_id=e.conversation_id WHERE e.conversation_id=?1 AND m.workspace_id='android-local' AND e.kind=?2 AND e.turn_id=?3 ORDER BY e.sequence DESC LIMIT 1").map_err(|_|"Outcome lookup failed")?;
+        let mut rows=stmt.query((chat,GITHUB,turn)).map_err(|_|"Outcome lookup failed")?;
+        let row=rows.next().map_err(|_|"Outcome lookup failed")?.ok_or("github_no_saved_plan")?;
+        row.get(0).map_err(|_|"Invalid outcome")?
+    };
+    let outcome:Value=serde_json::from_slice(&bytes).map_err(|_|"Invalid outcome")?;
+    if !matches!(outcome["state"].as_str(),Some("pending"|"publishing"|"uncertain"|"rejected")){
+        return Err("github_no_saved_plan".into());
+    }
+    let (plan,_)=load_checkpoint(root,chat,READY_PLAN,Some(turn))?.ok_or("github_no_saved_plan")?;
+    if plan["ready"]!=true{return Err("github_plan_not_finalized".into());}
+    Ok(plan)
+}
+fn load_checkpoint(root:&Path,chat:&str,kind:&str,turn:Option<&str>)->Result<Option<(Value,String)>,String>{
     if !super::valid_chat_id(chat){return Err("Invalid chat ID".into());}
     let db=LocalDatabase::open(root.join("evohime.db")).map_err(|_|"Storage unavailable")?;
     let tx=db.connection().unchecked_transaction().map_err(|_|"Storage unavailable")?;
     let latest:Option<(i64,Vec<u8>)>={
         let mut stmt=tx.prepare(
-            "SELECT e.sequence,e.authoritative_payload FROM conversation_log_events e JOIN conversation_log_metadata m ON m.conversation_id=e.conversation_id WHERE e.conversation_id=?1 AND m.workspace_id='android-local' AND e.kind=?2 ORDER BY e.sequence DESC LIMIT 1"
+            "SELECT e.sequence,e.authoritative_payload FROM conversation_log_events e JOIN conversation_log_metadata m ON m.conversation_id=e.conversation_id WHERE e.conversation_id=?1 AND m.workspace_id='android-local' AND e.kind=?2 AND (?3 IS NULL OR e.turn_id=?3) ORDER BY e.sequence DESC LIMIT 1"
         ).map_err(|_|"Checkpoint lookup failed")?;
-        let mut rows=stmt.query([chat,PLAN_CHECKPOINT]).map_err(|_|"Checkpoint lookup failed")?;
+        let mut rows=stmt.query((chat,kind,turn)).map_err(|_|"Checkpoint lookup failed")?;
         match rows.next().map_err(|_|"Checkpoint lookup failed")?{
             Some(row)=>Some((row.get(0).map_err(|_|"Invalid checkpoint sequence")?,row.get(1).map_err(|_|"Invalid checkpoint payload")?)),
             None=>None,
@@ -138,12 +167,27 @@ pub(super) fn github(root: &Path, chat: &str, turn: &str, state: &str, plan: &Va
     for key in ["repository","branch"] {
         if let Some(text)=plan[key].as_str() { value[key]=json!(text.chars().take(256).collect::<String>()); }
     }
+    if state=="pending"&&result["recoverable"]==true{value["recoverable"]=json!(true);value["error"]=Value::Null;}
+    if let Some(error)=result["error"].as_str().filter(|s|safe_error(s)){
+        value["error"]=json!(error);
+    }
     if state=="published" {
+        value["recoverable"]=json!(false);
+        value["error"]=Value::Null;
         for key in ["sha","url"] {
             if let Some(text)=result[key].as_str() { value[key]=json!(text.chars().take(1024).collect::<String>()); }
         }
     }
+    if state=="cancelled"{value["recoverable"]=json!(false);}
     record(root,chat,turn,GITHUB,&value)
+}
+fn safe_error(error:&str)->bool{
+    let (code,sha)=error.split_once(':').map_or((error,None),|(code,sha)|(code,Some(sha)));
+    code.starts_with("github_")&&code.len()<=100&&code.bytes().all(|b|b.is_ascii_lowercase()||b==b'_')
+        &&sha.is_none_or(|s|s.len()==40&&s.bytes().all(|b|b.is_ascii_hexdigit()))
+}
+pub(super) fn publication_error(error:&str)->Value{
+    json!({"error":if safe_error(error){error}else{"github_internal_error"}})
 }
 
 pub(super) fn rows(root: &Path, chat: &str, all: bool) -> Result<Vec<Value>, String> {
@@ -226,14 +270,16 @@ pub(super) fn outcome_text(data: &Value) -> String {
     let state=match data["state"].as_str().unwrap_or("") {
         "published"=>"Commit и push выполнены",
         "cancelled"=>"Публикация отменена",
-        "pending"=>"Предложение не опубликовано; после перезапуска требуется подготовить его заново",
+        "pending"=>"Предложение не опубликовано",
         "publishing"|"uncertain"=>"Результат публикации не подтверждён; проверьте ветку",
         _=>"Публикация заблокирована или не выполнена",
     };
     let repository=data["repository"].as_str().unwrap_or("");
     let branch=data["branch"].as_str().unwrap_or("");
     let url=data["url"].as_str().unwrap_or("");
-    format!("{repository} / {branch}\n{state}\n{url}").trim().to_owned()
+    let error=data["error"].as_str().unwrap_or("");
+    let recovery=if data["recoverable"]==true{"Сохранённый план доступен для повторной проверки и публикации."}else{""};
+    format!("{repository} / {branch}\n{state}\n{url}\n{error}\n{recovery}").trim().to_owned()
 }
 
 pub(super) fn model_outcomes(root: &Path, chat: &str) -> Result<String,String> {
@@ -287,6 +333,17 @@ mod tests {
         assert_eq!(rows(root.path(),chat,true).unwrap().len(),4);
         clear_plan(root.path(),chat,"turn-1").unwrap();
         assert!(load_plan(root.path(),chat).unwrap().is_none());
+        let ready=json!({"ready":true,"files":[{"path":"ci.yml","content":"x".repeat(90000)}]});
+        save_ready_plan(root.path(),chat,"turn-1",&ready,"audit").unwrap();
+        github(root.path(),chat,"turn-1","pending",&plan,&json!({"recoverable":true})).unwrap();
+        assert_eq!(load_ready_plan(root.path(),chat,"turn-1").unwrap(),ready);
+        assert!(load_ready_plan(root.path(),other,"turn-1").is_err());
+        github(root.path(),chat,"turn-1","uncertain",&plan,&publication_error("github_workflow_permission")).unwrap();
+        assert_eq!(load_ready_plan(root.path(),chat,"turn-1").unwrap(),ready);
+        assert!(outcome_text(&rows(root.path(),chat,true).unwrap()[3]["data"]).contains("github_workflow_permission"));
+        assert!(publication_error("secret token")["error"]=="github_internal_error");
+        github(root.path(),chat,"turn-1","cancelled",&plan,&Value::Null).unwrap();
+        assert!(load_ready_plan(root.path(),chat,"turn-1").is_err());
         cancel_turn(root.path(),chat,"turn-1").unwrap();
         let cancelled=rows(root.path(),chat,true).unwrap();
         assert_eq!(cancelled[1]["data"]["state"],"cancelled");

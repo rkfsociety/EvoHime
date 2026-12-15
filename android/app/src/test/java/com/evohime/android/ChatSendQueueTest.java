@@ -5,6 +5,14 @@ import static org.junit.Assert.*;
 
 public class ChatSendQueueTest {
     private ChatSendQueue.Item item(String chat,String text){return new ChatSendQueue.Item(chat,RouterProvider.LITEROUTER,"model",text,ChatEffort.AUTO);}
+    @Test public void recoveryUsesOriginalTurnWithoutAutomaticGrant(){
+        ChatSendQueue.Item a=ChatSendQueue.Item.recovery("chat","turn","session","owner/repo","main",42);
+        assertEquals("turn",a.turnId);assertEquals("chat",a.chatId);
+        assertEquals("owner/repo",a.githubRepository);assertEquals("main",a.githubBranch);
+        assertEquals(42L,a.githubAccountId);assertEquals(0L,a.accessGrant);
+        ChatWorkMode.Session mode=new ChatWorkMode.Session();mode.select(ChatWorkMode.FULL);
+        assertFalse(mode.allowsAutomaticPublish(a.accessGrant,a.githubRepository,a.githubBranch,a.githubRepository,a.githubBranch));
+    }
     @Test public void acceptsDuringActiveTurnAndPreservesOrder(){
         ChatSendQueue q=new ChatSendQueue();
         ChatSendQueue.Item a=item("chat","first"),b=item("chat","second");

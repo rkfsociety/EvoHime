@@ -11,6 +11,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 /** Bounded OAuth device grant with fixed GitHub HTTPS endpoints. */
 final class GithubDeviceLogin {
     static final String VERIFY_URL="https://github.com/login/device";
+    static final String OAUTH_SCOPES="repo workflow";
     private static final String GRANT="urn:ietf:params:oauth:grant-type:device_code";
     private static final int LIMIT=32768;
     private final String clientId;
@@ -60,8 +61,9 @@ final class GithubDeviceLogin {
     }
     Tokens login(CodeListener listener) throws Exception {
         if(!configured(clientId))throw new IOException("github_oauth_not_configured");
-        // OAuth App scopes for repo access. GitHub App permissions are configured at registration.
-        JSONObject start=post("/login/device/code","client_id="+encode(clientId)+"&scope=repo");
+        // OAuth Apps need workflow scope to create/update Actions files.
+        // GitHub App permissions are still configured at registration.
+        JSONObject start=post("/login/device/code","client_id="+encode(clientId)+"&scope="+encode(OAUTH_SCOPES));
         if(start.has("error"))throw oauthError(start.optString("error"));
         String device=start.getString("device_code"),code=start.getString("user_code");
         if(device.isEmpty()||device.length()>1024||!validCode(code)||!VERIFY_URL.equals(start.getString("verification_uri")))

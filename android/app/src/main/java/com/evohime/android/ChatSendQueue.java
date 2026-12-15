@@ -7,7 +7,7 @@ import java.util.UUID;
 final class ChatSendQueue {
     static final int LIMIT=20;
     static final class Item {
-        final String chatId,model,prompt,turnId=UUID.randomUUID().toString();
+        final String chatId,model,prompt,turnId;
         final RouterProvider provider;
         final ChatEffort effort;
         final boolean useMemory,useTools,useNetwork;
@@ -37,6 +37,13 @@ final class ChatSendQueue {
             this(chatId,provider,model,prompt,effort,useMemory,useTools,useNetwork,githubSession,repository,branch,accountId,accessGrant,2);
         }
         Item(String chatId,RouterProvider provider,String model,String prompt,ChatEffort effort,boolean useMemory,boolean useTools,boolean useNetwork,String githubSession,String repository,String branch,long accountId,long accessGrant,int budgetProfile){
+            this(chatId,provider,model,prompt,effort,useMemory,useTools,useNetwork,githubSession,repository,branch,accountId,accessGrant,budgetProfile,UUID.randomUUID().toString());
+        }
+        static Item recovery(String chat,String turn,String session,String repo,String branch,long accountId){
+            return new Item(chat,RouterProvider.LITEROUTER,"","",ChatEffort.AUTO,false,false,false,session,repo,branch,accountId,0,2,turn);
+        }
+        private Item(String chatId,RouterProvider provider,String model,String prompt,ChatEffort effort,boolean useMemory,boolean useTools,boolean useNetwork,String githubSession,String repository,String branch,long accountId,long accessGrant,int budgetProfile,String turnId){
+            this.turnId=turnId;
             this.budgetProfile=budgetProfile;
             this.accessGrant=accessGrant;this.chatId=chatId;this.provider=provider;this.model=model;this.prompt=prompt;this.effort=effort;this.useMemory=useMemory;this.useTools=useTools;this.useNetwork=useNetwork;this.githubSession=githubSession;this.githubRepository=repository;this.githubBranch=branch;this.githubAccountId=accountId;
         }

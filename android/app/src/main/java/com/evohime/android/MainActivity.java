@@ -1062,7 +1062,7 @@ public final class MainActivity extends Activity {
                     for(int i=0;i<rows.length();i++){
                         JSONObject item=rows.getJSONObject(i);
                         if("activity".equals(item.optString("role"))){restoreActivity(item.getJSONObject("data"));continue;}
-                        if("github".equals(item.optString("role"))){restoreGithubOutcome(item.getJSONObject("data"));continue;}
+                        if("github".equals(item.optString("role"))){restoreGithubOutcome(item.getJSONObject("data"),item.optString("turn"));continue;}
                         Object body=item.opt("content");
                         if(body instanceof String&&!((String)body).isEmpty()){
                             boolean user=item.optString("role").equalsIgnoreCase("user");
@@ -1103,7 +1103,7 @@ public final class MainActivity extends Activity {
             messages.addView(recoverAction);
         }
     }
-    private void restoreGithubOutcome(JSONObject data){
+    private void restoreGithubOutcome(JSONObject data,String turn){
         LinearLayout card=vertical();card.setPadding(dp(14),dp(12),dp(14),dp(12));card.setBackground(glass());
         card.addView(heading("Изменения GitHub",18));
         card.addView(label(data.optString("repository")+" / "+data.optString("branch"),14,0xffd5e0f5));
@@ -1111,13 +1111,54 @@ public final class MainActivity extends Activity {
         switch(state){
             case "published":notice="GitHub: commit и push выполнены";break;
             case "cancelled":notice="Публикация отменена";break;
-            case "pending":notice="Предложение не опубликовано. Подготовьте его заново.";break;
+            case "pending":notice="Предложение не опубликовано.";break;
             case "publishing":case "uncertain":notice="Результат не подтверждён. Проверьте ветку перед повтором.";break;
             default:notice="Публикация заблокирована или не выполнена";
         }
+        String error=data.optString("error","");
+        if(!error.isEmpty()&&!error.equals("null"))notice+="\n"+GithubPicker.error("ERR\n"+error,error)+"\n"+error;
         TextView status=label(notice,14,state.equals("published")?0xff80dfb4:0xffe6edff);card.addView(status);
+        if(data.optBoolean("recoverable")&&!state.equals("published")&&!state.equals("cancelled")){
+            addGithubRetry(card,catalog.chatId(),turn);
+        }
         String url=data.optString("url");if(state.equals("published")&&!url.isEmpty()){TextView link=label(url,13,0xff80dfb4);link.setTextIsSelectable(true);card.addView(link);}
         LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.topMargin=dp(8);messages.addView(card,lp);
+    }
+    private void addGithubRetry(LinearLayout card,String chat,String turn){
+        if(turn.isEmpty())return;
+        Button retry=action("Проверить и повторить публикацию");card.addView(retry);
+        retry.setOnClickListener(v->retryGithub(chat,turn,card));
+    }
+    private void retryGithub(String chat,String turn,View anchor){
+        if(!historyReady||githubReview||githubAccountBusy||!sendQueue.isEmpty()||!chat.equals(catalog.chatId()))return;
+        if(githubSession.isEmpty()||!getPreferences(0).getBoolean("use_github_account",false)){
+            Toast.makeText(this,"Подключите прежний аккаунт GitHub и включите доступ в настройках.",Toast.LENGTH_LONG).show();return;
+        }
+        ChatCatalog.Item project=catalog.activeProject();
+        // Reopening never carries an automatic publication grant, even in Full mode.
+        ChatSendQueue.Item item=ChatSendQueue.Item.recovery(chat,turn,githubSession,project.repository,project.branch,project.githubAccountId);
+        setGithubBusy(true);setChatBusy(true);
+        new Thread(()->{
+            String result;
+            try{
+                GithubAccount account=GithubAccount.require(this,item.githubSession);
+                result=NativeBridge.githubAccountRequestWithTurn(getFilesDir().getAbsolutePath(),"recover_plan",account.token,scopeForTurn(account,item),"",chat,turn);
+            }catch(GithubDeviceLogin.ReauthRequired e){result="ERR\ngithub_auth_failed";}
+            catch(Exception|LinkageError e){result=null;}
+            final String response=result;
+            runOnUiThread(()->{
+                setGithubBusy(false);if(isDestroyed())return;setChatBusy(false);
+                if(!chat.equals(catalog.chatId())||!item.githubSession.equals(githubSession))return;
+                try{
+                    if(response==null||!response.startsWith("OK\n"))throw new IllegalStateException();
+                    JSONObject restored=new JSONObject(response.substring(3));
+                    View oldCard=anchor;
+                    while(oldCard.getParent() instanceof View&&oldCard.getParent()!=messages)oldCard=(View)oldCard.getParent();
+                    if(oldCard.getParent()==messages)messages.removeView(oldCard);
+                    reviewGithub(item,restored,null);
+                }catch(Exception e){Toast.makeText(this,GithubPicker.error(response,"Не удалось восстановить сохранённый план."),Toast.LENGTH_LONG).show();}
+            });
+        }).start();
     }
     private boolean saveChatOutcome(ChatSendQueue.Item item,String state){
         try{return "OK".equals(NativeBridge.recordChatOutcome(getFilesDir().getAbsolutePath(),item.chatId,item.turnId,state));}
@@ -1662,7 +1703,7 @@ public final class MainActivity extends Activity {
         LinearLayout content=vertical();content.setPadding(dp(20),dp(12),dp(20),dp(8));
         content.addView(label("Одноразовый код GitHub",14,0xffa5b4cf));
         TextView value=heading(code,28);value.setTextIsSelectable(true);content.addView(value);
-        content.addView(label("Подтвердите вход в браузере, затем вернитесь в Еву. Запрашивается доступ к репозиториям аккаунта.",13,0xffe6edff));
+        content.addView(label("Подтвердите вход в браузере, затем вернитесь в Еву. Запрашивается доступ к репозиториям и изменению файлов GitHub Actions.",13,0xffe6edff));
         Button open=action("Открыть GitHub");content.addView(open);stylePrimaryButton(open);
         open.setOnClickListener(v->{
             android.content.ClipboardManager clipboard=(android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE);
@@ -1922,7 +1963,7 @@ public final class MainActivity extends Activity {
             try{
                 if(!getPreferences(0).getBoolean("use_github_account",false))throw new IllegalStateException();
                 GithubAccount account=GithubAccount.require(this,item.githubSession);
-                result=NativeBridge.githubAccountRequest(getFilesDir().getAbsolutePath(),"preview",account.token,scopeForTurn(account,item),approved);
+                result=NativeBridge.githubAccountRequestWithTurn(getFilesDir().getAbsolutePath(),"preview",account.token,scopeForTurn(account,item),approved,item.chatId,item.turnId);
             }catch(GithubDeviceLogin.ReauthRequired e){result="ERR\ngithub_auth_failed";}
             catch(Exception|LinkageError e){result=null;}
             final String response=result;
@@ -2057,7 +2098,7 @@ public final class MainActivity extends Activity {
             String message="GitHub: результат не подтверждён. Проверьте ветку перед повтором.";
             if(response!=null&&response.startsWith("OK\n")){
                 try{JSONObject value=new JSONObject(response.substring(3));message="GitHub: commit и push выполнены\n"+value.getString("url");}catch(JSONException ignored){}
-            }else if(response!=null&&response.startsWith("ERR\n"))message="GitHub: "+response.substring(4)+"\nПроверьте ветку перед повтором.";
+            }else if(response!=null&&response.startsWith("ERR\n"))message="GitHub: "+GithubPicker.error(response,response.substring(4))+"\n"+response.substring(4)+"\nПроверьте ветку перед повтором.";
             final String notice=message;
             try{
                 GithubAccount.requireSession(this,item.githubSession);
@@ -2075,12 +2116,15 @@ public final class MainActivity extends Activity {
             boolean saved=saveChatOutcome(githubReviewItem,message.startsWith("Отменено")?"cancelled":"rejected");
             if(!saved)message+="\nНе удалось сохранить статус.";
         }
+        ChatSendQueue.Item finishedItem=githubReviewItem;
+        boolean retryable=!message.startsWith("Отменено")&&!message.startsWith("GitHub: commit и push выполнены");
         githubReviewItem=null;githubReview=false;githubPublishing=false;
         if(!isDestroyed()){
             if(githubReviewState!=null){
                 githubReviewState.setText(message);githubReviewState.setTextIsSelectable(true);
                 githubReviewState.setTextColor(message.startsWith("GitHub: commit и push выполнены")?0xff80dfb4:0xffe6edff);
                 githubReviewBody.removeAllViews();
+                if(retryable&&finishedItem!=null)addGithubRetry(githubReviewBody,finishedItem.chatId,finishedItem.turnId);
             }
             githubReviewCard=null;githubReviewState=null;githubReviewBody=null;
             startNextMessage();
