@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="color-scheme" content="dark" />
+  <title>Hello, Eva!</title>
+  <style>
+    :root {
+      --bg: #05070c;
+      --card: rgba(22, 28, 45, 0.55);
+      --border: rgba(140, 165, 255, 0.18);
+      --text: #eaeefb;
+      --accent: #7aa2ff;
+      --accent-2: #b98cff;
+    }
+
+    *,
+    *::before,
+    *::after {
+      box-sizing: border-box;
+    }
+
+    html,
+    body {
+      height: 100%;
+    }
+
+    body {
+      margin: 0;
+      display: grid;
+      place-items: center;
+      padding: 24px;
+      font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system,
+        "Helvetica Neue", Arial, sans-serif;
+      color: var(--text);
+      background:
+        radial-gradient(60rem 60rem at 15% 10%, #1a2444 0%, transparent 60%),
+        radial-gradient(50rem 50rem at 85% 90%, #2a1b3d 0%, transparent 55%),
+        var(--bg);
+      overflow: hidden;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    /* Плавающие световые пятна на фоне */
+    body::before,
+    body::after {
+      content: "";
+      position: fixed;
+      z-index: 0;
+      width: 42vmax;
+      height: 42vmax;
+      border-radius: 50%;
+      filter: blur(90px);
+      opacity: 0.45;
+      pointer-events: none;
+      animation: float 18s ease-in-out infinite alternate;
+    }
+
+    body::before {
+      top: -12vmax;
+      left: -10vmax;
+      background: radial-gradient(circle, rgba(122, 162, 255, 0.55), transparent 70%);
+    }
+
+    body::after {
+      right: -12vmax;
+      bottom: -14vmax;
+      background: radial-gradient(circle, rgba(185, 140, 255, 0.45), transparent 70%);
+      animation-delay: -9s;
+    }
+
+    main {
+      position: relative;
+      z-index: 1;
+      padding: clamp(2rem, 6vw, 4.5rem) clamp(2rem, 8vw, 6rem);
+      border: 1px solid var(--border);
+      border-radius: 24px;
+      background: var(--card);
+      backdrop-filter: blur(18px) saturate(140%);
+      -webkit-backdrop-filter: blur(18px) saturate(140%);
+      box-shadow:
+        0 30px 80px -30px rgba(0, 0, 0, 0.9),
+        inset 0 1px 0 rgba(255, 255, 255, 0.06);
+      text-align: center;
+      animation: rise 0.9s cubic-bezier(0.22, 1, 0.36, 1) both;
+    }
+
+    h1 {
+      margin: 0;
+      color: var(--text);
+      font-size: clamp(2.2rem, 7vw, 4.5rem);
+      font-weight: 700;
+      line-height: 1.1;
+      letter-spacing: -0.02em;
+      text-wrap: balance;
+    }
+
+    /* Градиентный текст только там, где поддерживается background-clip */
+    @supports (background-clip: text) or (-webkit-background-clip: text) {
+      h1 {
+        background: linear-gradient(100deg, #ffffff 0%, var(--accent) 45%, var(--accent-2) 100%);
+        -webkit-background-clip: text;
+        background-clip: text;
+        color: transparent;
+      }
+    }
+
+    @keyframes rise {
+      from {
+        opacity: 0;
+        transform: translateY(18px) scale(0.98);
+      }
+      to {
+        opacity: 1;
+        transform: none;
+      }
+    }
+
+    @keyframes float {
+      from {
+        transform: translate3d(0, 0, 0) scale(1);
+      }
+      to {
+        transform: translate3d(4vmax, 3vmax, 0) scale(1.12);
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      body::before,
+      body::after,
+      main {
+        animation: none;
+      }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Hello, Eva!</h1>
+  </main>
+</body>
+</html>
