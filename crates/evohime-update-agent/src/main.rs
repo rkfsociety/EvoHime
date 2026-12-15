@@ -569,12 +569,16 @@ fn data_directory(install_dir: &Path) -> PathBuf {
 
 fn read_compatible_manifest(
     client: &UpdaterHttpClient,
-    releases: &[Release],
+    repository: &str,
 ) -> Result<CompatibleManifest, String> {
-    let release = releases
-        .iter()
-        .find(|release| release.tag_name == "compatibility")
-        .ok_or_else(|| "updater: release совместимого комплекта отсутствует".to_owned())?;
+    let release: Release = get_json(
+        client,
+        &format!("https://api.github.com/repos/{repository}/releases/tags/compatibility"),
+        "release совместимого комплекта",
+    )?;
+    if release.tag_name != "compatibility" {
+        return Err("updater: неверный tag совместимого комплекта".to_owned());
+    }
     let asset = release
         .assets
         .iter()
@@ -744,6 +748,38 @@ fn updater_first_if_required(
         })
 }
 
+fn compatible_update_modules(
+    installed: &InstalledManifest,
+    compatibility: &CompatibleManifest,
+) -> Result<Vec<String>, String> {
+    let available = compatibility
+        .components
+        .iter()
+        .map(|component| ModuleRecord {
+            id: component.id.clone(),
+            version: component.version.clone(),
+            dependencies: component.dependencies.clone(),
+        })
+        .collect::<Vec<_>>();
+    let mut plan = select_outdated(installed, &available)?.modules;
+    let installed_updater = installed
+        .components
+        .iter()
+        .find(|component| component.id == "updater")
+        .map_or("0.0.0", |component| component.version.as_str());
+    if compatibility.updater.update_first
+        && compare_semver(installed_updater, &compatibility.updater.minimum_version).is_lt()
+    {
+        plan.retain(|module| module == "updater");
+        if plan.is_empty() {
+            return Err(
+                "updater: compatible set не содержит доступного обновления updater".to_owned(),
+            );
+        }
+    }
+    Ok(plan)
+}
+
 fn remote_updates(data_dir: &Path, install_dir: &Path) -> Result<Vec<UpdateCandidate>, String> {
     let config = read_update_config(&data_dir.join("update.json"))?;
     let repository = config
@@ -756,11 +792,6 @@ fn remote_updates(data_dir: &Path, install_dir: &Path) -> Result<Vec<UpdateCandi
     };
     let repository = repository.trim_end_matches('/');
     let client = updater_http_client(resolve_github_token(&config))?;
-    let releases: Vec<Release> = get_json(
-        &client,
-        &format!("https://api.github.com/repos/{repository}/releases?per_page=100"),
-        "список GitHub Release",
-    )?;
     let installed_manifest = read_installed_module_manifest(install_dir)?;
     let mut installed_manifest = installed_manifest;
     if let Some(runtime) = read_runtime_version(data_dir)? {
@@ -771,7 +802,7 @@ fn remote_updates(data_dir: &Path, install_dir: &Path) -> Result<Vec<UpdateCandi
         .iter()
         .map(|item| (item.id.as_str(), item.version.as_str()))
         .collect::<std::collections::HashMap<_, _>>();
-    let compatibility = read_compatible_manifest(&client, &releases)?;
+    let compatibility = read_compatible_manifest(&client, repository)?;
     validate_compatible_manifest(&compatibility)?;
     let installed_updater = installed.get("updater").copied().unwrap_or("0.0.0");
     let compatible_updater = compatibility
@@ -791,9 +822,27 @@ fn remote_updates(data_dir: &Path, install_dir: &Path) -> Result<Vec<UpdateCandi
             "updater: совместимый комплект требует обновления updater{suffix}"
         ));
     }
-    let mut available = Vec::new();
+    let plan = compatible_update_modules(&installed_manifest, &compatibility)?;
+    if plan.is_empty() {
+        return Ok(Vec::new());
+    }
+    // A current installation needs only the exact compatibility release and
+    // its manifest. For a small update, resolve exact tags directly; a large
+    // update uses the release list to avoid one request per component.
+    let releases: Vec<Release> = if plan.len() > 4 {
+        get_json(
+            &client,
+            &format!("https://api.github.com/repos/{repository}/releases?per_page=100"),
+            "список GitHub Release",
+        )?
+    } else {
+        Vec::new()
+    };
     let mut manifests = std::collections::HashMap::new();
     for component in compatibility.components {
+        if !plan.contains(&component.id) {
+            continue;
+        }
         let fallback_release;
         let release = match releases
             .iter()
@@ -813,6 +862,9 @@ fn remote_updates(data_dir: &Path, install_dir: &Path) -> Result<Vec<UpdateCandi
                 &fallback_release
             }
         };
+        if release.tag_name != component.release_tag {
+            return Err(format!("updater: неверный release tag для {}", component.id));
+        }
         let manifest_asset = release
             .assets
             .iter()
@@ -842,16 +894,9 @@ fn remote_updates(data_dir: &Path, install_dir: &Path) -> Result<Vec<UpdateCandi
                 component.id
             ));
         }
-        available.push(ModuleRecord {
-            id: component.id.clone(),
-            version: component.version.clone(),
-            dependencies: component.dependencies.clone(),
-        });
         manifests.insert(component.id.clone(), (component, artifact, download_url));
     }
-    let plan = select_outdated(&installed_manifest, &available)?;
     let updates: Vec<UpdateCandidate> = plan
-        .modules
         .into_iter()
         .filter_map(|module| {
             let (manifest, artifact, download_url) = manifests.remove(&module)?;

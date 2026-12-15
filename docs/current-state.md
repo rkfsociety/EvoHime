@@ -327,6 +327,13 @@ Core initialization rather than delaying IPC. Mandatory recovery, database
 migrations and module integrity checks remain in the critical path. No
 startup latency improvement is claimed until Windows measurements exist.
 
+Updater reads the fixed compatibility release directly, validates the entire
+manifest and computes the update plan before requesting module release assets.
+A current installation no longer downloads a list of up to 100 releases or
+resolves assets for current modules; small updates resolve only the selected
+exact tags, and larger plans reuse the release list. Artifact validation and
+transaction/rollback semantics are unchanged.
+
 ## Durable event delivery
 
 События, которые обязаны попасть в журнал, проходят через bounded ожидающую

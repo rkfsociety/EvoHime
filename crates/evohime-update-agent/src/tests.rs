@@ -689,6 +689,41 @@ fn compatible_manifest_binds_components_to_exact_release_tags() {
     }
     assert!(validate_compatible_manifest(&manifest).is_ok());
 
+    let mut installed = super::InstalledManifest {
+        components: manifest
+            .components
+            .iter()
+            .map(|component| super::ModuleRecord {
+                id: component.id.clone(),
+                version: component.version.clone(),
+                dependencies: component.dependencies.clone(),
+            })
+            .collect(),
+    };
+    assert!(super::compatible_update_modules(&installed, &manifest)
+        .unwrap()
+        .is_empty());
+    let core_index = installed
+        .components
+        .iter()
+        .position(|component| component.id == "core")
+        .unwrap();
+    installed.components[core_index].version = "0.0.0".into();
+    assert_eq!(
+        super::compatible_update_modules(&installed, &manifest).unwrap(),
+        vec!["core"]
+    );
+    let updater_index = installed
+        .components
+        .iter()
+        .position(|component| component.id == "updater")
+        .unwrap();
+    installed.components[updater_index].version = "0.0.0".into();
+    assert_eq!(
+        super::compatible_update_modules(&installed, &manifest).unwrap(),
+        vec!["updater"]
+    );
+
     let dependency_index = manifest
         .components
         .iter()
