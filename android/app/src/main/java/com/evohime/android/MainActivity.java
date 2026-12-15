@@ -330,39 +330,23 @@ public final class MainActivity extends Activity {
         final RouterProvider route=providerSelection.chat();final int request=catalogRequests.begin();
         modelCatalogError="";refreshComposerOptions();
         new Thread(()->{
-            HttpURLConnection connection=null;
             try{
                 String key=ProviderSecret.load(this,route);
                 if(key.isEmpty())throw new IOException("Сначала сохраните API-ключ.");
-                connection=(HttpURLConnection)new URL(route.baseUrl+"/models").openConnection();
-                connection.setRequestMethod("GET");connection.setConnectTimeout(10000);connection.setReadTimeout(15000);connection.setInstanceFollowRedirects(false);
-                ProviderRequestIdentity.apply(connection,BuildConfig.VERSION_NAME);
-                connection.setRequestProperty("Authorization","Bearer "+key);connection.setRequestProperty("Accept","application/json");
-                int code=connection.getResponseCode();
-                if(code!=200)throw new IOException(code==401?"Провайдер отклонил API-ключ (HTTP 401). Проверьте его и сохраните заново.":code==403?"У ключа нет доступа к списку моделей (HTTP 403).":"Провайдер вернул HTTP "+code+" при запросе списка моделей.");
-                String body=readModelCatalogBody(connection.getInputStream());
-                JSONObject payload=new JSONObject(body);JSONArray data=payload.optJSONArray("data");
-                if(data==null || data.length()>4096)throw new IOException("Провайдер вернул неверный список моделей.");
-                HashSet<String> unique=new HashSet<>(),free=new HashSet<>();
+                String response=NativeBridge.modelCatalog(route.id,key);
+                if(response==null||!response.startsWith("OK\n"))
+                    throw new IOException(response!=null&&response.startsWith("ERR\n")?response.substring(4):"Каталог недоступен.");
+                JSONArray data=new JSONArray(response.substring(3));
+                ArrayList<String> result=new ArrayList<>();HashSet<String> free=new HashSet<>();
                 for(int i=0;i<data.length();i++){
-                    JSONObject item=data.optJSONObject(i);if(item==null)throw new IOException("Провайдер вернул неверный список моделей.");
-                    Object rawId=item.opt("id");if(!(rawId instanceof String))throw new IOException("Провайдер вернул неверный список моделей.");
-                    String id=((String)rawId).trim();if(id.isEmpty())continue;
-                    if(id.codePointCount(0,id.length())>256 || id.chars().anyMatch(Character::isISOControl))throw new IOException("Провайдер вернул неверный идентификатор модели.");
-                    if(route==RouterProvider.ROUTMY){
-                        if(!item.optBoolean("is_available",true))continue;
-                        JSONArray endpoints=item.optJSONArray("endpoints");if(endpoints!=null){boolean chat=false;for(int j=0;j<endpoints.length();j++)if("v1/chat/completions".equals(endpoints.optString(j)))chat=true;if(!chat)continue;}
-                        if(item.optDouble("token_multiplier",Double.NaN)==0.0)free.add(id);
-                    }
-                    unique.add(id);
+                    JSONObject item=data.getJSONObject(i);String id=item.getString("id");result.add(id);
+                    if(item.optBoolean("free_hint"))free.add(id);
                 }
-                ArrayList<String> result=new ArrayList<>(unique);Collections.sort(result);
                 runOnUiThread(()->{if(isFinishing()||isDestroyed()||!catalogRequests.isCurrent(request))return;modelCatalog.clear();modelCatalog.addAll(result);routFreeModels.clear();routFreeModels.addAll(free);modelCatalogLoaded=true;modelCatalogError="";refreshComposerOptions();});
             }catch(Exception e){
                 String message=e instanceof IOException?e.getMessage():"Не удалось прочитать ответ провайдера.";
                 runOnUiThread(()->{if(!isFinishing()&&!isDestroyed()&&catalogRequests.isCurrent(request)){modelCatalogError=message==null?"Не удалось загрузить модели.":message;refreshComposerOptions();}});
             }finally{
-                if(connection!=null)connection.disconnect();
                 runOnUiThread(()->{
                     boolean reload=catalogRequests.finish();
                     if(isFinishing()||isDestroyed())return;
@@ -371,13 +355,6 @@ public final class MainActivity extends Activity {
                 });
             }
         }).start();
-    }
-    private String readModelCatalogBody(InputStream input)throws IOException{
-        try(InputStream in=input;ByteArrayOutputStream out=new ByteArrayOutputStream()){
-            byte[] buffer=new byte[8192];int count;
-            while((count=in.read(buffer))!=-1){if(out.size()+count>4*1024*1024)throw new IOException("Список моделей слишком велик.");out.write(buffer,0,count);}
-            return out.toString(StandardCharsets.UTF_8.name());
-        }
     }
     // Glass surfaces are painted directly; no costly live blur or bitmap overlays.
     private GradientDrawable gradient(int[] colors,int stroke,int radius){
@@ -1451,6 +1428,12 @@ public final class MainActivity extends Activity {
         try{
             if(snapshot==null||!snapshot.startsWith("OK\n"))throw new JSONException("No snapshot");
             JSONObject data=new JSONObject(snapshot.substring(3));
+            JSONArray linked=data.optJSONArray("linked_modules");
+            if(linked!=null)for(int i=0;i<linked.length();i++){
+                JSONObject module=linked.getJSONObject(i);
+                boolean ready=module.optBoolean("registered");
+                moduleCard(module.getString("id"),ready?"Зарегистрирован · "+module.optInt("capabilities")+" возможностей":"Недоступен",ready);
+            }
             JSONArray cities=data.getJSONArray("cities"),agents=data.getJSONArray("agents");
             int cityCount=data.getInt("city_count"),agentCount=data.getInt("agent_count"),busyCount=data.getInt("busy_count");
             hiveState.setText(cityCount+" · Города"+(data.optBoolean("dispatch_enabled")?(data.optBoolean("paused")?" · Пауза":" · Активен"):" · Автономная работа отключена"));

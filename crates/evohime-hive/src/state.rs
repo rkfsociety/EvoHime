@@ -300,47 +300,6 @@ fn observation_status_from(observation: &HiveObservation) -> String {
     .to_owned()
 }
 
-/// DeepSeek tariff for one model, in nano-USD per token.
-struct DeepSeekTariff {
-    cache_hit_peak: u64,
-    cache_hit_off_peak: u64,
-    cache_miss_peak: u64,
-    cache_miss_off_peak: u64,
-    output_peak: u64,
-    output_off_peak: u64,
-}
-
-/// Resolves the published tariff of a DeepSeek model.
-///
-/// Prices come from <https://api-docs.deepseek.com/quick_start/pricing/> and are
-/// converted from USD per million tokens to nano-USD per token. The retired
-/// `deepseek-v4-flash` spellings are still accepted by the provider and billed
-/// at the Flash rate. Any other identifier returns `None` instead of applying a
-/// possibly incorrect rate.
-fn deepseek_tariff(model: &str) -> Option<DeepSeekTariff> {
-    match model.trim().to_ascii_lowercase().as_str() {
-        "deepseek-flash" | "deepseek-v4-flash" | "deepseek-v4-flash-vision-exp" => {
-            Some(DeepSeekTariff {
-                cache_hit_peak: 6,
-                cache_hit_off_peak: 3,
-                cache_miss_peak: 300,
-                cache_miss_off_peak: 150,
-                output_peak: 1_200,
-                output_off_peak: 600,
-            })
-        }
-        "deepseek-v4-pro" => Some(DeepSeekTariff {
-            cache_hit_peak: 44,
-            cache_hit_off_peak: 22,
-            cache_miss_peak: 1_320,
-            cache_miss_off_peak: 660,
-            output_peak: 3_960,
-            output_off_peak: 1_980,
-        }),
-        _ => None,
-    }
-}
-
 /// Calculates the daily model charge in nano-USD from user-configured USD-per-1M-token rates.
 pub fn custom_daily_cost_nano_usd(
     pricing: &evohime_model_gateway::config::ModelPricingConfig,
@@ -385,33 +344,20 @@ pub fn custom_daily_cost_nano_usd(
 /// priced at the moment its request was dispatched, not when the response
 /// arrived.
 pub fn deepseek_daily_cost_nano_usd(model: &str, usage: &[HiveModelUsage]) -> Option<u64> {
-    let tariff = deepseek_tariff(model)?;
+    evohime_model_gateway::pricing::deepseek_cost_nano_usd(model, 0, 0, 0, false)?;
     usage.iter().try_fold(0_u64, |total, row| {
         let peak = deepseek_peak_period(row.request_at)?;
         let cache_hit_tokens = row
             .cache_read_input_tokens
             .unwrap_or(0)
             .min(row.prompt_tokens);
-        let uncached_tokens = row.prompt_tokens.saturating_sub(cache_hit_tokens);
-        let cache_rate = if peak {
-            tariff.cache_hit_peak
-        } else {
-            tariff.cache_hit_off_peak
-        };
-        let input_rate = if peak {
-            tariff.cache_miss_peak
-        } else {
-            tariff.cache_miss_off_peak
-        };
-        let output_rate = if peak {
-            tariff.output_peak
-        } else {
-            tariff.output_off_peak
-        };
-        let row_cost = u64::from(cache_hit_tokens)
-            .saturating_mul(cache_rate)
-            .saturating_add(u64::from(uncached_tokens).saturating_mul(input_rate))
-            .saturating_add(u64::from(row.completion_tokens).saturating_mul(output_rate));
+        let row_cost = evohime_model_gateway::pricing::deepseek_cost_nano_usd(
+            model,
+            u64::from(row.prompt_tokens),
+            u64::from(row.completion_tokens),
+            u64::from(cache_hit_tokens),
+            peak,
+        )?;
         Some(total.saturating_add(row_cost))
     })
 }

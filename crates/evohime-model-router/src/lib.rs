@@ -127,6 +127,21 @@ impl ServiceHandler for ModelRouterService {
                     supports_streaming: false,
                 },
                 ServiceCapabilityDescriptor {
+                    name: "model_router.resolve_explicit_profile".to_owned(),
+                    description: "Resolves a selected hosted profile without credentials or fallback."
+                        .to_owned(),
+                    input_schema: serde_json::json!({
+                        "type": "object",
+                        "required": ["profile_id", "model"],
+                        "properties": {
+                            "profile_id": {"type": "string"},
+                            "model": {"type": "string"}
+                        }
+                    }),
+                    required_permissions: vec!["model.route".to_owned()],
+                    supports_streaming: false,
+                },
+                ServiceCapabilityDescriptor {
                     name: "model_router.local_status".to_owned(),
                     description: "Reports local model runtime readiness and scheduler state."
                         .to_owned(),
@@ -217,6 +232,44 @@ impl ServiceHandler for ModelRouterService {
                     "purpose": purpose,
                     "selected_tier": "balanced",
                     "status": "routed"
+                }))
+            }
+            "model_router.resolve_explicit_profile" => {
+                let requested = payload["profile_id"]
+                    .as_str()
+                    .ok_or_else(|| ServiceContractError::invalid_input("profile_id required"))?;
+                let model = payload["model"]
+                    .as_str()
+                    .filter(|value| {
+                        value.chars().count() <= 256 && !value.chars().any(char::is_control)
+                    })
+                    .ok_or_else(|| ServiceContractError::invalid_input("invalid model identifier"))?;
+                // Legacy Android credential slot name maps to the canonical profile.
+                let profile = if requested == "routmy" {
+                    "rout"
+                } else {
+                    requested
+                };
+                if profile != "literouter"
+                    && evohime_model_gateway::ProviderProfileId::parse(profile)
+                        .and_then(|id| id.default_base_url())
+                        .is_none()
+                {
+                    return Err(ServiceContractError::invalid_input("unsupported hosted profile"));
+                }
+                let route = evohime_model_gateway::ModelGatewayConfig::build_profile_route(
+                    String::new(),
+                    Some(profile),
+                    None,
+                    model.to_owned(),
+                );
+                route
+                    .validate_provider_profile()
+                    .map_err(|_| ServiceContractError::invalid_input("invalid hosted profile"))?;
+                Ok(serde_json::json!({
+                    "profile_id": profile,
+                    "model": route.literouter.model,
+                    "provider_kind": route.provider.as_str()
                 }))
             }
             "model_router.local_status" => Ok(serde_json::json!({

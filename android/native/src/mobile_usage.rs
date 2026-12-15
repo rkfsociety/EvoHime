@@ -26,24 +26,12 @@ impl Totals{
         self.input=self.input.saturating_add(input);self.output=self.output.saturating_add(output);
         let cached=usage["cache_read_input_tokens"].as_u64().filter(|n|*n<=input);
         if let Some(hit)=cached{self.cached=self.cached.saturating_add(hit);}else{self.cache_unknown=self.cache_unknown.saturating_add(1);}
-        let Some((hit,miss,out))=rates(provider,model) else {self.unknown_price=self.unknown_price.saturating_add(1);return;};
+        let estimate=if provider=="deepseek"{
+            evohime_model_gateway::pricing::deepseek_cost_bounds_nano_usd(model,input,output,cached)
+        }else{None};
+        let Some((min,max))=estimate else {self.unknown_price=self.unknown_price.saturating_add(1);return;};
         self.priced=self.priced.saturating_add(1);
-        // Off-peak and peak form a range rather than assuming a holiday calendar,
-        // billing timestamp, or cache hit when the provider did not report it.
-        let min=cost(input,output,cached.unwrap_or(input),hit,miss,out);
-        let max=cost(input,output,cached.unwrap_or(0),hit,miss,out).saturating_mul(2);
         self.min_nanos=self.min_nanos.saturating_add(min);self.max_nanos=self.max_nanos.saturating_add(max);
-    }
-}
-fn cost(input:u64,output:u64,cached:u64,hit:u64,miss:u64,out:u64)->u64{
-    cached.saturating_mul(hit).saturating_add(input.saturating_sub(cached).saturating_mul(miss)).saturating_add(output.saturating_mul(out))
-}
-fn rates(provider:&str,model:&str)->Option<(u64,u64,u64)>{
-    if provider!="deepseek"{return None;}
-    match model{
-        "deepseek-flash"|"deepseek-v4-flash"|"deepseek-v4-flash-vision-exp"=>Some((3,150,600)),
-        "deepseek-v4-pro"=>Some((22,660,1980)),
-        _=>None,
     }
 }
 pub(super) fn summary(v:&Value)->String{

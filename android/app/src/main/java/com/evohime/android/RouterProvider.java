@@ -3,13 +3,18 @@ package com.evohime.android;
 import java.util.Set;
 
 enum RouterProvider {
-    LITEROUTER("literouter","LiteRouter","https://api.literouter.com/v1"),
-    ROUTMY("routmy","rout.my","https://api.rout.my/v1"),
-    UNOROUTER("unorouter","UnoRouter","https://api.unorouter.com/v1"),
-    DEEPSEEK("deepseek","DeepSeek","https://api.deepseek.com");
-    final String id,title,baseUrl;
-    RouterProvider(String id,String title,String baseUrl){this.id=id;this.title=title;this.baseUrl=baseUrl;}
+    LITEROUTER("literouter","LiteRouter"),
+    ROUTMY("routmy","rout.my"),
+    UNOROUTER("unorouter","UnoRouter"),
+    DEEPSEEK("deepseek","DeepSeek");
+    final String id,title;
+    RouterProvider(String id,String title){this.id=id;this.title=title;}
     static RouterProvider fromId(String id){for(RouterProvider p:values())if(p.id.equals(id))return p;return LITEROUTER;}
     String modelPref(){return this==LITEROUTER?"model":"model_"+id;}
-    boolean isFree(String id,Set<String> routFree){return this==ROUTMY?routFree.contains(id):id.endsWith(":free");}
+    boolean isFree(String id,Set<String> catalogFree){
+        if(catalogFree.contains(id))return true;
+        // A saved model may be displayed before catalog refresh. Only known suffix
+        // providers have a local presentation fallback, not a billing guarantee.
+        return (this==LITEROUTER||this==UNOROUTER)&&(id.endsWith(":free")||id.endsWith("@free"));
+    }
 }

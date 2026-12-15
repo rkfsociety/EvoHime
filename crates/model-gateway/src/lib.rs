@@ -24,6 +24,8 @@
 pub mod config;
 /// Static ranking and fallback selection for free LiteRouter models.
 pub mod model_ranker;
+/// Shared monetary estimates for verified provider tariffs.
+pub mod pricing;
 /// Provider request, health, and route snapshot contracts.
 pub mod provider_contract;
 /// Provider adapter implementations.
@@ -438,6 +440,12 @@ struct ProviderModelEntry {
     context_length: Option<u64>,
     #[serde(default)]
     top_provider: Option<ProviderModelTop>,
+    #[serde(default)]
+    is_available: serde_json::Value,
+    #[serde(default)]
+    endpoints: serde_json::Value,
+    #[serde(default)]
+    token_multiplier: serde_json::Value,
 }
 
 #[derive(Debug, Deserialize)]
@@ -490,6 +498,16 @@ pub struct ModelCatalogEntry {
     pub context_tokens: Option<u32>,
     /// Advertised output token limit, when known.
     pub max_output_tokens: Option<u32>,
+}
+
+/// Catalog entry with a provider-specific free-tier display hint.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ModelCatalogItem {
+    /// Canonical catalog data.
+    #[serde(flatten)]
+    pub entry: ModelCatalogEntry,
+    /// Catalog tier hint, not proof of zero billing.
+    pub free_hint: bool,
 }
 
 /// Redacted pricing observation from the fixed OpenRouter model-detail API.
@@ -655,9 +673,34 @@ fn valid_nonnegative_decimal(value: &str) -> bool {
 pub async fn fetch_model_catalog(
     route: &ModelRouteConfig,
 ) -> Result<Vec<ModelCatalogEntry>, ProviderError> {
+    Ok(fetch_model_catalog_with_tier(route)
+        .await?
+        .into_iter()
+        .map(|item| item.entry)
+        .collect())
+}
+
+/// Fetches the canonical catalog and provider-specific free-tier display hints.
+///
+/// Both platform shells use this transport and validation. Hints do not
+/// authorize free-only spending or replace empirical pricing evidence.
+pub async fn fetch_model_catalog_with_tier(
+    route: &ModelRouteConfig,
+) -> Result<Vec<ModelCatalogItem>, ProviderError> {
     route.validate_provider_profile()?;
+    let wrap = |entries: Vec<ModelCatalogEntry>| {
+        entries
+            .into_iter()
+            .map(|entry| ModelCatalogItem {
+                entry,
+                free_hint: false,
+            })
+            .collect()
+    };
     if route.provider == ProviderKind::Ollama {
-        return providers::ollama::fetch_installed_models(&route.literouter).await;
+        return providers::ollama::fetch_installed_models(&route.literouter)
+            .await
+            .map(wrap);
     }
     if route.provider_profile_id == Some(ProviderProfileId::CloudflareWorkersAi) {
         let account_id = route
@@ -668,16 +711,20 @@ pub async fn fetch_model_catalog(
             &route.literouter,
             account_id,
         )
-        .await;
+        .await
+        .map(wrap);
     }
     if route.provider == ProviderKind::Mock {
         return Ok(if route.literouter.model.is_empty() {
             Vec::new()
         } else {
-            vec![ModelCatalogEntry {
-                id: route.literouter.model.clone(),
-                context_tokens: None,
-                max_output_tokens: None,
+            vec![ModelCatalogItem {
+                entry: ModelCatalogEntry {
+                    id: route.literouter.model.clone(),
+                    context_tokens: None,
+                    max_output_tokens: None,
+                },
+                free_hint: false,
             }]
         });
     }
@@ -689,6 +736,7 @@ pub async fn fetch_model_catalog(
 
     let url = format!("{}/models", route.literouter.base_url.trim_end_matches('/'));
     let client = client_builder_with_identity()
+        .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(5))
         .timeout(Duration::from_secs(15))
         .build()
@@ -709,6 +757,13 @@ pub async fn fetch_model_catalog(
     let body = read_bounded_response(response, "provider model catalog").await?;
     let payload = serde_json::from_slice::<ProviderModelsResponse>(&body)
         .map_err(|_| ProviderError::Api("provider model catalog response is invalid".into()))?;
+    normalize_hosted_catalog(route, payload)
+}
+
+fn normalize_hosted_catalog(
+    route: &ModelRouteConfig,
+    payload: ProviderModelsResponse,
+) -> Result<Vec<ModelCatalogItem>, ProviderError> {
     if payload.data.len() > MAX_MODEL_CATALOG_ENTRIES {
         return Err(ProviderError::Api(
             "provider model catalog contains too many entries".into(),
@@ -722,21 +777,47 @@ pub async fn fetch_model_catalog(
             "provider model catalog contains an invalid model id".into(),
         ));
     }
+    let rout = route.provider_profile_id == Some(ProviderProfileId::Rout);
+    let suffix_hint = route.provider == ProviderKind::LiteRouter
+        || route.provider_profile_id == Some(ProviderProfileId::UnoRouter);
     let mut models: Vec<_> = payload
         .data
         .into_iter()
         .filter(|entry| !entry.id.trim().is_empty())
-        .map(|entry| ModelCatalogEntry {
-            id: entry.id.trim().to_string(),
-            context_tokens: entry.context_length.and_then(clamp_tokens),
-            max_output_tokens: entry
-                .top_provider
-                .and_then(|top| top.max_completion_tokens)
-                .and_then(clamp_tokens),
+        .filter(|entry| {
+            !rout
+                || (entry.is_available.as_bool().unwrap_or(true)
+                    && entry.endpoints.as_array().is_none_or(|endpoints| {
+                        endpoints
+                            .iter()
+                            .any(|value| value.as_str() == Some("v1/chat/completions"))
+                    }))
+        })
+        .map(|entry| {
+            let free_hint = if rout {
+                entry
+                    .token_multiplier
+                    .as_f64()
+                    .or_else(|| entry.token_multiplier.as_str()?.parse::<f64>().ok())
+                    == Some(0.0)
+            } else {
+                suffix_hint && config::is_free_tier_model(&entry.id)
+            };
+            ModelCatalogItem {
+                entry: ModelCatalogEntry {
+                    id: entry.id.trim().to_string(),
+                    context_tokens: entry.context_length.and_then(clamp_tokens),
+                    max_output_tokens: entry
+                        .top_provider
+                        .and_then(|top| top.max_completion_tokens)
+                        .and_then(clamp_tokens),
+                },
+                free_hint,
+            }
         })
         .collect();
-    models.sort_unstable_by(|left, right| left.id.cmp(&right.id));
-    models.dedup_by(|left, right| left.id == right.id);
+    models.sort_unstable_by(|left, right| left.entry.id.cmp(&right.entry.id));
+    models.dedup_by(|left, right| left.entry.id == right.entry.id);
     Ok(models)
 }
 
@@ -2059,6 +2140,31 @@ fn build_provider(route: &ModelRouteConfig) -> Result<Arc<dyn ModelProvider>, Pr
 mod tests {
     use super::*;
     use futures_util::StreamExt;
+
+    #[test]
+    fn shared_catalog_preserves_rout_availability_and_tier_hints() {
+        let route = ModelGatewayConfig::build_profile_route(
+            "test-key".into(),
+            Some("rout"),
+            None,
+            String::new(),
+        );
+        let data = serde_json::json!({"data": [
+            {"id":"free", "token_multiplier":0, "endpoints":["v1/chat/completions"]},
+            {"id":"paid","token_multiplier":1},
+            {"id":"disabled","is_available":false},
+            {"id":"image","endpoints":["v1/images/generations"]}
+        ]});
+        let catalog = normalize_hosted_catalog(
+            &route,
+            serde_json::from_value(data).expect("catalog fixture"),
+        )
+        .expect("catalog");
+        assert_eq!(catalog.len(), 2);
+        assert_eq!(catalog[0].entry.id, "free");
+        assert!(catalog[0].free_hint);
+        assert!(!catalog[1].free_hint);
+    }
 
     #[test]
     fn bounded_call_route_pin_is_exact_and_must_be_eligible() {

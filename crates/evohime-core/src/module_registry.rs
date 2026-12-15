@@ -19,9 +19,9 @@ use std::sync::{Arc, Mutex, RwLock};
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
 use evohime_service_contract::{
-    compute_service_proof, decode_frame, encode_frame, generate_handshake_nonce,
+    compute_service_proof, decode_frame, dispatch_request, encode_frame, generate_handshake_nonce,
     generate_session_secret, validate_descriptor, ServiceCapabilityDescriptor,
-    ServiceContractError, ServiceDescriptor, ServiceRequest, ServiceResponse,
+    ServiceContractError, ServiceDescriptor, ServiceHandler, ServiceRequest, ServiceResponse,
     MAX_SERVICE_FRAME_BYTES, SERVICE_SESSION_SECRET_ENV,
 };
 
@@ -110,6 +110,33 @@ pub fn service_module_launch_args(exe_name: &str) -> &'static [&'static str] {
 #[derive(Clone, Default)]
 pub struct ModuleRegistry {
     state: Arc<RwLock<RegistryState>>,
+}
+
+/// In-process transport for explicitly linked, trusted portable service handlers.
+///
+/// This preserves the same bounded request/response contract and registry
+/// permission gate. It does not provide child-process isolation or hot restart.
+struct LinkedServiceTransport<H> {
+    handler: Arc<H>,
+}
+
+impl<H: ServiceHandler + 'static> ServiceTransport for LinkedServiceTransport<H> {
+    fn send(
+        &self,
+        request: ServiceRequest,
+    ) -> ServiceFuture<'_, Result<ServiceResponse, ServiceContractError>> {
+        let handler = Arc::clone(&self.handler);
+        Box::pin(async move {
+            let frame = encode_frame(&request)?;
+            let request = decode_frame::<ServiceRequest>(&frame)?;
+            tokio::task::spawn_blocking(move || {
+                let response = dispatch_request(handler.as_ref(), request);
+                decode_frame::<ServiceResponse>(&encode_frame(&response)?)
+            })
+            .await
+            .map_err(|_| ServiceContractError::unavailable("linked service failed"))?
+        })
+    }
 }
 
 /// [`ServiceTransport`] backed by a child service-module process speaking
@@ -322,6 +349,33 @@ impl ModuleRegistry {
     /// Creates an empty [`ModuleRegistry`].
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Registers the existing portable service handlers for an embedded runtime.
+    ///
+    /// The caller still authorizes each invocation; registration does not expose
+    /// these capabilities to a model or enable background execution.
+    pub fn linked_portable() -> Result<Self, ServiceContractError> {
+        let registry = Self::new();
+        registry.register_linked(evohime_model_adapters::ModelAdaptersService::new())?;
+        registry.register_linked(evohime_model_router::ModelRouterService::new())?;
+        registry.register_linked(evohime_rag_memory::RagMemoryService::new())?;
+        registry.register_linked(evohime_workflow::WorkflowEngineService::new())?;
+        Ok(registry)
+    }
+
+    /// Attaches one trusted handler using the shared service transport contract.
+    pub fn register_linked<H: ServiceHandler + 'static>(
+        &self,
+        handler: H,
+    ) -> Result<(), ServiceContractError> {
+        let descriptor = handler.descriptor();
+        self.register(
+            descriptor,
+            Arc::new(LinkedServiceTransport {
+                handler: Arc::new(handler),
+            }),
+        )
     }
 
     /// Discovers isolated service executables inside `bin_dir`, queries their
@@ -688,6 +742,64 @@ mod tests {
             compute_service_proof("Jefe", "what do ya want for nothing?"),
             "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
         );
+    }
+
+    #[tokio::test]
+    async fn linked_portable_services_dispatch_real_handlers_with_permissions() {
+        let registry = ModuleRegistry::linked_portable().expect("portable modules");
+        assert_eq!(registry.list_modules().len(), 4);
+        let payload = serde_json::json!({"profile_id": "routmy", "model": "chosen-model"});
+        let denied = registry
+            .invoke(
+                "denied",
+                "model_router.resolve_explicit_profile",
+                payload.clone(),
+                None,
+                |_| Err("denied".into()),
+            )
+            .await
+            .expect_err("permission gate");
+        assert_eq!(denied.code, ServiceErrorCode::PermissionDenied);
+        let result = registry
+            .invoke(
+                "route",
+                "model_router.resolve_explicit_profile",
+                payload,
+                None,
+                |perms| {
+                    assert_eq!(perms, &["model.route"]);
+                    Ok(())
+                },
+            )
+            .await
+            .expect("route resolution");
+        assert_eq!(result["profile_id"], "rout");
+        assert_eq!(result["model"], "chosen-model");
+        let bad_batch = registry
+            .invoke(
+                "batch",
+                "adapter.validate_tool_batch",
+                serde_json::json!({"ids": ["same", "same"]}),
+                None,
+                |perms| {
+                    assert_eq!(perms, &["model.normalize"]);
+                    Ok(())
+                },
+            )
+            .await
+            .expect_err("duplicate ids");
+        assert_eq!(bad_batch.code, ServiceErrorCode::InvalidInput);
+        let good_batch = registry
+            .invoke(
+                "good-batch",
+                "adapter.validate_tool_batch",
+                serde_json::json!({"ids": ["one", "two"]}),
+                None,
+                |_| Ok(()),
+            )
+            .await
+            .expect("valid batch");
+        assert_eq!(good_batch["valid"], true);
     }
 
     #[tokio::test]

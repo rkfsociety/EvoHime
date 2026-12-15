@@ -19,14 +19,44 @@ fn valid_chat_id(id: &str) -> bool {
         if matches!(i, 8 | 13 | 18 | 23) { b == b'-' } else { b.is_ascii_hexdigit() }
     })
 }
-fn android_provider_url(id: &str) -> Option<&'static str> {
-    match id {
-        "literouter" => Some("https://api.literouter.com/v1"),
-        "routmy" => Some("https://api.rout.my/v1"),
-        "unorouter" => Some("https://api.unorouter.com/v1"),
-        "deepseek" => Some("https://api.deepseek.com"),
-        _ => None,
-    }
+static LINKED_MODULES: Mutex<Option<evohime_core::module_registry::ModuleRegistry>> = Mutex::new(None);
+fn linked_registry()->Result<evohime_core::module_registry::ModuleRegistry,String>{
+    let mut slot=LINKED_MODULES.lock().map_err(|_|"Module registry unavailable")?;
+    if let Some(registry)=slot.as_ref(){return Ok(registry.clone());}
+    let registry=evohime_core::module_registry::ModuleRegistry::linked_portable().map_err(|_|"Portable modules unavailable")?;
+    *slot=Some(registry.clone());
+    Ok(registry)
+}
+async fn android_provider_route(id:&str,key:String,model:String)->Result<evohime_model_gateway::ModelRouteConfig,String>{
+    // The router module resolves the explicit profile. Only Core attaches the
+    // platform credential, and neither the model nor Java supplies an endpoint.
+    let registry=linked_registry()?;
+    let selection=registry.invoke(
+        uuid::Uuid::new_v4().to_string(),"model_router.resolve_explicit_profile",
+        serde_json::json!({"profile_id":id,"model":model}),None,
+        |permissions|if permissions.len()==1&&permissions[0]=="model.route"{Ok(())}else{Err("Unsupported route permission".into())},
+    ).await.map_err(|_|"Model router rejected provider selection")?;
+    let profile=selection["profile_id"].as_str().ok_or("Invalid route result")?;
+    let model=selection["model"].as_str().ok_or("Invalid route model")?;
+    let route=evohime_model_gateway::ModelGatewayConfig::build_profile_route(key,Some(profile),None,model.to_owned());
+    route.validate_provider_profile().map_err(|_|"Provider configuration error")?;
+    Ok(route)
+}
+async fn android_gateway(id:&str,key:String,model:String)->Result<evohime_model_gateway::ModelGateway,String>{
+    let route=android_provider_route(id,key,model).await?;
+    let config=evohime_model_gateway::ModelGatewayConfig{
+        default_route:id.to_owned(),
+        routes:std::collections::HashMap::from([(id.to_owned(),route)]),
+    };
+    evohime_model_gateway::ModelGateway::from_config(&config).map_err(|_|"Provider configuration error".into())
+}
+async fn validate_native_tool_batch(ids:Vec<&str>)->Result<(),String>{
+    let result=linked_registry()?.invoke(
+        uuid::Uuid::new_v4().to_string(),"adapter.validate_tool_batch",
+        serde_json::json!({"ids":ids}),None,
+        |permissions|if permissions.len()==1&&permissions[0]=="model.normalize"{Ok(())}else{Err("Unsupported adapter permission".into())},
+    ).await.map_err(|_|"Некорректные идентификаторы инструментов или модуль недоступен")?;
+    if result["valid"]==true{Ok(())}else{Err("Модуль отклонил вызовы инструментов".into())}
 }
 static CHAT_LOCK: Mutex<()> = Mutex::new(());
 static REPORT: Mutex<Option<String>> = Mutex::new(None);
@@ -59,6 +89,7 @@ fn probe(root: &Path) -> Result<String, Box<dyn std::error::Error>> {
     let hive_path = root.join("hive.db");
     let (stop, mut shutdown) = tokio::sync::oneshot::channel();
     let (requests, mut commands) = tokio::sync::mpsc::channel::<modules::Request>(16);
+    let registry=linked_registry()?;
     let (ready, result) = std::sync::mpsc::sync_channel(1);
     let thread = std::thread::Builder::new().stack_size(8 * 1024 * 1024).spawn(move || {
         let run = || -> Result<(), String> {
@@ -88,7 +119,7 @@ fn probe(root: &Path) -> Result<String, Box<dyn std::error::Error>> {
                         _ = &mut shutdown => break,
                         request = commands.recv() => {
                             let Some(request) = request else { break; };
-                            let result = modules::handle(&journal, &hive, request.action).await;
+                            let result = modules::handle(&journal, &hive, &registry, request.action).await;
                             let _ = request.reply.send(result);
                         }
                     }
@@ -291,12 +322,24 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_stop(
 mod tests {
     use super::*;
     #[test]
-    fn provider_urls_are_allowlisted() {
-        assert_eq!(android_provider_url("literouter"), Some("https://api.literouter.com/v1"));
-        assert_eq!(android_provider_url("routmy"), Some("https://api.rout.my/v1"));
-        assert_eq!(android_provider_url("unorouter"), Some("https://api.unorouter.com/v1"));
-        assert_eq!(android_provider_url("deepseek"), Some("https://api.deepseek.com"));
-        assert_eq!(android_provider_url("https://example.com"), None);
+    fn mobile_routes_use_canonical_profiles_and_reject_custom_urls() {
+        let runtime=tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        runtime.block_on(async{
+        use evohime_model_gateway::{ProviderProfileId,providers::ProviderKind};
+        for (id,profile) in [("routmy",ProviderProfileId::Rout),("unorouter",ProviderProfileId::UnoRouter),("deepseek",ProviderProfileId::DeepSeek)]{
+            let route=android_provider_route(id,"test".into(),"model".into()).await.unwrap();
+            assert_eq!(route.provider,ProviderKind::OpenAICompatible);
+            assert_eq!(route.provider_profile_id,Some(profile));
+            assert_eq!(Some(route.literouter.base_url.as_str()),profile.default_base_url());
+        }
+        let route=android_provider_route("literouter","test".into(),"model".into()).await.unwrap();
+        assert_eq!(route.provider,ProviderKind::LiteRouter);
+        assert!(android_provider_route("https://example.com","test".into(),"model".into()).await.is_err());
+        let route=android_provider_route("unorouter","test".into(),"deepseek-v4.1-flash-1017:free".into()).await.unwrap();
+        assert_eq!(route.request_pacing.free_interval_ms,60_250);
+        assert!(validate_native_tool_batch(vec!["same","same"]).await.is_err());
+        assert!(validate_native_tool_batch(vec!["one","two"]).await.is_ok());
+        });
     }
     #[test]
     fn chat_ids_are_scoped() {
@@ -393,14 +436,13 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_chat(
     mut env: JNIEnv, _class: JClass, key: JString, model: JString, prompt: JString, root: JString, turn: JString, chat_id: JString, provider_id: JString, effort: JString, use_memory: jni::sys::jboolean, use_tools: jni::sys::jboolean, use_network: jni::sys::jboolean, github_token: JString, github_scope: JString, automatic_publish: jni::sys::jboolean, budget_profile: jni::sys::jint, progress: JObject,
 ) -> jstring {
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<String, String> {
-        use evohime_model_gateway::{config::LiteRouterConfig, providers::{ChatMessage, ChatRole, ChatRequestOptions, ModelProvider, ReasoningEffort, literouter::LiteRouterProvider}};
+        use evohime_model_gateway::providers::{ChatMessage, ChatRole, ChatRequestOptions, ReasoningEffort};
         let _guard = CHAT_LOCK.try_lock().map_err(|_| "Другой запрос уже выполняется")?;
         let root: String = env.get_string(&root).map_err(|_| "JNI path error")?.into();
         let chat_id: String = env.get_string(&chat_id).map_err(|_| "JNI chat error")?.into();
         if !valid_chat_id(&chat_id) { return Err("Invalid chat ID".into()); }
         let turn: String = env.get_string(&turn).map_err(|_| "JNI turn error")?.into();
         let provider_id: String = env.get_string(&provider_id).map_err(|_| "JNI provider error")?.into();
-        let base_url = android_provider_url(&provider_id).ok_or("Unknown provider")?;
         let key: String = env.get_string(&key).map_err(|_| "JNI credential error")?.into();
         let model: String = env.get_string(&model).map_err(|_| "JNI model error")?.into();
         let prompt: String = env.get_string(&prompt).map_err(|_| "JNI message error")?.into();
@@ -418,14 +460,7 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_chat(
         }
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|_| "Runtime unavailable")?;
         runtime.block_on(async {
-            let config = LiteRouterConfig { api_key: key, model: model.clone(), base_url: base_url.into() };
-            // UnoRouter reports a one-minute per-account interval for this free model.
-            let provider = if provider_id == "unorouter" && model == "deepseek-v4.1-flash-1017:free" {
-                LiteRouterProvider::with_pacing(config, evohime_model_gateway::retry::RetryPolicy::from_env(),
-                    evohime_model_gateway::config::RequestPacingConfig { enabled: true, interval_ms: 0, free_interval_ms: 60_250 })
-            } else {
-                LiteRouterProvider::new(config)
-            }.map_err(|_| "Provider configuration error")?;
+            let provider=android_gateway(&provider_id,key,model.clone()).await?;
             let journal = EventJournal::open(Path::new(&root).join("evohime.db")).map_err(|_| "Хранилище недоступно")?;
             // Acceptance is idempotent by turn ID. Read history after accepting so a
             // retry sees the same durable prompt exactly once.
@@ -564,9 +599,8 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_title(
     mut env: JNIEnv, _class: JClass, key: JString, model: JString, first_message: JString, provider_id: JString,
 ) -> jstring {
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<String, String> {
-        use evohime_model_gateway::{config::LiteRouterConfig, providers::{ChatMessage, ChatRole, ModelProvider, literouter::LiteRouterProvider}};
+        use evohime_model_gateway::providers::{ChatMessage, ChatRole};
         let provider_id: String = env.get_string(&provider_id).map_err(|_| "JNI provider error")?.into();
-        let base_url = android_provider_url(&provider_id).ok_or("Unknown provider")?;
         let key: String = env.get_string(&key).map_err(|_| "JNI credential error")?.into();
         let model: String = env.get_string(&model).map_err(|_| "JNI model error")?.into();
         let first_message: String = env.get_string(&first_message).map_err(|_| "JNI message error")?.into();
@@ -575,12 +609,12 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_title(
         }
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|_| "Runtime unavailable")?;
         runtime.block_on(async {
-            let provider = LiteRouterProvider::new(LiteRouterConfig { api_key: key, model: model.clone(), base_url: base_url.into() }).map_err(|_| "Provider configuration error")?;
+            let provider=android_gateway(&provider_id,key,model.clone()).await?;
             let messages = [
                 ChatMessage::text(ChatRole::System, format!("{}\n\n{}", mobile_identity::context(&provider_id, &model, false, false, false), TITLE_INSTRUCTION)),
                 ChatMessage::text(ChatRole::User, first_message),
             ];
-            let response = tokio::time::timeout(std::time::Duration::from_secs(30), provider.chat_with_tools(Some(&model), &messages, &[])).await.map_err(|_| "Title timeout")?.map_err(|_| "Title request failed")?;
+            let response = tokio::time::timeout(std::time::Duration::from_secs(30), provider.chat_with_tools_for_route(provider.default_route_id(),Some(&model), &messages, &[])).await.map_err(|_| "Title timeout")?.map_err(|_| "Title request failed")?;
             if response.content.trim().is_empty() { return Err("Empty title".into()); }
             Ok(response.content)
         })
@@ -591,6 +625,29 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_title(
         Err(_) => "ERR\nTitle unavailable".to_owned(),
     };
     env.new_string(value).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut())
+}
+
+/// Returns the common gateway's validated catalog; never exposes raw provider JSON or secrets.
+#[no_mangle]
+pub extern "system" fn Java_com_evohime_android_NativeBridge_modelCatalog(
+    mut env:JNIEnv,_class:JClass,provider:JString,key:JString,
+)->jstring{
+    let result=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||->Result<String,String>{
+        let id:String=env.get_string(&provider).map_err(|_|"JNI provider error")?.into();
+        let key:String=env.get_string(&key).map_err(|_|"JNI credential error")?.into();
+        let rt=tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|_|"Runtime unavailable")?;
+        rt.block_on(async{
+            let route=android_provider_route(&id,key,String::new()).await?;
+            let entries=evohime_model_gateway::fetch_model_catalog_with_tier(&route).await.map_err(|e|format!("Ошибка каталога: {}",e.failure_code()))?;
+            serde_json::to_string(&entries).map_err(|_|"Catalog encoding failed".into())
+        })
+    }));
+    let value=match result{
+        Ok(Ok(text))=>format!("OK\n{text}"),
+        Ok(Err(error))=>format!("ERR\n{error}"),
+        Err(_)=>"ERR\nCatalog unavailable".to_owned(),
+    };
+    env.new_string(value).map(|s|s.into_raw()).unwrap_or(std::ptr::null_mut())
 }
 
 /// Deletes the journal for a single Android-local conversation, never another workspace.

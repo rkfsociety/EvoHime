@@ -1362,6 +1362,18 @@ impl ModelGatewayConfig {
         hive_base: Option<String>,
         hive_model: String,
     ) -> ModelRouteConfig {
+        Self::build_profile_route(hive_key, hive_profile, hive_base, hive_model)
+    }
+
+    /// Builds a route from the common provider profile registry.
+    ///
+    /// The caller validates the selected profile and supplies its own credential.
+    pub fn build_profile_route(
+        hive_key: String,
+        hive_profile: Option<&str>,
+        hive_base: Option<String>,
+        hive_model: String,
+    ) -> ModelRouteConfig {
         match hive_profile
             .map(str::trim)
             .filter(|value| !value.is_empty())
@@ -1398,8 +1410,20 @@ impl ModelGatewayConfig {
                 let base_url = hive_base
                     .or_else(|| profile_id.default_base_url().map(str::to_owned))
                     .unwrap_or_else(|| OPENAI_DEFAULT_BASE_URL.to_string());
-                ModelRouteConfig::openai_compatible(hive_key, base_url, hive_model)
-                    .with_provider_profile(profile_id, None)
+                let mut route =
+                    ModelRouteConfig::openai_compatible(hive_key, base_url, hive_model)
+                        .with_provider_profile(profile_id, None);
+                if profile_id == ProviderProfileId::UnoRouter
+                    && route.literouter.model == "deepseek-v4.1-flash-1017:free"
+                {
+                    // This exact free model requires a one-minute account interval.
+                    route.request_pacing = RequestPacingConfig {
+                        enabled: true,
+                        interval_ms: 0,
+                        free_interval_ms: 60_250,
+                    };
+                }
+                route
             }
         }
     }

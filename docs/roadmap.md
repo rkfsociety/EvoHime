@@ -77,3 +77,10 @@ self-repair, обход approval или изменение установлен�
 
 Карта workflow и команды проверки находятся в [`../AGENTS.md`](../AGENTS.md) и
 `.github/workflows/`.
+
+### Android: общий модульный runtime
+- Устранить дублирование gateway, каталога и тарифов (первый этап Android 0.0.66).
+- Подключить переносимый транспорт существующих сервисных модулей, общий Core
+  coordinator, provenance/usage ledger, router policies и Hive dispatch; удалить
+  параллельную доменную логику после подтверждения эквивалентности.
+- Границы и последовательность переноса: [core-services.md](architecture/core-services.md).

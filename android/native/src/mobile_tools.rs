@@ -1,5 +1,5 @@
 //! Android allowlist over the existing stateless ToolRegistry adapters.
-use evohime_model_gateway::providers::{ChatMessage, ChatRequestOptions, ModelProvider};
+use evohime_model_gateway::{ModelGateway,providers::{ChatMessage, ChatRequestOptions}};
 use evohime_model_gateway::tools::{ChatResult, ToolSpec, NativeToolCall};
 use evohime_tool_runtime::{developer_utilities as u, ToolContext, ToolRegistry};
 use serde_json::{json, Value};
@@ -157,7 +157,7 @@ fn budget_notice(stop:BudgetStop,rounds:usize,calls:usize,skipped:usize)->String
     format!("Достигнут лимит {}. Дополнительные инструменты не выполнялись. Шагов с инструментами: {rounds}; выполненных вызовов: {calls}; пропущенных повторов: {skipped}. Результат может быть неполным.",stop.label())
 }
 async fn finish_at_budget(
-    provider:&impl ModelProvider,model:&str,mut messages:Vec<ChatMessage>,options:ChatRequestOptions,
+    provider:&ModelGateway,model:&str,mut messages:Vec<ChatMessage>,options:ChatRequestOptions,
     root:&Path,progress:&mut impl FnMut(&str,&str),stop:BudgetStop,rounds:usize,calls:usize,skipped:usize,
 )->ChatResult{
     progress("budget",stop.code());
@@ -169,7 +169,7 @@ async fn finish_at_budget(
     let final_seconds=180;
     progress("usage_start","");
     let answer=tokio::time::timeout(std::time::Duration::from_secs(final_seconds),
-        provider.chat_with_tools_with_options(Some(model),&messages,&[],options)).await;
+        provider.chat_with_tools_for_route_bounded(provider.default_route_id(),Some(model),&messages,&[],options)).await;
     let mut result=match answer{
         Ok(Ok(response))=>{
             report_usage(progress,response.usage);
@@ -190,7 +190,7 @@ async fn finish_at_budget(
     result
 }
 pub(super) async fn complete(
-    provider: &impl ModelProvider, provider_id: &str, model: &str, mut messages: Vec<ChatMessage>,
+    provider: &ModelGateway, provider_id: &str, model: &str, mut messages: Vec<ChatMessage>,
     options: ChatRequestOptions, root: &Path, enabled: bool, network: bool, account: Option<&super::mobile_github::Account>, automatic_publish: bool,budget:TaskBudget,
     progress: &mut impl FnMut(&str, &str),
 ) -> Result<(ChatResult, Option<Value>), String> {
@@ -237,7 +237,7 @@ pub(super) async fn complete(
         }
         diagnostic(root, "provider_request", round as u64);
         progress("usage_start","");
-        let response = provider.chat_with_tools_with_options(Some(model), &messages, &specs, options).await
+        let response = provider.chat_with_tools_for_route_bounded(provider.default_route_id(),Some(model), &messages, &specs, options).await
             .map_err(|error| {
                 diagnostic(root, error.failure_code(), u64::from(error.http_status().unwrap_or(0)));
                 format!("Ошибка провайдера: {}", error.failure_code())
@@ -256,10 +256,7 @@ pub(super) async fn complete(
             let response=finish_at_budget(provider,model,messages,options,root,progress,BudgetStop::Calls,round+1,calls,skipped).await;
             return Ok((response,proposal));
         }
-        let mut ids=HashSet::new();
-        if response.tool_calls.iter().any(|call|call.id.is_empty()||call.id.len()>256||!ids.insert(call.id.as_str())){
-            return Err("Некорректные идентификаторы инструментов".into());
-        }
+        super::validate_native_tool_batch(response.tool_calls.iter().map(|call|call.id.as_str()).collect()).await?;
         messages.push(ChatMessage::assistant_tool_calls(response.content,response.tool_calls.clone())
             .with_reasoning_content(response.thinking));
         for call in response.tool_calls{

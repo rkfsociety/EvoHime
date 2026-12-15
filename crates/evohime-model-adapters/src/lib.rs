@@ -44,6 +44,17 @@ impl ServiceHandler for ModelAdaptersService {
                     supports_streaming: false,
                 },
                 ServiceCapabilityDescriptor {
+                    name: "adapter.validate_tool_batch".to_owned(),
+                    description: "Validates native tool-call identifiers before execution.".to_owned(),
+                    input_schema: serde_json::json!({
+                        "type": "object",
+                        "required": ["ids"],
+                        "properties": {"ids": {"type": "array", "items": {"type": "string"}}}
+                    }),
+                    required_permissions: vec!["model.normalize".to_owned()],
+                    supports_streaming: false,
+                },
+                ServiceCapabilityDescriptor {
                     name: "adapter.normalize_edit".to_owned(),
                     description: "Normalizes model edit protocol payloads.".to_owned(),
                     input_schema: serde_json::json!({
@@ -87,6 +98,23 @@ impl ServiceHandler for ModelAdaptersService {
                     "chars": raw_text.chars().count(),
                     "tool_calls": calls
                 }))
+            }
+            "adapter.validate_tool_batch" => {
+                let ids = payload["ids"]
+                    .as_array()
+                    .filter(|ids| !ids.is_empty() && ids.len() <= 512)
+                    .ok_or_else(|| ServiceContractError::invalid_input("invalid tool batch"))?;
+                let mut unique = std::collections::HashSet::new();
+                for id in ids {
+                    let id = id
+                        .as_str()
+                        .filter(|id| !id.is_empty() && id.len() <= 256)
+                        .ok_or_else(|| ServiceContractError::invalid_input("invalid tool id"))?;
+                    if !unique.insert(id) {
+                        return Err(ServiceContractError::invalid_input("duplicate tool id"));
+                    }
+                }
+                Ok(serde_json::json!({"valid": true}))
             }
             "adapter.normalize_edit" => Ok(serde_json::json!({ "status": "normalized" })),
             other => Err(ServiceContractError::not_found(format!(
