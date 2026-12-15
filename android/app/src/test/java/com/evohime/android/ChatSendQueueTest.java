@@ -27,6 +27,20 @@ public class ChatSendQueueTest {
         assertTrue(q.isPaused());assertNull(q.begin());assertEquals(2,q.size());
         q.resume();assertSame(a,q.begin());q.complete(a);assertSame(b,q.begin());
     }
+    @Test public void cancellingKeepsAcceptedMessagesAndRecoversUnstoredDraft(){
+        ChatSendQueue q=new ChatSendQueue();
+        ChatSendQueue.Item a=item("chat","accepted"),b=item("chat","not sent"),c=item("chat","also waiting");
+        q.offer(a);q.offer(b);q.offer(c);q.begin();a.persisted=true;q.fail(a);
+        java.util.List<ChatSendQueue.Item> cancelled=q.clearPaused();
+        assertEquals(3,cancelled.size());assertTrue(q.isEmpty());
+        assertEquals("not sent\n\nalso waiting\n\nnew draft",ChatSendQueue.recoverUnstored(cancelled,"new draft"));
+    }
+    @Test public void cancellationBeforeAcceptanceRestoresTheFailedPrompt(){
+        ChatSendQueue q=new ChatSendQueue();
+        ChatSendQueue.Item a=item("chat","failed before save");
+        q.offer(a);q.fail(q.begin());
+        assertEquals("failed before save",ChatSendQueue.recoverUnstored(q.clearPaused(),""));
+    }
     @Test public void boundedAndCannotMixChats(){
         ChatSendQueue q=new ChatSendQueue();
         q.offer(item("a","first"));assertFalse(q.offer(item("b","other")));

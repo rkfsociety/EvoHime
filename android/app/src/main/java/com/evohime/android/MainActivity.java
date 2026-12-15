@@ -76,6 +76,7 @@ public final class MainActivity extends Activity {
     private Button cancelQueue;
     private TextView emptyChat;
     private int historyGeneration;
+    private String renderedChatId="";
     private String firstUserPrompt="";
     private final HashSet<String> titleRequests=new HashSet<>();
     private final HashSet<String> expandedArchives=new HashSet<>();
@@ -1005,8 +1006,9 @@ public final class MainActivity extends Activity {
     private void refreshChat(){
         if(githubReview||!sendQueue.isEmpty())return;
         updateChatTitles();firstUserPrompt="";historyReady=false;setChatBusy(true);
-        messages.removeAllViews();emptyChat=null;chatStatus.setVisibility(View.VISIBLE);chatStatus.setText("Загрузка истории…");
         final String id=catalog.chatId();final int generation=++historyGeneration;
+        if(!id.equals(renderedChatId)){messages.removeAllViews();emptyChat=null;renderedChatId=id;}
+        chatStatus.setVisibility(View.VISIBLE);chatStatus.setText("Загрузка истории…");
         new Thread(()->{
             String result;try{result=NativeBridge.history(getFilesDir().getAbsolutePath(),id);}catch(Exception|LinkageError e){result=null;}
             final String reply=result;
@@ -1015,6 +1017,8 @@ public final class MainActivity extends Activity {
                 try{
                     if(reply==null||!reply.startsWith("OK\n"))throw new IOException();
                     JSONArray rows=new JSONArray(reply.substring(3));
+                    for(int i=0;i<rows.length();i++)rows.getJSONObject(i);
+                    messages.removeAllViews();emptyChat=null;
                     for(int i=0;i<rows.length();i++){
                         JSONObject item=rows.getJSONObject(i);Object body=item.opt("content");
                         if(body instanceof String&&!((String)body).isEmpty()){
@@ -1028,7 +1032,7 @@ public final class MainActivity extends Activity {
                         emptyChat.setGravity(android.view.Gravity.CENTER);emptyChat.setPadding(0,dp(32),0,dp(20));messages.addView(emptyChat);
                     }
                     historyReady=true;chatStatus.setText(tlsVerifierReady?"":tlsVerifierError);chatStatus.setVisibility(chatStatus.length()==0?View.GONE:View.VISIBLE);setChatBusy(false);scrollToLatest();
-                }catch(Exception e){messages.removeAllViews();chatStatus.setText("История недоступна · нажмите для повтора");setChatBusy(false);}
+                }catch(Exception e){chatStatus.setText("История недоступна · нажмите для повтора");setChatBusy(false);}
             });
         }).start();
     }
@@ -1082,6 +1086,7 @@ public final class MainActivity extends Activity {
                 GithubAccount account=item.githubSession.isEmpty()?null:GithubAccount.require(this,item.githubSession);
                 reply=NativeBridge.chat(ProviderSecret.load(this,item.provider),item.model,item.prompt,getFilesDir().getAbsolutePath(),item.turnId,item.chatId,item.provider.id,item.effort.id,item.useMemory,item.useTools,item.useNetwork,account==null?"":account.token,account==null?"":scopeForTurn(account,item),(kind,detail)->runOnUiThread(()->{
                     if(isDestroyed())return;
+                    if("accepted".equals(kind))item.persisted=true;
                     boolean follow=!messageScroll.canScrollVertically(1);
                     activity.accept(kind,detail);
                     if(follow)scrollToLatest();
@@ -1143,14 +1148,28 @@ public final class MainActivity extends Activity {
     private void confirmCancelQueue(){
         if(!sendQueue.isPaused())return;
         new android.app.AlertDialog.Builder(this).setTitle("Отменить очередь?")
-            .setMessage("Ожидающие сообщения будут удалены из очереди. Сохранённая переписка останется.")
+            .setMessage("Выполнение остановится. Сохранённые сообщения останутся в истории, ещё не сохранённые вернутся в черновик.")
             .setNegativeButton("Назад",null).setPositiveButton("Отменить очередь",(dialog,which)->{
                 if(!sendQueue.isPaused())return;
-                sendQueue.clearPaused();pendingBubbles.clear();failedActivity.clear();setChatBusy(false);cancelQueue.setVisibility(View.GONE);refreshChat();
+                java.util.List<ChatSendQueue.Item> cancelled=sendQueue.clearPaused();
+                String draft=ChatSendQueue.recoverUnstored(cancelled,composer.getText().toString());
+                for(ChatSendQueue.Item item:cancelled)setPendingLabel(item,item.persisted?"Отменено":"Отменено · возвращено в черновик");
+                chatDrafts.put(catalog.chatId(),draft);composer.setText(draft);
+                pendingBubbles.clear();failedActivity.clear();updateQueueUi();
+                chatStatus.setText("Очередь отменена · переписка сохранена");chatStatus.setVisibility(View.VISIBLE);
             }).show();
     }
     private void maybeGenerateTitle(ChatSendQueue.Item item,String firstPrompt){
-        if(!catalog.needsTitle(item.chatId)||!titleRequests.add(item.chatId))return;
+        if(!catalog.needsTitle(item.chatId))return;
+        String modelId=item.model.toLowerCase(java.util.Locale.ROOT);
+        if(modelId.endsWith(":free")||modelId.endsWith("@free")){
+            if(catalog.applyGeneratedTitle(item.chatId,firstPrompt)){
+                if(item.chatId.equals(catalog.chatId()))updateChatTitles();
+                renderHome();
+            }
+            return;
+        }
+        if(!titleRequests.add(item.chatId))return;
         new Thread(()->{
             String result;
             try{result=NativeBridge.title(ProviderSecret.load(this,item.provider),item.model,firstPrompt,item.provider.id);}catch(Exception|LinkageError e){result=null;}

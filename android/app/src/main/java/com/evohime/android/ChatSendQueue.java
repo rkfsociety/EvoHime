@@ -13,6 +13,7 @@ final class ChatSendQueue {
         final boolean useMemory,useTools,useNetwork;
         final String githubSession,githubRepository,githubBranch;
         final long githubAccountId,accessGrant;
+        boolean persisted;
         Item(String chatId,RouterProvider provider,String model,String prompt,ChatEffort effort){
             this(chatId,provider,model,prompt,effort,false);
         }
@@ -53,7 +54,24 @@ final class ChatSendQueue {
     void complete(Item item){requireRunning(item);items.removeFirst();running=null;}
     void fail(Item item){requireRunning(item);running=null;paused=true;}
     void resume(){paused=false;}
-    void clearPaused(){if(!paused)return;items.clear();paused=false;}
+    java.util.List<Item> clearPaused(){
+        if(!paused)return java.util.Collections.emptyList();
+        java.util.List<Item> cancelled=new java.util.ArrayList<>(items);
+        items.clear();paused=false;return cancelled;
+    }
+    static String recoverUnstored(java.util.List<Item> cancelled,String draft){
+        StringBuilder text=new StringBuilder();
+        for(Item item:cancelled){
+            if(item.persisted)continue;
+            if(text.length()>0)text.append("\n\n");
+            text.append(item.prompt);
+        }
+        if(!draft.isEmpty()){
+            if(text.length()>0)text.append("\n\n");
+            text.append(draft);
+        }
+        return text.toString();
+    }
     private void requireRunning(Item item){
         if(item==null||running!=item||items.peekFirst()!=item)throw new IllegalStateException("Unexpected queue completion");
     }

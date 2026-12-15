@@ -380,18 +380,29 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_chat(
         }
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|_| "Runtime unavailable")?;
         runtime.block_on(async {
-            let provider = LiteRouterProvider::new(LiteRouterConfig { api_key: key, model: model.clone(), base_url: base_url.into() }).map_err(|_| "Provider configuration error")?;
+            let config = LiteRouterConfig { api_key: key, model: model.clone(), base_url: base_url.into() };
+            // UnoRouter reports a one-minute per-account interval for this free model.
+            let provider = if provider_id == "unorouter" && model == "deepseek-v4.1-flash-1017:free" {
+                LiteRouterProvider::with_pacing(config, evohime_model_gateway::retry::RetryPolicy::from_env(),
+                    evohime_model_gateway::config::RequestPacingConfig { enabled: true, interval_ms: 0, free_interval_ms: 60_250 })
+            } else {
+                LiteRouterProvider::new(config)
+            }.map_err(|_| "Provider configuration error")?;
             let journal = EventJournal::open(Path::new(&root).join("evohime.db")).map_err(|_| "Хранилище недоступно")?;
+            // Acceptance is idempotent by turn ID. Read history after accepting so a
+            // retry sees the same durable prompt exactly once.
+            journal.accept_hive_agent_turn(&chat_id, "android-local", &turn, &prompt).await.map_err(|_| "Не удалось сохранить сообщение")?;
+            chat_progress(&mut env, &progress, "accepted", "");
             let mut messages = journal.hive_agent_history(&chat_id).await.map_err(|_| "Не удалось прочитать историю")?;
             if use_memory != jni::sys::JNI_FALSE {
                 if let Some(context) = modules::memory_context(&journal).await? {
                     messages.insert(0, ChatMessage::text(ChatRole::System, context));
                 }
             }
-            messages.push(ChatMessage::text(ChatRole::User, prompt.clone()));
             let mut report = |kind: &str, detail: &str| chat_progress(&mut env, &progress, kind, detail);
+            let timeout_seconds = if evohime_model_gateway::config::is_free_tier_model(&model) { 600 } else { 120 };
             let (response, proposal) = tokio::time::timeout(
-                std::time::Duration::from_secs(120),
+                std::time::Duration::from_secs(timeout_seconds),
                 mobile_tools::complete(&provider, &model, messages, options, Path::new(&root), use_tools != jni::sys::JNI_FALSE, use_network != jni::sys::JNI_FALSE && account.is_none(), account.as_ref(), &mut report),
             ).await.map_err(|_| {
                 mobile_tools::diagnostic(Path::new(&root), "chat_timeout", 0);
@@ -403,7 +414,6 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_chat(
                 text.push_str("\n\nGitHub: изменения подготовлены. Commit и push ещё не выполнены.");
             }
             if text.trim().is_empty() { return Err("Модель вернула пустой ответ".into()); }
-            journal.accept_hive_agent_turn(&chat_id, "android-local", &turn, &prompt).await.map_err(|_| "Не удалось сохранить сообщение")?;
             journal.append_hive_agent_result(&chat_id, "android-local", &turn, &text).await.map_err(|_| "Не удалось сохранить ответ")?;
             if let Some(plan) = proposal {
                 return Ok(format!("OK_PLAN\n{}", serde_json::json!({"text":text,"plan":plan})));

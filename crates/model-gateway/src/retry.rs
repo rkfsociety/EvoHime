@@ -102,15 +102,21 @@ pub fn parse_rate_limit_delay(body: &str) -> Option<Duration> {
         .filter(|token| !token.is_empty())
         .collect();
     for (index, token) in tokens.iter().enumerate() {
-        let Ok(value) = token.parse::<u64>() else {
+        let token = token.trim_end_matches('.');
+        let digits = token.bytes().take_while(u8::is_ascii_digit).count();
+        let Ok(value) = token[..digits].parse::<u64>() else {
             continue;
         };
-        let Some(unit) = tokens.get(index + 1) else {
+        let unit = if digits == token.len() {
+            tokens.get(index + 1).copied().unwrap_or_default()
+        } else if index > 0 && matches!(tokens[index - 1], "in" | "after") {
+            &token[digits..]
+        } else {
             continue;
         };
-        let seconds = if unit.starts_with("second") {
+        let seconds = if matches!(unit, "s" | "sec" | "secs" | "second" | "seconds") {
             value
-        } else if unit.starts_with("minute") {
+        } else if matches!(unit, "m" | "min" | "mins" | "minute" | "minutes") {
             value.saturating_mul(60)
         } else {
             continue;
@@ -476,6 +482,19 @@ mod tests {
             Some(Duration::from_secs(120))
         );
         assert_eq!(parse_rate_limit_delay("slow down"), None);
+        assert_eq!(
+            parse_rate_limit_delay("Too many requests. The free tier allows 1 request(s) every 1 min per account. Nothing is used up, retry in 45s."),
+            Some(Duration::from_secs(60))
+        );
+        assert_eq!(
+            parse_rate_limit_delay("retry in 45s."),
+            Some(Duration::from_secs(45))
+        );
+        assert_eq!(
+            parse_rate_limit_delay("retry in 2min"),
+            Some(Duration::from_secs(120))
+        );
+        assert_eq!(parse_rate_limit_delay("model v4.1 supports 100m tokens"), None);
     }
 
     #[test]

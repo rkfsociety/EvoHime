@@ -149,7 +149,8 @@ async fn finish_at_budget(
         "The tool budget is exhausted. No more tools are available. Give a concise final report based only on the evidence already collected. Clearly distinguish verified work, partial findings and unfinished work. Never claim an unexecuted action succeeded. If a GitHub proposal was prepared, it still requires review and has not been published."));
     // A final answer is useful even if the provider refuses the tool-free request.
     // No tool calls returned by this final request are dispatched.
-    let answer=tokio::time::timeout(std::time::Duration::from_secs(18),
+    let final_seconds=if evohime_model_gateway::config::is_free_tier_model(model){90}else{18};
+    let answer=tokio::time::timeout(std::time::Duration::from_secs(final_seconds),
         provider.chat_with_tools_with_options(Some(model),&messages,&[],options)).await;
     let mut result=match answer{
         Ok(Ok(response))=>response,
@@ -198,6 +199,9 @@ pub(super) async fn complete(
             return Ok((response,proposal));
         }
         progress("model", "");
+        if evohime_model_gateway::config::is_free_tier_model(model) {
+            progress("pacing", "");
+        }
         diagnostic(root, "provider_request", round as u64);
         let response = provider.chat_with_tools_with_options(Some(model), &messages, &specs, options).await
             .map_err(|error| {

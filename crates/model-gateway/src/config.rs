@@ -1536,9 +1536,7 @@ impl ModelGatewayConfig {
     /// or when Hive explicitly targets local `ollama`) using the durable
     /// `hive_provider_profile` and `hive_model` settings.
     pub fn apply_hive_route_overrides(&mut self, profile: Option<&str>, model: Option<&str>) {
-        self.apply_named_hive_route_override("hive", profile, model, &|name| {
-            env::var(name).ok()
-        });
+        self.apply_named_hive_route_override("hive", profile, model, &|name| env::var(name).ok());
     }
 
     /// Rebuilds an isolated Hive route from a live credential snapshot instead of startup environment.
