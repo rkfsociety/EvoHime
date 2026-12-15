@@ -121,7 +121,9 @@ pub async fn publish<B: PublicationBackend>(
     if !sha(&tree) || tree == base_tree {
         return Err("github_no_changes".into());
     }
-    let commit = backend.create_commit(base, &tree, attributed_message).await?;
+    let commit = backend
+        .create_commit(base, &tree, attributed_message)
+        .await?;
     if !sha(&commit) {
         return Err("github_invalid_response".into());
     }
@@ -313,6 +315,9 @@ mod tests {
             previous_file(&old, "link"),
             Err("github_unsupported_file_type")
         );
-        assert_eq!(previous_file(&old, "link/child"), Err("github_path_conflict"));
+        assert_eq!(
+            previous_file(&old, "link/child"),
+            Err("github_path_conflict")
+        );
     }
 }
