@@ -84,3 +84,5 @@ self-repair, обход approval или изменение установлен�
   coordinator, provenance/usage ledger, router policies и Hive dispatch; удалить
   параллельную доменную логику после подтверждения эквивалентности.
 - Границы и последовательность переноса: [core-services.md](architecture/core-services.md).
+- Android 0.0.71: ограниченный модельный цикл перенесён в Core portable_agent;
+  далее интегрировать общий жизненный цикл задач, память и workflow/Hive.

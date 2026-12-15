@@ -1,12 +1,12 @@
 //! Android allowlist over the existing stateless ToolRegistry adapters.
 use evohime_core::portable_model_session::PortableModelSession;
+use evohime_core::portable_agent::{self,PortableToolHost,TaskBudget};
 use evohime_model_gateway::providers::{ChatMessage, ChatRequestOptions};
 use evohime_model_gateway::tools::{ChatResult, ToolSpec, NativeToolCall};
 use evohime_tool_runtime::{developer_utilities as u, ToolContext, ToolRegistry};
 use serde_json::{json, Value};
 use std::path::Path;
 use std::io::Write;
-use std::collections::{BTreeMap, HashSet};
 use std::sync::Mutex;
 
 const ALLOWED: &[(&str, &str)] = &[
@@ -19,22 +19,6 @@ const ALLOWED: &[(&str, &str)] = &[
     (u::UUID_V4, "Generate a random UUID v4"),
     (u::TEXT_CASE, "Convert text case: lower, upper, snake, kebab or camel"),
 ];
-#[derive(Clone,Copy)]
-pub(super) struct TaskBudget {
-    rounds:usize,
-    calls:usize,
-    output_bytes:usize,
-    pub(super) seconds:u64,
-}
-impl TaskBudget {
-    pub(super) fn from_profile(profile:i32)->Self{
-        match profile{
-            0=>Self{rounds:5,calls:20,output_bytes:64*1024,seconds:600},
-            1=>Self{rounds:15,calls:50,output_bytes:256*1024,seconds:1800},
-            _=>Self{rounds:30,calls:100,output_bytes:512*1024,seconds:3600},
-        }
-    }
-}
 const MAX_ARGUMENT_BYTES: usize = 16 * 1024;
 const MAX_RESULT_BYTES: usize = 32 * 1024;
 const MAX_LOG_BYTES: u64 = 256 * 1024;
@@ -85,119 +69,46 @@ async fn execute(registry: &ToolRegistry, ctx: &ToolContext, call: &NativeToolCa
     Ok(encoded)
 }
 
-// Only the provider's actual optional reasoning field is sent to the local UI.
-// Never log or persist it here. Bound Unicode characters, not UTF-8 bytes.
-fn report_usage(progress:&mut impl FnMut(&str,&str),usage:Option<evohime_model_gateway::tools::LlmUsage>){
-    let value=serde_json::to_string(&usage).unwrap_or_else(|_|"null".to_owned());
-    progress("usage",&value);
+// Platform permissions and proposal ownership stay outside the Core loop.
+struct AndroidToolHost<'a>{
+    root:&'a Path,
+    registry:Option<ToolRegistry>,
+    ctx:ToolContext,
+    network:bool,
+    account:Option<&'a super::mobile_github::Account>,
+    proposal:Option<Value>,
 }
-fn reasoning_preview(text: &str) -> String {
-    let mut chars = text.chars();
-    let mut preview: String = chars.by_ref().take(4000).collect();
-    if chars.next().is_some() { preview.push('…'); }
-    preview
+impl PortableToolHost for AndroidToolHost<'_>{
+    fn repeatable_read(&self,name:&str)->bool{
+        matches!(name,"github_account_read"|"github_find_files"|"github_read_file_range"|
+            "github_search_file"|"github_inspect"|"github_list_repositories"|"github_list_branches")
+    }
+    async fn execute(&mut self,call:&NativeToolCall,call_number:u64)->Result<String,&'static str>{
+        if super::mobile_github::is_tool(&call.name){
+            if let Some(account)=self.account{
+                super::mobile_github::execute(account,call,&mut self.proposal).await
+            }else{Err("github_account_disabled")}
+        }else if super::mobile_network::is_network_tool(&call.name){
+            if self.network&&self.account.is_none(){
+                diagnostic(self.root,"network_request",call_number);
+                super::mobile_network::execute(call).await
+            }else{Err("network_disabled")}
+        }else if let Some(registry)=self.registry.as_ref(){
+            execute(registry,&self.ctx,call).await
+        }else{Err("tool_not_allowed")}
+    }
+    fn diagnostic(&self,event:&'static str,number:u64){diagnostic(self.root,event,number);}
 }
 
-fn progress_tool_name(name: &str) -> &str {
-    if allowed(name) || super::mobile_network::is_network_tool(name) || super::mobile_github::is_tool(name) { name }
-    else { "unknown_tool" }
-}
-
-// An in-memory, turn-scoped guard. Only successful remote reads are tracked;
-// failed reads can be retried, and proposals and random utilities are never cached.
-#[derive(Default)]
-struct ReadGuard {
-    completed: HashSet<(String, String)>,
-}
-fn canonical_json(value:&Value)->Value{
-    match value{
-        Value::Object(object)=>{
-            let sorted:BTreeMap<&str,Value>=object.iter().map(|(k,v)|(k.as_str(),canonical_json(v))).collect();
-            json!(sorted)
-        },
-        Value::Array(values)=>Value::Array(values.iter().map(canonical_json).collect()),
-        other=>other.clone(),
-    }
-}
-fn read_signature(call:&NativeToolCall)->Option<(String,String)>{
-    if !matches!(call.name.as_str(),"github_account_read"|"github_find_files"|"github_read_file_range"|
-        "github_search_file"|"github_inspect"|"github_list_repositories"|"github_list_branches"){
-        return None;
-    }
-    // Read signatures are never persisted or emitted; bound their input before parsing.
-    if call.arguments.len()>MAX_ARGUMENT_BYTES{return None;}
-    let input:Value=serde_json::from_str(&call.arguments).ok()?;
-    if !input.is_object(){return None;}
-    Some((call.name.clone(),serde_json::to_string(&canonical_json(&input)).ok()?))
-}
-impl ReadGuard {
-    fn repeated(&self,signature:&Option<(String,String)>)->bool{
-        signature.as_ref().is_some_and(|s|self.completed.contains(s))
-    }
-    fn record(&mut self,signature:Option<(String,String)>){
-        if let Some(signature)=signature{self.completed.insert(signature);}
-    }
-}
-#[derive(Clone,Copy,Debug,PartialEq,Eq)]
-enum BudgetStop { Rounds, Calls, Output }
-impl BudgetStop {
-    fn code(self)->&'static str{
-        match self{Self::Rounds=>"rounds",Self::Calls=>"calls",Self::Output=>"output"}
-    }
-    fn label(self)->&'static str{
-        match self{Self::Rounds=>"шагов модели",Self::Calls=>"вызовов инструментов",Self::Output=>"объёма результатов"}
-    }
-}
-fn before_round(budget:TaskBudget,round:usize,attempts:usize,output_full:bool)->Option<BudgetStop>{
-    if output_full{Some(BudgetStop::Output)}
-    else if attempts>=budget.calls{Some(BudgetStop::Calls)}
-    else if round>=budget.rounds{Some(BudgetStop::Rounds)}
-    else{None}
-}
-fn budget_notice(stop:BudgetStop,rounds:usize,calls:usize,skipped:usize)->String{
-    format!("Достигнут лимит {}. Дополнительные инструменты не выполнялись. Шагов с инструментами: {rounds}; выполненных вызовов: {calls}; пропущенных повторов: {skipped}. Результат может быть неполным.",stop.label())
-}
-async fn finish_at_budget(
-    provider:&mut PortableModelSession,mut messages:Vec<ChatMessage>,options:ChatRequestOptions,
-    root:&Path,progress:&mut impl FnMut(&str,&str),stop:BudgetStop,rounds:usize,calls:usize,skipped:usize,
-)->ChatResult{
-    progress("budget",stop.code());
-    diagnostic(root,"tool_budget_exhausted",calls as u64);
-    messages.insert(0,ChatMessage::text(evohime_model_gateway::providers::ChatRole::System,
-        "The tool budget is exhausted. No more tools are available. Give a concise final report based only on the evidence already collected. Clearly distinguish verified work, partial findings and unfinished work. Never claim an unexecuted action succeeded. If a GitHub proposal was prepared, publication is handled separately by the application; report it as prepared, not published."));
-    // A final answer is useful even if the provider refuses the tool-free request.
-    // No tool calls returned by this final request are dispatched.
-    let final_seconds=180;
-    progress("usage_start","");
-    let answer=tokio::time::timeout(std::time::Duration::from_secs(final_seconds),
-        provider.chat(&messages,&[],options)).await;
-    let mut result=match answer{
-        Ok(Ok((response,saved)))=>{
-            report_usage(progress,response.usage);
-            if !saved{progress("usage_warning","Не удалось записать расход в журнал ядра");}
-            response
-        },
-        _=>ChatResult::default(),
-    };
-    if let Some(thinking)=result.thinking.as_deref().filter(|v|!v.trim().is_empty()){
-        progress("reasoning",&reasoning_preview(thinking));
-    }
-    result.tool_calls.clear();
-    let notice=budget_notice(stop,rounds,calls,skipped);
-    if result.content.trim().is_empty(){
-        result.content=format!("Не удалось получить итоговый ответ модели.\n\n{notice}");
-    }else{
-        result.content.push_str("\n\n");result.content.push_str(&notice);
-    }
-    result
-}
 pub(super) async fn complete(
     provider: &mut PortableModelSession, provider_id: &str, model: &str, mut messages: Vec<ChatMessage>,
     options: ChatRequestOptions, root: &Path, enabled: bool, network: bool, account: Option<&super::mobile_github::Account>, automatic_publish: bool,budget:TaskBudget,
     progress: &mut impl FnMut(&str, &str),
 ) -> Result<(ChatResult, Option<Value>), String> {
-    let registry = enabled.then(ToolRegistry::bootstrap);
-    let ctx = context(root);
+    let modules=super::linked_registry()?;
+    // Authenticated turns never advertise public network tools.
+    let network=network&&account.is_none();
+    let mut host=AndroidToolHost{root,registry:enabled.then(ToolRegistry::bootstrap),ctx:context(root),network,account,proposal:None};
     let mut specs = if enabled { specs() } else { Vec::new() };
     if network {
         specs.extend(super::mobile_network::specs());
@@ -221,151 +132,13 @@ pub(super) async fn complete(
     // The context remains transient and is reused for every tool round.
     messages.insert(0, ChatMessage::text(evohime_model_gateway::providers::ChatRole::System,
         super::mobile_identity::context(provider_id, model, enabled, network, account.is_some())));
-    let mut proposal = None;
-    let mut guard=ReadGuard::default();
-    let mut calls=0usize;
-    let mut attempts=0usize;
-    let mut skipped=0usize;
-    let mut output_bytes=0usize;
-    let mut output_full=false;
-    for round in 0..=budget.rounds {
-        if let Some(stop)=before_round(budget,round,attempts,output_full){
-            let response=finish_at_budget(provider,messages,options,root,progress,stop,round,calls,skipped).await;
-            return Ok((response,proposal));
-        }
-        progress("model", "");
-        if evohime_model_gateway::config::is_free_tier_model(model) {
-            progress("pacing", "");
-        }
-        diagnostic(root, "provider_request", round as u64);
-        progress("usage_start","");
-        let (response,saved) = provider.chat(&messages, &specs, options).await
-            .map_err(|error| {
-                diagnostic(root, error.failure_code(), u64::from(error.http_status().unwrap_or(0)));
-                format!("Ошибка провайдера: {}", error.failure_code())
-            })?;
-        report_usage(progress,response.usage);
-        if !saved{progress("usage_warning","Не удалось записать расход в журнал ядра");}
-        if let Some(thinking) = response.thinking.as_deref().filter(|value| !value.trim().is_empty()) {
-            progress("reasoning", &reasoning_preview(thinking));
-        }
-        if response.tool_calls.is_empty() {
-            diagnostic(root, "provider_response", calls as u64);
-            return Ok((response, proposal));
-        }
-        if !enabled && !network && account.is_none() { return Err("Инструменты отключены".into()); }
-        if response.tool_calls.len()>budget.calls.saturating_sub(attempts){
-            // Do not append a partially answered assistant tool-call batch.
-            let response=finish_at_budget(provider,messages,options,root,progress,BudgetStop::Calls,round+1,calls,skipped).await;
-            return Ok((response,proposal));
-        }
-        super::validate_native_tool_batch(response.tool_calls.iter().map(|call|call.id.as_str()).collect()).await?;
-        messages.push(ChatMessage::assistant_tool_calls(response.content,response.tool_calls.clone())
-            .with_reasoning_content(response.thinking));
-        for call in response.tool_calls{
-            attempts+=1;
-            let name=progress_tool_name(&call.name);
-            let signature=read_signature(&call);
-            if output_full{
-                progress("tool_limited",name);
-                messages.push(ChatMessage::tool_observation(call.id,json!({"ok":false,"error":"tool_budget_exhausted"}).to_string()));
-                continue;
-            }
-            if guard.repeated(&signature){
-                skipped+=1;
-                diagnostic(root,"tool_repeat_no_progress",skipped as u64);
-                progress("tool_skipped",name);
-                let output=json!({"ok":false,"error":"tool_repeat_no_progress","message":"The identical successful read is already in this turn. Use that result or change the query/range; no fresh remote read was performed."}).to_string();
-                output_bytes=output_bytes.saturating_add(output.len());
-                if output_bytes>=budget.output_bytes-4096{output_full=true;}
-                messages.push(ChatMessage::tool_observation(call.id,output));
-                continue;
-            }
-            calls+=1;
-            progress("tool_start",name);
-            let result=if super::mobile_github::is_tool(&call.name){
-                if let Some(account)=account{
-                    super::mobile_github::execute(account,&call,&mut proposal).await
-                }else{Err("github_account_disabled")}
-            }else if super::mobile_network::is_network_tool(&call.name){
-                if network{
-                    diagnostic(root,"network_request",calls as u64);
-                    super::mobile_network::execute(&call).await
-                }else{Err("network_disabled")}
-            }else if let Some(registry)=registry.as_ref(){
-                execute(registry,&ctx,&call).await
-            }else{Err("tool_not_allowed")};
-            // Reserve room for short error observations for the rest of the batch.
-            let remaining=(budget.output_bytes-4096).saturating_sub(output_bytes);
-            let output=match result{
-                Ok(value) if value.len()<=MAX_RESULT_BYTES&&value.len()<=remaining=>{
-                    progress("tool_ok",name);diagnostic(root,"tool_success",calls as u64);
-                    guard.record(signature);value
-                },
-                Ok(value) if value.len()<=MAX_RESULT_BYTES=>{
-                    progress("tool_error",name);diagnostic(root,"tool_budget_exhausted",calls as u64);
-                    output_full=true;json!({"ok":false,"error":"tool_result_budget_exhausted"}).to_string()
-                },
-                Ok(_)=>{
-                    progress("tool_error",name);diagnostic(root,"tool_output_too_large",calls as u64);
-                    json!({"ok":false,"error":"tool_output_too_large"}).to_string()
-                },
-                Err(code)=>{
-                    progress("tool_error",name);diagnostic(root,code,calls as u64);
-                    json!({"ok":false,"error":code}).to_string()
-                },
-            };
-            output_bytes=output_bytes.saturating_add(output.len());
-            if output_bytes>=budget.output_bytes-4096{output_full=true;}
-            messages.push(ChatMessage::tool_observation(call.id,output));
-        }
-    }
-    Err("Достигнут лимит вызовов инструментов".into())
+    let result=portable_agent::run(provider,model,messages,options,&specs,&modules,&mut host,budget,progress).await?;
+    Ok((result,host.proposal))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn activity_only_exposes_known_tool_names_and_bounded_reasoning() {
-        assert_eq!(progress_tool_name("github_read_file_range"), "github_read_file_range");
-        assert_eq!(progress_tool_name("untrusted-secret"), "unknown_tool");
-        assert_eq!(reasoning_preview("текст"), "текст");
-        let preview = reasoning_preview(&"я".repeat(4001));
-        assert_eq!(preview.chars().count(), 4001);
-        assert!(preview.ends_with('…'));
-    }
-    #[test]
-    fn repeat_guard_tracks_only_successful_reads_and_canonical_arguments(){
-        let call=|name:&str,args:&str|NativeToolCall{id:"1".into(),name:name.into(),arguments:args.into()};
-        let first=read_signature(&call("github_read_file_range",r#"{"path":"a","offset":0,"base_sha":"abc"}"#));
-        let reordered=read_signature(&call("github_read_file_range",r#"{"base_sha":"abc","offset":0,"path":"a"}"#));
-        let changed=read_signature(&call("github_read_file_range",r#"{"base_sha":"abc","offset":1,"path":"a"}"#));
-        let mut guard=ReadGuard::default();
-        assert!(!guard.repeated(&first)); // Failed/unexecuted reads are not recorded.
-        guard.record(first);
-        assert!(guard.repeated(&reordered));
-        assert!(!guard.repeated(&changed));
-        assert!(read_signature(&call("github_propose_patch","{}")).is_none());
-        assert!(read_signature(&call("utility_uuid_v4","{}")).is_none());
-        assert!(read_signature(&call("github_read_file_range","[]")).is_none());
-    }
-    #[test]
-    fn budget_stops_are_bounded_and_truthful(){
-        for profile in 0..=2{
-            let budget=TaskBudget::from_profile(profile);
-            assert_eq!(before_round(budget,budget.rounds-1,budget.calls-1,false),None);
-            assert_eq!(before_round(budget,budget.rounds,0,false),Some(BudgetStop::Rounds));
-            assert_eq!(before_round(budget,0,budget.calls,false),Some(BudgetStop::Calls));
-            assert_eq!(before_round(budget,0,0,true),Some(BudgetStop::Output));
-        }
-        let extended=TaskBudget::from_profile(2);
-        assert_eq!((extended.rounds,extended.calls,extended.output_bytes,extended.seconds),(30,100,512*1024,3600));
-        let notice=budget_notice(BudgetStop::Calls,2,3,4);
-        assert!(notice.contains("Результат может быть неполным"));
-        assert!(notice.contains("вызовов: 3"));
-        assert!(notice.contains("повторов: 4"));
-    }
     #[test]
     fn only_pure_tools_are_exposed() {
         assert_eq!(specs().len(), 8);

@@ -44,14 +44,6 @@ async fn android_provider_route(id:&str,key:String,model:String)->Result<evohime
     route.validate_provider_profile().map_err(|_|"Provider configuration error")?;
     Ok(route)
 }
-async fn validate_native_tool_batch(ids:Vec<&str>)->Result<(),String>{
-    let result=linked_registry()?.invoke(
-        uuid::Uuid::new_v4().to_string(),"adapter.validate_tool_batch",
-        serde_json::json!({"ids":ids}),None,
-        |permissions|if permissions.len()==1&&permissions[0]=="model.normalize"{Ok(())}else{Err("Unsupported adapter permission".into())},
-    ).await.map_err(|_|"Некорректные идентификаторы инструментов или модуль недоступен")?;
-    if result["valid"]==true{Ok(())}else{Err("Модуль отклонил вызовы инструментов".into())}
-}
 static CHAT_LOCK: Mutex<()> = Mutex::new(());
 static REPORT: Mutex<Option<String>> = Mutex::new(None);
 static STARTUP: Mutex<()> = Mutex::new(());
@@ -331,8 +323,9 @@ mod tests {
         assert!(android_provider_route("https://example.com","test".into(),"model".into()).await.is_err());
         let route=android_provider_route("unorouter","test".into(),"deepseek-v4.1-flash-1017:free".into()).await.unwrap();
         assert_eq!(route.request_pacing.free_interval_ms,60_250);
-        assert!(validate_native_tool_batch(vec!["same","same"]).await.is_err());
-        assert!(validate_native_tool_batch(vec!["one","two"]).await.is_ok());
+        let registry=linked_registry().unwrap();
+        assert!(evohime_core::portable_agent::validate_native_tool_batch(&registry,vec!["same","same"]).await.is_err());
+        assert!(evohime_core::portable_agent::validate_native_tool_batch(&registry,vec!["one","two"]).await.is_ok());
         });
     }
     #[test]
@@ -516,7 +509,7 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_chat(
                 }
                 chat_progress(&mut env, &progress, kind, detail);
             };
-            let budget=mobile_tools::TaskBudget::from_profile(budget_profile);
+            let budget=evohime_core::portable_agent::TaskBudget::from_profile(budget_profile);
             let timeout_seconds = if use_tools!=jni::sys::JNI_FALSE||use_network!=jni::sys::JNI_FALSE||account.is_some(){budget.seconds}else{600};
             let completed = tokio::time::timeout(
                 std::time::Duration::from_secs(timeout_seconds),

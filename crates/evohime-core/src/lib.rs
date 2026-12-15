@@ -365,6 +365,8 @@ pub mod durable_background_execution {
 }
 pub(crate) mod durable_background_execution_runtime;
 pub mod module_registry;
+/// Bounded model and tool coordination for embedded platform clients.
+pub mod portable_agent;
 /// Shared model dispatch and usage journaling for embedded platform runtimes.
 pub mod portable_model_session;
 pub mod target_contract;

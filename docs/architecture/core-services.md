@@ -188,3 +188,9 @@ Android 0.0.70 переносит последовательность подт�
 процесса, а не произвольный вызов записи через модель или IPC. Desktop local
 Git transport не заменён. Core coordinator, memory/workflow/Hive dispatch и
 остальные применимые capability остаются в плане переноса.
+Android 0.0.71 передаёт ограниченный цикл model/tool в Core portable_agent.
+Core владеет лимитами, проверкой native batch, запретом не объявленных
+инструментов, повторными чтениями, прогрессом и итоговым ответом без tools.
+Android остаётся host разрешённых операций и хранит proposal до отдельного
+approval. Desktop ToolAgent пока не заменён; полный provenance, восстановление
+задач и dispatch памяти/workflow/Hive остаются открытыми.
