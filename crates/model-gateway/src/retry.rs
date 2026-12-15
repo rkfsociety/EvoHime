@@ -494,7 +494,10 @@ mod tests {
             parse_rate_limit_delay("retry in 2min"),
             Some(Duration::from_secs(120))
         );
-        assert_eq!(parse_rate_limit_delay("model v4.1 supports 100m tokens"), None);
+        assert_eq!(
+            parse_rate_limit_delay("model v4.1 supports 100m tokens"),
+            None
+        );
     }
 
     #[test]
