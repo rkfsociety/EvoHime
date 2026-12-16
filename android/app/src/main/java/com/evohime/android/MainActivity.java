@@ -111,6 +111,8 @@ public final class MainActivity extends Activity {
     private boolean editingKey;
     private final HashSet<String> routFreeModels=new HashSet<>();
     private TextView providerKeyState;
+    private LinearLayout providerSettingsBody;
+    private Runnable providerSettingsSummary,assistantSettingsSummary,githubSettingsSummary;
     private String modelCatalogError="";
     private final ArrayList<String> modelCatalog = new ArrayList<>();
     private boolean providerKeySaved;
@@ -214,7 +216,7 @@ public final class MainActivity extends Activity {
             else Toast.makeText(this,"Микрофон уже разрешён",Toast.LENGTH_SHORT).show();
         });
         assistantPanel.addView(label("Вызывайте Еву кнопкой или гарнитурой. Распознавание речи использует системную службу; запрос отправляется в обычный чат Евы.",12,0xffa5b4cf));
-        styleSection(assistantPanel);foldSection(assistantPanel,false);
+        styleSection(assistantPanel);foldSection(assistantPanel,false,()->assistantState.getText().toString(),refresh->assistantSettingsSummary=refresh);
         refreshAssistantStatus();
         LinearLayout panel=section(settingsContent,"Провайдеры моделей",3);
         providerPicker=new Spinner(this);ArrayAdapter<String> providers=pickerAdapter(java.util.Arrays.asList("LiteRouter","rout.my","UnoRouter","DeepSeek"));providers.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);providerPicker.setAdapter(providers);providerPicker.setSelection(providerSelection.settings().ordinal());panel.addView(providerPicker);
@@ -296,7 +298,7 @@ public final class MainActivity extends Activity {
         styleSection(diagnostics);stylePrimaryButton(export);
         styleSection(panel); styleSection(corePanel); styleSection(updatePanel);
         stylePrimaryButton(saveKey);stylePrimaryButton(download);
-        foldSection(panel,!providerKeySaved);
+        providerSettingsBody=foldSection(panel,!providerKeySaved,()->SettingsPresentation.providerSummary(providerSelection.settings().id,providerKeySaved),refresh->providerSettingsSummary=refresh);
         foldSection(updatePanel,false);
         updateBody=(LinearLayout)updatePanel.getChildAt(1);
         updateTitle.setOnClickListener(v->{updateBody.setVisibility(updateBody.getVisibility()==View.VISIBLE?View.GONE:View.VISIBLE);renderUpdate();});
@@ -372,6 +374,7 @@ public final class MainActivity extends Activity {
         boolean audio=checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)==android.content.pm.PackageManager.PERMISSION_GRANTED;
         assistantState.setText((active?"Ева выбрана системным помощником.":"Ева пока не выбрана помощником.")
             +" Микрофон: "+(audio?"разрешён.":"требуется разрешение."));
+        if(assistantSettingsSummary!=null)assistantSettingsSummary.run();
     }
     @Override public void onRequestPermissionsResult(int requestCode,String[] permissions,int[] grantResults){
         super.onRequestPermissionsResult(requestCode,permissions,grantResults);
@@ -516,6 +519,7 @@ public final class MainActivity extends Activity {
         changeKey.setVisibility(providerKeySaved?View.VISIBLE:View.GONE);
         changeKey.setText(editingKey?"Отмена замены":"Заменить ключ");
         if(saveKey!=null)saveKey.setVisibility(!providerKeySaved||editingKey?View.VISIBLE:View.GONE);
+        if(providerSettingsSummary!=null)providerSettingsSummary.run();
     }
     private boolean chatProviderKeySaved(){return ProviderSecret.isSaved(this,providerSelection.chat());}
     private void switchSettingsProvider(RouterProvider next){
@@ -537,6 +541,12 @@ public final class MainActivity extends Activity {
     private void openProviderSettings(RouterProvider provider){
         switchSettingsProvider(provider);
         selectPage(4);
+        if(currentPage==4&&providerSettingsBody!=null){
+            providerSettingsBody.setVisibility(View.VISIBLE);
+            if(providerSettingsSummary!=null)providerSettingsSummary.run();
+            View title=((View)providerSettingsBody.getParent());
+            title.post(()->{if(!isDestroyed()){android.graphics.Rect rect=new android.graphics.Rect(0,0,title.getWidth(),dp(64));title.requestRectangleOnScreen(rect,false);}});
+        }
     }
     private void loadModelCatalog(){
         if(!chatProviderKeySaved()||catalogRequests.busy())return;
@@ -1969,6 +1979,9 @@ public final class MainActivity extends Activity {
     }
     // Collapse only the presentation, retaining the existing controls, listeners and consent state.
     private void foldSection(LinearLayout card,boolean initiallyOpen){
+        foldSection(card,initiallyOpen,()->"",refresh->{});
+    }
+    private LinearLayout foldSection(LinearLayout card,boolean initiallyOpen,java.util.function.Supplier<String> summary,java.util.function.Consumer<Runnable> registration){
         TextView title=(TextView)card.getChildAt(0);
         String name=title.getText().toString();
         LinearLayout body=vertical();
@@ -1976,9 +1989,21 @@ public final class MainActivity extends Activity {
         card.addView(body,new LinearLayout.LayoutParams(-1,-2));
         card.setPadding(dp(12),dp(4),dp(12),dp(4));
         title.setMinHeight(dp(TOUCH_SIZE));title.setFocusable(true);
-        Runnable update=()->{boolean open=body.getVisibility()==View.VISIBLE;title.setText(name+(open?"  ▴":"  ▾"));title.setContentDescription(name+(open?", свернуть":", раскрыть"));};
+        Runnable update=()->{
+            boolean open=body.getVisibility()==View.VISIBLE;
+            String detail=open?"":summary.get();
+            String heading=name+(open?"  ▴":"  ▾");
+            android.text.SpannableString text=new android.text.SpannableString(detail.isEmpty()?heading:heading+"\n"+detail);
+            if(!detail.isEmpty()){
+                int start=heading.length()+1;
+                text.setSpan(new android.text.style.RelativeSizeSpan(.78f),start,text.length(),android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+                text.setSpan(new android.text.style.ForegroundColorSpan(0xffa5b4cf),start,text.length(),android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            }
+            title.setText(text);title.setContentDescription(name+(detail.isEmpty()?"":", "+detail)+(open?", свернуть":", раскрыть"));
+        };
         body.setVisibility(initiallyOpen?View.VISIBLE:View.GONE);update.run();
         title.setOnClickListener(v->{body.setVisibility(body.getVisibility()==View.VISIBLE?View.GONE:View.VISIBLE);update.run();});
+        registration.accept(update);return body;
     }
     // One visual surface for every app-owned confirmation and form. Android still
     // owns the window lifecycle, back handling, accessibility and IME resizing.
@@ -2300,9 +2325,19 @@ public final class MainActivity extends Activity {
     }
     private void moduleCard(String title,String value,boolean ready){
         TextView row=label(title+" · "+value,13,ready?0xff80dfb4:0xffa5b4cf);row.setPadding(0,dp(5),0,dp(5));moduleRows.addView(row);
-        LinearLayout tile=vertical();tile.setPadding(dp(10),dp(8),dp(10),dp(8));tile.setBackground(compactGlass());
-        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.topMargin=dp(5);moduleOverviewRows.addView(tile,lp);
-        tile.addView(heading(title,14));tile.addView(label(value,12,ready?0xff80dfb4:0xffa5b4cf));
+        LinearLayout tile=vertical();tile.setPadding(dp(10),dp(10),dp(10),dp(10));tile.setBackground(compactGlass());
+        android.content.res.Configuration config=getResources().getConfiguration();
+        boolean twoColumns=SettingsPresentation.moduleColumns(config.screenWidthDp,config.fontScale)==2;
+        LinearLayout last=moduleOverviewRows.getChildCount()==0?null:(LinearLayout)moduleOverviewRows.getChildAt(moduleOverviewRows.getChildCount()-1);
+        if(last==null||!twoColumns||last.getChildCount()>=2){
+            last=new LinearLayout(this);last.setBaselineAligned(false);
+            LinearLayout.LayoutParams rowParams=new LinearLayout.LayoutParams(-1,-2);rowParams.topMargin=dp(5);moduleOverviewRows.addView(last,rowParams);
+        }
+        LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,-1,1f);
+        if(last.getChildCount()>0)lp.setMarginStart(dp(5));
+        last.addView(tile,lp);
+        TextView name=heading(title,14);name.setBreakStrategy(android.text.Layout.BREAK_STRATEGY_SIMPLE);tile.addView(name);
+        TextView detail=label(value,12,ready?0xff80dfb4:0xffa5b4cf);detail.setPadding(0,dp(4),0,0);tile.addView(detail);
     }
 
     private void buildGithubPanel(LinearLayout parent){
@@ -2327,9 +2362,9 @@ public final class MainActivity extends Activity {
         githubDisconnect.setOnClickListener(v->{
             if(githubAccountBusy||githubReview||!sendQueue.isEmpty())return;
             try{GithubAccount.disconnect(this);getPreferences(0).edit().putBoolean("use_github_account",false).remove("github_last_result").apply();renderGithubAccount();}
-            catch(Exception e){githubStatus.setText("Не удалось отключить аккаунт");}
+            catch(Exception e){githubStatus.setText("Не удалось отключить аккаунт");if(githubSettingsSummary!=null)githubSettingsSummary.run();}
         });
-        styleSection(card);stylePrimaryButton(githubBrowser);renderGithubAccount();foldSection(card,false);
+        styleSection(card);stylePrimaryButton(githubBrowser);renderGithubAccount();foldSection(card,false,()->githubStatus.getText().toString(),refresh->githubSettingsSummary=refresh);
     }
     private void renderGithubAccount(){
         githubSession="";boolean connected=false;
@@ -2352,6 +2387,7 @@ public final class MainActivity extends Activity {
         githubEnabled.setEnabled(connected);githubEnabled.setChecked(connected&&getPreferences(0).getBoolean("use_github_account",false));
         githubLastResult.setText(connected?getPreferences(0).getString("github_last_result",""):"");
         githubLastResult.setVisibility(githubLastResult.length()==0?View.GONE:View.VISIBLE);
+        if(githubSettingsSummary!=null)githubSettingsSummary.run();
     }
     private void startGithubBrowserLogin(){
         if(githubAccountBusy||githubReview||!sendQueue.isEmpty()||!tlsVerifierReady)return;
