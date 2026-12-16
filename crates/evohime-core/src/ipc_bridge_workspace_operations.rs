@@ -15,6 +15,18 @@ fn provider_catalog_doctor_check(result: Result<bool, &'static str>) -> crate::d
             "Обнови каталог и выбери доступную модель",
             "provider_catalog_model_missing",
         ),
+        Err(code @ ("provider_auth_rejected" | "provider_configuration")) => (
+            CheckStatus::Warn,
+            "Провайдер отклонил авторизацию или настройки",
+            "Проверь ключ и параметры подключения",
+            code,
+        ),
+        Err(code @ ("provider_rate_limited" | "provider_quota_exhausted")) => (
+            CheckStatus::Warn,
+            "Провайдер ограничил запросы или исчерпал квоту",
+            "Проверь лимиты провайдера; не повторяй запрос без необходимости",
+            code,
+        ),
         Err(code) => (
             CheckStatus::Warn,
             "Не удалось получить каталог провайдера",
@@ -110,7 +122,7 @@ impl IpcBridge {
                             Ok(Ok(entries)) => {
                                 Ok(entries.iter().any(|entry| entry.id == provider.model_id))
                             }
-                            Ok(Err(_)) => Err("provider_catalog_unavailable"),
+                            Ok(Err(error)) => Err(error.failure_code()),
                             Err(_) => Err("provider_catalog_timeout"),
                         },
                     ),
@@ -468,5 +480,15 @@ mod provider_catalog_doctor_tests {
         let timeout = provider_catalog_doctor_check(Err("provider_catalog_timeout"));
         assert_eq!(timeout.status, CheckStatus::Warn);
         assert_eq!(timeout.details.as_deref(), Some("provider_catalog_timeout"));
+        for code in [
+            "provider_auth_rejected",
+            "provider_configuration",
+            "provider_rate_limited",
+            "provider_quota_exhausted",
+        ] {
+            let check = provider_catalog_doctor_check(Err(code));
+            assert_eq!(check.status, CheckStatus::Warn);
+            assert_eq!(check.details.as_deref(), Some(code));
+        }
     }
 }

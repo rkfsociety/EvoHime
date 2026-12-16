@@ -348,6 +348,12 @@ only with durable run-specific evidence, and prevents another run of the same
 task from bypassing an unresolved effect. Doctor separates blocked and resumable
 runs; terminal effects are not counted as resumable. No automatic replay is
 performed. Performance and real-profile recovery require Windows measurements.
+Issue #171 follow-up: a failed child result journal write is no longer accepted
+as a successful delegation; existing workspace effects must be inspected before
+another delegation. Detailed Doctor preserves safe provider failure codes for
+catalog requests (not a generation or tool-capability probe). Interrupted
+repair diagnosis keeps its recovery marker until evidence is saved, and
+duplicate terminal events do not start concurrent evidence inspections.
 
 Updater reads the fixed compatibility release directly, validates the entire
 manifest and computes the update plan before requesting module release assets.

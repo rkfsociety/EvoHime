@@ -52,6 +52,7 @@ export class RepairService {
   private current: RepairStatus
   private operation: RepairOperation | null = null
   private interruptedDiagnosisTaskId: string | null = null
+  private inspectingTaskId: string | null = null
   private readonly errorPatterns = new Map<string, number>()
   private readonly failureKeys = new Set<string>()
 
@@ -158,12 +159,11 @@ export class RepairService {
     }
 
     if (isRepairTask && this.interruptedDiagnosisTaskId === event.taskId &&
-        (event.eventType === 'task.completed' || event.eventType === 'task.failed' || event.eventType === 'task.stopped')) {
-      this.interruptedDiagnosisTaskId = null
-      this.persist()
+        (event.eventType === 'task.completed' || event.eventType === 'task.failed' || event.eventType === 'task.stopped' || event.eventType === 'task.cancelled')) {
       if (event.eventType === 'task.completed') {
         void this.inspectEvidence(extractTests(event.payload))
       } else {
+        this.interruptedDiagnosisTaskId = null
         this.set({ phase: 'failed', error: event.eventType === 'task.failed' ? extractError(event.payload) : 'Прерванная диагностика остановлена.' })
       }
       return
@@ -171,6 +171,8 @@ export class RepairService {
     if (!isRepairTask || !this.operation) return
     if (event.eventType === 'task.completed') {
       if (this.operation === 'diagnose') {
+        this.interruptedDiagnosisTaskId = event.taskId
+        this.persist()
         void this.inspectEvidence(extractTests(event.payload))
       }
       if (this.operation === 'commit') this.set({ phase: 'ready_to_push', summary: 'Commit создан. Push требует отдельного подтверждения.' })
@@ -184,7 +186,7 @@ export class RepairService {
 
   /** Archives pending candidates without marking them fixed or forgetting replay digests. */
   archive(): RepairStatus {
-    if (!['idle', 'available', 'failed', 'cancelled', 'ready_to_update'].includes(this.current.phase) || this.current.errorCount === 0) return this.current
+    if (this.inspectingTaskId !== null || !['idle', 'available', 'failed', 'cancelled', 'ready_to_update'].includes(this.current.phase) || this.current.errorCount === 0) return this.current
     const count = this.current.errorCount
     const batch = { atMs: Date.now(), count, groups: this.groups(), records: this.current.failureRecords ?? [] }
     this.errorPatterns.clear()
@@ -326,9 +328,11 @@ export class RepairService {
   private async inspectEvidence(tests: RepairTestResult[]): Promise<void> {
     const workspacePath = this.current.workspacePath
     const taskId = this.current.taskId
-    if (!workspacePath || !taskId) return
+    if (!workspacePath || !taskId || this.inspectingTaskId === taskId) return
+    this.inspectingTaskId = taskId
     const run = this.options.runCommand ?? runCommand
-    const isCurrent = () => this.current.workspacePath === workspacePath && this.current.taskId === taskId && this.current.phase !== 'cancelled'
+    const isCurrent = () => this.current.workspacePath === workspacePath && this.current.taskId === taskId &&
+      this.interruptedDiagnosisTaskId === taskId && this.current.phase !== 'cancelled'
     try {
       const [statResult, filesResult] = await Promise.all([
         run({
@@ -349,20 +353,24 @@ export class RepairService {
       const changedFiles = filesResult.raw.map((file) => file.trim()).filter(Boolean)
       const protectedFile = changedFiles.find(isProtectedRepairPath)
       if (protectedFile) {
+        this.interruptedDiagnosisTaskId = null
         this.set({ phase: 'failed', tests, diffStat, error: `Изменён защищённый файл: ${protectedFile}. Нужен ручной review.` , summary: 'Repair-run остановлен на защищённом контуре.' })
         this.operation = null
         return
       }
+      this.interruptedDiagnosisTaskId = null
       this.set({ phase: 'ready_to_commit', tests, diffStat, error: null, summary: 'Диагностика и исправление завершены. Проверь diff и тесты.' })
     } catch {
       if (!isCurrent()) return
       this.set({ phase: 'failed', tests, diffStat: 'Не удалось прочитать diff.', error: 'Не удалось получить bounded diff для review.' })
       this.operation = null
+    } finally {
+      if (this.inspectingTaskId === taskId) this.inspectingTaskId = null
     }
   }
 
   private isActive(): boolean {
-    return ['preparing', 'diagnosing', 'committing', 'pushing', 'waiting_ci'].includes(this.current.phase)
+    return this.inspectingTaskId !== null || ['preparing', 'diagnosing', 'committing', 'pushing', 'waiting_ci'].includes(this.current.phase)
   }
 
   private selection(): RepairModelSelection | null {

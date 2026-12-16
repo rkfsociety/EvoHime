@@ -1208,7 +1208,7 @@ impl ToolAgent {
                 );
                 if let Some(journal) = self.journal.as_ref() {
                     let turn_id = format!("{agent_session_id}:turn-{}", uuid::Uuid::new_v4());
-                    match journal
+                    let persisted = match journal
                         .accept_hive_agent_turn(
                             &agent_session_id,
                             &workspace_id,
@@ -1232,13 +1232,34 @@ impl ToolAgent {
                                     agent_session_id = %agent_session_id,
                                     "Hive agent result could not be stored in its session"
                                 );
+                                false
+                            } else {
+                                true
                             }
                         }
-                        Err(error) => tracing::warn!(
-                            error = %error,
-                            agent_session_id = %agent_session_id,
-                            "Hive agent turn could not be stored in its session"
-                        ),
+                        Err(error) => {
+                            tracing::warn!(
+                                error = %error,
+                                agent_session_id = %agent_session_id,
+                                "Hive agent turn could not be stored in its session"
+                            );
+                            false
+                        }
+                    };
+                    if !persisted {
+                        self.record_child_workflow_projection(
+                            parent_task_id,
+                            &child_task_id,
+                            project_id,
+                            &role,
+                            &display_name,
+                            "failed",
+                        )
+                        .await;
+                        return Err(ToolError::Execution(
+                            "hive_child_result_persist_failed: child execution finished but its result was not saved; verify existing workspace changes before any new delegation, do not replay automatically"
+                                .into(),
+                        ));
                     }
                 }
                 // Persist the child's report before waiting for presentation delivery.

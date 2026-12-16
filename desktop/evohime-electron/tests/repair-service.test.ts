@@ -176,6 +176,42 @@ describe('RepairService', () => {
     }
   })
 
+  it('keeps recovery marker until interrupted diagnosis evidence is saved', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'evohime-repair-'))
+    try {
+      makeService(directory).observe(event('same failure'))
+      const file = join(directory, 'repair.json')
+      const state = JSON.parse(readFileSync(file, 'utf8'))
+      state.phase = 'diagnosing'
+      state.taskId = 'interrupted-review'
+      state.workspacePath = directory
+      writeFileSync(file, JSON.stringify(state))
+      let commands = 0
+      const first = makeService(directory, {
+        runCommand: async () => {
+          commands += 1
+          return { code: 1, tail: [], raw: [], timedOut: false }
+        }
+      })
+      const completed = { ...event(''), taskId: 'interrupted-review', eventType: 'task.completed', payload: '{}' }
+      first.observe(completed, false)
+      first.observe(completed, false)
+      await new Promise<void>((resolve) => setTimeout(resolve, 0))
+      expect(commands).toBe(2)
+      expect(first.status.phase).toBe('failed')
+      expect(JSON.parse(readFileSync(file, 'utf8')).interruptedDiagnosisTaskId).toBe('interrupted-review')
+      const reopened = makeService(directory, {
+        runCommand: async () => ({ code: 0, tail: [], raw: [], timedOut: false })
+      })
+      reopened.observe(completed, false)
+      await new Promise<void>((resolve) => setTimeout(resolve, 0))
+      expect(reopened.status.phase).toBe('ready_to_commit')
+      expect(JSON.parse(readFileSync(file, 'utf8')).interruptedDiagnosisTaskId).toBeNull()
+    } finally {
+      rmSync(directory, { recursive: true, force: true })
+    }
+  })
+
   it('не требует, чтобы выбранный workspace был репозиторием EvoHime', async () => {
     const directory = mkdtempSync(join(tmpdir(), 'evohime-repair-'))
     try {

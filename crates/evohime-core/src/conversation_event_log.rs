@@ -608,6 +608,8 @@ fn classify_failure_error(error: &str) -> &'static str {
         "checkpoint_persist_failed"
     } else if lower.contains("hive_workspace_unavailable") {
         "hive_workspace_unavailable"
+    } else if lower.contains("hive_child_result_persist_failed") {
+        "hive_child_result_persist_failed"
     } else if lower.contains("hive_workspace_path_misses") {
         "hive_workspace_path_misses"
     } else if lower.contains("tool_repeated_failures") {
@@ -690,6 +692,8 @@ fn classify_failure_operation(error: &str) -> &'static str {
         "network.request"
     } else if lower.contains("hive_autonomous_preflight") || lower.contains("hive_project_busy") {
         "hive.admission"
+    } else if lower.contains("hive_child_result_persist_failed") {
+        "hive.child.persist"
     } else if lower.contains("hive_workspace_path_misses") {
         "hive.child.execute"
     } else if lower.contains("hive_workspace_unavailable")
@@ -855,6 +859,11 @@ mod tests {
                 "hive_workspace_unavailable: private path",
                 "hive_workspace_unavailable",
                 "hive.delegate",
+            ),
+            (
+                "hive_child_result_persist_failed: private detail",
+                "hive_child_result_persist_failed",
+                "hive.child.persist",
             ),
             (
                 "agent runtime failed: hive_workspace_path_misses",
