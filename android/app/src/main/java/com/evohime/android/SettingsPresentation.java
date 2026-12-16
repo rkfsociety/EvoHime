@@ -3,6 +3,22 @@ package com.evohime.android;
 /** Layout and credential-status labels; never accepts or exposes secret values. */
 final class SettingsPresentation {
     private SettingsPresentation(){}
+    static String cityCount(int count){
+        int last=count%10, lastTwo=count%100;
+        return count+" "+(lastTwo>=11&&lastTwo<=14?"городов":last==1?"город":last>=2&&last<=4?"города":"городов");
+    }
+    static String moduleTitle(String id){
+        switch(id){
+            case "media-voice":return "Голос и медиа";
+            case "model-adapters":return "Адаптеры моделей";
+            case "model-router":return "Маршрутизация моделей";
+            case "rag-memory":return "Поиск по памяти";
+            case "research":return "Исследования";
+            case "tools-workspace":return "Рабочие инструменты";
+            case "workflow-engine":return "Рабочие процессы";
+            default:return id;
+        }
+    }
     static int moduleColumns(int screenWidthDp,float fontScale){
         return screenWidthDp>=360&&fontScale<=1.15f?2:1;
     }

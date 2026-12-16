@@ -202,7 +202,7 @@ public final class MainActivity extends Activity {
         ScrollView settingsScroll=new ScrollView(this); settingsScroll.setFillViewport(false); settingsScroll.setVerticalScrollBarEnabled(false); screens.add(settingsScroll); pages.addView(settingsScroll,new LinearLayout.LayoutParams(-1,-1));
         LinearLayout settingsContent=new LinearLayout(this); settingsContent.setOrientation(LinearLayout.VERTICAL); settingsContent.setPadding(0,dp(8),0,dp(12)); settingsScroll.addView(settingsContent,new ScrollView.LayoutParams(-1,-2));
         settingsContent.addView(heading("Настройки",26));
-        LinearLayout assistantPanel=section(settingsContent,"Системный ассистент",5);
+        LinearLayout assistantPanel=section(settingsContent,"Системный ассистент",11);
         assistantState=label("",13,0xffa5b4cf);assistantPanel.addView(assistantState);
         Button assistantSettings=action("Выбрать Еву помощником");assistantPanel.addView(assistantSettings);
         assistantSettings.setOnClickListener(v->{
@@ -468,7 +468,8 @@ public final class MainActivity extends Activity {
         if(tabs.isEmpty()||tabs.get(0)==null)return;
         TextView eva=tabs.get(0);
         int color=voiceSpeaking?0xff80dfb4:!sendQueue.isEmpty()&&!sendQueue.isPaused()&&!githubReview?0xffb7aaff:0;
-        eva.setBackground(color==0?primaryNavigation(currentPage==0):gradient(new int[]{0xff294c63,0xff303950},color,17));
+        eva.setBackground(currentPage==0?(color==0?primaryNavigation(true):gradient(new int[]{0xff294c63,0xff303950},color,17)):null);
+        eva.setTextColor(color!=0?color:currentPage==0?0xffecf4ff:0xffa5b4cf);
         eva.setContentDescription(voiceSpeaking?"Ева, озвучивает ответ":color!=0?"Ева, обрабатывает запрос":"Ева");
     }
     private final class NavIcon extends android.graphics.drawable.Drawable {
@@ -490,6 +491,8 @@ public final class MainActivity extends Activity {
             else if(kind==7){c.drawOval(4,3,20,9,p);c.drawLine(4,6,4,18,p);c.drawLine(20,6,20,18,p);c.drawArc(4,15,20,21,0,180,false,p);c.drawArc(4,9,20,15,0,180,false,p);}
             else if(kind==8){c.drawRoundRect(6,6,18,18,2,2,p);c.drawRect(9,9,15,15,p);for(int x=8;x<=16;x+=4){c.drawLine(x,3,x,6,p);c.drawLine(x,18,x,21,p);c.drawLine(3,x,6,x,p);c.drawLine(18,x,21,x,p);}}
             else if(kind==9){c.drawArc(4,4,20,20,35,285,false,p);c.drawLine(20,3,20,10,p);c.drawLine(20,10,14,10,p);}
+            else if(kind==11){c.drawRoundRect(9,3,15,14,3,3,p);c.drawArc(6,5,18,19,0,180,false,p);c.drawLine(12,19,12,22,p);c.drawLine(9,22,15,22,p);}
+            else if(kind==12){c.drawCircle(6,5,2,p);c.drawCircle(6,19,2,p);c.drawCircle(18,5,2,p);c.drawLine(6,7,6,17,p);c.drawLine(18,7,18,9,p);c.drawArc(6,3,18,15,0,90,false,p);}
             else if(kind==10){android.graphics.Path h=new android.graphics.Path();h.moveTo(2,12);h.lineTo(7,12);h.lineTo(10,5);h.lineTo(14,19);h.lineTo(17,12);h.lineTo(22,12);c.drawPath(h,p);}
             else {c.drawCircle(12,12,7,p);c.drawCircle(12,12,3,p);for(int i=0;i<8;i++){double a=i*Math.PI/4;c.drawLine(12+7*(float)Math.cos(a),12+7*(float)Math.sin(a),12+10*(float)Math.cos(a),12+10*(float)Math.sin(a),p);}}
             c.restore();
@@ -587,7 +590,7 @@ public final class MainActivity extends Activity {
     private GradientDrawable glass(){return gradient(new int[]{0xd926374c,0xd91b293c,0xd920293e},0x325f7c9f,PANEL_RADIUS);}
     private GradientDrawable compactGlass(){return gradient(new int[]{0xd91d2e40,0xd9172334,0xd91b273b},0x285f7c9f,16);}
     private GradientDrawable accent(){return gradient(new int[]{0xff32647b,0xff354b6d,0xff49416d},0x908ed5ef,CONTROL_RADIUS);}
-    private GradientDrawable primaryNavigation(boolean selected){return selected?gradient(new int[]{0xff315f76,0xff304562},0xa08bd5e9,17):gradient(new int[]{0x70416b83,0x402b3c58},0x506fa8c2,17);}
+    private GradientDrawable primaryNavigation(boolean selected){return selected?gradient(new int[]{0xff315f76,0xff304562},0xa08bd5e9,17):null;}
     private final class AuroraBackground extends android.graphics.drawable.Drawable {
         private final android.graphics.Paint paint=new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
         private android.graphics.Shader upper,lower;
@@ -1960,7 +1963,7 @@ public final class MainActivity extends Activity {
         TextView state=heading("Подключение…",16);card.addView(state);styleSection(card);
         if(title.equals("Улей")){
             hiveRows=vertical();content.addView(hiveRows);
-            LinearLayout projects=section(content,"Проекты",6);hiveProjects=label("Локальные проекты: "+catalog.projects().size(),14,0xffdbeafe);projects.addView(hiveProjects);
+            LinearLayout projects=section(content,"Проекты",5);hiveProjects=label("Локальные проекты: "+catalog.projects().size(),14,0xffdbeafe);projects.addView(hiveProjects);
             Button open=action("Открыть проекты");projects.addView(open);open.setOnClickListener(v->selectPage(0));styleSection(projects);
         }
         if(title.equals("Агенты")){agentRows=vertical();content.addView(agentRows);}
@@ -2273,7 +2276,7 @@ public final class MainActivity extends Activity {
             }
             JSONArray cities=data.getJSONArray("cities"),agents=data.getJSONArray("agents");
             int cityCount=data.getInt("city_count"),agentCount=data.getInt("agent_count"),busyCount=data.getInt("busy_count");
-            hiveState.setText(cityCount+" · Города"+(data.optBoolean("dispatch_enabled")?(data.optBoolean("paused")?" · Пауза":" · Активен"):" · Автономная работа отключена"));
+            hiveState.setText(SettingsPresentation.cityCount(cityCount)+(data.optBoolean("dispatch_enabled")?(data.optBoolean("paused")?" · Пауза":" · Активен"):" · Автономная работа отключена"));
             agentsState.setText(agentCount==0?"Агентов пока нет":"Всего: "+agentCount+" · В работе: "+busyCount);
             moduleCard("Улей","Мир доступен · диспетчеризация отключена",true);
             moduleCard("Память",data.optBoolean("memory_ready")?"Хранилище доступно":"Недоступна",data.optBoolean("memory_ready"));
@@ -2284,7 +2287,7 @@ public final class MainActivity extends Activity {
                 if(city.optBoolean("primary")){
                     HiveCityDiagram diagram=new HiveCityDiagram(this,city.getInt("agents"),city.getInt("sectors"),city.getInt("modules"),data.optBoolean("dispatch_enabled")&&!data.optBoolean("paused")&&city.optBoolean("queen_working"));
                     card.addView(diagram,new LinearLayout.LayoutParams(-1,dp(180)));
-                    TextView caption=label("Ева · схема главного города",12,0xffb0bfd8);
+                    TextView caption=label("Ева · центр Улья",12,0xffb0bfd8);
                     caption.setGravity(Gravity.CENTER);card.addView(caption);
                 }
                 LinearLayout metrics=new LinearLayout(this);
@@ -2336,12 +2339,13 @@ public final class MainActivity extends Activity {
         LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,-1,1f);
         if(last.getChildCount()>0)lp.setMarginStart(dp(5));
         last.addView(tile,lp);
-        TextView name=heading(title,14);name.setBreakStrategy(android.text.Layout.BREAK_STRATEGY_SIMPLE);tile.addView(name);
+        TextView name=heading(SettingsPresentation.moduleTitle(title),14);name.setBreakStrategy(android.graphics.text.LineBreaker.BREAK_STRATEGY_SIMPLE);tile.addView(name);
+        if(!SettingsPresentation.moduleTitle(title).equals(title))tile.addView(label(title,11,0xffa5b4cf));
         TextView detail=label(value,12,ready?0xff80dfb4:0xffa5b4cf);detail.setPadding(0,dp(4),0,0);tile.addView(detail);
     }
 
     private void buildGithubPanel(LinearLayout parent){
-        LinearLayout card=section(parent,"GitHub",10);
+        LinearLayout card=section(parent,"GitHub",12);
         githubStatus=label("Не подключён",14,0xffa5b4cf);card.addView(githubStatus);
         githubLastResult=label("",12,0xffa5b4cf);githubLastResult.setTextIsSelectable(true);card.addView(githubLastResult);
         githubToken=new EditText(this);githubToken.setHint("Personal Access Token");
