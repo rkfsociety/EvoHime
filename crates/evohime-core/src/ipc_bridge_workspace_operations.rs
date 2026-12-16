@@ -31,27 +31,6 @@ fn provider_catalog_doctor_check(result: Result<bool, &'static str>) -> crate::d
     }
 }
 
-#[cfg(test)]
-mod provider_catalog_doctor_tests {
-    use super::*;
-    use crate::doctor::CheckStatus;
-
-    #[test]
-    fn distinguishes_available_missing_and_unreachable_catalog() {
-        assert_eq!(
-            provider_catalog_doctor_check(Ok(true)).status,
-            CheckStatus::Ok
-        );
-        assert_eq!(
-            provider_catalog_doctor_check(Ok(false)).status,
-            CheckStatus::Warn
-        );
-        let timeout = provider_catalog_doctor_check(Err("provider_catalog_timeout"));
-        assert_eq!(timeout.status, CheckStatus::Warn);
-        assert_eq!(timeout.details.as_deref(), Some("provider_catalog_timeout"));
-    }
-}
-
 impl IpcBridge {
     /// Collects bounded tool-registry facts for Doctor and support snapshots.
     ///
@@ -469,4 +448,25 @@ impl IpcBridge {
 /// Converts a bounded registry count to the Doctor probe width.
 fn bounded_count(value: usize) -> u32 {
     u32::try_from(value).unwrap_or(u32::MAX)
+}
+
+#[cfg(test)]
+mod provider_catalog_doctor_tests {
+    use super::*;
+    use crate::doctor::CheckStatus;
+
+    #[test]
+    fn distinguishes_available_missing_and_unreachable_catalog() {
+        assert_eq!(
+            provider_catalog_doctor_check(Ok(true)).status,
+            CheckStatus::Ok
+        );
+        assert_eq!(
+            provider_catalog_doctor_check(Ok(false)).status,
+            CheckStatus::Warn
+        );
+        let timeout = provider_catalog_doctor_check(Err("provider_catalog_timeout"));
+        assert_eq!(timeout.status, CheckStatus::Warn);
+        assert_eq!(timeout.details.as_deref(), Some("provider_catalog_timeout"));
+    }
 }
