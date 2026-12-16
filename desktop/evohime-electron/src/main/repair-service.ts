@@ -70,6 +70,25 @@ export class RepairService {
       failureRecords: (this.current.failureRecords ?? []).slice(-MAX_FAILURE_RECORDS),
       failureArchives: (this.current.failureArchives ?? []).slice(-MAX_FAILURE_ARCHIVES)
     }
+    // Older versions persisted an aggregate counter without actionable groups.
+    // Preserve that unmatched count as an archive (not as a successful repair).
+    // Do not change the queue during an active or reviewable repair run.
+    if (['idle', 'available', 'failed', 'cancelled'].includes(this.current.phase)) {
+      const groupedCount = [...this.errorPatterns.values()].reduce((sum, count) => sum + count, 0)
+      const unclassified = Math.max(0, this.current.errorCount - groupedCount)
+      if (unclassified > 0) {
+        this.current = {
+          ...this.current,
+          errorCount: this.current.errorCount - unclassified,
+          phase: this.current.phase === 'available' && groupedCount < ERROR_THRESHOLD ? 'idle' : this.current.phase,
+          failureArchives: [...(this.current.failureArchives ?? []), {
+            atMs: Date.now(), count: unclassified, groups: [], records: []
+          }].slice(-MAX_FAILURE_ARCHIVES),
+          archivedErrorCount: (this.current.archivedErrorCount ?? 0) + unclassified
+        }
+        this.persist()
+      }
+    }
     // An interrupted mutation still needs explicit review; polling CI is read-only.
     if (['preparing', 'diagnosing', 'committing', 'pushing'].includes(this.current.phase)) {
       this.current = {

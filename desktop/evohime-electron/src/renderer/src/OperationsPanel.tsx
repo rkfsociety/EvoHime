@@ -105,7 +105,9 @@ export function formatRepairErrors(status: RepairStatus, exportedAt: string): st
     'Raw errors, prompts, paths and credentials are omitted.', '']
   const append = (title: string, total: number, groups: NonNullable<RepairStatus['failureGroups']>,
     records: NonNullable<RepairStatus['failureRecords']>): void => {
+    const grouped = groups.reduce((sum, group) => sum + count(group.count), 0)
     lines.push('## ' + title, '', 'Total: ' + count(total), 'Detailed records retained: ' + records.length,
+      'Candidates without retained group: ' + Math.max(0, count(total) - grouped),
       '| Fingerprint | Error code | Count |', '| --- | --- | --- |')
     for (const group of groups) lines.push('| ' + token(group.fingerprint) + ' | ' + token(group.code) + ' | ' + count(group.count) + ' |')
     lines.push('', '| UTC | Task digest | Sequence | Error code | Source | Operation | Core version |',
@@ -1465,7 +1467,22 @@ const HIVE_LOG_LABELS: Record<string, string> = {
   'runtime.schedule_dead_letter': 'Autonomous Cycle: задание в dead-letter'
 }
 
-function hiveLogLevel(eventType: string): HiveLogLevel {
+function hiveToolFailure(body: Record<string, unknown>): string | undefined {
+  const output = typeof body['output'] === 'string' ? body['output'] : ''
+  const code = body['error_code']
+  if (typeof code === 'string' && SAFE_HIVE_FAILURE_CODE_PATTERN.test(code)
+    && !/secret|password|bearer|token|sk-|api[_-]?key/i.test(code)) return code
+  if (body['ok'] !== false && !/^(resource not found|tool execution failed|permission denied)/i.test(output)) return undefined
+  if (/unknown Hive role/i.test(output)) return 'hive_role_not_registered'
+  if (/permission denied/i.test(output)) return 'permission_denied'
+  if (/resource not found/i.test(output)) return 'resource_not_found'
+  if (/hive_delegate_agent/i.test(output)) return 'hive_delegation_failed'
+  return 'tool_execution_failed'
+}
+
+export function hiveLogLevel(event: CoreEvent): HiveLogLevel {
+  const eventType = event.eventType
+  if (eventType === 'tool.output' && hiveToolFailure(eventBody(event))) return 'warning'
   if (eventType === 'approval.required') return 'warning'
   if (/(failed|denied|dead_letter|error|cancelled|timed_out|stopped)/.test(eventType)) return 'warning'
   if (/(completed|succeeded|accepted|resolved)/.test(eventType)) return 'success'
@@ -1685,10 +1702,10 @@ function describeHiveEvent(
       return `${actor} ${describeToolStart(body, actor)}`
     case 'tool.output': {
       const output = typeof body['output'] === 'string' ? body['output'] : ''
-      const failed = /^(resource not found|tool execution failed|permission denied)/i.test(output)
+      const failed = hiveToolFailure(body)
       const tool = typeof body['tool_name'] === 'string' ? body['tool_name'] : 'инструмент'
       return failed
-        ? `Ошибка инструмента ${tool}: ${shortText(output, 90)}`
+        ? `Ошибка инструмента ${tool}: ${output ? shortText(output, 90) : failed}`
         : `Результат ${tool} получен${output ? ` (${output.length} симв.)` : ''}`
     }
     case 'model.context': {
@@ -1785,7 +1802,7 @@ function hiveActivityDescription(
   const label = HIVE_LOG_LABELS[event.eventType] ?? event.eventType
   const subject = actor !== 'Королева Ева' ? ` · ${actor}` : ''
   return {
-    text: `${label}${subject}${!goal && event.eventType === 'task.started' ? ' · цель не передана' : ''}`,
+    text: `${label}${subject}${!goal && event.eventType === 'task.started' ? ' · цель недоступна в журнале' : ''}`,
     goal
   }
 }
@@ -1850,7 +1867,7 @@ function hiveLogEntries(
       return {
         id: key,
         at: formatHiveEventClock(event, observedAt, observedAtMs),
-        level: hiveLogLevel(event.eventType),
+        level: hiveLogLevel(event),
         text: describeHiveEvent(event, activeAgents, events),
         reason: describeHiveFailure(event),
         taskId: event.taskId,
@@ -1953,7 +1970,7 @@ function formatHiveLogsForClipboard(
     .slice(0, HIVE_LOGS_CLIPBOARD_LIMIT)
   for (const event of relevant) {
     const at = formatHiveEventTimestamp(event, observedAt, observedAtMs)
-    const level = hiveLogLevel(event.eventType).toUpperCase()
+    const level = hiveLogLevel(event).toUpperCase()
     const label = HIVE_LOG_LABELS[event.eventType]
     const failureReason = describeHiveFailure(event)
     const description = [label, failureReason].filter(Boolean).join(': ')
@@ -1985,7 +2002,7 @@ export function formatHiveLogDiagnostics(event: CoreEvent): string {
   const fields: string[] = []
   for (const key of ['error_code', 'error_source', 'source', 'operation', 'operation_name',
     'tool_name', 'failure_kind', 'reason_code', 'terminal_reason', 'terminal_status',
-    'provider', 'provider_id', 'model', 'model_id', 'phase', 'state', 'path_form',
+    'provider', 'provider_id', 'model', 'model_id', 'phase', 'state', 'status', 'role', 'child_id', 'route', 'path_form',
     'path_scope', 'path_boundary_reason', 'parent_task_id', 'child_task_id',
     'tool_call_id', 'call_id', 'run_id', 'action_id', 'project_id']) {
     const value = body[key]
@@ -1995,13 +2012,21 @@ export function formatHiveLogDiagnostics(event: CoreEvent): string {
     }
   }
   for (const key of ['http_status', 'iteration', 'max_iterations', 'duration_ms',
-    'elapsed_ms', 'input_tokens', 'output_tokens', 'estimated_tokens', 'retry_after_ms']) {
+    'elapsed_ms', 'input_tokens', 'output_tokens', 'cache_tokens', 'estimated_tokens',
+    'estimated_input_tokens', 'context_limit_tokens', 'latency_ms', 'message_count', 'tool_count', 'tool_call_count', 'retry_after_ms']) {
     const value = body[key]
     if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) fields.push(`${key}=${value}`)
   }
   for (const key of ['ok', 'retryable', 'tool_calls_allowed']) {
     const value = body[key]
     if (typeof value === 'boolean') fields.push(`${key}=${value}`)
+  }
+  if (event.eventType === 'tool.output') {
+    const failure = hiveToolFailure(body)
+    if (failure) {
+      if (!fields.some((field) => field.startsWith('error_code='))) fields.push(`error_code=${failure}`)
+      if (!fields.some((field) => field.startsWith('ok='))) fields.push('ok=false')
+    }
   }
   return fields.join('; ')
 }
@@ -4259,8 +4284,7 @@ export function HiveDashboard({
       QUEEN_ACTIVITY_EVENTS.has(event.eventType)
       || (event.eventType === 'tool.started' && HIVE_ACTIVITY_TOOLS.has(
         canonicalTool(String(eventBody(event)['tool_name'] ?? ''))))
-      || (event.eventType === 'tool.output'
-        && /^(resource not found|tool execution failed|permission denied)/i.test(String(eventBody(event)['output'] ?? '')))
+      || (event.eventType === 'tool.output' && Boolean(hiveToolFailure(eventBody(event))))
     )),
     observedAt, observedAtMs, 40, true, hiveChatTaskIds, hive?.activeAgents
   ).map((entry): HiveActivityEntry => {

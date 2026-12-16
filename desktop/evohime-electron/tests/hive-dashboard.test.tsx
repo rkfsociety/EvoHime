@@ -10,7 +10,7 @@ import type {
   HoneycombWorldDeltaOutcome,
   HoneycombWorldOutcome
 } from '../src/shared/hive-city-map'
-import { HiveDashboard, formatHiveLogDiagnostics, formatHiveLogsMarkdown } from '../src/renderer/src/OperationsPanel'
+import { HiveDashboard, formatHiveLogDiagnostics, formatHiveLogsMarkdown, hiveLogLevel } from '../src/renderer/src/OperationsPanel'
 import { buildHoneycombStudioWorld } from '../src/renderer/src/hive-studio-simulation'
 import { ProviderStateProvider } from '../src/renderer/src/provider-state'
 import { PROVIDER_PROFILE_LABELS } from '../src/renderer/src/provider-labels'
@@ -1047,7 +1047,7 @@ describe('hive dashboard', () => {
       event('tool.started', { tool_name: 'eva_workspace_read_file', arguments: JSON.stringify({ path: 'src/core.rs' }) }, child)
     ]} />)
     const activity = await screen.findByLabelText('Ход работы Королевы')
-    expect(within(activity).getByText('Задача запущена · цель не передана')).toBeTruthy()
+    expect(within(activity).getByText('Задача запущена · цель недоступна в журнале')).toBeTruthy()
     const summary = within(activity).getByText('Королева поручает задачу: Исследователь ядра', { selector: 'summary' })
     const detail = summary.closest('details')!
     expect(detail.open).toBe(false)
@@ -3018,6 +3018,18 @@ describe('hive dashboard', () => {
 
 
 describe('Hive diagnostic export', () => {
+  it('classifies legacy failed tool outputs and preserves cache usage without exporting raw text', () => {
+    const failed = event('tool.output', { tool_name: 'hive_delegate_agent',
+      output: "tool execution failed: unknown Hive role 'PRIVATE_ROLE'" }, 'eva-pulse-test')
+    expect(hiveLogLevel(failed)).toBe('warning')
+    expect(formatHiveLogDiagnostics(failed)).toContain('error_code=hive_role_not_registered')
+    expect(formatHiveLogDiagnostics(failed)).toContain('ok=false')
+    expect(formatHiveLogDiagnostics(failed)).not.toContain('PRIVATE_ROLE')
+    const usage = event('model.usage', { input_tokens: 100, output_tokens: 10, cache_tokens: 80 }, 'eva-pulse-test')
+    expect(formatHiveLogDiagnostics(usage)).toContain('cache_tokens=80')
+    expect(hiveLogLevel(event('tool.output', { output: 'finished' }, 'eva-pulse-test'))).toBe('info')
+  })
+
   it('exports safe failure metadata and sequence without raw arguments or secrets', () => {
     const diagnostics = formatHiveLogDiagnostics({
       taskId: 'pulse', eventType: 'task.failed', sequenceId: 42, executionEvent: null, conversationEventLog: null,

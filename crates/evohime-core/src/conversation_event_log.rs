@@ -145,6 +145,11 @@ pub fn project_core_event(
         }
         "tool.started" | "tool.output" => {
             let category = tool_category(&normalized);
+            let normalized = if event_type == "tool.output" {
+                tool_output_diagnostics(normalized)
+            } else {
+                normalized
+            };
             events.push(draft(
                 if event_type == "tool.started" {
                     "tool_started"
@@ -429,6 +434,38 @@ fn tool_category(value: &serde_json::Value) -> &'static str {
     }
 }
 
+// Keep stable diagnostics alongside the existing tool result. Raw output is
+// handled by the normal conversation redaction; it is never copied into the
+// diagnostic fields.
+fn tool_output_diagnostics(mut value: serde_json::Value) -> serde_json::Value {
+    let output = value
+        .get("output")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default();
+    let lower = output.to_ascii_lowercase();
+    let failed = value.get("ok").and_then(serde_json::Value::as_bool) == Some(false)
+        || lower.starts_with("tool execution failed")
+        || lower.starts_with("resource not found")
+        || lower.starts_with("permission denied");
+    if !failed {
+        return value;
+    }
+    let mut diagnostic_input = value.clone();
+    if let Some(object) = diagnostic_input.as_object_mut() {
+        object.entry("error").or_insert_with(|| serde_json::json!(output));
+    }
+    let diagnostic = failure_projection(&diagnostic_input);
+    if let Some(object) = value.as_object_mut() {
+        object.insert("ok".into(), serde_json::Value::Bool(false));
+        if let Some(fields) = diagnostic.as_object() {
+            for (key, item) in fields {
+                object.insert(key.clone(), item.clone());
+            }
+        }
+    }
+    value
+}
+
 fn status_payload(value: &serde_json::Value) -> serde_json::Value {
     let mut output = serde_json::Map::new();
     for key in [
@@ -567,6 +604,8 @@ fn classify_failure_error(error: &str) -> &'static str {
         "run_lease_lost"
     } else if lower.contains("task checkpoint could not be persisted") {
         "checkpoint_persist_failed"
+    } else if lower.contains("unknown hive role") {
+        "hive_role_not_registered"
     } else if lower.contains("hive_delegate_agent") {
         "hive_delegation_failed"
     } else if lower.contains("agent runtime failed:") {
@@ -643,7 +682,7 @@ fn classify_failure_operation(error: &str) -> &'static str {
         "network.request"
     } else if lower.contains("hive_autonomous_preflight") || lower.contains("hive_project_busy") {
         "hive.admission"
-    } else if lower.contains("hive_delegate_agent") {
+    } else if lower.contains("hive_delegate_agent") || lower.contains("unknown hive role") {
         "hive.delegate"
     } else if lower.contains("task checkpoint could not be persisted") {
         "checkpoint.capture"
@@ -701,6 +740,7 @@ fn model_trace_summary(value: &serde_json::Value) -> serde_json::Value {
         "estimated_input_tokens",
         "input_tokens",
         "output_tokens",
+        "cache_tokens",
         "request_id",
         "response_id",
         "content_bytes",
@@ -914,6 +954,23 @@ mod tests {
             event.kind == "assistant_message_finalized" && event.persistence_class == "durable"
         }));
         assert!(completed.iter().any(|event| event.kind == "task_completed"));
+    }
+
+    #[test]
+    fn tool_output_failure_keeps_safe_diagnostics_without_copying_raw_error() {
+        let projected = project_core_event(
+            "tool.output",
+            br#"{"tool_name":"hive_delegate_agent","output":"tool execution failed: unknown Hive role 'private_role'"}"#,
+        )
+        .unwrap();
+        let payload: serde_json::Value =
+            serde_json::from_slice(&projected[0].renderer_payload).unwrap();
+        assert_eq!(payload["ok"], false);
+        assert_eq!(payload["error_code"], "hive_role_not_registered");
+        assert_eq!(payload["source"], "core");
+        assert!(payload.get("error").is_none());
+        let success = tool_output_diagnostics(serde_json::json!({"output":"files inspected"}));
+        assert!(success.get("error_code").is_none());
     }
 
     #[test]

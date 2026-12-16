@@ -182,6 +182,30 @@ describe('RepairService', () => {
 })
 
 describe('Repair queue archive', () => {
+  it('archives unmatched legacy counts without losing active diagnostics or replay keys', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'evohime-repair-'))
+    try {
+      const service = makeService(directory)
+      const failed = { ...event('private text'), payload: JSON.stringify({ error_code: 'internal_failure', source: 'core', operation: 'task.execute' }) }
+      service.observe(failed)
+      const file = join(directory, 'repair.json')
+      const state = JSON.parse(readFileSync(file, 'utf8'))
+      state.errorCount = 278
+      state.phase = 'available'
+      writeFileSync(file, JSON.stringify(state))
+      const reopened = makeService(directory)
+      expect(reopened.status.errorCount).toBe(1)
+      expect(reopened.status.archivedErrorCount).toBe(277)
+      expect(reopened.status.phase).toBe('idle')
+      expect(reopened.status.failureRecords?.[0]?.code).toBe('internal_failure')
+      reopened.observe(failed)
+      expect(reopened.status.errorCount).toBe(1)
+      expect(makeService(directory).status.archivedErrorCount).toBe(277)
+    } finally {
+      rmSync(directory, { recursive: true, force: true })
+    }
+  })
+
   it('keeps archive counts and dedupe across restart, captures new failures separately', () => {
     const directory = mkdtempSync(join(tmpdir(), 'evohime-repair-'))
     try {
