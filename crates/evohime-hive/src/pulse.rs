@@ -262,6 +262,14 @@ pub trait ObservationProbe: Send + Sync {
 
     /// Removes a proactive evolution task ID from the in-flight list (e.g. after cancellation).
     fn remove_pending_evolution(&self, _task_id: &str) {}
+
+    /// Returns in-flight autonomous recovery tasks, independently of evolution.
+    fn pending_recovery_task_ids(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    /// Removes a recovery task after cancellation was accepted.
+    fn remove_pending_recovery(&self, _task_id: &str) {}
 }
 
 /// Sink that asks Core to investigate failed workers or evolve proactively (Level 2 LLM dispatch).
@@ -611,6 +619,31 @@ impl Inner {
         }
 
         if !report.proactive_evolution_enabled {
+            for task_id in self.probe.pending_recovery_task_ids() {
+                match self.tasks.cancel_task(&task_id).await {
+                    Ok(()) => {
+                        self.probe.remove_pending_recovery(&task_id);
+                        self.log(
+                            "info",
+                            "hive.recovery_cancelled",
+                            serde_json::json!({
+                                "task_id": task_id,
+                                "reason": "proactive_evolution_disabled",
+                            }),
+                        );
+                    }
+                    Err(error) => {
+                        self.log(
+                            "warning",
+                            "hive.recovery_cancel_failed",
+                            serde_json::json!({
+                                "task_id": task_id,
+                                "error": error,
+                            }),
+                        );
+                    }
+                }
+            }
             for task_id in self.probe.pending_evolution_task_ids() {
                 match self.tasks.cancel_task(&task_id).await {
                     Ok(()) => {
@@ -1876,6 +1909,22 @@ impl ObservationProbe for JournalObservationProbe {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         pending.retain(|entry| entry.task_id != task_id);
+    }
+
+    fn pending_recovery_task_ids(&self) -> Vec<String> {
+        self.pending_recoveries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .map(|entry| entry.task_id.clone())
+            .collect()
+    }
+
+    fn remove_pending_recovery(&self, task_id: &str) {
+        self.pending_recoveries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(|entry| entry.task_id != task_id);
     }
 
     fn observe(&self) -> ObservationFuture<'_, Result<ObservationCycleReport, String>> {
@@ -5287,6 +5336,7 @@ two"
         struct ToggleableEvolutionProbe {
             proactive_enabled: std::sync::atomic::AtomicBool,
             pending: std::sync::Mutex<Vec<String>>,
+            pending_recovery: std::sync::Mutex<Vec<String>>,
         }
 
         impl ObservationProbe for ToggleableEvolutionProbe {
@@ -5315,6 +5365,17 @@ two"
 
             fn remove_pending_evolution(&self, task_id: &str) {
                 self.pending
+                    .lock()
+                    .expect("lock")
+                    .retain(|id| id != task_id);
+            }
+
+            fn pending_recovery_task_ids(&self) -> Vec<String> {
+                self.pending_recovery.lock().expect("lock").clone()
+            }
+
+            fn remove_pending_recovery(&self, task_id: &str) {
+                self.pending_recovery
                     .lock()
                     .expect("lock")
                     .retain(|id| id != task_id);
@@ -5356,6 +5417,7 @@ two"
         let probe = Arc::new(ToggleableEvolutionProbe {
             proactive_enabled: std::sync::atomic::AtomicBool::new(true),
             pending: std::sync::Mutex::new(Vec::new()),
+            pending_recovery: std::sync::Mutex::new(vec!["recovery-1".to_owned()]),
         });
         let sink = Arc::new(RecordingSink::default());
         let telemetry = Arc::new(RecordingTelemetry::default());
@@ -5378,8 +5440,9 @@ two"
 
         assert_eq!(
             sink.cancelled.lock().expect("lock").as_slice(),
-            &["eva-pulse-evo-1".to_owned()]
+            &["recovery-1".to_owned(), "eva-pulse-evo-1".to_owned()]
         );
+        assert!(probe.pending_recovery.lock().expect("lock").is_empty());
         assert!(probe.pending.lock().expect("lock").is_empty());
         let cancellation = telemetry
             .events

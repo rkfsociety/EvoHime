@@ -11,6 +11,7 @@ import { JsonlLogger } from './diagnostics/logger'
 import { buildSupportBundleFiles, claimAutomaticSupportReport, serializeSupportBundle } from './diagnostics/support-bundle'
 import { hasLiveSupervisorAsync, isSupervisorImageName, readLaunchContext } from './ipc/launch-context'
 import { CorePipeClient } from './ipc/pipe-client'
+import { CoreTaskActivity } from './task-activity'
 import { createHiveDaemonClient } from './hive-daemon-client'
 import { scheduleHiveAutonomyRestore } from './hive-autonomy-session'
 import { dataDirectory, logDirectory } from './paths'
@@ -87,7 +88,7 @@ let lastShellState: ShellState | null = null
 let shellLocale: AppLocale = 'ru'
 let lastRepairStatus: import('@shared/api').RepairStatus | null = null
 let lastUpdateStatus: import('@shared/update').UpdateStatus | null = null
-const activeCoreTaskIds = new Set<string>()
+const activeCoreTaskIds = new CoreTaskActivity()
 let lastCoreEventAtMs = 0
 let lastVoiceCommandAtMs = 0
 let relaunchHiddenOnStart = false
@@ -215,13 +216,7 @@ if (process.argv.includes('--evohime-browser-backend')) {
     })
     client.on('core-event', (event) => {
       lastCoreEventAtMs = Date.now()
-      if (event.taskId) {
-        if (event.eventType === 'task.started' || event.eventType === 'task.queued' || event.eventType === 'task.running' || event.eventType === 'approval.required') {
-          activeCoreTaskIds.add(event.taskId)
-        } else if (event.eventType === 'task.completed' || event.eventType === 'task.failed' || event.eventType === 'task.cancelled' || event.eventType === 'task.stopped') {
-          activeCoreTaskIds.delete(event.taskId)
-        }
-      }
+      activeCoreTaskIds.observe(event)
       recentCoreEvents.unshift(event)
       if (recentCoreEvents.length > 2_000) recentCoreEvents.length = 2_000
       if (event.eventType === 'diagnostics.snapshot') {

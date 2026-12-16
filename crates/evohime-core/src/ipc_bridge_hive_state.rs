@@ -1,5 +1,26 @@
 use super::*;
 
+/// A delegated role belongs to the task whose ID prefixes its generated ID.
+fn hive_task_is_same_or_child(id: &str, parent: &str) -> bool {
+    id == parent
+        || id
+            .strip_prefix(parent)
+            .is_some_and(|suffix| suffix.starts_with(":role-"))
+}
+
+#[cfg(test)]
+mod hive_task_projection_tests {
+    use super::hive_task_is_same_or_child;
+
+    #[test]
+    fn terminal_parent_matches_nested_roles_only() {
+        assert!(hive_task_is_same_or_child("pulse", "pulse"));
+        assert!(hive_task_is_same_or_child("pulse:role-a:role-b", "pulse"));
+        assert!(!hive_task_is_same_or_child("pulse-other:role-a", "pulse"));
+        assert!(!hive_task_is_same_or_child("pulse", "pulse:role-a"));
+    }
+}
+
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct HiveRequestLimitsUpdate {
@@ -1037,9 +1058,11 @@ impl IpcBridge {
                         "task.completed" | "task.failed" | "task.stopped"
                     );
                     if terminal_state && !event.task_id.trim().is_empty() {
-                        active_agents_map.remove(&event.task_id);
+                        active_agents_map.retain(|id, _| {
+                            !hive_task_is_same_or_child(id, &event.task_id)
+                        });
                         for active in active_by_project.values_mut() {
-                            active.remove(&event.task_id);
+                            active.retain(|id| !hive_task_is_same_or_child(id, &event.task_id));
                         }
                     }
                     continue;
@@ -1698,7 +1721,9 @@ impl IpcBridge {
                             "task.completed" | "task.failed" | "task.stopped"
                         ) && !event.task_id.trim().is_empty()
                         {
-                            seen_children.remove(&event.task_id);
+                            seen_children.retain(|id, _| {
+                                !hive_task_is_same_or_child(id, &event.task_id)
+                            });
                         }
                         continue;
                     }

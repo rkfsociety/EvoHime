@@ -1338,6 +1338,9 @@ interface HiveLogEntry {
   readonly taskId: string
   readonly eventType: string
   readonly timestampMs: number | undefined
+  readonly sequenceId?: number
+  readonly sessionEpoch?: number
+  readonly diagnostics?: string
 }
 
 function localizedHiveLogDescription(entry: HiveLogEntry): string {
@@ -1408,6 +1411,7 @@ function coreEventKey(event: CoreEvent): string {
 const MAX_HIVE_LOGS_CLIPBOARD_CHARS = 60_000
 const MAX_HIVE_LOG_PAYLOAD_CHARS = 1000
 const HIVE_LOGS_CLIPBOARD_LIMIT = 100
+const HIVE_LOGS_EXPORT_LIMIT = 500
 const SAFE_HIVE_FAILURE_CODE_PATTERN = /^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,63}$/
 
 /** Служебные события: в компактном списке логов скрыты, чтобы не заглушать действия Евы. */
@@ -1783,7 +1787,10 @@ function hiveLogEntries(
         reason: describeHiveFailure(event),
         taskId: event.taskId,
         eventType: event.eventType,
-        timestampMs: hiveEventTimestampMs(event, observedAtMs)
+        timestampMs: hiveEventTimestampMs(event, observedAtMs),
+        sequenceId: event.sequenceId,
+        sessionEpoch: event.sessionEpoch ?? 0,
+        diagnostics: formatHiveLogDiagnostics(event)
       }
     })
 }
@@ -1901,21 +1908,51 @@ function formatHiveLogsForClipboard(
   return `${joined.slice(0, MAX_HIVE_LOGS_CLIPBOARD_CHARS - suffix.length)}${suffix}`
 }
 
+/** Allowlisted diagnostic fields only; never export prompts, arguments, or raw output. */
+export function formatHiveLogDiagnostics(event: CoreEvent): string {
+  const body = eventBody(event)
+  const fields: string[] = []
+  for (const key of ['error_code', 'error_source', 'source', 'operation', 'operation_name',
+    'tool_name', 'failure_kind', 'reason_code', 'terminal_reason', 'terminal_status',
+    'provider', 'provider_id', 'model', 'model_id', 'phase', 'state', 'path_form',
+    'path_scope', 'path_boundary_reason', 'parent_task_id', 'child_task_id']) {
+    const value = body[key]
+    if (typeof value === 'string' && /^[A-Za-z0-9_.:/-]{1,128}$/.test(value)
+      && !/secret|password|bearer|token|sk-|api[_-]?key/i.test(value)) {
+      fields.push(`${key}=${value}`)
+    }
+  }
+  for (const key of ['http_status', 'iteration', 'max_iterations', 'duration_ms',
+    'elapsed_ms', 'input_tokens', 'output_tokens', 'estimated_tokens', 'retry_after_ms']) {
+    const value = body[key]
+    if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) fields.push(`${key}=${value}`)
+  }
+  for (const key of ['ok', 'retryable', 'tool_calls_allowed']) {
+    const value = body[key]
+    if (typeof value === 'boolean') fields.push(`${key}=${value}`)
+  }
+  return fields.join('; ')
+}
+
 export function formatHiveLogsMarkdown(
   entries: readonly HiveLogEntry[],
   exportedAt: string
 ): string {
-  // Export metadata only: raw payloads, free-form reasons and tool output may contain credentials.
   const safe = (value: string): string =>
     /^[a-zA-Z0-9_.:-]{1,128}$/.test(value) && !/secret|password|bearer|token|sk-/i.test(value)
       ? value : '[REDACTED]'
-  const lines = ['# EvoHime — Hive logs', '', 'Exported: ' + exportedAt,
-    'Events: ' + entries.length, '', 'Newest first. Raw payloads and free-form text omitted for privacy.', '',
-    '| Time (UTC) | Level | Event | Task |', '| --- | --- | --- | --- |']
+  const lines = ['# EvoHime — Hive logs', '', 'Export format: 2', 'Exported: ' + exportedAt,
+    'Events: ' + entries.length, 'Export limit: ' + HIVE_LOGS_EXPORT_LIMIT,
+    'Bounded retained history; not a complete execution journal.',
+    'Newest first by recorded/observed time. Sequence is source-local; raw payloads and free-form text omitted for privacy.', '',
+    '| Time (UTC) | Epoch | Sequence | Level | Event | Task | Diagnostics |',
+    '| --- | --- | --- | --- | --- | --- | --- |']
   for (const entry of entries) {
     const time = entry.timestampMs !== undefined && Number.isFinite(entry.timestampMs)
       ? new Date(entry.timestampMs).toISOString() : 'unknown'
-    lines.push('| ' + time + ' | ' + entry.level + ' | ' + safe(entry.eventType) + ' | ' + safe(entry.taskId) + ' |')
+    lines.push('| ' + time + ' | ' + (entry.sessionEpoch ?? 'unknown') + ' | ' +
+      (entry.sequenceId ?? 'unknown') + ' | ' + entry.level + ' | ' + safe(entry.eventType) +
+      ' | ' + (entry.taskId ? safe(entry.taskId) : 'none') + ' | ' + (entry.diagnostics || '—') + ' |')
   }
   return lines.join('\n') + '\n'
 }
@@ -4168,7 +4205,7 @@ export function HiveDashboard({
   }, [])
   const exportHiveLogs = async (): Promise<void> => {
     if (!api || logsExportState === 'saving') return
-    const entries = hiveLogEntries(currentLogEvents, observedAt, observedAtMs, HIVE_LOGS_CLIPBOARD_LIMIT, true, hiveChatTaskIds, hive?.activeAgents)
+    const entries = hiveLogEntries(currentLogEvents, observedAt, observedAtMs, HIVE_LOGS_EXPORT_LIMIT, true, hiveChatTaskIds, hive?.activeAgents)
       .filter((entry) => !clearedLogIdSet.has(entry.id))
     if (entries.length === 0) return
     setLogsExportState('saving')

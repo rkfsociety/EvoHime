@@ -10,7 +10,7 @@ import type {
   HoneycombWorldDeltaOutcome,
   HoneycombWorldOutcome
 } from '../src/shared/hive-city-map'
-import { HiveDashboard } from '../src/renderer/src/OperationsPanel'
+import { HiveDashboard, formatHiveLogDiagnostics, formatHiveLogsMarkdown } from '../src/renderer/src/OperationsPanel'
 import { buildHoneycombStudioWorld } from '../src/renderer/src/hive-studio-simulation'
 import { ProviderStateProvider } from '../src/renderer/src/provider-state'
 import { PROVIDER_PROFILE_LABELS } from '../src/renderer/src/provider-labels'
@@ -3014,4 +3014,24 @@ describe('hive dashboard', () => {
     expect(screen.queryByLabelText('Запрос подтверждения')).toBeNull()
   })
 
+})
+
+
+describe('Hive diagnostic export', () => {
+  it('exports safe failure metadata and sequence without raw arguments or secrets', () => {
+    const diagnostics = formatHiveLogDiagnostics({
+      taskId: 'pulse', eventType: 'task.failed', sequenceId: 42, executionEvent: null, conversationEventLog: null,
+      payload: JSON.stringify({ TaskFailed: { error_code: 'provider_rate_limited', http_status: 429,
+        retryable: true, model: 'sk-secret-value', error: 'PRIVATE_ERROR', arguments: 'PRIVATE_ARGS' } })
+    })
+    expect(diagnostics).toContain('error_code=provider_rate_limited')
+    expect(diagnostics).toContain('http_status=429')
+    expect(diagnostics).toContain('retryable=true')
+    const result = formatHiveLogsMarkdown([{ id: 'test', at: '', level: 'warning', text: 'PRIVATE_TEXT',
+      reason: 'PRIVATE_REASON', taskId: 'pulse', eventType: 'task.failed', timestampMs: 0,
+      sequenceId: 42, sessionEpoch: 3, diagnostics }], '2026-12-16T12:00:00Z')
+    expect(result).toContain('| 3 | 42 | warning | task.failed | pulse |')
+    expect(result).toContain('provider_rate_limited')
+    expect(result).not.toMatch(/PRIVATE_|sk-secret/)
+  })
 })
