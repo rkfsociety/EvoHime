@@ -15,6 +15,7 @@ final class AndroidUpdate {
         this.version=version;this.size=size;this.digest=digest;this.assetId=assetId;
     }
     // Stored locally only after verification. Revalidation is still mandatory on restore/install.
+    String cacheFileName(){return "verified-"+version+"-"+digest.substring(7).toLowerCase(java.util.Locale.ROOT)+".apk";}
     String cacheRecord(){return version+"|"+size+"|"+digest+"|"+assetId;}
     static AndroidUpdate fromCacheRecord(String record)throws IOException{
         if(record==null||record.length()>256)throw new IOException("Некорректная запись обновления");

@@ -123,7 +123,9 @@ public final class MainActivity extends Activity {
     private boolean busy,updateForeground,updateInstallRequested,updatePermissionPending,updateInstalling;
     private LinearLayout updateBanner,updateBody;
     private TextView updateTitle,updateBannerText,updateDetails,updateNotes,updateVersions;
-    private Button updateBannerAction;
+    private Button updateBannerAction,updateCancelInstall;
+    private long installSessionObservedAt;
+    private String installFeedback="";
     private String updateMessage="Проверка ещё не выполнена",updateChangeLog="",dismissedUpdate="";
     private long updateCheckedAt;
     private boolean updateCacheRestored;
@@ -268,6 +270,8 @@ public final class MainActivity extends Activity {
         progress.setMax(100);progress.setProgressTintList(android.content.res.ColorStateList.valueOf(0xff91d8ee));progress.setVisibility(View.GONE);updatePanel.addView(progress);
         download=action("Обновить Еву");updatePanel.addView(download);
         download.setOnClickListener(v->updatePrimaryAction());
+        updateCancelInstall=action("Отменить установку");updatePanel.addView(updateCancelInstall);
+        updateCancelInstall.setVisibility(View.GONE);updateCancelInstall.setOnClickListener(v->cancelUpdateInstallation());
         check=action("Проверить ещё раз");updatePanel.addView(check);check.setOnClickListener(v->checkUpdates());
         updatePanel.addView(label("Чаты, настройки и ключи сохраняются. Установка требует подтверждения Android.",12,0xffa5b4cf));
         android.widget.Switch auto=new android.widget.Switch(this);auto.setText("Скачивать обновления автоматически");auto.setTextColor(0xffe6f4ff);
@@ -292,7 +296,7 @@ public final class MainActivity extends Activity {
         foldSection(updatePanel,false);
         updateBody=(LinearLayout)updatePanel.getChildAt(1);
         updateTitle.setOnClickListener(v->{updateBody.setVisibility(updateBody.getVisibility()==View.VISIBLE?View.GONE:View.VISIBLE);renderUpdate();});
-        recordInstalledVersion();renderUpdate();
+        recordInstalledVersion();recoverInstallSession();renderUpdate();
         LinearLayout extra=section(settingsContent,"Дополнительно",4);extra.addView(advanced);foldSection(extra,false);
         LinearLayout nav=new LinearLayout(this);mainNavigation=nav;nav.setGravity(android.view.Gravity.CENTER);nav.setPadding(dp(3),dp(3),dp(3),dp(3));nav.setBackground(compactGlass());
         // Keep page IDs stable and preserve the central Eva destination.
@@ -2916,7 +2920,7 @@ public final class MainActivity extends Activity {
         if(!BuildConfig.VERSION_NAME.equals(old)){
             String history=updatePrefs().getString("history","");
             updatePrefs().edit().putString("installed",BuildConfig.VERSION_NAME).putString("history",BuildConfig.VERSION_NAME+
-                (history.isEmpty()?"":"\n"+history.substring(0,Math.min(history.length(),1500)))).remove("install_result").remove("cached_metadata").remove("cached_notes").remove("cached_checked_at").apply();
+                (history.isEmpty()?"":"\n"+history.substring(0,Math.min(history.length(),1500)))).remove("install_result").remove(UpdateInstallState.SESSION_KEY).remove("cached_metadata").remove("cached_notes").remove("cached_checked_at").apply();
             android.app.NotificationManager nm=getSystemService(android.app.NotificationManager.class);if(nm!=null)nm.cancel("eva_update",2);
         }
     }
@@ -2934,7 +2938,7 @@ public final class MainActivity extends Activity {
         boolean available=asset!=null,ready=readyApk!=null;
         boolean current=UpdatePresentation.isCurrent(available,updateMessage);
         boolean error=updateMessage.startsWith("Не удалось");
-        String suffix=UpdatePresentation.summary(BuildConfig.VERSION_NAME,available?asset.version:null,updateMessage);
+        String suffix=updateInstalling?" · установка":UpdatePresentation.summary(BuildConfig.VERSION_NAME,available?asset.version:null,updateMessage);
         String titleText="Обновления"+suffix+(updateBody.getVisibility()==View.VISIBLE?"  ▴":"  ▾");
         android.text.SpannableString colored=new android.text.SpannableString(titleText);
         if(current||available||error){
@@ -2957,6 +2961,7 @@ public final class MainActivity extends Activity {
         download.setVisibility(available||updateInstalling?View.VISIBLE:View.GONE);
         download.setEnabled(available&&!busy&&!updateInstalling&&!updatePermissionPending&&(!ready||!updateWorkActive()));
         check.setEnabled(!busy&&!updateInstalling&&!updatePermissionPending);
+        updateCancelInstall.setVisibility(updateInstalling&&!busy?View.VISIBLE:View.GONE);
         if(updateBanner!=null){
             updateBanner.setVisibility(available&&!asset.version.equals(dismissedUpdate)?View.VISIBLE:View.GONE);
             if(available){
@@ -2967,18 +2972,48 @@ public final class MainActivity extends Activity {
         }
         updateSendAvailability();
         if(tabs.size()>4&&tabs.get(4)!=null){
-            tabs.get(4).setText(available?"Настройки •":"Настройки");
-            tabs.get(4).setContentDescription(available?"Настройки, доступно обновление":"Настройки");
+            tabs.get(4).setText(available||updateInstalling?"Настройки •":"Настройки");
+            tabs.get(4).setContentDescription(updateInstalling?"Настройки, установка обновления":available?"Настройки, доступно обновление":"Настройки");
+        }
+    }
+    private void recoverInstallSession(){
+        int session=updatePrefs().getInt(UpdateInstallState.SESSION_KEY,-1);
+        if(session<0)return;
+        updateInstalling=true;installSessionObservedAt=android.os.SystemClock.elapsedRealtime();
+        updateMessage="Ожидается завершение установки Android.";
+    }
+    private void clearInstallSession(){
+        updatePrefs().edit().remove(UpdateInstallState.SESSION_KEY).remove("install_result").apply();
+    }
+    private void finishInstallAttempt(String feedback){
+        clearInstallSession();updateInstalling=false;busy=false;
+        installFeedback=feedback;updateMessage=feedback;renderUpdate();
+    }
+    private void cancelUpdateInstallation(){
+        if(!updateInstalling||busy)return;
+        int session=updatePrefs().getInt(UpdateInstallState.SESSION_KEY,-1);
+        if(session<0)return;
+        try{
+            android.content.pm.PackageInstaller installer=getPackageManager().getPackageInstaller();
+            if(installer.getSessionInfo(session)!=null)installer.abandonSession(session);
+            finishInstallAttempt("Установка отменена. Скачанное обновление сохранено.");
+        }catch(RuntimeException failure){
+            updateMessage="Не удалось отменить установку. Закройте системное окно Android.";renderUpdate();
         }
     }
     private void pollUpdates(){
         updateHandler.removeCallbacks(updateTick);
         if(!updateForeground||isDestroyed()||isFinishing())return;
         if(updateInstalling&&!busy){
+            int session=updatePrefs().getInt(UpdateInstallState.SESSION_KEY,-1);
             int result=updatePrefs().getInt("install_result",Integer.MIN_VALUE);
-            if(result!=Integer.MIN_VALUE&&result!=android.content.pm.PackageInstaller.STATUS_PENDING_USER_ACTION){
-                updateInstalling=false;updatePrefs().edit().remove("install_result").apply();
-                updateMessage="Установка не завершена. Обновление сохранено.";renderUpdate();
+            if(UpdateInstallState.isTerminal(result)){
+                finishInstallAttempt(UpdateInstallState.resultMessage(result));
+            }else if(android.os.SystemClock.elapsedRealtime()-installSessionObservedAt>=15000){
+                try{
+                    if(session<0||getPackageManager().getPackageInstaller().getSessionInfo(session)==null)
+                        finishInstallAttempt("Установка прервана. Скачанное обновление сохранено.");
+                }catch(RuntimeException ignored){/* A transient system error is not proof of cancellation. */}
             }
         }
         if(!busy&&!updateInstalling&&!updatePermissionPending&&android.os.SystemClock.elapsedRealtime()>=nextUpdateCheck)checkUpdates();
@@ -3000,7 +3035,7 @@ public final class MainActivity extends Activity {
             updatePrefs().edit().putString(key,candidate.version).apply();
         }catch(RuntimeException ignored){}
     }
-    private File cachedUpdate(AndroidUpdate candidate){return new File(getCacheDir(),"verified-"+candidate.version+"-"+candidate.digest.substring(7).toLowerCase(java.util.Locale.ROOT)+".apk");}
+    private File cachedUpdate(AndroidUpdate candidate){return new File(getCacheDir(),candidate.cacheFileName());}
     private void verifyCachedUpdate(File file,AndroidUpdate candidate)throws Exception{
         java.security.MessageDigest sha=java.security.MessageDigest.getInstance("SHA-256");
         try(InputStream in=new FileInputStream(file)){byte[] buffer=new byte[65536];int n;while((n=in.read(buffer))!=-1)sha.update(buffer,0,n);}
@@ -3043,7 +3078,8 @@ public final class MainActivity extends Activity {
                 busy=false;
                 if(verified!=null){
                     asset=metadata;readyApk=verified;updateChangeLog=notes;updateCheckedAt=checkedAt;
-                    updateMessage="Обновление готово к установке";
+                    updateMessage=installFeedback.isEmpty()?"Обновление готово к установке":installFeedback;
+                    installFeedback="";
                     // Give the user a chance to install offline before refreshing the release.
                     nextUpdateCheck=android.os.SystemClock.elapsedRealtime()+30000;
                     renderUpdate();notifyUpdate(metadata,true);
@@ -3091,7 +3127,7 @@ public final class MainActivity extends Activity {
     }
     private void updatePrimaryAction(){
         if(busy||updateInstalling||updatePermissionPending)return;
-        if(readyApk!=null){installReady();return;}
+        if(readyApk!=null){installFeedback="";installReady();return;}
         if(asset!=null){updateInstallRequested=true;fetchApk();}
         else checkUpdates();
     }
@@ -3231,7 +3267,7 @@ public final class MainActivity extends Activity {
             catch(RuntimeException e){updatePermissionPending=false;updateMessage="Не удалось открыть разрешения Android.";renderUpdate();}
             return;
         }
-        busy=true;updateInstalling=true;updatePrefs().edit().remove("install_result").apply();updateMessage="Подготовка установки…";renderUpdate();
+        busy=true;updateInstalling=true;clearInstallSession();updateMessage="Подготовка установки…";renderUpdate();
         final File file=readyApk;
         final AndroidUpdate metadata=asset;
         new Thread(()->{
@@ -3250,7 +3286,7 @@ public final class MainActivity extends Activity {
                     }
                 }
                 {
-                    Intent callback=new Intent(this,InstallResultReceiver.class);
+                    Intent callback=new Intent(this,InstallResultReceiver.class).putExtra(UpdateInstallState.CALLBACK_SESSION,id);
                     android.app.PendingIntent pending=android.app.PendingIntent.getBroadcast(this,id,callback,android.app.PendingIntent.FLAG_UPDATE_CURRENT | (android.os.Build.VERSION.SDK_INT>=31 ? android.app.PendingIntent.FLAG_MUTABLE : 0));
                     final int sessionId=id;
                     runOnUiThread(()->{
@@ -3259,11 +3295,13 @@ public final class MainActivity extends Activity {
                             busy=false;updateInstalling=false;updateMessage="Обновление готово. Установите после завершения работы.";renderUpdate();return;
                         }
                         try(android.content.pm.PackageInstaller.Session prepared=installer.openSession(sessionId)){
+                            if(!updatePrefs().edit().putInt(UpdateInstallState.SESSION_KEY,sessionId).remove("install_result").commit())throw new IOException("Не удалось сохранить установку");
+                            installSessionObservedAt=android.os.SystemClock.elapsedRealtime();
                             prepared.commit(pending.getIntentSender());busy=false;updateMessage="Подтвердите установку Android.";renderUpdate();
                             updateHandler.removeCallbacks(updateTick);updateHandler.postDelayed(updateTick,1000);
                         }catch(Exception failure){
                             try{installer.abandonSession(sessionId);}catch(Exception ignored){}
-                            busy=false;updateInstalling=false;updateMessage="Не удалось начать установку. Повторите попытку.";renderUpdate();
+                            clearInstallSession();busy=false;updateInstalling=false;updateMessage="Не удалось начать установку. Повторите попытку.";renderUpdate();
                         }
                     });
                 }
@@ -3271,7 +3309,7 @@ public final class MainActivity extends Activity {
             } catch(Exception e) {
                 DiagnosticLog.record(DiagnosticLog.Event.INSTALL_ERROR,0);
                 if(id>=0) try {installer.abandonSession(id);} catch(Exception ignored) {}
-                runOnUiThread(()->{busy=false;updateInstalling=false;if(!file.isFile())readyApk=null;updateMessage="Не удалось установить обновление. Повторите попытку.";renderUpdate();});
+                runOnUiThread(()->{clearInstallSession();busy=false;updateInstalling=false;if(!file.isFile())readyApk=null;updateMessage="Не удалось установить обновление. Повторите попытку.";renderUpdate();});
             }
         }).start();
     }
