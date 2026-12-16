@@ -2931,25 +2931,38 @@ public final class MainActivity extends Activity {
     private void renderUpdate(){
         if(updateTitle==null||updateBody==null||download==null)return;
         boolean available=asset!=null,ready=readyApk!=null;
-        String suffix=available?" · "+asset.version+" доступна":" · "+BuildConfig.VERSION_NAME;
-        if(!available&&updateMessage.equals("Установлена последняя версия"))suffix+=" ✓";
-        else if(!available&&updateMessage.startsWith("Не удалось"))suffix+=" · не проверено";
-        updateTitle.setText("Обновления"+suffix+(updateBody.getVisibility()==View.VISIBLE?"  ▴":"  ▾"));
-        updateTitle.setContentDescription("Обновления"+suffix);
-        status.setText(updateMessage);
-        status.setTextColor(available?0xff91d8ee:0xffe6f4ff);
-        updateVersions.setText("Установлена: "+BuildConfig.VERSION_NAME+(available?"   →   "+asset.version:""));
-        updateDetails.setText(available?UpdatePresentation.size(asset.size):updateCheckedAt>0?"Последняя проверка: "+android.text.format.DateFormat.getTimeFormat(this).format(new java.util.Date(updateCheckedAt)):"");
+        boolean current=UpdatePresentation.isCurrent(available,updateMessage);
+        boolean error=updateMessage.startsWith("Не удалось");
+        String suffix=UpdatePresentation.summary(BuildConfig.VERSION_NAME,available?asset.version:null,updateMessage);
+        String titleText="Обновления"+suffix+(updateBody.getVisibility()==View.VISIBLE?"  ▴":"  ▾");
+        android.text.SpannableString colored=new android.text.SpannableString(titleText);
+        if(current||available||error){
+            int start=titleText.indexOf(" · ")+3;
+            colored.setSpan(new android.text.style.ForegroundColorSpan(current?0xff80dfb4:error?0xffffba85:0xff91d8ee),start,titleText.length()-3,android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        }
+        updateTitle.setText(colored);
+        updateTitle.setContentDescription("Обновления"+suffix+(updateBody.getVisibility()==View.VISIBLE?", свернуть":", раскрыть"));
+        status.setText(current?"✓  "+updateMessage:updateMessage);
+        status.setTextColor(current?0xff80dfb4:error?0xffffba85:available?0xff91d8ee:0xffe6f4ff);
+        updateVersions.setText(available?"Установлена: "+BuildConfig.VERSION_NAME+"   →   "+asset.version:"");
+        updateVersions.setVisibility(available?View.VISIBLE:View.GONE);
+        String checked=updateCheckedAt>0?"Последняя успешная проверка: "+android.text.format.DateFormat.getTimeFormat(this).format(new java.util.Date(updateCheckedAt)):"";
+        String size=available?UpdatePresentation.size(asset.size):"";
+        updateDetails.setText(size+(size.isEmpty()||checked.isEmpty()?"":"\n")+checked);
         updateDetails.setVisibility(updateDetails.length()==0?View.GONE:View.VISIBLE);
         updateNotes.setText(updateChangeLog.isEmpty()?"":"Что нового\n"+updateChangeLog);
         updateNotes.setVisibility(available&&!updateChangeLog.isEmpty()?View.VISIBLE:View.GONE);
-        download.setText(updateInstalling?"Подтвердите установку Android":ready?(updateWorkActive()?"Установить после завершения задачи":"Установить обновление"):busy?"Загрузка…":"Обновить Еву");
+        download.setText(updateInstalling?"Подтвердите установку Android":busy?(progress.getVisibility()==View.VISIBLE?"Загрузка…":"Проверка…"):ready?(updateWorkActive()?"Установить после завершения задачи":"Установить обновление"):error?"Повторить загрузку":"Обновить Еву");
         download.setVisibility(available||updateInstalling?View.VISIBLE:View.GONE);
         download.setEnabled(available&&!busy&&!updateInstalling&&!updatePermissionPending&&(!ready||!updateWorkActive()));
         check.setEnabled(!busy&&!updateInstalling&&!updatePermissionPending);
         if(updateBanner!=null){
             updateBanner.setVisibility(available&&!asset.version.equals(dismissedUpdate)?View.VISIBLE:View.GONE);
-            if(available){updateBannerText.setText((ready?"Обновление готово":busy?updateMessage:"Доступно обновление")+"\n"+asset.version);updateBannerAction.setText(ready?"Установить":"Обновить");}
+            if(available){
+                updateBannerText.setText(UpdatePresentation.banner(updateMessage,ready,busy,updateInstalling)+"\n"+asset.version);
+                updateBannerAction.setText(updateInstalling?"Установка":busy?"Подробнее":ready?"Установить":"Обновить");
+                updateBannerAction.setEnabled(!updateInstalling);
+            }
         }
         updateSendAvailability();
         if(tabs.size()>4&&tabs.get(4)!=null){
@@ -3105,7 +3118,7 @@ public final class MainActivity extends Activity {
                     candidate=readUpdateMetadata();
                     if(!candidate.isNewerThan(BuildConfig.VERSION_NAME)){
                         runOnUiThread(()->{if(isDestroyed())return;busy=false;asset=null;readyApk=null;updateInstallRequested=false;progress.setVisibility(View.GONE);
-                            updateMessage="Установлена последняя версия";renderUpdate();});
+                            updateMessage="Установлена последняя версия";updateCheckedAt=System.currentTimeMillis();updateChangeLog="";renderUpdate();});
                         return;
                     }
                     final AndroidUpdate observed=candidate;

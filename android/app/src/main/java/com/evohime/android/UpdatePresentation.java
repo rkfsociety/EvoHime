@@ -3,6 +3,19 @@ package com.evohime.android;
 /** Plain, bounded presentation of the published Android release notes. */
 final class UpdatePresentation {
     private UpdatePresentation(){}
+    static boolean isCurrent(boolean available,String message){
+        return !available&&"Установлена последняя версия".equals(message);
+    }
+    static String summary(String installed,String available,String message){
+        if(available!=null)return " · "+available+" доступна";
+        if(isCurrent(false,message))return " · "+installed+" ✓";
+        if(message.startsWith("Не удалось"))return " · не проверено";
+        return " · "+installed;
+    }
+    static String banner(String message,boolean ready,boolean busy,boolean installing){
+        if(installing||busy||message.startsWith("Не удалось"))return message;
+        return ready?"Обновление готово":"Доступно обновление";
+    }
     static String size(long bytes){
         return String.format(java.util.Locale.forLanguageTag("ru-RU"),"Размер обновления: %.1f МБ",bytes/1048576.0);
     }
