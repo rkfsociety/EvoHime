@@ -34,6 +34,9 @@ final class SettingsPresentation {
             default:return 3;
         }
     }
+    static String coreUserIssue(int state){
+        return state==1?"":"Ева временно недоступна";
+    }
     static String emptyAgentsHint(boolean dispatchEnabled){
         return dispatchEnabled?"Сейчас в локальном Улье нет агентов.":"Автономная работа на Android пока недоступна.";
     }

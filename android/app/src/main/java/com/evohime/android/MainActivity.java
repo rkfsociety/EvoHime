@@ -24,6 +24,8 @@ import java.util.List;
 public final class MainActivity extends Activity {
     private TextView status, nativeStatus, homeState, hiveState, agentsState, modulesState;
     private LinearLayout pages, moduleRows, moduleOverviewRows, hiveRows, agentRows, memoryRows;
+    private LinearLayout developerContent;
+    private EvaDialog developerDialog;
     private TextView memoryStatus;
     private EditText memoryInput;
     private Button memoryAdd, memoryRefresh;
@@ -253,7 +255,8 @@ public final class MainActivity extends Activity {
             @Override public void onNothingSelected(AdapterView<?> parent){}
         });
         buildGithubPanel(settingsContent);
-        LinearLayout advanced=vertical();
+        developerContent=vertical();
+        LinearLayout advanced=developerContent;
         LinearLayout corePanel=section(advanced,"Ядро и компоненты",8);
         status = new TextView(this); status.setTextColor(Color.WHITE); status.setTextSize(16);
         status.setText(updateMessage);
@@ -298,6 +301,7 @@ public final class MainActivity extends Activity {
             catch(android.content.ActivityNotFoundException e){Toast.makeText(this,"Нет приложения для сохранения файла",Toast.LENGTH_LONG).show();}
         });
         styleSection(diagnostics);stylePrimaryButton(export);
+        addGroupHeading(advanced,"Подробные состояния компонентов");advanced.addView(moduleOverviewRows);
         styleSection(panel); styleSection(corePanel); styleSection(updatePanel);
         stylePrimaryButton(saveKey);stylePrimaryButton(download);
         providerSettingsBody=foldSection(panel,!providerKeySaved,()->SettingsPresentation.providerSummary(providerSelection.settings().id,providerKeySaved),refresh->providerSettingsSummary=refresh);
@@ -305,7 +309,12 @@ public final class MainActivity extends Activity {
         updateBody=(LinearLayout)updatePanel.getChildAt(1);
         updateTitle.setOnClickListener(v->{updateBody.setVisibility(updateBody.getVisibility()==View.VISIBLE?View.GONE:View.VISIBLE);renderUpdate();});
         recordInstalledVersion();recoverInstallSession();renderUpdate();
-        LinearLayout extra=section(settingsContent,"Дополнительно",4);extra.addView(advanced);foldSection(extra,false);
+        Button developer=action("Диагностика");
+        developer.setTextSize(12);developer.setTextColor(0xffa5b4cf);developer.setGravity(Gravity.CENTER);
+        developer.setBackground(new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x20ffffff),null,rounded(0xffffffff,0,12)));
+        developer.setContentDescription("Открыть меню диагностики");
+        LinearLayout.LayoutParams developerLp=new LinearLayout.LayoutParams(-1,-2);developerLp.topMargin=dp(24);settingsContent.addView(developer,developerLp);
+        developer.setOnClickListener(v->showDeveloperMenu());
         LinearLayout nav=new LinearLayout(this);mainNavigation=nav;nav.setGravity(android.view.Gravity.CENTER);nav.setPadding(dp(5),dp(5),dp(5),dp(5));nav.setBackground(gradient(new int[]{0xfc1b2535,0xfc101725},0x536d8bad,28));
         // Keep page IDs stable and preserve the central Eva destination.
         for(int i=0;i<5;i++)tabs.add(null);
@@ -649,7 +658,7 @@ public final class MainActivity extends Activity {
         identityRow.addView(emblem,new LinearLayout.LayoutParams(dp(48),dp(48)));
         LinearLayout identity=vertical();identity.setPadding(dp(8),0,0,0);identityRow.addView(identity,new LinearLayout.LayoutParams(0,-2,1));
         identity.addView(heading("EvoHime",20));
-        TextView state=label("● Подключение…",11,0xffa5b4cf);identity.addView(state);
+        TextView state=label("",12,0xffd9b397);state.setVisibility(View.GONE);identity.addView(state);
         Button search=homeIcon("⌕","Поиск проектов и чатов");identityRow.addView(search,new LinearLayout.LayoutParams(dp(TOUCH_SIZE),dp(TOUCH_SIZE)));
         TextView welcome=heading("Чем займёмся?",26);welcome.setPadding(0,dp(22),0,dp(5));hero.addView(welcome);
         TextView intro=label("Рабочее пространство Евы",13,0xffb6cadd);hero.addView(intro);
@@ -1972,7 +1981,7 @@ public final class MainActivity extends Activity {
     private TextView screen(String title,String eyebrow,String description){
         ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);scroll.setVerticalScrollBarEnabled(false);
         LinearLayout content=vertical();content.setPadding(0,dp(8),0,dp(12));scroll.addView(content);screens.add(scroll);pages.addView(scroll,new LinearLayout.LayoutParams(-1,-1));
-        addScreenHeading(content,title.equals("Улей")?"МИР ЕВЫ":title.equals("Агенты")?"КОМАНДА":"СИСТЕМА",title);
+        addScreenHeading(content,title.equals("Улей")?"МИР ЕВЫ":title.equals("Агенты")?"КОМАНДА":"ВОЗМОЖНОСТИ",title);
         TextView state=label("Подключение…",14,0xffa5b4cf);state.setPadding(dp(2),dp(4),dp(2),dp(10));content.addView(state);
         if(title.equals("Улей")){
             hiveRows=vertical();content.addView(hiveRows);
@@ -1983,9 +1992,10 @@ public final class MainActivity extends Activity {
         if(title.equals("Агенты")){agentRows=vertical();content.addView(agentRows);}
         if(title.equals("Модули")){
             moduleRows=vertical();
+            moduleOverviewRows=vertical();
+            state.setVisibility(View.GONE);
             buildToolsPanel(content);
-            addGroupHeading(content,"Компоненты");moduleOverviewRows=vertical();content.addView(moduleOverviewRows);
-            buildMemoryPanel(content);
+            addGroupHeading(content,"Персонализация");buildMemoryPanel(content);
         }
         return state;
     }
@@ -2285,10 +2295,11 @@ public final class MainActivity extends Activity {
     }
     private void showReport(String report,String snapshot){
         nativeStatus.setText(report);int state=CoreReport.state(report);
-        homeState.setText(state==1?"● Ядро работает":state==0?"● Остановлено":"● Нет статуса");homeState.setTextColor(state==1?0xff80dfb4:0xffa5b4cf);
-        modulesState.setText(state==1?"Ядро работает":state==0?"Ядро остановлено":"Состояние не подтверждено");
+        String issue=SettingsPresentation.coreUserIssue(state);
+        homeState.setText(issue);homeState.setVisibility(issue.isEmpty()?View.GONE:View.VISIBLE);
+        modulesState.setText(issue);modulesState.setVisibility(issue.isEmpty()?View.GONE:View.VISIBLE);
         moduleRows.removeAllViews();moduleOverviewRows.removeAllViews();
-        modulesState.setTextColor(state==1?0xff80dfb4:0xffa5b4cf);
+        modulesState.setTextColor(0xffd9b397);
         moduleCard("Ядро",state==1?"Работает":state==0?"Остановлено":"Нет статуса",state==1);
         moduleCard("SQLite",CoreReport.storage(report),report.contains("Rust / SQLite: OK"));
         moduleCard("Шлюз моделей",state==1&&tlsVerifierReady?"Подключён к чату":"Не готов",state==1&&tlsVerifierReady);
@@ -2304,13 +2315,14 @@ public final class MainActivity extends Activity {
             }
             JSONArray cities=data.getJSONArray("cities"),agents=data.getJSONArray("agents");
             int cityCount=data.getInt("city_count"),agentCount=data.getInt("agent_count"),busyCount=data.getInt("busy_count");
-            hiveState.setText(SettingsPresentation.cityCount(cityCount)+(data.optBoolean("dispatch_enabled")?(data.optBoolean("paused")?" · Пауза":" · Активен"):" · Автономная работа отключена"));
-            agentsState.setText(agentCount==0?"Агентов пока нет":"Всего: "+agentCount+" · В работе: "+busyCount);
+            hiveState.setText(SettingsPresentation.cityCount(cityCount)+(data.optBoolean("dispatch_enabled")?(data.optBoolean("paused")?" · Пауза":""):""));
+            agentsState.setText(agentCount==0?"":"Всего: "+agentCount+" · В работе: "+busyCount);agentsState.setVisibility(agentCount==0?View.GONE:View.VISIBLE);
             moduleCard("Улей","Мир доступен · диспетчеризация отключена",true);
             moduleCard("Память",data.optBoolean("memory_ready")?"Хранилище доступно":"Недоступна",data.optBoolean("memory_ready"));
             for(int i=0;i<cities.length();i++){
                 JSONObject city=cities.getJSONObject(i);
                 String name=city.optString("name");if(name.isEmpty())name=city.optBoolean("primary")?"Главный город":"Город";
+                TextView cityDetails=label(name+" · Секторы: "+city.getInt("sectors")+" · Модули: "+city.getInt("modules")+" · Агенты: "+city.getInt("agents"),12,0xffa5b4cf);moduleRows.addView(cityDetails);
                 LinearLayout card=section(hiveRows,name,1);
                 if(city.optBoolean("primary")){
                     HiveCityDiagram diagram=new HiveCityDiagram(this,city.getInt("agents"),city.getInt("sectors"),city.getInt("modules"),data.optBoolean("dispatch_enabled")&&!data.optBoolean("paused")&&city.optBoolean("queen_working"));
@@ -2320,9 +2332,8 @@ public final class MainActivity extends Activity {
                     caption.setGravity(Gravity.CENTER);card.addView(caption);
                 }
                 LinearLayout metrics=new LinearLayout(this);
-                addHiveMetric(metrics,"Секторы",city.getInt("sectors"));
-                addHiveMetric(metrics,"Модули",city.getInt("modules"));
-                addHiveMetric(metrics,"Агенты",city.getInt("agents"));card.addView(metrics);
+                if(city.getInt("agents")>0){addHiveMetric(metrics,"Агенты",city.getInt("agents"));card.addView(metrics);}
+                else {TextView emptyCity=label("Агенты ещё не созданы",13,0xffa5b4cf);emptyCity.setGravity(Gravity.CENTER);card.addView(emptyCity);}
                 styleSection(card);
             }
             if(cityCount>cities.length())hiveRows.addView(label("Показано "+cities.length()+" из "+cityCount,12,0xffa5b4cf));
@@ -2346,7 +2357,7 @@ public final class MainActivity extends Activity {
             if(agentCount>agents.length())agentRows.addView(label("Показано "+agents.length()+" из "+agentCount,12,0xffa5b4cf));
         }catch(JSONException|RuntimeException e){
             hiveRows.removeAllViews();agentRows.removeAllViews();
-            hiveState.setText(CoreReport.hive(report));agentsState.setText("Список недоступен");
+            hiveState.setText("Мир Улья временно недоступен");agentsState.setText("Не удалось загрузить команду");agentsState.setVisibility(View.VISIBLE);
             moduleCard("Улей","Данные мира недоступны",false);moduleCard("Память","Состояние не подтверждено",false);
         }
     }
@@ -3091,6 +3102,20 @@ public final class MainActivity extends Activity {
     }
     private android.content.SharedPreferences updatePrefs(){return getSharedPreferences("android_updates",MODE_PRIVATE);}
     private boolean updateWorkActive(){return chatBusy||githubReview||githubAccountBusy||!sendQueue.isEmpty();}
+    private void showDeveloperMenu(){
+        if(developerDialog!=null&&developerDialog.isShowing())return;
+        android.view.ViewParent parent=developerContent.getParent();
+        if(parent instanceof android.view.ViewGroup)((android.view.ViewGroup)parent).removeView(developerContent);
+        EvaDialog dialog=new EvaDialogBuilder().setTitle("Диагностика")
+            .setView(developerContent).setPositiveButton("Закрыть",null).create();
+        developerDialog=dialog;
+        dialog.setOnDismissListener(ignored->{
+            android.view.ViewParent owner=developerContent.getParent();
+            if(owner instanceof android.view.ViewGroup)((android.view.ViewGroup)owner).removeView(developerContent);
+            if(developerDialog==dialog)developerDialog=null;
+        });
+        dialog.show();
+    }
     private void showUpdateHistory(){
         LinearLayout rows=vertical();
         TextView hint=label("Версии, установленные на этом устройстве",12,0xffa5b4cf);rows.addView(hint);

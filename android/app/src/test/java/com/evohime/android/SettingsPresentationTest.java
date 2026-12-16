@@ -27,6 +27,11 @@ public class SettingsPresentationTest {
         assertEquals(14,SettingsPresentation.moduleIcon("model-router"));
         assertEquals(3,SettingsPresentation.moduleIcon("unknown-module"));
     }
+    @Test public void ordinaryScreensOnlyShowActionableAvailability(){
+        assertEquals("",SettingsPresentation.coreUserIssue(1));
+        assertEquals("Ева временно недоступна",SettingsPresentation.coreUserIssue(0));
+        assertEquals("Ева временно недоступна",SettingsPresentation.coreUserIssue(-1));
+    }
     @Test public void emptyAgentsDoesNotMisrepresentDispatch(){
         assertEquals("Сейчас в локальном Улье нет агентов.",SettingsPresentation.emptyAgentsHint(true));
         assertEquals("Автономная работа на Android пока недоступна.",SettingsPresentation.emptyAgentsHint(false));
