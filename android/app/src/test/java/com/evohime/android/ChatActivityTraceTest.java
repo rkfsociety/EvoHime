@@ -28,7 +28,7 @@ public class ChatActivityTraceTest {
     @Test public void freeTierWaitIsNotCountedAsATool(){
         ChatActivityTrace trace=new ChatActivityTrace();
         trace.accept("model","");trace.accept("pacing","");
-        assertEquals("Ожидание модели / лимита запросов",trace.current());assertEquals(0,trace.calls());
+        assertEquals("Возможное ожидание лимита запросов",trace.current());assertEquals(0,trace.calls());
     }
     @Test public void optionalReasoningAndErrorsRemainSeparate(){
         ChatActivityTrace trace=new ChatActivityTrace();

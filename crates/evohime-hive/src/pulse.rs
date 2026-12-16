@@ -3581,7 +3581,10 @@ mod tests {
             payload: br#"{"error_code":"permission_denied"}"#.to_vec(),
             created_at_ms: 1,
         };
-        assert_eq!(task_terminal_outcome(&[record.clone()], "root"), Some(false));
+        assert_eq!(
+            task_terminal_outcome(std::slice::from_ref(&record), "root"),
+            Some(false)
+        );
         assert_eq!(task_terminal_outcome(&[record], "unrelated"), None);
     }
 

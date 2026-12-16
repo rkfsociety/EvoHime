@@ -171,13 +171,8 @@ pub(super) async fn handle(state: Arc<Mutex<CoordinatorState>>, command: CoreCom
                 }) {
                     state_guard.tasks.remove(&task_id);
                     drop(state_guard);
-                    emit_task_failed(
-                        &events,
-                        task_id,
-                        "hive_project_busy".into(),
-                        queen_task,
-                    )
-                    .await;
+                    emit_task_failed(&events, task_id, "hive_project_busy".into(), queen_task)
+                        .await;
                     return;
                 }
                 let rights = &project.permissions;

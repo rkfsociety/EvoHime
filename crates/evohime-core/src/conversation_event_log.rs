@@ -767,7 +767,10 @@ mod tests {
             ),
             ("provider timeout", "timeout"),
             ("some other failure", "task_failed"),
-            ("agent runtime failed: internal detail", "agent_runtime_failed"),
+            (
+                "agent runtime failed: internal detail",
+                "agent_runtime_failed",
+            ),
             ("context assembly refused (history)", "budget_unavailable"),
         ];
         for (error, expected) in cases {

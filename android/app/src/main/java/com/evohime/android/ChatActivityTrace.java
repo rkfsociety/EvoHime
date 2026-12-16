@@ -27,7 +27,7 @@ final class ChatActivityTrace {
                 rounds++;current=rounds==1?"Ожидание модели":"Анализ результатов";
                 append(current);break;
             case "pacing":
-                current="Ожидание модели / лимита запросов";append(current);break;
+                current="Возможное ожидание лимита запросов";append(current);break;
             case "reasoning":
                 if(!detail.trim().isEmpty()&&reasoningRows<MAX_REASONING_ROWS){reasoningRows++;append("Размышления модели\n"+detail);}break;
             case "tool_start":

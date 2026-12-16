@@ -27,7 +27,8 @@ impl EventSink {
         Self,
         tokio::sync::watch::Receiver<(std::time::Instant, &'static str)>,
     ) {
-        let (activity, receiver) = tokio::sync::watch::channel((std::time::Instant::now(), "start"));
+        let (activity, receiver) =
+            tokio::sync::watch::channel((std::time::Instant::now(), "start"));
         (
             Self {
                 sender: self.sender.clone(),

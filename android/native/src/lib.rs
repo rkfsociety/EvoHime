@@ -759,7 +759,7 @@ fn export_activity(data:&serde_json::Value)->String{
         for event in events{
             let kind=event["kind"].as_str().unwrap_or("");
             let label=match kind{
-                "model"=>"Запрос к модели","pacing"=>"Ожидание лимита запросов","tool_start"=>"Начало инструмента",
+                "model"=>"Запрос к модели","pacing"=>"Возможное ожидание лимита запросов (старый журнал)","tool_start"=>"Начало инструмента",
                 "tool_ok"=>"Инструмент выполнен","tool_error"=>"Ошибка инструмента","tool_skipped"=>"Повтор пропущен",
                 "tool_limited"=>"Инструмент ограничен бюджетом","budget"=>"Достигнут лимит","budget_expanded"=>"Бюджет расширен",
                 "reads_restored"=>"Восстановлены результаты чтения","attempt_resumed"=>"Задача возобновлена","diagnostic"=>"Диагностика",_=>continue,

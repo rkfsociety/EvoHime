@@ -82,6 +82,19 @@ pub trait PortableToolHost {
     /// Whether a successful identical read may be suppressed in this turn.
     fn repeatable_read(&self, name: &str) -> bool;
 
+    /// Returns canonicalizable arguments for a repeatable read's turn-local identity.
+    /// Hosts may normalize equivalent defaults or include a mutable resource revision.
+    /// This value is never executed or exported.
+    fn read_arguments(&self, call: &NativeToolCall) -> String {
+        call.arguments.clone()
+    }
+
+    /// Returns a truthful terminal report after a successful tool hands control
+    /// back to the application. No further model requests or tools are executed.
+    fn completion_after_tool(&self, _call: &NativeToolCall) -> Option<String> {
+        None
+    }
+
     /// Returns safe display metadata for an advertised tool, never its raw arguments.
     fn activity_detail(&self, call: &NativeToolCall) -> String {
         call.name.clone()
@@ -192,6 +205,7 @@ fn report_response(progress: &mut impl FnMut(&str, &str), response: &ChatResult,
 #[derive(Default)]
 struct ReadGuard {
     completed: HashSet<(String, String)>,
+    observations: HashSet<(String, String)>,
 }
 
 fn canonical_json(value: &Value) -> Value {
@@ -208,11 +222,11 @@ fn canonical_json(value: &Value) -> Value {
     }
 }
 
-fn read_signature(call: &NativeToolCall, repeatable: bool) -> Option<(String, String)> {
-    if !repeatable || call.arguments.len() > MAX_SIGNATURE_BYTES {
+fn read_signature(call: &NativeToolCall, arguments: &str) -> Option<(String, String)> {
+    if arguments.len() > MAX_SIGNATURE_BYTES {
         return None;
     }
-    let input: Value = serde_json::from_str(&call.arguments).ok()?;
+    let input: Value = serde_json::from_str(arguments).ok()?;
     if !input.is_object() {
         return None;
     }
@@ -229,9 +243,15 @@ impl ReadGuard {
             .is_some_and(|value| self.completed.contains(value))
     }
 
-    fn record(&mut self, signature: Option<(String, String)>) {
+    fn record(&mut self, signature: Option<(String, String)>, output: &str) -> bool {
         if let Some(signature) = signature {
+            let novel = self
+                .observations
+                .insert((signature.0.clone(), output.to_owned()));
             self.completed.insert(signature);
+            novel
+        } else {
+            true
         }
     }
 }
@@ -349,7 +369,7 @@ impl AdaptiveBudget {
     fn expand(&mut self, state: &TaskState, round: usize) -> bool {
         if self.tier >= 3
             || state.observed.len().saturating_sub(self.credited) < 2
-            || state.stalled(round)
+            || round.saturating_sub(state.last_progress_round) > 2
         {
             return false;
         }
@@ -426,7 +446,7 @@ async fn finish_at_budget(
 #[allow(clippy::too_many_arguments)]
 pub async fn run(
     provider: &mut impl PortableModelRound,
-    model: &str,
+    _model: &str,
     mut messages: Vec<ChatMessage>,
     options: ChatRequestOptions,
     specs: &[ToolSpec],
@@ -467,9 +487,6 @@ pub async fn run(
                     limits.active.output_bytes.saturating_sub(state.output_bytes))));
         }
         progress("model", "");
-        if evohime_model_gateway::config::is_free_tier_model(model) {
-            progress("pacing", "");
-        }
         host.diagnostic("provider_request", round as u64);
         progress("usage_start", "");
         let (mut response, saved) =
@@ -551,7 +568,11 @@ pub async fn run(
             } else {
                 name.to_owned()
             };
-            let signature = read_signature(&call, advertised && host.repeatable_read(name));
+            let signature = if advertised && host.repeatable_read(name) {
+                read_signature(&call, &host.read_arguments(&call))
+            } else {
+                None
+            };
             let output = if state.output_full {
                 progress("tool_limited", &detail);
                 json!({"ok": false, "error": "tool_budget_exhausted"}).to_string()
@@ -588,11 +609,27 @@ pub async fn run(
                     Ok(value) if value.len() <= MAX_RESULT_BYTES && value.len() <= remaining => {
                         progress("tool_ok", &detail);
                         host.diagnostic("tool_success", state.calls as u64);
-                        state.guard.record(signature);
-                        if budget.adaptive {
-                            state.observe(&call, &value, round);
+                        if let Some(content) = host.completion_after_tool(&call) {
+                            host.diagnostic("tool_terminal_handoff", state.calls as u64);
+                            return Ok(ChatResult {
+                                content,
+                                ..Default::default()
+                            });
                         }
-                        value
+                        if state.guard.record(signature, &value) {
+                            if budget.adaptive {
+                                state.observe(&call, &value, round);
+                            }
+                            value
+                        } else {
+                            host.diagnostic("tool_observation_reused", state.calls as u64);
+                            json!({
+                                "ok": true,
+                                "reused": true,
+                                "message": "The identical observation is already in this turn. Use the existing result; this call produced no new evidence."
+                            })
+                            .to_string()
+                        }
                     }
                     Ok(value) if value.len() <= MAX_RESULT_BYTES => {
                         progress("tool_error", &detail);
@@ -655,7 +692,11 @@ mod tests {
             _call_number: u64,
         ) -> Result<String, &'static str> {
             self.executed.push(call.name.clone());
-            Ok("{\"ok\":true}".into())
+            Ok(json!({"ok": true, "arguments": call.arguments}).to_string())
+        }
+
+        fn completion_after_tool(&self, call: &NativeToolCall) -> Option<String> {
+            (call.name == "finalize").then(|| "Prepared, not published".into())
         }
 
         fn diagnostic(&self, _event: &'static str, _number: u64) {}
@@ -724,6 +765,52 @@ mod tests {
         assert_eq!(result.content, "done");
         assert_eq!(host.executed, ["read"]);
         assert_eq!(provider.tool_counts, [1, 1]);
+    }
+
+    #[tokio::test]
+    async fn finalized_tool_hands_off_without_more_calls_or_model_requests() {
+        let registry = ModuleRegistry::linked_portable().expect("modules");
+        let mut host = Host::default();
+        let mut provider = Model {
+            responses: VecDeque::from([ChatResult {
+                tool_calls: vec![call("1", "finalize", "{}"), call("2", "read", "{}")],
+                ..Default::default()
+            }]),
+            tool_counts: Vec::new(),
+        };
+        let specs = [
+            ToolSpec::function("finalize", "Finalize", json!({"type": "object"})),
+            ToolSpec::function("read", "Read", json!({"type": "object"})),
+        ];
+        let result = run(
+            &mut provider,
+            "test-model",
+            Vec::new(),
+            ChatRequestOptions::default(),
+            &specs,
+            &registry,
+            &mut host,
+            TaskBudget::adaptive(),
+            &mut |_, _| {},
+        )
+        .await
+        .expect("terminal report");
+        assert_eq!(result.content, "Prepared, not published");
+        assert_eq!(host.executed, ["finalize"]);
+        assert_eq!(provider.tool_counts, [2]);
+        assert!(result.tool_calls.is_empty());
+    }
+
+    #[test]
+    fn identical_observations_do_not_earn_fresh_progress() {
+        let mut guard = ReadGuard::default();
+        let first = Some(("read".into(), "{\"offset\":0}".into()));
+        let alias = Some(("read".into(), "{}".into()));
+        assert!(guard.record(first.clone(), "same"));
+        assert!(!guard.record(alias.clone(), "same"));
+        assert!(guard.repeated(&first));
+        assert!(guard.repeated(&alias));
+        assert!(guard.record(Some(("read".into(), "next".into())), "new"));
     }
 
     #[tokio::test]
