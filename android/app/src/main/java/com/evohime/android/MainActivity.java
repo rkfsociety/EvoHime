@@ -22,7 +22,7 @@ import java.util.HashSet;
 import java.util.List;
 
 public final class MainActivity extends Activity {
-    private TextView status, nativeStatus, homeState, hiveState, agentsState, modulesState;
+    private TextView status, nativeStatus, homeState, hiveState, agentsState;
     private LinearLayout pages, moduleRows, moduleOverviewRows, hiveRows, agentRows, memoryRows;
     private LinearLayout developerContent;
     private EvaDialog developerDialog;
@@ -200,7 +200,9 @@ public final class MainActivity extends Activity {
         homeState=evaScreen();
         hiveState=screen("Улей","Мир Улья","Автономная диспетчеризация пока отключена.");
         agentsState=screen("Агенты","Улей","Состояние агентов из локального движка.");
-        modulesState=screen("Модули","Компоненты устройства","");
+        // Keep legacy page ID 3 reserved so saved state and settings intents remain compatible.
+        screens.add(new View(this));
+        moduleRows=vertical();moduleOverviewRows=vertical();
         ScrollView settingsScroll=new ScrollView(this); settingsScroll.setFillViewport(false); settingsScroll.setVerticalScrollBarEnabled(false); screens.add(settingsScroll); pages.addView(settingsScroll,new LinearLayout.LayoutParams(-1,-1));
         LinearLayout settingsContent=new LinearLayout(this); settingsContent.setOrientation(LinearLayout.VERTICAL); settingsContent.setPadding(0,dp(8),0,dp(12)); settingsScroll.addView(settingsContent,new ScrollView.LayoutParams(-1,-2));
         addScreenHeading(settingsContent,"УПРАВЛЕНИЕ","Настройки");
@@ -255,6 +257,7 @@ public final class MainActivity extends Activity {
             @Override public void onNothingSelected(AdapterView<?> parent){}
         });
         buildGithubPanel(settingsContent);
+        addGroupHeading(settingsContent,"Персонализация");buildMemoryPanel(settingsContent);
         developerContent=vertical();
         LinearLayout advanced=developerContent;
         LinearLayout corePanel=section(advanced,"Ядро и компоненты",8);
@@ -1497,8 +1500,8 @@ public final class MainActivity extends Activity {
             for(ChatPendingDrafts.Entry entry:recoveredCards.keySet()){
                 if(!ids.contains(entry.turn))throw new IOException("Pending entry changed");
                 batch.add(ChatSendQueue.Item.restoredPending(chat,entry.turn,route,model,entry.prompt,reasoningEffort,
-                    getPreferences(0).getBoolean("use_local_memory",false),getPreferences(0).getBoolean("use_local_tools",false),
-                    getPreferences(0).getBoolean("use_public_network",false),getPreferences(0).getBoolean("use_github_account",false)?githubSession:"",
+                    automaticMemoryEnabled(),true,
+                    true,getPreferences(0).getBoolean("use_github_account",false)?githubSession:"",
                     project.repository,project.branch,project.githubAccountId));
             }
         }catch(Exception e){Toast.makeText(this,"Не удалось проверить сохранённые сообщения.",Toast.LENGTH_LONG).show();return false;}
@@ -1540,8 +1543,8 @@ public final class MainActivity extends Activity {
                 }
                 ChatCatalog.Item project=catalog.activeProject();
                 ChatSendQueue.Item item=ChatSendQueue.Item.retryAccepted(catalog.chatId(),turn,route,model,recover,reasoningEffort,
-                    getPreferences(0).getBoolean("use_local_memory",false),getPreferences(0).getBoolean("use_local_tools",false),
-                    getPreferences(0).getBoolean("use_public_network",false),getPreferences(0).getBoolean("use_github_account",false)?githubSession:"",
+                    automaticMemoryEnabled(),true,
+                    true,getPreferences(0).getBoolean("use_github_account",false)?githubSession:"",
                     project.repository,project.branch,project.githubAccountId);
                 if(!sendQueue.offer(item))return;
                 requestTaskNotices(false);retryActivity.put(item,data);pendingBubbles.put(item,(TextView)last);
@@ -1732,7 +1735,7 @@ public final class MainActivity extends Activity {
         }
         if(githubAccountBusy){composer.setError("Дождитесь завершения операции GitHub");return;}
         ChatCatalog.Item project=catalog.activeProject();
-        ChatSendQueue.Item item=new ChatSendQueue.Item(catalog.chatId(),route,model,prompt,reasoningEffort,getPreferences(0).getBoolean("use_local_memory",false),getPreferences(0).getBoolean("use_local_tools",false),getPreferences(0).getBoolean("use_public_network",false),getPreferences(0).getBoolean("use_github_account",false)?githubSession:"",project.repository,project.branch,project.githubAccountId,accessMode.grant());
+        ChatSendQueue.Item item=new ChatSendQueue.Item(catalog.chatId(),route,model,prompt,reasoningEffort,automaticMemoryEnabled(),true,true,getPreferences(0).getBoolean("use_github_account",false)?githubSession:"",project.repository,project.branch,project.githubAccountId,accessMode.grant());
         if(!sendQueue.canOffer(item))return;
         if(!"/continue".equals(prompt)){
             try{
@@ -1789,7 +1792,7 @@ public final class MainActivity extends Activity {
                 if(!item.githubSession.isEmpty()&&!getPreferences(0).getBoolean("use_github_account",false))throw new IllegalStateException("GitHub disabled");
                 GithubAccount account=item.githubSession.isEmpty()?null:GithubAccount.require(this,item.githubSession);
                 if(isDestroyed()||isFinishing())throw new IllegalStateException("Activity unavailable before dispatch");
-                reply=NativeBridge.chat(ProviderSecret.load(this,item.provider),item.model,item.prompt,getFilesDir().getAbsolutePath(),item.turnId,item.chatId,item.provider.id,item.effort.id,item.useMemory,item.useTools,item.useNetwork,account==null?"":account.token,account==null?"":scopeForTurn(account,item),automatic,(kind,detail)->{
+                reply=NativeBridge.chat(ProviderSecret.load(this,item.provider),item.model,item.prompt,getFilesDir().getAbsolutePath(),item.turnId,item.chatId,item.provider.id,item.effort.id,item.useMemory&&automaticMemoryEnabled(),item.useTools,item.useNetwork,account==null?"":account.token,account==null?"":scopeForTurn(account,item),automatic,(kind,detail)->{
                     if("accepted".equals(kind)){
                         // Native has durably accepted the turn; remove the UI-only draft even if the screen is gone.
                         try{pendingDrafts.remove(item.chatId,item.turnId);}catch(Exception ignored){}
@@ -1825,6 +1828,8 @@ public final class MainActivity extends Activity {
                 if(result!=null&&result.startsWith("OK\n")){
                     boolean follow=!messageScroll.canScrollVertically(1);
                     activity.finish(true);
+                    memoryLoaded=false;
+                    if(currentPage==4)refreshMemory();
                     sendQueue.complete(item);
                     TextView bubble=pendingBubbles.remove(item);
                     TextView answerBubble=null;
@@ -1981,7 +1986,7 @@ public final class MainActivity extends Activity {
     private TextView screen(String title,String eyebrow,String description){
         ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);scroll.setVerticalScrollBarEnabled(false);
         LinearLayout content=vertical();content.setPadding(0,dp(8),0,dp(12));scroll.addView(content);screens.add(scroll);pages.addView(scroll,new LinearLayout.LayoutParams(-1,-1));
-        addScreenHeading(content,title.equals("Улей")?"МИР ЕВЫ":title.equals("Агенты")?"КОМАНДА":"ВОЗМОЖНОСТИ",title);
+        addScreenHeading(content,title.equals("Улей")?"МИР ЕВЫ":"КОМАНДА",title);
         TextView state=label("Подключение…",14,0xffa5b4cf);state.setPadding(dp(2),dp(4),dp(2),dp(10));content.addView(state);
         if(title.equals("Улей")){
             hiveRows=vertical();content.addView(hiveRows);
@@ -1990,13 +1995,6 @@ public final class MainActivity extends Activity {
             Button open=action("Открыть проекты");projects.addView(open);open.setOnClickListener(v->selectPage(0));styleSection(projects);stylePrimaryButton(open);
         }
         if(title.equals("Агенты")){agentRows=vertical();content.addView(agentRows);}
-        if(title.equals("Модули")){
-            moduleRows=vertical();
-            moduleOverviewRows=vertical();
-            state.setVisibility(View.GONE);
-            buildToolsPanel(content);
-            addGroupHeading(content,"Персонализация");buildMemoryPanel(content);
-        }
         return state;
     }
     private void addScreenHeading(LinearLayout parent,String eyebrow,String title){
@@ -2257,7 +2255,7 @@ public final class MainActivity extends Activity {
         LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(user?-2:-1,-2);lp.gravity=user?android.view.Gravity.END:android.view.Gravity.START;
         lp.topMargin=dp(user?16:10);lp.leftMargin=user?dp(34):0;lp.rightMargin=user?0:dp(2);parent.addView(bubble,index,lp);return bubble;
     }
-    private void selectPage(int index){if(githubReview&&index!=0)return;boolean returningToChat=currentPage!=0&&index==0;if(currentPage==0&&index!=0&&chatPane.getVisibility()==View.VISIBLE){rememberDraft();deactivateChatInput();}currentPage=Math.max(0,Math.min(index,screens.size()-1));for(int i=0;i<screens.size();i++){screens.get(i).setVisibility(i==currentPage?View.VISIBLE:View.GONE);tabs.get(i).setTextColor(i==currentPage?0xffecf4ff:0xffa5b4cf);tabs.get(i).setSelected(i==currentPage);tabs.get(i).setBackground(MobileNavigation.isPrimary(i)?primaryNavigation(i==currentPage):i==currentPage?rounded(0x302d4766,0x405e799f,CONTROL_RADIUS):null);}if(returningToChat)deactivateChatInput();refreshEvaNavigation();updateChatChrome();if(currentPage==3&&!memoryLoaded&&memoryRefresh!=null)refreshMemory();}
+    private void selectPage(int index){if(githubReview&&index!=0)return;boolean returningToChat=currentPage!=0&&index==0;if(currentPage==0&&index!=0&&chatPane.getVisibility()==View.VISIBLE){rememberDraft();deactivateChatInput();}currentPage=MobileNavigation.restorePage(index);for(int i=0;i<screens.size();i++){screens.get(i).setVisibility(i==currentPage?View.VISIBLE:View.GONE);if(tabs.get(i)==null)continue;tabs.get(i).setTextColor(i==currentPage?0xffecf4ff:0xffa5b4cf);tabs.get(i).setSelected(i==currentPage);tabs.get(i).setBackground(MobileNavigation.isPrimary(i)?primaryNavigation(i==currentPage):i==currentPage?rounded(0x302d4766,0x405e799f,CONTROL_RADIUS):null);}if(returningToChat)deactivateChatInput();refreshEvaNavigation();updateChatChrome();if(currentPage==4&&memoryRefresh!=null)refreshMemory();}
     @Override protected void onResume(){
         super.onResume();
         refreshAssistantStatus();
@@ -2285,7 +2283,7 @@ public final class MainActivity extends Activity {
                 coreChanging=false;if(isDestroyed()||isFinishing())return;
                 int state=CoreReport.state(report);
                 showReport(report==null?"Состояние недоступно":report,moduleSnapshot);
-                if(state==1&&currentPage==3&&!memoryLoaded)refreshMemory();
+                if(state==1&&currentPage==4&&!memoryLoaded)refreshMemory();
                 coreSummary.setText(state==1?"●  Ядро работает":"●  Восстановление ядра…");
                 coreSummary.setTextColor(state==1?0xff80dfb4:0xffffc38a);
                 storageSummary.setText(CoreReport.storage(report));hiveSummary.setText(CoreReport.hive(report));
@@ -2297,9 +2295,7 @@ public final class MainActivity extends Activity {
         nativeStatus.setText(report);int state=CoreReport.state(report);
         String issue=SettingsPresentation.coreUserIssue(state);
         homeState.setText(issue);homeState.setVisibility(issue.isEmpty()?View.GONE:View.VISIBLE);
-        modulesState.setText(issue);modulesState.setVisibility(issue.isEmpty()?View.GONE:View.VISIBLE);
         moduleRows.removeAllViews();moduleOverviewRows.removeAllViews();
-        modulesState.setTextColor(0xffd9b397);
         moduleCard("Ядро",state==1?"Работает":state==0?"Остановлено":"Нет статуса",state==1);
         moduleCard("SQLite",CoreReport.storage(report),report.contains("Rust / SQLite: OK"));
         moduleCard("Шлюз моделей",state==1&&tlsVerifierReady?"Подключён к чату":"Не готов",state==1&&tlsVerifierReady);
@@ -2915,21 +2911,6 @@ public final class MainActivity extends Activity {
             startNextMessage();
         }
     }
-    private void buildToolsPanel(LinearLayout parent){
-        LinearLayout card=section(parent,"Инструменты",10);
-        android.widget.Switch use=new android.widget.Switch(this);use.setText("Инструменты в чате");
-        use.setTextColor(0xffe6edff);use.setTextSize(14);
-        use.setChecked(getPreferences(0).getBoolean("use_local_tools",false));
-        use.setOnCheckedChangeListener((button,checked)->getPreferences(0).edit().putBoolean("use_local_tools",checked).apply());
-        card.addView(use);
-
-        android.widget.Switch network=new android.widget.Switch(this);network.setText("Интернет и GitHub");network.setTextColor(0xffe6edff);network.setTextSize(14);
-        network.setChecked(getPreferences(0).getBoolean("use_public_network",false));
-        network.setOnCheckedChangeListener((button,checked)->getPreferences(0).edit().putBoolean("use_public_network",checked).apply());
-        card.addView(network);
-        card.addView(label("Публичный поиск и чтение. Запросы передаются поисковому сервису и сайтам. Без доступа к аккаунту GitHub.",12,0xffa5b4cf));
-        styleSection(card);
-    }
     private void copyChatMessage(String body){
         android.content.ClipboardManager clipboard=(android.content.ClipboardManager)getSystemService(CLIPBOARD_SERVICE);
         if(clipboard==null){Toast.makeText(this,"Буфер обмена недоступен",Toast.LENGTH_SHORT).show();return;}
@@ -2997,14 +2978,14 @@ public final class MainActivity extends Activity {
         }).start();
     }
     private void buildMemoryPanel(LinearLayout parent){
-        LinearLayout card=section(parent,"Заметки памяти",7);
+        LinearLayout card=section(parent,"Память Евы",7);
         CheckBox use=new CheckBox(this);
-        use.setText("Использовать память в чате");
+        use.setText("Автоматически запоминать и использовать память");
         use.setTextColor(0xffe6edff);use.setTextSize(14);
-        use.setChecked(getPreferences(0).getBoolean("use_local_memory",false));
-        use.setOnCheckedChangeListener((button,checked)->getPreferences(0).edit().putBoolean("use_local_memory",checked).apply());
+        use.setChecked(automaticMemoryEnabled());
+        use.setOnCheckedChangeListener((button,checked)->getPreferences(0).edit().putBoolean("automatic_memory_enabled",checked).apply());
         card.addView(use);
-        card.addView(label("При включении заметки могут передаваться выбранному провайдеру. Не сохраняйте секреты.",12,0xffa5b4cf));
+        card.addView(label("Ева запоминает явно выраженные постоянные предпочтения. Здесь можно просмотреть и удалить заметки. Память может передаваться выбранному провайдеру, но не публичному поиску. Не сохраняйте секреты.",12,0xffa5b4cf));
         memoryInput=new EditText(this);memoryInput.setHint("Что запомнить?");
         memoryInput.setMaxLines(5);memoryInput.setSaveEnabled(false);
         memoryInput.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE);
@@ -3024,6 +3005,7 @@ public final class MainActivity extends Activity {
         });
         styleSection(card);stylePrimaryButton(memoryAdd);foldSection(card,false);
     }
+    private boolean automaticMemoryEnabled(){return getPreferences(0).getBoolean("automatic_memory_enabled",true);}
     private void refreshMemory(){runMemoryRequest("listMemory","","",false);}
     private void setMemoryBusy(boolean value){
         memoryBusy=value;memoryInput.setEnabled(!value);memoryAdd.setEnabled(!value);memoryRefresh.setEnabled(!value);

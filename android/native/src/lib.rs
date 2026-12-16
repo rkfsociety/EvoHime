@@ -596,13 +596,18 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_chat(
             }
             mobile_history::activity(root_path,&chat_id,&turn,"interrupted",previous_seconds,calls,&steps)?;
             let mut messages = journal.hive_agent_history(&chat_id).await.map_err(|_| "Не удалось прочитать историю")?;
-            // Never mix private note context with public web query tools.
-            if use_memory != jni::sys::JNI_FALSE && use_network != jni::sys::JNI_FALSE && account.is_none(){
-                chat_progress(&mut env,&progress,"usage_warning","Локальная память не используется вместе с публичным поиском");
-            }
-            if use_memory != jni::sys::JNI_FALSE && (use_network == jni::sys::JNI_FALSE || account.is_some()) {
-                if let Some(context) = modules::memory_context(&journal,&prompt).await? {
-                    messages.insert(0, ChatMessage::text(ChatRole::System, context));
+            // Automatic capability selection. Private notes never enter a public-search turn.
+            let wants_network=use_network!=jni::sys::JNI_FALSE && account.is_none();
+            let explicit_search=wants_network && modules::explicit_public_search(&prompt);
+            let mut network=wants_network;
+            if use_memory!=jni::sys::JNI_FALSE && !explicit_search {
+                match modules::memory_context(&journal,&prompt).await {
+                    Ok(Some(context))=>{
+                        network=false;
+                        messages.insert(0,ChatMessage::text(ChatRole::System,context));
+                    }
+                    Ok(None)=>{},
+                    Err(_)=>{network=false;}
                 }
             }
             let outcomes=mobile_history::model_outcomes(root_path,&chat_id)?;
@@ -641,7 +646,7 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_chat(
             let timeout_seconds = if use_tools!=jni::sys::JNI_FALSE||use_network!=jni::sys::JNI_FALSE||account.is_some(){budget.seconds}else{600};
             let completed = tokio::time::timeout(
                 std::time::Duration::from_secs(timeout_seconds),
-                mobile_tools::complete(&mut provider, &provider_id, &model, messages, options, Path::new(&root), &chat_id, &turn, &prompt, use_tools != jni::sys::JNI_FALSE, use_network != jni::sys::JNI_FALSE && account.is_none(), account.as_ref(), automatic_publish!=jni::sys::JNI_FALSE, budget, &mut report),
+                mobile_tools::complete(&mut provider, &provider_id, &model, messages, options, Path::new(&root), &chat_id, &turn, &prompt, use_tools != jni::sys::JNI_FALSE, network, account.as_ref(), automatic_publish!=jni::sys::JNI_FALSE, budget, &mut report),
             ).await.map_err(|_| {
                 mobile_tools::diagnostic(Path::new(&root), "chat_timeout", 0);
                 let _=mobile_history::turn_diagnostic(root_path,&chat_id,&turn,"chat_timeout",0);
@@ -670,6 +675,10 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_chat(
                 return Err("Модель вернула пустой ответ".into());
             }
             task.complete(&journal,&registry,&text).await?;
+            if use_memory!=jni::sys::JNI_FALSE && !partial && proposal.is_none(){
+                // Only explicit, bounded user preference statements; never model output or tool data.
+                let _=modules::capture_preference(&journal,&prompt).await;
+            }
             mobile_history::activity(root_path,&chat_id,&turn,if partial{"partial"}else if proposal.is_some(){"prepared"}else{"completed"},previous_seconds.saturating_add(started.elapsed().as_secs()),calls,&steps)?;
             if proposal.is_some(){chat_progress(&mut env,&progress,"prepared","");}
             if let Some(plan) = proposal {

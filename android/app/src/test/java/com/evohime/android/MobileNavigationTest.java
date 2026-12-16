@@ -4,18 +4,20 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class MobileNavigationTest {
-    @Test public void evaIsCentralAndExistingPageIdsRemainStable(){
+    @Test public void visibleTabsExcludeRetiredModulesAndKeepStableIds(){
         int[] order=MobileNavigation.order();
-        assertArrayEquals(new int[]{1,2,0,3,4},order);
-        String[] labels={"Ева","Улей","Агенты","Модули","Настройки"};
-        boolean[] seen=new boolean[labels.length];
-        for(int page:order){
-            assertFalse(seen[page]);seen[page]=true;
-            assertEquals(labels[page],MobileNavigation.label(page));
-            assertEquals(page==0,MobileNavigation.isPrimary(page));
-        }
+        assertArrayEquals(new int[]{1,2,0,4},order);
+        assertEquals("Настройки",MobileNavigation.label(4));
+        for(int page:order)assertEquals(page==0,MobileNavigation.isPrimary(page));
         assertTrue(MobileNavigation.isPrimary(order[2]));
         order[2]=4;
         assertEquals(0,MobileNavigation.order()[2]);
+    }
+    @Test public void legacyModulesPageRestoresToSettings(){
+        assertEquals(4,MobileNavigation.restorePage(3));
+        assertEquals(4,MobileNavigation.restorePage(4));
+        assertEquals(0,MobileNavigation.restorePage(-1));
+        assertEquals(0,MobileNavigation.restorePage(99));
+        assertEquals(2,MobileNavigation.restorePage(2));
     }
 }
