@@ -19,6 +19,16 @@ final class UpdatePresentation {
     static String size(long bytes){
         return String.format(java.util.Locale.forLanguageTag("ru-RU"),"Размер обновления: %.1f МБ",bytes/1048576.0);
     }
+    static java.util.List<String> historyVersions(String history,String current){
+        java.util.LinkedHashSet<String> versions=new java.util.LinkedHashSet<>();
+        if(current.matches("[0-9]+\\.[0-9]+\\.[0-9]+"))versions.add(current);
+        for(String line:history.split("\\r?\\n")){
+            String v=line.trim();
+            if(v.matches("[0-9]+\\.[0-9]+\\.[0-9]+"))versions.add(v);
+            if(versions.size()>=100)break;
+        }
+        return new java.util.ArrayList<>(versions);
+    }
     static String notes(String markdown,String version){
         boolean found=false;StringBuilder out=new StringBuilder();
         for(String line:markdown.split("\\r?\\n")){

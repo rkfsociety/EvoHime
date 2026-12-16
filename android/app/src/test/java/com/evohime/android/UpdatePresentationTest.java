@@ -4,6 +4,16 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public final class UpdatePresentationTest {
+    @Test public void historyKeepsOnlyObservedVersionsAndCurrentFirst(){
+        assertEquals(java.util.Arrays.asList("0.0.103","0.0.102","0.0.99"),
+            UpdatePresentation.historyVersions("0.0.102\n0.0.99\n0.0.102\ninvalid\n0.0.10x","0.0.103"));
+        assertEquals(java.util.Collections.singletonList("0.0.103"),UpdatePresentation.historyVersions("","0.0.103"));
+    }
+    @Test public void historyIsBoundedWithoutPartialVersion(){
+        StringBuilder history=new StringBuilder();
+        for(int i=1;i<=200;i++)history.append("0.0.").append(i).append('\n');
+        assertEquals(100,UpdatePresentation.historyVersions(history.toString(),"0.0.201").size());
+    }
     @Test public void notesAreBoundToExactVersion(){
         String source="# 0.0.92\n\n- Новое\n- Ещё\n\n# 0.0.91\n- Старое";
         assertEquals("• Новое\n• Ещё",UpdatePresentation.notes(source,"0.0.92"));

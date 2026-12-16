@@ -9,8 +9,8 @@ android {
         applicationId 'com.evohime.android'
         minSdk 29
         targetSdk 35
-        versionCode 102
-        versionName '0.0.102'
+        versionCode 103
+        versionName '0.0.103'
         buildConfigField 'String', 'GITHUB_OAUTH_CLIENT_ID', '"' + githubClientId + '"'
     }
     buildFeatures { buildConfig true }
@@ -26,6 +26,15 @@ android {
     }
     buildTypes { release { signingConfig signingConfigs.release } }
 }
+
+// Include the canonical changelog in every APK without duplicating source text.
+def bundledNotesDir = layout.buildDirectory.dir('generated/releaseNotesAssets')
+def bundleReleaseNotes = tasks.register('bundleReleaseNotes', Copy) {
+    from(rootProject.file('release-notes.md'))
+    into(bundledNotesDir)
+}
+android.sourceSets.main.assets.srcDir(bundledNotesDir)
+tasks.named('preBuild').configure { dependsOn(bundleReleaseNotes) }
 
 dependencies {
     implementation 'org.rustls:rustls-platform-verifier:0.2.0'

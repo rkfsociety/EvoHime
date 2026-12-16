@@ -285,7 +285,7 @@ public final class MainActivity extends Activity {
         auto.setOnCheckedChangeListener((v,enabled)->{updatePrefs().edit().putBoolean("auto_download",enabled).apply();if(enabled&&asset!=null&&readyApk==null&&!busy&&!updateInstalling)fetchApk();});
         updatePanel.addView(label("Канал: стабильный",12,0xffa5b4cf));
         Button history=action("История обновлений");updatePanel.addView(history);
-        history.setOnClickListener(v->new EvaDialogBuilder().setTitle("История обновлений").setMessage(updatePrefs().getString("history",BuildConfig.VERSION_NAME)).setPositiveButton("Закрыть",null).show());
+        history.setOnClickListener(v->showUpdateHistory());
         LinearLayout diagnostics=section(advanced,"Диагностика",8);
         Button export=action("Выгрузить логи");diagnostics.addView(export);
         export.setOnClickListener(v->{
@@ -1985,7 +1985,7 @@ public final class MainActivity extends Activity {
     private LinearLayout section(LinearLayout parent,String name,int icon){
         LinearLayout card=vertical();card.setPadding(dp(12),dp(10),dp(12),dp(10));card.setBackground(glass());
         LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.topMargin=dp(8);parent.addView(card,lp);
-        TextView title=heading(name,16);title.setGravity(android.view.Gravity.CENTER_VERTICAL);title.setCompoundDrawablesWithIntrinsicBounds(new NavIcon(icon),null,null,null);title.setCompoundDrawablePadding(dp(10));card.addView(title);return card;
+        TextView title=heading(name,16);title.setGravity(android.view.Gravity.CENTER_VERTICAL);title.setCompoundDrawablesRelativeWithIntrinsicBounds(new NavIcon(icon),null,null,null);title.setCompoundDrawablePadding(dp(10));card.addView(title);return card;
     }
     private void setSectionChevron(TextView title,boolean open){
         android.graphics.drawable.Drawable[] existing=title.getCompoundDrawablesRelative();
@@ -3071,12 +3071,37 @@ public final class MainActivity extends Activity {
     }
     private android.content.SharedPreferences updatePrefs(){return getSharedPreferences("android_updates",MODE_PRIVATE);}
     private boolean updateWorkActive(){return chatBusy||githubReview||githubAccountBusy||!sendQueue.isEmpty();}
+    private void showUpdateHistory(){
+        LinearLayout rows=vertical();
+        TextView hint=label("Версии, установленные на этом устройстве",12,0xffa5b4cf);rows.addView(hint);
+        String changelog="";
+        try(java.io.InputStream in=getAssets().open("release-notes.md")){
+            java.io.ByteArrayOutputStream bytes=new java.io.ByteArrayOutputStream();
+            byte[] buffer=new byte[4096];int n;
+            while((n=in.read(buffer))!=-1)bytes.write(buffer,0,n);
+            changelog=bytes.toString("UTF-8");
+        }catch(IOException ignored){}
+        for(String installed:UpdatePresentation.historyVersions(updatePrefs().getString("history",""),BuildConfig.VERSION_NAME)){
+            LinearLayout tile=vertical();tile.setBackground(compactGlass());tile.setPadding(dp(12),dp(10),dp(12),dp(10));
+            LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.topMargin=dp(8);rows.addView(tile,lp);
+            boolean current=installed.equals(BuildConfig.VERSION_NAME);
+            TextView title=heading(installed+(current?" · Текущая версия":""),16);
+            title.setTextColor(current?0xff80dfb4:0xffe6edff);tile.addView(title);
+            long at=updatePrefs().getLong("installed_at_"+installed,0);
+            if(at>0){java.util.Date date=new java.util.Date(at);
+                tile.addView(label("Зафиксирована: "+android.text.format.DateFormat.getDateFormat(this).format(date)+" · "+android.text.format.DateFormat.getTimeFormat(this).format(date),12,0xffa5b4cf));}
+            String changes=UpdatePresentation.notes(changelog,installed);
+            TextView detail=label(changes.isEmpty()?"Описание изменений недоступно":changes,13,0xffc7d6eb);
+            detail.setPadding(0,dp(6),0,0);detail.setLineSpacing(dp(2),1.08f);tile.addView(detail);
+        }
+        new EvaDialogBuilder().setTitle("История обновлений").setView(rows).setPositiveButton("Закрыть",null).show();
+    }
     private void recordInstalledVersion(){
         String old=updatePrefs().getString("installed","");
         if(!BuildConfig.VERSION_NAME.equals(old)){
             String history=updatePrefs().getString("history","");
-            updatePrefs().edit().putString("installed",BuildConfig.VERSION_NAME).putString("history",BuildConfig.VERSION_NAME+
-                (history.isEmpty()?"":"\n"+history.substring(0,Math.min(history.length(),1500)))).remove("install_result").remove(UpdateInstallState.SESSION_KEY).remove("cached_metadata").remove("cached_notes").remove("cached_checked_at").apply();
+            updatePrefs().edit().putString("installed",BuildConfig.VERSION_NAME).putString("history",String.join("\n",UpdatePresentation.historyVersions(history,BuildConfig.VERSION_NAME)))
+                .putLong("installed_at_"+BuildConfig.VERSION_NAME,System.currentTimeMillis()).remove("install_result").remove(UpdateInstallState.SESSION_KEY).remove("cached_metadata").remove("cached_notes").remove("cached_checked_at").apply();
             android.app.NotificationManager nm=getSystemService(android.app.NotificationManager.class);if(nm!=null)nm.cancel("eva_update",2);
         }
     }
