@@ -52,7 +52,6 @@ mod provider_catalog_doctor_tests {
     }
 }
 
-
 impl IpcBridge {
     /// Collects bounded tool-registry facts for Doctor and support snapshots.
     ///
@@ -122,18 +121,20 @@ impl IpcBridge {
         {
             match self.gateway_config_snapshot() {
                 Some(config) => match config.routes.get(&config.default_route) {
-                    Some(route) => Some(match tokio::time::timeout(
-                        std::time::Duration::from_secs(8),
-                        evohime_model_gateway::fetch_model_catalog(route),
-                    )
-                    .await
-                    {
-                        Ok(Ok(entries)) => {
-                            Ok(entries.iter().any(|entry| entry.id == provider.model_id))
-                        }
-                        Ok(Err(_)) => Err("provider_catalog_unavailable"),
-                        Err(_) => Err("provider_catalog_timeout"),
-                    }),
+                    Some(route) => Some(
+                        match tokio::time::timeout(
+                            std::time::Duration::from_secs(8),
+                            evohime_model_gateway::fetch_model_catalog(route),
+                        )
+                        .await
+                        {
+                            Ok(Ok(entries)) => {
+                                Ok(entries.iter().any(|entry| entry.id == provider.model_id))
+                            }
+                            Ok(Err(_)) => Err("provider_catalog_unavailable"),
+                            Err(_) => Err("provider_catalog_timeout"),
+                        },
+                    ),
                     None => None,
                 },
                 None => None,
@@ -162,9 +163,13 @@ impl IpcBridge {
         let Some(catalog_check) = catalog_check else {
             return Ok(payload);
         };
-        let mut report: crate::doctor::DoctorReport = serde_json::from_slice(&payload)
-            .map_err(|error| FrameError::Io(error.to_string()))?;
-        if let Some(check) = report.checks.iter_mut().find(|check| check.id == "provider") {
+        let mut report: crate::doctor::DoctorReport =
+            serde_json::from_slice(&payload).map_err(|error| FrameError::Io(error.to_string()))?;
+        if let Some(check) = report
+            .checks
+            .iter_mut()
+            .find(|check| check.id == "provider")
+        {
             *check = provider_catalog_doctor_check(catalog_check);
         }
         report

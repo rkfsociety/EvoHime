@@ -820,7 +820,10 @@ mod tests {
             ),
             ("provider timeout", "timeout"),
             ("some other failure", "task_failed"),
-            ("tool_repeated_failures: private detail", "tool_repeated_failures"),
+            (
+                "tool_repeated_failures: private detail",
+                "tool_repeated_failures",
+            ),
             (
                 "agent runtime failed: internal detail",
                 "agent_runtime_failed",
