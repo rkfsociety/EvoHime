@@ -400,7 +400,7 @@ fn provider_check(probe: &ProviderProbe) -> DoctorCheck {
     check(
         "provider",
         CheckStatus::Ok,
-        "Метаданные провайдера доступны",
+        "Метаданные провайдера доступны (сеть не проверялась)",
         "Действий не требуется",
         None,
     )

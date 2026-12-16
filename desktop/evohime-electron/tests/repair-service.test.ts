@@ -138,8 +138,39 @@ describe('RepairService', () => {
       writeFileSync(file, JSON.stringify(state))
       const reopened = makeService(directory)
       expect(reopened.status.phase).toBe('failed')
-      expect(reopened.status.taskId).toBeNull()
+      expect(reopened.status.taskId).toBe('interrupted')
       expect(reopened.status.error).toContain('прерван')
+      expect(reopened.status.evidence?.at(-1)).toMatchObject({ phase: 'diagnosing', result: 'failed' })
+      const before = reopened.status.errorCount
+      reopened.observe({ ...event('interrupted failure'), taskId: 'interrupted' })
+      expect(reopened.status.errorCount).toBe(before)
+    } finally {
+      rmSync(directory, { recursive: true, force: true })
+    }
+  })
+
+  it('recovers a completed interrupted diagnosis from journal without replaying mutations', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'evohime-repair-'))
+    try {
+      const service = makeService(directory)
+      service.observe(event('same failure'))
+      const file = join(directory, 'repair.json')
+      const state = JSON.parse(readFileSync(file, 'utf8'))
+      state.phase = 'diagnosing'
+      state.taskId = 'interrupted-diagnosis'
+      state.workspacePath = directory
+      writeFileSync(file, JSON.stringify(state))
+      makeService(directory)
+      let starts = 0
+      const reopened = makeService(directory, {
+        startTask: () => { starts += 1; return true },
+        runCommand: async () => ({ code: 0, tail: [], raw: [], timedOut: false })
+      })
+      reopened.observe({ ...event(''), taskId: 'interrupted-diagnosis', eventType: 'task.completed', payload: '{}' }, false)
+      await new Promise<void>((resolve) => setTimeout(resolve, 0))
+      expect(reopened.status.phase).toBe('ready_to_commit')
+      expect(reopened.status.error).toBeNull()
+      expect(starts).toBe(0)
     } finally {
       rmSync(directory, { recursive: true, force: true })
     }

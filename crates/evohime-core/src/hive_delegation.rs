@@ -551,6 +551,21 @@ pub(super) async fn run_read_batch<F: std::future::Future>(
         .await
 }
 
+/// Checks the actual execution root without changing or widening the workspace.
+async fn validate_hive_workspace(root: &std::path::Path) -> Result<(), ToolError> {
+    if tokio::fs::metadata(root)
+        .await
+        .is_ok_and(|metadata| metadata.is_dir())
+    {
+        Ok(())
+    } else {
+        Err(ToolError::Execution(
+            "hive_workspace_unavailable: selected execution workspace is missing or inaccessible"
+                .into(),
+        ))
+    }
+}
+
 /// Validates a workspace-relative implementer scope for controlled fan-out.
 fn normalized_implementer_scope(scope: Option<&str>) -> Option<String> {
     let scope = scope?.trim().replace('\\', "/");
@@ -981,6 +996,7 @@ impl ToolAgent {
                 "hive_delegate_agent is only available to the Hive Queen at depth 0".into(),
             ));
         }
+        validate_hive_workspace(&context.workspace_root).await?;
         let parsed = evohime_tool_runtime::agent::parse_hive_delegate_input(&input)?;
         let role = validate_role_slug(&parsed.role)?;
         let allowed_tools = if let Some(builtin) = builtin_role_allowed_tools(&role) {
@@ -1128,7 +1144,7 @@ impl ToolAgent {
         let child_prompt = format!(
             "[Hive Agent: {display_name}]\n[Hive Role: {role}]\nТвоё имя — {display_name}. Оно одинаково используется на карте Улья, в списке и журналах. \
              Выполни строго свою часть задачи в рамках назначенной роли ({role}). \
-             Не выходи за пределы доступных инструментов. Верни краткий фактический отчёт: выводы, конкретные пути и доказательства, выполненные проверки и оставшиеся ошибки. Не копируй целые файлы или большие журналы в ответ.{tool_guidance}\n\n[Hive Task]\n{}",
+             Не выходи за пределы доступных инструментов. Если расположение файла неизвестно, начни с list_dir для текущего корня (path=.), затем используй реальные имена из результата; не угадывай абсолютные пути или структуру проекта. Верни краткий фактический отчёт: выводы, конкретные пути и доказательства, выполненные проверки и оставшиеся ошибки. Не копируй целые файлы или большие журналы в ответ.{tool_guidance}\n\n[Hive Task]\n{}",
             parsed.prompt
         );
 
@@ -1181,16 +1197,6 @@ impl ToolAgent {
                     .as_ref()
                     .zip(commit_head_after.as_ref())
                     .is_some_and(|(before, after)| before != after);
-                wait_for_hive_vehicle_return(&role, &display_name, cancellation).await;
-                self.record_child_workflow_projection(
-                    parent_task_id,
-                    &child_task_id,
-                    project_id,
-                    &role,
-                    &display_name,
-                    "accepted",
-                )
-                .await;
                 let had_answer = !summary.trim().is_empty();
                 let bounded = super::execution::bounded_tool_output(
                     if had_answer {
@@ -1235,6 +1241,17 @@ impl ToolAgent {
                         ),
                     }
                 }
+                // Persist the child's report before waiting for presentation delivery.
+                self.record_child_workflow_projection(
+                    parent_task_id,
+                    &child_task_id,
+                    project_id,
+                    &role,
+                    &display_name,
+                    "accepted",
+                )
+                .await;
+                wait_for_hive_vehicle_return(&role, &display_name, cancellation).await;
                 let researched = {
                     let state = delivery.state.lock().await;
                     state.observations >= 3 && state.overview && state.content
@@ -1295,6 +1312,18 @@ impl ToolAgent {
                     child_state,
                 )
                 .await;
+                write_model_trace(
+                    "hive.child_failed",
+                    serde_json::json!({
+                        "parent_task_id": parent_task_id,
+                        "child_task_id": child_task_id,
+                        "role": role,
+                        "state": child_state,
+                        "failure": crate::conversation_event_log::failure_projection(
+                            &serde_json::json!({ "error": error.to_string() }),
+                        ),
+                    }),
+                );
                 Err(match error {
                     AgentRunError::Timeout(seconds) => {
                         ToolError::TimedOut(std::time::Duration::from_secs(seconds))
@@ -1470,6 +1499,17 @@ fn build_registered_role_agent(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn hive_workspace_requires_an_existing_directory() {
+        let directory = tempfile::tempdir().expect("temporary workspace");
+        assert!(validate_hive_workspace(directory.path()).await.is_ok());
+        let missing = directory.path().join("missing");
+        assert!(validate_hive_workspace(&missing).await.is_err());
+        let file = directory.path().join("file");
+        std::fs::write(&file, "test").expect("write fixture");
+        assert!(validate_hive_workspace(&file).await.is_err());
+    }
 
     #[tokio::test]
     async fn read_batch_fills_slots_and_stops_admitting_jobs_on_cancel() {

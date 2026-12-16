@@ -3124,6 +3124,7 @@ impl ToolAgent {
         let mut consecutive_failures = HashMap::<String, u32>::new();
         let mut escalation_remaining = HashMap::<String, u32>::new();
         let mut failures_without_success = 0u32;
+        let mut consecutive_hive_path_misses = 0u32;
         let mut mutation_done = false;
         let mut verification_done = false;
         let mut commit_done = false;
@@ -5795,6 +5796,13 @@ impl ToolAgent {
                     ],
                 );
                 let failed = !outcome.ok;
+                if hive_world && child_role.is_some() {
+                    consecutive_hive_path_misses = next_hive_path_misses(
+                        consecutive_hive_path_misses,
+                        &call.name,
+                        outcome.kind,
+                    );
+                }
                 if outcome.ok {
                     consecutive_failures.remove(&call.name);
                     failures_without_success = 0;
@@ -6112,7 +6120,10 @@ impl ToolAgent {
                 );
                 let terminal_policy_denied =
                     policy_denial_should_stop_task(policy_denied, push_order_blocked);
-                if terminal_policy_denied || failures_without_success >= 5 {
+                if terminal_policy_denied
+                    || failures_without_success >= 5
+                    || consecutive_hive_path_misses >= 3
+                {
                     let message = if terminal_policy_denied {
                         let path_details = path_metadata
                             .map(|metadata| {
@@ -6128,9 +6139,11 @@ impl ToolAgent {
                             "Задача остановлена: инструмент {} запрещён текущей политикой (класс {:?}){}; повтор вызова невозможен без изменения permission или loadout.",
                             call.name, outcome.kind, path_details
                         )
+                    } else if consecutive_hive_path_misses >= 3 {
+                        "hive_workspace_path_misses: три последовательных ошибки поиска пути; проверь рабочий каталог и фактическую структуру проекта перед новым поручением.".to_owned()
                     } else {
                         format!(
-                            "Задача остановлена: 5 последовательных провалов инструментов; последний инструмент {} получил класс {:?}.",
+                            "tool_repeated_failures: Задача остановлена: 5 последовательных провалов инструментов; последний инструмент {} получил класс {:?}.",
                             call.name, outcome.kind
                         )
                     };
@@ -6293,6 +6306,20 @@ fn tool_preflight_can_be_offered(
             decision,
             Ok(evohime_tool_runtime::ToolPreflightDecision::ApprovalRequired { .. })
         ))
+}
+
+fn next_hive_path_misses(
+    previous: u32,
+    tool_name: &str,
+    kind: Option<recovery::ToolFailureKind>,
+) -> u32 {
+    if matches!(kind, Some(recovery::ToolFailureKind::NotFound))
+        && matches!(tool_name, TOOL_READ | TOOL_LIST_DIR | TOOL_GLOB | TOOL_GREP)
+    {
+        previous.saturating_add(1)
+    } else {
+        0
+    }
 }
 
 fn exempt_from_repeated_failure_escalation(tool_name: &str) -> bool {
@@ -8897,6 +8924,17 @@ mod conversation_history_tests {
             advertised.iter().any(|name| name == "browser_open_page"),
             "active browser_open_page should remain available; got {advertised:?}"
         );
+    }
+
+    #[test]
+    fn hive_path_misses_count_across_tools_and_reset_after_progress() {
+        use crate::recovery::ToolFailureKind;
+        let missing = Some(ToolFailureKind::NotFound);
+        let first = super::next_hive_path_misses(0, "read", missing);
+        let second = super::next_hive_path_misses(first, "glob", missing);
+        assert_eq!(super::next_hive_path_misses(second, "list_dir", missing), 3);
+        assert_eq!(super::next_hive_path_misses(second, "list_dir", None), 0);
+        assert_eq!(super::next_hive_path_misses(second, "bash", missing), 0);
     }
 
     #[test]

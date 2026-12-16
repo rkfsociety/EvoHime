@@ -113,14 +113,14 @@ function rejectedFrame(): Uint8Array {
   )
 }
 
-function readyFrame(minor = 0): Uint8Array {
+function readyFrame(minor = 0, instance = CORE_INSTANCE, epoch = SESSION_EPOCH): Uint8Array {
   return encodeFrame(
     EventEnvelope.encode({
       protocol: { major: 1, minor },
       sequenceId: 0,
       eventType: 'core.ready',
-      coreInstanceId: CORE_INSTANCE,
-      sessionEpoch: SESSION_EPOCH,
+      coreInstanceId: instance,
+      sessionEpoch: epoch,
       ready: { protocol: { major: 1, minor }, coreVersion: '0.1.0-test' }
     }).finish()
   )
@@ -858,6 +858,41 @@ describe.runIf(process.platform === 'win32')('core pipe client', () => {
     await waitForState(target, (state) => state.connection === 'connected')
 
     expect(connections).toBeGreaterThanOrEqual(2)
+  })
+
+  it('resets the replay cursor when a new generation sends ready after reconnect', async () => {
+    const pipeName = uniquePipeName()
+    const cursors: number[] = []
+    let connections = 0
+    server = await startStubCore(pipeName, {
+      onConnection: () => { connections += 1 },
+      onCommand: (command, socket) => {
+        if (command.handshake) {
+          return connections === 1 ? [readyFrame()] : [readyFrame(0, 'core-instance-2', SESSION_EPOCH + 1)]
+        }
+        if (command.resyncRequest) {
+          cursors.push(Number(command.resyncRequest.afterSequence ?? 0))
+          if (connections === 1) {
+            setTimeout(() => socket.destroy(), 20)
+            return [eventFrame(42, 'task.progress'), resyncEndFrame(42, false)]
+          }
+          return [encodeFrame(EventEnvelope.encode({
+            protocol: { major: 1, minor: 0 },
+            sequenceId: 2,
+            eventType: 'resync.end',
+            payload: new TextEncoder().encode(JSON.stringify({ more_available: false, latest_sequence: 2 })),
+            coreInstanceId: 'core-instance-2',
+            sessionEpoch: SESSION_EPOCH + 1
+          }).finish())]
+        }
+        return []
+      }
+    })
+    const target = createClient(pipeName)
+    const connected = waitForState(target, (state) => state.connection === 'connected' && state.lastSequence === 2)
+    target.start()
+    await connected
+    expect(cursors).toEqual([0, 0])
   })
 
   it('answers the nonce with an HMAC proof bound to role and client id', async () => {

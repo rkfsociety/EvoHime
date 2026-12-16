@@ -23,6 +23,7 @@ const MAX_FAILURE_ARCHIVES = 8
 type StoredRepairStatus = RepairStatus & {
   readonly failureKeys?: readonly string[]
   readonly failurePatterns?: readonly (readonly [string, number])[]
+  readonly interruptedDiagnosisTaskId?: string | null
 }
 
 export interface RepairServiceOptions {
@@ -50,12 +51,16 @@ type RepairOperation = 'diagnose' | 'commit' | 'push'
 export class RepairService {
   private current: RepairStatus
   private operation: RepairOperation | null = null
+  private interruptedDiagnosisTaskId: string | null = null
   private readonly errorPatterns = new Map<string, number>()
   private readonly failureKeys = new Set<string>()
 
   constructor(private readonly options: RepairServiceOptions) {
-    const { failureKeys, failurePatterns, ...status } = readStatus(options.filePath)
+    const { failureKeys, failurePatterns, interruptedDiagnosisTaskId, ...status } = readStatus(options.filePath)
     this.current = status
+    if (status.phase === 'failed' && interruptedDiagnosisTaskId && interruptedDiagnosisTaskId === status.taskId) {
+      this.interruptedDiagnosisTaskId = interruptedDiagnosisTaskId
+    }
     for (const key of Array.isArray(failureKeys) ? failureKeys.slice(-MAX_FAILURE_KEYS) : []) {
       if (typeof key === 'string' && /^[a-f0-9]{64}$/.test(key)) this.failureKeys.add(key)
     }
@@ -91,13 +96,19 @@ export class RepairService {
     }
     // An interrupted mutation still needs explicit review; polling CI is read-only.
     if (['preparing', 'diagnosing', 'committing', 'pushing'].includes(this.current.phase)) {
+      const previous = this.current
+      const atMs = Date.now()
+      this.interruptedDiagnosisTaskId = previous.phase === 'diagnosing' ? previous.taskId : null
       this.current = {
-        ...this.current,
+        ...previous,
         phase: 'failed',
-        taskId: null,
-        error: 'Предыдущий repair-run прерван закрытием Евы; запусти его снова кнопкой Починить.',
+        error: 'Предыдущий repair-run прерван закрытием Евы; изменения сохранены для проверки. Повторный commit или push не выполняется автоматически.',
         summary: 'Предыдущий repair-run был прерван.',
-        updatedAtMs: Date.now()
+        updatedAtMs: atMs,
+        evidence: [...(previous.evidence ?? []), {
+          phase: previous.phase, atMs, result: 'failed' as const,
+          commit: previous.commit, ciState: previous.ciState, detail: 'Работа прервана; результат требует проверки.'
+        }].slice(-64)
       }
       this.persist()
     }
@@ -146,6 +157,17 @@ export class RepairService {
       }
     }
 
+    if (isRepairTask && this.interruptedDiagnosisTaskId === event.taskId &&
+        (event.eventType === 'task.completed' || event.eventType === 'task.failed' || event.eventType === 'task.stopped')) {
+      this.interruptedDiagnosisTaskId = null
+      this.persist()
+      if (event.eventType === 'task.completed') {
+        void this.inspectEvidence(extractTests(event.payload))
+      } else {
+        this.set({ phase: 'failed', error: event.eventType === 'task.failed' ? extractError(event.payload) : 'Прерванная диагностика остановлена.' })
+      }
+      return
+    }
     if (!isRepairTask || !this.operation) return
     if (event.eventType === 'task.completed') {
       if (this.operation === 'diagnose') {
@@ -166,6 +188,7 @@ export class RepairService {
     const count = this.current.errorCount
     const batch = { atMs: Date.now(), count, groups: this.groups(), records: this.current.failureRecords ?? [] }
     this.errorPatterns.clear()
+    this.interruptedDiagnosisTaskId = null
     return this.set({
       phase: 'idle', errorCount: 0, repeatedPatterns: 0, failureGroups: [], failureRecords: [],
       failureArchives: [...(this.current.failureArchives ?? []), batch].slice(-MAX_FAILURE_ARCHIVES),
@@ -197,6 +220,7 @@ export class RepairService {
     const failureSummary = [...this.errorPatterns.entries()]
       .sort((a, b) => b[1] - a[1]).slice(0, 8)
       .map(([pattern, count]) => `${pattern} (${count})`).join('; ') || this.current.summary
+    this.interruptedDiagnosisTaskId = null
     const repairId = randomUUID()
     // The checkout is isolated, so the only branch that can be published by a
     // separately approved push is the configured product branch.
@@ -245,6 +269,7 @@ export class RepairService {
 
   cancel(): RepairStatus {
     if (this.current.taskId) this.options.stopTask(this.current.taskId)
+    this.interruptedDiagnosisTaskId = null
     this.operation = null
     this.set({ phase: 'cancelled', summary: 'Repair-run отменён пользователем.' })
     return this.current
@@ -299,28 +324,38 @@ export class RepairService {
   }
 
   private async inspectEvidence(tests: RepairTestResult[]): Promise<void> {
-    if (!this.current.workspacePath) return
+    const workspacePath = this.current.workspacePath
+    const taskId = this.current.taskId
+    if (!workspacePath || !taskId) return
+    const run = this.options.runCommand ?? runCommand
+    const isCurrent = () => this.current.workspacePath === workspacePath && this.current.taskId === taskId && this.current.phase !== 'cancelled'
     try {
       const [statResult, filesResult] = await Promise.all([
-        runCommand({
-        file: 'git', args: ['diff', '--stat'], cwd: this.current.workspacePath,
-        capture: true, timeoutMs: 20_000
+        run({
+          file: 'git', args: ['diff', '--stat'], cwd: workspacePath,
+          capture: true, timeoutMs: 20_000
         }),
-        runCommand({
-          file: 'git', args: ['diff', '--name-only'], cwd: this.current.workspacePath,
+        run({
+          file: 'git', args: ['diff', '--name-only'], cwd: workspacePath,
           capture: true, timeoutMs: 20_000
         })
       ])
-      const diffStat = statResult.code === 0 ? statResult.tail.join(' ').slice(0, 16_384) : 'Не удалось прочитать diff.'
-      const changedFiles = filesResult.code === 0 ? filesResult.raw.map((file) => file.trim()).filter(Boolean) : []
+      if (!isCurrent()) return
+      if (statResult.code !== 0 || filesResult.code !== 0 || statResult.timedOut || filesResult.timedOut) {
+        this.set({ phase: 'failed', tests, diffStat: 'Не удалось прочитать diff.', error: 'Не удалось проверить изменения перед commit.' })
+        return
+      }
+      const diffStat = statResult.tail.join(' ').slice(0, 16_384)
+      const changedFiles = filesResult.raw.map((file) => file.trim()).filter(Boolean)
       const protectedFile = changedFiles.find(isProtectedRepairPath)
       if (protectedFile) {
         this.set({ phase: 'failed', tests, diffStat, error: `Изменён защищённый файл: ${protectedFile}. Нужен ручной review.` , summary: 'Repair-run остановлен на защищённом контуре.' })
         this.operation = null
         return
       }
-      this.set({ phase: 'ready_to_commit', tests, diffStat, summary: 'Диагностика и исправление завершены. Проверь diff и тесты.' })
+      this.set({ phase: 'ready_to_commit', tests, diffStat, error: null, summary: 'Диагностика и исправление завершены. Проверь diff и тесты.' })
     } catch {
+      if (!isCurrent()) return
       this.set({ phase: 'failed', tests, diffStat: 'Не удалось прочитать diff.', error: 'Не удалось получить bounded diff для review.' })
       this.operation = null
     }
@@ -366,7 +401,7 @@ export class RepairService {
   }
 
   private persist(): void {
-    writeStatus(this.options.filePath, { ...this.current, failureKeys: [...this.failureKeys], failurePatterns: [...this.errorPatterns] })
+    writeStatus(this.options.filePath, { ...this.current, failureKeys: [...this.failureKeys], failurePatterns: [...this.errorPatterns], interruptedDiagnosisTaskId: this.interruptedDiagnosisTaskId })
   }
 
   private fail(error: string): RepairStatus {

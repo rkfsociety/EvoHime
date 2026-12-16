@@ -666,6 +666,9 @@ export class CorePipeClient extends EventEmitter<PipeClientEvents> {
     }
 
     this.coreVersion = event.ready?.coreVersion ?? null
+    if (this.isEpochChanged(event)) {
+      this.onEpochChanged(event)
+    }
     this.coreInstanceId = event.coreInstanceId ?? ''
     this.sessionEpoch = Number(event.sessionEpoch ?? 0)
     this.reconnectAttempts = 0
@@ -803,10 +806,12 @@ export class CorePipeClient extends EventEmitter<PipeClientEvents> {
       return
     }
     this.reconnectAttempts += 1
-    this.setState('reconnecting', reason)
-    this.log('warn', 'ipc.reconnect_scheduled', { reason, error, attempt: this.reconnectAttempts })
-
     const awaitingInitialCore = this.authRejections === 0 && performance.now() < this.initialCoreRetryDeadline
+    const code = error !== null && typeof error === 'object' && 'code' in error ? error.code : null
+    const expectedStartup = awaitingInitialCore && (code === 'ENOENT' || code === 'ECONNREFUSED')
+    this.setState('reconnecting', expectedStartup ? 'Ожидание запуска Core' : reason)
+    this.log(expectedStartup ? 'info' : 'warn', 'ipc.reconnect_scheduled', { reason, error, attempt: this.reconnectAttempts })
+
     const delay = coreConnectRetryDelayMs(this.reconnectAttempts - 1, this.options.backoff, awaitingInitialCore, error)
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null

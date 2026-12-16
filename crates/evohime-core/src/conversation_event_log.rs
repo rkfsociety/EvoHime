@@ -606,6 +606,12 @@ fn classify_failure_error(error: &str) -> &'static str {
         "run_lease_lost"
     } else if lower.contains("task checkpoint could not be persisted") {
         "checkpoint_persist_failed"
+    } else if lower.contains("hive_workspace_unavailable") {
+        "hive_workspace_unavailable"
+    } else if lower.contains("hive_workspace_path_misses") {
+        "hive_workspace_path_misses"
+    } else if lower.contains("tool_repeated_failures") {
+        "tool_repeated_failures"
     } else if lower.contains("unknown hive role") {
         "hive_role_not_registered"
     } else if lower.contains("hive_delegate_agent") {
@@ -684,7 +690,12 @@ fn classify_failure_operation(error: &str) -> &'static str {
         "network.request"
     } else if lower.contains("hive_autonomous_preflight") || lower.contains("hive_project_busy") {
         "hive.admission"
-    } else if lower.contains("hive_delegate_agent") || lower.contains("unknown hive role") {
+    } else if lower.contains("hive_workspace_path_misses") {
+        "hive.child.execute"
+    } else if lower.contains("hive_workspace_unavailable")
+        || lower.contains("hive_delegate_agent")
+        || lower.contains("unknown hive role")
+    {
         "hive.delegate"
     } else if lower.contains("task checkpoint could not be persisted") {
         "checkpoint.capture"
@@ -809,6 +820,7 @@ mod tests {
             ),
             ("provider timeout", "timeout"),
             ("some other failure", "task_failed"),
+            ("tool_repeated_failures: private detail", "tool_repeated_failures"),
             (
                 "agent runtime failed: internal detail",
                 "agent_runtime_failed",
@@ -836,6 +848,16 @@ mod tests {
                 "hive.admission",
             ),
             ("hive_project_busy", "hive_project_busy", "hive.admission"),
+            (
+                "hive_workspace_unavailable: private path",
+                "hive_workspace_unavailable",
+                "hive.delegate",
+            ),
+            (
+                "agent runtime failed: hive_workspace_path_misses",
+                "hive_workspace_path_misses",
+                "hive.child.execute",
+            ),
             (
                 "hive_delegate_agent failed: private detail",
                 "hive_delegation_failed",

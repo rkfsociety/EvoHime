@@ -1,5 +1,58 @@
 use super::*;
 
+fn provider_catalog_doctor_check(result: Result<bool, &'static str>) -> crate::doctor::DoctorCheck {
+    use crate::doctor::CheckStatus;
+    let (status, summary, action, code) = match result {
+        Ok(true) => (
+            CheckStatus::Ok,
+            "Каталог провайдера доступен, выбранная модель найдена",
+            "Генерация ответа отдельно не проверялась",
+            "provider_catalog_model_found",
+        ),
+        Ok(false) => (
+            CheckStatus::Warn,
+            "Выбранная модель отсутствует в каталоге провайдера",
+            "Обнови каталог и выбери доступную модель",
+            "provider_catalog_model_missing",
+        ),
+        Err(code) => (
+            CheckStatus::Warn,
+            "Не удалось получить каталог провайдера",
+            "Проверь подключение, ключ и состояние провайдера",
+            code,
+        ),
+    };
+    crate::doctor::DoctorCheck {
+        id: "provider".into(),
+        status,
+        summary: summary.into(),
+        action: action.into(),
+        details: Some(code.into()),
+    }
+}
+
+#[cfg(test)]
+mod provider_catalog_doctor_tests {
+    use super::*;
+    use crate::doctor::CheckStatus;
+
+    #[test]
+    fn distinguishes_available_missing_and_unreachable_catalog() {
+        assert_eq!(
+            provider_catalog_doctor_check(Ok(true)).status,
+            CheckStatus::Ok
+        );
+        assert_eq!(
+            provider_catalog_doctor_check(Ok(false)).status,
+            CheckStatus::Warn
+        );
+        let timeout = provider_catalog_doctor_check(Err("provider_catalog_timeout"));
+        assert_eq!(timeout.status, CheckStatus::Warn);
+        assert_eq!(timeout.details.as_deref(), Some("provider_catalog_timeout"));
+    }
+}
+
+
 impl IpcBridge {
     /// Collects bounded tool-registry facts for Doctor and support snapshots.
     ///
@@ -61,13 +114,40 @@ impl IpcBridge {
         } else {
             crate::doctor::DetailLevel::Summary
         };
+        let provider = self.provider_probe();
+        let catalog_check = if detail_level == crate::doctor::DetailLevel::Detailed
+            && provider.configured
+            && provider.key_present
+            && provider.metadata_valid
+        {
+            match self.gateway_config_snapshot() {
+                Some(config) => match config.routes.get(&config.default_route) {
+                    Some(route) => Some(match tokio::time::timeout(
+                        std::time::Duration::from_secs(8),
+                        evohime_model_gateway::fetch_model_catalog(route),
+                    )
+                    .await
+                    {
+                        Ok(Ok(entries)) => {
+                            Ok(entries.iter().any(|entry| entry.id == provider.model_id))
+                        }
+                        Ok(Err(_)) => Err("provider_catalog_unavailable"),
+                        Err(_) => Err("provider_catalog_timeout"),
+                    }),
+                    None => None,
+                },
+                None => None,
+            }
+        } else {
+            None
+        };
         let (reply, response) = oneshot::channel();
         coordinator
             .dispatch(CoreCommand::RunDoctor {
                 project_id,
                 protocol_major: protocol.map(|version| version.major),
                 expected_protocol_major: PROTOCOL_MAJOR,
-                provider: self.provider_probe(),
+                provider,
                 approval_required,
                 tools: tools_probe,
                 detail_level,
@@ -75,11 +155,22 @@ impl IpcBridge {
             })
             .await
             .map_err(|error| FrameError::Io(error.to_string()))?;
-        response
+        let payload = response
             .await
             .map_err(|_| FrameError::Io("core command queue dropped the response".into()))?
-            .map_err(FrameError::Io)
-            .map_err(IpcBridgeError::from)
+            .map_err(FrameError::Io)?;
+        let Some(catalog_check) = catalog_check else {
+            return Ok(payload);
+        };
+        let mut report: crate::doctor::DoctorReport = serde_json::from_slice(&payload)
+            .map_err(|error| FrameError::Io(error.to_string()))?;
+        if let Some(check) = report.checks.iter_mut().find(|check| check.id == "provider") {
+            *check = provider_catalog_doctor_check(catalog_check);
+        }
+        report
+            .to_bounded_json()
+            .map(String::into_bytes)
+            .map_err(|error| FrameError::Io(error.to_string()).into())
     }
 
     pub(crate) async fn dispatch_create_diagnostics_snapshot(

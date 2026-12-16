@@ -70,7 +70,7 @@ pub fn recovery_hint(
 ) -> String {
     match kind {
         ToolFailureKind::NotFound => format!(
-            "Путь не найден. Используй grep по фрагменту имени `{tool_name}`; пути должны быть workspace-relative."
+            "{tool_name}: путь не найден. Не повторяй угаданное имя; сначала проверь корень через list_dir с {{\"path\":\".\"}}, затем используй glob по имени файла или grep по содержимому. Пути должны быть workspace-relative."
         ),
         ToolFailureKind::InvalidInput => {
             if tool_name == crate::TOOL_BASH {
@@ -1078,7 +1078,9 @@ mod tests {
             "читать файл",
         );
         assert!(hint.contains("grep"));
+        assert!(hint.contains("list_dir"));
         assert!(hint.contains("workspace-relative"));
+        assert!(!hint.contains("имени `read`"));
     }
 
     #[test]

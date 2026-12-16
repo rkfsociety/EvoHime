@@ -99,6 +99,14 @@ fn safe_model_catalog_error_code(
             match error.failure_code() {
                 "provider_model_not_found" => "catalog_model_not_found",
                 "provider_timeout" => "provider_timeout",
+                "provider_auth_rejected" | "provider_configuration" => {
+                    "provider_configuration_error"
+                }
+                "provider_rate_limited"
+                | "provider_quota_exhausted"
+                | "provider_unavailable"
+                | "provider_unreachable"
+                | "provider_transport" => "provider_transport_error",
                 _ => "catalog_response_invalid",
             }
         }
