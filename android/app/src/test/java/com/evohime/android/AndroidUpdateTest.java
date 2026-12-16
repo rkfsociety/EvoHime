@@ -6,6 +6,22 @@ import static org.junit.Assert.*;
 
 public final class AndroidUpdateTest {
     private static final String HASH="0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    @Test public void verifiedMetadataCanBeRestoredWithoutNetwork()throws Exception{
+        AndroidUpdate original=new AndroidUpdate("0.0.95",2000,"sha256:"+HASH,123);
+        AndroidUpdate restored=AndroidUpdate.fromCacheRecord(original.cacheRecord());
+        assertEquals(original.version,restored.version);
+        assertEquals(original.size,restored.size);
+        assertEquals(original.digest,restored.digest);
+        assertEquals(original.assetId,restored.assetId);
+        assertTrue(restored.isNewerThan("0.0.94"));
+        assertFalse(restored.isNewerThan("0.0.95"));
+        restored.verifyDownload(2000,HASH);
+    }
+    @Test public void malformedCacheRecordsAreRejected()throws Exception{
+        for(String record:new String[]{"","0.0.95|bad|sha256:"+HASH+"|1","0.0.95|2000|bad|1","0.0.95|2000|sha256:"+HASH+"|-1","0.0.95|2000|sha256:"+HASH+"|1|extra"}){
+            try{AndroidUpdate.fromCacheRecord(record);fail("invalid cache record accepted");}catch(IOException expected){}
+        }
+    }
     @Test public void metadataPinsAssetAndDistinguishesReleaseVersions() throws Exception {
         AndroidUpdate update=new AndroidUpdate("0.0.38",2000,"sha256:"+HASH,123);
         assertTrue(update.isNewerThan("0.0.37"));

@@ -14,6 +14,15 @@ final class AndroidUpdate {
             throw new IOException("Некорректные метаданные обновления");
         this.version=version;this.size=size;this.digest=digest;this.assetId=assetId;
     }
+    // Stored locally only after verification. Revalidation is still mandatory on restore/install.
+    String cacheRecord(){return version+"|"+size+"|"+digest+"|"+assetId;}
+    static AndroidUpdate fromCacheRecord(String record)throws IOException{
+        if(record==null||record.length()>256)throw new IOException("Некорректная запись обновления");
+        String[] parts=record.split("\\|",-1);
+        if(parts.length!=4)throw new IOException("Некорректная запись обновления");
+        try{return new AndroidUpdate(parts[0],Long.parseLong(parts[1]),parts[2],Long.parseLong(parts[3]));}
+        catch(IllegalArgumentException e){throw new IOException("Некорректная запись обновления",e);}
+    }
     boolean isNewerThan(String installed){return versionNumber(version)>versionNumber(installed);}
     String downloadUrl(){return RELEASE+"?version="+version+"&asset="+assetId+"&sha="+digest.substring(7);}
     String apiUrl(){if(assetId<=0)throw new IllegalStateException("Missing asset ID");return ASSETS+assetId;}
