@@ -18,16 +18,29 @@ on:
         default: true
 
 concurrency:
-  group: evohime-actions-history-cleanup
+  group: ${{ github.event_name == 'push' && 'evohime-actions-history-policy' || 'evohime-actions-history-cleanup' }}
   cancel-in-progress: false
 
 permissions:
-  actions: write
   contents: read
 
 jobs:
+  policy:
+    if: github.repository == 'rkfsociety/EvoHime' && github.ref == 'refs/heads/main' && github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+      - name: Verify retention policy
+        run: python3 scripts/test_ci_actions_history_cleanup.py
   cleanup:
-    if: github.repository == 'rkfsociety/EvoHime' && github.ref == 'refs/heads/main'
+    permissions:
+      actions: write
+      contents: read
+    if: github.repository == 'rkfsociety/EvoHime' && github.ref == 'refs/heads/main' && github.event_name != 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:

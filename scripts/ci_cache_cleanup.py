@@ -132,14 +132,14 @@ def active_builds(repository):
             [
                 "gh", "api", "--paginate",
                 f"repos/{repository}/actions/runs?branch=main&status={status}&per_page=100",
-                "--jq", ".workflow_runs[] | {id,name} | @json",
+                "--jq", ".workflow_runs[] | {id,name,path} | @json",
             ],
             capture_output=True, text=True, check=True, timeout=15,
         )
         for line in result.stdout.splitlines():
             if line.strip():
                 run = json.loads(line)
-                if run["name"] != "cache cleanup":
+                if run.get("path") not in {".github/workflows/cache-cleanup.yml", ".github/workflows/actions-history-cleanup.yml"}:
                     return run
     return None
 

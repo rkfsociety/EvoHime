@@ -62,12 +62,17 @@ class CacheCleanupTests(unittest.TestCase):
         self.assertEqual(self.plan(caches, 700 * ci.MIB), [(1, "budget")])
 
     @patch.object(ci.subprocess, "run")
-    def test_active_build_guard_ignores_own_workflow(self, run):
+    def test_active_build_guard_ignores_only_maintenance_workflows(self, run):
         run.side_effect = [
-            subprocess.CompletedProcess([], 0, '{"id":1,"name":"cache cleanup"}\n', ""),
-            subprocess.CompletedProcess([], 0, '{"id":2,"name":"Android APK"}\n', ""),
+            subprocess.CompletedProcess([], 0, '{"id":1,"name":"cache cleanup","path":".github/workflows/cache-cleanup.yml"}\n{"id":3,"name":"Actions history cleanup","path":".github/workflows/actions-history-cleanup.yml"}\n', ""),
+            subprocess.CompletedProcess([], 0, '{"id":2,"name":"Android APK","path":".github/workflows/android.yml"}\n', ""),
         ]
         self.assertEqual(ci.active_builds("owner/repo")["id"], 2)
+
+    @patch.object(ci.subprocess, "run")
+    def test_active_build_guard_does_not_trust_display_name(self, run):
+        run.return_value = subprocess.CompletedProcess([], 0, '{"id":4,"name":"Actions history cleanup","path":".github/workflows/other.yml"}\n', "")
+        self.assertEqual(ci.active_builds("owner/repo")["id"], 4)
 
     @patch.object(ci.subprocess, "run")
     def test_active_build_guard_handles_empty_and_fails_closed(self, run):
