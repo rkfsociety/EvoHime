@@ -83,13 +83,33 @@ impl LocalDatabase {
             }
         }
         let current_state = current.as_ref().map(|record| record.state);
-        let valid = match (current_state, next) {
-            (None, RecoveryState::Recovering) => true,
-            (Some(RecoveryState::Recovering), RecoveryState::Reconciling) => true,
-            (Some(RecoveryState::Reconciling), state) if state.is_terminal() => true,
-            (Some(state), next) if state == next && state.is_terminal() => true,
-            _ => false,
+        let verified_resolution = if current_state == Some(RecoveryState::Blocked)
+            && matches!(next, RecoveryState::Resumable | RecoveryState::Failed)
+            && current.as_ref().is_some_and(|record| record.effect_id == effect_id)
+        {
+            let (effect_state, reconciliation_state) = if next == RecoveryState::Resumable {
+                ("completed_success", "reconciled_success")
+            } else {
+                ("completed_failure", "reconciled_failed")
+            };
+            transaction.query_row(
+                "SELECT EXISTS(SELECT 1 FROM run_effects e
+                 JOIN run_reconciliations r ON r.effect_id = e.effect_id
+                 WHERE e.effect_id = ?1 AND e.run_id = ?2 AND e.state = ?3 AND r.state = ?4)",
+                rusqlite::params![effect_id, run_id, effect_state, reconciliation_state],
+                |row| row.get::<_, bool>(0),
+            )?
+        } else {
+            false
         };
+        let valid = verified_resolution
+            || match (current_state, next) {
+                (None, RecoveryState::Recovering) => true,
+                (Some(RecoveryState::Recovering), RecoveryState::Reconciling) => true,
+                (Some(RecoveryState::Reconciling), state) if state.is_terminal() => true,
+                (Some(state), next) if state == next && state.is_terminal() => true,
+                _ => false,
+            };
         if !valid {
             return Err(StorageError::InvalidRecovery(format!(
                 "cannot transition from {:?} to {:?}",
@@ -230,13 +250,33 @@ impl LocalDatabase {
             }
         }
         let current_state = current.as_ref().map(|record| record.state);
-        let valid = match (current_state, next) {
-            (None, RecoveryState::Recovering) => true,
-            (Some(RecoveryState::Recovering), RecoveryState::Reconciling) => true,
-            (Some(RecoveryState::Reconciling), state) if state.is_terminal() => true,
-            (Some(state), next) if state == next && state.is_terminal() => true,
-            _ => false,
+        let verified_resolution = if current_state == Some(RecoveryState::Blocked)
+            && matches!(next, RecoveryState::Resumable | RecoveryState::Failed)
+            && current.as_ref().is_some_and(|record| record.effect_id == effect_id)
+        {
+            let (effect_state, reconciliation_state) = if next == RecoveryState::Resumable {
+                ("completed_success", "reconciled_success")
+            } else {
+                ("completed_failure", "reconciled_failed")
+            };
+            transaction.query_row(
+                "SELECT EXISTS(SELECT 1 FROM agent_run_effects e
+                 JOIN agent_run_reconciliations r ON r.effect_id = e.effect_id
+                 WHERE e.effect_id = ?1 AND e.run_id = ?2 AND e.state = ?3 AND r.state = ?4)",
+                rusqlite::params![effect_id, run_id, effect_state, reconciliation_state],
+                |row| row.get::<_, bool>(0),
+            )?
+        } else {
+            false
         };
+        let valid = verified_resolution
+            || match (current_state, next) {
+                (None, RecoveryState::Recovering) => true,
+                (Some(RecoveryState::Recovering), RecoveryState::Reconciling) => true,
+                (Some(RecoveryState::Reconciling), state) if state.is_terminal() => true,
+                (Some(state), next) if state == next && state.is_terminal() => true,
+                _ => false,
+            };
         if !valid {
             return Err(StorageError::InvalidRecovery(format!(
                 "cannot transition agent run from {:?} to {:?}",

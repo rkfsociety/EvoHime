@@ -352,3 +352,158 @@ async fn agent_run_reconciles_only_from_a_durable_terminal_event() {
     let _ = std::fs::remove_file(path.with_extension("db-wal"));
     let _ = std::fs::remove_file(path.with_extension("db-shm"));
 }
+
+#[tokio::test]
+async fn recovery_revisits_unknown_effect_after_interrupted_sweep() {
+    let path = temp_path("interrupted-sweep");
+    {
+        let database = LocalDatabase::open(&path).unwrap();
+        seed_executing_effect(
+            &database,
+            "run-swept",
+            "effect-swept",
+            "task-swept",
+            "agent_task",
+        );
+        database.recover_unknown_effects().unwrap();
+        assert!(database
+            .task_has_unresolved_effect("task-swept", "another-run")
+            .unwrap());
+        database
+            .append_event("task-swept", "task.completed", br#"{"run_id":"run-swept"}"#)
+            .unwrap();
+        for _ in 0..260 {
+            database
+                .append_event("task-swept", "task.progress", b"{}")
+                .unwrap();
+        }
+    }
+    let journal = EventJournal::open(&path).unwrap();
+    let recovered = journal.recover_and_reconcile_after_restart().await.unwrap();
+    assert_eq!(recovered.len(), 1);
+    assert_eq!(recovered[0].state, "reconciled_success");
+    assert!(journal
+        .recover_and_reconcile_after_restart()
+        .await
+        .unwrap()
+        .is_empty());
+    let database = LocalDatabase::open(&path).unwrap();
+    let health = database.read_recovery_health().unwrap();
+    assert_eq!(health.unknown_effects, 0);
+    assert_eq!(health.blocked_runs, 0);
+    assert_eq!(health.resumable_runs, 0);
+    assert!(!database
+        .task_has_unresolved_effect("task-swept", "another-run")
+        .unwrap());
+    drop(database);
+    drop(journal);
+    let _ = std::fs::remove_file(path);
+}
+
+#[tokio::test]
+async fn blocked_recovery_accepts_late_verified_success_without_replay() {
+    let path = temp_path("late-success");
+    {
+        let database = LocalDatabase::open(&path).unwrap();
+        seed_executing_effect(
+            &database,
+            "run-late",
+            "effect-late",
+            "task-late",
+            "agent_task",
+        );
+    }
+    let journal = EventJournal::open(&path).unwrap();
+    journal.recover_and_reconcile_after_restart().await.unwrap();
+    assert!(journal
+        .begin_agent_run("another-run", "task-late", "new-intent")
+        .await
+        .is_err());
+    {
+        let database = LocalDatabase::open(&path).unwrap();
+        let health = database.read_recovery_health().unwrap();
+        assert_eq!(health.blocked_runs, 1);
+        assert_eq!(health.resumable_runs, 0);
+        database
+            .append_event("task-late", "task.completed", br#"{"run_id":"wrong-run"}"#)
+            .unwrap();
+    }
+    assert!(journal
+        .recover_and_reconcile_after_restart()
+        .await
+        .unwrap()
+        .is_empty());
+    {
+        let database = LocalDatabase::open(&path).unwrap();
+        database
+            .append_event("task-late", "task.completed", br#"{"run_id":"run-late"}"#)
+            .unwrap();
+    }
+    let recovered = journal.recover_and_reconcile_after_restart().await.unwrap();
+    assert_eq!(recovered.len(), 1);
+    assert_eq!(recovered[0].state, "reconciled_success");
+    let database = LocalDatabase::open(&path).unwrap();
+    assert_eq!(
+        database
+            .get_agent_run_effect("effect-late")
+            .unwrap()
+            .unwrap()
+            .state,
+        "completed_success"
+    );
+    assert_eq!(database.read_recovery_health().unwrap().blocked_runs, 0);
+    drop(database);
+    drop(journal);
+    let _ = std::fs::remove_file(path);
+}
+
+#[tokio::test]
+async fn recovery_finishes_ledger_after_reconciliation_commit() {
+    let path = temp_path("interrupted-ledger");
+    {
+        let database = LocalDatabase::open(&path).unwrap();
+        seed_executing_effect(
+            &database,
+            "run-ledger",
+            "effect-ledger",
+            "task-ledger",
+            "agent_task",
+        );
+        database.recover_unknown_effects().unwrap();
+        for (next, key) in [
+            (RecoveryState::Recovering, "start"),
+            (RecoveryState::Reconciling, "check"),
+        ] {
+            database
+                .transition_agent_recovery(evohime_local_storage::RecoveryTransitionInput {
+                    run_id: "run-ledger",
+                    next,
+                    effect_id: "effect-ledger",
+                    idempotency_key: key,
+                    verifier: "task_event_journal",
+                    evidence_json: b"{}",
+                    decision: key,
+                })
+                .unwrap();
+        }
+        database
+            .reconcile_agent_run_effect("effect-ledger", true, "task_event_journal", b"{}")
+            .unwrap();
+    }
+    let journal = EventJournal::open(&path).unwrap();
+    let recovered = journal.recover_and_reconcile_after_restart().await.unwrap();
+    assert_eq!(recovered.len(), 1);
+    assert_eq!(recovered[0].state, "reconciled_success");
+    let database = LocalDatabase::open(&path).unwrap();
+    assert_eq!(
+        database
+            .latest_agent_recovery("run-ledger")
+            .unwrap()
+            .unwrap()
+            .state,
+        RecoveryState::Resumable
+    );
+    drop(database);
+    drop(journal);
+    let _ = std::fs::remove_file(path);
+}

@@ -409,6 +409,7 @@ pub(super) async fn handle(state: Arc<Mutex<CoordinatorState>>, command: CoreCom
                         state: "NOT_CONFIGURED".into(),
                         unknown_effects: 0,
                         lease_expired: false,
+                        blocked_runs: 0,
                         resumable_runs: 0,
                     },
                 };

@@ -1313,3 +1313,14 @@ fn approved_terminal_effect_is_unique_and_reopening_cannot_reissue_it() {
     ).unwrap();
     assert_eq!(stored, (effect.to_string(), "started".into(), None));
 }
+
+#[test]
+fn receipt_integrity_check_restores_caller_cache_size() {
+    let mut db = Connection::open_in_memory().unwrap();
+    db.execute_batch("PRAGMA main.cache_size = -1024").unwrap();
+    recover_database(&mut db).unwrap();
+    let cache_size: i64 = db
+        .query_row("PRAGMA main.cache_size", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(cache_size, -1024);
+}

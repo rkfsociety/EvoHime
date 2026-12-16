@@ -24,13 +24,37 @@ pub fn recover_database_with_observer(
     // Recovery must not wait indefinitely behind another writer. SQLite still
     // reports a busy/error condition; the guard remains non-ready on failure.
     connection.busy_timeout(Duration::from_secs(2))?;
+    // Commit the non-ready guard independently: an error during recovery
+    // must not roll it back to the previous process's ready state.
+    connection.execute("UPDATE receipt_runtime_guard SET phase='recovery_in_progress',generation=generation+1,updated_at_ms=?1 WHERE id=1", [now_ms()])?;
     let tx = connection.unchecked_transaction()?;
-    tx.execute("UPDATE receipt_runtime_guard SET phase='recovery_in_progress',generation=generation+1,updated_at_ms=?1 WHERE id=1", [now_ms()])?;
     // An unqualified quick_check also scans attached databases, including
     // potentially large derived workspace indexes. Keep the full structural
     // check of the authoritative main database before enabling receipt writes.
     let integrity_started = Instant::now();
-    let quick: String = tx.query_row("PRAGMA main.quick_check(100)", [], |r| r.get(0))?;
+    // Keep the full structural check, but reduce repeated disk reads with
+    // a temporary 64 MiB pager cache. Preserve larger caller settings and
+    // restore the previous setting even if the integrity query fails.
+    let original_cache: i64 = tx.query_row("PRAGMA main.cache_size", [], |r| r.get(0))?;
+    let page_size: i64 = tx.query_row("PRAGMA main.page_size", [], |r| r.get(0))?;
+    let cache_bytes = if original_cache < 0 {
+        original_cache.saturating_abs().saturating_mul(1024)
+    } else {
+        original_cache.saturating_mul(page_size)
+    };
+    let enlarge_cache = cache_bytes < 64 * 1024 * 1024;
+    if enlarge_cache {
+        tx.pragma_update(Some(rusqlite::DatabaseName::Main), "cache_size", -65_536)?;
+    }
+    let quick = tx.query_row("PRAGMA main.quick_check(100)", [], |r| r.get::<_, String>(0));
+    if enlarge_cache {
+        tx.pragma_update(
+            Some(rusqlite::DatabaseName::Main),
+            "cache_size",
+            original_cache,
+        )?;
+    }
+    let quick = quick?;
     observe("receipt_integrity_check", integrity_started.elapsed());
     if quick != "ok" {
         increment_metric_tx(&tx, "recovery_safe_mode", 1)?;

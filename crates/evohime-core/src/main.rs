@@ -139,6 +139,14 @@ async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             record_phase,
         ) {
             tracing::error!("evohime-core receipt recovery failed: {error}");
+            // Confirmed schema violations retain the existing read-only
+            // recovery path. Unexpected database errors must stop startup.
+            if !matches!(
+                error,
+                evohime_receipts::runtime::RuntimeError::Code("schema_violation")
+            ) {
+                return Err(format!("receipt recovery failed: {error}").into());
+            }
         }
         let rotation_started = std::time::Instant::now();
         if receipt_keys.scheduled_rotation_due().unwrap_or(false) {

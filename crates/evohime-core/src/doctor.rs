@@ -152,6 +152,8 @@ pub struct RecoveryProbe {
     pub unknown_effects: u32,
     /// Whether the run lease has expired.
     pub lease_expired: bool,
+    /// Number of blocked runs, separate from resumable runs.
+    pub blocked_runs: u32,
     /// Number of runs that can be resumed.
     pub resumable_runs: u32,
 }
@@ -405,15 +407,15 @@ fn provider_check(probe: &ProviderProbe) -> DoctorCheck {
 }
 
 fn recovery_check(probe: &RecoveryProbe) -> DoctorCheck {
-    if probe.unknown_effects > 0 || probe.lease_expired {
+    if probe.unknown_effects > 0 || probe.lease_expired || probe.blocked_runs > 0 {
         return check(
             "recovery",
             CheckStatus::Blocked,
             "Восстановление требует решения",
             "Открой историю запуска и подтверди resume или rollback",
             Some(&format!(
-                "state={}, unknown_effects={}, lease_expired={}",
-                probe.state, probe.unknown_effects, probe.lease_expired
+                "state={}, unknown_effects={}, lease_expired={}, blocked_runs={}, resumable_runs={}",
+                probe.state, probe.unknown_effects, probe.lease_expired, probe.blocked_runs, probe.resumable_runs
             )),
         );
     }
@@ -784,6 +786,7 @@ mod tests {
                 state: "CLEAN".into(),
                 unknown_effects: 0,
                 lease_expired: false,
+                blocked_runs: 0,
                 resumable_runs: 0,
             },
             permissions: PermissionsProbe {

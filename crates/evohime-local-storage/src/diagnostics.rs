@@ -102,19 +102,35 @@ impl LocalDatabase {
             [],
             |row| row.get(0),
         )?;
+        let blocked_runs: i64 = self.connection.query_row(
+            "SELECT
+                 (SELECT COUNT(*) FROM runs r WHERE r.status = 'blocked'
+                   OR EXISTS (SELECT 1 FROM run_effects e WHERE e.run_id = r.id AND e.state = 'unknown'))
+                 + (SELECT COUNT(*) FROM agent_run_effects e WHERE e.state = 'unknown'
+                   OR EXISTS (SELECT 1 FROM agent_run_recovery rr
+                       WHERE rr.run_id = e.run_id AND rr.state = 'BLOCKED'
+                         AND rr.id = (SELECT MAX(id) FROM agent_run_recovery WHERE run_id = e.run_id)))",
+            [],
+            |row| row.get(0),
+        )?;
         let resumable_runs: i64 = self.connection.query_row(
             "SELECT
-                 (SELECT COUNT(*) FROM runs WHERE status = 'blocked') +
-                 (SELECT COUNT(*) FROM agent_run_recovery
-                  WHERE state IN ('RESUMABLE', 'BLOCKED') AND id IN (
-                      SELECT MAX(id) FROM agent_run_recovery GROUP BY run_id
-                  ))",
+                 (SELECT COUNT(*) FROM runs r WHERE r.status NOT IN ('blocked', 'completed', 'failed', 'cancelled')
+                   AND EXISTS (SELECT 1 FROM run_recovery rr WHERE rr.run_id = r.id
+                       AND rr.state = 'RESUMABLE'
+                       AND rr.id = (SELECT MAX(id) FROM run_recovery WHERE run_id = r.id))
+                   AND NOT EXISTS (SELECT 1 FROM run_effects e WHERE e.run_id = r.id AND e.state = 'unknown'))
+                 + (SELECT COUNT(*) FROM agent_run_effects e WHERE e.state = 'prepared'
+                   AND EXISTS (SELECT 1 FROM agent_run_recovery rr WHERE rr.run_id = e.run_id
+                       AND rr.state = 'RESUMABLE'
+                       AND rr.id = (SELECT MAX(id) FROM agent_run_recovery WHERE run_id = e.run_id)))",
             [],
             |row| row.get(0),
         )?;
         Ok(RecoveryHealthSnapshot {
             unknown_effects,
             lease_expired,
+            blocked_runs,
             resumable_runs,
         })
     }

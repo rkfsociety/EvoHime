@@ -1515,6 +1515,7 @@ mod ui_truthfulness {
                 state: "CLEAN".into(),
                 unknown_effects: 0,
                 lease_expired: false,
+                blocked_runs: 0,
                 resumable_runs: 0,
             },
             permissions: PermissionsProbe {

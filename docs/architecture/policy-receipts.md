@@ -206,3 +206,8 @@ SQLite schema v89 хранит bounded versioned entries с optimistic fence; ev
 ограничивает cache 512 записями. IPC command 254/event 99 и Electron panel
 передают только redacted metadata. Cache не создаёт capability, не заменяет
 effect execution и не содержит raw credentials или raw tool result.
+
+Issue #171: при полном `main.quick_check` временно используется кеш страниц
+до 64 MiB (существующий больший кеш сохраняется), затем прежняя настройка
+восстанавливается. Не-ready guard фиксируется до проверки; ошибка SQLite не
+возвращает прежний ready guard. Объём и критерии проверки не сокращаются.

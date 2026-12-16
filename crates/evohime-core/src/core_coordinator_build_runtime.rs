@@ -28,6 +28,7 @@ pub(super) async fn handle(state: Arc<Mutex<CoordinatorState>>, command: CoreCom
                             state: "NOT_CONFIGURED".into(),
                             unknown_effects: 0,
                             lease_expired: false,
+                            blocked_runs: 0,
                             resumable_runs: 0,
                         }),
                     };
@@ -41,7 +42,7 @@ pub(super) async fn handle(state: Arc<Mutex<CoordinatorState>>, command: CoreCom
                             {"id":"storage", "status": if schema_version > 0 { "OK" } else { "BLOCKED" }, "summary":"Хранилище и схема доступны", "action":"Действий не требуется"},
                             {"id":"pipe", "status": if protocol_major == Some(expected_protocol_major) { "OK" } else { "BLOCKED" }, "summary":"Core pipe доступен", "action":"Проверь версии UI и Core"},
                             {"id":"provider", "status": if provider.configured && provider.metadata_valid { "OK" } else { "WARN" }, "summary":format!("Метаданные провайдера: configured={}, metadata_valid={}; сетевой запрос не выполнялся", provider.configured, provider.metadata_valid), "action":"Проверь настройки и доступность выбранной модели"},
-                            {"id":"recovery", "status": if recovery.state == "CLEAN" { "OK" } else { "WARN" }, "summary": format!("Recovery: {}; unknown_effects={}; lease_expired={}; resumable_runs={}", recovery.state, recovery.unknown_effects, recovery.lease_expired, recovery.resumable_runs), "action":"Проверь неизвестные эффекты и lease; не повторяй непроверенные операции"},
+                            {"id":"recovery", "status": if recovery.state == "BLOCKED" { "BLOCKED" } else if recovery.state == "CLEAN" { "OK" } else { "WARN" }, "summary": format!("Recovery: {}; unknown_effects={}; lease_expired={}; blocked_runs={}; resumable_runs={}", recovery.state, recovery.unknown_effects, recovery.lease_expired, recovery.blocked_runs, recovery.resumable_runs), "action":"Проверь неизвестные эффекты и lease; не повторяй непроверенные операции"},
                             {"id":"permissions", "status": if approval_required { "WARN" } else { "OK" }, "summary":"Политика разрешений проверена", "action":"Подтверди требуемое разрешение явно"},
                             {"id":"tools", "status": if tools_ok { "OK" } else { "WARN" }, "summary":format!("Tools: registered={}/{}; available={}; degraded={}; unavailable={}; missing_dependencies={}; manifest_issues={}", tools.registered_tools, tools.expected_tools, tools.available_tools, tools.degraded_tools, tools.unavailable_tools.len(), tools.missing_dependencies.len(), tools.manifest_issues.len()), "action":"Открой Doctor для имён недоступных tools и зависимостей"}
                         ]

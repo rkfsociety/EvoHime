@@ -6,7 +6,7 @@ impl LocalDatabase {
     /// The first reconciliation is stored transactionally. A successful
     /// reconciliation advances an `unknown` effect to `completed_success`;
     /// a blocked outcome leaves it unresolved. Repeating the operation returns
-    /// the existing reconciliation record without replacing its evidence.
+    /// the existing terminal record. A blocked record may advance on verified evidence.
     ///
     /// # Errors
     ///
@@ -71,7 +71,13 @@ impl LocalDatabase {
             "INSERT INTO agent_run_reconciliations(
                 effect_id, state, verifier, evidence_json
              ) VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT(effect_id) DO NOTHING",
+             ON CONFLICT(effect_id) DO UPDATE SET
+                 state = excluded.state, verifier = excluded.verifier,
+                 evidence_json = excluded.evidence_json,
+                 reconciled_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+             WHERE agent_run_reconciliations.state = 'reconciled_blocked'
+               AND excluded.state IN ('reconciled_success', 'reconciled_failed')
+               AND EXISTS (SELECT 1 FROM agent_run_effects WHERE effect_id = ?1 AND state = 'unknown')",
             rusqlite::params![effect_id, reconciliation_state, verifier, evidence_json],
         )? == 1;
         if inserted {
@@ -107,7 +113,7 @@ impl LocalDatabase {
     /// The first reconciliation is stored transactionally. A successful
     /// reconciliation advances an `unknown` effect to `completed_success`;
     /// a blocked outcome remains unresolved. Existing evidence is preserved
-    /// when the same effect is reconciled again.
+    /// when the same terminal effect is reconciled again; a blocked record may advance.
     ///
     /// # Errors
     ///
@@ -129,7 +135,13 @@ impl LocalDatabase {
         let inserted = transaction.execute(
             "INSERT INTO run_reconciliations(effect_id, state, verifier, evidence_json)
              VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT(effect_id) DO NOTHING",
+             ON CONFLICT(effect_id) DO UPDATE SET
+                 state = excluded.state, verifier = excluded.verifier,
+                 evidence_json = excluded.evidence_json,
+                 reconciled_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+             WHERE run_reconciliations.state = 'reconciled_blocked'
+               AND excluded.state = 'reconciled_success'
+               AND EXISTS (SELECT 1 FROM run_effects WHERE effect_id = ?1 AND state = 'unknown')",
             rusqlite::params![effect_id, state, verifier, evidence_json],
         )? == 1;
         if inserted && success {

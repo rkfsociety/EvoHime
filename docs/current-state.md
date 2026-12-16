@@ -339,7 +339,15 @@ Receipt recovery now logs key lifecycle, schema installation, main-database
 integrity check, reconciliation and scheduled key rotation separately. Its
 SQLite integrity gate explicitly checks the entire main database instead of
 also scanning the attached rebuildable workspace index; main-database
-integrity violations still enter read-only recovery.
+integrity violations still enter read-only recovery. Issue #171: full main
+integrity scan uses a bounded temporary pager cache (64 MiB) and restores the
+previous cache configuration; the non-ready receipt guard is committed before
+the scan, and unexpected recovery errors stop startup. Restart recovery revisits
+unknown effects and unfinished recovery ledgers, upgrades blocked decisions
+only with durable run-specific evidence, and prevents another run of the same
+task from bypassing an unresolved effect. Doctor separates blocked and resumable
+runs; terminal effects are not counted as resumable. No automatic replay is
+performed. Performance and real-profile recovery require Windows measurements.
 
 Updater reads the fixed compatibility release directly, validates the entire
 manifest and computes the update plan before requesting module release assets.

@@ -136,6 +136,11 @@ impl EventJournal {
         intent_hash: &str,
     ) -> Result<RunEffectRecord, StorageError> {
         let database = self.database.lock().await;
+        if database.task_has_unresolved_effect(task_id, run_id)? {
+            return Err(StorageError::InvalidRunEffect(
+                "another run has an unresolved effect for this task".into(),
+            ));
+        }
         let effect_id = format!("effect-{run_id}");
         let checkpoint = RunCheckpointRecord {
             run_id: run_id.into(),
@@ -236,6 +241,11 @@ impl EventJournal {
         intent_hash: &str,
     ) -> Result<RunEffectRecord, StorageError> {
         let database = self.database.lock().await;
+        if database.task_has_unresolved_effect(task_id, run_id)? {
+            return Err(StorageError::InvalidRunEffect(
+                "another run has an unresolved effect for this task".into(),
+            ));
+        }
         let effect_id = format!("effect-{run_id}");
         let effect = RunEffectRecord {
             effect_id: effect_id.clone(),
@@ -315,8 +325,8 @@ impl EventJournal {
             "bounded_build_snapshot",
             &serde_json::to_vec(evidence)?,
         )?;
-        if success {
-            database.update_run_status(run_id, "completed")?;
+        if record.state == "reconciled_success" {
+            database.complete_recovered_run(run_id)?;
         }
         Ok(record)
     }
@@ -334,7 +344,8 @@ impl EventJournal {
         &self,
     ) -> Result<Vec<evohime_local_storage::RunReconciliationRecord>, StorageError> {
         let database = self.database.lock().await;
-        let recovered = database.recover_unknown_effects()?;
+        database.recover_unknown_effects()?;
+        let recovered = database.pending_recovery_effects()?;
         let mut reconciliations = Vec::with_capacity(recovered.len());
         for record in recovered {
             // Durable recovery state machine: RECOVERING -> RECONCILING -> terminal.
@@ -370,24 +381,46 @@ impl EventJournal {
                         )
                     }
                 };
-            recovery_transition(
-                RecoveryState::Recovering,
-                &format!("{}:{}:recovering", record.run_id, record.effect_id),
-                "startup",
-                br#"{"reason":"process_restart"}"#,
-                "recovery_started",
-            )?;
-            recovery_transition(
-                RecoveryState::Reconciling,
-                &format!("{}:{}:reconciling", record.run_id, record.effect_id),
-                if record.kind == "agent_task" {
-                    "task_event_journal"
-                } else {
-                    "bounded_build_snapshot"
-                },
-                br#"{"reason":"verifying_outcome"}"#,
-                "verifier_started",
-            )?;
+            let current = if record.kind == "agent_task" {
+                database.latest_agent_recovery(&record.run_id)?
+            } else {
+                database.latest_recovery(&record.run_id)?
+            };
+            if current
+                .as_ref()
+                .is_some_and(|entry| entry.effect_id != record.effect_id)
+            {
+                continue;
+            }
+            let current_state = current.as_ref().map(|entry| entry.state);
+            if matches!(
+                current_state,
+                Some(RecoveryState::Resumable | RecoveryState::Failed | RecoveryState::WaitingApproval)
+            ) {
+                continue;
+            }
+            if current_state.is_none() {
+                recovery_transition(
+                    RecoveryState::Recovering,
+                    &format!("{}:{}:recovering", record.run_id, record.effect_id),
+                    "startup",
+                    br#"{"reason":"process_restart"}"#,
+                    "recovery_started",
+                )?;
+            }
+            if current_state.is_none() || current_state == Some(RecoveryState::Recovering) {
+                recovery_transition(
+                    RecoveryState::Reconciling,
+                    &format!("{}:{}:reconciling", record.run_id, record.effect_id),
+                    if record.kind == "agent_task" {
+                        "task_event_journal"
+                    } else {
+                        "bounded_build_snapshot"
+                    },
+                    br#"{"reason":"verifying_outcome"}"#,
+                    "verifier_started",
+                )?;
+            }
 
             enum AgentOutcome {
                 Completed,
@@ -396,7 +429,7 @@ impl EventJournal {
             }
 
             let (outcome, verifier, idempotency_key, evidence) = if record.kind == "agent_task" {
-                let terminal_event = find_terminal_task_event(&database, &record.work_item_id)?;
+                let terminal_event = find_terminal_task_event(&database, &record)?;
                 let outcome = match terminal_event
                     .as_ref()
                     .map(|event| event.event_type.as_str())
@@ -425,10 +458,16 @@ impl EventJournal {
                 });
                 (outcome, verifier, idempotency_key, evidence)
             } else {
-                let snapshot = database.latest_snapshot_for_task(&record.work_item_id)?;
-                let success = snapshot
-                    .as_ref()
-                    .is_some_and(|snapshot| snapshot.run_id == record.run_id);
+                let snapshot_id: Option<String> = database
+                    .connection()
+                    .query_row(
+                        "SELECT id FROM snapshots WHERE run_id = ?1
+                         ORDER BY created_at DESC, id DESC LIMIT 1",
+                        [&record.run_id],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                let success = snapshot_id.is_some();
                 let verifier = "bounded_build_snapshot";
                 let idempotency_key = format!("{}:bounded-build", record.run_id);
                 let evidence = serde_json::json!({
@@ -436,10 +475,7 @@ impl EventJournal {
                     "effect_id": record.effect_id,
                     "idempotency_key": idempotency_key,
                     "verifier": verifier,
-                    "snapshot_id": snapshot
-                        .as_ref()
-                        .filter(|snapshot| snapshot.run_id == record.run_id)
-                        .map(|snapshot| snapshot.id.clone()),
+                    "snapshot_id": snapshot_id,
                     "decision": if success { "applied" } else { "blocked" },
                 });
                 (
@@ -482,8 +518,23 @@ impl EventJournal {
                     &evidence_bytes,
                 )?
             };
-            if matches!(outcome, AgentOutcome::Completed) {
-                database.update_run_status(&record.run_id, "completed")?;
+            // A previous process may have committed the reconciliation
+            // before the final ledger transition. Its durable outcome wins.
+            let outcome = match reconciliation.state.as_str() {
+                "reconciled_success" => AgentOutcome::Completed,
+                "reconciled_failed" => AgentOutcome::Failed,
+                _ => AgentOutcome::Unknown,
+            };
+            if current_state == Some(RecoveryState::Blocked)
+                && matches!(outcome, AgentOutcome::Unknown)
+            {
+                continue;
+            }
+            let evidence_bytes = &reconciliation.evidence_json;
+            let evidence: serde_json::Value = serde_json::from_slice(evidence_bytes)?;
+            let verifier = reconciliation.verifier.as_str();
+            if record.kind != "agent_task" && matches!(outcome, AgentOutcome::Completed) {
+                database.complete_recovered_run(&record.run_id)?;
             }
             let (audit_event_type, next_recovery_state, recovery_suffix, decision_label) =
                 match outcome {
@@ -506,8 +557,14 @@ impl EventJournal {
                         "blocked",
                     ),
                 };
-            database.append_event(&record.work_item_id, audit_event_type, &evidence_bytes)?;
-            database.append_event(
+            append_recovery_event_once(
+                &database,
+                &record.work_item_id,
+                audit_event_type,
+                evidence_bytes,
+            )?;
+            append_recovery_event_once(
+                &database,
                 &record.work_item_id,
                 "run.reconciliation.audit",
                 &serde_json::to_vec(&serde_json::json!({
@@ -523,46 +580,13 @@ impl EventJournal {
                 next_recovery_state,
                 &format!("{}:{}:{}", record.run_id, record.effect_id, recovery_suffix),
                 verifier,
-                &evidence_bytes,
+                evidence_bytes,
                 decision_label,
             )?;
 
             reconciliations.push(reconciliation);
         }
 
-        for blocked in database.stale_blocked_agent_runs()? {
-            let Some(terminal_event) = find_terminal_task_event(&database, &blocked.work_item_id)?
-            else {
-                continue;
-            };
-            if !matches!(
-                terminal_event.event_type.as_str(),
-                "task.failed" | "task.stopped" | "task.cancelled"
-            ) {
-                continue;
-            }
-            let verifier = "task_event_journal";
-            let idempotency_key =
-                format!("{}:{}:resolved-failed", blocked.run_id, blocked.effect_id);
-            let evidence = serde_json::json!({
-                "run_id": blocked.run_id,
-                "effect_id": blocked.effect_id,
-                "idempotency_key": format!("{}:agent-task", blocked.run_id),
-                "verifier": verifier,
-                "terminal_event": {
-                    "event_type": terminal_event.event_type,
-                    "sequence_id": terminal_event.sequence_id,
-                },
-                "decision": "failed",
-            });
-            database.resolve_blocked_agent_run_as_failed(
-                &blocked.run_id,
-                &blocked.effect_id,
-                &idempotency_key,
-                verifier,
-                &serde_json::to_vec(&evidence)?,
-            )?;
-        }
         Ok(reconciliations)
     }
 
@@ -648,16 +672,63 @@ impl EventJournal {
 
 fn find_terminal_task_event(
     database: &evohime_local_storage::LocalDatabase,
-    task_id: &str,
+    record: &evohime_local_storage::RecoveredRunRecord,
 ) -> Result<Option<EventRecord>, StorageError> {
-    Ok(database
-        .read_task_events(task_id, 256)?
-        .into_iter()
-        .rev()
-        .find(|event| {
-            matches!(
-                event.event_type.as_str(),
-                "task.completed" | "task.failed" | "task.stopped" | "task.cancelled"
-            )
-        }))
+    // Unscoped legacy events are proof only for a task with one persisted
+    // attempt. A newer attempt's terminal event must not resolve an old run.
+    let mut statement = database.connection().prepare(
+        "SELECT ev.sequence_id, ev.task_id, ev.event_type, ev.payload, ev.created_at
+         FROM events ev JOIN agent_run_effects e ON e.task_id = ev.task_id
+         WHERE e.effect_id = ?1 AND e.run_id = ?2 AND e.started_at IS NOT NULL
+           AND ev.created_at >= e.started_at
+           AND ev.event_type IN ('task.completed', 'task.failed', 'task.stopped', 'task.cancelled')
+         ORDER BY ev.sequence_id DESC",
+    )?;
+    let unique_attempt: bool = database.connection().query_row(
+        "SELECT COUNT(*) = 1 FROM agent_run_effects WHERE task_id = ?1",
+        [&record.work_item_id],
+        |row| row.get(0),
+    )?;
+    let rows = statement.query_map(
+        rusqlite::params![record.effect_id, record.run_id],
+        |row| {
+            Ok(EventRecord {
+                sequence_id: row.get(0)?,
+                task_id: row.get(1)?,
+                event_type: row.get(2)?,
+                payload: row.get(3)?,
+                created_at: row.get(4)?,
+            })
+        },
+    )?;
+    for row in rows {
+        let event = row?;
+        let payload = serde_json::from_slice::<serde_json::Value>(&event.payload).ok();
+        let event_run_id = payload
+            .as_ref()
+            .and_then(|value| value.get("run_id"))
+            .and_then(serde_json::Value::as_str);
+        if event_run_id == Some(record.run_id.as_str())
+            || (event_run_id.is_none() && unique_attempt)
+        {
+            return Ok(Some(event));
+        }
+    }
+    Ok(None)
+}
+
+fn append_recovery_event_once(
+    database: &evohime_local_storage::LocalDatabase,
+    task_id: &str,
+    event_type: &str,
+    payload: &[u8],
+) -> Result<(), StorageError> {
+    database.connection().execute(
+        "INSERT INTO events(task_id, event_type, payload)
+         SELECT ?1, ?2, ?3 WHERE NOT EXISTS (
+             SELECT 1 FROM events WHERE task_id = ?1 AND event_type = ?2 AND payload = ?3
+         )",
+        rusqlite::params![task_id, event_type, payload],
+    )?;
+    Ok(())
 }

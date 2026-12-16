@@ -296,7 +296,9 @@ pub struct RecoveryHealthSnapshot {
     pub unknown_effects: i64,
     /// Whether a relevant run lease has expired.
     pub lease_expired: bool,
-    /// Number of runs currently available to resume.
+    /// Number of runs blocked by unresolved effects or recovery decisions.
+    pub blocked_runs: i64,
+    /// Number of nonterminal, unblocked runs currently available to resume.
     pub resumable_runs: i64,
 }
 

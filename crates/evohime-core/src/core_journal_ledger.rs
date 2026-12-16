@@ -733,7 +733,7 @@ impl EventJournal {
     pub async fn recovery_probe(&self) -> Result<crate::doctor::RecoveryProbe, StorageError> {
         let database = self.database.lock().await;
         let health = database.read_recovery_health()?;
-        let state = if health.unknown_effects > 0 || health.lease_expired {
+        let state = if health.unknown_effects > 0 || health.lease_expired || health.blocked_runs > 0 {
             "BLOCKED"
         } else if health.resumable_runs > 0 {
             "RESUMABLE"
@@ -744,7 +744,8 @@ impl EventJournal {
             state: state.into(),
             unknown_effects: health.unknown_effects.max(0) as u32,
             lease_expired: health.lease_expired,
-            resumable_runs: health.resumable_runs.max(0) as u32,
+            blocked_runs: health.blocked_runs.clamp(0, u32::MAX as i64) as u32,
+            resumable_runs: health.resumable_runs.clamp(0, u32::MAX as i64) as u32,
         })
     }
 
