@@ -120,7 +120,10 @@ impl HoneycombEngine {
         Self::open_inner(db, None)
     }
 
-    fn open_inner(db: HiveDatabase, watched_repositories: Option<&[String]>) -> Result<Self, HiveDbError> {
+    fn open_inner(
+        db: HiveDatabase,
+        watched_repositories: Option<&[String]>,
+    ) -> Result<Self, HiveDbError> {
         let mut world = db.load_world_state(true, false, Vec::new())?;
         if world.cities.is_empty() {
             world = init_zero_world(watched_repositories.unwrap_or(&[]));
@@ -834,22 +837,38 @@ impl HoneycombEngine {
     /// Synchronizes pathless logical project cities using caller-owned stable IDs.
     /// Project names may change without replacing cities or their agents.
     /// This does not grant filesystem access or start any agents.
-    pub fn sync_logical_projects(&mut self, projects: &[(String, String)]) -> Result<(), HiveDbError> {
+    pub fn sync_logical_projects(
+        &mut self,
+        projects: &[(String, String)],
+    ) -> Result<(), HiveDbError> {
         let mut ids = BTreeSet::new();
-        if projects.is_empty() || projects.len() > 256 || projects.iter().any(|(id, name)| {
-            id.is_empty() || id.len() > 80 || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-                || !ids.insert(id.as_str()) || name.trim().is_empty() || name.len() > 320
-                || name.chars().any(char::is_control)
-        }) {
-            return Err(HiveDbError::Corrupt("invalid logical project catalog".into()));
+        if projects.is_empty()
+            || projects.len() > 256
+            || projects.iter().any(|(id, name)| {
+                id.is_empty()
+                    || id.len() > 80
+                    || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                    || !ids.insert(id.as_str())
+                    || name.trim().is_empty()
+                    || name.len() > 320
+                    || name.chars().any(char::is_control)
+            })
+        {
+            return Err(HiveDbError::Corrupt(
+                "invalid logical project catalog".into(),
+            ));
         }
-        let desired = projects.iter().map(|(id, name)| {
-            (format!("city-logical-{id}"), name.clone(), String::new())
-        }).collect();
+        let desired = projects
+            .iter()
+            .map(|(id, name)| (format!("city-logical-{id}"), name.clone(), String::new()))
+            .collect();
         self.sync_desired_projects(desired)
     }
 
-    fn sync_desired_projects(&mut self, desired: Vec<(String, String, String)>) -> Result<(), HiveDbError> {
+    fn sync_desired_projects(
+        &mut self,
+        desired: Vec<(String, String, String)>,
+    ) -> Result<(), HiveDbError> {
         if desired.is_empty() {
             return Ok(());
         }
@@ -908,8 +927,18 @@ impl HoneycombEngine {
             }
         }
 
-        if self.world.cities.iter().any(|city| city.id.starts_with("city-logical-")) {
-            self.world.cities.sort_by_key(|city| desired.iter().position(|(id, _, _)| id == &city.id).unwrap_or(usize::MAX));
+        if self
+            .world
+            .cities
+            .iter()
+            .any(|city| city.id.starts_with("city-logical-"))
+        {
+            self.world.cities.sort_by_key(|city| {
+                desired
+                    .iter()
+                    .position(|(id, _, _)| id == &city.id)
+                    .unwrap_or(usize::MAX)
+            });
         }
         self.recompute_intercity_layout();
         self.world.revision = self.world.revision.saturating_add(1);
@@ -1791,24 +1820,49 @@ mod tests {
     fn logical_cities_keep_identity_across_rename_order_and_restart() {
         let root = tempfile::tempdir().expect("tempdir");
         let path = root.path().join("hive.db");
-        let mut engine = HoneycombEngine::open_logical_world(HiveDatabase::open(&path).expect("db")).expect("open");
-        let initial = vec![("local".into(), "Personal".into()), ("p2".into(), "Work".into())];
+        let mut engine =
+            HoneycombEngine::open_logical_world(HiveDatabase::open(&path).expect("db"))
+                .expect("open");
+        let initial = vec![
+            ("local".into(), "Personal".into()),
+            ("p2".into(), "Work".into()),
+        ];
         engine.sync_logical_projects(&initial).expect("sync");
         engine.set_active_mode(true, false, true).expect("active");
-        engine.dispatch_relay_step_in_city("city-logical-p2", RelayStage::Analysis, "Review", None, 1000).expect("agent");
+        engine
+            .dispatch_relay_step_in_city(
+                "city-logical-p2",
+                RelayStage::Analysis,
+                "Review",
+                None,
+                1000,
+            )
+            .expect("agent");
         engine.set_active_mode(false, false, false).expect("park");
-        let changed = vec![("p2".into(), "Renamed".into()), ("local".into(), "Personal".into())];
-        engine.sync_logical_projects(&changed).expect("rename and reorder");
+        let changed = vec![
+            ("p2".into(), "Renamed".into()),
+            ("local".into(), "Personal".into()),
+        ];
+        engine
+            .sync_logical_projects(&changed)
+            .expect("rename and reorder");
         assert_eq!(engine.world().primary_city_id, "city-logical-p2");
         assert_eq!(engine.world().cities[0].project_name, "Renamed");
         assert!(engine.has_agent_in_city("city-logical-p2", "analyst", "Review"));
-        assert!(engine.world().cities.iter().all(|c| c.project_path.is_empty()));
+        assert!(engine
+            .world()
+            .cities
+            .iter()
+            .all(|c| c.project_path.is_empty()));
         let rev = engine.world().revision;
         engine.sync_logical_projects(&changed).expect("unchanged");
         assert_eq!(engine.world().revision, rev);
-        assert!(engine.sync_logical_projects(&[("p2".into(), "A".into()), ("p2".into(), "B".into())]).is_err());
+        assert!(engine
+            .sync_logical_projects(&[("p2".into(), "A".into()), ("p2".into(), "B".into())])
+            .is_err());
         drop(engine);
-        let reopened = HoneycombEngine::open_logical_world(HiveDatabase::open(&path).expect("db")).expect("reopen");
+        let reopened = HoneycombEngine::open_logical_world(HiveDatabase::open(&path).expect("db"))
+            .expect("reopen");
         assert_eq!(reopened.world().cities.len(), 2);
         assert!(reopened.has_agent_in_city("city-logical-p2", "analyst", "Review"));
         assert_eq!(reopened.world().cities[0].project_name, "Renamed");
