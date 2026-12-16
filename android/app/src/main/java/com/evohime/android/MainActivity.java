@@ -523,7 +523,7 @@ public final class MainActivity extends Activity {
     @Override public void onBackPressed(){
         if(openMenu!=ComposerMenu.NONE){closeComposerMenu();return;}
         if(currentPage==0&&chatPane.getVisibility()!=View.VISIBLE&&homeSearch!=null&&homeSearch.getVisibility()==View.VISIBLE){closeHomeSearch();return;}
-        if(currentPage!=0)selectPage(0);else if(chatPane.getVisibility()==View.VISIBLE)showHome();else super.onBackPressed();
+        if(currentPage!=0)selectPage(0);else if(chatPane.getVisibility()==View.VISIBLE)showHome();else if(EvaBackgroundService.hasWork())moveTaskToBack(true);else super.onBackPressed();
     }
     @Override protected void onSaveInstanceState(Bundle out){
         rememberDraft();super.onSaveInstanceState(out);out.putInt("page",currentPage);
@@ -1696,7 +1696,7 @@ public final class MainActivity extends Activity {
         // Reopening never carries an automatic publication grant, even in Full mode.
         ChatSendQueue.Item item=ChatSendQueue.Item.recovery(chat,turn,githubSession,project.repository,project.branch,project.githubAccountId);
         setGithubBusy(true);setChatBusy(true);
-        new Thread(()->{
+        EvaBackgroundService.execute(getApplicationContext(),()->{
             String result;
             try{
                 GithubAccount account=GithubAccount.require(this,item.githubSession);
@@ -1716,7 +1716,7 @@ public final class MainActivity extends Activity {
                     reviewGithub(item,restored,null);
                 }catch(Exception e){Toast.makeText(this,GithubPicker.error(response,"Не удалось восстановить сохранённый план."),Toast.LENGTH_LONG).show();}
             });
-        }).start();
+        });
     }
     private boolean saveChatOutcome(ChatSendQueue.Item item,String state){
         try{return "OK".equals(NativeBridge.recordChatOutcome(getFilesDir().getAbsolutePath(),item.chatId,item.turnId,state));}
@@ -1785,7 +1785,7 @@ public final class MainActivity extends Activity {
         final boolean automatic=accessMode.allowsAutomaticPublish(item.accessGrant,item.githubRepository,item.githubBranch,item.githubRepository,item.githubBranch);
         final boolean[] resumeSaved={false};
         final String projectId=catalog.projectForChat(item.chatId);
-        new Thread(()->{
+        EvaBackgroundService.execute(getApplicationContext(),()->{
             DiagnosticLog.record(DiagnosticLog.Event.CHAT_START,(item.useTools?1:0)|(item.useNetwork?2:0));
             String reply;
             try{
@@ -1865,7 +1865,7 @@ public final class MainActivity extends Activity {
                     EvaTaskNotice.post(getApplicationContext(),item.chatId,item.turnId,EvaTaskNotice.Kind.ATTENTION);
                 }
             });
-        }).start();
+        });
     }
     private void setPendingLabel(ChatSendQueue.Item item,String state){
         TextView bubble=pendingBubbles.get(item);if(bubble==null)return;
@@ -2726,7 +2726,7 @@ public final class MainActivity extends Activity {
             return;
         }
         card.post(()->{if(githubReviewCard==card)card.requestRectangleOnScreen(new android.graphics.Rect(0,0,card.getWidth(),card.getHeight()),false);});
-        new Thread(()->{
+        EvaBackgroundService.execute(getApplicationContext(),()->{
             String result;
             try{
                 if(!getPreferences(0).getBoolean("use_github_account",false))throw new IllegalStateException();
@@ -2749,7 +2749,7 @@ public final class MainActivity extends Activity {
                     finishGithubReview(GithubPicker.error(response,"GitHub: не удалось проверить изменения. Публикация отменена."));
                 }
             });
-        }).start();
+        });
     }
     private void showGithubDiff(ChatSendQueue.Item item,JSONObject plan,JSONObject data,String approved)throws JSONException{
         JSONArray files=data.getJSONArray("files");
@@ -2856,7 +2856,7 @@ public final class MainActivity extends Activity {
         EvaTaskNotice.clearChat(getApplicationContext(),item.chatId);
         githubReviewState.setText("Публикуем проверенные изменения…");
         githubReviewBody.removeAllViews();
-        new Thread(()->{
+        EvaBackgroundService.execute(getApplicationContext(),()->{
             String result;
             boolean enteredNative=false;
             try{
@@ -2892,7 +2892,7 @@ public final class MainActivity extends Activity {
                     }catch(JSONException ignored){}
                 }
             });
-        }).start();
+        });
     }
     private void finishGithubReview(String message){
         if(!githubPublishing&&githubReviewItem!=null){
@@ -3409,7 +3409,7 @@ public final class MainActivity extends Activity {
         if(busy||updateInstalling||updatePermissionPending||asset==null)return;
         busy=true;readyApk=null;progress.setVisibility(View.VISIBLE);progress.setProgress(0);updateMessage="Подготовка загрузки…";renderUpdate();
         final AndroidUpdate previousAsset=asset;final String previousNotes=updateChangeLog;
-        new Thread(()->{
+        EvaBackgroundService.execute(getApplicationContext(),()->{
             File file=null;AndroidUpdate candidate=null;Exception last=null;
             for(int attempt=0;attempt<3;attempt++){
                 try{
@@ -3460,7 +3460,7 @@ public final class MainActivity extends Activity {
                     updateMessage="Не удалось скачать обновление. Повторите попытку.";renderUpdate();
                 });
             }
-        }).start();
+        });
     }
     private void verifyApk(File file,String expectedVersion) throws Exception {
         android.content.pm.PackageManager pm=getPackageManager();

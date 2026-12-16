@@ -12,7 +12,8 @@ final class DiagnosticLog {
     enum Event {
         APP_OPEN, CORE_OK, CORE_ERROR, MODULE_OK, MODULE_ERROR, CHAT_START, CHAT_OK, CHAT_ERROR,
         MEMORY_OK, MEMORY_ERROR, UPDATE_CHECK, UPDATE_CHECK_ERROR, APK_HTTP, APK_EXPECTED_BYTES,
-        APK_CONTENT_LENGTH, APK_RECEIVED_BYTES, APK_VERIFIED, APK_ERROR, INSTALL_ERROR, JAVA_CRASH
+        APK_CONTENT_LENGTH, APK_RECEIVED_BYTES, APK_VERIFIED, APK_ERROR, INSTALL_ERROR, JAVA_CRASH,
+        BACKGROUND_START, BACKGROUND_STOP, BACKGROUND_UNAVAILABLE, BACKGROUND_TIMEOUT
     }
     private DiagnosticLog(){}
     static synchronized void initialize(Context context){
@@ -70,6 +71,10 @@ final class DiagnosticLog {
             case "CHAT_START":return "Начало задачи · флаги инструментов/сети "+value;
             case "CHAT_OK":return "Ответ сохранён";
             case "CHAT_ERROR":return "Запрос завершился ошибкой";
+            case "BACKGROUND_START":return "Фоновая служба запущена · задач "+value;
+            case "BACKGROUND_STOP":return "Фоновая служба остановлена · задач "+value;
+            case "BACKGROUND_UNAVAILABLE":return "Фоновая защита недоступна · код "+value;
+            case "BACKGROUND_TIMEOUT":return "Лимит фоновой службы Android · задач "+value;
             case "provider_request":return "Запрос к модели №"+(value+1);
             case "provider_response":return "Ответ модели · инструментов "+value;
             case "provider_api":return "Ошибка API провайдера · "+(value==0?"HTTP-статус неизвестен":"HTTP "+value);
