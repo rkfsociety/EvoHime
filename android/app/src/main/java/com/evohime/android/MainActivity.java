@@ -139,6 +139,8 @@ public final class MainActivity extends Activity {
     private ChatSendQueue.Item assistantVoiceTurn;
     private android.speech.tts.TextToSpeech assistantTts;
     private boolean assistantTtsReady;
+    private boolean voiceSpeaking;
+    private String activeSpeechId="";
     private String pendingSpokenReply="";
     private static final int ASSISTANT_MIC_REQUEST=7341;
     private static final String REPO = "https://github.com/rkfsociety/EvoHime/releases/download/";
@@ -423,16 +425,47 @@ public final class MainActivity extends Activity {
                             Toast.makeText(this,"Синтез речи недоступен. Ответ доступен в чате.",Toast.LENGTH_LONG).show();
                             return;
                         }
+                        if(assistantTts!=null){
+                            assistantTts.setOnUtteranceProgressListener(new android.speech.tts.UtteranceProgressListener(){
+                                @Override public void onStart(String id){speechProgress(id,true);}
+                                @Override public void onDone(String id){speechProgress(id,false);}
+                                @Override public void onError(String id){speechProgress(id,false);}
+                                @Override public void onStop(String id,boolean interrupted){speechProgress(id,false);}
+                            });
+                        }
                         if(assistantTts!=null&&!pendingSpokenReply.isEmpty()){
-                            assistantTts.speak(pendingSpokenReply,android.speech.tts.TextToSpeech.QUEUE_FLUSH,null,"eva-assistant-reply");
-                            pendingSpokenReply="";
+                            playPendingSpeech();
                         }
                     }));
             }catch(RuntimeException e){pendingSpokenReply="";}
         }else if(assistantTtsReady){
-            assistantTts.speak(pendingSpokenReply,android.speech.tts.TextToSpeech.QUEUE_FLUSH,null,"eva-assistant-reply");
-            pendingSpokenReply="";
+            playPendingSpeech();
         }
+    }
+    private void playPendingSpeech(){
+        String text=pendingSpokenReply;pendingSpokenReply="";
+        if(text.isEmpty()||assistantTts==null)return;
+        activeSpeechId=java.util.UUID.randomUUID().toString();
+        voiceSpeaking=false;
+        try{
+            if(assistantTts.speak(text,android.speech.tts.TextToSpeech.QUEUE_FLUSH,null,activeSpeechId)!=android.speech.tts.TextToSpeech.SUCCESS)activeSpeechId="";
+        }catch(RuntimeException e){activeSpeechId="";}
+        refreshEvaNavigation();
+    }
+    private void speechProgress(String id,boolean speaking){
+        runOnUiThread(()->{
+            if(isDestroyed()||!activeSpeechId.equals(id))return;
+            voiceSpeaking=speaking;
+            if(!speaking)activeSpeechId="";
+            refreshEvaNavigation();
+        });
+    }
+    private void refreshEvaNavigation(){
+        if(tabs.isEmpty()||tabs.get(0)==null)return;
+        TextView eva=tabs.get(0);
+        int color=voiceSpeaking?0xff80dfb4:!sendQueue.isEmpty()&&!sendQueue.isPaused()&&!githubReview?0xffb7aaff:0;
+        eva.setBackground(color==0?primaryNavigation(currentPage==0):gradient(new int[]{0xff294c63,0xff303950},color,17));
+        eva.setContentDescription(voiceSpeaking?"Ева, озвучивает ответ":color!=0?"Ева, обрабатывает запрос":"Ева");
     }
     private final class NavIcon extends android.graphics.drawable.Drawable {
         private final int kind;
@@ -1247,7 +1280,7 @@ public final class MainActivity extends Activity {
         chatTitle.setText(catalog.chatName());
         if(hiveProjects!=null)hiveProjects.setText("Локальные проекты: "+catalog.projects().size());
     }
-    private void setChatBusy(boolean value){chatBusy=value;updateHomeAvailability();updateSendAvailability();renderUpdate();}
+    private void setChatBusy(boolean value){chatBusy=value;updateHomeAvailability();updateSendAvailability();renderUpdate();refreshEvaNavigation();}
     private void updateSendAvailability(){
         if(send==null||composer==null)return;
         send.setEnabled(!updateInstalling&&historyReady&&tlsVerifierReady&&!githubReview&&!githubAccountBusy&&!sendQueue.isFull()&&!composer.getText().toString().trim().isEmpty());
@@ -2130,7 +2163,7 @@ public final class MainActivity extends Activity {
         LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(user?-2:-1,-2);lp.gravity=user?android.view.Gravity.END:android.view.Gravity.START;
         lp.topMargin=dp(user?16:10);lp.leftMargin=user?dp(34):0;lp.rightMargin=user?0:dp(2);parent.addView(bubble,index,lp);return bubble;
     }
-    private void selectPage(int index){if(githubReview&&index!=0)return;boolean returningToChat=currentPage!=0&&index==0;if(currentPage==0&&index!=0&&chatPane.getVisibility()==View.VISIBLE){rememberDraft();deactivateChatInput();}currentPage=Math.max(0,Math.min(index,screens.size()-1));for(int i=0;i<screens.size();i++){screens.get(i).setVisibility(i==currentPage?View.VISIBLE:View.GONE);tabs.get(i).setTextColor(i==currentPage?0xffecf4ff:0xffa5b4cf);tabs.get(i).setSelected(i==currentPage);tabs.get(i).setBackground(MobileNavigation.isPrimary(i)?primaryNavigation(i==currentPage):i==currentPage?rounded(0x302d4766,0x405e799f,CONTROL_RADIUS):null);}if(returningToChat)deactivateChatInput();updateChatChrome();if(currentPage==3&&!memoryLoaded&&memoryRefresh!=null)refreshMemory();}
+    private void selectPage(int index){if(githubReview&&index!=0)return;boolean returningToChat=currentPage!=0&&index==0;if(currentPage==0&&index!=0&&chatPane.getVisibility()==View.VISIBLE){rememberDraft();deactivateChatInput();}currentPage=Math.max(0,Math.min(index,screens.size()-1));for(int i=0;i<screens.size();i++){screens.get(i).setVisibility(i==currentPage?View.VISIBLE:View.GONE);tabs.get(i).setTextColor(i==currentPage?0xffecf4ff:0xffa5b4cf);tabs.get(i).setSelected(i==currentPage);tabs.get(i).setBackground(MobileNavigation.isPrimary(i)?primaryNavigation(i==currentPage):i==currentPage?rounded(0x302d4766,0x405e799f,CONTROL_RADIUS):null);}if(returningToChat)deactivateChatInput();refreshEvaNavigation();updateChatChrome();if(currentPage==3&&!memoryLoaded&&memoryRefresh!=null)refreshMemory();}
     @Override protected void onResume(){
         super.onResume();
         refreshAssistantStatus();
@@ -2195,6 +2228,12 @@ public final class MainActivity extends Activity {
                 JSONObject city=cities.getJSONObject(i);
                 String name=city.optString("name");if(name.isEmpty())name=city.optBoolean("primary")?"Главный город":"Город";
                 LinearLayout card=section(hiveRows,name,1);
+                if(city.optBoolean("primary")){
+                    HiveCityDiagram diagram=new HiveCityDiagram(this,city.getInt("agents"),city.getInt("sectors"),city.getInt("modules"),data.optBoolean("dispatch_enabled")&&!data.optBoolean("paused")&&city.optBoolean("queen_working"));
+                    card.addView(diagram,new LinearLayout.LayoutParams(-1,dp(180)));
+                    TextView caption=label("Ева · схема главного города",12,0xffb0bfd8);
+                    caption.setGravity(Gravity.CENTER);card.addView(caption);
+                }
                 LinearLayout metrics=new LinearLayout(this);
                 addHiveMetric(metrics,"Секторы",city.getInt("sectors"));
                 addHiveMetric(metrics,"Модули",city.getInt("modules"));
@@ -2211,8 +2250,12 @@ public final class MainActivity extends Activity {
             for(int i=0;i<agents.length();i++){
                 JSONObject agent=agents.getJSONObject(i);boolean active=agent.optBoolean("busy");
                 LinearLayout card=section(agentRows,agent.getString("name"),2);
+                TextView name=(TextView)card.getChildAt(0);
+                name.setTextColor(HiveDiagramModel.agentColor(agent.optString("city"),agent.optString("sector"),agent.getString("name")));
                 card.addView(label(agent.optString("role")+" · "+agent.optString("city")+" · "+agent.optString("sector"),12,0xffa5b4cf));
-                card.addView(label(active?"● Занят":"○ Свободен",13,active?0xff80dfb4:0xffa5b4cf));styleSection(card);
+                TextView agentStatus=label(active?"● Занят":"○ Свободен",13,active?0xff80dfb4:0xffa5b4cf);
+                agentStatus.setPadding(dp(8),dp(5),dp(8),dp(5));agentStatus.setBackground(compactGlass());
+                card.addView(agentStatus);styleSection(card);
             }
             if(agentCount>agents.length())agentRows.addView(label("Показано "+agents.length()+" из "+agentCount,12,0xffa5b4cf));
         }catch(JSONException|RuntimeException e){
@@ -2524,6 +2567,7 @@ public final class MainActivity extends Activity {
     @Override protected void onDestroy(){
         if(githubLogin!=null){githubLogin.cancel();githubLogin=null;}
         dismissGithubLoginDialog();
+        activeSpeechId="";voiceSpeaking=false;
         if(assistantTts!=null){assistantTts.stop();assistantTts.shutdown();assistantTts=null;}
         super.onDestroy();
     }
