@@ -45,6 +45,7 @@ public final class MainActivity extends Activity {
     private TextView projectTitle, chatTitle, hiveProjects;
     private LinearLayout messages;
     private ScrollView messageScroll;
+    private Button jumpToLatest;
     private EditText composer;
     // One geometry scale for the glass shell and its interactive surfaces.
     private static final int PANEL_RADIUS=18, CONTROL_RADIUS=14, ROW_RADIUS=12;
@@ -667,7 +668,7 @@ public final class MainActivity extends Activity {
         homeRecent=vertical();homeRecent.setPadding(0,dp(12),0,0);home.addView(homeRecent);
         chatPane=vertical();chatPane.setFocusableInTouchMode(true);chatPane.setDescendantFocusability(android.view.ViewGroup.FOCUS_BEFORE_DESCENDANTS);chatPane.setVisibility(View.GONE);
         page.addView(chatPane,new LinearLayout.LayoutParams(-1,-1));
-        LinearLayout chatHeader=new LinearLayout(this);chatHeader.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        LinearLayout chatHeader=new LinearLayout(this);chatHeader.setGravity(android.view.Gravity.CENTER_VERTICAL);chatHeader.setPadding(dp(4),dp(3),dp(4),dp(3));chatHeader.setBackground(compactGlass());
         Button back=iconAction("‹","К проектам и чатам");chatHeader.addView(back,new LinearLayout.LayoutParams(dp(TOUCH_SIZE),dp(TOUCH_SIZE)));
         LinearLayout titles=vertical();titles.setPadding(dp(SPACE),0,dp(SPACE),0);projectTitle=label("",12,0xffa5b4cf);
         projectTitle.setSingleLine(true);projectTitle.setEllipsize(android.text.TextUtils.TruncateAt.END);titles.addView(projectTitle);
@@ -686,12 +687,21 @@ public final class MainActivity extends Activity {
             });
             menu.show();
         });
-        chatPane.addView(chatHeader);
+        LinearLayout.LayoutParams headerParams=new LinearLayout.LayoutParams(-1,-2);headerParams.bottomMargin=dp(4);chatPane.addView(chatHeader,headerParams);
         back.setOnClickListener(v->{if(openMenu!=ComposerMenu.NONE){closeComposerMenu();return;}showHome();});
         chatBody=new FrameLayout(this);
         chatPane.addView(chatBody,new LinearLayout.LayoutParams(-1,0,1));
         messageScroll=new ScrollView(this);messageScroll.setFillViewport(true);messageScroll.setVerticalScrollBarEnabled(false);messages=vertical();messages.setPadding(dp(4),dp(8),dp(4),dp(12));messageScroll.addView(messages);
         chatBody.addView(messageScroll,new FrameLayout.LayoutParams(-1,-1));
+        jumpToLatest=iconAction("↓","К последнему сообщению");
+        jumpToLatest.setBackground(new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x33ffffff),accent(),null));
+        jumpToLatest.setElevation(dp(3));jumpToLatest.setVisibility(View.GONE);
+        FrameLayout.LayoutParams jumpParams=new FrameLayout.LayoutParams(dp(TOUCH_SIZE),dp(TOUCH_SIZE),Gravity.BOTTOM|Gravity.END);
+        jumpParams.bottomMargin=dp(8);jumpParams.setMarginEnd(dp(8));chatBody.addView(jumpToLatest,jumpParams);
+        jumpToLatest.setOnClickListener(v->scrollToLatest());
+        messageScroll.setOnScrollChangeListener((v,x,y,oldX,oldY)->refreshJumpToLatest());
+        messageScroll.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->refreshJumpToLatest());
+        messages.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->refreshJumpToLatest());
         composerMenuPanel=vertical();composerMenuPanel.setPadding(dp(SPACE),dp(SMALL_SPACE),dp(SPACE),dp(SPACE));
         composerMenuPanel.setBackground(gradient(new int[]{0xff1d2b40,0xff172236,0xff22243b},0x90657ca5,PANEL_RADIUS));
         composerMenuPanel.setClipToOutline(true);
@@ -708,7 +718,7 @@ public final class MainActivity extends Activity {
         queueActions.addView(retryQueue,new LinearLayout.LayoutParams(0,-2,1));
         cancelQueue=action("Отменить очередь");cancelQueue.setVisibility(View.GONE);
         queueActions.addView(cancelQueue,new LinearLayout.LayoutParams(0,-2,1));cancelQueue.setOnClickListener(v->confirmCancelQueue());chatPane.addView(queueStatusRow);
-        LinearLayout composerPanel=vertical();composerPanel.setPadding(dp(SPACE),dp(SPACE),dp(SPACE),dp(SPACE));composerPanel.setBackground(glass());
+        LinearLayout composerPanel=vertical();composerPanel.setPadding(dp(SPACE),dp(6),dp(SPACE),dp(SPACE));composerPanel.setBackground(gradient(new int[]{0xf024364b,0xf018273a},0x506fa8c2,22));
         LinearLayout options=new LinearLayout(this);options.setGravity(android.view.Gravity.CENTER_VERTICAL);
         composerProvider=composerOption(options,1.05f);composerModel=composerOption(options,1.90f);composerEffort=composerOption(options,1.10f);
         composerProvider.setOnClickListener(v->chooseComposerProvider());
@@ -848,7 +858,7 @@ public final class MainActivity extends Activity {
         modelSearch=null;modelMenuList=null;modelMenuStatus=null;modelMenuRefresh=null;composerMenuHeader=null;
         visibleMenuModels=Collections.emptyList();modelTierChips.clear();
         messageScroll.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
-        refreshComposerOptions();
+        refreshJumpToLatest();refreshComposerOptions();
     }
     private void resizeComposerMenu(){
         if(openMenu==ComposerMenu.NONE||chatBody==null||chatBody.getHeight()<=0)return;
@@ -892,6 +902,7 @@ public final class MainActivity extends Activity {
         composerMenuPanel.addView(header,new LinearLayout.LayoutParams(-1,-2));
         composerMenuPanel.setVisibility(View.VISIBLE);composerMenuPanel.requestFocus();
         messageScroll.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        refreshJumpToLatest();
         composerMenuPanel.post(()->resizeComposerMenu());refreshComposerOptions();return true;
     }
     private LinearLayout menuScroll(){
@@ -1133,7 +1144,7 @@ public final class MainActivity extends Activity {
         for(String id:recentHomeIds()){
             for(ChatCatalog.Item project:catalog.projects())for(ChatCatalog.Item chat:catalog.chats(project.id)){
                 if(!id.equals(chat.id))continue;
-                if(shown==0)homeRecent.addView(heading("Недавние чаты",13));
+                if(shown==0){TextView recentHeading=heading("Недавние чаты",15);recentHeading.setPadding(dp(4),0,0,dp(4));homeRecent.addView(recentHeading);}
                 addChatRow(homeRecent,project,chat,true);shown++;
             }
             if(shown>=5)break;
@@ -1167,7 +1178,12 @@ public final class MainActivity extends Activity {
         if(recent){
             long at=getPreferences(0).getLong("home_recent_at_"+chat.id,0);
             String time=at>0?" · "+android.text.format.DateUtils.getRelativeTimeSpanString(at,System.currentTimeMillis(),android.text.format.DateUtils.MINUTE_IN_MILLIS):"";
-            open.setText(displayName+draftLabel+"\n"+project.name+time);
+            String title=displayName+draftLabel;
+            android.text.SpannableString recentText=new android.text.SpannableString(title+"\n"+project.name+time);
+            int start=title.length()+1;
+            recentText.setSpan(new android.text.style.RelativeSizeSpan(.83f),start,recentText.length(),android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            recentText.setSpan(new android.text.style.ForegroundColorSpan(0xffa5b4cf),start,recentText.length(),android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            open.setText(recentText);
         }
         NavIcon chatIcon=new NavIcon(6);chatIcon.setBounds(0,0,dp(18),dp(18));open.setCompoundDrawables(chatIcon,null,null,null);open.setCompoundDrawablePadding(dp(6));
         open.setMaxLines(2);open.setEllipsize(android.text.TextUtils.TruncateAt.END);
@@ -1177,7 +1193,8 @@ public final class MainActivity extends Activity {
         row.addView(open,new LinearLayout.LayoutParams(0,-2,1));homeActions.add(open);
         if(current&&homeCurrentChatOpen==null)homeCurrentChatOpen=open;
         Button menu=homeIcon("⋯","Действия с чатом "+displayName);
-        row.addView(menu,new LinearLayout.LayoutParams(dp(TOUCH_SIZE),dp(TOUCH_SIZE)));homeActions.add(menu);card.addView(row);
+        row.addView(menu,new LinearLayout.LayoutParams(dp(TOUCH_SIZE),dp(TOUCH_SIZE)));homeActions.add(menu);
+        if(recent){row.setBackground(compactGlass());row.setPadding(dp(6),dp(2),dp(2),dp(2));LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.topMargin=dp(4);card.addView(row,lp);}else card.addView(row);
         if(current&&!recent){homeCurrentChatStatus=label("",11,0xff80dfb4);homeCurrentChatStatus.setPadding(dp(28),0,dp(4),dp(4));homeCurrentChatStatus.setVisibility(View.GONE);card.addView(homeCurrentChatStatus);}
         menu.setOnClickListener(v->showChatMenu(menu,chat));
         open.setOnLongClickListener(v->{showChatMenu(open,chat);return true;});
@@ -1285,7 +1302,15 @@ public final class MainActivity extends Activity {
         if(send==null||composer==null)return;
         send.setEnabled(!updateInstalling&&historyReady&&tlsVerifierReady&&!githubReview&&!githubAccountBusy&&!sendQueue.isFull()&&!composer.getText().toString().trim().isEmpty());
     }
-    private void scrollToLatest(){messageScroll.post(()->messageScroll.scrollTo(0,Math.max(0,messages.getHeight()-messageScroll.getHeight())));}
+    private void scrollToLatest(){
+        messageScroll.post(()->{messageScroll.scrollTo(0,Math.max(0,messages.getHeight()-messageScroll.getHeight()));refreshJumpToLatest();});
+    }
+    private void refreshJumpToLatest(){
+        if(jumpToLatest==null||messageScroll==null||messages==null)return;
+        int remaining=Math.max(0,messages.getHeight()-messageScroll.getHeight()-messageScroll.getScrollY());
+        boolean visible=ChatSurfacePresentation.showJump(openMenu!=ComposerMenu.NONE,remaining,dp(64));
+        jumpToLatest.setVisibility(visible?View.VISIBLE:View.GONE);
+    }
     private void askName(String title,java.util.function.Consumer<String> save){askName(title,"","Создать",save);}
     private void askName(String title,String initial,String positive,java.util.function.Consumer<String> save){
         EditText name=new EditText(this);name.setSingleLine(true);name.setHint("Название");name.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(80)});
@@ -1338,7 +1363,10 @@ public final class MainActivity extends Activity {
                     renderRecoveredDrafts(id,recovered);
                     if(messages.getChildCount()==0){
                         emptyChat=label("Начните новый разговор с Евой",15,0xffa5b4cf);
-                        emptyChat.setGravity(android.view.Gravity.CENTER);emptyChat.setPadding(0,dp(32),0,dp(20));messages.addView(emptyChat);
+                        emptyChat.setGravity(android.view.Gravity.CENTER);emptyChat.setPadding(dp(12),dp(32),dp(12),dp(20));
+                        android.graphics.drawable.Drawable emblem=getDrawable(R.drawable.icon_foreground);
+                        if(emblem!=null){emblem.setBounds(0,0,dp(64),dp(64));emptyChat.setCompoundDrawables(null,emblem,null,null);emptyChat.setCompoundDrawablePadding(dp(12));}
+                        messages.addView(emptyChat);
                     }
                     historyReady=true;chatStatus.setText(tlsVerifierReady?"":tlsVerifierError);chatStatus.setVisibility(chatStatus.length()==0?View.GONE:View.VISIBLE);setChatBusy(false);scrollToLatest();
                     if(!pendingAssistantPrompt.isEmpty()){
@@ -2157,8 +2185,8 @@ public final class MainActivity extends Activity {
             }
             @Override public void onDestroyActionMode(android.view.ActionMode mode){}
         });
-        bubble.setLineSpacing(dp(3),1.12f);bubble.setPadding(dp(user?14:6),dp(user?12:8),dp(user?14:6),dp(user?12:8));
-        if(user)bubble.setBackground(gradient(new int[]{0xff294761,0xff383859},0x88748bb1,20));
+        bubble.setLineSpacing(dp(3),1.16f);bubble.setPadding(dp(user?14:6),dp(user?12:10),dp(user?14:6),dp(user?12:10));
+        if(user)bubble.setBackground(gradient(new int[]{0xff294b63,0xff303c54},0x50748bb1,20));
         else bubble.setBackground(null);
         LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(user?-2:-1,-2);lp.gravity=user?android.view.Gravity.END:android.view.Gravity.START;
         lp.topMargin=dp(user?16:10);lp.leftMargin=user?dp(34):0;lp.rightMargin=user?0:dp(2);parent.addView(bubble,index,lp);return bubble;
