@@ -493,6 +493,10 @@ public final class MainActivity extends Activity {
             else if(kind==9){c.drawArc(4,4,20,20,35,285,false,p);c.drawLine(20,3,20,10,p);c.drawLine(20,10,14,10,p);}
             else if(kind==11){c.drawRoundRect(9,3,15,14,3,3,p);c.drawArc(6,5,18,19,0,180,false,p);c.drawLine(12,19,12,22,p);c.drawLine(9,22,15,22,p);}
             else if(kind==12){c.drawCircle(6,5,2,p);c.drawCircle(6,19,2,p);c.drawCircle(18,5,2,p);c.drawLine(6,7,6,17,p);c.drawLine(18,7,18,9,p);c.drawArc(6,3,18,15,0,90,false,p);}
+            else if(kind==13){c.drawCircle(10,10,6,p);c.drawLine(14.5f,14.5f,21,21,p);}
+            else if(kind==14){c.drawCircle(5,12,2,p);c.drawCircle(19,5,2,p);c.drawCircle(19,19,2,p);c.drawLine(7,11,17,6,p);c.drawLine(7,13,17,18,p);}
+            else if(kind==15){c.drawRoundRect(3,8,21,20,2,2,p);c.drawRoundRect(8,3,16,8,1,1,p);c.drawLine(3,13,21,13,p);c.drawLine(10,13,14,13,p);}
+            else if(kind==16){c.drawRoundRect(3,3,10,10,1,1,p);c.drawRoundRect(14,14,21,21,1,1,p);c.drawLine(10,6.5f,17.5f,6.5f,p);c.drawLine(17.5f,6.5f,17.5f,14,p);}
             else if(kind==10){android.graphics.Path h=new android.graphics.Path();h.moveTo(2,12);h.lineTo(7,12);h.lineTo(10,5);h.lineTo(14,19);h.lineTo(17,12);h.lineTo(22,12);c.drawPath(h,p);}
             else {c.drawCircle(12,12,7,p);c.drawCircle(12,12,3,p);for(int i=0;i<8;i++){double a=i*Math.PI/4;c.drawLine(12+7*(float)Math.cos(a),12+7*(float)Math.sin(a),12+10*(float)Math.cos(a),12+10*(float)Math.sin(a),p);}}
             c.restore();
@@ -587,8 +591,8 @@ public final class MainActivity extends Activity {
         GradientDrawable d=new GradientDrawable(GradientDrawable.Orientation.TL_BR,colors);
         d.setCornerRadius(dp(radius));d.setStroke(dp(1),stroke);return d;
     }
-    private GradientDrawable glass(){return gradient(new int[]{0xd926374c,0xd91b293c,0xd920293e},0x325f7c9f,PANEL_RADIUS);}
-    private GradientDrawable compactGlass(){return gradient(new int[]{0xd91d2e40,0xd9172334,0xd91b273b},0x285f7c9f,16);}
+    private GradientDrawable glass(){return gradient(new int[]{0xe0304359,0xc91b293c,0xe022293e},0x526d8bad,PANEL_RADIUS);}
+    private GradientDrawable compactGlass(){return gradient(new int[]{0xc5283c50,0xe0162435,0xd91b273b},0x386d8bad,16);}
     private GradientDrawable accent(){return gradient(new int[]{0xff32647b,0xff354b6d,0xff49416d},0x908ed5ef,CONTROL_RADIUS);}
     private GradientDrawable primaryNavigation(boolean selected){return selected?gradient(new int[]{0xff315f76,0xff304562},0xa08bd5e9,17):null;}
     private final class AuroraBackground extends android.graphics.drawable.Drawable {
@@ -1126,6 +1130,9 @@ public final class MainActivity extends Activity {
             if(!expanded)continue;
             LinearLayout children=vertical();children.setPadding(dp(20),0,0,0);homeProjects.addView(children);
             for(ChatCatalog.Item chat:active)addChatRow(children,project,chat,false);
+            if(!searching&&SettingsPresentation.showEmptyProject(active.size(),archived.size())){
+                TextView hint=label("Нет чатов · нажмите +, чтобы начать",12,0xffa5b4cf);hint.setPadding(dp(16),dp(2),dp(8),dp(10));children.addView(hint);
+            }
             if(!archived.isEmpty()){
                 boolean archiveOpen=searching||expandedArchives.contains(project.id);
                 Button archive=action((archiveOpen?"⌄  ":"›  ")+"Архив ("+archived.size()+")");styleHomeRow(archive,false);archive.setTextSize(12);archive.setGravity(android.view.Gravity.CENTER_VERTICAL|android.view.Gravity.START);
@@ -1980,6 +1987,10 @@ public final class MainActivity extends Activity {
         LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.topMargin=dp(8);parent.addView(card,lp);
         TextView title=heading(name,16);title.setGravity(android.view.Gravity.CENTER_VERTICAL);title.setCompoundDrawablesWithIntrinsicBounds(new NavIcon(icon),null,null,null);title.setCompoundDrawablePadding(dp(10));card.addView(title);return card;
     }
+    private void setSectionChevron(TextView title,boolean open){
+        android.graphics.drawable.Drawable[] existing=title.getCompoundDrawablesRelative();
+        title.setCompoundDrawablesRelative(existing[0],existing[1],new MenuChevron(open),existing[3]);
+    }
     // Collapse only the presentation, retaining the existing controls, listeners and consent state.
     private void foldSection(LinearLayout card,boolean initiallyOpen){
         foldSection(card,initiallyOpen,()->"",refresh->{});
@@ -1995,7 +2006,8 @@ public final class MainActivity extends Activity {
         Runnable update=()->{
             boolean open=body.getVisibility()==View.VISIBLE;
             String detail=open?"":summary.get();
-            String heading=name+(open?"  ▴":"  ▾");
+            String heading=name;
+            setSectionChevron(title,open);
             android.text.SpannableString text=new android.text.SpannableString(detail.isEmpty()?heading:heading+"\n"+detail);
             if(!detail.isEmpty()){
                 int start=heading.length()+1;
@@ -2339,7 +2351,9 @@ public final class MainActivity extends Activity {
         LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,-1,1f);
         if(last.getChildCount()>0)lp.setMarginStart(dp(5));
         last.addView(tile,lp);
-        TextView name=heading(SettingsPresentation.moduleTitle(title),14);name.setBreakStrategy(android.graphics.text.LineBreaker.BREAK_STRATEGY_SIMPLE);tile.addView(name);
+        TextView name=heading(SettingsPresentation.moduleTitle(title),14);name.setBreakStrategy(android.graphics.text.LineBreaker.BREAK_STRATEGY_SIMPLE);
+        NavIcon moduleIcon=new NavIcon(SettingsPresentation.moduleIcon(title));moduleIcon.setBounds(0,0,dp(16),dp(16));
+        name.setCompoundDrawablesRelative(moduleIcon,null,null,null);name.setCompoundDrawablePadding(dp(6));tile.addView(name);
         if(!SettingsPresentation.moduleTitle(title).equals(title))tile.addView(label(title,11,0xffa5b4cf));
         TextView detail=label(value,12,ready?0xff80dfb4:0xffa5b4cf);detail.setPadding(0,dp(4),0,0);tile.addView(detail);
     }
@@ -3081,11 +3095,12 @@ public final class MainActivity extends Activity {
         boolean current=UpdatePresentation.isCurrent(available,updateMessage);
         boolean error=updateMessage.startsWith("Не удалось");
         String suffix=updateInstalling?" · установка":UpdatePresentation.summary(BuildConfig.VERSION_NAME,available?asset.version:null,updateMessage);
-        String titleText="Обновления"+suffix+(updateBody.getVisibility()==View.VISIBLE?"  ▴":"  ▾");
+        String titleText="Обновления"+suffix;
+        setSectionChevron(updateTitle,updateBody.getVisibility()==View.VISIBLE);
         android.text.SpannableString colored=new android.text.SpannableString(titleText);
         if(current||available||error){
             int start=titleText.indexOf(" · ")+3;
-            colored.setSpan(new android.text.style.ForegroundColorSpan(current?0xff80dfb4:error?0xffffba85:0xff91d8ee),start,titleText.length()-3,android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            colored.setSpan(new android.text.style.ForegroundColorSpan(current?0xff80dfb4:error?0xffffba85:0xff91d8ee),start,titleText.length(),android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         }
         updateTitle.setText(colored);
         updateTitle.setContentDescription("Обновления"+suffix+(updateBody.getVisibility()==View.VISIBLE?", свернуть":", раскрыть"));

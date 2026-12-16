@@ -17,6 +17,16 @@ public class SettingsPresentationTest {
         assertEquals("Рабочие процессы",SettingsPresentation.moduleTitle("workflow-engine"));
         assertEquals("future-module",SettingsPresentation.moduleTitle("future-module"));
     }
+    @Test public void emptyProjectDoesNotHideArchivedChats(){
+        assertTrue(SettingsPresentation.showEmptyProject(0,0));
+        assertFalse(SettingsPresentation.showEmptyProject(1,0));
+        assertFalse(SettingsPresentation.showEmptyProject(0,1));
+    }
+    @Test public void moduleIconsHaveStableFallback(){
+        assertEquals(11,SettingsPresentation.moduleIcon("media-voice"));
+        assertEquals(14,SettingsPresentation.moduleIcon("model-router"));
+        assertEquals(3,SettingsPresentation.moduleIcon("unknown-module"));
+    }
     @Test public void tilesRespectScreenWidthAndLargeText(){
         assertEquals(1,SettingsPresentation.moduleColumns(320,1f));
         assertEquals(2,SettingsPresentation.moduleColumns(360,1f));

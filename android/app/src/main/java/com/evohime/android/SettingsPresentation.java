@@ -19,6 +19,21 @@ final class SettingsPresentation {
             default:return id;
         }
     }
+    static boolean showEmptyProject(int active,int archived){return active==0&&archived==0;}
+    static int moduleIcon(String id){
+        switch(id){
+            case "Ядро":return 8;
+            case "SQLite":case "Память":return 7;
+            case "Шлюз моделей":case "model-router":return 14;
+            case "media-voice":return 11;
+            case "model-adapters":return 3;
+            case "rag-memory":case "research":return 13;
+            case "tools-workspace":return 15;
+            case "workflow-engine":return 16;
+            case "Улей":return 1;
+            default:return 3;
+        }
+    }
     static int moduleColumns(int screenWidthDp,float fontScale){
         return screenWidthDp>=360&&fontScale<=1.15f?2:1;
     }
