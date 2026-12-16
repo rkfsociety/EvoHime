@@ -10,11 +10,44 @@ pub struct CoreVersion;
 #[derive(Clone)]
 pub struct EventSink {
     sender: tokio::sync::mpsc::Sender<crate::CoreEvent>,
+    activity: Option<tokio::sync::watch::Sender<(std::time::Instant, &'static str)>>,
 }
 
 impl EventSink {
     pub(crate) fn new(sender: tokio::sync::mpsc::Sender<crate::CoreEvent>) -> Self {
-        Self { sender }
+        Self {
+            sender,
+            activity: None,
+        }
+    }
+
+    pub(crate) fn with_activity(
+        &self,
+    ) -> (
+        Self,
+        tokio::sync::watch::Receiver<(std::time::Instant, &'static str)>,
+    ) {
+        let (activity, receiver) = tokio::sync::watch::channel((std::time::Instant::now(), "start"));
+        (
+            Self {
+                sender: self.sender.clone(),
+                activity: Some(activity),
+            },
+            receiver,
+        )
+    }
+
+    fn note_activity(&self, event: &crate::CoreEvent) {
+        if let Some(activity) = &self.activity {
+            let kind = match event {
+                crate::CoreEvent::ApprovalRequired { .. }
+                | crate::CoreEvent::PendingRoutingApproval { .. } => "approval_required",
+                crate::CoreEvent::ToolStarted { .. } => "tool_started",
+                crate::CoreEvent::ToolOutput { .. } => "tool_output",
+                _ => "event",
+            };
+            activity.send_replace((std::time::Instant::now(), kind));
+        }
     }
 
     /// Queues an event for a required Core consumer, applying bounded backpressure.
@@ -26,6 +59,7 @@ impl EventSink {
     ///
     /// Returns an error when the Core event queue has been closed.
     pub async fn send(&self, event: crate::CoreEvent) -> Result<(), &'static str> {
+        self.note_activity(&event);
         let queued_at = std::time::Instant::now();
         let result = self
             .sender
@@ -40,6 +74,7 @@ impl EventSink {
     }
 
     pub(crate) fn blocking_send(&self, event: crate::CoreEvent) -> Result<(), &'static str> {
+        self.note_activity(&event);
         self.sender
             .blocking_send(event)
             .map_err(|_| "core event queue is closed")

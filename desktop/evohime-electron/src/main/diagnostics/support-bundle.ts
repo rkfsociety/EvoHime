@@ -22,6 +22,7 @@ const MAX_LOG_BYTES = 64 * 1024
 
 const EXTERNAL_OR_USER_ERROR_CODES = new Set([
   'permission_denied',
+  'hive_project_busy',
   'cancelled',
   'timeout',
   'client_blocked',

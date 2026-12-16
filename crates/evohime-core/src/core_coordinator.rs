@@ -47,6 +47,7 @@ pub(crate) struct CoordinatorState {
 
 struct ActiveTask {
     cancellation: CancellationToken,
+    hive_project_id: Option<String>,
 }
 
 #[cfg(test)]
@@ -61,6 +62,7 @@ impl TaskCoordinator {
             task_id.to_owned(),
             ActiveTask {
                 cancellation: CancellationToken::new(),
+                hive_project_id: None,
             },
         );
     }

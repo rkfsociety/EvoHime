@@ -1406,6 +1406,8 @@ interface HiveLogEntry {
   readonly sequenceId?: number
   readonly sessionEpoch?: number
   readonly diagnostics?: string
+  readonly origin?: 'conversation' | 'core'
+  readonly timestampSource?: 'recorded' | 'observed' | 'unknown'
 }
 
 function localizedHiveLogDescription(entry: HiveLogEntry): string {
@@ -1453,6 +1455,7 @@ const HIVE_LOG_LABELS: Record<string, string> = {
   'task.completed': 'Задача завершена',
   'task.failed': 'Задача остановлена с ошибкой',
   'task.stopped': 'Задача остановлена',
+  'hive.task.watchdog': 'Долго нет новых событий выполнения',
   'approval.required': 'Требуется подтверждение действия',
   'tool.started': 'Инструмент запущен',
   'tool.output': 'Инструмент вернул вывод',
@@ -1854,8 +1857,11 @@ function hiveLogEntries(
         eventType: event.eventType,
         timestampMs: hiveEventTimestampMs(event, observedAtMs),
         sequenceId: event.sequenceId,
-        sessionEpoch: event.sessionEpoch ?? 0,
-        diagnostics: formatHiveLogDiagnostics(event)
+        ...(event.sessionEpoch !== undefined ? { sessionEpoch: event.sessionEpoch } : {}),
+        diagnostics: formatHiveLogDiagnostics(event),
+        origin: event.coreInstanceId === 'hive-conversation-projection' ? 'conversation' : 'core',
+        timestampSource: event.timestampMs !== undefined ? 'recorded'
+          : hiveEventTimestampMs(event, observedAtMs) !== undefined ? 'observed' : 'unknown'
       }
     })
 }
@@ -1980,7 +1986,8 @@ export function formatHiveLogDiagnostics(event: CoreEvent): string {
   for (const key of ['error_code', 'error_source', 'source', 'operation', 'operation_name',
     'tool_name', 'failure_kind', 'reason_code', 'terminal_reason', 'terminal_status',
     'provider', 'provider_id', 'model', 'model_id', 'phase', 'state', 'path_form',
-    'path_scope', 'path_boundary_reason', 'parent_task_id', 'child_task_id']) {
+    'path_scope', 'path_boundary_reason', 'parent_task_id', 'child_task_id',
+    'tool_call_id', 'call_id', 'run_id', 'action_id', 'project_id']) {
     const value = body[key]
     if (typeof value === 'string' && /^[A-Za-z0-9_.:/-]{1,128}$/.test(value)
       && !/secret|password|bearer|token|sk-|api[_-]?key/i.test(value)) {
@@ -2006,18 +2013,20 @@ export function formatHiveLogsMarkdown(
   const safe = (value: string): string =>
     /^[a-zA-Z0-9_.:-]{1,128}$/.test(value) && !/secret|password|bearer|token|sk-/i.test(value)
       ? value : '[REDACTED]'
-  const lines = ['# EvoHime — Hive logs', '', 'Export format: 2', 'Exported: ' + exportedAt,
+  const lines = ['# EvoHime — Hive logs', '', 'Export format: 3', 'Exported: ' + exportedAt,
     'Events: ' + entries.length, 'Export limit: ' + HIVE_LOGS_EXPORT_LIMIT,
     'Bounded retained history; not a complete execution journal.',
-    'Newest first by recorded/observed time. Sequence is source-local; raw payloads and free-form text omitted for privacy.', '',
-    '| Time (UTC) | Epoch | Sequence | Level | Event | Task | Diagnostics |',
-    '| --- | --- | --- | --- | --- | --- | --- |']
+    'Core and durable conversation streams have independent sequences; matching events can occur in both.',
+    'Observed time is delivery time, not execution time. Raw payloads and free-form text omitted for privacy.', '',
+    '| Time (UTC) | Epoch | Sequence | Level | Event | Task | Diagnostics | Origin | Clock |',
+    '| --- | --- | --- | --- | --- | --- | --- | --- | --- |']
   for (const entry of entries) {
     const time = entry.timestampMs !== undefined && Number.isFinite(entry.timestampMs)
       ? new Date(entry.timestampMs).toISOString() : 'unknown'
     lines.push('| ' + time + ' | ' + (entry.sessionEpoch ?? 'unknown') + ' | ' +
       (entry.sequenceId ?? 'unknown') + ' | ' + entry.level + ' | ' + safe(entry.eventType) +
-      ' | ' + (entry.taskId ? safe(entry.taskId) : 'none') + ' | ' + (entry.diagnostics || '—') + ' |')
+      ' | ' + (entry.taskId ? safe(entry.taskId) : 'none') + ' | ' + (entry.diagnostics || '—') +
+      ' | ' + (entry.origin ?? 'unknown') + ' | ' + (entry.timestampSource ?? 'unknown') + ' |')
   }
   return lines.join('\n') + '\n'
 }
@@ -2197,9 +2206,11 @@ function transcriptEventPayload(event: ConversationEventProjection): string {
   return JSON.stringify(event.payload)
 }
 
-function projectHiveChatEvents(events: readonly ConversationEventProjection[]): readonly CoreEvent[] {
-  return events.map((event) => ({
+export function projectHiveChatEvents(events: readonly ConversationEventProjection[]): readonly CoreEvent[] {
+  const taskStarts = new Set(events.filter((event) => event.kind === 'task_started').map((event) => event.taskId))
+  return events.filter((event) => event.kind !== 'assistant_message_started' || !taskStarts.has(event.taskId)).map((event) => ({
     sequenceId: event.sequence,
+    coreInstanceId: 'hive-conversation-projection',
     timestampMs: event.timestampMs,
     taskId: event.taskId,
     eventType: event.kind === 'assistant_message_started' ? 'task.started'
@@ -2542,6 +2553,7 @@ export function HiveDashboard({
   const hiveConversationRef = useRef(createConversationProjection(HIVE_SYSTEM_CHAT_ID))
   const hiveSubscriptionRef = useRef<{ key: string; requestId: string } | null>(null)
   const hiveSeenPagesRef = useRef(new Set<string>())
+  const hiveBackfillCursorRef = useRef<number | null>(null)
 
   const connected = CONNECTED_STATES.includes(connection)
   const [directHiveStateEvent, setDirectHiveStateEvent] = useState<{ readonly payload: string } | undefined>(undefined)
@@ -3207,6 +3219,7 @@ export function HiveDashboard({
 
   useEffect(() => {
     hiveSeenPagesRef.current.clear()
+    hiveBackfillCursorRef.current = null
     if (!api || !connected) return
 
     const requestHistory = (): void => {
@@ -3315,6 +3328,19 @@ export function HiveDashboard({
     hiveConversationRef.current = next
     setHiveConversationLogEvents(conversationEvents(next))
   }, [api, events])
+
+  // Core's durable conversation API enforces 200 rows per page. Backfill
+  // older retained pages for diagnostics without moving the live cursor.
+  useEffect(() => {
+    if (!api || !connected || hiveConversationLogEvents.length < 200 ||
+      hiveConversationLogEvents.length >= HIVE_LOGS_EXPORT_LIMIT) return
+    const beforeSequence = hiveConversationLogEvents[0]?.sequence
+    if (!beforeSequence || beforeSequence <= 1 || hiveBackfillCursorRef.current === beforeSequence) return
+    hiveBackfillCursorRef.current = beforeSequence
+    void api.invoke('core.getConversationEvents', {
+      conversationId: HIVE_SYSTEM_CHAT_ID, beforeSequence, limit: 200
+    }).catch(() => undefined)
+  }, [api, connected, hiveConversationLogEvents])
 
   useEffect(() => {
     if (pendingTaskIds.size === 0) return
@@ -4270,7 +4296,15 @@ export function HiveDashboard({
   }, [])
   const exportHiveLogs = async (): Promise<void> => {
     if (!api || logsExportState === 'saving') return
-    const entries = hiveLogEntries(currentLogEvents, observedAt, observedAtMs, HIVE_LOGS_EXPORT_LIMIT, true, hiveChatTaskIds, hive?.activeAgents)
+    // Export both sources explicitly: the conversation log omits some Core
+    // execution diagnostics and uses a separate sequence space.
+    const coreEvents = events.filter((event) => event.taskId && (
+      event.taskId.startsWith('eva-pulse-') || hiveChatTaskIds.has(event.taskId) ||
+      [...hiveChatTaskIds].some((id) => event.taskId.startsWith(`${id}:role-`))
+    ) && !event.conversationEventLog)
+    const byKey = new Map([...currentLogEvents, ...coreEvents.filter(logAfterClear)]
+      .map((event) => [coreEventKey(event), event]))
+    const entries = hiveLogEntries([...byKey.values()], observedAt, observedAtMs, HIVE_LOGS_EXPORT_LIMIT, true, hiveChatTaskIds, hive?.activeAgents)
       .filter((entry) => !clearedLogIdSet.has(entry.id))
     if (entries.length === 0) return
     setLogsExportState('saving')

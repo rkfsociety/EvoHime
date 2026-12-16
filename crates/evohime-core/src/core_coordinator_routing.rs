@@ -65,18 +65,17 @@ pub(super) async fn handle(state: Arc<Mutex<CoordinatorState>>, command: CoreCom
             let cancellation = CancellationToken::new();
             let run_id = format!("agent-{}", uuid::Uuid::new_v4());
             let mut state_guard = state.lock().await;
-            if state_guard
-                .tasks
-                .insert(
-                    task_id.clone(),
-                    ActiveTask {
-                        cancellation: cancellation.clone(),
-                    },
-                )
-                .is_some()
-            {
+            // Never replace the cancellation token of an already running task.
+            if state_guard.tasks.contains_key(&task_id) {
                 return;
             }
+            state_guard.tasks.insert(
+                task_id.clone(),
+                ActiveTask {
+                    cancellation: cancellation.clone(),
+                    hive_project_id: None,
+                },
+            );
             let events = state_guard.events.clone();
             let executor = state_guard.executor.clone();
             let hive_route = matches!(
@@ -127,7 +126,77 @@ pub(super) async fn handle(state: Arc<Mutex<CoordinatorState>>, command: CoreCom
             let resolved_project_id = hive_project_id
                 .clone()
                 .or_else(|| resolved_hive_project.map(|project| project.project_id.clone()));
+            let autonomous = task_id.starts_with("eva-pulse-");
+            // Revalidate the persisted permission at the execution boundary.
+            // A queued signal must not inherit permissions from another project.
+            let prompt = if autonomous && hive_route {
+                let exact_project = loaded_hive_settings.as_ref().and_then(|settings| {
+                    if !settings.proactive_evolution_enabled {
+                        return None;
+                    }
+                    if let Some(id) = hive_project_id.as_deref() {
+                        let project = settings.project_by_id(id)?;
+                        if let Some(root) = hive_project_root.as_deref() {
+                            if settings
+                                .project_by_path(&root.to_string_lossy())
+                                .is_none_or(|scoped| scoped.project_id != project.project_id)
+                            {
+                                return None;
+                            }
+                        }
+                        Some(project)
+                    } else {
+                        hive_project_root
+                            .as_deref()
+                            .or(workspace_root.as_deref())
+                            .and_then(|path| settings.project_by_path(&path.to_string_lossy()))
+                    }
+                });
+                let Some(project) = exact_project.filter(|project| {
+                    project.permissions.allow_autonomous_pulse && project.permissions.read
+                }) else {
+                    state_guard.tasks.remove(&task_id);
+                    drop(state_guard);
+                    emit_task_failed(
+                        &events,
+                        task_id,
+                        "permission_denied hive_autonomous_preflight".into(),
+                        queen_task,
+                    )
+                    .await;
+                    return;
+                };
+                if state_guard.tasks.values().any(|active| {
+                    active.hive_project_id.as_deref() == Some(project.project_id.as_str())
+                }) {
+                    state_guard.tasks.remove(&task_id);
+                    drop(state_guard);
+                    emit_task_failed(
+                        &events,
+                        task_id,
+                        "hive_project_busy".into(),
+                        queen_task,
+                    )
+                    .await;
+                    return;
+                }
+                let rights = &project.permissions;
+                format!(
+                    "{prompt}\n\nРазрешения проекта: read={}, edit={}, run_commands={}, commit={}, push={}, allow_self_tools={}. Не вызывай запрещённые инструменты и не проси агентов обходить ограничения. Если действие запрещено, сохрани допустимый результат и явно сообщи о блокировке. Не повторяй уже выполненные проверки без новых данных.",
+                    rights.read,
+                    rights.edit,
+                    rights.run_commands,
+                    rights.commit,
+                    rights.push,
+                    rights.allow_self_tools,
+                )
+            } else {
+                prompt
+            };
             if hive_route {
+                if let Some(active) = state_guard.tasks.get_mut(&task_id) {
+                    active.hive_project_id = resolved_project_id.clone();
+                }
                 if let (Some(journal), Some(project_id)) =
                     (state_guard.journal.as_ref(), resolved_project_id.as_deref())
                 {
@@ -243,6 +312,7 @@ pub(super) async fn handle(state: Arc<Mutex<CoordinatorState>>, command: CoreCom
                     }
                 }
             }
+            let journalled_tx = state_guard.journalled_tx.clone();
             drop(state_guard);
             let conversation_id = conversation
                 .as_ref()
@@ -395,6 +465,7 @@ pub(super) async fn handle(state: Arc<Mutex<CoordinatorState>>, command: CoreCom
                     }
                 }
 
+                let (execution_events, activity) = events.with_activity();
                 let heartbeat_cancel = CancellationToken::new();
                 let heartbeat_failure = Arc::new(Mutex::new(None::<String>));
                 let heartbeat_task = journal.as_ref().map(|journal| {
@@ -402,8 +473,11 @@ pub(super) async fn handle(state: Arc<Mutex<CoordinatorState>>, command: CoreCom
                     let run_id = run_id.clone();
                     let failure = heartbeat_failure.clone();
                     let cancel = heartbeat_cancel.clone();
+                    let task_id = task_id.clone();
+                    let journalled_tx = journalled_tx.clone();
                     tokio::spawn(async move {
                         let mut interval = tokio::time::interval(Duration::from_secs(10));
+                        let mut warned_at = None;
                         loop {
                             tokio::select! {
                                 _ = cancel.cancelled() => break,
@@ -411,6 +485,41 @@ pub(super) async fn handle(state: Arc<Mutex<CoordinatorState>>, command: CoreCom
                                     if let Err(error) = journal.heartbeat_agent_run(&run_id).await {
                                         *failure.lock().await = Some(error.to_string());
                                         break;
+                                    }
+                                    // A quiet execution is not proof of failure: approval,
+                                    // provider waits and external effects may still be pending.
+                                    // Persist a warning once per quiet interval, not a retry.
+                                    if hive_route {
+                                        let (last_activity, last_kind) = *activity.borrow();
+                                        let elapsed = last_activity.elapsed();
+                                        if elapsed >= Duration::from_secs(15 * 60)
+                                            && warned_at != Some(last_activity)
+                                        {
+                                            warned_at = Some(last_activity);
+                                            let payload = serde_json::json!({
+                                                "reason_code": "no_progress_observed",
+                                                "phase": last_kind,
+                                                "elapsed_ms": elapsed.as_millis() as u64,
+                                                "run_id": run_id,
+                                            });
+                                            if let Ok(bytes) = serde_json::to_vec(&payload) {
+                                                if let Ok(sequence) = journal
+                                                    .record_audit(&task_id, "hive.task.watchdog", &bytes)
+                                                    .await
+                                                {
+                                                    journalled_tx.send_if_modified(|current| {
+                                                        let next = sequence.max(0) as u64;
+                                                        if next > *current {
+                                                            *current = next;
+                                                            true
+                                                        } else {
+                                                            false
+                                                        }
+                                                    });
+                                                }
+                                            }
+                                            tracing::warn!(task_id = %task_id, last_kind, "Hive execution has no recent progress events");
+                                        }
                                     }
                                 }
                             }
@@ -583,11 +692,14 @@ pub(super) async fn handle(state: Arc<Mutex<CoordinatorState>>, command: CoreCom
                                     ..Default::default()
                                 },
                                 cancellation.clone(),
-                                events.clone(),
+                                execution_events.clone(),
                             );
                             match await_with_optional_timeout(task_timeout, execution).await {
                                 Ok(result) => result,
-                                Err(()) => Err(AgentRunError::Timeout(task_timeout_secs)),
+                                Err(()) => {
+                                    cancellation.cancel();
+                                    Err(AgentRunError::Timeout(task_timeout_secs))
+                                }
                             }
                         }
                         None => {
@@ -967,6 +1079,11 @@ pub(super) async fn handle(state: Arc<Mutex<CoordinatorState>>, command: CoreCom
                         continue;
                     }
                     break;
+                }
+                // Propagate cancellation to child tokens before finalization on
+                // every failure, not just the explicit StopTask command.
+                if result.is_err() {
+                    cancellation.cancel();
                 }
                 heartbeat_cancel.cancel();
                 if let Some(heartbeat_task) = heartbeat_task {

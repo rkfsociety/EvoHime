@@ -557,6 +557,20 @@ fn classify_failure_error(error: &str) -> &'static str {
         "cancelled"
     } else if lower.contains("iteration limit") {
         "tool_iteration_limit"
+    } else if lower.contains("hive_project_busy") {
+        "hive_project_busy"
+    } else if lower.contains("context assembly refused") {
+        "budget_unavailable"
+    } else if lower.contains("routing reroute approval was declined") {
+        "reroute_approval_declined"
+    } else if lower.contains("agent run lease was lost") {
+        "run_lease_lost"
+    } else if lower.contains("task checkpoint could not be persisted") {
+        "checkpoint_persist_failed"
+    } else if lower.contains("hive_delegate_agent") {
+        "hive_delegation_failed"
+    } else if lower.contains("agent runtime failed:") {
+        "agent_runtime_failed"
     } else {
         "task_failed"
     }
@@ -627,6 +641,14 @@ fn classify_failure_operation(error: &str) -> &'static str {
         "ollama.download"
     } else if lower.contains("err_blocked_by_client") {
         "network.request"
+    } else if lower.contains("hive_autonomous_preflight") || lower.contains("hive_project_busy") {
+        "hive.admission"
+    } else if lower.contains("hive_delegate_agent") {
+        "hive.delegate"
+    } else if lower.contains("task checkpoint could not be persisted") {
+        "checkpoint.capture"
+    } else if lower.contains("agent run lease was lost") {
+        "run.heartbeat"
     } else {
         "task.execute"
     }
@@ -745,6 +767,8 @@ mod tests {
             ),
             ("provider timeout", "timeout"),
             ("some other failure", "task_failed"),
+            ("agent runtime failed: internal detail", "agent_runtime_failed"),
+            ("context assembly refused (history)", "budget_unavailable"),
         ];
         for (error, expected) in cases {
             let projection = failure_projection(&serde_json::json!({ "error": error }));
@@ -755,6 +779,28 @@ mod tests {
                 !serde_json::to_string(&projection).unwrap().contains(error),
                 "raw error text must stay out of the durable projection"
             );
+        }
+    }
+
+    #[test]
+    fn hive_admission_and_delegation_failures_keep_safe_operation() {
+        for (error, code, operation) in [
+            (
+                "permission_denied hive_autonomous_preflight",
+                "permission_denied",
+                "hive.admission",
+            ),
+            ("hive_project_busy", "hive_project_busy", "hive.admission"),
+            (
+                "hive_delegate_agent failed: private detail",
+                "hive_delegation_failed",
+                "hive.delegate",
+            ),
+        ] {
+            let projection = failure_projection(&serde_json::json!({ "error": error }));
+            assert_eq!(projection["error_code"], code);
+            assert_eq!(projection["operation"], operation);
+            assert!(projection.get("error").is_none());
         }
     }
 

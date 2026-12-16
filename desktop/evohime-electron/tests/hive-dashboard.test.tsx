@@ -3032,6 +3032,7 @@ describe('Hive diagnostic export', () => {
       sequenceId: 42, sessionEpoch: 3, diagnostics }], '2026-12-16T12:00:00Z')
     expect(result).toContain('| 3 | 42 | warning | task.failed | pulse |')
     expect(result).toContain('provider_rate_limited')
+    expect(result).toContain('Origin | Clock')
     expect(result).not.toMatch(/PRIVATE_|sk-secret/)
   })
 })

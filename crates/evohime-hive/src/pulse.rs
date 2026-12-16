@@ -1816,6 +1816,14 @@ impl JournalObservationProbe {
             if in_flight.contains(&projection.child_task_id) {
                 continue;
             }
+            if projection.reason_code.as_deref().is_some_and(|code| {
+                matches!(
+                    code,
+                    "permission_denied" | "cancelled" | "hive_project_busy"
+                ) || code.starts_with("provider_")
+            }) {
+                continue;
+            }
             if failures.len() < MAX_REPORTED_FAILURES {
                 failures.push(projection.child_task_id.clone());
             }
@@ -1988,9 +1996,7 @@ impl ObservationProbe for JournalObservationProbe {
             let in_flight = self.reconcile_pending_recoveries(&records);
             let (completed_surveys, mut survey_rejection) =
                 self.reconcile_pending_evolutions(&records, now_ms);
-            let failed_workers = self.new_failures(&projections, &in_flight);
-            let failed_worker_contexts =
-                build_failed_worker_contexts(&failed_workers, &projections, &records);
+            let mut failed_workers = self.new_failures(&projections, &in_flight);
             // Apply persistence failures before selecting a project for this cycle.
             for completed in completed_surveys {
                 if let Some(store) = self.survey_store.as_ref() {
@@ -2033,7 +2039,27 @@ impl ObservationProbe for JournalObservationProbe {
                     }
                 }
             }
-            let selected_project = self.select_next_autonomous_project(&settings, now_ms);
+            // Recovery uses the selected project's scope, never failures from
+            // another project. While a recovery is active, defer new autonomous
+            // dispatches until its terminal outcome has been reconciled.
+            let recovery_in_flight = !self.pending_recovery_task_ids().is_empty();
+            let selected_project = if recovery_in_flight {
+                None
+            } else {
+                self.select_next_autonomous_project(&settings, now_ms)
+            };
+            if let Some(project) = selected_project.as_ref() {
+                failed_workers.retain(|id| {
+                    projections.iter().any(|projection| {
+                        projection.child_task_id == *id
+                            && projection.project_id.as_deref() == Some(project.project_id.as_str())
+                    })
+                });
+            } else if recovery_in_flight || !settings.projects().is_empty() {
+                failed_workers.clear();
+            }
+            let failed_worker_contexts =
+                build_failed_worker_contexts(&failed_workers, &projections, &records);
             let evolution_in_flight = match selected_project.as_ref() {
                 Some(project) => self
                     .pending_evolutions
@@ -2050,6 +2076,7 @@ impl ObservationProbe for JournalObservationProbe {
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .is_empty(),
             };
+            let evolution_in_flight = recovery_in_flight || evolution_in_flight;
             let roadmap_items = if failed_workers.is_empty() {
                 self.collect_roadmap_items_for_project(&settings, selected_project.as_ref())
             } else {
@@ -2214,17 +2241,14 @@ fn replay_projections_from_records(records: &[HiveEventRecord]) -> Vec<Observati
 fn task_terminal_outcome(records: &[HiveEventRecord], target_task_id: &str) -> Option<bool> {
     let mut outcome = None;
     for record in records {
+        if observation::resolve_event_task_id(&record.task_id, &record.payload).as_deref()
+            != Some(target_task_id)
+        {
+            continue;
+        }
         match record.event_type.as_str() {
-            "task.completed"
-                if extract_event_task_id(&record.payload).as_deref() == Some(target_task_id) =>
-            {
-                outcome = Some(true);
-            }
-            "task.failed" | "task.stopped"
-                if extract_event_task_id(&record.payload).as_deref() == Some(target_task_id) =>
-            {
-                outcome = Some(false);
-            }
+            "task.completed" => outcome = Some(true),
+            "task.failed" | "task.stopped" => outcome = Some(false),
             _ => {}
         }
     }
@@ -2237,7 +2261,9 @@ fn evolution_task_outcome(
 ) -> Option<EvolutionOutcome> {
     let mut outcome = None;
     for record in records {
-        if extract_event_task_id(&record.payload).as_deref() != Some(target_task_id) {
+        if observation::resolve_event_task_id(&record.task_id, &record.payload).as_deref()
+            != Some(target_task_id)
+        {
             continue;
         }
         match record.event_type.as_str() {
@@ -2335,12 +2361,15 @@ fn find_task_failure_reason(records: &[HiveEventRecord], target_task_id: &str) -
         if record.event_type != "task.failed" {
             continue;
         }
-        if extract_event_task_id(&record.payload).as_deref() != Some(target_task_id) {
+        if observation::resolve_event_task_id(&record.task_id, &record.payload).as_deref()
+            != Some(target_task_id)
+        {
             continue;
         }
         if let Ok(value) = serde_json::from_slice::<serde_json::Value>(&record.payload) {
             let reason = value
                 .get("reason_code")
+                .or_else(|| value.get("error_code"))
                 .or_else(|| value.get("error"))
                 .and_then(|v| v.as_str())
                 .map(|s| s.chars().take(128).collect::<String>());
@@ -3541,6 +3570,19 @@ mod tests {
         let status = daemon.status();
         assert_eq!(status.status, HIVE_OBSERVATION_WAITING_FOR_LIMITS);
         assert!(status.next_wake_at_ms.is_some());
+    }
+
+    #[test]
+    fn terminal_outcome_uses_journal_task_identity() {
+        let record = HiveEventRecord {
+            sequence_id: 1,
+            task_id: "root".into(),
+            event_type: "task.failed".into(),
+            payload: br#"{"error_code":"permission_denied"}"#.to_vec(),
+            created_at_ms: 1,
+        };
+        assert_eq!(task_terminal_outcome(&[record.clone()], "root"), Some(false));
+        assert_eq!(task_terminal_outcome(&[record], "unrelated"), None);
     }
 
     #[test]
