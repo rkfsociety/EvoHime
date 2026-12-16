@@ -85,7 +85,9 @@ impl LocalDatabase {
         let current_state = current.as_ref().map(|record| record.state);
         let verified_resolution = if current_state == Some(RecoveryState::Blocked)
             && matches!(next, RecoveryState::Resumable | RecoveryState::Failed)
-            && current.as_ref().is_some_and(|record| record.effect_id == effect_id)
+            && current
+                .as_ref()
+                .is_some_and(|record| record.effect_id == effect_id)
         {
             let (effect_state, reconciliation_state) = if next == RecoveryState::Resumable {
                 ("completed_success", "reconciled_success")
@@ -252,7 +254,9 @@ impl LocalDatabase {
         let current_state = current.as_ref().map(|record| record.state);
         let verified_resolution = if current_state == Some(RecoveryState::Blocked)
             && matches!(next, RecoveryState::Resumable | RecoveryState::Failed)
-            && current.as_ref().is_some_and(|record| record.effect_id == effect_id)
+            && current
+                .as_ref()
+                .is_some_and(|record| record.effect_id == effect_id)
         {
             let (effect_state, reconciliation_state) = if next == RecoveryState::Resumable {
                 ("completed_success", "reconciled_success")

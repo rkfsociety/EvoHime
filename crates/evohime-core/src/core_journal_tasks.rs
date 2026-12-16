@@ -395,7 +395,11 @@ impl EventJournal {
             let current_state = current.as_ref().map(|entry| entry.state);
             if matches!(
                 current_state,
-                Some(RecoveryState::Resumable | RecoveryState::Failed | RecoveryState::WaitingApproval)
+                Some(
+                    RecoveryState::Resumable
+                        | RecoveryState::Failed
+                        | RecoveryState::WaitingApproval
+                )
             ) {
                 continue;
             }
@@ -689,18 +693,15 @@ fn find_terminal_task_event(
         [&record.work_item_id],
         |row| row.get(0),
     )?;
-    let rows = statement.query_map(
-        rusqlite::params![record.effect_id, record.run_id],
-        |row| {
-            Ok(EventRecord {
-                sequence_id: row.get(0)?,
-                task_id: row.get(1)?,
-                event_type: row.get(2)?,
-                payload: row.get(3)?,
-                created_at: row.get(4)?,
-            })
-        },
-    )?;
+    let rows = statement.query_map(rusqlite::params![record.effect_id, record.run_id], |row| {
+        Ok(EventRecord {
+            sequence_id: row.get(0)?,
+            task_id: row.get(1)?,
+            event_type: row.get(2)?,
+            payload: row.get(3)?,
+            created_at: row.get(4)?,
+        })
+    })?;
     for row in rows {
         let event = row?;
         let payload = serde_json::from_slice::<serde_json::Value>(&event.payload).ok();

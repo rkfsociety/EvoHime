@@ -44,15 +44,13 @@ pub fn recover_database_with_observer(
     };
     let enlarge_cache = cache_bytes < 64 * 1024 * 1024;
     if enlarge_cache {
-        tx.pragma_update(Some(rusqlite::DatabaseName::Main), "cache_size", -65_536)?;
+        tx.pragma_update(Some("main"), "cache_size", -65_536)?;
     }
-    let quick = tx.query_row("PRAGMA main.quick_check(100)", [], |r| r.get::<_, String>(0));
+    let quick = tx.query_row("PRAGMA main.quick_check(100)", [], |r| {
+        r.get::<_, String>(0)
+    });
     if enlarge_cache {
-        tx.pragma_update(
-            Some(rusqlite::DatabaseName::Main),
-            "cache_size",
-            original_cache,
-        )?;
+        tx.pragma_update(Some("main"), "cache_size", original_cache)?;
     }
     let quick = quick?;
     observe("receipt_integrity_check", integrity_started.elapsed());
