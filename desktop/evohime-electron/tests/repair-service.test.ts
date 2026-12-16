@@ -180,3 +180,30 @@ describe('RepairService', () => {
     }
   })
 })
+
+describe('Repair queue archive', () => {
+  it('keeps archive counts and dedupe across restart, captures new failures separately', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'evohime-repair-'))
+    try {
+      const service = makeService(directory)
+      const failed = { ...event('private text'), payload: JSON.stringify({ error_code: 'internal_failure', source: 'core', operation: 'task.execute', error: 'PRIVATE' }) }
+      service.observe({ ...event('external'), payload: JSON.stringify({ TaskFailed: { error_code: 'provider_rate_limited' } }) })
+      expect(service.status.errorCount).toBe(0)
+      service.observe(failed)
+      expect(service.status.failureRecords?.[0]).toMatchObject({ code: 'internal_failure', source: 'core', operation: 'task.execute' })
+      expect(JSON.stringify(service.status.failureRecords)).not.toContain('PRIVATE')
+      service.archive()
+      expect(service.status.errorCount).toBe(0)
+      expect(service.status.archivedErrorCount).toBe(1)
+      const reopened = makeService(directory)
+      expect(reopened.status.failureArchives?.[0]?.count).toBe(1)
+      reopened.observe(failed)
+      expect(reopened.status.errorCount).toBe(0)
+      reopened.observe({ ...event('new'), payload: failed.payload })
+      expect(reopened.status.errorCount).toBe(1)
+      expect(reopened.status.archivedErrorCount).toBe(1)
+    } finally {
+      rmSync(directory, { recursive: true, force: true })
+    }
+  })
+})

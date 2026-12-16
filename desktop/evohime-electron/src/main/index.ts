@@ -173,6 +173,7 @@ if (process.argv.includes('--evohime-browser-backend')) {
     repair = new RepairService({
       filePath: join(dataDirectory(), 'shell', 'repair.json'),
       repairRoot: join(dataDirectory(), 'repair'),
+      coreVersion: () => lastUpdateStatus?.installedModules?.core ?? lastShellState?.coreVersion ?? null,
       config: updateConfig,
       startTask: (taskId, workspacePath, prompt, selection) => client?.send({
         startTask: {

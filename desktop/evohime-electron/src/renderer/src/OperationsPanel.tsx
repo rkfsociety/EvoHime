@@ -91,21 +91,73 @@ function boundedDiagnostic(value: string, limit = REPAIR_SUMMARY_LIMIT): string 
   return `${value.slice(0, limit).trimEnd()}…`
 }
 
+/** A separate export from the persisted repair queue, not the rolling trace. */
+export function formatRepairErrors(status: RepairStatus, exportedAt: string): string {
+  const token = (value: unknown): string => typeof value === 'string' &&
+    /^[A-Za-z0-9_.:-]{1,128}$/.test(value) && !/secret|password|bearer|token|sk-|api[_-]?key/i.test(value)
+    ? value : 'unknown'
+  const count = (value: unknown): number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : 0
+  const lines = ['# EvoHime — Repair errors', '', 'Exported: ' + exportedAt,
+    'Pending candidates: ' + count(status.errorCount), 'Archived candidates: ' + count(status.archivedErrorCount),
+    'Phase: ' + token(status.phase), 'CI: ' + token(status.ciState),
+    'Repair provider: ' + token(status.provider), 'Repair model: ' + token(status.model),
+    'Archived does not mean fixed. Legacy entries may have only aggregate counts.',
+    'Raw errors, prompts, paths and credentials are omitted.', '']
+  const append = (title: string, total: number, groups: NonNullable<RepairStatus['failureGroups']>,
+    records: NonNullable<RepairStatus['failureRecords']>): void => {
+    lines.push('## ' + title, '', 'Total: ' + count(total), 'Detailed records retained: ' + records.length,
+      '| Fingerprint | Error code | Count |', '| --- | --- | --- |')
+    for (const group of groups) lines.push('| ' + token(group.fingerprint) + ' | ' + token(group.code) + ' | ' + count(group.count) + ' |')
+    lines.push('', '| UTC | Task digest | Sequence | Error code | Source | Operation | Core version |',
+      '| --- | --- | --- | --- | --- | --- | --- |')
+    for (const row of records) lines.push('| ' + new Date(count(row.atMs)).toISOString() + ' | ' +
+      token(row.taskDigest) + ' | ' + count(row.sequence) + ' | ' + token(row.code) + ' | ' +
+      token(row.source) + ' | ' + token(row.operation) + ' | ' + token(row.coreVersion) + ' |')
+    lines.push('')
+  }
+  append('Pending', status.errorCount, status.failureGroups ?? [], status.failureRecords ?? [])
+  for (const batch of status.failureArchives ?? []) {
+    append('Archived ' + new Date(count(batch.atMs)).toISOString(), batch.count, batch.groups, batch.records)
+  }
+  lines.push('## Repair stages', '', '| UTC | Phase | Result | CI | Commit |', '| --- | --- | --- | --- | --- |')
+  for (const entry of status.evidence ?? []) lines.push('| ' + new Date(count(entry.atMs)).toISOString() + ' | ' +
+    token(entry.phase) + ' | ' + token(entry.result) + ' | ' + token(entry.ciState) + ' | ' + token(entry.commit) + ' |')
+  return lines.join('\n') + '\n'
+}
+
 function RepairCard({ status, connection, events }: { readonly status: RepairStatus; readonly connection: ConnectionState; readonly events: readonly CoreEvent[] }): React.JSX.Element {
   const api = useShellApi()
   const [message, setMessage] = useState('')
+  const [archiveConfirm, setArchiveConfirm] = useState(false)
+  const [exporting, setExporting] = useState(false)
   const provider: ChatProviderMode = 'codex_cli'
   const [model, setModel] = useState('')
   const active = ['preparing', 'diagnosing', 'committing', 'pushing', 'waiting_ci'].includes(status.phase)
   const connected = CONNECTED_STATES.includes(connection)
   const selectionReady = connected && model.trim().length > 0
 
-  const command = async (name: 'repair.start' | 'repair.cancel' | 'repair.commit' | 'repair.push' | 'repair.refreshCI', payload: unknown): Promise<void> => {
+  const command = async (name: 'repair.start' | 'repair.cancel' | 'repair.commit' | 'repair.push' | 'repair.refreshCI' | 'repair.archive', payload: unknown): Promise<void> => {
     if (!api) return
     const outcome = await api.invoke(name, payload as never)
     setMessage(outcome.ok ? outcome.value.summary : outcome.message)
   }
 
+  const exportErrors = async (): Promise<void> => {
+    if (!api || exporting) return
+    setExporting(true)
+    try {
+      const outcome = await api.invoke('trace.export', {
+        kind: 'repair', content: formatRepairErrors(status, new Date().toISOString())
+      })
+      if (!outcome.ok) setMessage(outcome.message)
+      else if (!outcome.value.cancelled) setMessage('Отчёт об ошибках сохранён.')
+    } catch {
+      setMessage('Не удалось сохранить отчёт об ошибках.')
+    } finally {
+      setExporting(false)
+    }
+  }
+  const canArchive = status.errorCount > 0 && ['idle', 'available', 'failed', 'cancelled', 'ready_to_update'].includes(status.phase)
   const retryable = status.phase === 'available' || (status.phase === 'failed' && status.errorCount >= 3)
   const action = retryable
     ? { label: status.phase === 'failed' ? 'Повторить' : 'Починить', name: 'repair.start' as const, payload: { workspacePath: '', provider, model }, disabled: !selectionReady }
@@ -128,6 +180,12 @@ function RepairCard({ status, connection, events }: { readonly status: RepairSta
         <strong>{translate(status.errorCount)}</strong>
         <span>{translate("ошибок для анализа")}</span>
       </div>
+      {(status.archivedErrorCount ?? 0) > 0 ? <small>{translate("В архиве:")} {status.archivedErrorCount}</small> : null}
+      {(status.failureGroups ?? []).length > 0 ? (
+        <details><summary>{translate("Группы ошибок")}</summary>
+          {(status.failureGroups ?? []).map((group) => <div key={group.fingerprint}>{group.code} · {group.count}</div>)}
+        </details>
+      ) : null}
       {status.summary ? (
         <div className="operations-card__diagnostic">
           <small>{translate(boundedDiagnostic(status.summary))}</small>
@@ -169,7 +227,14 @@ function RepairCard({ status, connection, events }: { readonly status: RepairSta
         </div>
       ) : null}
       <div className="operations-card__actions">
-        {action ? <button type="button" disabled={action.disabled || active} onClick={() => void command(action.name, action.payload)}>{translate(action.label)}</button> : null}
+        <button type="button" disabled={exporting || !api} onClick={() => void exportErrors()}>{translate("Экспорт ошибок")}</button>
+        {canArchive ? <button type="button" onClick={() => {
+          if (!archiveConfirm) { setArchiveConfirm(true); return }
+          setArchiveConfirm(false)
+          void command('repair.archive', {})
+        }}>{translate(archiveConfirm ? 'Подтвердить архивирование' : 'Архивировать очередь')}</button> : null}
+        {archiveConfirm && canArchive ? <button type="button" onClick={() => setArchiveConfirm(false)}>{translate("Отмена")}</button> : null}
+        {action ? <button type="button" disabled={action.disabled || (active && action.name !== 'repair.refreshCI')} onClick={() => void command(action.name, action.payload)}>{translate(action.label)}</button> : null}
         {status.phase === 'ready_to_update' ? <button type="button" onClick={() => void api?.invoke('update.prepare', {})}>{translate("Подготовить обновление")}</button> : null}
         {active ? <button type="button" onClick={() => void command('repair.cancel', {})}>{translate("Остановить")}</button> : null}
       </div>

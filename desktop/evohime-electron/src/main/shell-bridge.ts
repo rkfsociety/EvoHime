@@ -226,7 +226,7 @@ function dispatch(
       if (content === null) return failure('invalid-payload', 'Трейс пуст, слишком большой или содержит небезопасные данные.')
       const window = BrowserWindow.getFocusedWindow()
       const saveOptions: Electron.SaveDialogOptions = {
-        defaultPath: 'evohime-trace.md',
+        defaultPath: asRecord(payload)['kind'] === 'repair' ? 'evohime-repair-errors.md' : 'evohime-trace.md',
         filters: [{ name: 'Markdown', extensions: ['md'] }]
       }
       const save = window ? dialog.showSaveDialog(window, saveOptions) : dialog.showSaveDialog(saveOptions)
@@ -2284,6 +2284,9 @@ function dispatch(
 
     case 'repair.getStatus':
       return { ok: true, value: repair.status }
+
+    case 'repair.archive':
+      return { ok: true, value: repair.archive() }
 
     case 'repair.start': {
       // Repair always creates its own isolated checkout. An empty value is

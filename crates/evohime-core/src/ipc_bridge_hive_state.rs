@@ -1058,9 +1058,8 @@ impl IpcBridge {
                         "task.completed" | "task.failed" | "task.stopped"
                     );
                     if terminal_state && !event.task_id.trim().is_empty() {
-                        active_agents_map.retain(|id, _| {
-                            !hive_task_is_same_or_child(id, &event.task_id)
-                        });
+                        active_agents_map
+                            .retain(|id, _| !hive_task_is_same_or_child(id, &event.task_id));
                         for active in active_by_project.values_mut() {
                             active.retain(|id| !hive_task_is_same_or_child(id, &event.task_id));
                         }
@@ -1721,9 +1720,8 @@ impl IpcBridge {
                             "task.completed" | "task.failed" | "task.stopped"
                         ) && !event.task_id.trim().is_empty()
                         {
-                            seen_children.retain(|id, _| {
-                                !hive_task_is_same_or_child(id, &event.task_id)
-                            });
+                            seen_children
+                                .retain(|id, _| !hive_task_is_same_or_child(id, &event.task_id));
                         }
                         continue;
                     }

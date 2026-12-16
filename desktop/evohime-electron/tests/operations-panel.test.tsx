@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import type { CommandOutcome, CoreEvent, EvoHimeApiV1, RendererCommand, RepairStatus } from '../src/shared/api'
-import { OperationsPanel } from '../src/renderer/src/OperationsPanel'
+import { OperationsPanel, formatRepairErrors } from '../src/renderer/src/OperationsPanel'
 
 const calls: Array<{ command: string; payload: unknown }> = []
 
@@ -145,6 +145,17 @@ describe('operations panel', () => {
     expect((providerPicker as HTMLSelectElement).value).toBe('codex_cli')
     expect(providerPicker.querySelectorAll('option')).toHaveLength(1)
     expect((providerPicker as HTMLSelectElement).disabled).toBe(true)
+
+    const exportButton = await screen.findByRole('button', { name: 'Экспорт ошибок' })
+    await userEvent.click(exportButton)
+    expect(calls.find((call) => call.command === 'trace.export')?.payload).toMatchObject({
+      kind: 'repair', content: expect.stringContaining('Pending candidates: 36')
+    })
+    expect(formatRepairErrors(repair, '2026-12-16T12:00:00Z')).not.toContain('C:\\repair')
+    const archive = await screen.findByRole('button', { name: 'Архивировать очередь' })
+    await userEvent.click(archive)
+    expect(calls.some((call) => call.command === 'repair.archive')).toBe(false)
+    await userEvent.click(await screen.findByRole('button', { name: 'Отмена' }))
 
     const button = await screen.findByRole('button', { name: 'Повторить' })
     await userEvent.click(button)

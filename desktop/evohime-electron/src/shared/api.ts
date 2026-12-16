@@ -669,6 +669,30 @@ export interface RepairEvidenceEntry {
   readonly detail: string
 }
 
+/** Redacted metadata for one observed repair candidate; legacy counters lack these details. */
+export interface RepairFailureRecord {
+  readonly atMs: number
+  readonly taskDigest: string
+  readonly sequence: number
+  readonly code: string
+  readonly source: string
+  readonly operation: string
+  readonly coreVersion: string
+}
+
+export interface RepairFailureGroup {
+  readonly fingerprint: string
+  readonly code: string
+  readonly count: number
+}
+
+export interface RepairFailureArchive {
+  readonly atMs: number
+  readonly count: number
+  readonly groups: readonly RepairFailureGroup[]
+  readonly records: readonly RepairFailureRecord[]
+}
+
 export interface RepairStatus {
   readonly phase: RepairPhase
   readonly repairId: string | null
@@ -690,6 +714,11 @@ export interface RepairStatus {
   readonly model?: string | null
   /** Bounded, redacted stage evidence for repair/update review. */
   readonly evidence?: readonly RepairEvidenceEntry[]
+  readonly failureGroups?: readonly RepairFailureGroup[]
+  readonly failureRecords?: readonly RepairFailureRecord[]
+  readonly failureArchives?: readonly RepairFailureArchive[]
+  /** All archived candidates, including archive batches outside the retained detail limit. */
+  readonly archivedErrorCount?: number
 }
 
 /** Model providers the shell can configure. */
@@ -1678,6 +1707,7 @@ export const RENDERER_COMMANDS = [
   'codex.login',
   'codex.selectModel',
   'repair.getStatus',
+  'repair.archive',
   'repair.start',
   'repair.cancel',
   'repair.commit',
@@ -1919,7 +1949,7 @@ export interface CommandPayloads {
   'shell.requestResync': Record<string, never>
   'shell.exportDiagnostics': Record<string, never>
   'shell.submitDiagnostics': Record<string, never>
-  'trace.export': { content: string }
+  'trace.export': { content: string; kind?: 'repair' }
   'shell.pickHiveProjectFolder': Record<string, never>
   'workspace.list': Record<string, never>
   'workspace.pick': Record<string, never>
@@ -2260,6 +2290,7 @@ export interface CommandPayloads {
   'codex.login': Record<string, never>
   'codex.selectModel': { model: string }
   'repair.getStatus': Record<string, never>
+  'repair.archive': Record<string, never>
   'repair.start': { workspacePath: string; provider: ChatProviderMode; model: string }
   'repair.cancel': Record<string, never>
   'repair.commit': Record<string, never>
@@ -2780,6 +2811,7 @@ export interface CommandResults {
   'codex.login': CodexStatus
   'codex.selectModel': CodexStatus
   'repair.getStatus': RepairStatus
+  'repair.archive': RepairStatus
   'repair.start': RepairStatus
   'repair.cancel': RepairStatus
   'repair.commit': RepairStatus

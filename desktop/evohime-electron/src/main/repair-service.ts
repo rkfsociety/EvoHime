@@ -3,7 +3,7 @@ import { dirname, join } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 
 import type { ChatProviderMode, CoreEvent } from '@shared/api'
-import type { RepairEvidenceEntry, RepairPhase, RepairStatus, RepairTestResult } from '@shared/api'
+import type { RepairEvidenceEntry, RepairFailureGroup, RepairFailureRecord, RepairPhase, RepairStatus, RepairTestResult } from '@shared/api'
 
 import type { ShellLog } from './diagnostics/logger'
 import { isExternalOrUserFailure } from './diagnostics/support-bundle'
@@ -17,6 +17,8 @@ const ERROR_THRESHOLD = 3
 const MAX_SUMMARY_CHARS = 240
 const MAX_FAILURE_KEYS = 4096
 const MAX_FAILURE_PATTERNS = 64
+const MAX_FAILURE_RECORDS = 256
+const MAX_FAILURE_ARCHIVES = 8
 
 type StoredRepairStatus = RepairStatus & {
   readonly failureKeys?: readonly string[]
@@ -31,6 +33,7 @@ export interface RepairServiceOptions {
   readonly stopTask: (taskId: string) => boolean
   readonly emit: (status: RepairStatus) => void
   readonly log: ShellLog
+  readonly coreVersion?: () => string | null
   readonly fetch?: typeof globalThis.fetch
   readonly readRemoteHead?: typeof readRemoteHead
   readonly syncCheckout?: typeof syncCheckout
@@ -61,6 +64,12 @@ export class RepairService {
         this.errorPatterns.set(entry[0].slice(0, 80), entry[1])
       }
     }
+    this.current = {
+      ...this.current,
+      failureGroups: this.groups(),
+      failureRecords: (this.current.failureRecords ?? []).slice(-MAX_FAILURE_RECORDS),
+      failureArchives: (this.current.failureArchives ?? []).slice(-MAX_FAILURE_ARCHIVES)
+    }
     // An interrupted mutation still needs explicit review; polling CI is read-only.
     if (['preparing', 'diagnosing', 'committing', 'pushing'].includes(this.current.phase)) {
       this.current = {
@@ -81,8 +90,10 @@ export class RepairService {
 
   observe(event: CoreEvent, isLive = true, recentEvents?: readonly CoreEvent[]): void {
     const isRepairTask = !!this.current.taskId && event.taskId === this.current.taskId
-    if (event.eventType === 'task.failed' && isLive && !isRepairTask &&
-        event.taskId && !isExternalOrUserFailure(event, recentEvents)) {
+    const isRepairDescendant = !!this.current.taskId && event.taskId.startsWith(`${this.current.taskId}:role-`)
+    if (event.eventType === 'task.failed' && isLive && !isRepairTask && !isRepairDescendant &&
+        event.taskId && !isExternalOrUserFailure({ ...event, payload: JSON.stringify(failureBody(event.payload)) }, recentEvents) &&
+        !isExternalOrUserFailure(event)) {
       const key = createHash('sha256').update(event.taskId).digest('hex')
       if (!this.failureKeys.has(key)) {
         this.failureKeys.add(key)
@@ -91,7 +102,10 @@ export class RepairService {
           if (oldest !== undefined) this.failureKeys.delete(oldest)
         }
         const summary = extractError(event.payload)
-        const pattern = (summary.split(':').at(0) ?? '').trim().slice(0, 80) || 'unknown'
+        const diagnostic = failureDiagnostic(event.payload)
+        const pattern = diagnostic.code === 'unknown'
+          ? (summary.split(':').at(0) ?? '').trim().slice(0, 80) || 'unknown'
+          : [diagnostic.code, diagnostic.source, diagnostic.operation].join(':').slice(0, 80)
         if (!this.errorPatterns.has(pattern) && this.errorPatterns.size >= MAX_FAILURE_PATTERNS) {
           const oldest = this.errorPatterns.keys().next().value
           if (oldest !== undefined) this.errorPatterns.delete(oldest)
@@ -101,6 +115,12 @@ export class RepairService {
         const idle = this.current.phase === 'idle' || this.current.phase === 'available'
         this.set({
           errorCount: nextCount,
+          failureGroups: this.groups(),
+          failureRecords: [...(this.current.failureRecords ?? []), {
+            ...diagnostic, atMs: event.timestampMs ?? Date.now(),
+            taskDigest: key.slice(0, 16), sequence: event.sequenceId,
+            coreVersion: diagnosticToken(this.options.coreVersion?.()) ?? 'unknown'
+          }].slice(-MAX_FAILURE_RECORDS),
           repeatedPatterns: [...this.errorPatterns.values()].filter((count) => count > 1).length,
           ...(idle ? { summary, phase: nextCount >= ERROR_THRESHOLD ? 'available' : 'idle' } : {})
         })
@@ -119,6 +139,29 @@ export class RepairService {
       this.set({ phase: 'failed', error: extractError(event.payload) })
       this.operation = null
     }
+  }
+
+  /** Archives pending candidates without marking them fixed or forgetting replay digests. */
+  archive(): RepairStatus {
+    if (!['idle', 'available', 'failed', 'cancelled', 'ready_to_update'].includes(this.current.phase) || this.current.errorCount === 0) return this.current
+    const count = this.current.errorCount
+    const batch = { atMs: Date.now(), count, groups: this.groups(), records: this.current.failureRecords ?? [] }
+    this.errorPatterns.clear()
+    return this.set({
+      phase: 'idle', errorCount: 0, repeatedPatterns: 0, failureGroups: [], failureRecords: [],
+      failureArchives: [...(this.current.failureArchives ?? []), batch].slice(-MAX_FAILURE_ARCHIVES),
+      archivedErrorCount: (this.current.archivedErrorCount ?? 0) + count,
+      summary: 'Очередь перенесена в архив. Новые ошибки будут учитываться отдельно.',
+      error: null, taskId: null
+    })
+  }
+
+  private groups(): RepairFailureGroup[] {
+    return [...this.errorPatterns.entries()].map(([pattern, count]) => ({
+      fingerprint: createHash('sha256').update(pattern).digest('hex').slice(0, 16),
+      code: diagnosticToken(pattern.split(':')[0]) ?? 'legacy_unknown',
+      count
+    })).sort((a, b) => b.count - a.count)
   }
 
   async start(_workspacePath: string, selection: RepairModelSelection): Promise<RepairStatus> {
@@ -333,9 +376,31 @@ function writeStatus(filePath: string, value: StoredRepairStatus): void {
   renameSync(temporary, filePath)
 }
 
+function failureBody(payload: string): Record<string, unknown> {
+  try {
+    const value = JSON.parse(payload) as unknown
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return {}
+    const record = value as Record<string, unknown>
+    const nested = record.TaskFailed
+    return nested && typeof nested === 'object' && !Array.isArray(nested)
+      ? nested as Record<string, unknown> : record
+  } catch {
+    return {}
+  }
+}
+
+function failureDiagnostic(payload: string): Pick<RepairFailureRecord, 'code' | 'source' | 'operation'> {
+  const value = failureBody(payload)
+  return {
+    code: diagnosticToken(value.error_code) ?? 'unknown',
+    source: diagnosticToken(value.source ?? value.error_source) ?? 'unknown',
+    operation: diagnosticToken(value.operation ?? value.operation_name) ?? 'unknown'
+  }
+}
+
 function extractError(payload: string): string {
   try {
-    const value = JSON.parse(payload) as Record<string, unknown>
+    const value = failureBody(payload)
     const code = diagnosticToken(value.error_code)
     if (code) {
       const source = diagnosticToken(value.source) ?? 'core'
