@@ -498,6 +498,7 @@ name = "evohime-android"
 version = "0.1.0"
 dependencies = [
  "evohime-core",
+ "evohime-evals-service",
  "evohime-hive",
  "evohime-local-storage",
  "evohime-model-gateway",
@@ -594,6 +595,18 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "evohime-evals-service"
+version = "0.1.0"
+dependencies = [
+ "evohime-service-contract",
+ "hex",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

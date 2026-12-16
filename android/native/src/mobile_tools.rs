@@ -178,6 +178,8 @@ impl PortableToolHost for AndroidToolHost<'_>{
                 diagnostic(self.root,"network_request",call_number);
                 super::mobile_network::execute(call).await
             }else{Err("network_disabled")}
+        }else if super::mobile_evals::is_tool(&call.name){
+            if self.registry.is_some(){super::mobile_evals::execute(call).await}else{Err("tool_not_allowed")}
         }else if let Some(registry)=self.registry.as_ref(){
             execute(registry,&self.ctx,call).await
         }else{Err("tool_not_allowed")}
@@ -242,6 +244,7 @@ pub(super) async fn complete(
         }
     }
     let mut specs = if enabled { specs() } else { Vec::new() };
+    if enabled { specs.extend(super::mobile_evals::specs()); }
     if network {
         specs.extend(super::mobile_network::specs());
         messages.insert(0, ChatMessage::text(evohime_model_gateway::providers::ChatRole::System,

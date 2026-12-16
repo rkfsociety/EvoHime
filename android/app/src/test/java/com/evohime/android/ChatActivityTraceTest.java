@@ -51,6 +51,9 @@ public class ChatActivityTraceTest {
         org.junit.Assert.assertEquals("Поиск файлов GitHub",ChatActivityTrace.toolLabel("github_find_files"));
         org.junit.Assert.assertEquals("Поиск текста в файле",ChatActivityTrace.toolLabel("github_search_file"));
     }
+    @Test public void reviewReconciliationHasReadableLabel(){
+        assertEquals("Сопоставление замечаний ревью",ChatActivityTrace.toolLabel("review_reconcile"));
+    }
     @Test public void automaticExpansionIsNotALimitOrAToolCall(){
         ChatActivityTrace trace=new ChatActivityTrace();
         trace.accept("budget_expanded","");

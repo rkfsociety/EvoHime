@@ -128,6 +128,7 @@ final class ChatActivityTrace {
             case "github_finalize_changes":return "Завершение плана изменений";
             case "web_search":return "Поиск в интернете";
             case "web_open":return "Чтение веб-страницы";
+            case "review_reconcile":return "Сопоставление замечаний ревью";
             case "utility_base64_encode":return "Кодирование Base64";
             case "utility_base64_decode":return "Декодирование Base64";
             case "utility_hash_sha256":return "Вычисление SHA-256";

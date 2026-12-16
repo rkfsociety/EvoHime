@@ -4,6 +4,7 @@ use jni::{objects::{JClass, JObject, JString, JValue}, sys::jstring, JNIEnv};
 use std::path::{Path, PathBuf};
 mod modules;
 mod mobile_tools;
+mod mobile_evals;
 mod mobile_network;
 mod mobile_github;
 mod mobile_identity;
@@ -25,6 +26,7 @@ fn linked_registry()->Result<evohime_core::module_registry::ModuleRegistry,Strin
     if let Some(registry)=slot.as_ref(){return Ok(registry.clone());}
     let registry=evohime_core::module_registry::ModuleRegistry::linked_portable().map_err(|_|"Portable modules unavailable")?;
     registry.register_linked(evohime_research::ResearchService::new()).map_err(|_|"Research module unavailable")?;
+    registry.register_linked(evohime_evals_service::EvalsService::new()).map_err(|_|"Evaluation module unavailable")?;
     registry.register_linked(evohime_media_voice::MediaVoiceService::new()).map_err(|_|"Media voice module unavailable")?;
     registry.register_linked(evohime_tools_workspace::ToolsWorkspaceService::new()).map_err(|_|"Workspace module unavailable")?;
     *slot=Some(registry.clone());

@@ -15,6 +15,7 @@ evohime-media-voice = { path = "../../crates/evohime-media-voice" }
 evohime-hive = { path = "../../crates/evohime-hive" }
 evohime-core = { path = "../../crates/evohime-core" }
 evohime-research = { path = "../../crates/evohime-research" }
+evohime-evals-service = { path = "../../crates/evohime-evals-service" }
 evohime-tools-workspace = { path = "../../crates/evohime-tools-workspace" }
 rustls-platform-verifier = "0.7.1"
 tokio = { version = "1", features = ["rt", "net", "time", "sync"] }
