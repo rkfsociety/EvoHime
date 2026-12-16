@@ -1,0 +1,46 @@
+name: Actions history cleanup
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/actions-history-cleanup.yml'
+      - 'scripts/ci_actions_history_cleanup.py'
+      - 'scripts/test_ci_actions_history_cleanup.py'
+  schedule:
+    # Small batches spread the initial backlog and API load over time.
+    - cron: '23 */6 * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Only report eligible runs; do not delete'
+        type: boolean
+        default: true
+
+concurrency:
+  group: evohime-actions-history-cleanup
+  cancel-in-progress: false
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  cleanup:
+    if: github.repository == 'rkfsociety/EvoHime' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            scripts
+            docs
+      - name: Verify retention policy
+        run: python3 scripts/test_ci_actions_history_cleanup.py
+      - name: Remove obsolete workflow runs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRY_RUN: ${{ inputs.dry_run || false }}
+        run: python3 scripts/ci_actions_history_cleanup.py
