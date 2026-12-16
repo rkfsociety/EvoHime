@@ -48,7 +48,7 @@ public final class MainActivity extends Activity {
     private Button jumpToLatest;
     private EditText composer;
     // One geometry scale for the glass shell and its interactive surfaces.
-    private static final int PANEL_RADIUS=18, CONTROL_RADIUS=14, ROW_RADIUS=12;
+    private static final int PANEL_RADIUS=24, CONTROL_RADIUS=18, ROW_RADIUS=14;
     private static final int TOUCH_SIZE=48, SPACE=8, SMALL_SPACE=4;
     private Button composerProvider,composerModel,composerEffort;
     private ImageButton composerAccess;
@@ -201,7 +201,8 @@ public final class MainActivity extends Activity {
         modulesState=screen("Модули","Компоненты устройства","");
         ScrollView settingsScroll=new ScrollView(this); settingsScroll.setFillViewport(false); settingsScroll.setVerticalScrollBarEnabled(false); screens.add(settingsScroll); pages.addView(settingsScroll,new LinearLayout.LayoutParams(-1,-1));
         LinearLayout settingsContent=new LinearLayout(this); settingsContent.setOrientation(LinearLayout.VERTICAL); settingsContent.setPadding(0,dp(8),0,dp(12)); settingsScroll.addView(settingsContent,new ScrollView.LayoutParams(-1,-2));
-        settingsContent.addView(heading("Настройки",26));
+        addScreenHeading(settingsContent,"УПРАВЛЕНИЕ","Настройки");
+        addGroupHeading(settingsContent,"Подключения");
         LinearLayout assistantPanel=section(settingsContent,"Системный ассистент",11);
         assistantState=label("",13,0xffa5b4cf);assistantPanel.addView(assistantState);
         Button assistantSettings=action("Выбрать Еву помощником");assistantPanel.addView(assistantSettings);
@@ -265,6 +266,7 @@ public final class MainActivity extends Activity {
         nativeStatus=label("",13,0xffa5b4cf);nativeStatus.setTextIsSelectable(true);nativeStatus.setVisibility(View.GONE);corePanel.addView(nativeStatus);
         details.setOnClickListener(v->{boolean open=nativeStatus.getVisibility()!=View.VISIBLE;nativeStatus.setVisibility(open?View.VISIBLE:View.GONE);details.setText(open?"Технические сведения ▴":"Технические сведения ▾");});
         corePanel.addView(moduleRows);
+        addGroupHeading(settingsContent,"Приложение");
         LinearLayout updatePanel=section(settingsContent,"Обновления · "+BuildConfig.VERSION_NAME,9);
         updatePanel.setBackground(gradient(new int[]{0xe0263d50,0xe0192a3e,0xe01d263a},0x6066a6b9,PANEL_RADIUS));
         updateTitle=(TextView)updatePanel.getChildAt(0);
@@ -304,7 +306,7 @@ public final class MainActivity extends Activity {
         updateTitle.setOnClickListener(v->{updateBody.setVisibility(updateBody.getVisibility()==View.VISIBLE?View.GONE:View.VISIBLE);renderUpdate();});
         recordInstalledVersion();recoverInstallSession();renderUpdate();
         LinearLayout extra=section(settingsContent,"Дополнительно",4);extra.addView(advanced);foldSection(extra,false);
-        LinearLayout nav=new LinearLayout(this);mainNavigation=nav;nav.setGravity(android.view.Gravity.CENTER);nav.setPadding(dp(4),dp(4),dp(4),dp(4));nav.setBackground(gradient(new int[]{0xf01c2b3d,0xf0162032},0x405e799f,22));
+        LinearLayout nav=new LinearLayout(this);mainNavigation=nav;nav.setGravity(android.view.Gravity.CENTER);nav.setPadding(dp(5),dp(5),dp(5),dp(5));nav.setBackground(gradient(new int[]{0xfc1b2535,0xfc101725},0x536d8bad,28));
         // Keep page IDs stable and preserve the central Eva destination.
         for(int i=0;i<5;i++)tabs.add(null);
         for(int index:MobileNavigation.order()){
@@ -312,7 +314,7 @@ public final class MainActivity extends Activity {
             NavIcon icon=new NavIcon(index);
             int size=dp(MobileNavigation.isPrimary(index)?26:21);icon.setBounds(0,0,size,size);
             tab.setCompoundDrawables(null,icon,null,null);tab.setCompoundDrawablePadding(dp(2));
-            tab.setGravity(android.view.Gravity.CENTER);tab.setPadding(dp(1),dp(3),dp(1),dp(3));tab.setMinHeight(dp(56));tab.setFocusable(true);
+            tab.setGravity(android.view.Gravity.CENTER);tab.setPadding(dp(1),dp(3),dp(1),dp(3));tab.setMinHeight(dp(52));tab.setFocusable(true);
             tab.setSingleLine(true);tab.setEllipsize(android.text.TextUtils.TruncateAt.END);
             tab.setContentDescription(MobileNavigation.label(index));tab.setOnClickListener(v->selectPage(index));tabs.set(index,tab);
             nav.addView(tab,new LinearLayout.LayoutParams(0,-2,1f));
@@ -591,9 +593,9 @@ public final class MainActivity extends Activity {
         GradientDrawable d=new GradientDrawable(GradientDrawable.Orientation.TL_BR,colors);
         d.setCornerRadius(dp(radius));d.setStroke(dp(1),stroke);return d;
     }
-    private GradientDrawable glass(){return gradient(new int[]{0xe0304359,0xc91b293c,0xe022293e},0x526d8bad,PANEL_RADIUS);}
-    private GradientDrawable compactGlass(){return gradient(new int[]{0xc5283c50,0xe0162435,0xd91b273b},0x386d8bad,16);}
-    private GradientDrawable accent(){return gradient(new int[]{0xff32647b,0xff354b6d,0xff49416d},0x908ed5ef,CONTROL_RADIUS);}
+    private GradientDrawable glass(){return gradient(new int[]{0xe020293b,0xf0111827,0xf0161e30},0x405e7893,PANEL_RADIUS);}
+    private GradientDrawable compactGlass(){return gradient(new int[]{0xf01d2939,0xf0131b2b},0x305e7893,18);}
+    private GradientDrawable accent(){return gradient(new int[]{0xff235c68,0xff254260,0xff493c70},0xc083d8e4,CONTROL_RADIUS);}
     private GradientDrawable primaryNavigation(boolean selected){return selected?gradient(new int[]{0xff315f76,0xff304562},0xa08bd5e9,17):null;}
     private final class AuroraBackground extends android.graphics.drawable.Drawable {
         private final android.graphics.Paint paint=new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
@@ -601,12 +603,12 @@ public final class MainActivity extends Activity {
         @Override protected void onBoundsChange(android.graphics.Rect b){
             super.onBoundsChange(b);
             float w=b.width(),h=b.height();if(w<=0||h<=0)return;
-            upper=new android.graphics.RadialGradient(w*.93f,h*.12f,Math.max(w,h)*.57f,new int[]{0xff242744,0x00242744},null,android.graphics.Shader.TileMode.CLAMP);
-            lower=new android.graphics.RadialGradient(w*.12f,h*.89f,Math.max(w,h)*.53f,new int[]{0xff14364a,0x0014364a},null,android.graphics.Shader.TileMode.CLAMP);
+            upper=new android.graphics.RadialGradient(w*.93f,h*.12f,Math.max(w,h)*.57f,new int[]{0xff20223c,0x0020223c},null,android.graphics.Shader.TileMode.CLAMP);
+            lower=new android.graphics.RadialGradient(w*.12f,h*.89f,Math.max(w,h)*.53f,new int[]{0xff102a33,0x00102a33},null,android.graphics.Shader.TileMode.CLAMP);
         }
         @Override public void draw(android.graphics.Canvas c){
             android.graphics.Rect b=getBounds();if(b.isEmpty())return;
-            c.save();c.translate(b.left,b.top);paint.setStyle(android.graphics.Paint.Style.FILL);paint.setShader(null);paint.setColor(0xff0c1320);c.drawRect(0,0,b.width(),b.height(),paint);
+            c.save();c.translate(b.left,b.top);paint.setStyle(android.graphics.Paint.Style.FILL);paint.setShader(null);paint.setColor(0xff080d17);c.drawRect(0,0,b.width(),b.height(),paint);
             if(upper!=null&&lower!=null){paint.setShader(upper);c.drawRect(0,0,b.width(),b.height(),paint);paint.setShader(lower);c.drawRect(0,0,b.width(),b.height(),paint);}
             paint.setShader(null);c.restore();
         }
@@ -639,16 +641,20 @@ public final class MainActivity extends Activity {
         homeScroll=new ScrollView(this);homeScroll.setFillViewport(true);homeScroll.setVerticalScrollBarEnabled(false);
         homeScroll.setFocusableInTouchMode(true);page.addView(homeScroll,new LinearLayout.LayoutParams(-1,-1));
         LinearLayout home=vertical();home.setPadding(0,0,0,dp(8));homeScroll.addView(home);
-        LinearLayout hero=new LinearLayout(this);hero.setGravity(android.view.Gravity.CENTER_VERTICAL);hero.setPadding(dp(10),dp(6),dp(2),dp(6));hero.setMinimumHeight(dp(60));hero.setBackground(glass());home.addView(hero);
+        LinearLayout hero=vertical();hero.setPadding(dp(16),dp(12),dp(16),dp(16));hero.setBackground(gradient(new int[]{0xff223f50,0xff1a2539,0xff24213b},0x8c86bacb,28));home.addView(hero);
+        LinearLayout identityRow=new LinearLayout(this);identityRow.setGravity(Gravity.CENTER_VERTICAL);hero.addView(identityRow);
         ImageView emblem=new ImageView(this);emblem.setImageResource(R.drawable.icon_foreground);
         emblem.setScaleType(ImageView.ScaleType.FIT_CENTER);emblem.setContentDescription("Логотип Евы");
         emblem.setBackground(accent());emblem.setPadding(dp(2),dp(2),dp(2),dp(2));
-        hero.addView(emblem,new LinearLayout.LayoutParams(dp(38),dp(38)));
-        LinearLayout identity=vertical();identity.setPadding(dp(8),0,0,0);hero.addView(identity,new LinearLayout.LayoutParams(0,-2,1));
-        identity.addView(heading("EvoHime",18));
+        identityRow.addView(emblem,new LinearLayout.LayoutParams(dp(48),dp(48)));
+        LinearLayout identity=vertical();identity.setPadding(dp(8),0,0,0);identityRow.addView(identity,new LinearLayout.LayoutParams(0,-2,1));
+        identity.addView(heading("EvoHime",20));
         TextView state=label("● Подключение…",11,0xffa5b4cf);identity.addView(state);
-        Button search=homeIcon("⌕","Поиск проектов и чатов");hero.addView(search,new LinearLayout.LayoutParams(dp(TOUCH_SIZE),dp(TOUCH_SIZE)));
-        Button newChat=homeIcon("+","Новый чат в текущем проекте");hero.addView(newChat,new LinearLayout.LayoutParams(dp(TOUCH_SIZE),dp(TOUCH_SIZE)));homeActions.add(newChat);
+        Button search=homeIcon("⌕","Поиск проектов и чатов");identityRow.addView(search,new LinearLayout.LayoutParams(dp(TOUCH_SIZE),dp(TOUCH_SIZE)));
+        TextView welcome=heading("Чем займёмся?",26);welcome.setPadding(0,dp(22),0,dp(5));hero.addView(welcome);
+        TextView intro=label("Рабочее пространство Евы",13,0xffb6cadd);hero.addView(intro);
+        Button newChat=action("+  Новый чат");newChat.setContentDescription("Новый чат в текущем проекте");stylePrimaryButton(newChat);
+        LinearLayout.LayoutParams newChatLp=new LinearLayout.LayoutParams(-1,-2);newChatLp.topMargin=dp(16);hero.addView(newChat,newChatLp);homeActions.add(newChat);
         newChat.setOnClickListener(v->createHomeChat(catalog.activeProject().id));
         updateBanner=new LinearLayout(this);updateBanner.setGravity(Gravity.CENTER_VERTICAL);
         updateBanner.setPadding(dp(10),dp(4),dp(4),dp(4));updateBanner.setBackground(rounded(0x50334f70,0xff548caa,CONTROL_RADIUS));
@@ -675,13 +681,13 @@ public final class MainActivity extends Activity {
             @Override public void onTextChanged(CharSequence s,int start,int before,int count){renderHome();}
             @Override public void afterTextChanged(Editable s){}
         });
-        LinearLayout header=new LinearLayout(this);header.setGravity(android.view.Gravity.CENTER_VERTICAL);
-        header.addView(heading("Проекты и чаты",16),new LinearLayout.LayoutParams(0,-2,1));
+        LinearLayout header=new LinearLayout(this);header.setGravity(android.view.Gravity.CENTER_VERTICAL);header.setPadding(0,dp(14),0,dp(4));
+        header.addView(heading("Проекты и чаты",20),new LinearLayout.LayoutParams(0,-2,1));
         Button addProject=action("+ Проект");styleHomeRow(addProject,false);header.addView(addProject);home.addView(header);
         addProject.setOnClickListener(v->{if(!chatBusy&&!githubAccountBusy)askName("Новый проект",name->projectGithubOptions(null,name));});homeActions.add(addProject);
         homeHeaderActionCount=homeActions.size();
         homeBusyState=label("Ева завершает текущий запрос…",12,0xffa5b4cf);home.addView(homeBusyState);
-        homeProjects=vertical();homeProjects.setPadding(dp(6),dp(4),dp(6),dp(4));homeProjects.setBackground(compactGlass());home.addView(homeProjects);
+        homeProjects=vertical();home.addView(homeProjects);
         homeRecent=vertical();homeRecent.setPadding(0,dp(12),0,0);home.addView(homeRecent);
         chatPane=vertical();chatPane.setFocusableInTouchMode(true);chatPane.setDescendantFocusability(android.view.ViewGroup.FOCUS_BEFORE_DESCENDANTS);chatPane.setVisibility(View.GONE);
         page.addView(chatPane,new LinearLayout.LayoutParams(-1,-1));
@@ -1108,14 +1114,15 @@ public final class MainActivity extends Activity {
             List<ChatCatalog.Item> active=matchingHomeChats(catalog.chats(project.id),query,projectMatches||(current&&returnToCurrent));
             List<ChatCatalog.Item> archived=matchingHomeChats(catalog.archivedChats(project.id),query,projectMatches);
             if(!projectMatches&&active.isEmpty()&&archived.isEmpty()&&!(current&&returnToCurrent))continue;
-            if(homeProjects.getChildCount()>0)homeDivider(homeProjects);
+            LinearLayout projectCard=vertical();projectCard.setPadding(dp(8),dp(8),dp(6),dp(8));projectCard.setBackground(current?gradient(new int[]{0xff24394b,0xff182336},0x9074b1c8,22):glass());
+            LinearLayout.LayoutParams projectLp=new LinearLayout.LayoutParams(-1,-2);projectLp.bottomMargin=dp(8);homeProjects.addView(projectCard,projectLp);
             boolean expanded=searching||expandedProjects.contains(project.id)||(current&&returnToCurrent);
-            LinearLayout projectHeader=new LinearLayout(this);projectHeader.setGravity(android.view.Gravity.CENTER_VERTICAL);homeProjects.addView(projectHeader);
+            LinearLayout projectHeader=new LinearLayout(this);projectHeader.setGravity(android.view.Gravity.CENTER_VERTICAL);projectCard.addView(projectHeader);
             LinearLayout toggle=new LinearLayout(this);toggle.setGravity(android.view.Gravity.CENTER_VERTICAL);toggle.setMinimumHeight(dp(TOUCH_SIZE));toggle.setPadding(dp(4),dp(2),dp(2),dp(2));
             toggle.setBackground(new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x26ffffff),rounded(0x001b2940,0,8),rounded(0xffffffff,0,8)));
             toggle.setFocusable(true);toggle.setContentDescription((expanded?"Свернуть проект ":"Раскрыть проект ")+project.name);
             TextView chevron=label(expanded?"⌄":"›",18,0xff849ab6);chevron.setGravity(android.view.Gravity.CENTER);toggle.addView(chevron,new LinearLayout.LayoutParams(dp(16),-2));
-            ImageView folder=new ImageView(this);folder.setImageDrawable(new NavIcon(5));toggle.addView(folder,new LinearLayout.LayoutParams(dp(20),dp(20)));
+            ImageView folder=new ImageView(this);folder.setImageDrawable(new NavIcon(project.repository.isEmpty()?5:12));folder.setBackground(compactGlass());folder.setPadding(dp(8),dp(8),dp(8),dp(8));toggle.addView(folder,new LinearLayout.LayoutParams(dp(36),dp(36)));
             LinearLayout titles=vertical();titles.setPadding(dp(6),0,0,0);toggle.addView(titles,new LinearLayout.LayoutParams(0,-2,1));
             TextView name=heading(project.name,14);name.setSingleLine(true);name.setEllipsize(android.text.TextUtils.TruncateAt.END);titles.addView(name);
             if(!project.repository.isEmpty()){
@@ -1128,7 +1135,7 @@ public final class MainActivity extends Activity {
             Button menu=homeIcon("⋯","Действия с проектом "+project.name);projectHeader.addView(menu,new LinearLayout.LayoutParams(dp(TOUCH_SIZE),dp(TOUCH_SIZE)));homeActions.add(menu);
             menu.setOnClickListener(v->showProjectMenu(menu,project));
             if(!expanded)continue;
-            LinearLayout children=vertical();children.setPadding(dp(20),0,0,0);homeProjects.addView(children);
+            LinearLayout children=vertical();children.setPadding(dp(16),dp(6),0,0);projectCard.addView(children);
             for(ChatCatalog.Item chat:active)addChatRow(children,project,chat,false);
             if(!searching&&SettingsPresentation.showEmptyProject(active.size(),archived.size())){
                 TextView hint=label("Нет чатов · нажмите +, чтобы начать",12,0xffa5b4cf);hint.setPadding(dp(16),dp(2),dp(8),dp(10));children.addView(hint);
@@ -1965,20 +1972,29 @@ public final class MainActivity extends Activity {
     private TextView screen(String title,String eyebrow,String description){
         ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);scroll.setVerticalScrollBarEnabled(false);
         LinearLayout content=vertical();content.setPadding(0,dp(8),0,dp(12));scroll.addView(content);screens.add(scroll);pages.addView(scroll,new LinearLayout.LayoutParams(-1,-1));
-        content.addView(heading(title,26));
-        LinearLayout card=section(content,title.equals("Модули")?"Возможности":title.equals("Улей")?"Мир Улья":"Команда",title.equals("Модули")?10:title.equals("Улей")?1:2);
-        TextView state=heading("Подключение…",16);card.addView(state);styleSection(card);
+        addScreenHeading(content,title.equals("Улей")?"МИР ЕВЫ":title.equals("Агенты")?"КОМАНДА":"СИСТЕМА",title);
+        TextView state=label("Подключение…",14,0xffa5b4cf);state.setPadding(dp(2),dp(4),dp(2),dp(10));content.addView(state);
         if(title.equals("Улей")){
             hiveRows=vertical();content.addView(hiveRows);
+            addGroupHeading(content,"Рабочие пространства");
             LinearLayout projects=section(content,"Проекты",5);hiveProjects=label("Локальные проекты: "+catalog.projects().size(),14,0xffdbeafe);projects.addView(hiveProjects);
-            Button open=action("Открыть проекты");projects.addView(open);open.setOnClickListener(v->selectPage(0));styleSection(projects);
+            Button open=action("Открыть проекты");projects.addView(open);open.setOnClickListener(v->selectPage(0));styleSection(projects);stylePrimaryButton(open);
         }
         if(title.equals("Агенты")){agentRows=vertical();content.addView(agentRows);}
         if(title.equals("Модули")){
-            moduleRows=vertical();moduleOverviewRows=vertical();card.addView(moduleOverviewRows);styleSection(card);
-            buildToolsPanel(content);buildMemoryPanel(content);
+            moduleRows=vertical();
+            buildToolsPanel(content);
+            addGroupHeading(content,"Компоненты");moduleOverviewRows=vertical();content.addView(moduleOverviewRows);
+            buildMemoryPanel(content);
         }
         return state;
+    }
+    private void addScreenHeading(LinearLayout parent,String eyebrow,String title){
+        TextView overline=label(eyebrow,11,0xff91d8ee);overline.setLetterSpacing(.14f);overline.setPadding(dp(2),dp(6),0,dp(4));parent.addView(overline);
+        TextView name=heading(title,32);name.setAccessibilityHeading(true);name.setPadding(0,0,0,dp(8));parent.addView(name);
+    }
+    private void addGroupHeading(LinearLayout parent,String value){
+        TextView title=heading(value,17);title.setAccessibilityHeading(true);title.setPadding(dp(2),dp(18),0,dp(4));parent.addView(title);
     }
     private GradientDrawable rounded(int fill,int stroke,int radius){GradientDrawable d=new GradientDrawable();d.setColor(fill);d.setCornerRadius(dp(radius));d.setStroke(dp(1),stroke);return d;}
     private TextView heading(String value,int size){TextView t=label(value,size,0xfff1f5ff);t.setTypeface(android.graphics.Typeface.create("sans-serif-medium",android.graphics.Typeface.NORMAL));return t;}
@@ -2298,8 +2314,9 @@ public final class MainActivity extends Activity {
                 LinearLayout card=section(hiveRows,name,1);
                 if(city.optBoolean("primary")){
                     HiveCityDiagram diagram=new HiveCityDiagram(this,city.getInt("agents"),city.getInt("sectors"),city.getInt("modules"),data.optBoolean("dispatch_enabled")&&!data.optBoolean("paused")&&city.optBoolean("queen_working"));
-                    card.addView(diagram,new LinearLayout.LayoutParams(-1,dp(180)));
-                    TextView caption=label("Ева · центр Улья",12,0xffb0bfd8);
+                    card.setBackground(gradient(new int[]{0xff182d3e,0xff101726,0xff201c33},0x6a70a8bb,28));
+                    card.addView(diagram,new LinearLayout.LayoutParams(-1,dp(250)));
+                    TextView caption=label("Ева · центр Улья",14,0xffb0d7e5);
                     caption.setGravity(Gravity.CENTER);card.addView(caption);
                 }
                 LinearLayout metrics=new LinearLayout(this);
@@ -2309,11 +2326,12 @@ public final class MainActivity extends Activity {
                 styleSection(card);
             }
             if(cityCount>cities.length())hiveRows.addView(label("Показано "+cities.length()+" из "+cityCount,12,0xffa5b4cf));
-            if(agentCount==0&&!data.optBoolean("dispatch_enabled")){
-                LinearLayout empty=vertical();empty.setGravity(Gravity.CENTER_HORIZONTAL);empty.setPadding(dp(16),dp(24),dp(16),dp(16));
+            if(agentCount==0){
+                LinearLayout empty=vertical();empty.setGravity(Gravity.CENTER_HORIZONTAL);empty.setPadding(dp(20),dp(28),dp(20),dp(22));empty.setBackground(gradient(new int[]{0xff202c42,0xff121b2c,0xff24213b},0x506d8bad,28));
                 ImageView symbol=new ImageView(this);symbol.setImageDrawable(new NavIcon(2));symbol.setBackground(gradient(new int[]{0x8040627d,0x50374563},0x406d94b6,30));symbol.setPadding(dp(16),dp(16),dp(16),dp(16));symbol.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-                empty.addView(symbol,new LinearLayout.LayoutParams(dp(60),dp(60)));
-                TextView hint=label("Автономная работа на Android пока недоступна.",14,0xffa5b4cf);hint.setGravity(Gravity.CENTER);hint.setPadding(0,dp(12),0,0);empty.addView(hint);agentRows.addView(empty);
+                empty.addView(symbol,new LinearLayout.LayoutParams(dp(84),dp(84)));
+                TextView emptyTitle=heading("Команда ещё не сформирована",20);emptyTitle.setGravity(Gravity.CENTER);emptyTitle.setPadding(0,dp(18),0,0);empty.addView(emptyTitle);
+                TextView hint=label(SettingsPresentation.emptyAgentsHint(data.optBoolean("dispatch_enabled")),14,0xffa5b4cf);hint.setGravity(Gravity.CENTER);hint.setPadding(0,dp(12),0,0);empty.addView(hint);agentRows.addView(empty);
             }
             for(int i=0;i<agents.length();i++){
                 JSONObject agent=agents.getJSONObject(i);boolean active=agent.optBoolean("busy");
@@ -2333,14 +2351,14 @@ public final class MainActivity extends Activity {
         }
     }
     private void addHiveMetric(LinearLayout parent,String name,int value){
-        LinearLayout tile=vertical();tile.setGravity(Gravity.CENTER_HORIZONTAL);tile.setPadding(dp(4),dp(9),dp(4),dp(9));tile.setBackground(compactGlass());
+        LinearLayout tile=vertical();tile.setGravity(Gravity.CENTER_HORIZONTAL);tile.setPadding(dp(4),dp(10),dp(4),dp(10));
         LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,-2,1f);lp.leftMargin=dp(2);lp.rightMargin=dp(2);parent.addView(tile,lp);
-        TextView count=heading(Integer.toString(value),20);count.setTextColor(0xff91d8ee);count.setGravity(Gravity.CENTER);tile.addView(count);
+        TextView count=heading(Integer.toString(value),26);count.setTextColor(0xff91d8ee);count.setGravity(Gravity.CENTER);tile.addView(count);
         TextView caption=label(name,12,0xffb0bfd8);caption.setGravity(Gravity.CENTER);tile.addView(caption);
     }
     private void moduleCard(String title,String value,boolean ready){
         TextView row=label(title+" · "+value,13,ready?0xff80dfb4:0xffa5b4cf);row.setPadding(0,dp(5),0,dp(5));moduleRows.addView(row);
-        LinearLayout tile=vertical();tile.setPadding(dp(10),dp(10),dp(10),dp(10));tile.setBackground(compactGlass());
+        LinearLayout tile=vertical();tile.setPadding(dp(12),dp(12),dp(12),dp(12));tile.setBackground(glass());
         android.content.res.Configuration config=getResources().getConfiguration();
         boolean twoColumns=SettingsPresentation.moduleColumns(config.screenWidthDp,config.fontScale)==2;
         LinearLayout last=moduleOverviewRows.getChildCount()==0?null:(LinearLayout)moduleOverviewRows.getChildAt(moduleOverviewRows.getChildCount()-1);
@@ -2352,8 +2370,10 @@ public final class MainActivity extends Activity {
         if(last.getChildCount()>0)lp.setMarginStart(dp(5));
         last.addView(tile,lp);
         TextView name=heading(SettingsPresentation.moduleTitle(title),14);name.setBreakStrategy(android.graphics.text.LineBreaker.BREAK_STRATEGY_SIMPLE);
-        NavIcon moduleIcon=new NavIcon(SettingsPresentation.moduleIcon(title));moduleIcon.setBounds(0,0,dp(16),dp(16));
-        name.setCompoundDrawablesRelative(moduleIcon,null,null,null);name.setCompoundDrawablePadding(dp(6));tile.addView(name);
+        LinearLayout top=new LinearLayout(this);top.setGravity(Gravity.CENTER_VERTICAL);tile.addView(top);
+        ImageView moduleIcon=new ImageView(this);moduleIcon.setImageDrawable(new NavIcon(SettingsPresentation.moduleIcon(title)));moduleIcon.setBackground(rounded(0x40375570,0x405e7893,12));moduleIcon.setPadding(dp(8),dp(8),dp(8),dp(8));top.addView(moduleIcon,new LinearLayout.LayoutParams(dp(38),dp(38)));
+        View dot=new View(this);dot.setBackground(rounded(ready?0xff80dfb4:0xff8998af,0,8));LinearLayout.LayoutParams dotLp=new LinearLayout.LayoutParams(dp(8),dp(8));View gap=new View(this);top.addView(gap,new LinearLayout.LayoutParams(0,1,1));top.addView(dot,dotLp);
+        name.setPadding(0,dp(10),0,0);tile.addView(name);
         if(!SettingsPresentation.moduleTitle(title).equals(title))tile.addView(label(title,11,0xffa5b4cf));
         TextView detail=label(value,12,ready?0xff80dfb4:0xffa5b4cf);detail.setPadding(0,dp(4),0,0);tile.addView(detail);
     }

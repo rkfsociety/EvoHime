@@ -27,6 +27,10 @@ public class SettingsPresentationTest {
         assertEquals(14,SettingsPresentation.moduleIcon("model-router"));
         assertEquals(3,SettingsPresentation.moduleIcon("unknown-module"));
     }
+    @Test public void emptyAgentsDoesNotMisrepresentDispatch(){
+        assertEquals("Сейчас в локальном Улье нет агентов.",SettingsPresentation.emptyAgentsHint(true));
+        assertEquals("Автономная работа на Android пока недоступна.",SettingsPresentation.emptyAgentsHint(false));
+    }
     @Test public void tilesRespectScreenWidthAndLargeText(){
         assertEquals(1,SettingsPresentation.moduleColumns(320,1f));
         assertEquals(2,SettingsPresentation.moduleColumns(360,1f));
