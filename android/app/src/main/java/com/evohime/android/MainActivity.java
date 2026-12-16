@@ -1784,6 +1784,7 @@ public final class MainActivity extends Activity {
         updateQueueUi();
         final boolean automatic=accessMode.allowsAutomaticPublish(item.accessGrant,item.githubRepository,item.githubBranch,item.githubRepository,item.githubBranch);
         final boolean[] resumeSaved={false};
+        final String projectId=catalog.projectForChat(item.chatId);
         new Thread(()->{
             DiagnosticLog.record(DiagnosticLog.Event.CHAT_START,(item.useTools?1:0)|(item.useNetwork?2:0));
             String reply;
@@ -1792,7 +1793,7 @@ public final class MainActivity extends Activity {
                 if(!item.githubSession.isEmpty()&&!getPreferences(0).getBoolean("use_github_account",false))throw new IllegalStateException("GitHub disabled");
                 GithubAccount account=item.githubSession.isEmpty()?null:GithubAccount.require(this,item.githubSession);
                 if(isDestroyed()||isFinishing())throw new IllegalStateException("Activity unavailable before dispatch");
-                reply=NativeBridge.chat(ProviderSecret.load(this,item.provider),item.model,item.prompt,getFilesDir().getAbsolutePath(),item.turnId,item.chatId,item.provider.id,item.effort.id,item.useMemory&&automaticMemoryEnabled(),item.useTools,item.useNetwork,account==null?"":account.token,account==null?"":scopeForTurn(account,item),automatic,(kind,detail)->{
+                reply=NativeBridge.chat(ProviderSecret.load(this,item.provider),item.model,item.prompt,getFilesDir().getAbsolutePath(),item.turnId,item.chatId,projectId,item.provider.id,item.effort.id,item.useMemory&&automaticMemoryEnabled(),item.useTools,item.useNetwork,account==null?"":account.token,account==null?"":scopeForTurn(account,item),automatic,(kind,detail)->{
                     if("accepted".equals(kind)){
                         // Native has durably accepted the turn; remove the UI-only draft even if the screen is gone.
                         try{pendingDrafts.remove(item.chatId,item.turnId);}catch(Exception ignored){}
@@ -2255,7 +2256,7 @@ public final class MainActivity extends Activity {
         LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(user?-2:-1,-2);lp.gravity=user?android.view.Gravity.END:android.view.Gravity.START;
         lp.topMargin=dp(user?16:10);lp.leftMargin=user?dp(34):0;lp.rightMargin=user?0:dp(2);parent.addView(bubble,index,lp);return bubble;
     }
-    private void selectPage(int index){if(githubReview&&index!=0)return;boolean returningToChat=currentPage!=0&&index==0;if(currentPage==0&&index!=0&&chatPane.getVisibility()==View.VISIBLE){rememberDraft();deactivateChatInput();}currentPage=MobileNavigation.restorePage(index);for(int i=0;i<screens.size();i++){screens.get(i).setVisibility(i==currentPage?View.VISIBLE:View.GONE);if(tabs.get(i)==null)continue;tabs.get(i).setTextColor(i==currentPage?0xffecf4ff:0xffa9b9cd);tabs.get(i).setSelected(i==currentPage);tabs.get(i).setBackground(primaryNavigation(i==currentPage));}if(returningToChat)deactivateChatInput();refreshEvaNavigation();updateChatChrome();if(currentPage==4&&memoryRefresh!=null)refreshMemory();}
+    private void selectPage(int index){if(githubReview&&index!=0)return;boolean returningToChat=currentPage!=0&&index==0;if(currentPage==0&&index!=0&&chatPane.getVisibility()==View.VISIBLE){rememberDraft();deactivateChatInput();}currentPage=MobileNavigation.restorePage(index);for(int i=0;i<screens.size();i++){screens.get(i).setVisibility(i==currentPage?View.VISIBLE:View.GONE);if(tabs.get(i)==null)continue;tabs.get(i).setTextColor(i==currentPage?0xffecf4ff:0xffa9b9cd);tabs.get(i).setSelected(i==currentPage);tabs.get(i).setBackground(primaryNavigation(i==currentPage));}if(returningToChat)deactivateChatInput();refreshEvaNavigation();updateChatChrome();if(currentPage==4&&memoryRefresh!=null)refreshMemory();if(currentPage==1||currentPage==2)ensureCore();}
     @Override protected void onResume(){
         super.onResume();
         refreshAssistantStatus();
@@ -2270,11 +2271,12 @@ public final class MainActivity extends Activity {
     private void ensureCore(){
         if(!coreMonitoring||coreChanging||isDestroyed()||isFinishing())return;
         coreChanging=true;
+        final String projectCatalog=catalog.hiveProjectsJson();
         new Thread(()->{
             String result;try{result=NativeBridge.probe(getFilesDir().getAbsolutePath());}catch(LinkageError | RuntimeException e){result="Ошибка: "+e.getMessage();}
             String snapshot=null;
             if(CoreReport.state(result)==1){
-                try{snapshot=NativeBridge.moduleRequest(getFilesDir().getAbsolutePath(),"snapshot","","");}
+                try{snapshot=NativeBridge.moduleRequest(getFilesDir().getAbsolutePath(),"syncProjects","",projectCatalog);}
                 catch(LinkageError|RuntimeException ignored){}
             }
             DiagnosticLog.record(CoreReport.state(result)==1?DiagnosticLog.Event.CORE_OK:DiagnosticLog.Event.CORE_ERROR,0);
@@ -2287,7 +2289,7 @@ public final class MainActivity extends Activity {
                 coreSummary.setText(state==1?"●  Ядро работает":"●  Восстановление ядра…");
                 coreSummary.setTextColor(state==1?0xff80dfb4:0xffffc38a);
                 storageSummary.setText(CoreReport.storage(report));hiveSummary.setText(CoreReport.hive(report));
-                if(coreMonitoring){coreHandler.removeCallbacks(coreCheck);coreHandler.postDelayed(coreCheck,state==1?30000L:5000L);}
+                if(coreMonitoring){coreHandler.removeCallbacks(coreCheck);coreHandler.postDelayed(coreCheck,state==1?(currentPage==1||currentPage==2?3000L:30000L):5000L);}
             });
         }).start();
     }
@@ -2321,12 +2323,13 @@ public final class MainActivity extends Activity {
                 TextView cityDetails=label(name+" · Секторы: "+city.getInt("sectors")+" · Модули: "+city.getInt("modules")+" · Агенты: "+city.getInt("agents"),12,0xffa9b9cd);moduleRows.addView(cityDetails);
                 LinearLayout card=section(hiveRows,name,1);
                 if(city.optBoolean("primary")){
-                    HiveCityDiagram diagram=new HiveCityDiagram(this,city.getInt("agents"),city.getInt("sectors"),city.getInt("modules"),data.optBoolean("dispatch_enabled")&&!data.optBoolean("paused")&&city.optBoolean("queen_working"));
+                    HiveCityDiagram diagram=new HiveCityDiagram(this,city.getInt("agents"),city.getInt("sectors"),city.getInt("modules"),city.optBoolean("foreground_working")||(data.optBoolean("dispatch_enabled")&&!data.optBoolean("paused")&&city.optBoolean("queen_working")));
                     card.setBackground(glass());
                     card.addView(diagram,new LinearLayout.LayoutParams(-1,dp(200)));
                     TextView caption=label("Ева · центр Улья",14,0xffb0d7e5);
                     caption.setGravity(Gravity.CENTER);card.addView(caption);
                 }
+                if(city.optBoolean("foreground_working"))card.addView(label(SettingsPresentation.foregroundHiveLabel(),13,0xff80dfb4));
                 LinearLayout metrics=new LinearLayout(this);
                 if(city.getInt("agents")>0){addHiveMetric(metrics,"Агенты",city.getInt("agents"));card.addView(metrics);}
                 else {TextView emptyCity=label("Агенты ещё не созданы",13,0xffa9b9cd);emptyCity.setGravity(Gravity.CENTER);card.addView(emptyCity);}

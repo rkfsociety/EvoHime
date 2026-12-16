@@ -13,6 +13,7 @@ const MEMORY:PortableMemory<'static>=PortableMemory{scope_id:SCOPE_ID,provenance
 
 pub(super) enum Action {
     Snapshot,
+    SyncProjects(Vec<(String, String)>),
     ListMemory,
     SaveMemory { id: String, content: String },
     ForgetMemory { id: String },
@@ -26,12 +27,55 @@ impl Action {
     pub(super) fn parse(action: &str, id: String, content: String) -> Result<Self, String> {
         match action {
             "snapshot" if id.is_empty() && content.is_empty() => Ok(Self::Snapshot),
+            "syncProjects" if id.is_empty() => Ok(Self::SyncProjects(parse_projects(&content)?)),
             "listMemory" if id.is_empty() && content.is_empty() => Ok(Self::ListMemory),
             "saveMemory" if valid_note_id(&id) && !content.trim().is_empty() && content.len() <= MAX_NOTE_BYTES =>
                 Ok(Self::SaveMemory { id, content }),
             "forgetMemory" if valid_note_id(&id) && content.is_empty() => Ok(Self::ForgetMemory { id }),
             _ => Err("Неверный запрос модуля".into()),
         }
+    }
+}
+
+fn valid_project_id(id: &str) -> bool {
+    id == "local" || (id.len() == 36 && uuid::Uuid::parse_str(id).is_ok()
+        && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-'))
+}
+
+fn parse_projects(content: &str) -> Result<Vec<(String, String)>, String> {
+    if content.len() > 128 * 1024 { return Err("Слишком большой список проектов".into()); }
+    let value: Value = serde_json::from_str(content).map_err(|_| "Неверный список проектов")?;
+    let rows = value.as_array().filter(|v| !v.is_empty() && v.len() <= 256)
+        .ok_or("Неверный список проектов")?;
+    let mut ids = std::collections::BTreeSet::new();
+    let mut projects = Vec::new();
+    for row in rows {
+        let id = row["id"].as_str().filter(|id| valid_project_id(id)).ok_or("Неверный ID проекта")?;
+        let name = row["name"].as_str().filter(|name| !name.trim().is_empty() && name.len() <= 320
+            && !name.chars().any(char::is_control)).ok_or("Неверное имя проекта")?;
+        if !ids.insert(id) { return Err("Повтор проекта".into()); }
+        projects.push((id.to_owned(), name.to_owned()));
+    }
+    if projects.first().map(|p| p.0.as_str()) != Some("local") {
+        return Err("Отсутствует личный проект".into());
+    }
+    Ok(projects)
+}
+
+// CHAT_LOCK serializes native turns. The guard never stores prompts or credentials.
+static FOREGROUND_PROJECT: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+pub(super) struct ForegroundWork;
+impl ForegroundWork {
+    pub(super) fn begin(project_id: &str) -> Self {
+        if let Ok(mut slot) = FOREGROUND_PROJECT.lock() {
+            *slot = valid_project_id(project_id).then(|| format!("city-logical-{project_id}"));
+        }
+        Self
+    }
+}
+impl Drop for ForegroundWork {
+    fn drop(&mut self) {
+        if let Ok(mut slot) = FOREGROUND_PROJECT.lock() { *slot = None; }
     }
 }
 
@@ -92,6 +136,7 @@ pub(super) fn explicit_public_search(prompt:&str)->bool{
 }
 async fn snapshot(journal: &EventJournal, hive: &HoneycombEngine, registry:&evohime_core::module_registry::ModuleRegistry) -> Value {
     let world = hive.world();
+    let foreground = FOREGROUND_PROJECT.lock().ok().and_then(|slot| slot.clone());
     let mut cities = Vec::new();
     let mut agents = Vec::new();
     let mut agent_count = 0usize;
@@ -101,7 +146,8 @@ async fn snapshot(journal: &EventJournal, hive: &HoneycombEngine, registry:&evoh
         if cities.len() < 100 {
             cities.push(json!({"name": city.project_name, "primary": city.is_primary,
                 "sectors": city.sectors.len(), "modules": city.modules.len(), "agents": count,
-                "queen_working": city.queen_working}));
+                "queen_working": city.queen_working,
+                "foreground_working": foreground.as_deref() == Some(city.id.as_str())}));
         }
         for sector in &city.sectors {
             for agent in &sector.agents {
@@ -125,9 +171,13 @@ async fn snapshot(journal: &EventJournal, hive: &HoneycombEngine, registry:&evoh
         "dispatch_enabled": false, "cities": cities, "agents": agents, "memory_ready": memory_ready,"linked_modules":linked})
 }
 
-pub(super) async fn handle(journal: &EventJournal, hive: &HoneycombEngine, registry:&evohime_core::module_registry::ModuleRegistry, action: Action) -> Result<String, String> {
+pub(super) async fn handle(journal: &EventJournal, hive: &mut HoneycombEngine, registry:&evohime_core::module_registry::ModuleRegistry, action: Action) -> Result<String, String> {
     let value = match action {
         Action::Snapshot => snapshot(journal, hive, registry).await,
+        Action::SyncProjects(projects) => {
+            hive.sync_logical_projects(&projects).map_err(|_| "Не удалось связать проекты с Ульем")?;
+            snapshot(journal, hive, registry).await
+        }
         Action::ListMemory => Value::Array(notes(journal).await?.into_iter()
             .map(|note| json!({"id": note.id, "content": note.content})).collect()),
         Action::SaveMemory { id, content } => { save(journal, id, content).await?; json!({}) }
@@ -140,6 +190,19 @@ pub(super) async fn handle(journal: &EventJournal, hive: &HoneycombEngine, regis
 mod tests {
     use super::*;
     const ID: &str = "android-memory-12345678-1234-1234-1234-123456789abc";
+    #[test]
+    fn project_catalog_and_foreground_scope_are_bounded() {
+        let input = r#"[{"id":"local","name":"Личные"},{"id":"12345678-1234-1234-1234-123456789abc","name":"Работа"}]"#;
+        assert_eq!(parse_projects(input).unwrap().len(), 2);
+        assert!(parse_projects(r#"[{"id":"local","name":"A"},{"id":"local","name":"B"}]"#).is_err());
+        assert!(parse_projects(r#"[{"id":"../private","name":"A"}]"#).is_err());
+        assert!(parse_projects("[]").is_err());
+        {
+            let _guard = ForegroundWork::begin("local");
+            assert_eq!(FOREGROUND_PROJECT.lock().unwrap().as_deref(), Some("city-logical-local"));
+        }
+        assert!(FOREGROUND_PROJECT.lock().unwrap().is_none());
+    }
     #[test]
     fn automatic_capture_is_narrow_and_never_uses_arbitrary_text(){
         assert_eq!(preference_candidate("Я предпочитаю короткие ответы.").map(|(_,id,_)|id),Some(1));

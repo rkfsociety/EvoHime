@@ -6,6 +6,11 @@ import java.util.Collections;
 import static org.junit.Assert.*;
 
 public class ChatCatalogStateTest {
+    @Test public void chatProjectLookupUsesImmutableIdentity(){
+        ChatCatalog.Item item=new ChatCatalog.Item("a","Chat","project");
+        assertEquals("project",ChatCatalog.projectForChat(Collections.singletonList(item.withName("New")),"a"));
+        assertEquals("",ChatCatalog.projectForChat(Collections.singletonList(item),"other"));
+    }
     @Test public void archiveIsSeparateAndKeepsIdentity(){
         ChatCatalog.Item active=new ChatCatalog.Item("a","Chat","project");
         ChatCatalog.Item archived=active.withArchived(true);

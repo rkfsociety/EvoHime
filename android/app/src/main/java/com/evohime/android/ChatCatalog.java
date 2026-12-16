@@ -63,6 +63,16 @@ final class ChatCatalog {
         return active.isEmpty()?"":active.get(0).id;
     }
     ArrayList<Item> projects(){return new ArrayList<>(projects);}
+    static String projectForChat(List<Item> items,String chatId){
+        Item item=find(items,chatId);return item==null?"":item.project;
+    }
+    String projectForChat(String chatId){return projectForChat(chats,chatId);}
+    String hiveProjectsJson(){
+        JSONArray data=new JSONArray();
+        for(Item item:projects){try{data.put(new JSONObject().put("id",item.id).put("name",item.name));}
+            catch(JSONException e){throw new IllegalStateException(e);}}
+        return data.toString();
+    }
     ArrayList<Item> chats(){return chats(projectId);}
     ArrayList<Item> chats(String project){return filtered(chats,project,false);}
     ArrayList<Item> archivedChats(String project){return filtered(chats,project,true);}

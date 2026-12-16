@@ -97,7 +97,7 @@ fn probe(root: &Path) -> Result<String, Box<dyn std::error::Error>> {
                 journal.recover_durable_background_execution(evohime_core::task_memory::now_millis() as i64).await.map_err(|e| e.to_string())?;
                 let retention = evohime_core::spawn_model_provenance_retention(journal.clone());
                 let ambient = evohime_core::spawn_ambient_retention(journal.clone());
-                let hive = HoneycombEngine::open(HiveDatabase::open(&hive_path).map_err(|e| e.to_string())?, &[]).map_err(|e| e.to_string())?;
+                let mut hive = HoneycombEngine::open_logical_world(HiveDatabase::open(&hive_path).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
                 let world = hive.world();
                 let agents: usize = world.cities.iter().flat_map(|city| &city.sectors).map(|sector| sector.agents.len()).sum();
                 let report = format!("Rust / SQLite: OK\nSchema: {version}\nCore {}: running\nHive: storage ready (schema {HIVE_DB_SCHEMA_VERSION})\nHive city agents: {agents}\nHive dispatch: disabled", CoreVersion::current());
@@ -109,7 +109,7 @@ fn probe(root: &Path) -> Result<String, Box<dyn std::error::Error>> {
                         _ = &mut shutdown => break,
                         request = commands.recv() => {
                             let Some(request) = request else { break; };
-                            let result = modules::handle(&journal, &hive, &registry, request.action).await;
+                            let result = modules::handle(&journal, &mut hive, &registry, request.action).await;
                             let _ = request.reply.send(result);
                         }
                     }
@@ -544,7 +544,7 @@ fn chat_progress(env: &mut JNIEnv, callback: &JObject, kind: &str, detail: &str)
 
 #[no_mangle]
 pub extern "system" fn Java_com_evohime_android_NativeBridge_chat(
-    mut env: JNIEnv, _class: JClass, key: JString, model: JString, prompt: JString, root: JString, turn: JString, chat_id: JString, provider_id: JString, effort: JString, use_memory: jni::sys::jboolean, use_tools: jni::sys::jboolean, use_network: jni::sys::jboolean, github_token: JString, github_scope: JString, automatic_publish: jni::sys::jboolean, progress: JObject,
+    mut env: JNIEnv, _class: JClass, key: JString, model: JString, prompt: JString, root: JString, turn: JString, chat_id: JString, project_id: JString, provider_id: JString, effort: JString, use_memory: jni::sys::jboolean, use_tools: jni::sys::jboolean, use_network: jni::sys::jboolean, github_token: JString, github_scope: JString, automatic_publish: jni::sys::jboolean, progress: JObject,
 ) -> jstring {
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<String, String> {
         use evohime_model_gateway::providers::{ChatMessage, ChatRole, ChatRequestOptions, ReasoningEffort};
@@ -558,6 +558,7 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_chat(
         let model: String = env.get_string(&model).map_err(|_| "JNI model error")?.into();
         let prompt: String = env.get_string(&prompt).map_err(|_| "JNI message error")?.into();
         let effort: String = env.get_string(&effort).map_err(|_| "JNI reasoning error")?.into();
+        let project_id: String = env.get_string(&project_id).map_err(|_| "JNI project error")?.into();
         let reasoning_effort = ReasoningEffort::from_str_opt(&effort);
         if effort != "auto" && reasoning_effort.is_none() { return Err("Invalid reasoning effort".into()); }
         let options = ChatRequestOptions { reasoning_effort, ..Default::default() };
@@ -585,6 +586,8 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_chat(
                 chat_progress(&mut env,&progress,"usage_total",&stored.to_string());
                 return Ok(format!("OK\n{text}"));
             }
+            // An actually accepted foreground model task, not Hive dispatch.
+            let _foreground = modules::ForegroundWork::begin(&project_id);
             let root_path=Path::new(&root);
             let previous=mobile_history::turn_activity(root_path,&chat_id,&turn)?;
             let previous_seconds=previous["seconds"].as_u64().unwrap_or_default();

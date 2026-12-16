@@ -16,9 +16,11 @@ final class SettingsPresentation {
             case "research":return "Исследования";
             case "tools-workspace":return "Рабочие инструменты";
             case "workflow-engine":return "Рабочие процессы";
+            case "evals":return "Оценка и ревью";
             default:return id;
         }
     }
+    static String foregroundHiveLabel(){return "Ева обрабатывает запрос проекта";}
     static boolean showEmptyProject(int active,int archived){return active==0&&archived==0;}
     static int moduleIcon(String id){
         switch(id){

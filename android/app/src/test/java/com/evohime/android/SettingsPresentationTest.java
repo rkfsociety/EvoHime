@@ -17,6 +17,10 @@ public class SettingsPresentationTest {
         assertEquals("Рабочие процессы",SettingsPresentation.moduleTitle("workflow-engine"));
         assertEquals("future-module",SettingsPresentation.moduleTitle("future-module"));
     }
+    @Test public void foregroundStatusDoesNotClaimAgentDispatch(){
+        assertEquals("Ева обрабатывает запрос проекта",SettingsPresentation.foregroundHiveLabel());
+        assertEquals("Оценка и ревью",SettingsPresentation.moduleTitle("evals"));
+    }
     @Test public void emptyProjectDoesNotHideArchivedChats(){
         assertTrue(SettingsPresentation.showEmptyProject(0,0));
         assertFalse(SettingsPresentation.showEmptyProject(1,0));
