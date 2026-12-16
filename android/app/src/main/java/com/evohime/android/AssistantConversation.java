@@ -1,0 +1,109 @@
+package com.evohime.android;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.os.Handler;
+import android.os.Looper;
+
+/** Same-process voice front end to the existing native chat runtime. No Activity launch. */
+final class AssistantConversation {
+    private static final Handler MAIN = new Handler(Looper.getMainLooper());
+    private static final AssistantTurnState STATE = new AssistantTurnState();
+    private static Runnable observer;
+
+    private AssistantConversation() {}
+    static AssistantTurnState state() { return STATE; }
+    static void observe(Runnable listener) { observer = listener; }
+    static void removeObserver(Runnable listener) { if (observer == listener) observer = null; }
+    private static void notifyObserver() { if (observer != null) observer.run(); }
+    static void resetDisplay() { STATE.reset(); notifyObserver(); }
+
+    static void submit(Context context, String prompt) {
+        AssistantTurnState.Turn turn = STATE.begin(prompt);
+        if (turn != null) dispatch(context, turn);
+    }
+
+    static void retry(Context context) {
+        AssistantTurnState.Turn turn = STATE.retry();
+        if (turn != null) dispatch(context, turn);
+    }
+
+    private static void dispatch(Context context, AssistantTurnState.Turn turn) {
+        notifyObserver();
+        Context app = context.getApplicationContext();
+        // Activity.getPreferences() uses its simple class name; the session
+        // service runs in that same process, so current settings remain coherent.
+        SharedPreferences prefs = app.getSharedPreferences("MainActivity", Context.MODE_PRIVATE);
+        RouterProvider provider = RouterProvider.fromId(prefs.getString("active_provider", "literouter"));
+        String model = prefs.getString(provider.modelPref(), "");
+        String effort = ChatEffort.fromId(prefs.getString("chat_reasoning_effort", "auto")).id;
+        boolean memory = prefs.getBoolean("automatic_memory_enabled", true);
+        if (model.trim().isEmpty() || !ProviderSecret.isSaved(app, provider)) {
+            finish(turn, null, "", "Настройте модель и API-ключ в Еве, затем повторите запрос.");
+            return;
+        }
+        try {
+            DiagnosticLog.initialize(app);
+            EvaBackgroundService.execute(app, () -> {
+                String reply = null, speech = "", error = "Не удалось выполнить запрос. Можно повторить.";
+                try {
+                    if (!NativeBridge.initialize(app)) {
+                        error = "Не удалось подготовить безопасное соединение.";
+                    } else {
+                        String prompt = AssistantPrompt.normalize(AssistantPrompt.preparedText(
+                            NativeBridge.voiceRequest("voice.input_prepare", turn.prompt)));
+                        if (prompt.isEmpty()) {
+                            error = "Не удалось подготовить голосовой запрос.";
+                        } else {
+                            String key = ProviderSecret.load(app, provider);
+                            // The personal assistant never inherits an authenticated GitHub
+                            // account, project binding, or automatic publication grant.
+                            String result = NativeBridge.chat(key, model, prompt,
+                                app.getFilesDir().getAbsolutePath(), turn.id, AssistantPrompt.CHAT_ID,
+                                "local", provider.id, effort, memory, true, true, "", "", false,
+                                (kind, detail) -> {
+                                    String label = progressLabel(kind);
+                                    if (label != null) MAIN.post(() -> {
+                                        if (STATE.progress(turn, label)) notifyObserver();
+                                    });
+                                });
+                            reply = AssistantPrompt.preparedText(result);
+                            if (reply.isEmpty()) {
+                                reply = null;
+                                if ("ERR\nДругой запрос уже выполняется".equals(result))
+                                    error = "Ева занята другим запросом. Повторите после его завершения.";
+                            } else {
+                                try {
+                                    speech = AssistantPrompt.preparedText(
+                                        NativeBridge.voiceRequest("voice.output_prepare", reply));
+                                } catch (Exception | LinkageError ignored) {
+                                    // The text answer is already durable and must remain visible.
+                                }
+                            }
+                        }
+                    }
+                } catch (Exception | LinkageError ignored) {
+                    // Provider diagnostics remain in Core; don't expose credentials or raw errors.
+                }
+                final String answer = reply, spoken = speech, failure = error;
+                MAIN.post(() -> finish(turn, answer, spoken, failure));
+            });
+        } catch (RuntimeException | LinkageError ignored) {
+            finish(turn, null, "", "Не удалось запустить помощника. Повторите запрос.");
+        }
+    }
+
+    private static String progressLabel(String kind) {
+        switch (kind) {
+            case "accepted": return "Запрос принят";
+            case "provider_request": case "model_request": return "Ева думает…";
+            case "tool_started": case "tool": case "tool_call": return "Ева выполняет действие…";
+            case "saving": return "Сохраняю ответ…";
+            default: return null;
+        }
+    }
+
+    private static void finish(AssistantTurnState.Turn turn, String answer, String spoken, String failure) {
+        if (STATE.finish(turn, answer, spoken, failure)) notifyObserver();
+    }
+}

@@ -2,10 +2,10 @@ package com.evohime.android;
 
 import java.nio.charset.StandardCharsets;
 
-/** One-shot, explicitly spoken input; the existing chat queue owns execution. */
+/** Voice text and stable personal conversation identity shared by the assistant UI. */
 final class AssistantPrompt {
-    static final String ACTION = "com.evohime.android.action.ASSISTANT_PROMPT";
-    static final String EXTRA_TEXT = "com.evohime.android.extra.ASSISTANT_TEXT";
+    static final String OPEN_HISTORY = "com.evohime.android.action.ASSISTANT_HISTORY";
+    static final String CHAT_ID = "android-chat-4cfd721e-c3ed-4e6f-a6e9-36982f606aca";
     private AssistantPrompt() {}
 
     /** JNI replies use a real line feed, not the two literal characters backslash and n. */
@@ -13,6 +13,26 @@ final class AssistantPrompt {
         if (reply == null || !reply.startsWith("OK\n")) return "";
         String text = reply.substring(3);
         return text.trim().isEmpty() ? "" : text;
+    }
+
+    /** Split platform TTS input without breaking surrogate pairs or losing text. */
+    static java.util.List<String> speechChunks(String value, int limit) {
+        java.util.ArrayList<String> chunks = new java.util.ArrayList<>();
+        if (value == null || limit < 2) return chunks;
+        for (int start = 0; start < value.length();) {
+            int end = Math.min(value.length(), start + limit);
+            if (end < value.length()) {
+                if (Character.isHighSurrogate(value.charAt(end - 1))
+                        && Character.isLowSurrogate(value.charAt(end))) end--;
+                int boundary = end;
+                while (boundary > start + (end - start) / 2
+                        && !Character.isWhitespace(value.charAt(boundary - 1))) boundary--;
+                if (boundary > start + (end - start) / 2) end = boundary;
+            }
+            chunks.add(value.substring(start, end));
+            start = end;
+        }
+        return chunks;
     }
 
     static String normalize(String value) {

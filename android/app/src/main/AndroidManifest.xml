@@ -20,7 +20,7 @@
             <meta-data android:name="android.voice_interaction" android:resource="@xml/eva_voice_interaction"/>
         </service>
         <service android:name=".EvaAssistantSessionService" android:exported="true"
-            android:permission="android.permission.BIND_VOICE_INTERACTION" android:process=":voice_session"/>
+            android:permission="android.permission.BIND_VOICE_INTERACTION"/>
         <activity android:name=".MainActivity" android:exported="false" android:launchMode="singleTop"
             android:configChanges="orientation|screenSize|keyboardHidden" android:windowSoftInputMode="stateAlwaysHidden|adjustResize"/>
         <activity android:name=".LauncherActivity" android:exported="true" android:theme="@android:style/Theme.NoDisplay">

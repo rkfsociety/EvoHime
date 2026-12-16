@@ -97,6 +97,17 @@ final class ChatCatalog {
             projects.set(i,new Item(p.id,p.name,"",false,repository,branch,accountId));persist();return;
         }}
     }
+    /** Materialize the dedicated voice conversation only when its history is opened. */
+    void openAssistantChat(){
+        projectId="local";
+        Item existing=find(chats,AssistantPrompt.CHAT_ID);
+        if(existing==null)chats.add(new Item(AssistantPrompt.CHAT_ID,"Голосовой помощник","local"));
+        else if(existing.archived){
+            chats.set(chats.indexOf(existing),existing.withArchived(false));
+        }
+        chatId=AssistantPrompt.CHAT_ID;
+        persist();
+    }
     void addChat(String project){if(find(projects,project)==null)return;projectId=project;chatId="android-chat-"+UUID.randomUUID();chats.add(new Item(chatId,"",projectId));persist();}
     void setArchived(String id,boolean value){
         for(int i=0;i<chats.size();i++){

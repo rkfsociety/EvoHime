@@ -140,13 +140,6 @@ public final class MainActivity extends Activity {
     private static final String UPDATE_NOTICE="com.evohime.android.OPEN_UPDATE";
     private static final int UPDATE_PERMISSION_REQUEST=7342;
     private TextView assistantState;
-    private String pendingAssistantPrompt="";
-    private ChatSendQueue.Item assistantVoiceTurn;
-    private android.speech.tts.TextToSpeech assistantTts;
-    private boolean assistantTtsReady;
-    private boolean voiceSpeaking;
-    private String activeSpeechId="";
-    private String pendingSpokenReply="";
     private static final int ASSISTANT_MIC_REQUEST=7341;
     private static final String REPO = "https://github.com/rkfsociety/EvoHime/releases/download/";
     private static final String RELEASE_API="https://api.github.com/repos/rkfsociety/EvoHime/releases/tags/android-latest";
@@ -333,7 +326,7 @@ public final class MainActivity extends Activity {
         }
         LinearLayout.LayoutParams navParams=new LinearLayout.LayoutParams(-1,-2); navParams.topMargin=dp(6); layout.addView(nav,navParams); selectPage(state==null?0:state.getInt("page",0)); setContentView(layout);
         String launchAction=getIntent()==null?null:getIntent().getAction();
-        boolean regularLaunch=!AssistantPrompt.ACTION.equals(launchAction)&&!EvaTaskNotice.ACTION.equals(launchAction);
+        boolean regularLaunch=!AssistantPrompt.OPEN_HISTORY.equals(launchAction)&&!EvaTaskNotice.ACTION.equals(launchAction);
         String openChat=state==null?getPreferences(0).getString("last_open_chat",""):state.getString("open_chat","");
         if(regularLaunch&&currentPage==0&&!catalog.chatId().isEmpty()&&catalog.chatId().equals(openChat)){
             restoreDraft();showSelectedChat();
@@ -395,96 +388,24 @@ public final class MainActivity extends Activity {
         if(requestCode==ASSISTANT_MIC_REQUEST)refreshAssistantStatus();
     }
     private void consumeAssistantIntent(Intent intent){
-        if(intent==null||!AssistantPrompt.ACTION.equals(intent.getAction()))return;
-        String prompt=AssistantPrompt.normalize(intent.getStringExtra(AssistantPrompt.EXTRA_TEXT));
-        intent.removeExtra(AssistantPrompt.EXTRA_TEXT);
+        if(intent==null||!AssistantPrompt.OPEN_HISTORY.equals(intent.getAction()))return;
         intent.setAction(Intent.ACTION_MAIN);
-        if(prompt.isEmpty())return;
-        try{
-            String normalized=NativeBridge.voiceRequest("voice.input_prepare",prompt);
-            prompt=AssistantPrompt.normalize(AssistantPrompt.preparedText(normalized));
-        }catch(Exception|LinkageError e){prompt="";}
-        if(prompt.isEmpty()){
-            Toast.makeText(this,"Не удалось подготовить голосовой запрос. Вызовите Еву ещё раз.",Toast.LENGTH_LONG).show();
+        if(updateInstalling||!sendQueue.isEmpty()||githubReview||githubAccountBusy||chatBusy
+                ||AssistantConversation.state().busy()){
+            Toast.makeText(this,"История помощника доступна после завершения текущей операции.",Toast.LENGTH_LONG).show();
             return;
         }
-        if(updateInstalling||!sendQueue.isEmpty()||githubReview||githubAccountBusy){
-            Toast.makeText(this,"Сначала завершите текущую операцию. Голосовой запрос не отправлен.",Toast.LENGTH_LONG).show();
-            return;
-        }
-        // Never overwrite drafts or inherit elevated access in an existing project.
         rememberDraft();
-        pendingAssistantPrompt=prompt;
-        catalog.selectProject("local");
-        catalog.addChat("local");
-        chatDrafts.put(catalog.chatId(),prompt);restoreDraft();
-        selectPage(0);
-        showSelectedChat();
-    }
-    private void speakAssistantReply(String answer){
-        String prepared;
-        try{prepared=NativeBridge.voiceRequest("voice.output_prepare",answer);}
-        catch(Exception|LinkageError e){prepared=null;}
-        String text=AssistantPrompt.preparedText(prepared);
-        if(text.isEmpty()){
-            Toast.makeText(this,"Не удалось подготовить озвучивание. Ответ доступен в чате.",Toast.LENGTH_LONG).show();
-            return;
-        }
-        pendingSpokenReply=text;
-        if(assistantTts==null){
-            try{
-                assistantTts=new android.speech.tts.TextToSpeech(getApplicationContext(),result->
-                    runOnUiThread(()->{
-                        if(isDestroyed())return;
-                        assistantTtsReady=result==android.speech.tts.TextToSpeech.SUCCESS;
-                        if(!assistantTtsReady){
-                            pendingSpokenReply="";
-                            if(assistantTts!=null){assistantTts.shutdown();assistantTts=null;}
-                            Toast.makeText(this,"Синтез речи недоступен. Ответ доступен в чате.",Toast.LENGTH_LONG).show();
-                            return;
-                        }
-                        if(assistantTts!=null){
-                            assistantTts.setOnUtteranceProgressListener(new android.speech.tts.UtteranceProgressListener(){
-                                @Override public void onStart(String id){speechProgress(id,true);}
-                                @Override public void onDone(String id){speechProgress(id,false);}
-                                @Override public void onError(String id){speechProgress(id,false);}
-                                @Override public void onStop(String id,boolean interrupted){speechProgress(id,false);}
-                            });
-                        }
-                        if(assistantTts!=null&&!pendingSpokenReply.isEmpty()){
-                            playPendingSpeech();
-                        }
-                    }));
-            }catch(RuntimeException e){pendingSpokenReply="";}
-        }else if(assistantTtsReady){
-            playPendingSpeech();
-        }
-    }
-    private void playPendingSpeech(){
-        String text=pendingSpokenReply;pendingSpokenReply="";
-        if(text.isEmpty()||assistantTts==null)return;
-        activeSpeechId=java.util.UUID.randomUUID().toString();
-        voiceSpeaking=false;
-        try{
-            if(assistantTts.speak(text,android.speech.tts.TextToSpeech.QUEUE_FLUSH,null,activeSpeechId)!=android.speech.tts.TextToSpeech.SUCCESS)activeSpeechId="";
-        }catch(RuntimeException e){activeSpeechId="";}
-        refreshEvaNavigation();
-    }
-    private void speechProgress(String id,boolean speaking){
-        runOnUiThread(()->{
-            if(isDestroyed()||!activeSpeechId.equals(id))return;
-            voiceSpeaking=speaking;
-            if(!speaking)activeSpeechId="";
-            refreshEvaNavigation();
-        });
+        catalog.openAssistantChat();
+        restoreDraft();selectPage(0);showSelectedChat();
     }
     private void refreshEvaNavigation(){
         if(tabs.isEmpty()||tabs.get(0)==null)return;
         TextView eva=tabs.get(0);
-        int color=voiceSpeaking?0xff80dfb4:!sendQueue.isEmpty()&&!sendQueue.isPaused()&&!githubReview?0xffb7aaff:0;
+        int color=!sendQueue.isEmpty()&&!sendQueue.isPaused()&&!githubReview?0xffb7aaff:0;
         eva.setBackground(currentPage==0?(color==0?primaryNavigation(true):gradient(new int[]{0xff294c63,0xff303950},color,17)):null);
         eva.setTextColor(color!=0?color:currentPage==0?0xffecf4ff:0xffa9b9cd);
-        eva.setContentDescription(voiceSpeaking?"Ева, озвучивает ответ":color!=0?"Ева, обрабатывает запрос":"Ева");
+        eva.setContentDescription(color!=0?"Ева, обрабатывает запрос":"Ева");
     }
     private final class NavIcon extends android.graphics.drawable.Drawable {
         private final int kind;
@@ -1275,7 +1196,7 @@ public final class MainActivity extends Activity {
             .setNegativeButton("Отмена",null).setPositiveButton("Удалить",(dialog,which)->deleteChat(chat)).show();
     }
     private void deleteChat(ChatCatalog.Item chat){
-        if(chatBusy)return;
+        if(chatBusy||AssistantPrompt.CHAT_ID.equals(chat.id)&&AssistantConversation.state().busy())return;
         rememberDraft();setChatBusy(true);
         new Thread(()->{
             String result;
@@ -1285,6 +1206,7 @@ public final class MainActivity extends Activity {
                 if(isDestroyed())return;
                 if(deleted){
                     catalog.removeChat(chat.id);chatDrafts.put(chat.id,"");
+                    if(AssistantPrompt.CHAT_ID.equals(chat.id))AssistantConversation.resetDisplay();
                     try{pendingDrafts.clear(chat.id);}catch(Exception ignored){}
                     restoreDraft();
                     Toast.makeText(this,"Чат удалён",Toast.LENGTH_SHORT).show();
@@ -1408,14 +1330,6 @@ public final class MainActivity extends Activity {
                         messages.addView(emptyChat);
                     }
                     historyReady=true;chatStatus.setText(tlsVerifierReady?"":tlsVerifierError);chatStatus.setVisibility(chatStatus.length()==0?View.GONE:View.VISIBLE);setChatBusy(false);scrollToLatest();
-                    if(!pendingAssistantPrompt.isEmpty()){
-                        String spoken=pendingAssistantPrompt;
-                        pendingAssistantPrompt="";
-                        composer.setText(spoken);
-                        if(tlsVerifierReady)submitChat(true);
-                        if(!sendQueue.isEmpty())return;
-                        Toast.makeText(this,"Выберите модель и ключ в настройках, затем отправьте запрос.",Toast.LENGTH_LONG).show();
-                    }
                 }catch(Exception e){
                     historyReady=false;
                     chatStatus.setText("История пока недоступна · нажмите для повтора");chatStatus.setVisibility(View.VISIBLE);setChatBusy(false);
@@ -1678,7 +1592,7 @@ public final class MainActivity extends Activity {
                 Toast.makeText(this,"Выберите модель и сохраните ключ.",Toast.LENGTH_LONG).show();return;
             }
             // Internal compatibility command; no command is exposed in the composer.
-            submitChat(false,"/continue");
+            submitChat("/continue");
         });
         LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.topMargin=dp(8);messages.addView(card,lp);
     }
@@ -1722,9 +1636,8 @@ public final class MainActivity extends Activity {
         try{return "OK".equals(NativeBridge.recordChatOutcome(getFilesDir().getAbsolutePath(),item.chatId,item.turnId,state));}
         catch(Exception|LinkageError e){return false;}
     }
-    private void submitChat(){submitChat(false);}
-    private void submitChat(boolean assistantRequest){submitChat(assistantRequest,composer.getText().toString().trim());}
-    private void submitChat(boolean assistantRequest,String prompt){
+    private void submitChat(){submitChat(composer.getText().toString().trim());}
+    private void submitChat(String prompt){
         if(updateInstalling){Toast.makeText(this,"Сначала завершите установку обновления",Toast.LENGTH_SHORT).show();return;}
         if(prompt.isEmpty()||!historyReady||!tlsVerifierReady||githubReview||sendQueue.isFull())return;
         if(prompt.getBytes(StandardCharsets.UTF_8).length>16000){composer.setError("Сообщение слишком длинное");return;}
@@ -1746,8 +1659,7 @@ public final class MainActivity extends Activity {
         }
         if(!sendQueue.offer(item))return;
         clearInterruptedRecovery();
-        if(!assistantRequest)requestTaskNotices(false);
-        if(assistantRequest)assistantVoiceTurn=item;
+        requestTaskNotices(false);
         closeComposerMenu();
         if(emptyChat!=null){messages.removeView(emptyChat);emptyChat=null;}
         TextView bubble=addBubble(messages,displayPrompt(prompt),true);pendingBubbles.put(item,bubble);
@@ -1840,10 +1752,6 @@ public final class MainActivity extends Activity {
                         if(index>=0)answerBubble=addBubbleAt(messages,result.substring(3),false,index+(messages.indexOfChild(activity)==index+1?2:1));
                     }
                     if(firstUserPrompt.isEmpty())firstUserPrompt=item.prompt;
-                    if(item==assistantVoiceTurn){
-                        assistantVoiceTurn=null;
-                        speakAssistantReply(result.substring(3));
-                    }
                     maybeGenerateTitle(item,firstUserPrompt);
                     if(resumeSaved[0])showResumeCard(item.chatId,item.githubRepository,item.githubBranch);
                     if(review!=null)reviewGithub(item,review,answerBubble);
@@ -1920,7 +1828,6 @@ public final class MainActivity extends Activity {
     private void removeWaitingBubble(ChatSendQueue.Item item){
         removePendingActions(item);
         TextView bubble=pendingBubbles.remove(item);if(bubble!=null)messages.removeView(bubble);
-        if(assistantVoiceTurn==item)assistantVoiceTurn=null;
     }
     private void focusQueueDraft(){
         composer.setError(null);composer.requestFocus();
@@ -1971,7 +1878,6 @@ public final class MainActivity extends Activity {
                     if(item.persisted&&!saveChatOutcome(item,"cancelled_turn"))Toast.makeText(this,"Не удалось сохранить статус отмены",Toast.LENGTH_LONG).show();
                     EvaTaskNotice.clear(getApplicationContext(),item.chatId,item.turnId);
                 }
-                assistantVoiceTurn=null;
                 for(View row:pendingActions.values())messages.removeView(row);
                 pendingActions.clear();pendingBubbles.clear();failedActivity.clear();retryActivity.clear();updateQueueUi();refreshChat();
             }).show();
@@ -2679,8 +2585,6 @@ public final class MainActivity extends Activity {
     @Override protected void onDestroy(){
         if(githubLogin!=null){githubLogin.cancel();githubLogin=null;}
         dismissGithubLoginDialog();
-        activeSpeechId="";voiceSpeaking=false;
-        if(assistantTts!=null){assistantTts.stop();assistantTts.shutdown();assistantTts=null;}
         super.onDestroy();
     }
     private void connectGithub(){

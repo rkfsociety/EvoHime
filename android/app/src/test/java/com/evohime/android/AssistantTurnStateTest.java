@@ -1,0 +1,43 @@
+package com.evohime.android;
+
+import org.junit.Test;
+import static org.junit.Assert.*;
+
+public final class AssistantTurnStateTest {
+    @Test public void stableVoiceConversationAndExplicitRetry() {
+        assertTrue(AssistantPrompt.CHAT_ID.matches("android-chat-[0-9a-f-]{36}"));
+        AssistantTurnState state = new AssistantTurnState();
+        assertNull(state.begin(" "));
+        AssistantTurnState.Turn first = state.begin("  Привет  ");
+        assertEquals("Привет", first.prompt);
+        assertTrue(state.busy());
+        assertNull(state.begin("Не потерять первый запрос"));
+        assertTrue(state.finish(first, null, "", "Ева занята"));
+        assertTrue(state.failed());
+        assertSame(first, state.retry());
+        assertTrue(state.finish(first, "Привет!", "Привет!", ""));
+        assertEquals(first.id, state.answerId());
+        assertEquals("Привет!", state.answer());
+        assertNull(state.retry());
+        AssistantTurnState.Turn next = state.begin("А что дальше?");
+        assertNotEquals(first.id, next.id);
+        assertFalse(state.finish(first, "старый результат", "", ""));
+        assertTrue(state.busy());
+        assertTrue(state.finish(next, "Ответ", "", ""));
+        assertEquals("Ответ", state.answer());
+        state.reset();
+        assertEquals("", state.prompt());
+    }
+
+    @Test public void speechChunksPreserveTextAndUnicode() {
+        String text = "Привет мир 😀 ещё текст";
+        java.util.List<String> chunks = AssistantPrompt.speechChunks(text, 8);
+        assertEquals(text, String.join("", chunks));
+        for (String part : chunks) {
+            assertTrue(part.length() <= 8);
+            assertFalse(Character.isHighSurrogate(part.charAt(part.length()-1)));
+            assertFalse(Character.isLowSurrogate(part.charAt(0)));
+        }
+        assertTrue(AssistantPrompt.speechChunks(text, 1).isEmpty());
+    }
+}
