@@ -452,7 +452,9 @@ fn tool_output_diagnostics(mut value: serde_json::Value) -> serde_json::Value {
     }
     let mut diagnostic_input = value.clone();
     if let Some(object) = diagnostic_input.as_object_mut() {
-        object.entry("error").or_insert_with(|| serde_json::json!(output));
+        object
+            .entry("error")
+            .or_insert_with(|| serde_json::json!(output));
     }
     let diagnostic = failure_projection(&diagnostic_input);
     if let Some(object) = value.as_object_mut() {
