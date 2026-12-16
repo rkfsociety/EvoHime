@@ -1033,7 +1033,7 @@ mod tests {
         let preview = reasoning_preview(&"я".repeat(4001));
         assert_eq!(preview.chars().count(), 4001);
         assert!(preview.ends_with('…'));
-        assert!(read_signature(&call("1", "read", "[]"), true).is_none());
-        assert!(read_signature(&call("1", "write", "{}"), false).is_none());
+        assert!(read_signature(&call("1", "read", "[]"), "[]").is_none());
+        assert!(!Host::default().repeatable_read("write"));
     }
 }
