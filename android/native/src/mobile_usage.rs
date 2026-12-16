@@ -51,7 +51,20 @@ pub(super) fn summary(v:&Value)->String{
     if t.requests==0{return String::new();}
     let price=if t.priced>0{if t.min_nanos==t.max_nanos{format!("Оценка: ${:.9}",t.min_nanos as f64/1e9)}else{format!("Оценка: ${:.9}–${:.9}",t.min_nanos as f64/1e9,t.max_nanos as f64/1e9)}}else{"Стоимость неизвестна".to_owned()};
     let partial=if t.missing>0||t.unknown_price>0{" (неполные данные)"}else{""};
-    format!("Запросов: {}; вход: {}; выход: {}; из кеша: {}; {}{}",t.requests,t.input,t.output,t.cached,price,partial)
+    let reported=t.requests.saturating_sub(t.missing);
+    let cache_reported=reported.saturating_sub(t.cache_unknown);
+    let tokens=if reported==0{"Токены: нет данных".to_owned()}else{
+        format!("Всего токенов: {}; вход: {}; выход: {}{}",t.input.saturating_add(t.output),t.input,t.output,
+            if t.missing>0{" (неполные данные)"}else{""})
+    };
+    let cache=if cache_reported==0{"из кеша: нет данных".to_owned()}else if t.missing>0||t.cache_unknown>0{
+        format!("из кеша: {} (неполные данные)",t.cached)
+    }else{
+        let percent=if t.input>0{format!(" ({:.1}%)",100.0*t.cached as f64/t.input as f64)}else{String::new()};
+        format!("из кеша: {}{}; вход без кеша: {}",t.cached,percent,t.input.saturating_sub(t.cached))
+    };
+    format!("Запросов: {}; {}; {}; ответы со статистикой: {}/{}; ответы с данными кеша: {}/{}; {}{}",
+        t.requests,tokens,cache,reported,t.requests,cache_reported,t.requests,price,partial)
 }
 #[cfg(test)]
 mod tests{
@@ -73,6 +86,19 @@ mod tests{
         let mut t=Totals::default();t.start_at(0);t.response("unorouter","deepseek-flash:free",&json!({"prompt_tokens":100,"completion_tokens":10}));t.start();
         assert_eq!(t.unknown_price,1);assert_eq!(t.missing,1);assert_eq!(t.priced,0);
         assert!(summary(&t.value()).contains("Стоимость неизвестна"));
+    }
+    #[test]fn summary_distinguishes_complete_partial_and_absent_usage(){
+        let mut t=Totals::default();t.start_at(0);
+        assert!(summary(&t.value()).contains("Токены: нет данных"));
+        t.response_at("unorouter","free",&json!({"prompt_tokens":100,"completion_tokens":20,"cache_read_input_tokens":80}),1);
+        let full=summary(&t.value());
+        assert!(full.contains("Всего токенов: 120"));
+        assert!(full.contains("из кеша: 80 (80.0%); вход без кеша: 20"));
+        t.start_at(2);t.response_at("unorouter","free",&json!({"prompt_tokens":50,"completion_tokens":10}),3);
+        let partial=summary(&t.value());
+        assert!(partial.contains("из кеша: 80 (неполные данные)"));
+        assert!(!partial.contains("вход без кеша:"));
+        assert!(partial.contains("ответы с данными кеша: 1/2"));
     }
     #[test]fn missing_cache_is_bounded_and_totals_round_trip(){
         let mut t=Totals::default();t.start_at(0);t.response_at("deepseek","deepseek-flash",&json!({"prompt_tokens":1000,"completion_tokens":0}),3_600_000);

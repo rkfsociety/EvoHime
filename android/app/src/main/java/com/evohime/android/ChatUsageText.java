@@ -5,15 +5,41 @@ import java.util.Locale;
 
 final class ChatUsageText {
     private ChatUsageText(){}
-    static String format(JSONObject data){
-        long requests=data.optLong("requests");
-        if(requests==0)return "";
-        long input=data.optLong("input"),cached=data.optLong("cached");
-        String tokens="Токены: "+input+" → "+data.optLong("output")+" · кеш "+cached;
-        if(data.optLong("cache_unknown")>0)tokens+="*";
-        else if(input>0)tokens+=String.format(Locale.US," (%.1f%%)",100.0*cached/input);
-        String price=data.optLong("priced")==0?"Стоимость неизвестна":(data.optLong("min_nanos")==data.optLong("max_nanos")?String.format(Locale.US,"≈ $%.6f",data.optLong("min_nanos")/1e9):String.format(Locale.US,"≈ $%.6f–$%.6f",data.optLong("min_nanos")/1e9,data.optLong("max_nanos")/1e9));
-        if(data.optLong("missing")>0||data.optLong("unknown_price")>0)price+=" · неполные данные";
-        return "Запросов модели: "+requests+"\n"+tokens+"\n"+price;
+    static String format(JSONObject data,boolean expanded){
+        return format(data.optLong("requests"),data.optLong("missing"),data.optLong("input"),
+                data.optLong("output"),data.optLong("cached"),data.optLong("cache_unknown"),
+                data.optLong("priced"),data.optLong("unknown_price"),data.optLong("min_nanos"),
+                data.optLong("max_nanos"),expanded);
+    }
+    private static String count(long value){
+        return String.format(Locale.US,"%,d",value).replace(',', ' ');
+    }
+    static String format(long requests,long missing,long input,long output,long cached,
+                         long cacheUnknown,long priced,long unknownPrice,long minNanos,
+                         long maxNanos,boolean expanded){
+        if(requests<=0)return "";
+        long reported=Math.max(0,requests-missing);
+        long cacheReported=Math.max(0,reported-cacheUnknown);
+        long total=input>Long.MAX_VALUE-output?Long.MAX_VALUE:input+output;
+        String suffix=missing>0?" (неполные данные)":"";
+        String tokens=reported==0?"Токены: нет данных":
+                "Токены: "+count(total)+suffix+"\nВход: "+count(input)+" · выход: "+count(output);
+        String cache;
+        if(cacheReported==0)cache="Кеш: нет данных";
+        else if(cacheUnknown>0||missing>0)cache="Из кеша: "+count(cached)+" (неполные данные)";
+        else cache="Из кеша: "+count(cached)+(input>0?String.format(Locale.US," (%.1f%%)",100.0*cached/input):"");
+        String price=priced==0?"Стоимость неизвестна":(minNanos==maxNanos?
+                String.format(Locale.US,"≈ $%.6f",minNanos/1e9):
+                String.format(Locale.US,"≈ $%.6f–$%.6f",minNanos/1e9,maxNanos/1e9));
+        if(missing>0||unknownPrice>0)price+=" · неполные данные";
+        String result="Запросов модели: "+count(requests)+"\n"+tokens+"\n"+cache+"\n"+price;
+        if(expanded){
+            String uncached=reported>0&&missing==0&&cacheUnknown==0?
+                    count(Math.max(0,input-cached)):"нет полных данных";
+            result+="\nВход без кеша: "+uncached+
+                    "\nОтветы со статистикой: "+count(reported)+" / "+count(requests)+
+                    "\nОтветы с данными кеша: "+count(cacheReported)+" / "+count(requests);
+        }
+        return result;
     }
 }

@@ -20,7 +20,7 @@ final class ChatActivityPanel extends LinearLayout {
     private final long started=SystemClock.elapsedRealtime();
     private long stopped,restoredSeconds=-1,elapsedOffset;
     private int restoredCalls=-1,callOffset;
-    private String restoredState="",usageText="",usageWarning="";
+    private String restoredState="",usageText="",usageDetails="",usageWarning="";
     private boolean expanded,metricsExpanded;
     private final Runnable tick=new Runnable(){public void run(){
         updateHeader();if(!trace.finished()&&isAttachedToWindow())postDelayed(this,1000);
@@ -50,7 +50,7 @@ final class ChatActivityPanel extends LinearLayout {
     }
     private int dp(int value){return Math.round(value*getResources().getDisplayMetrics().density);}
     void accept(String kind,String detail){
-        if("usage_total".equals(kind)){try{usageText=ChatUsageText.format(new org.json.JSONObject(detail));}catch(org.json.JSONException ignored){}updateHeader();return;}
+        if("usage_total".equals(kind)){try{setUsage(new org.json.JSONObject(detail));}catch(org.json.JSONException ignored){}updateHeader();return;}
         if("usage_warning".equals(kind)){usageWarning=detail;updateHeader();return;}
         // Provider reasoning is not an authoritative action. Do not mix it into the activity timeline.
         if("reasoning".equals(kind))return;
@@ -58,12 +58,15 @@ final class ChatActivityPanel extends LinearLayout {
         refresh();
     }
     void finish(boolean success){trace.finish(success);stopped=SystemClock.elapsedRealtime();removeCallbacks(tick);refresh();}
+    private void setUsage(org.json.JSONObject data){
+        usageText=ChatUsageText.format(data,false);usageDetails=ChatUsageText.format(data,true);
+    }
     private void seed(org.json.JSONObject data){
         org.json.JSONArray steps=data.optJSONArray("steps");
         if(steps!=null)for(int i=0;i<steps.length();i++){
             org.json.JSONObject step=steps.optJSONObject(i);if(step!=null)trace.accept(step.optString("kind"),step.optString("detail"));
         }
-        org.json.JSONObject usage=data.optJSONObject("usage");if(usage!=null)usageText=ChatUsageText.format(usage);
+        org.json.JSONObject usage=data.optJSONObject("usage");if(usage!=null)setUsage(usage);
     }
     void resume(org.json.JSONObject data){
         seed(data);trace.accept("attempt_resumed","");
@@ -90,8 +93,7 @@ final class ChatActivityPanel extends LinearLayout {
         current.setContentDescription(action);
         String summary=time+" · Инструменты: "+calls;
         if(!usageText.isEmpty()){
-            String compact=usageText.substring(usageText.lastIndexOf('\n')+1);
-            summary+="\n"+(metricsExpanded?usageText+"  ▴":compact+"  ▾");
+            summary+="\n"+(metricsExpanded?usageDetails+"  ▴":usageText+"  ▾");
         }
         metrics.setText(summary+(usageWarning.isEmpty()?"":"\n"+usageWarning));
         metrics.setContentDescription(metrics.getText()+", "+(metricsExpanded?"свернуть статистику":"раскрыть статистику"));
