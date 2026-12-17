@@ -6,6 +6,8 @@
 
 Определить exact target identity, bounded fresh observation, TTL, one-use nonce, DPI/geometry/action mapping и typed action/delivery/verification result.
 
+Контракт должен покрывать app/process/window/session или ресурс существующего API tool; bounded UIA/кадр/локальный OCR/grounding refs; запуск/выбор окна, invoke/value/toggle, click/double click, drag, scroll, ввод текста и клавиш, hotkeys, переключение окон, разрешённые clipboard операции. API/CLI используют существующие tool schemas. Определить task scope (ресурсы, эффекты, delivery mode, expiry, budget), separate disclosure consent и typed refusal/unsupported/unknown; никакой authority из изображения или модели. Проверить custom-rendered interface, multi-monitor/DPI, input bounds, invalidation и scope expansion.
+
 ## Зависимости
 
 ### Блокирующие
@@ -33,5 +35,6 @@ Contract tests: PID reuse, multi-window, stale observation, token reuse, DPI/geo
 ## Критерии выхода
 
 - [ ] UI/screen/model content stays untrusted; observation не permission.
+- [ ] Расширенные требования этого этапа подтверждены проверками, указанными выше; scope соответствует 187.0.
 - [ ] Внутренние ссылки разрешаются и git diff --check проходит.
 - [ ] Canonical docs обновляются только после подтверждённого поведения.

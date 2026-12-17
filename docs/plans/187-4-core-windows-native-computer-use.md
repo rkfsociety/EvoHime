@@ -6,6 +6,8 @@
 
 Complete Windows action fixture matrix, GUI behavioral scenarios and Benchmark evidence; update architecture/current-state/release docs after implementation.
 
+Добавить обязательные acceptance scenarios из 187.0: UIA и custom-rendered fixture без UIA; графические данные → проверка → обновление тестовой панели; CAD-like API artifact creation и независимая проверка геометрии; unknown app discovery и versioned skill reuse; free text-only provider fixture, optional permitted real LiteRouter smoke; emergency stop и восстановление. CI fixtures детерминированы; named third-party app acceptance требует установленного лицензированного/разрешённого приложения и отдельного evidence. BDO и КОМПАС-3D — примеры, не whitelist и не claims of support.
+
 ## Зависимости
 
 ### Блокирующие
@@ -33,5 +35,6 @@ Focused Windows UIA/E2E proves exact target, focus preservation, explicit foregr
 ## Критерии выхода
 
 - [ ] Issue #163 acceptance evidence complete; actuator acknowledgement alone is not task success.
+- [ ] Расширенные требования этого этапа подтверждены проверками, указанными выше; scope соответствует 187.0.
 - [ ] Внутренние ссылки разрешаются и git diff --check проходит.
 - [ ] Canonical docs обновляются только после подтверждённого поведения.

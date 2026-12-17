@@ -30,7 +30,7 @@
 | 184 | [Core-owned Execution-Trace Evaluation](184-0-core-execution-trace-evaluation.md) | 184.2 частично подключён для терминала и вызовов Tool/McpTool в workflow. Подключены повторы и подтверждения узлов. Подтверждается возврат команды терминала. Остаются реальный исполнитель Benchmark Matrix и CI |
 | 185 | [Core-owned Behavioral Simulation Harness](185-0-core-behavioral-simulation-harness.md) | active; исторический источник issue #161; blocking dependency 184 |
 | 186 | [Core-owned Local Typed-Decision Fast Path](186-0-core-local-typed-decision-fast-path.md) | active; исторический источник issue #162 |
-| 187 | [Core-owned Windows Native Computer Use](187-0-core-windows-native-computer-use.md) | active; исторический источник issue #163; blocking dependencies 184–185 |
+| 187 | [Универсальное управление ПК Windows (Computer Use)](187-0-core-windows-native-computer-use.md) | active; API/CLI/UIA/visual GUI, cross-app tasks, verified skills, text/free routes; исторический источник issue #163; blocking dependencies 184–185 |
 | 188 | [Core-owned Research Experiment Tree](188-0-core-research-experiment-tree.md) | active; исторический источник issue #164 |
 | 193 | [Agent Coordination, Loop Guards и Session Recall](193-0-core-agent-coordination-loop-guards-and-session-recall.md) | частично реализован контроль повторных чтений и статус `budget_exhausted`. Повтор пока расходует шаг модели. Нужны проверка счётчиков, UI и повтор прогона 2026-11-17 |
 | 194 | [Background Jobs Control Center](194-0-core-background-jobs-control-center.md) | active; UX/IPC поверх реализованного background-execution/v1 |

@@ -6,6 +6,8 @@
 
 Windows coordinator: exact enumeration, UIA-first, background-first actions, capability-bounded dispatch, pre-effect recheck, readback and separate postcondition verification. Helper only through Supervisor if needed.
 
+Реализовать actual window/monitor capture через поддерживаемые Windows API, локальный OCR и grounding over bounded frames, foreground coordinate/key/text/drag/scroll input для non-UIA окон, DPI/multi-monitor mapping, focus/input lease с освобождением при stop/failure, explicit foreground grant. Использовать existing cross-modal grounding и существующие API/CLI tools; не внедряться в процессы и не обходить capture/input restrictions. Завершить signer/dispatch интеграцией 187.3 до открытия mutation. Fixture без UIA должен подтвердить capture/OCR, input и независимую проверку эффекта; protected/occluded/session loss/cancel/crash должны корректно останавливаться.
+
 ## Зависимости
 
 ### Блокирующие
@@ -33,5 +35,6 @@ Windows fixture apps: UIA invoke/value, multi-window, unsupported/occluded, sess
 ## Критерии выхода
 
 - [ ] Background refusal never auto-escalates; foreground requires explicit delivery mode/policy/approval.
+- [ ] Расширенные требования этого этапа подтверждены проверками, указанными выше; scope соответствует 187.0.
 - [ ] Внутренние ссылки разрешаются и git diff --check проходит.
 - [ ] Canonical docs обновляются только после подтверждённого поведения.

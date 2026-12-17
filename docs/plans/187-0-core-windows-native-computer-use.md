@@ -1,4 +1,4 @@
-# План 187.0 — Core-owned Windows native computer-use execution adapter
+# План 187.0 — Универсальное управление ПК Windows (Core-owned Computer Use)
 
 Статус: active implementation contract. Исходный issue #163 удаляется после сохранения плана; план не означает, что функциональность уже реализована.
 
@@ -30,13 +30,28 @@ Core ещё не формирует такую подпись после durable
 
 Расширить metadata-only native_computer_use_runtime до Core-owned Windows execution с exact window identity, fresh observation, UI Automation-first action, background-first delivery и отдельной postcondition verification.
 
+### Продуктовый контракт (уточнён 2026-12-18)
+
+- Ева — универсальный локальный оператор Windows: по цели пользователя выбирает приложения, изучает доступные интерфейсы, выполняет многошаговые действия, проверяет эффект и передаёт результат между приложениями. Не ограничивать область применения workspace, заранее известными программами или UI Automation. CAD, офис, браузер, системные настройки, файлы, терминал и допустимые сценарии в играх — примеры, не whitelist.
+- Обычный чат является самостоятельной точкой входа; Улей, workflow и голос могут делегировать через те же Core-owned contracts без отдельного исполнителя.
+- Выбирать наиболее надёжный доступный backend: документированные API/SDK/CLI и существующие file/browser/shell tools, семантический UIA, затем визуальный GUI (захват, локальный OCR/grounding, координатный ввод). Не создавать второй browser stack, ToolRegistry, skill registry или workflow engine.
+- Визуальный путь обязателен для завершения плана: custom-rendered интерфейсы без UIA обслуживаются обычным разрешённым захватом и вводом. При техническом запрете или ограничениях приложения/ОС вернуть typed refusal и допустимый альтернативный способ; не обходить UAC, античит, защищённый desktop или ограничения захвата.
+- Разрешения на задачу могут охватывать приложения/ресурсы, операции, режим, срок и бюджет. Не требовать подтверждения каждого обычного клика внутри разрешённого scope. Расширение scope, повышение привилегий, чувствительная внешняя передача и существенные необратимые эффекты проходят PolicyGate; локальное действие и отправка данных наружу — разные разрешения. Отмена/аварийный stop доступны в любой момент.
+- Наблюдение → выбор backend/план → policy/approval → действие → независимая проверка → продолжение или результат. При неизвестном эффекте, потере цели, отсутствии прогресса или исчерпании бюджета — typed outcome, не ложный успех.
+
+### Освоение приложений и модели
+
+Ева обнаруживает установленное приложение и версию, исследует UIA/API/CLI и документацию, пробует операции на безопасном тестовом документе/fixture, проверяет эффект и сохраняет версионированный рецепт/skill с prerequisites, provenance и проверками. Повторное использование требует проверки версии/схемы и актуальных grants. Экран, документация, skill и модель не являются источниками полномочий. Генерируемые скрипты допускаются через существующий sandboxed execution tool с проверкой кода, scope и эффектов; не устанавливать произвольные плагины в Core. Использовать текущие capability/skill/workflow owners; расширения плана 195 опциональны и не блокируют 187.
+
+Поддержать provider-agnostic управление на текстовых моделях, в том числе совместимых `:free` LiteRouter: локальный OCR/структурированные наблюдения, bounded delta/context, typed tool calls через gateway, детерминированные локальные последовательности, pacing/cooldown/cancel через существующий router. Vision только при подтверждённой image capability и разрешённой передаче минимального кадра; локальный vision/OCR или уточнение при отсутствии такой модели. Проверять актуальный каталог, возможности и условия провайдера, не обходить квоты и не переключаться на платную модель без разрешения. Полностью локальный маршрут возможен с подходящей моделью. Освоение навыков не означает самостоятельное изменение установленной Евы.
+
 ## Основание checkout
 
 native_computer_use_runtime.rs и его SQLite store сохраняют metadata-only contract. ToolRegistry, PolicyGate, approvals, ReceiptRuntime, EventJournal, Supervisor/Job Object, ArtifactStore и cross-modal grounding остаются owners полномочий, lifecycle и evidence.
 
 ## Граница
 
-ToolRegistry → PolicyGate/approval/receipt → Core coordinator → ephemeral target/observation registry → Windows UIA/action adapter → effect readback/postcondition verifier → EventJournal/ledger → plans 184/185 and Benchmark Matrix.
+ToolRegistry → PolicyGate/approval/receipt → Core coordinator → ephemeral target/observation registry → existing API/CLI/browser/file tools or isolated computer-use UIA/visual/input adapter → effect readback/postcondition verifier → EventJournal/ledger → plans 184/185 and Benchmark Matrix.
 
 ## Изменяемые контракты
 
@@ -65,7 +80,7 @@ After possible dispatch use UnknownOutcome and never retry blindly; invalidate o
 ### Опциональные
 
 - Cross-modal grounding может предложить candidate refs, но не target/effect authority.
-- Screenshot optional; UI Automation preferred for supported controls.
+- Local OCR/visual capture and coordinate grounding required for non-UIA interfaces; cloud vision optional. Reuse existing grounding; no separate authority.
 - По плану 202 исполняющий UIA/action adapter выносится в изолированный сервис-модуль `computer-use` (`evohime-computer-use.exe`) через `evohime-service-contract`, при этом `PolicyGate`, `approvals`, `ReceiptRuntime` и `EventJournal` остаются в `evohime-core`.
 
 ## Критерии готовности
@@ -77,10 +92,16 @@ After possible dispatch use UnknownOutcome and never retry blindly; invalidate o
 - [ ] Screenshots/UI tree/text/clipboard/selectors ephemeral по умолчанию; durable только bounded refs/hashes/reasons.
 - [ ] Windows E2E доказывает exact target, focus preservation, crash/cancel/recovery; canonical docs/release evidence обновлены.
 
+- [ ] UIA и custom-rendered fixture без UIA проходят observe → click/drag/scroll/type/hotkey → verify; запуск/выбор окна, диалоги, multi-monitor/DPI, explicit foreground и безопасная остановка.
+- [ ] Задача из чата проходит через несколько приложений: сбор данных из графического интерфейса и обновление тестовой панели; создание редактируемого CAD-артефакта через доступный API/fixture и проверка размеров. Реальные сторонние приложения тестируются отдельно при наличии лицензии/разрешения.
+- [ ] Незнакомое приложение осваивается на безопасном примере, проверенный рецепт повторно используется после recheck; несовместимая версия отклоняется.
+- [ ] Текстовый маршрут без vision и без обязательного платного fallback, включая compatible LiteRouter free fixture, проходит многошаговую задачу, rate-limit/cancel и no-progress; реальный free-provider smoke только при разрешённых условиях тарифа.
+- [ ] Пользователь видит цель, режим, активное окно, действия, ожидание модели/approval, результат и причины остановки; stop проверен на обоих режимах.
+
 ## Non-goals
 
 - macOS/Linux/Android, public daemon/cloud control plane или второй browser stack.
-- Unrestricted global input, auto foreground escalation, UIPI/UAC bypass или actuator acknowledgment как task success.
+- Input вне разрешённого scope, скрытый global input, auto foreground escalation, обход UIPI/UAC/anti-cheat/защищённого desktop, скрытая передача данных или actuator acknowledgment как task success. Это границы безопасности исполнения, не whitelist приложений.
 
 ## Verification
 
