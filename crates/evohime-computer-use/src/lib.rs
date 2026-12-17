@@ -10,7 +10,9 @@ pub mod cross_modal_ui_grounding;
 pub mod ide_companion_bridge;
 pub mod mobile_device_automation_runtime;
 pub mod native_computer_use_runtime;
+mod window_target;
 mod windows_observation;
+mod windows_uia;
 
 use evohime_service_contract::{
     ServiceCapabilityDescriptor, ServiceContractError, ServiceDescriptor, ServiceHandler,
@@ -49,6 +51,14 @@ impl ServiceHandler for ComputerUseService {
                     input_schema: serde_json::json!({
                         "type": "object", "properties": {}, "additionalProperties": false
                     }),
+                    required_permissions: vec!["computer_use.read".to_owned()],
+                    supports_streaming: false,
+                },
+                ServiceCapabilityDescriptor {
+                    name: "computer_use.observe_window".to_owned(),
+                    description: "Reads selected window UI Automation nodes; no action authority."
+                        .to_owned(),
+                    input_schema: window_target::observation_schema(),
                     required_permissions: vec!["computer_use.read".to_owned()],
                     supports_streaming: false,
                 },
@@ -98,6 +108,10 @@ impl ServiceHandler for ComputerUseService {
             "computer_use.window_candidates" => {
                 windows_observation::validate_empty_request(&payload)?;
                 windows_observation::window_candidates()
+            }
+            "computer_use.observe_window" => {
+                let target = window_target::WindowTarget::parse(payload)?;
+                windows_uia::observe(&target)
             }
             "computer_use.mobile_status" => Ok(serde_json::json!({ "devices": [] })),
             "computer_use.ide_bridge" => {

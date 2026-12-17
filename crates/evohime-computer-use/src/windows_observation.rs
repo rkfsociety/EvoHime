@@ -29,7 +29,7 @@ pub(crate) fn window_candidates() -> Result<Value, ServiceContractError> {
 }
 
 #[cfg(windows)]
-pub(crate) use platform::{screen_info, window_candidates};
+pub(crate) use platform::{revalidate_target, screen_info, window_candidates};
 
 #[cfg(windows)]
 mod platform {
@@ -183,6 +183,24 @@ mod platform {
             "dpi": dpi,
             "title": title
         }))
+    }
+
+    pub(crate) fn revalidate_target(
+        target: &crate::window_target::WindowTarget,
+    ) -> Result<(), ServiceContractError> {
+        let hwnd = target.handle() as HWND;
+        // Candidates are only valid while the original window remains visible.
+        if unsafe { IsWindowVisible(hwnd) } == 0 {
+            return Err(ServiceContractError::unavailable("selected window unavailable"));
+        }
+        let current = candidate(hwnd)
+            .ok_or_else(|| ServiceContractError::unavailable("selected window unavailable"))?;
+        if !target.matches_candidate(&current) {
+            return Err(ServiceContractError::invalid_input(
+                "selected window changed; enumerate again",
+            ));
+        }
+        Ok(())
     }
 
     unsafe extern "system" fn window_callback(hwnd: HWND, data: LPARAM) -> i32 {
