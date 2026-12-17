@@ -2662,6 +2662,31 @@ impl ToolAgent {
         if inherited.0 || inherited.1 {
             system_prompt.push_str(&format!("\nCore подтвердил для текущего состояния файлов: verified={}, diff_checked={}. Не повторяй уже выполненные проверки. Выполни дополнительные проверки, если поручение требует другого набора тестов.", inherited.0, inherited.1));
         }
+        if hive_world
+            && child_role.as_deref() == Some("releaser")
+            && delivery_requirements.verification_command
+            && !inherited.0
+            && tool_names.iter().any(|name| name == "run_script")
+        {
+            system_prompt.push_str(
+                "\nПроверка перед коммитом: используй существующий проектный тест или run_script. Успешный shell сам по себе не является доказательством проверки. Не создавай и не удаляй временный скрипт среди отслеживаемых или новых неигнорируемых файлов: это изменит ревизию и аннулирует доказательства. Не меняй .gitignore или Git-конфигурацию ради прохождения проверки.",
+            );
+            let temporary_paths =
+                crate::agent_git_change_sets::ignored_verification_script_paths(
+                    &context.workspace_root,
+                )
+                .await;
+            if temporary_paths.is_empty() {
+                system_prompt.push_str(
+                    " Core не нашёл безопасного игнорируемого пути для временного скрипта. Используй существующую проверку или запроси у родителя подготовку настоящего проверочного скрипта в составе задачи.",
+                );
+            } else {
+                system_prompt.push_str(&format!(
+                    " Если проект допускает временный скрипт, Core подтвердил Git-ignore для следующих свободных путей: {}. Выбери один подходящий интерпретатор; создай скрипт только уже разрешённым инструментом, выполни run_script с cwd=., убери только созданный скрипт, затем проверь git diff --check и создай коммит. Не выдавай статическую проверку за сборку или тесты.",
+                    temporary_paths.join(", ")
+                ));
+            }
+        }
         let user_prompt = prompt.clone();
         let mut messages = initial_agent_messages(
             system_prompt.clone(),
@@ -4682,11 +4707,25 @@ impl ToolAgent {
                         (verification_test_passed, diff_check_passed) =
                             delivery.current(&context.workspace_root).await;
                     }
-                    commit_block_reason(
+                    let reason = commit_block_reason(
                         delivery_requirements,
                         verification_test_passed,
                         diff_check_passed,
-                    )
+                    );
+                    if self.hive_delivery.is_some() {
+                        write_model_trace(
+                            "hive.delivery_commit_gate",
+                            serde_json::json!({
+                                "task_id": task_id,
+                                "verified": verification_test_passed,
+                                "diff_checked": diff_check_passed,
+                                "verification_required": delivery_requirements.verification_command,
+                                "diff_required": delivery_requirements.diff_check,
+                                "blocked": reason.is_some(),
+                            }),
+                        );
+                    }
+                    reason
                 } else {
                     None
                 };
@@ -5945,10 +5984,26 @@ impl ToolAgent {
                                 &context.workspace_root,
                             )
                             .await;
-                            let mut state = delivery.state.lock().await;
-                            state.record_check(check_revision, after, test, diff);
-                            verification_test_passed = state.verified;
-                            diff_check_passed = state.diff_checked;
+                            let revision_stable =
+                                check_revision.is_some() && check_revision == after;
+                            {
+                                let mut state = delivery.state.lock().await;
+                                state.record_check(check_revision, after, test, diff);
+                                verification_test_passed = state.verified;
+                                diff_check_passed = state.diff_checked;
+                            }
+                            write_model_trace(
+                                "hive.delivery_check_evidence",
+                                serde_json::json!({
+                                    "task_id": task_id,
+                                    "tool_name": call.name,
+                                    "test_result": test,
+                                    "diff_result": diff,
+                                    "revision_stable": revision_stable,
+                                    "verified": verification_test_passed,
+                                    "diff_checked": diff_check_passed,
+                                }),
+                            );
                         }
                     }
                 }

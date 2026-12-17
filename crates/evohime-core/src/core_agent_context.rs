@@ -53,6 +53,8 @@ impl HiveModelRequestGate {
             next_request,
             gap: self.gap,
             literouter_free_gap: literouter_free.then_some(self.literouter_free_gap),
+            started_at: tokio::time::Instant::now(),
+            start_spaced: false,
         }
     }
 }
@@ -61,6 +63,14 @@ struct HiveModelRequestSlot<'a> {
     next_request: tokio::sync::MutexGuard<'a, HiveModelRequestDeadlines>,
     gap: Duration,
     literouter_free_gap: Option<Duration>,
+    started_at: tokio::time::Instant,
+    start_spaced: bool,
+}
+
+impl HiveModelRequestSlot<'_> {
+    fn mark_start_spaced_success(&mut self) {
+        self.start_spaced = self.literouter_free_gap.is_none();
+    }
 }
 
 impl Drop for HiveModelRequestSlot<'_> {
@@ -68,7 +78,15 @@ impl Drop for HiveModelRequestSlot<'_> {
         // Release on success, error, timeout or cancellation. A cancelled
         // waiter never receives a slot and does not reset the cooldown.
         let now = tokio::time::Instant::now();
-        self.next_request.general = Some(now + self.gap);
+        // A successful ordinary request has already occupied the serialized
+        // slot for its entire lifetime. Count that time toward the five-second
+        // minimum start-to-start interval. Errors, cancellation and free
+        // LiteRouter calls retain their conservative post-completion cooldown.
+        self.next_request.general = Some(if self.start_spaced {
+            self.started_at + self.gap
+        } else {
+            now + self.gap
+        });
         if let Some(gap) = self.literouter_free_gap {
             self.next_request.literouter_free = Some(now + gap);
         }
@@ -1748,7 +1766,7 @@ impl ToolAgent {
             };
             // Admission and the inter-request pause must not consume the
             // per-call model timeout. Queen and children share this gate.
-            let model_slot = if is_hive_route {
+            let mut model_slot = if is_hive_route {
                 let queued_at = tokio::time::Instant::now();
                 let literouter_free =
                     hive_literouter_free_route(gateway, effective_route_pin, selected_model);
@@ -1794,6 +1812,38 @@ impl ToolAgent {
                         config.model_timeout_secs
                     ))),
                 };
+            if let Some(slot) = model_slot.as_mut() {
+                // Only an explicitly pinned, successfully resolved non-LiteRouter
+                // route uses start spacing. Unknown/fallback routes stay
+                // conservative; the provider's own pacing and quota gates remain
+                // in charge of every actual attempt.
+                let start_spaced = result.as_ref().is_ok_and(|response| {
+                    effective_route_pin == Some(response.selected_route.as_str())
+                        && gateway
+                            .route_provider_kind(&response.selected_route)
+                            .is_ok_and(|kind| {
+                                !matches!(
+                                    kind,
+                                    evohime_model_gateway::providers::ProviderKind::LiteRouter
+                                )
+                            })
+                });
+                if start_spaced {
+                    slot.mark_start_spaced_success();
+                }
+                let held_ms = slot.started_at.elapsed().as_millis();
+                let start_spaced = slot.start_spaced;
+                drop(model_slot.take());
+                write_model_trace(
+                    "hive.model_queue.released",
+                    serde_json::json!({
+                        "task_id": task_id,
+                        "held_ms": held_ms,
+                        "start_spaced": start_spaced,
+                        "ok": result.is_ok(),
+                    }),
+                );
+            }
             drop(model_slot);
 
             match result {
@@ -1964,11 +2014,31 @@ mod hive_model_request_gate_tests {
     }
 
     #[tokio::test]
+    async fn successful_ordinary_call_counts_its_runtime_toward_the_gap() {
+        let gap = Duration::from_millis(30);
+        let gate = HiveModelRequestGate::new(gap, gap);
+        let mut first = gate.acquire(false).await;
+        let expected = first.started_at + gap;
+        tokio::time::sleep(gap).await;
+        first.mark_start_spaced_success();
+        drop(first);
+        {
+            let deadlines = gate.next_request.lock().await;
+            assert_eq!(deadlines.general, Some(expected));
+            assert!(tokio::time::Instant::now() >= expected);
+        }
+        let second = gate.acquire(false).await;
+        drop(second);
+    }
+
+    #[tokio::test]
     async fn free_cooldown_is_shared_without_extending_other_routes() {
         let gap = Duration::from_millis(10);
         let free_gap = Duration::from_millis(60);
         let gate = HiveModelRequestGate::new(gap, free_gap);
-        let first = gate.acquire(true).await;
+        let mut first = gate.acquire(true).await;
+        first.mark_start_spaced_success();
+        assert!(!first.start_spaced);
         drop(first);
         let free_deadline = {
             let deadlines = gate.next_request.lock().await;

@@ -932,6 +932,61 @@ fn validate_workspace_root(value: &str) -> Result<PathBuf, ChangeSetError> {
         .map_err(|_| ChangeSetError::InvalidWorkspace)
 }
 
+/// Finds unused, Git-ignored paths for a one-off verification script.
+/// Do not modify ignore rules or use an untracked source file as a test
+/// harness: creating or deleting such a file changes the delivery revision.
+pub(crate) async fn ignored_verification_script_paths(root: &Path) -> Vec<String> {
+    let nonce = uuid::Uuid::new_v4().simple().to_string();
+    let mut candidates = Vec::new();
+    for directory in ["build", "target", "tmp", "dist", ".cache"] {
+        match std::fs::symlink_metadata(root.join(directory)) {
+            Ok(metadata) => {
+                if !metadata.is_dir() || metadata.file_type().is_symlink() {
+                    continue;
+                }
+                #[cfg(windows)]
+                {
+                    use std::os::windows::fs::MetadataExt;
+                    if metadata.file_attributes() & 0x400 != 0 {
+                        continue;
+                    }
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => continue,
+        }
+        for extension in ["ps1", "py", "js"] {
+            let path = format!("{directory}/eva-verify-{nonce}.{extension}");
+            if std::fs::symlink_metadata(root.join(&path))
+                .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+            {
+                candidates.push(path);
+            }
+        }
+    }
+    if candidates.is_empty() {
+        return Vec::new();
+    }
+    let Ok(input) = nul_pathspec(&candidates) else {
+        return Vec::new();
+    };
+    let Ok(output) = run_git(root, &["check-ignore", "-z", "--stdin"], Some(&input)).await else {
+        return Vec::new();
+    };
+    let mut selected = Vec::new();
+    for extension in [".ps1", ".py", ".js"] {
+        if let Some(path) = candidates.iter().find(|path| {
+            path.ends_with(extension)
+                && output
+                    .split(|byte| *byte == 0)
+                    .any(|entry| entry == path.as_bytes())
+        }) {
+            selected.push(path.clone());
+        }
+    }
+    selected
+}
+
 /// Exact Git state for reusing a check within one Hive task. Do not reuse
 /// evidence for ambiguous paths, nested repositories or unavailable Git data.
 pub(crate) async fn verification_revision(root: &Path) -> Option<String> {
@@ -1348,6 +1403,32 @@ mod tests {
         assert_ne!(first, second);
         git(root, &["add", "tests.txt"]).await;
         assert_ne!(verification_revision(root).await.unwrap(), second);
+    }
+
+    #[tokio::test]
+    async fn ignored_verifier_lifecycle_does_not_change_delivery_revision() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        git(root, &["init"]).await;
+        git(root, &["config", "user.email", "test@example.invalid"]).await;
+        git(root, &["config", "user.name", "EvoHime Test"]).await;
+        std::fs::write(root.join(".gitignore"), "/build/\n").unwrap();
+        std::fs::write(root.join("source.txt"), "old").unwrap();
+        git(root, &["add", ".gitignore", "source.txt"]).await;
+        git(root, &["commit", "-m", "initial"]).await;
+        std::fs::write(root.join("source.txt"), "new").unwrap();
+        let revision = verification_revision(root).await.unwrap();
+        let paths = ignored_verification_script_paths(root).await;
+        assert_eq!(paths.len(), 3);
+        assert!(paths.iter().all(|path| path.starts_with("build/")));
+        std::fs::create_dir(root.join("build")).unwrap();
+        let script = root.join(&paths[0]);
+        std::fs::write(&script, "verification fixture").unwrap();
+        assert_eq!(verification_revision(root).await.as_ref(), Some(&revision));
+        std::fs::remove_file(script).unwrap();
+        assert_eq!(verification_revision(root).await.as_ref(), Some(&revision));
+        std::fs::write(root.join("untracked.txt"), "not ignored").unwrap();
+        assert_ne!(verification_revision(root).await.as_ref(), Some(&revision));
     }
 
     #[tokio::test]
