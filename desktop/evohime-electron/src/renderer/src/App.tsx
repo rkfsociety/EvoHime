@@ -133,7 +133,12 @@ function AppContent(): React.JSX.Element {
   const [everConnected, setEverConnected] = useState(false)
   const [bootBypassed, setBootBypassed] = useState(false)
   const accountMenuRef = useRef<HTMLDivElement | null>(null)
-  const appBusy = useMemo(() => isAppBusy(events, repair), [events, repair])
+  const activeTaskIds = state?.activeTaskIds
+  const appBusy = useMemo(() => isAppBusy(events, repair, activeTaskIds), [events, repair, activeTaskIds])
+  const repairBusy = repair !== null && ['diagnosing', 'repairing', 'committing', 'pushing'].includes(repair.phase)
+  const activityReason = repairBusy ? t('Самоисправление выполняется') :
+    activeTaskIds === null ? t('Ожидание состояния Core') :
+    activeTaskIds === undefined ? t('Состояние по истории событий') : undefined
   const bootReady = state !== null && state.connection === 'connected' && !providerLoading && identityLoaded
   useEffect(() => {
     if (bootReady) setEverConnected(true)
@@ -420,7 +425,18 @@ function AppContent(): React.JSX.Element {
           <h2 className="topbar__title">{translate(title)}</h2>
           <span className="topbar__path" title={workspace ?? undefined}>{workspace ?? t('папка не выбрана')}</span>
           <span className="topbar__spacer" />
-          <UpdateIndicator status={update} busy={appBusy} />
+          <details className="topbar-activity">
+            <summary className="topbar__panel-toggle">
+              {activeTaskIds === null ? t('Проверка активности') : appBusy ? t('Ева работает') : t('Ева ожидает')}
+            </summary>
+            <div className="topbar-activity__details">
+              <strong>{t('Активность Евы')}</strong>
+              {activityReason ? <p>{activityReason}</p> : null}
+              {activeTaskIds?.length ? <ul>{activeTaskIds.map((id) => <li key={id}><code>{id}</code></li>)}</ul> :
+                activeTaskIds !== null && !appBusy ? <p>{t('Активных задач нет.')}</p> : null}
+            </div>
+          </details>
+          <UpdateIndicator status={update} busy={appBusy} busyTaskIds={activeTaskIds} busyReason={activityReason} />
           {view === 'chat' ? (
             <button
               type="button"
@@ -722,10 +738,11 @@ const TERMINAL_APP_EVENT_TYPES = new Set([
   'task.cancelled'
 ])
 
-export function isAppBusy(events: readonly CoreEvent[], repair: RepairStatus | null): boolean {
+export function isAppBusy(events: readonly CoreEvent[], repair: RepairStatus | null, activeTaskIds?: readonly string[] | null): boolean {
   if (repair && ['diagnosing', 'repairing', 'committing', 'pushing'].includes(repair.phase)) {
     return true
   }
+  if (activeTaskIds !== undefined) return activeTaskIds === null || activeTaskIds.length > 0
   const start = collectSessionStartSequence(events)
   const current = start === 0 ? events : events.filter((event) => event.sequenceId === 0 || event.sequenceId > start)
   const recoveryBlocked = collectRecoveryBlockedTaskIds(current)

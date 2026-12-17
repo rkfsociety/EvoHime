@@ -113,7 +113,7 @@ function rejectedFrame(): Uint8Array {
   )
 }
 
-function readyFrame(minor = 0, instance = CORE_INSTANCE, epoch = SESSION_EPOCH): Uint8Array {
+function readyFrame(minor = 0, instance = CORE_INSTANCE, epoch = SESSION_EPOCH, taskActivity = false): Uint8Array {
   return encodeFrame(
     EventEnvelope.encode({
       protocol: { major: 1, minor },
@@ -121,7 +121,16 @@ function readyFrame(minor = 0, instance = CORE_INSTANCE, epoch = SESSION_EPOCH):
       eventType: 'core.ready',
       coreInstanceId: instance,
       sessionEpoch: epoch,
-      ready: { protocol: { major: 1, minor }, coreVersion: '0.1.0-test' }
+      ready: {
+        protocol: { major: 1, minor },
+        coreVersion: '0.1.0-test',
+        ...(taskActivity ? { coreInfo: {
+          capabilities: ['resync', 'task_activity'],
+          maxFrameBytes: 4 * 1024 * 1024,
+          maxReplayEvents: 512,
+          maxSnapshotBytes: 4 * 1024 * 1024 - 1024
+        } } : {})
+      }
     }).finish()
   )
 }
@@ -457,6 +466,35 @@ describe.runIf(process.platform === 'win32')('core pipe client', () => {
     expect(state.capabilities).toEqual(['conversation_event_log', 'conversation_workbench', 'goals', 'replay', 'resync', 'skills', 'task_checkpoint', 'workflow_builder'])
     await new Promise((resolve) => setTimeout(resolve, 20))
     expect(requestedResync).toBe(true)
+  })
+
+  it('reconciles stale replay with live Core activity without adding history events', async () => {
+    const pipeName = uniquePipeName()
+    server = await startStubCore(pipeName, {
+      onCommand: (command) => {
+        if (command.handshake) return [readyFrame(0, CORE_INSTANCE, SESSION_EPOCH, true)]
+        if (command.resyncRequest) return [
+          eventFrame(1, 'task.started'),
+          resyncEndFrame(1, false),
+          eventFrame(0, 'core.task_activity', '["task-1"]'),
+          eventFrame(0, 'core.task_activity', '[]')
+        ]
+        return []
+      }
+    })
+    const target = createClient(pipeName)
+    const states: ShellState[] = []
+    const events: CoreEvent[] = []
+    target.on('state', (state) => states.push(state))
+    target.on('core-event', (event) => events.push(event))
+    const idle = waitForState(target, (state) => state.connection === 'connected' && state.activeTaskIds?.length === 0)
+    target.start()
+    const state = await idle
+    expect(states.some((item) => item.activeTaskIds?.includes('task-1'))).toBe(true)
+    expect(states.some((item) => item.activeTaskIds === null)).toBe(true)
+    expect(state.lastSequence).toBe(1)
+    expect(events.some((event) => event.eventType === 'task.started')).toBe(true)
+    expect(events.some((event) => event.eventType === 'core.task_activity')).toBe(false)
   })
 
   it('streams events and tracks the last sequence', async () => {

@@ -82,6 +82,8 @@ export interface ShellState {
   readonly capabilities: readonly string[]
   readonly coreVersion: string | null
   readonly lastSequence: number
+  /** Live Core update blockers; null means awaiting a fresh projection, absent on older Core. */
+  readonly activeTaskIds?: readonly string[] | null
   /** Bounded, already redacted reason for the current state. */
   readonly reason: string | null
   readonly availability: CoreAvailabilityCode | null

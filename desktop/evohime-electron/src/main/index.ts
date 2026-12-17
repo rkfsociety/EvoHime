@@ -709,7 +709,8 @@ function markRelaunchHiddenIfNeeded(): void {
 }
 
 function isShellBusy(): boolean {
-  if (activeCoreTaskIds.size > 0) return true
+  const ids = client?.state.activeTaskIds
+  if (ids !== undefined ? ids === null || ids.length > 0 : activeCoreTaskIds.size > 0) return true
   if (lastRepairStatus && ['diagnosing', 'repairing', 'committing', 'pushing'].includes(lastRepairStatus.phase)) {
     return true
   }
@@ -796,7 +797,13 @@ const UPDATE_QUIT_GRACE_MS = 5_000
  */
 function launchStandaloneUpdaterForApply(installDirectory: string): boolean {
   if (isShellBusy()) {
-    log('info', 'shell.update_deferred_while_busy', { activeTasks: activeCoreTaskIds.size })
+    const ids = client?.state.activeTaskIds
+    log('info', 'shell.update_deferred_while_busy', {
+      activeTasks: ids?.length ?? activeCoreTaskIds.size,
+      activityUnknown: ids === null,
+      taskIds: ids ?? [],
+      repairPhase: lastRepairStatus?.phase ?? null
+    })
     return true
   }
   const updaterExecutable = join(installDirectory, 'updater', 'EvoHimeUpdater.exe')

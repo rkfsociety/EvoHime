@@ -14,15 +14,23 @@ pub(crate) const DEFAULT_CAPACITY: usize = 16;
 
 pub(crate) struct BoundedTaskGroup {
     permits: Arc<Semaphore>,
+    capacity: usize,
     tasks: Mutex<JoinSet<()>>,
 }
 
 impl BoundedTaskGroup {
     pub(crate) fn new(capacity: usize) -> Self {
+        let capacity = capacity.max(1);
         Self {
-            permits: Arc::new(Semaphore::new(capacity.max(1))),
+            permits: Arc::new(Semaphore::new(capacity)),
+            capacity,
             tasks: Mutex::new(JoinSet::new()),
         }
+    }
+
+    /// Includes reserved slots whose jobs have not started yet.
+    pub(crate) fn has_in_flight(&self) -> bool {
+        self.permits.available_permits() < self.capacity
     }
 
     pub(crate) fn try_acquire(&self) -> Option<tokio::sync::OwnedSemaphorePermit> {
@@ -91,7 +99,9 @@ mod tests {
     #[tokio::test]
     async fn a_reserved_slot_stays_bounded_until_the_task_is_released() {
         let group = BoundedTaskGroup::new(1);
+        assert!(!group.has_in_flight());
         let permit = group.try_acquire().expect("reserved capacity");
+        assert!(group.has_in_flight());
         let (start_tx, start_rx) = tokio::sync::oneshot::channel::<()>();
         group
             .spawn_reserved(permit, async move {

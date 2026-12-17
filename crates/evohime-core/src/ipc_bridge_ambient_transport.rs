@@ -845,6 +845,40 @@ impl IpcBridge {
         Ok(last_sequence)
     }
 
+    /// Publishes a current, non-journalled activity projection to the desktop shell.
+    pub(crate) async fn publish_task_activity<W: AsyncWrite + Unpin>(
+        &self,
+        writer: &mut W,
+    ) -> Result<(), IpcBridgeError> {
+        let Some(coordinator) = &self.coordinator else {
+            return Ok(());
+        };
+        let mut ids = coordinator.update_blockers().await;
+        ids.extend(
+            self.review_tasks
+                .lock()
+                .await
+                .keys()
+                .take(128)
+                .map(|id| id.chars().take(128).collect::<String>()),
+        );
+        ids.extend(
+            self.revision_tasks
+                .lock()
+                .await
+                .keys()
+                .take(128)
+                .map(|id| id.chars().take(128).collect::<String>()),
+        );
+        if self.background_tasks.has_in_flight() {
+            ids.push("core:ipc-background".into());
+        }
+        ids.sort_unstable();
+        ids.dedup();
+        self.write_response(writer, "core.task_activity", serde_json::to_vec(&ids)?)
+            .await
+    }
+
     /// Sequence the journal has already durably recorded.
     pub async fn latest_sequence(&self) -> u64 {
         self.journal.latest_sequence().await.max(0) as u64

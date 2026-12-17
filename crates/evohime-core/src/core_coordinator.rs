@@ -425,6 +425,34 @@ impl TaskCoordinator {
         !state.tasks.is_empty()
     }
 
+    /// Returns a bounded projection of live update blockers, never journal history.
+    pub(crate) async fn update_blockers(&self) -> Vec<String> {
+        let state = self.state.lock().await;
+        let mut ids: Vec<String> = state
+            .tasks
+            .keys()
+            .take(128)
+            .map(|id| id.chars().take(128).collect())
+            .collect();
+        if !state.workspace_index_cancellations.is_empty() {
+            ids.push("core:workspace-index".into());
+        }
+        if !state.backup_cancellations.is_empty() {
+            ids.push("core:backup".into());
+        }
+        if !state.adaptation_benchmark_cancellations.is_empty() {
+            ids.push("core:benchmark".into());
+        }
+        if state.background_tasks.has_in_flight() {
+            ids.push("core:background".into());
+        }
+        if state.hive_tasks.has_in_flight() {
+            ids.push("core:hive".into());
+        }
+        ids.sort_unstable();
+        ids
+    }
+
     /// Appends a bounded, durable audit record. Failures to append (bounds
     /// exceeded, invalid fields) are non-fatal to the caller: audit logging
     /// must never block or fail a live command.
@@ -890,10 +918,16 @@ mod routing_tests {
         let (coordinator, _events) = TaskCoordinator::new_with_journal(8, None, journal);
 
         assert!(!coordinator.has_active_tasks().await);
+        assert!(coordinator.update_blockers().await.is_empty());
         coordinator.insert_active_task_for_test("active-task").await;
         assert!(coordinator.has_active_tasks().await);
+        assert_eq!(
+            coordinator.update_blockers().await,
+            vec!["active-task".to_owned()]
+        );
         coordinator.remove_active_task_for_test("active-task").await;
         assert!(!coordinator.has_active_tasks().await);
+        assert!(coordinator.update_blockers().await.is_empty());
     }
 
     /// Регрессия инцидента 2026-11-30: IndexWorkspace/RebuildIndex

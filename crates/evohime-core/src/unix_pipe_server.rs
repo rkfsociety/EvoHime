@@ -147,19 +147,38 @@ pub async fn run_unix_pipe(
                 }
             }
         });
+        let track_activity = authenticated_client.client_role == "shell"
+            && authenticated_client
+                .client_capabilities
+                .iter()
+                .any(|cap| cap == "task_activity");
         let pump = connection_bridge.journalled().map(|mut journalled| {
             let bridge = Arc::clone(&connection_bridge);
             let subscription = Arc::clone(&conversation_subscription);
             let mut sink = ChannelWriter::new(frames.clone());
             tokio::spawn(async move {
                 let mut pushed = bridge.latest_sequence().await;
-                while journalled.changed().await.is_ok() {
-                    match bridge
-                        .push_journal_tail(&mut sink, pushed, Some(&subscription))
-                        .await
-                    {
-                        Ok(sequence) => pushed = sequence,
-                        Err(_) => break,
+                let mut activity_tick = tokio::time::interval(std::time::Duration::from_secs(2));
+                activity_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                loop {
+                    tokio::select! {
+                        changed = journalled.changed() => {
+                            if changed.is_err() {
+                                break;
+                            }
+                            match bridge
+                                .push_journal_tail(&mut sink, pushed, Some(&subscription))
+                                .await
+                            {
+                                Ok(sequence) => pushed = sequence,
+                                Err(_) => break,
+                            }
+                        }
+                        _ = activity_tick.tick(), if track_activity => {
+                            if bridge.publish_task_activity(&mut sink).await.is_err() {
+                                break;
+                            }
+                        }
                     }
                 }
             })

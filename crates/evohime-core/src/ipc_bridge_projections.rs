@@ -928,6 +928,7 @@ pub(crate) fn core_info() -> generated::CoreInfo {
         capabilities: vec![
             "replay".into(),
             "resync".into(),
+            "task_activity".into(),
             "task_checkpoint".into(),
             "skills".into(),
             "goals".into(),

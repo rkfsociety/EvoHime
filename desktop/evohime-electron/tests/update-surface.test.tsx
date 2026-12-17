@@ -74,6 +74,12 @@ describe('update availability', () => {
     expect(isAppBusy([parent, { ...child, sessionEpoch: 1 }], null)).toBe(true)
   })
 
+  it('prefers live Core activity over stale or incomplete journal history', () => {
+    expect(isAppBusy([child], null, [])).toBe(false)
+    expect(isAppBusy([], null, ['active-task'])).toBe(true)
+    expect(isAppBusy([], null, null)).toBe(true)
+  })
+
   it('ignores replayed activity before Core startup but keeps new approvals', () => {
     const start = {
       taskId: 'core', eventType: 'ledger.recovery_decision', sequenceId: 3,
@@ -244,6 +250,7 @@ describe('sidebar update indicator', () => {
     render(
       <UpdateIndicator
         busy
+        busyTaskIds={['active-task']}
         status={status({
           phase: 'available',
           message: 'Доступны обновления модулей.',
@@ -256,6 +263,7 @@ describe('sidebar update indicator', () => {
     const applyButton = screen.getByRole('button', { name: 'Обновить сейчас' }) as HTMLButtonElement
     expect(applyButton.disabled).toBe(true)
     expect(screen.getByText('Обновление станет доступно, когда текущие задачи завершатся.')).toBeTruthy()
+    expect(screen.getByText('active-task')).toBeTruthy()
     fireEvent.click(applyButton)
     expect(invoke).not.toHaveBeenCalled()
   })

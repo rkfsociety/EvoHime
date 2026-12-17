@@ -11942,3 +11942,21 @@ body {
     border-left: 0;
   }
 }
+
+/* Live Core activity is global, independent of the selected chat or Hive. */
+.topbar-activity { position: relative; flex: 0 0 auto; }
+.topbar-activity > summary { cursor: pointer; list-style: none; white-space: nowrap; }
+.topbar-activity > summary::-webkit-details-marker { display: none; }
+.topbar-activity__details {
+  position: absolute; right: 0; top: calc(100% + 8px); z-index: 100;
+  width: min(320px, 70vw); max-height: 45vh; overflow: auto;
+  padding: 12px; border: 1px solid var(--border-strong);
+  border-radius: 12px; background: var(--bg-raised); color: var(--fg);
+  backdrop-filter: blur(24px);
+  box-shadow: 0 12px 30px #0005;
+}
+.topbar-activity__details p { margin: 8px 0 0; }
+.topbar-activity__details ul, .update-confirm__blockers {
+  margin: 8px 0 0; padding-left: 18px; overflow-wrap: anywhere;
+  max-height: 30vh; overflow-y: auto;
+}

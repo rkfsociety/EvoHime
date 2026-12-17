@@ -365,3 +365,14 @@ switching already-configured providers or models in the composer:
   answer to all listeners. If Core stays silent for 8 s, or answers the route
   with an empty list, the picker reports the reason instead of staying on
   «загрузка моделей…».
+
+### Глобальная занятость при обновлении
+
+Core передаёт доверенной Electron-оболочке с capability `task_activity` неперсистентную
+проекцию `core.task_activity` раз в две секунды. Источник — реестр живых задач
+координатора, занятые фоновые слоты, активные ревью и ревизии; история событий
+не является источником занятости. Main и renderer используют один статус.
+При отсутствии актуальной проекции (до первого ответа или через 10 секунд
+после последнего) обновление не применяется. Для старого Core сохранён
+совместимый fallback. В шапке и диалоге обновления видны причины и идентификаторы
+блокировок. Сама проекция не сбрасывает таймер бездействия.

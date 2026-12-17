@@ -83,7 +83,7 @@ type ICommandEnvelope = evohime.desktop.v1.ICommandEnvelope
  * (plan 0, stage 1).
  */
 
-export const CLIENT_CAPABILITIES = ['conversation_event_log', 'conversation_workbench', 'replay', 'resync', 'task_checkpoint', 'skills', 'goals', 'workflow_builder'] as const
+export const CLIENT_CAPABILITIES = ['conversation_event_log', 'conversation_workbench', 'replay', 'resync', 'task_checkpoint', 'skills', 'goals', 'workflow_builder', 'task_activity'] as const
 
 export const DEFAULT_CONNECT_TIMEOUT_MS = 5_000
 export const DEFAULT_HANDSHAKE_TIMEOUT_MS = 5_000
@@ -145,6 +145,8 @@ export class CorePipeClient extends EventEmitter<PipeClientEvents> {
   private capabilities: string[] = []
   private coreVersion: string | null = null
   private lastSequence = 0
+  private activeTaskIds: readonly string[] | null = null
+  private activityTimer: NodeJS.Timeout | null = null
   private reason: string | null = null
   private availability: CoreAvailabilityCode | null = null
   private limits: EffectiveLimits | null = null
@@ -208,6 +210,9 @@ export class CorePipeClient extends EventEmitter<PipeClientEvents> {
       capabilities: [...this.capabilities],
       coreVersion: this.coreVersion,
       lastSequence: this.lastSequence,
+      ...(this.capabilities.includes('task_activity') ? {
+        activeTaskIds: this.connection === 'connected' && !this.plannedRestart ? this.activeTaskIds : null
+      } : {}),
       reason: this.reason,
       availability: this.availability,
       reconnectAttempts: this.reconnectAttempts
@@ -224,6 +229,7 @@ export class CorePipeClient extends EventEmitter<PipeClientEvents> {
   }
 
   stop(): void {
+    this.clearTaskActivity()
     this.clearPlannedRestart()
     this.resolveConnectedWaiters(false)
     this.stopped = true
@@ -242,6 +248,7 @@ export class CorePipeClient extends EventEmitter<PipeClientEvents> {
    * expires, the real state is surfaced.
    */
   beginPlannedRestart(graceMs = this.options.plannedRestartGraceMs): void {
+    this.clearTaskActivity()
     const wasConnected =
       this.connection === 'connected' ||
       this.connection === 'replaying' ||
@@ -537,6 +544,10 @@ export class CorePipeClient extends EventEmitter<PipeClientEvents> {
     if (this.isEpochChanged(event)) {
       this.onEpochChanged(event)
     }
+    if (event.eventType === 'core.task_activity') {
+      this.receiveTaskActivity(decodePayload(event.payload))
+      return
+    }
     if (event.replayGap) {
       this.log('warn', 'ipc.replay_gap', {
         requested: event.replayGap.requestedAfterSequence,
@@ -625,6 +636,7 @@ export class CorePipeClient extends EventEmitter<PipeClientEvents> {
   }
 
   private onReady(event: evohime.desktop.v1.EventEnvelope): void {
+    this.clearTaskActivity()
     if (this.handshakeTimer) {
       clearTimeout(this.handshakeTimer)
       this.handshakeTimer = null
@@ -647,7 +659,7 @@ export class CorePipeClient extends EventEmitter<PipeClientEvents> {
         LOCAL_PROTOCOL,
         { major: Number(peer?.major ?? 0), minor: Number(peer?.minor ?? 0) },
         CLIENT_CAPABILITIES,
-        coreInfo?.capabilities?.length ? [...coreInfo.capabilities] : [...CLIENT_CAPABILITIES]
+        coreInfo?.capabilities?.length ? [...coreInfo.capabilities] : CLIENT_CAPABILITIES.filter((cap) => cap !== 'task_activity')
       )
       this.protocol = negotiated.version
       this.capabilities = negotiated.capabilities
@@ -702,6 +714,7 @@ export class CorePipeClient extends EventEmitter<PipeClientEvents> {
   }
 
   private onEpochChanged(event: evohime.desktop.v1.EventEnvelope): void {
+    this.clearTaskActivity()
     this.log('warn', 'ipc.session_epoch_changed', {
       previousEpoch: this.sessionEpoch,
       epoch: Number(event.sessionEpoch ?? 0)
@@ -717,7 +730,40 @@ export class CorePipeClient extends EventEmitter<PipeClientEvents> {
     this.setState('resyncing', 'session-epoch-changed')
   }
 
+  private clearTaskActivity(): void {
+    if (this.activityTimer) clearTimeout(this.activityTimer)
+    this.activityTimer = null
+    this.activeTaskIds = null
+  }
+
+  private receiveTaskActivity(payload: string): void {
+    if (!this.capabilities.includes('task_activity')) return
+    let ids: unknown
+    try { ids = JSON.parse(payload) } catch { return }
+    if (!Array.isArray(ids) || ids.length > 512 || !ids.every((id) => typeof id === 'string' && id.length > 0 && id.length <= 256)) return
+    const next: string[] = [...new Set<string>(ids)].sort()
+    const changed = this.activeTaskIds === null || this.activeTaskIds.length !== next.length ||
+      this.activeTaskIds.some((id, index) => id !== next[index])
+    this.activeTaskIds = next
+    if (this.activityTimer) clearTimeout(this.activityTimer)
+    this.activityTimer = setTimeout(() => {
+      this.clearTaskActivity()
+      this.emit('state', this.state)
+    }, 10_000)
+    this.activityTimer.unref?.()
+    if (changed) this.emit('state', this.state)
+  }
+
   private emitCoreEvent(event: evohime.desktop.v1.EventEnvelope): void {
+    // A live start may arrive between snapshots. Keep it as a conservative
+    // blocker until Core's next projection; terminal/replayed events cannot
+    // erase current work or leave historical work blocking forever.
+    if (this.connection === 'connected' && this.activeTaskIds !== null && event.taskId &&
+      ['task.started', 'task.queued', 'task.running', 'approval.required'].includes(event.eventType ?? '') &&
+      !this.activeTaskIds.includes(event.taskId)) {
+      this.activeTaskIds = [...this.activeTaskIds, event.taskId]
+      this.emit('state', this.state)
+    }
     this.emit('core-event', {
       sequenceId: Number(event.sequenceId ?? 0),
       coreInstanceId: event.coreInstanceId ?? '',

@@ -77,10 +77,12 @@ function resolveActiveModule(message: string, modules: readonly string[] | undef
 interface UpdateIndicatorProps {
   readonly status: UpdateStatus | null
   readonly busy?: boolean
+  readonly busyTaskIds?: readonly string[] | null | undefined
+  readonly busyReason?: string | undefined
 }
 
 /** Compact, always-available entry point for the non-blocking installer update. */
-export function UpdateIndicator({ status, busy = false }: UpdateIndicatorProps): React.JSX.Element | null {
+export function UpdateIndicator({ status, busy = false, busyTaskIds, busyReason }: UpdateIndicatorProps): React.JSX.Element | null {
   const api = useShellApi()
   const [confirmOpen, setConfirmOpen] = useState(false)
   const containerRef = useRef<HTMLDivElement | null>(null)
@@ -224,9 +226,13 @@ export function UpdateIndicator({ status, busy = false }: UpdateIndicatorProps):
             </ul>
           ) : null}
           {busy && (ready || available) ? (
-            <p className="update-confirm__busy">
-              {translate('Обновление станет доступно, когда текущие задачи завершатся.')}
-            </p>
+            <div className="update-confirm__busy">
+              <p>{translate('Обновление станет доступно, когда текущие задачи завершатся.')}</p>
+              {busyReason ? <p>{busyReason}</p> : null}
+              {busyTaskIds?.length ? <ul className="update-confirm__blockers">
+                {busyTaskIds.map((id) => <li key={id}><code>{id}</code></li>)}
+              </ul> : null}
+            </div>
           ) : null}
           <div className="update-confirm__actions">
             <button type="button" onClick={() => setConfirmOpen(false)}>{translate("Закрыть")}</button>
