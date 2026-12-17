@@ -476,7 +476,8 @@ impl EventJournal {
                     .optional()?;
                 let success = snapshot_id.is_some();
                 let verifier = "bounded_build_snapshot";
-                let idempotency_key = format!("{}:{}:bounded-build", record.run_id, record.effect_id);
+                let idempotency_key =
+                    format!("{}:{}:bounded-build", record.run_id, record.effect_id);
                 let evidence = serde_json::json!({
                     "run_id": record.run_id,
                     "effect_id": record.effect_id,

@@ -1328,8 +1328,7 @@ fn receipt_integrity_check_restores_caller_cache_size() {
 #[test]
 fn startup_recovery_preserves_caller_cache_limit() {
     let mut db = Connection::open_in_memory().unwrap();
-    db.pragma_update(Some("main"), "cache_size", -2048)
-        .unwrap();
+    db.pragma_update(Some("main"), "cache_size", -2048).unwrap();
     recover_database(&mut db).unwrap();
     let cache: i64 = db
         .query_row("PRAGMA main.cache_size", [], |row| row.get(0))

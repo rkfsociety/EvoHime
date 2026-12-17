@@ -579,11 +579,7 @@ async fn malformed_terminal_binding_does_not_resolve_unknown_effect() {
             "agent_task",
         );
         database
-            .append_event(
-                "task-malformed",
-                "task.completed",
-                br#"{"run_id":42}"#,
-            )
+            .append_event("task-malformed", "task.completed", br#"{"run_id":42}"#)
             .unwrap();
     }
     let journal = EventJournal::open(&path).unwrap();
