@@ -1881,6 +1881,11 @@ impl ToolAgent {
             }
         };
         let workspace_root: std::path::PathBuf = workspace_root.into();
+        let child_scope = child_scope
+            .as_deref()
+            .map(|scope| super::hive_delegation::HiveChildScope::new(&workspace_root, scope))
+            .transpose()
+            .map_err(|error| AgentRunError::Internal(error.to_string()))?;
         let hive_settings_loaded = if hive_world || project_permission_session {
             match &self.journal {
                 Some(journal) => journal.hive_settings().await.ok(),
@@ -4633,7 +4638,21 @@ impl ToolAgent {
                     evohime_context_budget::loadout::check_tool_call(&step_loadout, &call.name)
                         .err()
                 };
-                if !guardrail_blocked && loadout_miss.is_none() && session_miss.is_none() {
+                // Normalize the effective scoped path before revision lookup,
+                // read coverage and permission/tool dispatch use the arguments.
+                let child_scope_error = if guardrail_blocked {
+                    None
+                } else {
+                    child_scope.as_ref().and_then(|scope| {
+                        super::hive_delegation::apply_hive_child_scope(&call.name, &mut input, scope)
+                            .err()
+                    })
+                };
+                if !guardrail_blocked
+                    && loadout_miss.is_none()
+                    && session_miss.is_none()
+                    && child_scope_error.is_none()
+                {
                     let _ = inject_observed_expected_hash(
                         &call.name,
                         &mut input,
@@ -4690,7 +4709,11 @@ impl ToolAgent {
                 // (clipped) previous result or an unknown revision is not
                 // rejected: those fall through to a normal read.
                 let read_coverage_reject =
-                    if guardrail_blocked || loadout_miss.is_some() || session_miss.is_some() {
+                    if guardrail_blocked
+                        || loadout_miss.is_some()
+                        || session_miss.is_some()
+                        || child_scope_error.is_some()
+                    {
                         None
                     } else {
                         planned_read_target(&call.name, &input).and_then(|(path, offset, limit)| {
@@ -4719,10 +4742,6 @@ impl ToolAgent {
                     && !matches!(call.name.as_str(), "git_push" | "eva_workspace_git_push");
                 // Plan 193.2: the dispatch chain below hands the arguments over
                 // to individual tools, so the gate target is resolved once here.
-                let child_scope_error = child_scope.as_deref().and_then(|scope| {
-                    super::hive_delegation::apply_hive_child_scope(&call.name, &mut input, scope)
-                        .err()
-                });
                 let file_gate_path = file_gate_target(&call.name, &input).map(|(path, _)| path);
                 let outcome = if untyped_git_push_blocked {
                     recovery::ToolOutcome {

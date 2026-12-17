@@ -588,19 +588,36 @@ async fn validate_hive_workspace(root: &std::path::Path) -> Result<(), ToolError
     }
 }
 
+// Both the policy preflight and revision-safe file operations must refer to
+// the same physical workspace path. Reserved logical namespaces cannot be
+// emitted as unprefixed root components by the scoped tool boundary.
+fn hive_path_component_valid(part: &str) -> bool {
+    !part.is_empty()
+        && !matches!(part, "." | "..")
+        && !part.ends_with(['.', ' '])
+        && !part.chars().any(|ch| {
+            ch.is_control() || matches!(ch, ':' | '*' | '?' | '"' | '<' | '>' | '|')
+        })
+}
+
 /// Validates a workspace-relative implementer scope for controlled fan-out.
 fn normalized_implementer_scope(scope: Option<&str>) -> Option<String> {
+    use evohime_tool_runtime::revision_safe_workspace_files::{parse_logical_path, Namespace};
+
     let scope = scope?.trim().replace('\\', "/");
-    if scope.is_empty()
-        || scope.starts_with('/')
-        || scope.contains(':')
-        || scope
-            .split('/')
-            .any(|part| part.is_empty() || matches!(part, "." | ".."))
+    let (namespace, relative) = parse_logical_path(&scope).ok()?;
+    let first = relative.split('/').next().unwrap_or_default();
+    if namespace != Namespace::Workspace
+        || relative.starts_with('/')
+        || !relative.split('/').all(hive_path_component_valid)
+        || matches!(
+            first.to_ascii_lowercase().as_str(),
+            "workspace" | "uploads" | "outputs" | "scratch"
+        )
     {
         return None;
     }
-    Some(scope.to_ascii_lowercase())
+    Some(relative)
 }
 
 fn scopes_overlap(left: &str, right: &str) -> bool {
@@ -615,10 +632,146 @@ fn scopes_overlap(left: &str, right: &str) -> bool {
             .is_some_and(|suffix| suffix.starts_with('/'))
 }
 
+fn scoped_boundary_error() -> ToolError {
+    ToolError::Execution("tool call is outside the scoped implementer file boundary".into())
+}
+
+// Inspect the exact path without the sandbox's unique-suffix recovery. A miss
+// must not accidentally resolve to another agent's file elsewhere in the
+// workspace. Reparse points (including Windows junctions) are not valid
+// scoped paths, even when their destinations happen to stay in the workspace.
+fn scoped_path_metadata(
+    root: &std::path::Path,
+    relative: &str,
+) -> Result<Option<std::fs::Metadata>, ToolError> {
+    let mut path = root.to_path_buf();
+    let mut last = None;
+    for component in relative.split('/') {
+        path.push(component);
+        let metadata = match std::fs::symlink_metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => {
+                return Err(ToolError::Execution(format!(
+                    "scoped implementer path cannot be inspected: {error}"
+                )))
+            }
+        };
+        if metadata.file_type().is_symlink() {
+            return Err(scoped_boundary_error());
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            if metadata.file_attributes() & 0x400 != 0 {
+                return Err(scoped_boundary_error());
+            }
+        }
+        last = Some(metadata);
+    }
+    Ok(last)
+}
+
+/// A file or directory boundary fixed for the lifetime of a delegated run.
+pub(super) struct HiveChildScope {
+    root: std::path::PathBuf,
+    relative: String,
+    directory: bool,
+}
+
+impl HiveChildScope {
+    pub(super) fn new(root: &std::path::Path, scope: &str) -> Result<Self, ToolError> {
+        let relative = normalized_implementer_scope(Some(scope)).ok_or_else(scoped_boundary_error)?;
+        let root = root.canonicalize().map_err(|_| scoped_boundary_error())?;
+        if !root.is_dir() {
+            return Err(scoped_boundary_error());
+        }
+        let metadata = scoped_path_metadata(&root, &relative)?;
+        // A missing scope permits creation of exactly that file, not an
+        // implicitly expanded directory. Existing folders remain recursive.
+        let directory = metadata.as_ref().is_some_and(std::fs::Metadata::is_dir);
+        if metadata
+            .as_ref()
+            .is_some_and(|value| !value.is_file() && !value.is_dir())
+        {
+            return Err(scoped_boundary_error());
+        }
+        Ok(Self {
+            root,
+            relative,
+            directory,
+        })
+    }
+
+    fn invalid_input(tool: &str, message: &str) -> ToolError {
+        ToolError::InvalidInput {
+            tool: tool.to_owned(),
+            message: message.to_owned(),
+        }
+    }
+
+    fn same_path(left: &str, right: &str) -> bool {
+        if cfg!(windows) {
+            left.eq_ignore_ascii_case(right)
+        } else {
+            left == right
+        }
+    }
+
+    fn target(&self, requested: &str) -> Result<String, ToolError> {
+        use evohime_tool_runtime::revision_safe_workspace_files::{parse_logical_path, Namespace};
+
+        let (namespace, relative) =
+            parse_logical_path(requested).map_err(|_| scoped_boundary_error())?;
+        if namespace != Namespace::Workspace || relative.starts_with('/') {
+            return Err(scoped_boundary_error());
+        }
+        let relative = relative.replace('\\', "/");
+        if relative
+            .split('/')
+            .any(|part| !part.is_empty() && part != "." && !hive_path_component_valid(part))
+        {
+            return Err(scoped_boundary_error());
+        }
+        let target = relative
+            .split('/')
+            .filter(|part| !part.is_empty() && *part != ".")
+            .collect::<Vec<_>>()
+            .join("/");
+        if Self::same_path(&target, &self.relative) {
+            return Ok(self.relative.clone());
+        }
+        if !self.directory {
+            let name = self.relative.rsplit('/').next().unwrap_or_default();
+            if !target.contains('/') && Self::same_path(name, &target) {
+                return Ok(self.relative.clone());
+            }
+            return Err(Self::invalid_input(
+                "scoped_file",
+                "use the assigned file's workspace-relative path (or its filename); other paths are not permitted",
+            ));
+        }
+        if target.is_empty() {
+            return Ok(self.relative.clone());
+        }
+        // Keep the original scope spelling and only take a descendant suffix
+        // after a component-boundary comparison.
+        if let Some((prefix, suffix)) = target
+            .get(..self.relative.len())
+            .zip(target.get(self.relative.len()..))
+        {
+            if Self::same_path(prefix, &self.relative) && suffix.starts_with('/') {
+                return Ok(format!("{}{suffix}", self.relative));
+            }
+        }
+        Ok(format!("{}/{target}", self.relative))
+    }
+}
+
 pub(super) fn apply_hive_child_scope(
     tool_name: &str,
     input: &mut serde_json::Value,
-    scope: &str,
+    scope: &HiveChildScope,
 ) -> Result<(), ToolError> {
     const SCOPED_TOOLS: &[&str] = &[
         "read",
@@ -631,23 +784,26 @@ pub(super) fn apply_hive_child_scope(
         "grep",
         "read_many",
     ];
-    let denied =
-        || ToolError::Execution("tool call is outside the scoped implementer file boundary".into());
-    let scope = normalized_implementer_scope(Some(scope)).ok_or_else(denied)?;
     if matches!(tool_name, "tool_search" | "tool_describe") {
         return Ok(());
     }
     if tool_name == "read_many" {
         let Some(files) = input.get("files").and_then(serde_json::Value::as_array) else {
-            return Err(denied());
+            return Err(scoped_boundary_error());
         };
+        if files.is_empty() || files.len() > 16 {
+            return Err(HiveChildScope::invalid_input(
+                tool_name,
+                "read_many requires between 1 and 16 file paths",
+            ));
+        }
         let mut rewritten = Vec::with_capacity(files.len());
         for file in files {
             let Some(path) = file.get("path").and_then(serde_json::Value::as_str) else {
-                return Err(denied());
+                return Err(scoped_boundary_error());
             };
             let mut one = serde_json::json!({"path": path});
-            apply_hive_child_scope("read", &mut one, &scope)?;
+            apply_hive_child_scope("read", &mut one, scope)?;
             let mut file = file.clone();
             file["path"] = one["path"].clone();
             rewritten.push(file);
@@ -656,49 +812,58 @@ pub(super) fn apply_hive_child_scope(
         return Ok(());
     }
     if !SCOPED_TOOLS.contains(&tool_name) {
-        return Err(denied());
+        return Err(scoped_boundary_error());
     }
-    let requested = input
-        .get("path")
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or(".");
-    let (namespace, relative) =
-        evohime_tool_runtime::revision_safe_workspace_files::parse_logical_path(requested)
-            .map_err(|_| denied())?;
-    if namespace != evohime_tool_runtime::revision_safe_workspace_files::Namespace::Workspace {
-        return Err(denied());
+    let directory_tool = matches!(tool_name, "list_dir" | "glob" | "grep");
+    if directory_tool && !scope.directory {
+        return Err(HiveChildScope::invalid_input(
+            tool_name,
+            "the assigned scope is a file, not a directory; use read, file_stat, edit or write on that file",
+        ));
     }
-    let relative = relative.replace('\\', "/");
-    if relative
-        .split('/')
-        .any(|part| matches!(part, "..") || part.contains(':'))
-    {
-        return Err(denied());
-    }
-    let target = relative
-        .split('/')
-        .filter(|part| !part.is_empty() && *part != ".")
-        .collect::<Vec<_>>()
-        .join("/");
-    let target_lower = target.to_ascii_lowercase();
-    let scope_lower = scope.to_ascii_lowercase();
-    let scoped_target = if target.is_empty() || target_lower == scope_lower {
-        scope.clone()
-    } else if target_lower
-        .strip_prefix(&scope_lower)
-        .is_some_and(|suffix| suffix.starts_with('/'))
-    {
-        target
+    let requested = match input.get("path") {
+        Some(value) => value.as_str().ok_or_else(scoped_boundary_error)?,
+        None if directory_tool => ".",
+        None => {
+            return Err(HiveChildScope::invalid_input(tool_name, "path is required"));
+        }
+    };
+    let target = scope.target(requested)?;
+    let scope_metadata = scoped_path_metadata(&scope.root, &scope.relative)?;
+    let scope_valid = if scope.directory {
+        scope_metadata.as_ref().is_some_and(std::fs::Metadata::is_dir)
     } else {
-        format!("{scope}/{target}")
+        scope_metadata.as_ref().is_none_or(std::fs::Metadata::is_file)
     };
+    if !scope_valid {
+        return Err(scoped_boundary_error());
+    }
+    let metadata = scoped_path_metadata(&scope.root, &target)?;
+    match metadata {
+        Some(metadata) if directory_tool && !metadata.is_dir() => {
+            return Err(HiveChildScope::invalid_input(
+                tool_name,
+                "path must be a directory inside the assigned scope",
+            ));
+        }
+        Some(metadata) if matches!(tool_name, "read" | "write" | "edit") && !metadata.is_file() => {
+            return Err(HiveChildScope::invalid_input(tool_name, "path must be a file"));
+        }
+        None if tool_name != "write" => {
+            return Err(ToolError::NotFound {
+                tool: tool_name.to_owned(),
+                path: target,
+                hint: "; exact path does not exist inside the assigned scope".into(),
+            });
+        }
+        _ => {}
+    }
     let Some(object) = input.as_object_mut() else {
-        return Err(denied());
+        return Err(scoped_boundary_error());
     };
-    object.insert(
-        "path".to_owned(),
-        serde_json::Value::String(format!("workspace/{scoped_target}")),
-    );
+    // Important: policy preflight expects an ordinary workspace-relative
+    // path. Adding "workspace/" here made it look for a nonexistent folder.
+    object.insert("path".to_owned(), serde_json::Value::String(target));
     Ok(())
 }
 
@@ -1065,7 +1230,11 @@ impl ToolAgent {
         };
         let project_key = hive_agent_project_key(project_id, project_root, &context.workspace_root);
         let mut allowed_tools = allowed_tools;
-        if scoped_implementer.is_some() {
+        let scoped_boundary = scoped_implementer
+            .as_deref()
+            .map(|scope| HiveChildScope::new(&context.workspace_root, scope))
+            .transpose()?;
+        if let Some(boundary) = &scoped_boundary {
             allowed_tools.retain(|tool| {
                 matches!(
                     tool.as_str(),
@@ -1078,7 +1247,8 @@ impl ToolAgent {
                         | "write"
                         | "edit"
                         | "file_delete"
-                )
+                ) && (boundary.directory
+                    || !matches!(tool.as_str(), "list_dir" | "glob" | "grep"))
             });
         }
         let agent_session_id =
@@ -1172,17 +1342,28 @@ impl ToolAgent {
             benchmark_max_steps: None,
             benchmark_max_output_tokens: None,
         };
-        let tool_guidance = if read_only {
+        let tool_guidance = if read_only || scoped_boundary.is_some() {
             ""
         } else {
             " Для чтения файлов, поиска и просмотра git-состояния всегда используй встроенные инструменты \
              (list_dir, read, glob, grep, git_status, git_diff, git_log) — не вызывай \
              bash для чтения или осмотра файлов."
         };
+        let scope_guidance = match &scoped_boundary {
+            Some(boundary) if boundary.directory => format!(
+                "Назначенный каталог: {}. Для обзора используй list_dir(path=.), затем относительные пути внутри этого каталога.",
+                boundary.relative
+            ),
+            Some(boundary) => format!(
+                "Назначен ровно один файл: {}. Используй read, file_stat, edit или write с этим путём. Не вызывай list_dir, glob или grep: область не является каталогом.",
+                boundary.relative
+            ),
+            None => "Если расположение файла неизвестно, начни с list_dir для текущего корня (path=.), затем используй реальные имена из результата.".to_owned(),
+        };
         let child_prompt = format!(
             "[Hive Agent: {display_name}]\n[Hive Role: {role}]\nТвоё имя — {display_name}. Оно одинаково используется на карте Улья, в списке и журналах. \
              Выполни строго свою часть задачи в рамках назначенной роли ({role}). \
-             Не выходи за пределы доступных инструментов. Если расположение файла неизвестно, начни с list_dir для текущего корня (path=.), затем используй реальные имена из результата; не угадывай абсолютные пути или структуру проекта. Верни краткий фактический отчёт: выводы, конкретные пути и доказательства, выполненные проверки и оставшиеся ошибки. Не копируй целые файлы или большие журналы в ответ.{tool_guidance}\n\n[Hive Task]\n{}",
+             Не выходи за пределы доступных инструментов. {scope_guidance} Не угадывай абсолютные пути или структуру проекта. Верни краткий фактический отчёт: выводы, конкретные пути и доказательства, выполненные проверки и оставшиеся ошибки. Не копируй целые файлы или большие журналы в ответ.{tool_guidance}\n\n[Hive Task]\n{}",
             parsed.prompt
         );
 
@@ -1666,19 +1847,126 @@ mod tests {
     }
 
     #[test]
-    fn child_file_scope_rewrites_paths_and_denies_other_capabilities() {
+    fn child_directory_scope_rewrites_plain_paths_and_denies_other_capabilities() {
+        let workspace = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(workspace.path().join("crates/Core/src")).unwrap();
+        std::fs::write(workspace.path().join("crates/Core/lib.rs"), "fixture").unwrap();
+        std::fs::write(workspace.path().join("crates/Core/src/lib.rs"), "fixture").unwrap();
+        let scope = HiveChildScope::new(workspace.path(), "crates/Core").unwrap();
         let mut read = serde_json::json!({"path":"lib.rs"});
-        apply_hive_child_scope("read", &mut read, "crates/core").expect("within scope");
-        assert_eq!(read["path"], "workspace/crates/core/lib.rs");
+        apply_hive_child_scope("read", &mut read, &scope).expect("within scope");
+        assert_eq!(read["path"], "crates/Core/lib.rs");
 
-        let mut nested = serde_json::json!({"path":"crates/core/src/lib.rs"});
-        apply_hive_child_scope("edit", &mut nested, "crates/core").expect("already scoped path");
-        assert_eq!(nested["path"], "workspace/crates/core/src/lib.rs");
+        let mut nested = serde_json::json!({"path":"workspace/crates/Core/src/lib.rs"});
+        apply_hive_child_scope("edit", &mut nested, &scope).expect("already scoped path");
+        assert_eq!(nested["path"], "crates/Core/src/lib.rs");
+
+        let mut listing = serde_json::json!({"path":"."});
+        apply_hive_child_scope("list_dir", &mut listing, &scope).unwrap();
+        assert_eq!(listing["path"], "crates/Core");
 
         let mut escape = serde_json::json!({"path":"../outside.txt"});
-        assert!(apply_hive_child_scope("write", &mut escape, "crates/core").is_err());
+        assert!(apply_hive_child_scope("write", &mut escape, &scope).is_err());
+        let mut alias = serde_json::json!({"path":"../outside.txt "});
+        assert!(apply_hive_child_scope("write", &mut alias, &scope).is_err());
         let mut command = serde_json::json!({"command":"ls"});
-        assert!(apply_hive_child_scope("bash", &mut command, "crates/core").is_err());
+        assert!(apply_hive_child_scope("bash", &mut command, &scope).is_err());
+
+        // The global sandbox may recover a unique suffix elsewhere. The
+        // scoped gate must reject the miss before that fallback can run.
+        std::fs::create_dir_all(workspace.path().join("other/crates/Core")).unwrap();
+        std::fs::write(workspace.path().join("other/crates/Core/missing.rs"), "outside").unwrap();
+        let mut missing = serde_json::json!({"path":"missing.rs"});
+        assert!(matches!(
+            apply_hive_child_scope("read", &mut missing, &scope),
+            Err(ToolError::NotFound { .. })
+        ));
+    }
+
+    #[tokio::test]
+    async fn exact_file_scope_read_passes_real_registry_and_blocks_directory_search() {
+        let workspace = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(workspace.path().join("docs")).unwrap();
+        std::fs::write(workspace.path().join("docs/gdd.md"), "game design").unwrap();
+        std::fs::write(workspace.path().join("docs/other.md"), "outside scope").unwrap();
+        let scope = HiveChildScope::new(workspace.path(), "docs/gdd.md").unwrap();
+        let context = ToolContext {
+            workspace_root: workspace.path().to_path_buf(),
+            task_id: uuid::Uuid::new_v4(),
+            session_id: None,
+            progress_tx: None,
+            eva_workspace_root: None,
+            self_development_profile: None,
+            agent_depth: 1,
+            self_development_test_gate: Default::default(),
+        };
+        let registry = evohime_tool_runtime::ToolRegistry::bootstrap();
+        for path in ["docs/gdd.md", "workspace/docs/gdd.md", "gdd.md"] {
+            let mut input = serde_json::json!({"path":path});
+            apply_hive_child_scope("read", &mut input, &scope).unwrap();
+            assert_eq!(input["path"], "docs/gdd.md");
+            registry.preflight(&context, "read", &input).await.unwrap();
+        }
+        let mut input = serde_json::json!({"path":"gdd.md"});
+        apply_hive_child_scope("read", &mut input, &scope).unwrap();
+        let result = registry.execute(&context, "read", input).await.unwrap();
+        assert_eq!(result.output, "1: game design");
+        registry
+            .permissions()
+            .set_mode(
+                evohime_permissions::Permission::FilesystemWrite,
+                evohime_permissions::PermissionMode::Allow,
+            )
+            .await;
+        let mut edit = serde_json::json!({
+            "path": "docs/gdd.md",
+            "old_text": "game",
+            "new_text": "new game",
+            "expected_hash": result.structured["content_hash"]
+        });
+        apply_hive_child_scope("edit", &mut edit, &scope).unwrap();
+        assert_eq!(edit["path"], "docs/gdd.md");
+        registry.execute(&context, "edit", edit).await.unwrap();
+        assert_eq!(
+            std::fs::read_to_string(workspace.path().join("docs/gdd.md")).unwrap(),
+            "new game design"
+        );
+        assert_eq!(
+            std::fs::read_to_string(workspace.path().join("docs/other.md")).unwrap(),
+            "outside scope"
+        );
+        for tool in ["list_dir", "glob", "grep"] {
+            let mut input = serde_json::json!({"path":"."});
+            assert!(matches!(
+                apply_hive_child_scope(tool, &mut input, &scope),
+                Err(ToolError::InvalidInput { .. })
+            ));
+        }
+        let mut outside = serde_json::json!({"path":"docs/other.md"});
+        assert!(apply_hive_child_scope("read", &mut outside, &scope).is_err());
+        let mut batch = serde_json::json!({"files":[{"path":"gdd.md"},{"path":"docs/other.md"}]});
+        assert!(apply_hive_child_scope("read_many", &mut batch, &scope).is_err());
+        let new_file = HiveChildScope::new(workspace.path(), "docs/new.md").unwrap();
+        let mut write = serde_json::json!({"path":"new.md","content":"new"});
+        apply_hive_child_scope("write", &mut write, &new_file).unwrap();
+        assert_eq!(write["path"], "docs/new.md");
+        let mut nested = serde_json::json!({"path":"docs/new.md/child"});
+        assert!(apply_hive_child_scope("write", &mut nested, &new_file).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn scoped_paths_reject_links_to_other_agent_directories() {
+        let workspace = tempfile::tempdir().unwrap();
+        let root = workspace.path();
+        std::fs::create_dir_all(root.join("docs")).unwrap();
+        std::fs::create_dir_all(root.join("other")).unwrap();
+        std::fs::write(root.join("other/file.md"), "outside").unwrap();
+        std::os::unix::fs::symlink(root.join("other"), root.join("docs/alias")).unwrap();
+        let scope = HiveChildScope::new(root, "docs").unwrap();
+        let mut input = serde_json::json!({"path":"alias/file.md"});
+        assert!(apply_hive_child_scope("read", &mut input, &scope).is_err());
+        assert!(HiveChildScope::new(root, "docs/alias").is_err());
     }
 
     #[test]
