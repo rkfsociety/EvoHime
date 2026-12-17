@@ -102,30 +102,41 @@ impl LocalDatabase {
             [],
             |row| row.get(0),
         )?;
-        let blocked_runs: i64 = self.connection.query_row(
-            "SELECT
-                 (SELECT COUNT(*) FROM runs r WHERE r.status = 'blocked'
-                   OR EXISTS (SELECT 1 FROM run_effects e WHERE e.run_id = r.id AND e.state = 'unknown'))
-                 + (SELECT COUNT(*) FROM agent_run_effects e WHERE e.state = 'unknown'
-                   OR EXISTS (SELECT 1 FROM agent_run_recovery rr
-                       WHERE rr.run_id = e.run_id AND rr.state = 'BLOCKED'
-                         AND rr.id = (SELECT MAX(id) FROM agent_run_recovery WHERE run_id = e.run_id)))",
-            [],
-            |row| row.get(0),
-        )?;
-        let resumable_runs: i64 = self.connection.query_row(
-            "SELECT
-                 (SELECT COUNT(*) FROM runs r WHERE r.status NOT IN ('blocked', 'completed', 'failed', 'cancelled')
-                   AND EXISTS (SELECT 1 FROM run_recovery rr WHERE rr.run_id = r.id
+        // Count runs, not effects or ledger rows. A blocked effect wins over
+        // resumable evidence for another effect of the same workflow run.
+        let (blocked_runs, resumable_runs): (i64, i64) = self.connection.query_row(
+            "WITH workflow_health AS (
+                 SELECT r.id,
+                   (r.status = 'blocked'
+                     OR EXISTS (SELECT 1 FROM run_effects e
+                       WHERE e.run_id = r.id AND e.state = 'unknown')
+                     OR EXISTS (SELECT 1 FROM run_recovery rr WHERE rr.run_id = r.id
+                       AND rr.state = 'BLOCKED'
+                       AND rr.id = (SELECT MAX(id) FROM run_recovery
+                         WHERE run_id = rr.run_id AND effect_id = rr.effect_id))) AS blocked,
+                   (r.status NOT IN ('completed', 'failed', 'cancelled')
+                     AND EXISTS (SELECT 1 FROM run_recovery rr WHERE rr.run_id = r.id
                        AND rr.state = 'RESUMABLE'
-                       AND rr.id = (SELECT MAX(id) FROM run_recovery WHERE run_id = r.id))
-                   AND NOT EXISTS (SELECT 1 FROM run_effects e WHERE e.run_id = r.id AND e.state = 'unknown'))
-                 + (SELECT COUNT(*) FROM agent_run_effects e WHERE e.state = 'prepared'
-                   AND EXISTS (SELECT 1 FROM agent_run_recovery rr WHERE rr.run_id = e.run_id
-                       AND rr.state = 'RESUMABLE'
-                       AND rr.id = (SELECT MAX(id) FROM agent_run_recovery WHERE run_id = e.run_id)))",
+                       AND rr.id = (SELECT MAX(id) FROM run_recovery
+                         WHERE run_id = rr.run_id AND effect_id = rr.effect_id))
+                     AND NOT EXISTS (SELECT 1 FROM run_effects e WHERE e.run_id = r.id
+                       AND e.state IN ('executing', 'unknown'))) AS resumable
+                 FROM runs r
+             ), agent_health AS (
+                 SELECT e.run_id,
+                   (e.state = 'unknown' OR COALESCE(rr.state = 'BLOCKED', 0)) AS blocked,
+                   (e.state = 'prepared' AND COALESCE(rr.state = 'RESUMABLE', 0)) AS resumable
+                 FROM agent_run_effects e LEFT JOIN agent_run_recovery rr
+                   ON rr.id = (SELECT MAX(id) FROM agent_run_recovery
+                     WHERE run_id = e.run_id AND effect_id = e.effect_id)
+             ), health AS (
+                 SELECT blocked, resumable FROM workflow_health
+                 UNION ALL SELECT blocked, resumable FROM agent_health
+             )
+             SELECT COALESCE(SUM(blocked), 0),
+                    COALESCE(SUM(NOT blocked AND resumable), 0) FROM health",
             [],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )?;
         Ok(RecoveryHealthSnapshot {
             unknown_effects,

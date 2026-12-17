@@ -10,14 +10,14 @@ impl LocalDatabase {
                  SELECT 1 FROM run_recovery rr WHERE rr.run_id = e.run_id
                  AND rr.effect_id = e.effect_id AND rr.state IN ('RECOVERING', 'RECONCILING', 'BLOCKED')
                  AND e.state IN ('completed_success', 'completed_failure')
-                 AND rr.id = (SELECT MAX(id) FROM run_recovery WHERE run_id = e.run_id))
+                 AND rr.id = (SELECT MAX(id) FROM run_recovery WHERE run_id = e.run_id AND effect_id = e.effect_id))
              UNION ALL
              SELECT e.run_id, e.task_id, e.effect_id, e.kind FROM agent_run_effects e
              WHERE e.state = 'unknown' OR EXISTS (
                  SELECT 1 FROM agent_run_recovery rr WHERE rr.run_id = e.run_id
                  AND rr.effect_id = e.effect_id AND rr.state IN ('RECOVERING', 'RECONCILING', 'BLOCKED')
                  AND e.state IN ('completed_success', 'completed_failure')
-                 AND rr.id = (SELECT MAX(id) FROM agent_run_recovery WHERE run_id = e.run_id))
+                 AND rr.id = (SELECT MAX(id) FROM agent_run_recovery WHERE run_id = e.run_id AND effect_id = e.effect_id))
              ORDER BY run_id, effect_id",
         )?;
         let records = statement
@@ -132,16 +132,16 @@ impl LocalDatabase {
                 transaction.execute(
                     "UPDATE agent_run_effects SET state = 'unknown',
                      completed_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-                     WHERE effect_id = ?1 AND state = 'executing'",
-                    [&record.effect_id],
+                     WHERE effect_id = ?1 AND run_id = ?2 AND state = 'executing'",
+                    rusqlite::params![record.effect_id, record.run_id],
                 )?;
             } else {
                 transaction
                     .execute("DELETE FROM run_leases WHERE run_id = ?1", [&record.run_id])?;
                 transaction.execute(
                     "UPDATE run_effects SET state = 'unknown', completed_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-                     WHERE effect_id = ?1 AND state = 'executing'",
-                    [&record.effect_id],
+                     WHERE effect_id = ?1 AND run_id = ?2 AND state = 'executing'",
+                    rusqlite::params![record.effect_id, record.run_id],
                 )?;
                 transaction.execute(
                     "UPDATE runs SET status = 'blocked' WHERE id = ?1 AND status = 'running'",

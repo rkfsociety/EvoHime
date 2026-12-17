@@ -1,7 +1,7 @@
 use crate::runtime::{increment_metric_tx, install_schema, now_ms};
 use crate::runtime_contract::RuntimeError;
 use crate::runtime_platform::{boot_id, monotonic_ms};
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use std::time::{Duration, Instant};
 
 /// Reconciles interrupted receipt actions and returns the number of recovered rows.
@@ -27,6 +27,16 @@ pub fn recover_database_with_observer(
     // Commit the non-ready guard independently: an error during recovery
     // must not roll it back to the previous process's ready state.
     connection.execute("UPDATE receipt_runtime_guard SET phase='recovery_in_progress',generation=generation+1,updated_at_ms=?1 WHERE id=1", [now_ms()])?;
+    // Map read-only database pages where SQLite/VFS supports it, reducing
+    // page-copy and read syscall overhead. In-memory databases may not
+    // expose mmap_size at all. Never lower a caller's existing limit.
+    let original_mmap: Option<i64> = connection
+        .query_row("PRAGMA main.mmap_size", [], |r| r.get(0))
+        .optional()?;
+    let enlarge_mmap = original_mmap.is_some_and(|size| (0..268_435_456).contains(&size));
+    if enlarge_mmap {
+        connection.pragma_update(Some("main"), "mmap_size", 268_435_456_i64)?;
+    }
     let tx = connection.unchecked_transaction()?;
     // An unqualified quick_check also scans attached databases, including
     // potentially large derived workspace indexes. Keep the full structural
@@ -46,11 +56,14 @@ pub fn recover_database_with_observer(
     if enlarge_cache {
         tx.pragma_update(Some("main"), "cache_size", -65_536)?;
     }
-    let quick = tx.query_row("PRAGMA main.quick_check(100)", [], |r| {
+    let quick = tx.query_row("PRAGMA main.quick_check(1)", [], |r| {
         r.get::<_, String>(0)
     });
     if enlarge_cache {
         tx.pragma_update(Some("main"), "cache_size", original_cache)?;
+    }
+    if let Some(original_mmap) = original_mmap.filter(|_| enlarge_mmap) {
+        tx.pragma_update(Some("main"), "mmap_size", original_mmap)?;
     }
     let quick = quick?;
     observe("receipt_integrity_check", integrity_started.elapsed());

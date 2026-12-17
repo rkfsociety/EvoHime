@@ -384,7 +384,7 @@ impl EventJournal {
             let current = if record.kind == "agent_task" {
                 database.latest_agent_recovery(&record.run_id)?
             } else {
-                database.latest_recovery(&record.run_id)?
+                database.latest_recovery_for_effect(&record.run_id, &record.effect_id)?
             };
             if current
                 .as_ref()
@@ -465,15 +465,18 @@ impl EventJournal {
                 let snapshot_id: Option<String> = database
                     .connection()
                     .query_row(
-                        "SELECT id FROM snapshots WHERE run_id = ?1
-                         ORDER BY created_at DESC, id DESC LIMIT 1",
-                        [&record.run_id],
+                        "SELECT s.id FROM snapshots s WHERE s.run_id = ?1
+                           AND EXISTS (SELECT 1 FROM run_effects e WHERE e.run_id = s.run_id
+                             AND e.effect_id = ?2 AND e.kind = 'bounded_build')
+                           AND (SELECT COUNT(*) FROM run_effects WHERE run_id = s.run_id) = 1
+                         ORDER BY s.created_at DESC, s.id DESC LIMIT 1",
+                        rusqlite::params![record.run_id, record.effect_id],
                         |row| row.get(0),
                     )
                     .optional()?;
                 let success = snapshot_id.is_some();
                 let verifier = "bounded_build_snapshot";
-                let idempotency_key = format!("{}:bounded-build", record.run_id);
+                let idempotency_key = format!("{}:{}:bounded-build", record.run_id, record.effect_id);
                 let evidence = serde_json::json!({
                     "run_id": record.run_id,
                     "effect_id": record.effect_id,
@@ -704,15 +707,18 @@ fn find_terminal_task_event(
     })?;
     for row in rows {
         let event = row?;
-        let payload = serde_json::from_slice::<serde_json::Value>(&event.payload).ok();
-        let event_run_id = payload
-            .as_ref()
-            .and_then(|value| value.get("run_id"))
-            .and_then(serde_json::Value::as_str);
-        if event_run_id == Some(record.run_id.as_str())
-            || (event_run_id.is_none() && unique_attempt)
-        {
-            return Ok(Some(event));
+        let Ok(payload) = serde_json::from_slice::<serde_json::Value>(&event.payload) else {
+            continue;
+        };
+        let Some(payload) = payload.as_object() else {
+            continue;
+        };
+        match payload.get("run_id") {
+            Some(value) if value.as_str() == Some(record.run_id.as_str()) => {
+                return Ok(Some(event));
+            }
+            None if unique_attempt => return Ok(Some(event)),
+            _ => {}
         }
     }
     Ok(None)

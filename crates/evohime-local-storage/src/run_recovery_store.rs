@@ -53,8 +53,8 @@ impl LocalDatabase {
         let current = transaction
             .query_row(
                 "SELECT id, run_id, state, effect_id, idempotency_key, verifier, evidence_json, decision, created_at
-                 FROM run_recovery WHERE run_id = ?1 ORDER BY id DESC LIMIT 1",
-                [run_id],
+                 FROM run_recovery WHERE run_id = ?1 AND effect_id = ?2 ORDER BY id DESC LIMIT 1",
+                rusqlite::params![run_id, effect_id],
                 |row| {
                     Ok(RunRecoveryRecord {
                         id: row.get(0)?,
@@ -153,8 +153,8 @@ impl LocalDatabase {
         )?;
         let record = transaction.query_row(
             "SELECT id, run_id, state, effect_id, idempotency_key, verifier, evidence_json, decision, created_at
-             FROM run_recovery WHERE run_id = ?1 ORDER BY id DESC LIMIT 1",
-            [run_id],
+             FROM run_recovery WHERE run_id = ?1 AND effect_id = ?2 ORDER BY id DESC LIMIT 1",
+            rusqlite::params![run_id, effect_id],
             |row| {
                 Ok(RunRecoveryRecord {
                     id: row.get(0)?,
@@ -511,6 +511,39 @@ impl LocalDatabase {
                 "SELECT id, run_id, state, effect_id, idempotency_key, verifier, evidence_json, decision, created_at
                  FROM run_recovery WHERE run_id = ?1 ORDER BY id DESC LIMIT 1",
                 [run_id],
+                |row| {
+                    Ok(RunRecoveryRecord {
+                        id: row.get(0)?,
+                        run_id: row.get(1)?,
+                        state: RecoveryState::parse(&row.get::<_, String>(2)?).map_err(|_| rusqlite::Error::InvalidQuery)?,
+                        effect_id: row.get(3)?,
+                        idempotency_key: row.get(4)?,
+                        verifier: row.get(5)?,
+                        evidence_json: row.get(6)?,
+                        decision: row.get(7)?,
+                        created_at: row.get(8)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(Into::into)
+    }
+
+    /// Returns the latest recovery decision for one workflow effect.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StorageError`] if the SQLite query fails.
+    pub fn latest_recovery_for_effect(
+        &self,
+        run_id: &str,
+        effect_id: &str,
+    ) -> Result<Option<RunRecoveryRecord>, StorageError> {
+        self.connection
+            .query_row(
+                "SELECT id, run_id, state, effect_id, idempotency_key, verifier, evidence_json, decision, created_at
+                 FROM run_recovery WHERE run_id = ?1 AND effect_id = ?2 ORDER BY id DESC LIMIT 1",
+                rusqlite::params![run_id, effect_id],
                 |row| {
                     Ok(RunRecoveryRecord {
                         id: row.get(0)?,

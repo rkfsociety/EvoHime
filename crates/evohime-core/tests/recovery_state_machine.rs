@@ -507,3 +507,89 @@ async fn recovery_finishes_ledger_after_reconciliation_commit() {
     drop(journal);
     let _ = std::fs::remove_file(path);
 }
+
+#[tokio::test]
+async fn workflow_recovery_tracks_each_effect_and_counts_one_blocked_run() {
+    let path = temp_path("multiple-effects");
+    {
+        let database = LocalDatabase::open(&path).unwrap();
+        seed_executing_effect(
+            &database,
+            "run-multi",
+            "effect-a",
+            "task-multi",
+            "bounded_build",
+        );
+        database
+            .connection()
+            .execute(
+                "INSERT INTO run_effects(effect_id, run_id, node_id, kind, idempotency_key,
+                     immutable_intent_hash, state, started_at)
+                 SELECT 'effect-b', run_id, node_id, kind, 'second-effect',
+                     immutable_intent_hash, state, started_at
+                 FROM run_effects WHERE effect_id = 'effect-a'",
+                [],
+            )
+            .unwrap();
+    }
+    let journal = EventJournal::open(&path).unwrap();
+    assert_eq!(
+        journal
+            .recover_and_reconcile_after_restart()
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
+    let database = LocalDatabase::open(&path).unwrap();
+    let health = database.read_recovery_health().unwrap();
+    assert_eq!(health.unknown_effects, 2);
+    assert_eq!(health.blocked_runs, 1);
+    assert_eq!(health.resumable_runs, 0);
+    for effect in ["effect-a", "effect-b"] {
+        assert_eq!(
+            database
+                .latest_recovery_for_effect("run-multi", effect)
+                .unwrap()
+                .unwrap()
+                .state,
+            RecoveryState::Blocked
+        );
+    }
+    assert!(journal
+        .recover_and_reconcile_after_restart()
+        .await
+        .unwrap()
+        .is_empty());
+    drop(database);
+    drop(journal);
+    let _ = std::fs::remove_file(path);
+}
+
+#[tokio::test]
+async fn malformed_terminal_binding_does_not_resolve_unknown_effect() {
+    let path = temp_path("invalid-terminal-binding");
+    {
+        let database = LocalDatabase::open(&path).unwrap();
+        seed_executing_effect(
+            &database,
+            "run-malformed",
+            "effect-malformed",
+            "task-malformed",
+            "agent_task",
+        );
+        database
+            .append_event(
+                "task-malformed",
+                "task.completed",
+                br#"{"run_id":42}"#,
+            )
+            .unwrap();
+    }
+    let journal = EventJournal::open(&path).unwrap();
+    let recovered = journal.recover_and_reconcile_after_restart().await.unwrap();
+    assert_eq!(recovered.len(), 1);
+    assert_eq!(recovered[0].state, "reconciled_blocked");
+    drop(journal);
+    let _ = std::fs::remove_file(path);
+}
