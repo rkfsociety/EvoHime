@@ -94,9 +94,8 @@ impl ExternalHiveObservationProxy {
         .await
     }
 
-    /// Dispatches the delegated agent's personal vehicle to a project module
-    /// building and back; the caller waits for the round-trip arrival before
-    /// the file tool result is revealed to the agent.
+    /// Notifies the observation daemon of a delegated agent's file access.
+    /// The returned trip status describes presentation only.
     pub async fn agent_file_access(
         &self,
         role: &str,

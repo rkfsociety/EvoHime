@@ -7,9 +7,8 @@ use evohime_tool_runtime::{ToolContext, ToolError, ToolResult};
 use std::collections::HashSet;
 use std::sync::{LazyLock, Mutex};
 
-/// Tools of delegated Hive child agents gated on vehicle round trips: every
-/// workspace interaction (files, search, git, shell) physically drives the
-/// agent's car to the target building and back before the result is revealed.
+/// Tools of delegated Hive child agents that emit best-effort visual pulses.
+/// Presentation events never authorize or delay workspace operations.
 pub(crate) const HIVE_FILE_GATE_TOOLS: &[&str] = &[
     "read",
     "write",
@@ -281,89 +280,124 @@ fn role_requires_mutation_session(role: &str, allowed_tools: &[String]) -> bool 
     })
 }
 
-async fn wait_for_trip_arrival(
-    proxy: &crate::external_pulse::ExternalHiveObservationProxy,
-    initial: evohime_hive_contract::honeycomb::HoneycombTripStatus,
-    cancellation: &tokio_util::sync::CancellationToken,
-) -> bool {
-    const DELIVERY_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(250);
-    const MAX_DELIVERY_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
-    const MAX_FILE_ACCESS_WAIT: std::time::Duration = std::time::Duration::from_secs(45);
+// The observation daemon is a presentation consumer, not an execution dependency.
+// One bounded FIFO per Core preserves notification order across agent runs. Full,
+// contended or stale queues shed presentation traffic rather than blocking tools.
+const HIVE_VISUAL_QUEUE_CAPACITY: usize = 64;
+const HIVE_VISUAL_MAX_QUEUE_AGE: std::time::Duration = std::time::Duration::from_secs(2);
 
-    if initial.arrived || initial.trip_id.is_empty() {
-        return true;
-    }
-
-    let max_wait = if initial.trip_id.starts_with("file-") {
-        MAX_FILE_ACCESS_WAIT
-    } else {
-        MAX_DELIVERY_WAIT
-    };
-    let deadline = tokio::time::Instant::now() + max_wait;
-    loop {
-        if cancellation.is_cancelled() {
-            return false;
-        }
-        if tokio::time::Instant::now() >= deadline {
-            return true;
-        }
-        tokio::select! {
-            () = cancellation.cancelled() => return false,
-            () = tokio::time::sleep(DELIVERY_POLL_INTERVAL) => {}
-        }
-        match proxy.poll_trip_arrival(&initial.trip_id).await {
-            Ok(status) if status.arrived => return true,
-            Ok(_) => {}
-            Err(_) => return true,
-        }
-    }
+#[derive(Debug)]
+enum HiveVisualPulse {
+    Dispatch {
+        role: String,
+        topic: String,
+    },
+    FileAccess {
+        role: String,
+        topic: String,
+        file_path: String,
+        access_kind: String,
+    },
+    Return {
+        role: String,
+        topic: String,
+    },
 }
 
-async fn wait_for_hive_vehicle_delivery(
-    role: &str,
-    topic: &str,
-    cancellation: &tokio_util::sync::CancellationToken,
-) -> bool {
-    let proxy = crate::external_pulse::ExternalHiveObservationProxy::new();
-    let initial = match proxy.dispatch_agent_task(role, topic).await {
-        Ok(status) => status,
-        Err(_) => {
-            // When evohime-hive-daemon is not running (e.g. unit tests or CLI), do not block delegation.
-            return true;
-        }
-    };
-    wait_for_trip_arrival(&proxy, initial, cancellation).await
+struct QueuedHiveVisualPulse {
+    pulse: HiveVisualPulse,
+    queued_at: std::time::Instant,
 }
 
-async fn wait_for_hive_vehicle_return(
-    role: &str,
-    topic: &str,
-    cancellation: &tokio_util::sync::CancellationToken,
-) {
-    let proxy = crate::external_pulse::ExternalHiveObservationProxy::new();
-    let Ok(initial) = proxy.complete_agent_task(role, topic).await else {
+static HIVE_VISUAL_SENDER: Mutex<Option<tokio::sync::mpsc::Sender<QueuedHiveVisualPulse>>> =
+    Mutex::new(None);
+
+fn try_queue_visual_pulse(
+    sender: &tokio::sync::mpsc::Sender<QueuedHiveVisualPulse>,
+    pulse: HiveVisualPulse,
+) -> bool {
+    sender
+        .try_send(QueuedHiveVisualPulse {
+            pulse,
+            queued_at: std::time::Instant::now(),
+        })
+        .is_ok()
+}
+
+fn notify_hive_visual_pulse(pulse: HiveVisualPulse) {
+    let Ok(mut slot) = HIVE_VISUAL_SENDER.try_lock() else {
         return;
     };
-    let _ = wait_for_trip_arrival(&proxy, initial, cancellation).await;
+    if slot.as_ref().is_none_or(|sender| sender.is_closed()) {
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let (sender, receiver) = tokio::sync::mpsc::channel(HIVE_VISUAL_QUEUE_CAPACITY);
+        drop(runtime.spawn(deliver_hive_visual_pulses(receiver)));
+        *slot = Some(sender);
+    }
+    if let Some(sender) = slot.as_ref() {
+        if !try_queue_visual_pulse(sender, pulse) {
+            tracing::debug!("Hive visual pulse dropped: observation queue full or closed");
+        }
+    }
 }
 
-/// Context of a delegated Hive child agent that gates its file tool calls on
-/// file-access pulse round trips to the owning project module cluster.
+async fn deliver_hive_visual_pulses(
+    mut receiver: tokio::sync::mpsc::Receiver<QueuedHiveVisualPulse>,
+) {
+    let proxy = crate::external_pulse::ExternalHiveObservationProxy::new();
+    while let Some(queued) = receiver.recv().await {
+        if queued.queued_at.elapsed() > HIVE_VISUAL_MAX_QUEUE_AGE {
+            tracing::debug!("Hive visual pulse dropped: observation queue stale");
+            continue;
+        }
+        let started_at = std::time::Instant::now();
+        // The proxy already bounds IPC. Do not poll trip arrival or retry
+        // presentation events: the daemon expires its own dispatches.
+        let (kind, result) = match queued.pulse {
+            HiveVisualPulse::Dispatch { role, topic } => {
+                ("dispatch", proxy.dispatch_agent_task(&role, &topic).await)
+            }
+            HiveVisualPulse::FileAccess {
+                role,
+                topic,
+                file_path,
+                access_kind,
+            } => (
+                "file_access",
+                proxy
+                    .agent_file_access(&role, &topic, &file_path, &access_kind)
+                    .await,
+            ),
+            HiveVisualPulse::Return { role, topic } => {
+                ("return", proxy.complete_agent_task(&role, &topic).await)
+            }
+        };
+        tracing::debug!(
+            kind,
+            delivered = result.is_ok(),
+            ipc_elapsed_ms = started_at.elapsed().as_millis() as u64,
+            "Hive visual pulse delivery"
+        );
+    }
+}
+
+/// Per-child presentation binding. Despite the historical name, this is not
+/// an execution gate; the actual tool and approval paths remain in Core.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct HiveChildPulseGate {
-    /// Delegated Hive role slug (e.g. `researcher`, `implementer`).
     role: Arc<std::sync::RwLock<Option<String>>>,
-    /// Short task topic matching the delegated agent.
     topic: Arc<std::sync::RwLock<Option<String>>>,
 }
 
 impl HiveChildPulseGate {
-    /// Creates an empty gate; filled by `hive_delegate_agent` before the child run.
+    /// Creates an empty presentation binding for an ordinary or delegated run.
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Binds the gate to a delegated `(role, topic)` pair.
+    /// Binds the notification source to a delegated role and topic.
     pub fn bind(&self, role: &str, topic: &str) {
         if let Ok(mut slot) = self.role.write() {
             *slot = Some(role.to_owned());
@@ -379,28 +413,16 @@ impl HiveChildPulseGate {
         Some((role, topic))
     }
 
-    /// Dispatches the agent's personal vehicle to the module that owns
-    /// `file_path` and waits for the round-trip arrival. Returns `true` when the
-    /// tool call may proceed (trip finished, daemon absent, or cancelled-deadline).
-    pub async fn wait_for_file_access_trip(
-        &self,
-        file_path: &str,
-        access_kind: &str,
-        cancellation: &tokio_util::sync::CancellationToken,
-    ) -> bool {
-        let Some((role, topic)) = self.bound() else {
-            return true;
-        };
-        let proxy = crate::external_pulse::ExternalHiveObservationProxy::new();
-        let initial = match proxy
-            .agent_file_access(&role, &topic, file_path, access_kind)
-            .await
-        {
-            Ok(status) => status,
-            // Daemon not running: do not block file access.
-            Err(_) => return true,
-        };
-        wait_for_trip_arrival(&proxy, initial, cancellation).await
+    /// Enqueues a file-access pulse without waiting for the daemon or animation.
+    pub fn notify_file_access(&self, file_path: &str, access_kind: &str) {
+        if let Some((role, topic)) = self.bound() {
+            notify_hive_visual_pulse(HiveVisualPulse::FileAccess {
+                role,
+                topic,
+                file_path: file_path.to_owned(),
+                access_kind: access_kind.to_owned(),
+            });
+        }
     }
 }
 
@@ -923,8 +945,22 @@ impl ToolAgent {
         project_id: Option<&str>,
         role: &str,
         display_name: &str,
-        state: &str,
+        timing: (&str, std::time::Instant),
     ) {
+        let (state, started_at) = timing;
+        let duration_ms = started_at.elapsed().as_millis() as u64;
+        write_model_trace(
+            "hive.child_lifecycle",
+            serde_json::json!({
+                "task_id": parent_task_id,
+                "parent_task_id": parent_task_id,
+                "child_task_id": child_task_id,
+                "project_id": project_id,
+                "role": role,
+                "state": state,
+                "duration_ms": duration_ms,
+            }),
+        );
         let Some(journal) = self.journal.as_ref() else {
             return;
         };
@@ -935,6 +971,7 @@ impl ToolAgent {
             "role": role,
             "display_name": display_name,
             "state": state,
+            "duration_ms": duration_ms,
             "dead_letter": false,
             "depth": 1,
             "spawned_subagents": 0,
@@ -1080,13 +1117,14 @@ impl ToolAgent {
             },
             None => Vec::new(),
         };
+        let child_started_at = std::time::Instant::now();
         self.record_child_workflow_projection(
             parent_task_id,
             &child_task_id,
             project_id,
             &role,
             &display_name,
-            "running",
+            ("running", child_started_at),
         )
         .await;
 
@@ -1149,25 +1187,27 @@ impl ToolAgent {
         );
 
         let run_cancel = cancellation.child_token();
-        if !wait_for_hive_vehicle_delivery(&role, &display_name, &run_cancel).await {
+        if run_cancel.is_cancelled() {
             self.record_child_workflow_projection(
                 parent_task_id,
                 &child_task_id,
                 project_id,
                 &role,
                 &display_name,
-                "cancelled",
+                ("cancelled", child_started_at),
             )
             .await;
             return Err(ToolError::Execution(
-                "hive_delegate_agent was cancelled while waiting for vehicle delivery".into(),
+                "hive_delegate_agent was cancelled before execution".into(),
             ));
         }
-        // Bind the child's personal-vehicle file gate: every file tool call of
-        // this child drives its car to the owning module building and back
-        // before the tool result is revealed. Each delegated child gets its
-        // own gate so parallel delegations never overwrite each other's state.
+        // Each child has its own binding; visualization is best-effort and
+        // must never delay admission or grant additional tool permissions.
         child_file_gate.bind(&role, &display_name);
+        notify_hive_visual_pulse(HiveVisualPulse::Dispatch {
+            role: role.clone(),
+            topic: display_name.clone(),
+        });
 
         let commit_head_before = if role == "releaser" {
             git_head(&context.workspace_root)
@@ -1253,7 +1293,7 @@ impl ToolAgent {
                             project_id,
                             &role,
                             &display_name,
-                            "failed",
+                            ("failed", child_started_at),
                         )
                         .await;
                         return Err(ToolError::Execution(
@@ -1262,17 +1302,20 @@ impl ToolAgent {
                         ));
                     }
                 }
-                // Persist the child's report before waiting for presentation delivery.
+                // Persist and accept the report before notifying presentation.
                 self.record_child_workflow_projection(
                     parent_task_id,
                     &child_task_id,
                     project_id,
                     &role,
                     &display_name,
-                    "accepted",
+                    ("accepted", child_started_at),
                 )
                 .await;
-                wait_for_hive_vehicle_return(&role, &display_name, cancellation).await;
+                notify_hive_visual_pulse(HiveVisualPulse::Return {
+                    role: role.clone(),
+                    topic: display_name.clone(),
+                });
                 let researched = {
                     let state = delivery.state.lock().await;
                     state.observations >= 3 && state.overview && state.content
@@ -1330,7 +1373,7 @@ impl ToolAgent {
                     project_id,
                     &role,
                     &display_name,
-                    child_state,
+                    (child_state, child_started_at),
                 )
                 .await;
                 write_model_trace(
@@ -1520,6 +1563,27 @@ fn build_registered_role_agent(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stalled_visual_consumer_cannot_block_or_grow_the_queue() {
+        let (sender, mut receiver) = tokio::sync::mpsc::channel(1);
+        let dispatch = || HiveVisualPulse::Dispatch {
+            role: "researcher".into(),
+            topic: "fixture".into(),
+        };
+        assert!(try_queue_visual_pulse(&sender, dispatch()));
+        // No consumer has run. A full queue must return immediately.
+        assert!(!try_queue_visual_pulse(&sender, dispatch()));
+        let queued = receiver.try_recv().unwrap();
+        assert!(matches!(queued.pulse, HiveVisualPulse::Dispatch { .. }));
+        drop(receiver);
+        assert!(!try_queue_visual_pulse(&sender, dispatch()));
+    }
+
+    #[test]
+    fn unbound_visual_gate_is_a_noop_without_runtime() {
+        HiveChildPulseGate::new().notify_file_access("README.md", "read");
+    }
 
     #[tokio::test]
     async fn hive_workspace_requires_an_existing_directory() {

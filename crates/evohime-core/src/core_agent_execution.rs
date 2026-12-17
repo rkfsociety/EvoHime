@@ -400,9 +400,8 @@ fn planned_read_target(tool_name: &str, input: &serde_json::Value) -> Option<(St
     Some((path, offset, limit))
 }
 
-/// Extracts `(file_path, access_kind)` from a tool call input so the Hive
-/// child's personal vehicle physically drives to the target building. Falls
-/// back to the workspace root node for calls without a path (git/shell).
+/// Extracts the target of a best-effort Hive visual pulse. Falls back to the
+/// workspace root node for calls without a path (git/shell).
 fn file_gate_target(tool_name: &str, input: &serde_json::Value) -> Option<(String, String)> {
     let access_kind = match tool_name {
         "read" | "list_dir" | "glob" | "grep" | "file_stat" | "sqlite_inspect"
@@ -4501,6 +4500,10 @@ impl ToolAgent {
             // текущего шага.
             let mut deferred_guidance: Vec<String> = Vec::new();
             for (call_idx, call) in tool_calls.into_iter().enumerate() {
+                // Parallel delegations have already executed; their child
+                // lifecycle records carry independent monotonic durations.
+                let tool_started_at =
+                    (!prefetched_hive_delegations.contains_key(&call_idx)).then(Instant::now);
                 let hook_sequence = observability_sequence;
                 observability_sequence = observability_sequence.saturating_add(1);
                 let mut input = tool_call_arguments(&call.arguments);
@@ -5450,26 +5453,19 @@ impl ToolAgent {
                             result = result => result,
                         }
                     } else {
-                        // Hive delegated child: file tools are gated on the
-                        // agent's personal car driving to the owning module
-                        // building and back before the result is revealed.
+                        // Hive presentation is independent of tool execution.
+                        // Preserve cancellation before emitting the notification.
                         if context.agent_depth >= 1
                             && super::hive_delegation::HIVE_FILE_GATE_TOOLS
                                 .contains(&call.name.as_str())
                         {
                             let file_target = file_gate_target(&call.name, &input);
                             if let Some((file_path, access_kind)) = file_target {
-                                let trip_ok = self
-                                    .hive_child_file_gate
-                                    .wait_for_file_access_trip(
-                                        &file_path,
-                                        &access_kind,
-                                        &cancellation,
-                                    )
-                                    .await;
-                                if !trip_ok {
+                                if cancellation.is_cancelled() {
                                     return Err(AgentRunError::Cancelled);
                                 }
+                                self.hive_child_file_gate
+                                    .notify_file_access(&file_path, &access_kind);
                             }
                         }
                         tokio::select! {
@@ -5694,7 +5690,9 @@ impl ToolAgent {
                 if let Some(journal) = &self.journal {
                     let mut telemetry = serde_json::json!({
                         "tool_name": call.name,
+                        "tool_call_id": call.id,
                         "iteration": iteration,
+                        "duration_ms": tool_started_at.map(|started| started.elapsed().as_millis() as u64),
                         "ok": outcome.ok,
                         "failure_kind": outcome.kind.as_ref().map(|kind| format!("{kind:?}")),
                         "output_bytes": outcome.output.len().min(512 * 1024),

@@ -774,7 +774,18 @@ fn model_trace_summary(value: &serde_json::Value) -> serde_json::Value {
 fn child_summary(value: &serde_json::Value) -> serde_json::Value {
     let projection = value.get("projection").unwrap_or(value);
     let mut output = serde_json::Map::new();
-    for key in ["task_id", "child_id", "role", "status", "conversation_ref"] {
+    for key in [
+        "task_id",
+        "child_id",
+        "child_task_id",
+        "parent_task_id",
+        "project_id",
+        "role",
+        "state",
+        "status",
+        "duration_ms",
+        "conversation_ref",
+    ] {
         if let Some(item) = projection.get(key) {
             output.insert(key.into(), item.clone());
         }
@@ -1007,6 +1018,24 @@ mod tests {
         assert!(payload.get("error").is_none());
         let success = tool_output_diagnostics(serde_json::json!({"output":"files inspected"}));
         assert!(success.get("error_code").is_none());
+    }
+
+    #[test]
+    fn child_workflow_projection_preserves_correlation_and_duration_without_content() {
+        let projected = project_core_event(
+            "child.workflow",
+            br#"{"parent_task_id":"parent","child_task_id":"child","project_id":"project","role":"researcher","state":"accepted","duration_ms":123,"summary":"private report","arguments":"private inputs"}"#,
+        )
+        .unwrap();
+        let payload: serde_json::Value =
+            serde_json::from_slice(&projected[0].renderer_payload).unwrap();
+        assert_eq!(payload["parent_task_id"], "parent");
+        assert_eq!(payload["child_task_id"], "child");
+        assert_eq!(payload["project_id"], "project");
+        assert_eq!(payload["state"], "accepted");
+        assert_eq!(payload["duration_ms"], 123);
+        assert!(payload.get("summary").is_none());
+        assert!(payload.get("arguments").is_none());
     }
 
     #[test]

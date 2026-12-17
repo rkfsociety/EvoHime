@@ -934,9 +934,8 @@ pub struct ToolAgent {
     module_registry: Option<crate::module_registry::ModuleRegistry>,
     /// Evidence shared only by delegates of the same Queen run.
     hive_delivery: Option<Arc<hive_delegation::HiveDelivery>>,
-    /// File-access pulse gate of the currently delegated Hive child agent.
-    /// Empty when the run is not a Hive delegated child: file tools execute
-    /// immediately. Bound by `hive_delegate_agent` before the child run.
+    /// Best-effort file-access presentation binding for a delegated Hive child.
+    /// Empty for ordinary runs; never blocks a tool on visual delivery.
     hive_child_file_gate: Arc<super::core_agent::hive_delegation::HiveChildPulseGate>,
     /// Process-local adaptive tool catalog selection cache (keyed by registry,
     /// policy, grant, query, and limit hashes).
