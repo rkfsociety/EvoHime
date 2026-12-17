@@ -140,6 +140,7 @@ public final class MainActivity extends Activity {
     private static final String UPDATE_NOTICE="com.evohime.android.OPEN_UPDATE";
     private static final int UPDATE_PERMISSION_REQUEST=7342;
     private TextView assistantState;
+    private LinearLayout assistantSettingsBody;
     private static final int ASSISTANT_MIC_REQUEST=7341;
     private static final String REPO = "https://github.com/rkfsociety/EvoHime/releases/download/";
     private static final String RELEASE_API="https://api.github.com/repos/rkfsociety/EvoHime/releases/tags/android-latest";
@@ -214,7 +215,8 @@ public final class MainActivity extends Activity {
             else Toast.makeText(this,"Микрофон уже разрешён",Toast.LENGTH_SHORT).show();
         });
         assistantPanel.addView(label("Вызывайте Еву кнопкой или гарнитурой. Распознавание использует системную службу. Ева отвечает в панели помощника и сохраняет отдельный разговор.",12,0xffa9b9cd));
-        styleSection(assistantPanel);foldSection(assistantPanel,false,()->assistantState.getText().toString(),refresh->assistantSettingsSummary=refresh);
+        addAssistantProfileSettings(assistantPanel);
+        styleSection(assistantPanel);assistantSettingsBody=foldSection(assistantPanel,false,()->assistantState.getText().toString(),refresh->assistantSettingsSummary=refresh);
         refreshAssistantStatus();
         LinearLayout panel=section(settingsContent,"Провайдеры моделей",3);
         providerPicker=new Spinner(this);ArrayAdapter<String> providers=pickerAdapter(java.util.Arrays.asList("LiteRouter","rout.my","UnoRouter","DeepSeek"));providers.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);providerPicker.setAdapter(providers);providerPicker.setSelection(providerSelection.settings().ordinal());panel.addView(providerPicker);
@@ -326,7 +328,7 @@ public final class MainActivity extends Activity {
         }
         LinearLayout.LayoutParams navParams=new LinearLayout.LayoutParams(-1,-2); navParams.topMargin=dp(6); layout.addView(nav,navParams); selectPage(state==null?0:state.getInt("page",0)); setContentView(layout);
         String launchAction=getIntent()==null?null:getIntent().getAction();
-        boolean regularLaunch=!AssistantPrompt.OPEN_HISTORY.equals(launchAction)&&!EvaTaskNotice.ACTION.equals(launchAction);
+        boolean regularLaunch=!AssistantPrompt.OPEN_HISTORY.equals(launchAction)&&!AssistantPrompt.OPEN_SETTINGS.equals(launchAction)&&!EvaTaskNotice.ACTION.equals(launchAction);
         String openChat=state==null?getPreferences(0).getString("last_open_chat",""):state.getString("open_chat","");
         if(regularLaunch&&currentPage==0&&!catalog.chatId().isEmpty()&&catalog.chatId().equals(openChat)){
             restoreDraft();showSelectedChat();
@@ -374,6 +376,95 @@ public final class MainActivity extends Activity {
             startActivity(settings);
         }
     }
+    private void addAssistantProfileSettings(LinearLayout panel){
+        panel.addView(label("Модель помощника",14,0xffdbeafe));
+        android.content.SharedPreferences prefs=getPreferences(0);
+        ArrayList<String> routes=new ArrayList<>();routes.add("Как в основном чате");
+        for(RouterProvider route:RouterProvider.values())routes.add(route.title);
+        Spinner routePicker=new Spinner(this);routePicker.setAdapter(pickerAdapter(routes));panel.addView(routePicker);
+        AssistantProfile current=AssistantProfile.read(this);
+        int initial=current.independent?current.provider.ordinal()+1:0;
+        routePicker.setSelection(initial);
+        AutoCompleteTextView model=new AutoCompleteTextView(this);model.setSingleLine(true);model.setThreshold(1);
+        model.setHint("ID модели или поиск в каталоге");styleField(model);
+        model.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(256)});
+        model.setText(current.independent?current.model:"");panel.addView(model);
+        Button load=action("Загрузить модели провайдера");panel.addView(load);
+        Spinner effort=new Spinner(this);ArrayList<String> efforts=new ArrayList<>();
+        for(ChatEffort option:ChatEffort.values())efforts.add(option.label);
+        effort.setAdapter(pickerAdapter(efforts));effort.setSelection(current.effort.ordinal());panel.addView(effort);
+        TextView routeHint=label("",12,0xffa9b9cd);panel.addView(routeHint);
+        final int[] previous={initial}, generation={0};
+        Runnable update=()->{
+            int pos=routePicker.getSelectedItemPosition();
+            boolean own=pos>0;
+            model.setVisibility(own?View.VISIBLE:View.GONE);load.setVisibility(own?View.VISIBLE:View.GONE);
+            effort.setVisibility(own?View.VISIBLE:View.GONE);
+            routeHint.setText(own?"Используется сохранённый ключ выбранного провайдера.":"Модель, провайдер и размышления наследуются из основного чата.");
+        };
+        routePicker.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){
+            @Override public void onItemSelected(AdapterView<?> parent,View item,int pos,long id){
+                if(pos!=previous[0]){
+                    previous[0]=pos;generation[0]++;load.setEnabled(true);
+                    model.dismissDropDown();model.setAdapter(null);
+                    model.setText(pos>0?prefs.getString(RouterProvider.values()[pos-1].modelPref(),""):"");
+                }
+                update.run();
+            }
+            @Override public void onNothingSelected(AdapterView<?> parent){}
+        });
+        update.run();
+        load.setOnClickListener(view->{
+            int pos=routePicker.getSelectedItemPosition();
+            if(pos<=0||!tlsVerifierReady)return;
+            RouterProvider route=RouterProvider.values()[pos-1];
+            if(!ProviderSecret.isSaved(this,route)){
+                routeHint.setText("Сначала сохраните API-ключ "+route.title+".");return;
+            }
+            int request=++generation[0];load.setEnabled(false);routeHint.setText("Загружаю каталог…");
+            new Thread(()->{
+                ArrayList<String> ids=new ArrayList<>();boolean ok=false;
+                try{
+                    String response=NativeBridge.modelCatalog(route.id,ProviderSecret.load(this,route));
+                    String body=AssistantPrompt.preparedText(response);
+                    if(!body.isEmpty()){
+                        JSONArray rows=new JSONArray(body);
+                        for(int i=0;i<rows.length();i++)ids.add(rows.getJSONObject(i).getString("id"));
+                        ok=true;
+                    }
+                }catch(Exception|LinkageError ignored){}
+                final boolean loaded=ok;
+                runOnUiThread(()->{
+                    if(isDestroyed()||isFinishing()||generation[0]!=request||routePicker.getSelectedItemPosition()!=pos)return;
+                    load.setEnabled(true);
+                    if(!loaded||ids.isEmpty()){routeHint.setText("Каталог недоступен или пуст. Можно указать ID вручную.");return;}
+                    model.setAdapter(pickerAdapter(ids));
+                    routeHint.setText("Найдено моделей: "+ids.size()+". Начните вводить название или откройте список.");
+                    model.requestFocus();model.showDropDown();
+                });
+            },"eva-assistant-catalog").start();
+        });
+        panel.addView(label("Язык распознавания",14,0xffdbeafe));
+        String[] tags={"","ru-RU","en-US","de-DE"};
+        Spinner language=new Spinner(this);language.setAdapter(pickerAdapter(java.util.Arrays.asList("Язык телефона","Русский","English","Deutsch")));
+        language.setSelection(java.util.Arrays.asList(tags).indexOf(AssistantProfile.recognitionLanguage(this)));
+        panel.addView(language);
+        Button save=action("Сохранить настройки помощника");stylePrimaryButton(save);panel.addView(save);
+        save.setOnClickListener(view->{
+            int pos=routePicker.getSelectedItemPosition(),lang=language.getSelectedItemPosition(),level=effort.getSelectedItemPosition();
+            if(pos<0||lang<0||level<0)return;
+            String id=model.getText().toString().trim();
+            if(pos>0&&(id.isEmpty()||id.matches(".*\\s+.*"))){model.setError("Выберите или введите ID модели");return;}
+            android.content.SharedPreferences.Editor edit=prefs.edit().putString(AssistantProfile.LANGUAGE,tags[lang]);
+            if(pos==0)edit.remove(AssistantProfile.PROVIDER).remove(AssistantProfile.MODEL).remove(AssistantProfile.EFFORT);
+            else edit.putString(AssistantProfile.PROVIDER,RouterProvider.values()[pos-1].id)
+                .putString(AssistantProfile.MODEL,id).putString(AssistantProfile.EFFORT,ChatEffort.values()[level].id);
+            if(edit.commit())routeHint.setText("Сохранено: "+AssistantProfile.read(this).description());
+            else routeHint.setText("Не удалось сохранить настройки. Повторите.");
+        });
+        panel.addView(label("Примеры команд: «Открой камеру», «Открой настройки Wi-Fi», «Ева, открой Telegram».",12,0xffa9b9cd));
+    }
+
     private void refreshAssistantStatus(){
         if(assistantState==null)return;
         boolean active=android.service.voice.VoiceInteractionService.isActiveService(
@@ -388,7 +479,19 @@ public final class MainActivity extends Activity {
         if(requestCode==ASSISTANT_MIC_REQUEST)refreshAssistantStatus();
     }
     private void consumeAssistantIntent(Intent intent){
-        if(intent==null||!AssistantPrompt.OPEN_HISTORY.equals(intent.getAction()))return;
+        if(intent==null)return;
+        if(AssistantPrompt.OPEN_SETTINGS.equals(intent.getAction())){
+            intent.setAction(Intent.ACTION_MAIN);
+            selectPage(4);
+            if(currentPage==4&&assistantSettingsBody!=null){
+                assistantSettingsBody.setVisibility(View.VISIBLE);
+                if(assistantSettingsSummary!=null)assistantSettingsSummary.run();
+                assistantSettingsBody.post(()->assistantSettingsBody.requestRectangleOnScreen(
+                    new android.graphics.Rect(0,0,assistantSettingsBody.getWidth(),dp(64)),false));
+            }
+            return;
+        }
+        if(!AssistantPrompt.OPEN_HISTORY.equals(intent.getAction()))return;
         intent.setAction(Intent.ACTION_MAIN);
         if(updateInstalling||!sendQueue.isEmpty()||githubReview||githubAccountBusy||chatBusy
                 ||AssistantConversation.state().busy()){

@@ -56,10 +56,11 @@ final class AssistantConversation {
         }
         // Activity.getPreferences() uses its simple class name; the session
         // service runs in that same process, so current settings remain coherent.
-        SharedPreferences prefs = app.getSharedPreferences("MainActivity", Context.MODE_PRIVATE);
-        RouterProvider provider = RouterProvider.fromId(prefs.getString("active_provider", "literouter"));
-        String model = prefs.getString(provider.modelPref(), "");
-        String effort = ChatEffort.fromId(prefs.getString("chat_reasoning_effort", "auto")).id;
+        SharedPreferences prefs = AssistantProfile.preferences(app);
+        AssistantProfile profile = AssistantProfile.read(app);
+        RouterProvider provider = profile.provider;
+        String model = profile.model;
+        String effort = profile.effort.id;
         boolean memory = prefs.getBoolean("automatic_memory_enabled", true);
         if (model.trim().isEmpty() || !ProviderSecret.isSaved(app, provider)) {
             finish(turn, null, "", "Настройте модель и API-ключ в Еве, затем повторите запрос.");

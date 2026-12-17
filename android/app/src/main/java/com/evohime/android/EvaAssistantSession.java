@@ -46,7 +46,7 @@ final class EvaAssistantSession extends VoiceInteractionSession implements Recog
     private View card;
     private boolean listening;
     private boolean visible;
-    private TextView transcript, answer;
+    private TextView transcript, answer, modelLabel;
     private ScrollView answerScroll;
     private Button retryButton, discardButton, replayButton, openButton;
     private Switch conversationMode;
@@ -131,6 +131,13 @@ final class EvaAssistantSession extends VoiceInteractionSession implements Recog
             LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         subParams.topMargin = dp(3);
         sheet.addView(subtitle, subParams);
+        modelLabel = new TextView(context);
+        modelLabel.setGravity(Gravity.CENTER);
+        modelLabel.setTextColor(0xff9aabc5);
+        modelLabel.setTextSize(12);
+        modelLabel.setMaxLines(2);
+        modelLabel.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        sheet.addView(modelLabel, new LinearLayout.LayoutParams(-1, -2));
 
         orb = new VoiceOrb(context);
         LinearLayout.LayoutParams orbParams = new LinearLayout.LayoutParams(dp(196), dp(176));
@@ -222,10 +229,14 @@ final class EvaAssistantSession extends VoiceInteractionSession implements Recog
         actions.addView(listenButton, half);
 
         openButton = action("История в Еве", 0xaa49386e, 0xbb503c7d);
-        openButton.setOnClickListener(v -> openEva());
+        openButton.setOnClickListener(v -> openEva(AssistantPrompt.OPEN_HISTORY));
         LinearLayout.LayoutParams otherHalf = new LinearLayout.LayoutParams(0, dp(52), 1f);
         otherHalf.leftMargin = dp(6);
         actions.addView(openButton, otherHalf);
+
+        Button settings = action("Настройки помощника", 0x55495c80, 0x55524b80);
+        settings.setOnClickListener(v -> openEva(AssistantPrompt.OPEN_SETTINGS));
+        sheet.addView(settings, new LinearLayout.LayoutParams(-1, dp(44)));
 
         Button close = action("Закрыть", 0x55495c80, 0x55524b80);
         close.setOnClickListener(v -> finish());
@@ -272,6 +283,7 @@ final class EvaAssistantSession extends VoiceInteractionSession implements Recog
             card.animate().alpha(1f).translationY(0f).setDuration(340).start();
         }
         if (orb != null) orb.start();
+        if (modelLabel != null) modelLabel.setText(AssistantProfile.read(context).description());
         AssistantConversation.restore(context);
         seenAnswer = AssistantConversation.state().answerId();
         AssistantConversation.observe(observer);
@@ -302,7 +314,8 @@ final class EvaAssistantSession extends VoiceInteractionSession implements Recog
             Intent request = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
             request.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,
                 RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
-            request.putExtra(RecognizerIntent.EXTRA_LANGUAGE, Locale.getDefault().toLanguageTag());
+            String language = AssistantProfile.recognitionLanguage(context);
+            request.putExtra(RecognizerIntent.EXTRA_LANGUAGE, language.isEmpty() ? Locale.getDefault().toLanguageTag() : language);
             request.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
             listening = true;
             if (orb != null) orb.setListening(true);
@@ -326,12 +339,12 @@ final class EvaAssistantSession extends VoiceInteractionSession implements Recog
         }
     }
 
-    private void openEva() {
+    private void openEva(String action) {
         if (AssistantConversation.state().busy()) return;
         disposeRecognizer();
         stopSpeech();
         Intent intent = new Intent(context, MainActivity.class);
-        intent.setAction(AssistantPrompt.OPEN_HISTORY);
+        intent.setAction(action);
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
             | Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
         try {
@@ -492,9 +505,33 @@ final class EvaAssistantSession extends VoiceInteractionSession implements Recog
             updateStatus("Повторите запрос, пожалуйста");
         } else {
             disposeRecognizer();
-            AssistantConversation.submit(context, prompt);
+            if (!handlePhoneCommand(prompt)) AssistantConversation.submit(context, prompt);
         }
     }
+    private boolean handlePhoneCommand(String prompt) {
+        AssistantPhoneActions.Result command = AssistantPhoneActions.resolve(context, prompt);
+        if (command == null) return false;
+        if (command.intent == null) {
+            updateStatus(command.message);
+            return true;
+        }
+        main.removeCallbacks(followUp);
+        stopSpeech();
+        command.intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        try {
+            startAssistantActivity(command.intent);
+            finish();
+        } catch (RuntimeException primary) {
+            try {
+                context.startActivity(command.intent);
+                finish();
+            } catch (RuntimeException fallback) {
+                updateStatus("Не удалось открыть приложение или системный экран.");
+            }
+        }
+        return true;
+    }
+
     @Override public void onPartialResults(Bundle partialResults) {
         if (!visible || !listening) return;
         ArrayList<String> alternatives = partialResults == null ? null :

@@ -354,7 +354,7 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_voiceRequest(
         let capability: String = env.get_string(&capability).map_err(|_| "JNI voice capability error")?.into();
         let text: String = env.get_string(&text).map_err(|_| "JNI voice text error")?.into();
         let required = match capability.as_str() {
-            "voice.input_prepare" => "voice.input",
+            "voice.input_prepare" | "voice.command_parse" => "voice.input",
             "voice.output_prepare" => "voice.output",
             _ => return Err("Unsupported voice capability".into()),
         };
@@ -369,6 +369,9 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_voiceRequest(
                 Ok(())
             } else { Err("Voice permission denied".into()) },
         )).map_err(|_| "Voice request rejected")?;
+        if capability == "voice.command_parse" {
+            return Ok(format!("OK\n{result}"));
+        }
         let spoken=result["text"].as_str().ok_or("Invalid voice module reply")?;
         Ok(format!("OK\n{spoken}"))
     })();
@@ -389,6 +392,13 @@ mod tests {
                 None, |permissions| if permissions.len()==1 && permissions[0]=="voice.input" {Ok(())} else {Err("denied".into())},
             ).await.unwrap();
             assert_eq!(result["text"], "Ева");
+            let command=registry.invoke(
+                "test-voice-command", "voice.command_parse", serde_json::json!({"text":"Ева, открой камеру"}),
+                None, |permissions| if permissions.len()==1 && permissions[0]=="voice.input" {Ok(())} else {Err("denied".into())},
+            ).await.unwrap();
+            assert_eq!(command["matched"], true);
+            assert_eq!(command["kind"], "open_app");
+            assert_eq!(command["target"], "камеру");
             assert!(registry.invoke(
                 "test-voice-denied", "voice.output_prepare", serde_json::json!({"text":"привет"}),
                 None, |_| Err("denied".into()),

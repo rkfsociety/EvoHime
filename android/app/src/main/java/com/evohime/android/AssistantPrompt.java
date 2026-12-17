@@ -5,6 +5,7 @@ import java.nio.charset.StandardCharsets;
 /** Voice text and stable personal conversation identity shared by the assistant UI. */
 final class AssistantPrompt {
     static final String OPEN_HISTORY = "com.evohime.android.action.ASSISTANT_HISTORY";
+    static final String OPEN_SETTINGS = "com.evohime.android.action.ASSISTANT_SETTINGS";
     static final String CHAT_ID = "android-chat-4cfd721e-c3ed-4e6f-a6e9-36982f606aca";
     private AssistantPrompt() {}
 
