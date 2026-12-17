@@ -49,6 +49,39 @@ public final class AssistantTurnStateTest {
         assertNotNull(state.begin("Новый вопрос"));
     }
 
+    @Test public void localResultsDoNotDisplacePendingModelRequests() {
+        AssistantTurnState state = new AssistantTurnState();
+        assertTrue(state.localResult("Включи фонарик", "Фонарик включён.", true));
+        assertEquals("Фонарик включён.", state.spoken());
+        String localId = state.answerId();
+        assertTrue(state.localResult("Таймер на 99 часов", "Уточните длительность.", false));
+        assertNotEquals(localId, state.answerId());
+        assertEquals("", state.spoken());
+        AssistantTurnState.Turn turn = state.begin("Что дальше?");
+        assertFalse(state.localResult("Громче", "Громкость 50%", true));
+        assertTrue(state.finish(turn, null, "", "Ошибка"));
+        assertFalse(state.localResult("Громче", "Громкость 50%", true));
+        assertSame(turn, state.retry());
+    }
+
+    @Test public void callbackEpochRejectsStaleRecognizerEvents() {
+        AssistantCallbackEpoch epoch = new AssistantCallbackEpoch();
+        long first = epoch.next();
+        assertTrue(epoch.current(first));
+        epoch.invalidate();
+        assertFalse(epoch.current(first));
+        long next = epoch.next();
+        assertTrue(epoch.current(next));
+        assertFalse(epoch.current(first));
+    }
+
+    @Test public void speechChunksPreferSentenceBoundaries() {
+        String text = "Первая фраза. Вторая фраза.";
+        java.util.List<String> chunks = AssistantPrompt.speechChunks(text, 18);
+        assertEquals(text, String.join("", chunks));
+        assertEquals("Первая фраза.", chunks.get(0));
+    }
+
     @Test public void speechChunksPreserveTextAndUnicode() {
         String text = "Привет мир 😀 ещё текст";
         java.util.List<String> chunks = AssistantPrompt.speechChunks(text, 8);

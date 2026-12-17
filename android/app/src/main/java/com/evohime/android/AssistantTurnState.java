@@ -63,6 +63,16 @@ final class AssistantTurnState {
         return true;
     }
 
+    boolean localResult(String prompt, String message, boolean completed) {
+        String normalized = AssistantPrompt.normalize(prompt);
+        if (busy || failed || normalized.isEmpty() || message == null || message.trim().isEmpty()) return false;
+        turn = new Turn(normalized);
+        answer = message;
+        spoken = completed ? message : "";
+        status = message;
+        return true;
+    }
+
     void reset() {
         if (busy) return;
         turn = null;

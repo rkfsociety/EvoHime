@@ -6,7 +6,7 @@ import android.content.SharedPreferences;
 /** Optional independent inference profile; credentials remain in ProviderSecret. */
 final class AssistantProfile {
     static final String PROVIDER="assistant_provider", MODEL="assistant_model",
-        EFFORT="assistant_effort", LANGUAGE="assistant_language";
+        EFFORT="assistant_effort", LANGUAGE="assistant_language", QUICK="assistant_quick_answer";
     final RouterProvider provider;
     final String model;
     final ChatEffort effort;

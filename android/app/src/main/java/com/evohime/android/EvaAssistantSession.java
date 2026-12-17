@@ -13,6 +13,7 @@ import android.graphics.Shader;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
+import android.media.AudioAttributes;
 import android.os.Handler;
 import android.os.Looper;
 import android.speech.tts.TextToSpeech;
@@ -40,6 +41,8 @@ final class EvaAssistantSession extends VoiceInteractionSession implements Recog
     private static final int VIOLET = Color.rgb(173, 130, 255);
     private final Context context;
     private SpeechRecognizer recognizer;
+    private final AssistantCallbackEpoch recognitionEpoch = new AssistantCallbackEpoch();
+    private Runnable recognitionWatchdog;
     private TextView status;
     private VoiceOrb orb;
     private Button listenButton;
@@ -48,15 +51,17 @@ final class EvaAssistantSession extends VoiceInteractionSession implements Recog
     private boolean visible;
     private TextView transcript, answer, modelLabel;
     private ScrollView answerScroll;
-    private Button retryButton, discardButton, replayButton, openButton;
-    private Switch conversationMode;
+    private Button retryButton, discardButton, replayButton, openButton, stopSpeechButton;
+    private Switch conversationMode, speechMode;
     private final Runnable followUp = this::beginListening;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Runnable observer = this::renderTurn;
     private String seenAnswer = "";
     private TextToSpeech tts;
-    private int speechGeneration;
-    private boolean speaking;
+    private int speechGeneration, engineGeneration;
+    private boolean speaking, ttsReady;
+    private String pendingSpeech = "";
+    private Runnable speechWatchdog;
 
     EvaAssistantSession(Context context) {
         super(context);
@@ -198,6 +203,32 @@ final class EvaAssistantSession extends VoiceInteractionSession implements Recog
             speak(AssistantConversation.state().spoken());
         });
         sheet.addView(replayButton, new LinearLayout.LayoutParams(-1, dp(46)));
+        stopSpeechButton = action("Остановить озвучивание", 0x55495c80, 0x55524b80);
+        stopSpeechButton.setVisibility(View.GONE);
+        stopSpeechButton.setOnClickListener(v -> {
+            main.removeCallbacks(followUp);
+            stopSpeech();
+            updateStatus("Озвучивание остановлено");
+        });
+        sheet.addView(stopSpeechButton, new LinearLayout.LayoutParams(-1, dp(46)));
+
+        speechMode = new Switch(context);
+        speechMode.setText("Озвучивать ответы");
+        speechMode.setTextColor(0xffd5e7ff);
+        speechMode.setTextSize(13);
+        speechMode.setChecked(context.getSharedPreferences("assistant_ui", Context.MODE_PRIVATE)
+            .getBoolean("speak_answers", true));
+        speechMode.setOnCheckedChangeListener((button, checked) -> {
+            context.getSharedPreferences("assistant_ui", Context.MODE_PRIVATE).edit()
+                .putBoolean("speak_answers", checked).apply();
+            if (checked && visible) warmSpeech();
+            if (!checked) {
+                main.removeCallbacks(followUp);
+                releaseSpeech();
+                if (!listening && !AssistantConversation.state().busy()) updateStatus("Ответы будут показаны текстом");
+            }
+        });
+        sheet.addView(speechMode, new LinearLayout.LayoutParams(-1, dp(44)));
 
         conversationMode = new Switch(context);
         conversationMode.setText("Продолжать разговор");
@@ -270,6 +301,7 @@ final class EvaAssistantSession extends VoiceInteractionSession implements Recog
     @Override public void onShow(Bundle args, int flags) {
         super.onShow(args, flags);
         visible = true;
+        if (speechMode != null && speechMode.isChecked()) warmSpeech();
         Window window = getWindow().getWindow();
         if (window != null) {
             window.setGravity(Gravity.BOTTOM);
@@ -283,7 +315,8 @@ final class EvaAssistantSession extends VoiceInteractionSession implements Recog
             card.animate().alpha(1f).translationY(0f).setDuration(340).start();
         }
         if (orb != null) orb.start();
-        if (modelLabel != null) modelLabel.setText(AssistantProfile.read(context).description());
+        if (modelLabel != null) modelLabel.setText(AssistantProfile.read(context).description()
+            + (AssistantProfile.preferences(context).getBoolean(AssistantProfile.QUICK, false) ? " · быстрый режим" : ""));
         AssistantConversation.restore(context);
         seenAnswer = AssistantConversation.state().answerId();
         AssistantConversation.observe(observer);
@@ -310,7 +343,19 @@ final class EvaAssistantSession extends VoiceInteractionSession implements Recog
         disposeRecognizer();
         try {
             recognizer = SpeechRecognizer.createSpeechRecognizer(context);
-            recognizer.setRecognitionListener(this);
+            final long epoch = recognitionEpoch.next();
+            recognizer.setRecognitionListener(new RecognitionListener() {
+                private boolean active() { return visible && listening && recognitionEpoch.current(epoch); }
+                @Override public void onReadyForSpeech(Bundle p) { if (active()) EvaAssistantSession.this.onReadyForSpeech(p); }
+                @Override public void onBeginningOfSpeech() { if (active()) EvaAssistantSession.this.onBeginningOfSpeech(); }
+                @Override public void onRmsChanged(float rms) { if (active()) EvaAssistantSession.this.onRmsChanged(rms); }
+                @Override public void onBufferReceived(byte[] buffer) { if (active()) EvaAssistantSession.this.onBufferReceived(buffer); }
+                @Override public void onEndOfSpeech() { if (active()) EvaAssistantSession.this.onEndOfSpeech(); }
+                @Override public void onError(int error) { if (active()) EvaAssistantSession.this.onError(error); }
+                @Override public void onResults(Bundle result) { if (active()) EvaAssistantSession.this.onResults(result); }
+                @Override public void onPartialResults(Bundle result) { if (active()) EvaAssistantSession.this.onPartialResults(result); }
+                @Override public void onEvent(int type, Bundle p) { if (active()) EvaAssistantSession.this.onEvent(type, p); }
+            });
             Intent request = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
             request.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,
                 RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
@@ -321,6 +366,7 @@ final class EvaAssistantSession extends VoiceInteractionSession implements Recog
             if (orb != null) orb.setListening(true);
             if (listenButton != null) listenButton.setText("Остановить");
             updateStatus("Говорите, я слушаю");
+            armRecognitionWatchdog("Микрофон не ответил. Нажмите «Слушать».");
             recognizer.startListening(request);
         } catch (RuntimeException error) {
             disposeRecognizer();
@@ -328,19 +374,38 @@ final class EvaAssistantSession extends VoiceInteractionSession implements Recog
         }
     }
 
+    private void clearRecognitionWatchdog() {
+        if (recognitionWatchdog != null) main.removeCallbacks(recognitionWatchdog);
+        recognitionWatchdog = null;
+    }
+
+    private void armRecognitionWatchdog(String message) {
+        clearRecognitionWatchdog();
+        recognitionWatchdog = () -> {
+            if (!visible || !listening) return;
+            disposeRecognizer();
+            updateStatus(message);
+        };
+        main.postDelayed(recognitionWatchdog, 12000);
+    }
+
     private void disposeRecognizer() {
         listening = false;
+        recognitionEpoch.invalidate();
+        clearRecognitionWatchdog();
         if (orb != null) orb.setListening(false);
         if (listenButton != null) listenButton.setText("Слушать");
-        if (recognizer != null) {
-            recognizer.cancel();
-            recognizer.destroy();
-            recognizer = null;
+        SpeechRecognizer old = recognizer;
+        recognizer = null;
+        if (old != null) {
+            try { old.cancel(); } catch (RuntimeException ignored) {}
+            try { old.destroy(); } catch (RuntimeException ignored) {}
         }
     }
 
     private void openEva(String action) {
         if (AssistantConversation.state().busy()) return;
+        main.removeCallbacks(followUp);
         disposeRecognizer();
         stopSpeech();
         Intent intent = new Intent(context, MainActivity.class);
@@ -370,14 +435,39 @@ final class EvaAssistantSession extends VoiceInteractionSession implements Recog
         if (!state.answer().isEmpty()) answerScroll.scrollTo(0, 0);
         retryButton.setVisibility(state.failed() ? View.VISIBLE : View.GONE);
         discardButton.setVisibility(state.failed() ? View.VISIBLE : View.GONE);
-        replayButton.setVisibility(state.spoken().isEmpty() ? View.GONE : View.VISIBLE);
+        replayButton.setVisibility(state.spoken().isEmpty() || speaking ? View.GONE : View.VISIBLE);
         listenButton.setEnabled(!state.busy() && !state.failed());
         openButton.setEnabled(!state.busy());
         if (!listening && !speaking) updateStatus(state.status());
         if (orb != null && !listening) orb.setListening(state.busy() || speaking);
         if (!state.answerId().isEmpty() && !state.answerId().equals(seenAnswer)) {
             seenAnswer = state.answerId();
-            speak(state.spoken());
+            if (speechMode == null || speechMode.isChecked()) speak(state.spoken());
+        }
+    }
+
+    private void warmSpeech() {
+        if (!visible || tts != null) return;
+        final int engine = ++engineGeneration;
+        try {
+            tts = new TextToSpeech(context.getApplicationContext(), result -> main.post(() -> {
+                if (!visible || engine != engineGeneration || tts == null) return;
+                if (result != TextToSpeech.SUCCESS) {
+                    if (speaking) failSpeech(speechGeneration, "Озвучивание недоступно. Ответ на экране.");
+                    else releaseSpeech();
+                    return;
+                }
+                ttsReady = true;
+                try {
+                    tts.setAudioAttributes(new AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_ASSISTANT)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build());
+                } catch (RuntimeException ignored) {}
+                if (speaking && !pendingSpeech.isEmpty()) enqueueSpeech(speechGeneration);
+            }));
+        } catch (RuntimeException error) {
+            if (speaking) failSpeech(speechGeneration, "Озвучивание недоступно. Ответ на экране.");
+            else releaseSpeech();
         }
     }
 
@@ -387,50 +477,83 @@ final class EvaAssistantSession extends VoiceInteractionSession implements Recog
         stopSpeech();
         final int generation = speechGeneration;
         speaking = true;
+        pendingSpeech = text;
         updateStatus("Ева отвечает");
         if (orb != null) orb.setListening(true);
+        updateSpeechButtons();
+        armSpeechWatchdog(generation, 12000, "Синтезатор речи не ответил. Ответ на экране.");
+        if (ttsReady) enqueueSpeech(generation);
+        else warmSpeech();
+    }
+
+    private void enqueueSpeech(int generation) {
+        if (!visible || generation != speechGeneration || !speaking || !ttsReady || tts == null) return;
+        String text = pendingSpeech;
+        pendingSpeech = "";
         try {
-            tts = new TextToSpeech(context.getApplicationContext(), result -> main.post(() -> {
-                if (!visible || generation != speechGeneration || tts == null) return;
-                if (result != TextToSpeech.SUCCESS) {
-                    speechEnded(generation, "Озвучивание недоступно. Ответ на экране.");
+            Locale language = text.codePoints().anyMatch(cp ->
+                Character.UnicodeScript.of(cp) == Character.UnicodeScript.CYRILLIC)
+                ? Locale.forLanguageTag("ru-RU") : Locale.getDefault();
+            if (tts.setLanguage(language) < TextToSpeech.LANG_AVAILABLE) {
+                speechEnded(generation, "Язык озвучивания недоступен. Ответ на экране.");
+                return;
+            }
+            // Small chunks start playback sooner and keep interruptions responsive.
+            java.util.List<String> chunks = AssistantPrompt.speechChunks(text,
+                Math.min(320, TextToSpeech.getMaxSpeechInputLength()));
+            if (chunks.isEmpty()) {
+                speechEnded(generation, "Ответ на экране");
+                return;
+            }
+            String prefix = generation + ":";
+            String last = prefix + (chunks.size() - 1);
+            tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
+                @Override public void onStart(String id) {
+                    if (id != null && id.startsWith(prefix)) main.post(() -> armPlaybackWatchdog(generation));
+                }
+                @Override public void onDone(String id) {
+                    if (id == null || !id.startsWith(prefix)) return;
+                    main.post(() -> {
+                        if (last.equals(id)) speechCompleted(generation);
+                        else armPlaybackWatchdog(generation);
+                    });
+                }
+                @Override public void onError(String id) {
+                    if (id != null && id.startsWith(prefix))
+                        main.post(() -> failSpeech(generation, "Озвучивание недоступно. Ответ на экране."));
+                }
+                @Override public void onStop(String id, boolean interrupted) {
+                    if (id != null && id.startsWith(prefix))
+                        main.post(() -> speechEnded(generation, "Озвучивание прервано. Ответ на экране."));
+                }
+            });
+            armPlaybackWatchdog(generation);
+            for (int i = 0; i < chunks.size(); i++) {
+                if (tts.speak(chunks.get(i), i == 0 ? TextToSpeech.QUEUE_FLUSH : TextToSpeech.QUEUE_ADD,
+                        null, prefix + i) != TextToSpeech.SUCCESS) {
+                    failSpeech(generation, "Озвучивание недоступно. Ответ на экране.");
                     return;
                 }
-                // Use Russian for Cyrillic answers even when Android is set to another language.
-                Locale language = text.codePoints().anyMatch(cp ->
-                    Character.UnicodeScript.of(cp) == Character.UnicodeScript.CYRILLIC)
-                    ? Locale.forLanguageTag("ru-RU") : Locale.getDefault();
-                if (tts.setLanguage(language) < TextToSpeech.LANG_AVAILABLE) {
-                    speechEnded(generation, "Язык озвучивания недоступен. Ответ на экране.");
-                    return;
-                }
-                java.util.List<String> chunks = AssistantPrompt.speechChunks(text,
-                    TextToSpeech.getMaxSpeechInputLength());
-                if (chunks.isEmpty()) {
-                    speechEnded(generation, "Ответ на экране");
-                    return;
-                }
-                String last = generation + ":" + (chunks.size() - 1);
-                tts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
-                    @Override public void onStart(String id) {}
-                    @Override public void onDone(String id) {
-                        if (last.equals(id)) main.post(() -> speechCompleted(generation));
-                    }
-                    @Override public void onError(String id) {
-                        main.post(() -> speechEnded(generation, "Озвучивание недоступно. Ответ на экране."));
-                    }
-                });
-                for (int i = 0; i < chunks.size(); i++) {
-                    if (tts.speak(chunks.get(i), i == 0 ? TextToSpeech.QUEUE_FLUSH : TextToSpeech.QUEUE_ADD,
-                            null, generation + ":" + i) != TextToSpeech.SUCCESS) {
-                        speechEnded(generation, "Озвучивание недоступно. Ответ на экране.");
-                        break;
-                    }
-                }
-            }));
+            }
         } catch (RuntimeException error) {
-            speechEnded(generation, "Озвучивание недоступно. Ответ на экране.");
+            failSpeech(generation, "Озвучивание недоступно. Ответ на экране.");
         }
+    }
+
+    private void armPlaybackWatchdog(int generation) {
+        armSpeechWatchdog(generation, 90000, "Озвучивание остановилось. Ответ на экране.");
+    }
+
+    private void armSpeechWatchdog(int generation, long delay, String message) {
+        if (!visible || generation != speechGeneration || !speaking) return;
+        clearSpeechWatchdog();
+        speechWatchdog = () -> failSpeech(generation, message);
+        main.postDelayed(speechWatchdog, delay);
+    }
+
+    private void clearSpeechWatchdog() {
+        if (speechWatchdog != null) main.removeCallbacks(speechWatchdog);
+        speechWatchdog = null;
     }
 
     private void speechCompleted(int generation) {
@@ -449,15 +572,39 @@ final class EvaAssistantSession extends VoiceInteractionSession implements Recog
         if (visible) updateStatus(message);
     }
 
+    private void failSpeech(int generation, String message) {
+        if (generation != speechGeneration) return;
+        releaseSpeech();
+        if (visible) updateStatus(message);
+    }
+
+    private void updateSpeechButtons() {
+        if (stopSpeechButton != null) stopSpeechButton.setVisibility(speaking ? View.VISIBLE : View.GONE);
+        if (replayButton != null) replayButton.setVisibility(
+            !speaking && !AssistantConversation.state().spoken().isEmpty() ? View.VISIBLE : View.GONE);
+    }
+
     private void stopSpeech() {
         speechGeneration++;
         speaking = false;
-        if (tts != null) {
-            tts.stop();
-            tts.shutdown();
-            tts = null;
+        pendingSpeech = "";
+        clearSpeechWatchdog();
+        if (ttsReady && tts != null) {
+            try { tts.stop(); } catch (RuntimeException ignored) {}
         }
+        updateSpeechButtons();
         if (orb != null && !listening) orb.setListening(AssistantConversation.state().busy());
+    }
+
+    private void releaseSpeech() {
+        stopSpeech();
+        engineGeneration++;
+        ttsReady = false;
+        TextToSpeech old = tts;
+        tts = null;
+        if (old != null) {
+            try { old.shutdown(); } catch (RuntimeException ignored) {}
+        }
     }
 
     @Override public void onHide() {
@@ -465,7 +612,7 @@ final class EvaAssistantSession extends VoiceInteractionSession implements Recog
         main.removeCallbacks(followUp);
         AssistantConversation.removeObserver(observer);
         disposeRecognizer();
-        stopSpeech();
+        releaseSpeech();
         if (orb != null) orb.stop();
         if (card != null) card.animate().cancel();
         super.onHide();
@@ -476,23 +623,38 @@ final class EvaAssistantSession extends VoiceInteractionSession implements Recog
         main.removeCallbacks(followUp);
         AssistantConversation.removeObserver(observer);
         disposeRecognizer();
-        stopSpeech();
+        releaseSpeech();
         if (orb != null) orb.stop();
         if (card != null) card.animate().cancel();
         super.onDestroy();
     }
 
-    @Override public void onReadyForSpeech(Bundle params) { if (visible && listening) updateStatus("Говорите, я слушаю"); }
-    @Override public void onBeginningOfSpeech() { if (visible && listening) updateStatus("Слышу вас…"); }
+    @Override public void onReadyForSpeech(Bundle params) { if (visible && listening) { clearRecognitionWatchdog(); updateStatus("Говорите, я слушаю"); } }
+    @Override public void onBeginningOfSpeech() { if (visible && listening) { clearRecognitionWatchdog(); updateStatus("Слышу вас…"); } }
     @Override public void onRmsChanged(float rmsdB) {
         if (visible && listening && orb != null) orb.setLevel(Math.max(0f, Math.min(1f, (rmsdB + 2f) / 12f)));
     }
     @Override public void onBufferReceived(byte[] buffer) {}
-    @Override public void onEndOfSpeech() { if (visible && listening) updateStatus("Обрабатываю запрос…"); }
+    @Override public void onEndOfSpeech() {
+        if (visible && listening) {
+            updateStatus("Распознаю сказанное…");
+            armRecognitionWatchdog("Распознавание не завершилось. Нажмите «Слушать».");
+        }
+    }
     @Override public void onError(int error) {
         if (!visible || !listening) return;
         disposeRecognizer();
-        updateStatus("Не расслышала. Нажмите «Слушать»");
+        switch (error) {
+            case SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS:
+                updateStatus("Нет разрешения на микрофон."); break;
+            case SpeechRecognizer.ERROR_NETWORK: case SpeechRecognizer.ERROR_NETWORK_TIMEOUT:
+                updateStatus("Служба распознавания не подключилась к сети."); break;
+            case SpeechRecognizer.ERROR_RECOGNIZER_BUSY:
+                updateStatus("Микрофон занят. Попробуйте ещё раз."); break;
+            case SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED: case SpeechRecognizer.ERROR_LANGUAGE_UNAVAILABLE:
+                updateStatus("Выбранный язык распознавания недоступен."); break;
+            default: updateStatus("Не расслышала. Нажмите «Слушать»");
+        }
     }
     @Override public void onResults(Bundle results) {
         if (!visible || !listening) return;
@@ -512,14 +674,7 @@ final class EvaAssistantSession extends VoiceInteractionSession implements Recog
         AssistantPhoneActions.Result command = AssistantPhoneActions.resolve(context, prompt);
         if (command == null) return false;
         if (command.intent == null) {
-            transcript.setText("Вы: " + prompt);
-            transcript.setVisibility(View.VISIBLE);
-            answer.setText(command.message);
-            answerScroll.setVisibility(View.VISIBLE);
-            answerScroll.scrollTo(0, 0);
-            replayButton.setVisibility(View.GONE);
-            updateStatus(command.message);
-            if (command.completed) speak(command.message);
+            AssistantConversation.localResult(prompt, command.message, command.completed);
             return true;
         }
         main.removeCallbacks(followUp);

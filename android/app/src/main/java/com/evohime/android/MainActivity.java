@@ -456,13 +456,19 @@ public final class MainActivity extends Activity {
         Spinner language=new Spinner(this);language.setAdapter(pickerAdapter(java.util.Arrays.asList("Язык телефона","Русский","English","Deutsch")));
         language.setSelection(java.util.Arrays.asList(tags).indexOf(AssistantProfile.recognitionLanguage(this)));
         panel.addView(language);
+        Switch quick=new Switch(this);
+        quick.setText("Быстрые ответы без инструментов");
+        quick.setTextColor(0xffdbeafe);
+        quick.setChecked(prefs.getBoolean(AssistantProfile.QUICK,false));panel.addView(quick);
+        panel.addView(label("Модель отвечает без поиска в интернете и вызовов инструментов. Локальные команды телефона и контекст разговора сохраняются.",12,0xffa9b9cd));
         Button save=action("Сохранить настройки помощника");stylePrimaryButton(save);panel.addView(save);
         save.setOnClickListener(view->{
             int pos=routePicker.getSelectedItemPosition(),lang=language.getSelectedItemPosition(),level=effort.getSelectedItemPosition();
             if(pos<0||lang<0||level<0)return;
             String id=model.getText().toString().trim();
             if(pos>0&&(id.isEmpty()||id.matches(".*\\s+.*"))){model.setError("Выберите или введите ID модели");return;}
-            android.content.SharedPreferences.Editor edit=prefs.edit().putString(AssistantProfile.LANGUAGE,tags[lang]);
+            android.content.SharedPreferences.Editor edit=prefs.edit().putString(AssistantProfile.LANGUAGE,tags[lang])
+                .putBoolean(AssistantProfile.QUICK,quick.isChecked());
             if(pos==0)edit.remove(AssistantProfile.PROVIDER).remove(AssistantProfile.MODEL).remove(AssistantProfile.EFFORT);
             else edit.putString(AssistantProfile.PROVIDER,RouterProvider.values()[pos-1].id)
                 .putString(AssistantProfile.MODEL,id).putString(AssistantProfile.EFFORT,ChatEffort.values()[level].id);

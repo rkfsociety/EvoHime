@@ -29,6 +29,17 @@ final class AssistantPrompt {
                 while (boundary > start + (end - start) / 2
                         && !Character.isWhitespace(value.charAt(boundary - 1))) boundary--;
                 if (boundary > start + (end - start) / 2) end = boundary;
+                // Prefer a complete sentence in the latter half of the chunk.
+                int sentence = end;
+                while (sentence > start + (end - start) / 2) {
+                    char ch = value.charAt(sentence - 1);
+                    if ((ch == '.' || ch == '!' || ch == '?' || ch == '\n')
+                            && (sentence == value.length() || Character.isWhitespace(value.charAt(sentence)))) {
+                        end = sentence;
+                        break;
+                    }
+                    sentence--;
+                }
             }
             chunks.add(value.substring(start, end));
             start = end;

@@ -35,6 +35,11 @@ final class AssistantConversation {
         return true;
     }
 
+    // Local command results are UI-only and never enter the model or durable replay queue.
+    static void localResult(String prompt, String message, boolean completed) {
+        if (STATE.localResult(prompt, message, completed)) notifyObserver();
+    }
+
     static void submit(Context context, String prompt) {
         restore(context);
         AssistantTurnState.Turn turn = STATE.begin(prompt);
@@ -62,6 +67,7 @@ final class AssistantConversation {
         String model = profile.model;
         String effort = profile.effort.id;
         boolean memory = prefs.getBoolean("automatic_memory_enabled", true);
+        boolean tools = !prefs.getBoolean(AssistantProfile.QUICK, false);
         if (model.trim().isEmpty() || !ProviderSecret.isSaved(app, provider)) {
             finish(turn, null, "", "Настройте модель и API-ключ в Еве, затем повторите запрос.");
             return;
@@ -84,7 +90,7 @@ final class AssistantConversation {
                             // account, project binding, or automatic publication grant.
                             String result = NativeBridge.chat(key, model, prompt,
                                 app.getFilesDir().getAbsolutePath(), turn.id, AssistantPrompt.CHAT_ID,
-                                "local", provider.id, effort, memory, true, true, "", "", false,
+                                "local", provider.id, effort, memory, tools, tools, "", "", false,
                                 (kind, detail) -> {
                                     String label = progressLabel(kind);
                                     if (label != null) MAIN.post(() -> {
