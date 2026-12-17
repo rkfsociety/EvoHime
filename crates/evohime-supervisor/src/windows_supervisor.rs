@@ -304,12 +304,17 @@ impl SupervisorLogger {
 
     fn write(&self, event: &str, fields: serde_json::Value) -> io::Result<()> {
         use std::io::Write;
+        static ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        let device_id = ID.get_or_init(|| {
+            evohime_desktop_ipc::diagnostic_identity::diagnostic_device_id(&core_data_dir())
+        });
         let timestamp_ms = now_ms() as u128;
         let mut buffer = Vec::new();
         serde_json::to_writer(
             &mut buffer,
             &json!({
                 "timestamp_ms": timestamp_ms,
+                "device_id": device_id,
                 "level": "info",
                 "event": event,
                 "fields": fields,

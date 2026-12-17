@@ -608,6 +608,10 @@ fn classify_failure_error(error: &str) -> &'static str {
         "checkpoint_persist_failed"
     } else if lower.contains("hive_workspace_unavailable") {
         "hive_workspace_unavailable"
+    } else if lower.contains("request_source_changed") {
+        "request_source_changed"
+    } else if lower.contains("request_source_missing") {
+        "request_source_missing"
     } else if lower.contains("hive_child_result_persist_failed") {
         "hive_child_result_persist_failed"
     } else if lower.contains("hive_workspace_path_misses") {
@@ -692,6 +696,8 @@ fn classify_failure_operation(error: &str) -> &'static str {
         "network.request"
     } else if lower.contains("hive_autonomous_preflight") || lower.contains("hive_project_busy") {
         "hive.admission"
+    } else if lower.contains("request_source_changed") || lower.contains("request_source_missing") {
+        "model.provenance"
     } else if lower.contains("hive_child_result_persist_failed") {
         "hive.child.persist"
     } else if lower.contains("hive_workspace_path_misses") {
@@ -1018,6 +1024,16 @@ mod tests {
         assert!(payload.get("error").is_none());
         let success = tool_output_diagnostics(serde_json::json!({"output":"files inspected"}));
         assert!(success.get("error_code").is_none());
+    }
+
+    #[test]
+    fn provenance_failure_survives_nested_hive_error_projection() {
+        let projected = failure_projection(&serde_json::json!({
+            "error": "hive_delegate_agent failed: agent runtime failed: context operation failed: REQUEST_SOURCE_CHANGED"
+        }));
+        assert_eq!(projected["error_code"], "request_source_changed");
+        assert_eq!(projected["operation"], "model.provenance");
+        assert!(projected.get("error").is_none());
     }
 
     #[test]

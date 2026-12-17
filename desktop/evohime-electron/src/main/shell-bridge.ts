@@ -35,6 +35,7 @@ import {
 } from '@shared/channels'
 
 import type { ShellLog } from './diagnostics/logger'
+import { safeDiagnosticDeviceId } from './diagnostics/device-id'
 import type { CodexService } from './codex-service'
 import type { RepairService } from './repair-service'
 import type { CorePipeClient } from './ipc/pipe-client'
@@ -87,6 +88,8 @@ function applyWorkspacePermissionMode(client: CorePipeClient, mode: PermissionMo
 
 export interface ShellBridgeOptions {
   readonly client: CorePipeClient
+  readonly deviceId?: string
+  readonly diagnosticCoreVersion?: () => string | null
   readonly workspaces: WorkspaceService
   readonly providers: ProviderStore
   readonly codex: CodexService
@@ -233,7 +236,11 @@ function dispatch(
       return save.then(async (selected) => {
         if (selected.canceled || !selected.filePath) return { ok: true, value: { cancelled: true, path: '' } }
         try {
-          await writeFile(selected.filePath, content, 'utf8')
+          const deviceId = safeDiagnosticDeviceId(options.deviceId)
+          const version = options.diagnosticCoreVersion?.()
+          const coreVersion = typeof version === 'string' && /^\d{1,8}\.\d{1,8}\.\d{1,8}$/.test(version) ? version : 'unknown'
+          const metadata = `Device ID: ${deviceId}\nCore version (at export): ${coreVersion}\n\n`
+          await writeFile(selected.filePath, metadata + content, 'utf8')
           return { ok: true, value: { cancelled: false, path: selected.filePath } }
         } catch {
           return failure('protocol-error', 'Не удалось сохранить Markdown-файл трейса.')

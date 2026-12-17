@@ -8,6 +8,7 @@ import type { AmbientHotkeyStatus, AppLocale, ListeningState, ShellDiagnostic, S
 import { ChatStore } from './chat-store'
 import { CodexService } from './codex-service'
 import { JsonlLogger } from './diagnostics/logger'
+import { diagnosticDeviceId } from './diagnostics/device-id'
 import { buildSupportBundleFiles, claimAutomaticSupportReport, serializeSupportBundle } from './diagnostics/support-bundle'
 import { hasLiveSupervisorAsync, isSupervisorImageName, readLaunchContext } from './ipc/launch-context'
 import { CorePipeClient } from './ipc/pipe-client'
@@ -47,7 +48,8 @@ import { runBrowserBackend } from './browser-backend'
  */
 
 let lastWindowTheme: string | undefined
-const logger = new JsonlLogger({ directory: logDirectory(), stream: 'main' })
+const deviceId = diagnosticDeviceId(dataDirectory())
+const logger = new JsonlLogger({ directory: logDirectory(), stream: 'main', deviceId })
 const log: HardeningOptions['log'] = (level, event, fields) => logger.write(level, event, fields)
 
 // Core >= dated-log-layout writes its current-day logs into logs/<YYYY-MM-DD>/;
@@ -364,6 +366,8 @@ if (process.argv.includes('--evohime-browser-backend')) {
     // shell window; the renderer only ever receives the chosen path.
     registerShellBridge({
       client,
+      deviceId,
+      diagnosticCoreVersion: () => lastUpdateStatus?.installedModules?.core ?? null,
       workspaces: new WorkspaceService({
         store: new WorkspaceStore(WorkspaceStore.defaultPath(dataDirectory())),
         chooseDirectory: windowChooser(mainWindow)

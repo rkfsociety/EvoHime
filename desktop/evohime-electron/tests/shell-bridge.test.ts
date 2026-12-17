@@ -984,6 +984,7 @@ describe('trace export', () => {
   it('saves large trace content through the native save dialog', async () => {
     const result = await invoke('trace.export', { content: '# trace\n\n' + 'x'.repeat(100_000) })
     expect(result).toEqual({ ok: true, value: { cancelled: false, path: 'G:/evohime-trace.md' } })
+    expect(writtenFiles.at(-1)?.data).toEqual(expect.stringContaining('Device ID: unknown\nCore version (at export): unknown'))
   })
 
   it('rejects unsafe legacy failure payloads before writing a file', () => {

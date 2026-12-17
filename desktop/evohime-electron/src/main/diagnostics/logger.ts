@@ -2,6 +2,7 @@ import { appendFile, mkdir, rename, rm, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 
 import { redactText, redactValue, type RedactedValue } from './redact'
+import { safeDiagnosticDeviceId } from './device-id'
 
 /**
  * Redacted JSONL diagnostics for one Electron process.
@@ -34,6 +35,7 @@ export interface LoggerFileSystem {
 export interface JsonlLoggerOptions {
   readonly directory: string
   readonly stream: ShellLogStream
+  readonly deviceId?: string
   readonly maxBytes?: number
   readonly maxFiles?: number
   readonly maxQueueRecords?: number
@@ -97,7 +99,8 @@ export class JsonlLogger {
         level,
         stream: this.options.stream,
         event: redactText(event),
-        ...(redactValue(fields) as Record<string, RedactedValue>)
+        ...(redactValue(fields) as Record<string, RedactedValue>),
+        device_id: safeDiagnosticDeviceId(this.options.deviceId)
       }
       line = `${JSON.stringify(record)}\n`
     } catch {

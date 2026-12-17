@@ -20,9 +20,10 @@ async function temporaryDirectory(): Promise<string> {
 describe('JsonlLogger', () => {
   it('writes redacted records in order and keeps main and updater files separate', async () => {
     const directory = await temporaryDirectory()
-    const main = new JsonlLogger({ directory, stream: 'main' })
-    const updater = new JsonlLogger({ directory, stream: 'updater' })
-    main.write('info', 'first', { token: 'secret-value' })
+    const deviceId = 'pc-' + 'a'.repeat(32)
+    const main = new JsonlLogger({ directory, stream: 'main', deviceId })
+    const updater = new JsonlLogger({ directory, stream: 'updater', deviceId })
+    main.write('info', 'first', { token: 'secret-value', device_id: 'forged' })
     main.write('warn', 'second')
     updater.write('info', 'updater')
 
@@ -31,8 +32,10 @@ describe('JsonlLogger', () => {
     expect(main.path).not.toBe(updater.path)
     const mainLines = (await readFile(main.path, 'utf8')).trim().split('\n').map((line) => JSON.parse(line) as Record<string, unknown>)
     expect(mainLines.map((line) => line.event)).toEqual(['first', 'second'])
+    expect(mainLines.every((line) => line.device_id === deviceId)).toBe(true)
     expect(JSON.stringify(mainLines)).not.toContain('secret-value')
-    expect(await readFile(updater.path, 'utf8')).toContain('"event":"updater"')
+    const updaterLine = JSON.parse((await readFile(updater.path, 'utf8')).trim())
+    expect(updaterLine).toMatchObject({ event: 'updater', device_id: deviceId })
   })
 
   it('rotates within the configured generation count', async () => {

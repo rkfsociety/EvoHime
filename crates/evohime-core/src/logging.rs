@@ -10,6 +10,13 @@ use serde_json::{json, Value};
 
 use crate::{observability, sensitive_data_guardrails};
 
+fn diagnostic_device_id() -> &'static str {
+    static ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    ID.get_or_init(|| {
+        evohime_desktop_ipc::diagnostic_identity::diagnostic_device_id(&crate::get_data_directory())
+    })
+}
+
 /// Максимальный размер одного сегмента JSONL-лога: при превышении запись
 /// продолжается в следующий `<имя>.<n>.jsonl`, чтобы суточный файл оставался
 /// читаемым для анализа. Явка ровно один сегмент сверх лимита допустима: это
@@ -294,6 +301,7 @@ impl StructuredLogger {
         };
         let record = json!({
             "timestamp_ms": timestamp_ms,
+            "device_id": diagnostic_device_id(),
             "level": level,
             "event": event,
             "fields": fields,
@@ -375,7 +383,16 @@ fn dated_logs_dir() -> PathBuf {
 
 pub(crate) fn append_audit_line(line: &str) {
     let logs_dir = dated_logs_dir();
-    let mut bytes = line.as_bytes().to_vec();
+    // Diagnostic metadata only; authoritative audit records are unchanged.
+    let mut bytes = serde_json::from_str::<Value>(line)
+        .ok()
+        .and_then(|mut record| {
+            record
+                .as_object_mut()?
+                .insert("device_id".into(), json!(diagnostic_device_id()));
+            serde_json::to_vec(&record).ok()
+        })
+        .unwrap_or_else(|| line.as_bytes().to_vec());
     if !bytes.ends_with(b"\n") {
         bytes.push(b'\n');
     }
@@ -397,6 +414,7 @@ pub(crate) fn write_model_trace(event: &str, fields: serde_json::Value) {
     let timestamp_ms = now_millis_u64();
     let record = serde_json::json!({
         "timestamp_ms": timestamp_ms,
+        "device_id": diagnostic_device_id(),
         "event": event,
         "fields": fields,
     });

@@ -1377,6 +1377,7 @@ impl WorkspaceProvider for IpcWorkspaceProvider {
 
 struct FileHiveTelemetrySink {
     file: std::sync::Mutex<BufWriter<File>>,
+    device_id: String,
 }
 
 impl FileHiveTelemetrySink {
@@ -1402,6 +1403,7 @@ impl FileHiveTelemetrySink {
             .ok()?;
         Some(Arc::new(Self {
             file: std::sync::Mutex::new(BufWriter::new(file)),
+            device_id: evohime_desktop_ipc::diagnostic_identity::diagnostic_device_id(&data_dir),
         }))
     }
 }
@@ -1414,6 +1416,7 @@ impl HiveTelemetrySink for FileHiveTelemetrySink {
             .unwrap_or_default();
         let record = serde_json::json!({
             "timestamp_ms": timestamp_ms,
+            "device_id": self.device_id,
             "level": level,
             "event": event,
             "fields": fields,

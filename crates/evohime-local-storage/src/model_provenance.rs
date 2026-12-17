@@ -608,6 +608,40 @@ impl<'a> ModelProvenanceRepository<'a> {
         canonical_path: &Path,
         source_version: &str,
     ) -> Result<String> {
+        // A RAG query can remain in context across iterations, including
+        // after a successful edit. Reuse only retained bytes for the same
+        // source reference, path and version, never new on-disk contents.
+        if source_version != "workspace-v1" {
+            let tx = self.connection.unchecked_transaction()?;
+            let retained: Option<Vec<u8>> = tx.query_row(
+                "SELECT blocks.bytes FROM model_request_sources src
+                 JOIN model_requests req ON req.request_id=src.request_id
+                 JOIN model_request_block_refs refs ON refs.request_id=src.request_id
+                    AND refs.content_hash=src.source_hash AND refs.role='evidence'
+                 JOIN model_request_blocks blocks ON blocks.content_hash=refs.content_hash
+                 WHERE src.request_id<>?1 AND src.source_ref_id=?2
+                    AND src.source_kind='workspace_file' AND src.source_id=?3
+                    AND src.source_version=?4 AND src.source_hash=?4
+                    AND req.status NOT IN ('redacted','retention_pruned')
+                    AND blocks.bytes IS NOT NULL LIMIT 1",
+                params![request_id, source_ref_id, canonical_path.to_string_lossy(), source_version],
+                |row| row.get(0),
+            ).optional()?;
+            if let Some(bytes) = retained {
+                if hash_bytes_bytes(&bytes) != source_version {
+                    return Err(ProvenanceError::SourceChanged.into());
+                }
+                let changed = tx.execute("UPDATE model_request_sources SET source_kind='workspace_file',source_id=?3,source_version=?4,source_hash=?4 WHERE request_id=?1 AND source_ref_id=?2", params![request_id, source_ref_id, canonical_path.to_string_lossy(), source_version])?;
+                if changed != 1 {
+                    return Err(ProvenanceError::SourceMissing.into());
+                }
+                tx.execute("UPDATE model_request_blocks SET refcount=refcount+1,last_referenced_at=?2 WHERE content_hash=?1", params![source_version, now_ms()])?;
+                let block_ref_id = format!("evidence:{}", Uuid::now_v7());
+                tx.execute("INSERT INTO model_request_block_refs(request_id,ordinal,role,block_ref_id,content_hash) SELECT ?1,COALESCE(MAX(ordinal),-1)+1,'evidence',?2,?3 FROM model_request_block_refs WHERE request_id=?1", params![request_id, block_ref_id, source_version])?;
+                tx.commit()?;
+                return Ok(source_version.to_owned());
+            }
+        }
         for _ in 0..3 {
             let before = fs::metadata(canonical_path)?;
             let bytes = fs::read(canonical_path)?;

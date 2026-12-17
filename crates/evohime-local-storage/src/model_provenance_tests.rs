@@ -217,6 +217,70 @@ fn workspace_evidence_allows_the_same_source_in_different_requests() {
 }
 
 #[test]
+fn versioned_workspace_evidence_survives_an_edit_without_changing_history() {
+    let db = db();
+    db.execute(
+        "INSERT INTO context_ledger VALUES('l',?1)",
+        ["a".repeat(64)],
+    )
+    .unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("evidence.txt");
+    std::fs::write(&path, "original evidence").unwrap();
+    let version = hash_bytes_bytes(b"original evidence");
+    let mut first = envelope();
+    first.context_projection.entries[0]
+        .source_refs
+        .push(SourceRef {
+            source_ref_id: "rag:query:chunk".into(),
+            source_kind: "workspace_file".into(),
+            source_id: "evidence.txt".into(),
+            source_version: Some(version.clone()),
+            classification: "document".into(),
+        });
+    first.context_projection.context_projection_hash =
+        first.context_projection.compute_hash().unwrap();
+    let mut second = first.clone();
+    second.request_id = Uuid::now_v7().to_string();
+    second.logical_request_id = "after-edit".into();
+    let repo = ModelProvenanceRepository::new(&db);
+    repo.commit_envelope(&first, CommitMode::FullForDispatch)
+        .unwrap();
+    repo.capture_workspace_evidence(&first.request_id, "rag:query:chunk", &path, &version)
+        .unwrap();
+    std::fs::write(&path, "edited evidence").unwrap();
+    repo.commit_envelope(&second, CommitMode::FullForDispatch)
+        .unwrap();
+    assert_eq!(
+        repo.capture_workspace_evidence(&second.request_id, "rag:query:chunk", &path, &version)
+            .unwrap(),
+        version
+    );
+    let (bytes, count): (Vec<u8>, i64) = db.query_row(
+        "SELECT bytes, refcount FROM model_request_blocks WHERE content_hash=?1",
+        [&version],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    ).unwrap();
+    assert_eq!(bytes.as_slice(), b"original evidence");
+    assert_eq!(count, 2);
+    let mut third = second.clone();
+    third.request_id = Uuid::now_v7().to_string();
+    third.logical_request_id = "unrelated-query".into();
+    third.context_projection.entries[0]
+        .source_refs
+        .last_mut()
+        .unwrap()
+        .source_ref_id = "rag:other:chunk".into();
+    third.context_projection.context_projection_hash =
+        third.context_projection.compute_hash().unwrap();
+    repo.commit_envelope(&third, CommitMode::FullForDispatch).unwrap();
+    assert!(matches!(
+        repo.capture_workspace_evidence(&third.request_id, "rag:other:chunk", &path, &version),
+        Err(ModelProvenanceError::Contract(ProvenanceError::SourceChanged))
+    ));
+}
+
+#[test]
 fn repeated_source_refs_are_scoped_to_each_request() {
     let db = db();
     db.execute(
