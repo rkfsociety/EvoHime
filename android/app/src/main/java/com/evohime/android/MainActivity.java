@@ -213,7 +213,7 @@ public final class MainActivity extends Activity {
                 requestPermissions(new String[]{android.Manifest.permission.RECORD_AUDIO},ASSISTANT_MIC_REQUEST);
             else Toast.makeText(this,"Микрофон уже разрешён",Toast.LENGTH_SHORT).show();
         });
-        assistantPanel.addView(label("Вызывайте Еву кнопкой или гарнитурой. Распознавание речи использует системную службу; запрос отправляется в обычный чат Евы.",12,0xffa9b9cd));
+        assistantPanel.addView(label("Вызывайте Еву кнопкой или гарнитурой. Распознавание использует системную службу. Ева отвечает в панели помощника и сохраняет отдельный разговор.",12,0xffa9b9cd));
         styleSection(assistantPanel);foldSection(assistantPanel,false,()->assistantState.getText().toString(),refresh->assistantSettingsSummary=refresh);
         refreshAssistantStatus();
         LinearLayout panel=section(settingsContent,"Провайдеры моделей",3);
@@ -1206,7 +1206,8 @@ public final class MainActivity extends Activity {
                 if(isDestroyed())return;
                 if(deleted){
                     catalog.removeChat(chat.id);chatDrafts.put(chat.id,"");
-                    if(AssistantPrompt.CHAT_ID.equals(chat.id))AssistantConversation.resetDisplay();
+                    if(AssistantPrompt.CHAT_ID.equals(chat.id)&&!AssistantConversation.resetDisplay(this))
+                        Toast.makeText(this,"Не удалось очистить незавершённый голосовой запрос.",Toast.LENGTH_LONG).show();
                     try{pendingDrafts.clear(chat.id);}catch(Exception ignored){}
                     restoreDraft();
                     Toast.makeText(this,"Чат удалён",Toast.LENGTH_SHORT).show();
@@ -1415,7 +1416,7 @@ public final class MainActivity extends Activity {
                 if(!ids.contains(entry.turn))throw new IOException("Pending entry changed");
                 batch.add(ChatSendQueue.Item.restoredPending(chat,entry.turn,route,model,entry.prompt,reasoningEffort,
                     automaticMemoryEnabled(),true,
-                    true,getPreferences(0).getBoolean("use_github_account",false)?githubSession:"",
+                    true,chatGithubSession(catalog.chatId()),
                     project.repository,project.branch,project.githubAccountId));
             }
         }catch(Exception e){Toast.makeText(this,"Не удалось проверить сохранённые сообщения.",Toast.LENGTH_LONG).show();return false;}
@@ -1458,7 +1459,7 @@ public final class MainActivity extends Activity {
                 ChatCatalog.Item project=catalog.activeProject();
                 ChatSendQueue.Item item=ChatSendQueue.Item.retryAccepted(catalog.chatId(),turn,route,model,recover,reasoningEffort,
                     automaticMemoryEnabled(),true,
-                    true,getPreferences(0).getBoolean("use_github_account",false)?githubSession:"",
+                    true,chatGithubSession(catalog.chatId()),
                     project.repository,project.branch,project.githubAccountId);
                 if(!sendQueue.offer(item))return;
                 requestTaskNotices(false);retryActivity.put(item,data);pendingBubbles.put(item,(TextView)last);
@@ -1636,10 +1637,16 @@ public final class MainActivity extends Activity {
         try{return "OK".equals(NativeBridge.recordChatOutcome(getFilesDir().getAbsolutePath(),item.chatId,item.turnId,state));}
         catch(Exception|LinkageError e){return false;}
     }
+    private String chatGithubSession(String chat){
+        return !AssistantPrompt.CHAT_ID.equals(chat)&&getPreferences(0).getBoolean("use_github_account",false)?githubSession:"";
+    }
     private void submitChat(){submitChat(composer.getText().toString().trim());}
     private void submitChat(String prompt){
         if(updateInstalling){Toast.makeText(this,"Сначала завершите установку обновления",Toast.LENGTH_SHORT).show();return;}
         if(prompt.isEmpty()||!historyReady||!tlsVerifierReady||githubReview||sendQueue.isFull())return;
+        if(AssistantPrompt.CHAT_ID.equals(catalog.chatId())&&AssistantConversation.state().busy()){
+            composer.setError("Дождитесь ответа голосового помощника");return;
+        }
         if(prompt.getBytes(StandardCharsets.UTF_8).length>16000){composer.setError("Сообщение слишком длинное");return;}
         RouterProvider route=providerSelection.chat();
         String model=getPreferences(0).getString(route.modelPref(),"");
@@ -1648,7 +1655,7 @@ public final class MainActivity extends Activity {
         }
         if(githubAccountBusy){composer.setError("Дождитесь завершения операции GitHub");return;}
         ChatCatalog.Item project=catalog.activeProject();
-        ChatSendQueue.Item item=new ChatSendQueue.Item(catalog.chatId(),route,model,prompt,reasoningEffort,automaticMemoryEnabled(),true,true,getPreferences(0).getBoolean("use_github_account",false)?githubSession:"",project.repository,project.branch,project.githubAccountId,accessMode.grant());
+        ChatSendQueue.Item item=new ChatSendQueue.Item(catalog.chatId(),route,model,prompt,reasoningEffort,automaticMemoryEnabled(),true,true,chatGithubSession(catalog.chatId()),project.repository,project.branch,project.githubAccountId,AssistantPrompt.CHAT_ID.equals(catalog.chatId())?0:accessMode.grant());
         if(!sendQueue.canOffer(item))return;
         if(!"/continue".equals(prompt)){
             try{
@@ -2166,7 +2173,11 @@ public final class MainActivity extends Activity {
     @Override protected void onResume(){
         super.onResume();
         refreshAssistantStatus();
-        if(currentPage==0)deactivateChatInput();
+        if(currentPage==0){
+            deactivateChatInput();
+            if(chatPane.getVisibility()==View.VISIBLE&&AssistantPrompt.CHAT_ID.equals(catalog.chatId())
+                    &&!chatBusy&&sendQueue.isEmpty()&&!githubReview&&!AssistantConversation.state().busy())refreshChat();
+        }
         coreMonitoring=true;ensureCore();updateForeground=true;pollUpdates();
     }
     @Override protected void onPause(){

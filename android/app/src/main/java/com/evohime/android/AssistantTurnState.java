@@ -6,7 +6,8 @@ import java.util.UUID;
 final class AssistantTurnState {
     static final class Turn {
         final String id, prompt;
-        Turn(String prompt) { this.id = UUID.randomUUID().toString(); this.prompt = prompt; }
+        Turn(String prompt) { this(UUID.randomUUID().toString(), prompt); }
+        Turn(String id, String prompt) { this.id = id; this.prompt = prompt; }
     }
 
     private Turn turn;
@@ -15,9 +16,22 @@ final class AssistantTurnState {
 
     Turn begin(String prompt) {
         String normalized = AssistantPrompt.normalize(prompt);
-        if (busy || normalized.isEmpty()) return null;
+        if (busy || failed || normalized.isEmpty()) return null;
         turn = new Turn(normalized);
         return start();
+    }
+
+    boolean restore(String id, String prompt) {
+        if (turn != null || busy || failed) return false;
+        String normalized = AssistantPrompt.normalize(prompt);
+        if (normalized.isEmpty() || id == null) return false;
+        try {
+            if (!UUID.fromString(id).toString().equals(id)) return false;
+        } catch (IllegalArgumentException error) { return false; }
+        turn = new Turn(id, normalized);
+        failed = true;
+        status = "Есть незавершённый запрос. Повторить или убрать?";
+        return true;
     }
 
     Turn retry() {

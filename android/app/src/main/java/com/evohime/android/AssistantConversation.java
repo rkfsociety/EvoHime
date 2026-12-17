@@ -16,14 +16,33 @@ final class AssistantConversation {
     static void observe(Runnable listener) { observer = listener; }
     static void removeObserver(Runnable listener) { if (observer == listener) observer = null; }
     private static void notifyObserver() { if (observer != null) observer.run(); }
-    static void resetDisplay() { STATE.reset(); notifyObserver(); }
+    private static SharedPreferences pending(Context context) {
+        return context.getApplicationContext().getSharedPreferences("assistant_pending", Context.MODE_PRIVATE);
+    }
+
+    // One bounded pending intent, no response cache, credentials or grants.
+    // The Rust journal remains authoritative for accepted turns and answers.
+    static void restore(Context context) {
+        SharedPreferences store = pending(context);
+        if (STATE.restore(store.getString("turn", ""), store.getString("prompt", ""))) notifyObserver();
+    }
+
+    static boolean resetDisplay(Context context) {
+        if (STATE.busy()) return false;
+        if (!pending(context).edit().clear().commit()) return false;
+        STATE.reset();
+        notifyObserver();
+        return true;
+    }
 
     static void submit(Context context, String prompt) {
+        restore(context);
         AssistantTurnState.Turn turn = STATE.begin(prompt);
         if (turn != null) dispatch(context, turn);
     }
 
     static void retry(Context context) {
+        restore(context);
         AssistantTurnState.Turn turn = STATE.retry();
         if (turn != null) dispatch(context, turn);
     }
@@ -31,6 +50,10 @@ final class AssistantConversation {
     private static void dispatch(Context context, AssistantTurnState.Turn turn) {
         notifyObserver();
         Context app = context.getApplicationContext();
+        if (!pending(app).edit().putString("turn", turn.id).putString("prompt", turn.prompt).commit()) {
+            finish(turn, null, "", "Не удалось сохранить запрос. Повторите попытку.");
+            return;
+        }
         // Activity.getPreferences() uses its simple class name; the session
         // service runs in that same process, so current settings remain coherent.
         SharedPreferences prefs = app.getSharedPreferences("MainActivity", Context.MODE_PRIVATE);
@@ -86,7 +109,11 @@ final class AssistantConversation {
                     // Provider diagnostics remain in Core; don't expose credentials or raw errors.
                 }
                 final String answer = reply, spoken = speech, failure = error;
-                MAIN.post(() -> finish(turn, answer, spoken, failure));
+                MAIN.post(() -> {
+                    // A replay of this same turn after a crash returns the durable answer.
+                    if (answer != null) pending(app).edit().clear().commit();
+                    finish(turn, answer, spoken, failure);
+                });
             });
         } catch (RuntimeException | LinkageError ignored) {
             finish(turn, null, "", "Не удалось запустить помощника. Повторите запрос.");
@@ -96,8 +123,10 @@ final class AssistantConversation {
     private static String progressLabel(String kind) {
         switch (kind) {
             case "accepted": return "Запрос принят";
-            case "provider_request": case "model_request": return "Ева думает…";
-            case "tool_started": case "tool": case "tool_call": return "Ева выполняет действие…";
+            case "model": case "provider_request": case "model_request": return "Ева думает…";
+            case "tool_start": case "tool_started": case "tool": case "tool_call": return "Ева выполняет действие…";
+            case "tool_ok": return "Действие выполнено…";
+            case "tool_error": return "Проверяю результат действия…";
             case "saving": return "Сохраняю ответ…";
             default: return null;
         }

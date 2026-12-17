@@ -29,6 +29,26 @@ public final class AssistantTurnStateTest {
         assertEquals("", state.prompt());
     }
 
+    @Test public void interruptedTurnRequiresExplicitRetryOrDiscard() {
+        AssistantTurnState state = new AssistantTurnState();
+        String id = "4cfd721e-c3ed-4e6f-a6e9-36982f606aca";
+        assertFalse(state.restore("bad", "Вопрос"));
+        assertTrue(state.restore(id, "Вопрос"));
+        assertTrue(state.failed());
+        assertFalse(state.busy());
+        assertNull(state.begin("Другой вопрос"));
+        assertFalse(state.restore(id, "Другой текст"));
+        AssistantTurnState.Turn turn = state.retry();
+        assertEquals(id, turn.id);
+        assertEquals("Вопрос", turn.prompt);
+        state.reset();
+        assertTrue(state.busy());
+        assertTrue(state.finish(turn, null, "", "Ошибка"));
+        state.reset();
+        assertFalse(state.failed());
+        assertNotNull(state.begin("Новый вопрос"));
+    }
+
     @Test public void speechChunksPreserveTextAndUnicode() {
         String text = "Привет мир 😀 ещё текст";
         java.util.List<String> chunks = AssistantPrompt.speechChunks(text, 8);
