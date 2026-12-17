@@ -10,6 +10,7 @@ pub mod cross_modal_ui_grounding;
 pub mod ide_companion_bridge;
 pub mod mobile_device_automation_runtime;
 pub mod native_computer_use_runtime;
+mod toggle_contract;
 mod window_target;
 mod windows_observation;
 mod windows_uia;
@@ -63,6 +64,13 @@ impl ServiceHandler for ComputerUseService {
                     supports_streaming: false,
                 },
                 ServiceCapabilityDescriptor {
+                    name: "computer_use.execute_toggle".to_owned(),
+                    description: "Executes a signed one-shot background UIA toggle.".to_owned(),
+                    input_schema: toggle_contract::schema(),
+                    required_permissions: vec!["computer_use.execute".to_owned()],
+                    supports_streaming: false,
+                },
+                ServiceCapabilityDescriptor {
                     name: "computer_use.ide_bridge".to_owned(),
                     description: "Sends a bounded command to an attached IDE companion.".to_owned(),
                     input_schema: serde_json::json!({
@@ -98,7 +106,7 @@ impl ServiceHandler for ComputerUseService {
         &self,
         capability: &str,
         payload: serde_json::Value,
-        _caller_session_id: Option<&str>,
+        caller_session_id: Option<&str>,
     ) -> Result<serde_json::Value, ServiceContractError> {
         match capability {
             "computer_use.screen_info" => {
@@ -111,7 +119,20 @@ impl ServiceHandler for ComputerUseService {
             }
             "computer_use.observe_window" => {
                 let target = window_target::WindowTarget::parse(payload)?;
-                windows_uia::observe(&target)
+                let session = if toggle_contract::channel_secret().is_some() {
+                    toggle_contract::valid_session(caller_session_id)
+                } else {
+                    None
+                };
+                windows_uia::observe(&target, session)
+            }
+            "computer_use.execute_toggle" => {
+                let request = toggle_contract::ToggleRequest::parse(payload)?;
+                toggle_contract::authorize(&request, caller_session_id)?;
+                let session = caller_session_id.ok_or_else(|| {
+                    ServiceContractError::permission_denied("missing Core session")
+                })?;
+                windows_uia::execute_toggle(&request, session)
             }
             "computer_use.mobile_status" => Ok(serde_json::json!({ "devices": [] })),
             "computer_use.ide_bridge" => {
@@ -168,6 +189,25 @@ mod tests {
             }
             other => panic!("unexpected response: {other:?}"),
         }
+    }
+
+    #[test]
+    fn toggle_without_core_session_is_denied_before_native_dispatch() {
+        let svc = ComputerUseService::new();
+        let error = svc
+            .invoke(
+                "computer_use.execute_toggle",
+                serde_json::json!({
+                    "observation": "a".repeat(64), "node": 0, "before": false,
+                    "desired": true, "approval_id": "approval-1", "proof": "0".repeat(64)
+                }),
+                None,
+            )
+            .expect_err("missing authenticated Core session");
+        assert_eq!(
+            error.code,
+            evohime_service_contract::ServiceErrorCode::PermissionDenied
+        );
     }
 
     #[test]

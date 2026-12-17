@@ -42,9 +42,14 @@ impl WindowTarget {
             || target.process_start_filetime.len() > 20
             || target.bounds.left >= target.bounds.right
             || target.bounds.top >= target.bounds.bottom
-            || target.title.as_ref().is_some_and(|title| title.len() > 1024)
+            || target
+                .title
+                .as_ref()
+                .is_some_and(|title| title.len() > 1024)
         {
-            return Err(ServiceContractError::invalid_input("invalid window candidate"));
+            return Err(ServiceContractError::invalid_input(
+                "invalid window candidate",
+            ));
         }
         Ok(target)
     }
@@ -117,7 +122,10 @@ mod tests {
             ("process_start_filetime", json!("123457")),
             ("hwnd", json!("a2")),
             ("dpi", json!(96)),
-            ("bounds", json!({"left": 0, "top": 0, "right": 100, "bottom": 80})),
+            (
+                "bounds",
+                json!({"left": 0, "top": 0, "right": 100, "bottom": 80}),
+            ),
         ] {
             let mut stale = original.clone();
             stale[field] = changed;

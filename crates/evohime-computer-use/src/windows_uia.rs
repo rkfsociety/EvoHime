@@ -1,24 +1,39 @@
-//! Bounded Windows UI Automation observations. No input is dispatched here.
+//! Bounded Windows UI Automation observations and signed background toggles.
 
+use crate::toggle_contract::ToggleRequest;
 use crate::window_target::WindowTarget;
 use evohime_service_contract::ServiceContractError;
 use serde_json::Value;
 
 #[cfg(not(windows))]
-pub(crate) fn observe(_target: &WindowTarget) -> Result<Value, ServiceContractError> {
+pub(crate) fn observe(
+    _target: &WindowTarget,
+    _session: Option<&str>,
+) -> Result<Value, ServiceContractError> {
+    Err(ServiceContractError::unavailable(
+        "UI Automation requires Windows",
+    ))
+}
+
+#[cfg(not(windows))]
+pub(crate) fn execute_toggle(
+    _request: &ToggleRequest,
+    _session: &str,
+) -> Result<Value, ServiceContractError> {
     Err(ServiceContractError::unavailable(
         "UI Automation requires Windows",
     ))
 }
 
 #[cfg(windows)]
-pub(crate) use platform::observe;
+pub(crate) use platform::{execute_toggle, observe};
 
 #[cfg(windows)]
 mod platform {
     use super::*;
     use crate::windows_observation::revalidate_target;
     use serde_json::json;
+    use std::cell::RefCell;
     use std::time::{Duration, Instant};
     use windows::Win32::Foundation::HWND;
     use windows::Win32::System::Com::{
@@ -26,14 +41,207 @@ mod platform {
         COINIT_MULTITHREADED,
     };
     use windows::Win32::UI::Accessibility::{
-        CUIAutomation8, IUIAutomation2, IUIAutomationElement, IUIAutomationTreeWalker,
+        CUIAutomation8, IUIAutomation2, IUIAutomationElement, IUIAutomationTogglePattern,
+        IUIAutomationTreeWalker, UIA_TogglePatternId,
     };
+    use windows_sys::Win32::Foundation::POINT;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetForegroundWindow};
 
     const MAX_NODES: usize = 96;
     const MAX_DEPTH: usize = 10;
     const MAX_LABEL: usize = 160;
     const TRANSACTION_TIMEOUT_MS: u32 = 500;
     const OBSERVATION_BUDGET: Duration = Duration::from_secs(3);
+    const ACTION_TTL: Duration = Duration::from_secs(30);
+
+    // COM references are apartment-affine; stdio requests run serially.
+    thread_local! {
+        static LIVE: RefCell<Option<LiveObservation>> = const { RefCell::new(None) };
+    }
+
+    struct LiveToggle {
+        index: usize,
+        element: IUIAutomationElement,
+        before: bool,
+    }
+
+    struct LiveObservation {
+        token: String,
+        session: String,
+        deadline: Instant,
+        target: WindowTarget,
+        toggles: Vec<LiveToggle>,
+        root: IUIAutomationElement,
+        automation: IUIAutomation2,
+        // Drop the COM interfaces before releasing the apartment.
+        _apartment: ComApartment,
+    }
+
+    fn eligible_toggle(
+        element: &IUIAutomationElement,
+        pid: i32,
+    ) -> Option<IUIAutomationTogglePattern> {
+        if unsafe { element.CurrentProcessId() }.ok() != Some(pid)
+            || !matches!(unsafe { element.CurrentIsPassword() }, Ok(flag) if !flag.as_bool())
+            || !matches!(unsafe { element.CurrentIsEnabled() }, Ok(flag) if flag.as_bool())
+            || !matches!(unsafe { element.CurrentIsOffscreen() }, Ok(flag) if !flag.as_bool())
+        {
+            return None;
+        }
+        let kind = unsafe { element.CurrentControlType() }.ok()?.0;
+        if !matches!(kind, 50000 | 50002) {
+            return None;
+        }
+        unsafe { element.GetCurrentPatternAs(UIA_TogglePatternId) }.ok()
+    }
+
+    fn toggle_state(pattern: &IUIAutomationTogglePattern) -> Option<bool> {
+        match unsafe { pattern.CurrentToggleState() }.ok()?.0 {
+            0 => Some(false),
+            1 => Some(true),
+            _ => None,
+        }
+    }
+
+    fn stale() -> ServiceContractError {
+        ServiceContractError::invalid_input("stale or ineligible UI Automation action")
+    }
+
+    fn same_element(
+        automation: &IUIAutomation2,
+        left: &IUIAutomationElement,
+        right: &IUIAutomationElement,
+    ) -> bool {
+        matches!(
+            unsafe { automation.CompareElements(left, right) },
+            Ok(equal) if equal.as_bool()
+        )
+    }
+
+    fn same_root(live: &LiveObservation) -> bool {
+        if revalidate_target(&live.target).is_err() {
+            return false;
+        }
+        let hwnd = HWND(live.target.handle() as *mut std::ffi::c_void);
+        let Ok(current) = (unsafe { live.automation.ElementFromHandle(hwnd) }) else {
+            return false;
+        };
+        same_element(&live.automation, &live.root, &current)
+    }
+
+    fn inside_root(live: &LiveObservation, element: &IUIAutomationElement) -> bool {
+        let Ok(walker) = (unsafe { live.automation.ControlViewWalker() }) else {
+            return false;
+        };
+        let Ok(pid) = i32::try_from(live.target.pid) else {
+            return false;
+        };
+        let mut current = element.clone();
+        for _ in 0..=MAX_DEPTH {
+            if unsafe { current.CurrentProcessId() }.ok() != Some(pid) {
+                return false;
+            }
+            if same_element(&live.automation, &live.root, &current) {
+                return true;
+            }
+            let Ok(parent) = (unsafe { walker.GetParentElement(&current) }) else {
+                return false;
+            };
+            current = parent;
+        }
+        false
+    }
+
+    struct FocusState {
+        foreground: usize,
+        cursor: (i32, i32),
+        element: IUIAutomationElement,
+    }
+
+    fn focus_state(automation: &IUIAutomation2) -> Option<FocusState> {
+        let foreground = unsafe { GetForegroundWindow() };
+        let mut cursor = POINT::default();
+        if foreground.is_null() || unsafe { GetCursorPos(&mut cursor) } == 0 {
+            return None;
+        }
+        Some(FocusState {
+            foreground: foreground as usize,
+            cursor: (cursor.x, cursor.y),
+            element: unsafe { automation.GetFocusedElement() }.ok()?,
+        })
+    }
+
+    fn outcome(status: &str, observed: Option<bool>) -> Value {
+        json!({
+            "status": status,
+            "confirmed": status == "confirmed",
+            "observed_state": observed,
+            "retry_allowed": false,
+            "delivery_mode": "background_uia"
+        })
+    }
+
+    pub(crate) fn execute_toggle(
+        request: &ToggleRequest,
+        session: &str,
+    ) -> Result<Value, ServiceContractError> {
+        let live = LIVE.with(|slot| {
+            crate::toggle_contract::take_matching(&mut slot.borrow_mut(), |entry| {
+                entry.token == request.observation && entry.session == session
+            })
+        });
+        let live = live.ok_or_else(stale)?;
+        // Consume before any native operation, including refusals.
+        if Instant::now() >= live.deadline || !same_root(&live) {
+            return Err(stale());
+        }
+        let entry = live
+            .toggles
+            .iter()
+            .find(|entry| entry.index == request.node && entry.before == request.before)
+            .ok_or_else(stale)?;
+        let pid = i32::try_from(live.target.pid).map_err(|_| stale())?;
+        if !inside_root(&live, &entry.element) {
+            return Err(stale());
+        }
+        let pattern = eligible_toggle(&entry.element, pid).ok_or_else(stale)?;
+        let before_focus = focus_state(&live.automation).ok_or_else(stale)?;
+        if toggle_state(&pattern) != Some(request.before)
+            || !same_root(&live)
+            || Instant::now() >= live.deadline
+        {
+            return Err(stale());
+        }
+
+        // Exactly one native call. No global input or automatic retry.
+        if unsafe { pattern.Toggle() }.is_err() {
+            return Ok(outcome("unknown_outcome", None));
+        }
+        if !same_root(&live) || !inside_root(&live, &entry.element) {
+            return Ok(outcome("unknown_outcome", None));
+        }
+        let Some(after_focus) = focus_state(&live.automation) else {
+            return Ok(outcome("unknown_outcome", None));
+        };
+        if before_focus.foreground != after_focus.foreground
+            || before_focus.cursor != after_focus.cursor
+            || !same_element(
+                &live.automation,
+                &before_focus.element,
+                &after_focus.element,
+            )
+        {
+            return Ok(outcome("unknown_outcome", None));
+        }
+        let observed = eligible_toggle(&entry.element, pid)
+            .as_ref()
+            .and_then(toggle_state);
+        if !same_root(&live) {
+            return Ok(outcome("unknown_outcome", None));
+        }
+        let status = crate::toggle_contract::verification_status(request, observed);
+        Ok(outcome(status, observed))
+    }
 
     struct ComApartment;
 
@@ -58,6 +266,7 @@ mod platform {
 
     struct Snapshot {
         nodes: Vec<Value>,
+        toggles: Vec<LiveToggle>,
         visited: usize,
         truncated: bool,
         skipped: usize,
@@ -90,7 +299,9 @@ mod platform {
                 self.skipped += 1;
                 return;
             }
-            let control_type = unsafe { element.CurrentControlType() }.ok().map(|kind| kind.0);
+            let control_type = unsafe { element.CurrentControlType() }
+                .ok()
+                .map(|kind| kind.0);
             // Edit, Document and unknown controls may expose user content.
             let name = if control_type.is_some_and(|kind| !matches!(kind, 50004 | 50030)) {
                 unsafe { element.CurrentName() }
@@ -99,18 +310,32 @@ mod platform {
             } else {
                 None
             };
-            let enabled = unsafe { element.CurrentIsEnabled() }.ok().map(|flag| flag.as_bool());
-            let bounds = unsafe { element.CurrentBoundingRectangle() }.ok().map(|rect| {
-                json!({
-                    "left": rect.left, "top": rect.top,
-                    "right": rect.right, "bottom": rect.bottom
-                })
-            });
+            let enabled = unsafe { element.CurrentIsEnabled() }
+                .ok()
+                .map(|flag| flag.as_bool());
+            let bounds = unsafe { element.CurrentBoundingRectangle() }
+                .ok()
+                .map(|rect| {
+                    json!({
+                        "left": rect.left, "top": rect.top,
+                        "right": rect.right, "bottom": rect.bottom
+                    })
+                });
             let id = self.nodes.len();
+            let state = eligible_toggle(element, self.pid)
+                .as_ref()
+                .and_then(toggle_state);
+            if let Some(before) = state {
+                self.toggles.push(LiveToggle {
+                    index: id,
+                    element: element.clone(),
+                    before,
+                });
+            }
             self.nodes.push(json!({
                 "index": id, "parent": parent, "depth": depth,
                 "control_type": control_type, "name": name, "enabled": enabled,
-                "physical_screen_bounds": bounds
+                "physical_screen_bounds": bounds, "toggle_state": state
             }));
             if depth >= MAX_DEPTH || self.exhausted() {
                 self.truncated = true;
@@ -135,7 +360,13 @@ mod platform {
         }
     }
 
-    pub(crate) fn observe(target: &WindowTarget) -> Result<Value, ServiceContractError> {
+    pub(crate) fn observe(
+        target: &WindowTarget,
+        session: Option<&str>,
+    ) -> Result<Value, ServiceContractError> {
+        LIVE.with(|slot| {
+            let _ = slot.borrow_mut().take();
+        });
         revalidate_target(target)?;
         let pid = i32::try_from(target.pid)
             .map_err(|_| ServiceContractError::invalid_input("UI Automation process id invalid"))?;
@@ -146,10 +377,12 @@ mod platform {
             unsafe { CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER) };
         let automation = automation
             .map_err(|_| ServiceContractError::unavailable("UI Automation client unavailable"))?;
-        unsafe { automation.SetConnectionTimeout(TRANSACTION_TIMEOUT_MS) }
-            .map_err(|_| ServiceContractError::unavailable("UIA connection timeout setup failed"))?;
-        unsafe { automation.SetTransactionTimeout(TRANSACTION_TIMEOUT_MS) }
-            .map_err(|_| ServiceContractError::unavailable("UIA transaction timeout setup failed"))?;
+        unsafe { automation.SetConnectionTimeout(TRANSACTION_TIMEOUT_MS) }.map_err(|_| {
+            ServiceContractError::unavailable("UIA connection timeout setup failed")
+        })?;
+        unsafe { automation.SetTransactionTimeout(TRANSACTION_TIMEOUT_MS) }.map_err(|_| {
+            ServiceContractError::unavailable("UIA transaction timeout setup failed")
+        })?;
         unsafe { automation.SetAutoSetFocus(false) }
             .map_err(|_| ServiceContractError::unavailable("UIA focus setup failed"))?;
         let hwnd = HWND(target.handle() as *mut std::ffi::c_void);
@@ -166,6 +399,7 @@ mod platform {
             .map_err(|_| ServiceContractError::unavailable("UI Automation walker unavailable"))?;
         let mut snapshot = Snapshot {
             nodes: Vec::new(),
+            toggles: Vec::new(),
             visited: 0,
             truncated: false,
             skipped: 0,
@@ -185,10 +419,37 @@ mod platform {
                 "UI Automation observation unavailable or stale",
             ));
         }
+        let token = if let Some(session) = session {
+            if snapshot.toggles.is_empty() {
+                None
+            } else {
+                let token = evohime_service_contract::generate_handshake_nonce()?;
+                drop(current);
+                drop(walker);
+                let live = LiveObservation {
+                    token: token.clone(),
+                    session: session.to_owned(),
+                    deadline: Instant::now() + ACTION_TTL,
+                    target: target.clone(),
+                    toggles: snapshot.toggles,
+                    root,
+                    automation,
+                    _apartment,
+                };
+                LIVE.with(|slot| {
+                    *slot.borrow_mut() = Some(live);
+                });
+                Some(token)
+            }
+        } else {
+            None
+        };
         Ok(json!({
             "status": "bounded_sample",
             "window": target,
             "nodes": snapshot.nodes,
+            "observation": token,
+            "action_ttl_ms": if token.is_some() { 30_000 } else { 0 },
             "truncated": snapshot.truncated,
             "skipped": snapshot.skipped,
             "action_authority": false,

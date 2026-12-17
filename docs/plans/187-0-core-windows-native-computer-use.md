@@ -12,9 +12,16 @@ HWND внутри процесса ещё не отслеживается. Сб�
 adapter подтверждены CI коммита d721652. Добавлен отдельный read-only
 `computer_use.observe_window`: строгая проверка выбранного окна, ограниченный
 UIA control-view sample без значений полей и без перехода в другой процесс.
-Поддержка UIA требует нового Windows CI; UIA payload не подключён к durable
-agent transcript. Скриншоты, action tokens и действия не подключены.
-GUI acceptance ещё не подтверждён.
+Сборка и lint UIA прошли CI 6d23ce3, но tests gate остановился на rustfmt;
+исправления форматирования включены в следующую версию. Реализован узкий
+UIA Toggle adapter для checkbox/toggle button: удерживает исходную COM
+ссылку, одноразовое наблюдение на 30 секунд, перепроверяет окно, элемент,
+исходное состояние, foreground/focus/cursor и отдельно читает новое состояние.
+Проверка signed Core approval требует HMAC с секретом текущего дочернего
+процесса и привязкой к session/observation/node/before/desired/approval_id.
+Core ещё не формирует такую подпись после durable approval, поэтому
+агентный dispatch остаётся неподключённым. Скриншоты, ввод текста,
+универсальный click и Windows GUI acceptance ещё не готовы.
 
 ## Цель
 

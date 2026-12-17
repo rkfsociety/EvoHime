@@ -191,7 +191,9 @@ mod platform {
         let hwnd = target.handle() as HWND;
         // Candidates are only valid while the original window remains visible.
         if unsafe { IsWindowVisible(hwnd) } == 0 {
-            return Err(ServiceContractError::unavailable("selected window unavailable"));
+            return Err(ServiceContractError::unavailable(
+                "selected window unavailable",
+            ));
         }
         let current = candidate(hwnd)
             .ok_or_else(|| ServiceContractError::unavailable("selected window unavailable"))?;
