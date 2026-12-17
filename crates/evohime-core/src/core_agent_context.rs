@@ -1,6 +1,52 @@
 use super::*;
 use sha2::Digest;
 
+// One queue for both Hive routes, even when a live gateway is replaced. The
+// lock is held only for a model call, never for an agent's tool execution.
+const HIVE_MODEL_REQUEST_GAP: Duration = Duration::from_secs(5);
+static HIVE_MODEL_REQUEST_GATE: HiveModelRequestGate =
+    HiveModelRequestGate::new(HIVE_MODEL_REQUEST_GAP);
+
+struct HiveModelRequestGate {
+    next_request: tokio::sync::Mutex<Option<tokio::time::Instant>>,
+    gap: Duration,
+}
+
+impl HiveModelRequestGate {
+    const fn new(gap: Duration) -> Self {
+        Self {
+            next_request: tokio::sync::Mutex::const_new(None),
+            gap,
+        }
+    }
+
+    async fn acquire(&self) -> HiveModelRequestSlot<'_> {
+        // Tokio's mutex admits waiters in FIFO order. Keep the lock during
+        // the cooldown so later callers cannot overtake the next waiter.
+        let next_request = self.next_request.lock().await;
+        if let Some(deadline) = *next_request {
+            tokio::time::sleep_until(deadline).await;
+        }
+        HiveModelRequestSlot {
+            next_request,
+            gap: self.gap,
+        }
+    }
+}
+
+struct HiveModelRequestSlot<'a> {
+    next_request: tokio::sync::MutexGuard<'a, Option<tokio::time::Instant>>,
+    gap: Duration,
+}
+
+impl Drop for HiveModelRequestSlot<'_> {
+    fn drop(&mut self) {
+        // Release on success, error, timeout or cancellation. A cancelled
+        // waiter never receives a slot and does not reset the cooldown.
+        *self.next_request = Some(tokio::time::Instant::now() + self.gap);
+    }
+}
+
 fn provider_error_code(error: &ProviderError) -> &'static str {
     error.failure_code()
 }
@@ -1656,6 +1702,22 @@ impl ToolAgent {
                 }),
                 _ => None,
             };
+            // Admission and the inter-request pause must not consume the
+            // per-call model timeout. Queen and children share this gate.
+            let model_slot = if is_hive_route {
+                let queued_at = tokio::time::Instant::now();
+                let slot = HIVE_MODEL_REQUEST_GATE.acquire().await;
+                write_model_trace(
+                    "hive.model_queue.admitted",
+                    serde_json::json!({
+                        "task_id": task_id,
+                        "wait_ms": queued_at.elapsed().as_millis(),
+                    }),
+                );
+                Some(slot)
+            } else {
+                None
+            };
             let model_request = gateway.chat_with_tools_with_policy_and_route_hook_options(
                 RoutingMode::Balanced,
                 &routing_request,
@@ -1686,6 +1748,7 @@ impl ToolAgent {
                         config.model_timeout_secs
                     ))),
                 };
+            drop(model_slot);
 
             match result {
                 Err(error) => {
@@ -1831,6 +1894,43 @@ where
 
 fn model_timeout_duration(timeout_secs: u64) -> Option<Duration> {
     (timeout_secs > 0).then(|| Duration::from_secs(timeout_secs))
+}
+
+#[cfg(test)]
+mod hive_model_request_gate_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn serializes_calls_and_waits_after_release() {
+        let gap = Duration::from_millis(30);
+        let gate = HiveModelRequestGate::new(gap);
+        let first = gate.acquire().await;
+        assert!(
+            tokio::time::timeout(Duration::from_millis(10), gate.acquire())
+                .await
+                .is_err()
+        );
+        let released = tokio::time::Instant::now();
+        drop(first);
+        let second = gate.acquire().await;
+        assert!(released.elapsed() >= gap);
+        drop(second);
+    }
+
+    #[tokio::test]
+    async fn cancelled_waiter_does_not_block_following_calls() {
+        let gate = HiveModelRequestGate::new(Duration::from_millis(30));
+        drop(gate.acquire().await);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(1), gate.acquire())
+                .await
+                .is_err()
+        );
+        let next = tokio::time::timeout(Duration::from_secs(2), gate.acquire())
+            .await
+            .expect("queue remains usable");
+        drop(next);
+    }
 }
 
 #[cfg(test)]
