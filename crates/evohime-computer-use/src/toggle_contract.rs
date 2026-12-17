@@ -147,6 +147,16 @@ mod tests {
     }
 
     #[test]
+    fn signed_binding_matches_independent_hmac_vector() {
+        let mut data = payload();
+        // HMAC-SHA256 with the UTF-8 bytes of 64 ASCII 'b' characters,
+        // over the compact JSON array defined by the v1 toggle protocol.
+        data["proof"] = json!("060816b1a847c2c28fa495423aa0173c6e9bc7218db07f5a7624892c17d9652c");
+        let request = ToggleRequest::parse(data).expect("valid");
+        assert!(request.verify("session-1", &"b".repeat(64)).is_ok());
+    }
+
+    #[test]
     fn exact_action_and_session_are_signed() {
         let secret = "b".repeat(64);
         let mut data = payload();

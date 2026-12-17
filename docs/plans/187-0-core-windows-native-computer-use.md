@@ -13,10 +13,13 @@ adapter подтверждены CI коммита d721652. Добавлен о�
 `computer_use.observe_window`: строгая проверка выбранного окна, ограниченный
 UIA control-view sample без значений полей и без перехода в другой процесс.
 Сборка и lint UIA прошли CI 6d23ce3, но tests gate остановился на rustfmt;
-исправления форматирования включены в следующую версию. Реализован узкий
+исправление подтверждено успешным CI 533d90c. Реализован узкий
 UIA Toggle adapter для checkbox/toggle button: удерживает исходную COM
 ссылку, одноразовое наблюдение на 30 секунд, перепроверяет окно, элемент,
 исходное состояние, foreground/focus/cursor и отдельно читает новое состояние.
+Повторная проверка ancestry, password boundary и focus выполняется также
+перед dispatch и после readback; GUI acceptance ещё требуется. Добавлен
+независимый known-answer HMAC-тест протокола.
 Проверка signed Core approval требует HMAC с секретом текущего дочернего
 процесса и привязкой к session/observation/node/before/desired/approval_id.
 Core ещё не формирует такую подпись после durable approval, поэтому

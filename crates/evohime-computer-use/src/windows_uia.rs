@@ -138,7 +138,9 @@ mod platform {
         };
         let mut current = element.clone();
         for _ in 0..=MAX_DEPTH {
-            if unsafe { current.CurrentProcessId() }.ok() != Some(pid) {
+            if unsafe { current.CurrentProcessId() }.ok() != Some(pid)
+                || !matches!(unsafe { current.CurrentIsPassword() }, Ok(flag) if !flag.as_bool())
+            {
                 return false;
             }
             if same_element(&live.automation, &live.root, &current) {
@@ -169,6 +171,15 @@ mod platform {
             cursor: (cursor.x, cursor.y),
             element: unsafe { automation.GetFocusedElement() }.ok()?,
         })
+    }
+
+    fn focus_unchanged(automation: &IUIAutomation2, before: &FocusState) -> bool {
+        let Some(after) = focus_state(automation) else {
+            return false;
+        };
+        before.foreground == after.foreground
+            && before.cursor == after.cursor
+            && same_element(automation, &before.element, &after.element)
     }
 
     fn outcome(status: &str, observed: Option<bool>) -> Value {
@@ -207,7 +218,9 @@ mod platform {
         let pattern = eligible_toggle(&entry.element, pid).ok_or_else(stale)?;
         let before_focus = focus_state(&live.automation).ok_or_else(stale)?;
         if toggle_state(&pattern) != Some(request.before)
+            || !inside_root(&live, &entry.element)
             || !same_root(&live)
+            || !focus_unchanged(&live.automation, &before_focus)
             || Instant::now() >= live.deadline
         {
             return Err(stale());
@@ -220,23 +233,18 @@ mod platform {
         if !same_root(&live) || !inside_root(&live, &entry.element) {
             return Ok(outcome("unknown_outcome", None));
         }
-        let Some(after_focus) = focus_state(&live.automation) else {
-            return Ok(outcome("unknown_outcome", None));
-        };
-        if before_focus.foreground != after_focus.foreground
-            || before_focus.cursor != after_focus.cursor
-            || !same_element(
-                &live.automation,
-                &before_focus.element,
-                &after_focus.element,
-            )
-        {
+        if !focus_unchanged(&live.automation, &before_focus) {
             return Ok(outcome("unknown_outcome", None));
         }
         let observed = eligible_toggle(&entry.element, pid)
             .as_ref()
             .and_then(toggle_state);
-        if !same_root(&live) {
+        // Provider calls during readback can change the target or focus.
+        // Never confirm an effect on an element that has since left the window.
+        if !inside_root(&live, &entry.element)
+            || !same_root(&live)
+            || !focus_unchanged(&live.automation, &before_focus)
+        {
             return Ok(outcome("unknown_outcome", None));
         }
         let status = crate::toggle_contract::verification_status(request, observed);
