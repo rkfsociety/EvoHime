@@ -17,6 +17,11 @@ public final class AssistantProfileTest {
         assertEquals(ChatEffort.LOW,own.effort);
         assertEquals("",AssistantProfile.resolve("routmy","","auto",RouterProvider.UNOROUTER,"global:free",ChatEffort.HIGH).model);
     }
+    @Test public void fastModeOnlyDisablesDeveloperUtilities(){
+        assertFalse(AssistantProfile.useDeveloperTools(true));
+        assertTrue(AssistantProfile.useDeveloperTools(false));
+        assertNotEquals(AssistantProfile.QUICK,AssistantProfile.PUBLIC_SEARCH);
+    }
     @Test public void recognitionLanguageIsBounded(){
         assertTrue(AssistantProfile.validLanguage(""));
         assertTrue(AssistantProfile.validLanguage("ru-RU"));

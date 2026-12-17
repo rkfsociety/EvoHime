@@ -457,10 +457,15 @@ public final class MainActivity extends Activity {
         language.setSelection(java.util.Arrays.asList(tags).indexOf(AssistantProfile.recognitionLanguage(this)));
         panel.addView(language);
         Switch quick=new Switch(this);
-        quick.setText("Быстрые ответы без инструментов");
+        quick.setText("Быстрые ответы без инструментов разработчика");
         quick.setTextColor(0xffdbeafe);
         quick.setChecked(prefs.getBoolean(AssistantProfile.QUICK,false));panel.addView(quick);
-        panel.addView(label("Модель отвечает без поиска в интернете и вызовов инструментов. Локальные команды телефона и контекст разговора сохраняются.",12,0xffa9b9cd));
+        panel.addView(label("Обычные ответы не используют инструменты разработчика. Поиск в интернете настраивается отдельно.",12,0xffa9b9cd));
+        Switch publicSearch=new Switch(this);
+        publicSearch.setText("Поиск в интернете");
+        publicSearch.setTextColor(0xffdbeafe);
+        publicSearch.setChecked(prefs.getBoolean(AssistantProfile.PUBLIC_SEARCH,true));panel.addView(publicSearch);
+        panel.addView(label("Ева может искать актуальные сведения и читать публичные источники, в том числе в быстром режиме.",12,0xffa9b9cd));
         Button save=action("Сохранить настройки помощника");stylePrimaryButton(save);panel.addView(save);
         save.setOnClickListener(view->{
             int pos=routePicker.getSelectedItemPosition(),lang=language.getSelectedItemPosition(),level=effort.getSelectedItemPosition();
@@ -468,7 +473,8 @@ public final class MainActivity extends Activity {
             String id=model.getText().toString().trim();
             if(pos>0&&(id.isEmpty()||id.matches(".*\\s+.*"))){model.setError("Выберите или введите ID модели");return;}
             android.content.SharedPreferences.Editor edit=prefs.edit().putString(AssistantProfile.LANGUAGE,tags[lang])
-                .putBoolean(AssistantProfile.QUICK,quick.isChecked());
+                .putBoolean(AssistantProfile.QUICK,quick.isChecked())
+                .putBoolean(AssistantProfile.PUBLIC_SEARCH,publicSearch.isChecked());
             if(pos==0)edit.remove(AssistantProfile.PROVIDER).remove(AssistantProfile.MODEL).remove(AssistantProfile.EFFORT);
             else edit.putString(AssistantProfile.PROVIDER,RouterProvider.values()[pos-1].id)
                 .putString(AssistantProfile.MODEL,id).putString(AssistantProfile.EFFORT,ChatEffort.values()[level].id);

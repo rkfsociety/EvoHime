@@ -6,7 +6,8 @@ import android.content.SharedPreferences;
 /** Optional independent inference profile; credentials remain in ProviderSecret. */
 final class AssistantProfile {
     static final String PROVIDER="assistant_provider", MODEL="assistant_model",
-        EFFORT="assistant_effort", LANGUAGE="assistant_language", QUICK="assistant_quick_answer";
+        EFFORT="assistant_effort", LANGUAGE="assistant_language", QUICK="assistant_quick_answer",
+        PUBLIC_SEARCH="assistant_public_search";
     final RouterProvider provider;
     final String model;
     final ChatEffort effort;
@@ -35,6 +36,9 @@ final class AssistantProfile {
         return resolve(p.getString(PROVIDER,""),p.getString(MODEL,""),p.getString(EFFORT,"auto"),
             global,p.getString(global.modelPref(),""),ChatEffort.fromId(p.getString("chat_reasoning_effort","auto")));
     }
+
+    /** Fast mode disables developer utilities, not independently authorized public search. */
+    static boolean useDeveloperTools(boolean quick){return !quick;}
 
     static String recognitionLanguage(Context context){
         String tag=preferences(context).getString(LANGUAGE,"");

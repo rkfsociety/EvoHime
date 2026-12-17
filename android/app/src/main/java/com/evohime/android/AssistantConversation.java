@@ -67,7 +67,8 @@ final class AssistantConversation {
         String model = profile.model;
         String effort = profile.effort.id;
         boolean memory = prefs.getBoolean("automatic_memory_enabled", true);
-        boolean tools = !prefs.getBoolean(AssistantProfile.QUICK, false);
+        boolean tools = AssistantProfile.useDeveloperTools(prefs.getBoolean(AssistantProfile.QUICK, false));
+        boolean network = prefs.getBoolean(AssistantProfile.PUBLIC_SEARCH, true);
         if (model.trim().isEmpty() || !ProviderSecret.isSaved(app, provider)) {
             finish(turn, null, "", "Настройте модель и API-ключ в Еве, затем повторите запрос.");
             return;
@@ -90,9 +91,9 @@ final class AssistantConversation {
                             // account, project binding, or automatic publication grant.
                             String result = NativeBridge.chat(key, model, prompt,
                                 app.getFilesDir().getAbsolutePath(), turn.id, AssistantPrompt.CHAT_ID,
-                                "local", provider.id, effort, memory, tools, tools, "", "", false,
+                                "local", provider.id, effort, memory, tools, network, "", "", false,
                                 (kind, detail) -> {
-                                    String label = progressLabel(kind);
+                                    String label = progressLabel(kind, detail);
                                     if (label != null) MAIN.post(() -> {
                                         if (STATE.progress(turn, label)) notifyObserver();
                                     });
@@ -127,7 +128,11 @@ final class AssistantConversation {
         }
     }
 
-    private static String progressLabel(String kind) {
+    static String progressLabel(String kind, String detail) {
+        if ("tool_start".equals(kind) || "tool_started".equals(kind) || "tool".equals(kind) || "tool_call".equals(kind)) {
+            if ("web_search".equals(detail)) return "Ева ищет в интернете…";
+            if ("web_open".equals(detail)) return "Ева читает источник…";
+        }
         switch (kind) {
             case "accepted": return "Запрос принят";
             case "model": case "provider_request": case "model_request": return "Ева думает…";
