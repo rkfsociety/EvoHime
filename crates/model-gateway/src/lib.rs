@@ -854,7 +854,7 @@ impl ModelGateway {
         let mut route_profiles = HashMap::new();
         let mut route_rate_limits = HashMap::new();
         for (name, route_config) in &config.routes {
-            routes.insert(name.clone(), build_provider(route_config)?);
+            routes.insert(name.clone(), build_provider(name, route_config)?);
             route_profiles.insert(name.clone(), route_config.provider_profile_id);
             if !route_config.model_rate_limits.is_empty() {
                 route_rate_limits.insert(name.clone(), route_config.model_rate_limits.clone());
@@ -2085,14 +2085,28 @@ pub fn mock_gateway(chunks: Vec<String>) -> ModelGateway {
     ModelGateway::from_provider(Arc::new(MockProvider::new("mock-model", chunks)))
 }
 
-fn build_provider(route: &ModelRouteConfig) -> Result<Arc<dyn ModelProvider>, ProviderError> {
+/// Minimum post-completion interval for free LiteRouter calls on Hive routes.
+pub const HIVE_LITEROUTER_FREE_REQUEST_GAP: Duration = Duration::from_millis(7_500);
+
+fn build_provider(
+    name: &str,
+    route: &ModelRouteConfig,
+) -> Result<Arc<dyn ModelProvider>, ProviderError> {
     match route.provider {
-        ProviderKind::LiteRouter => Ok(Arc::new(LiteRouterProvider::with_pacing_and_model_limits(
-            route.literouter.clone(),
-            RetryPolicy::from_env(),
-            route.request_pacing,
-            route.model_rate_limits.clone(),
-        )?)),
+        ProviderKind::LiteRouter => {
+            let provider = LiteRouterProvider::with_pacing_and_model_limits(
+                route.literouter.clone(),
+                RetryPolicy::from_env(),
+                route.request_pacing,
+                route.model_rate_limits.clone(),
+            )?;
+            let provider = if matches!(name, "hive" | "hive_fallback") {
+                provider.with_hive_free_retry_gap(HIVE_LITEROUTER_FREE_REQUEST_GAP)
+            } else {
+                provider
+            };
+            Ok(Arc::new(provider))
+        }
         ProviderKind::OpenAICompatible => Ok(Arc::new(
             OpenAICompatibleProvider::with_pacing_and_model_limits(
                 route.literouter.clone(),

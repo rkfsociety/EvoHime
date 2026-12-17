@@ -53,6 +53,7 @@ pub struct LiteRouterProvider {
     request_gate: Arc<Mutex<RequestGate>>,
     pacing: RequestPacingConfig,
     model_rate_limits: HashMap<String, ModelRateLimitConfig>,
+    hive_free_retry_gap: Option<Duration>,
 }
 
 impl LiteRouterProvider {
@@ -153,7 +154,20 @@ impl LiteRouterProvider {
             request_gate: Arc::new(Mutex::new(RequestGate::default())),
             pacing: pacing.normalized(),
             model_rate_limits,
+            hive_free_retry_gap: None,
         })
+    }
+
+    /// Keeps retries within one Hive model call from bypassing the Core cooldown.
+    pub(crate) fn with_hive_free_retry_gap(mut self, gap: Duration) -> Self {
+        self.hive_free_retry_gap = Some(gap);
+        self
+    }
+
+    fn hive_retry_deadline(&self, model: &str) -> Option<tokio::time::Instant> {
+        self.hive_free_retry_gap
+            .filter(|_| crate::config::is_free_tier_model(model))
+            .map(|gap| tokio::time::Instant::now() + gap)
     }
 
     /// Returns the provider configuration held by this adapter.
@@ -297,8 +311,12 @@ impl LiteRouterProvider {
 
         let mut attempt: u32 = 0;
         let mut stripped_reasoning_param = false;
+        let mut retry_not_before = None;
         loop {
             crate::rate_limit_signal::wait_for_any_request_cooldown().await;
+            if let Some(deadline) = retry_not_before.take() {
+                tokio::time::sleep_until(deadline).await;
+            }
             // Count every provider attempt, including retries, against the
             // free-tier budget and spread requests across the hour.
             self.wait_for_request_slot(&current_model).await;
@@ -332,6 +350,8 @@ impl LiteRouterProvider {
                     let status = response.status();
                     let retry_after = parse_retry_after_seconds(response.headers());
                     let error_body = read_bounded_provider_error_body(response).await;
+                    // This also covers compatibility retries and ranked free-model fallback.
+                    retry_not_before = self.hive_retry_deadline(&current_model);
                     let mut diagnostics = error_body.diagnostics;
                     diagnostics.provider_attempts = attempt.saturating_add(1);
                     let text = error_body.text;
@@ -485,6 +505,7 @@ impl LiteRouterProvider {
                     ));
                 }
                 Err(error) => {
+                    retry_not_before = self.hive_retry_deadline(&current_model);
                     if attempt < max_retries {
                         let delay = compute_backoff(attempt, &self.retry, None);
                         tokio::time::sleep(delay).await;
@@ -760,6 +781,7 @@ impl ModelProvider for LiteRouterProvider {
             model_rate_limits: self.model_rate_limits.clone(),
             request_gate: Arc::clone(&self.request_gate),
             pacing: self.pacing,
+            hive_free_retry_gap: self.hive_free_retry_gap,
         };
         let request_messages = messages.to_vec();
         let model = model.to_string();
@@ -824,6 +846,7 @@ impl ModelProvider for LiteRouterProvider {
             model_rate_limits: self.model_rate_limits.clone(),
             request_gate: Arc::clone(&self.request_gate),
             pacing: self.pacing,
+            hive_free_retry_gap: self.hive_free_retry_gap,
         };
         let model = self.resolve_initial_model(None);
         let request_messages = messages.to_vec();
@@ -889,6 +912,7 @@ impl ModelProvider for LiteRouterProvider {
             model_rate_limits: self.model_rate_limits.clone(),
             request_gate: Arc::clone(&self.request_gate),
             pacing: self.pacing,
+            hive_free_retry_gap: self.hive_free_retry_gap,
         };
         let model = self.resolve_initial_model(model);
         let request_messages = messages.to_vec();
@@ -929,6 +953,7 @@ impl ModelProvider for LiteRouterProvider {
             model_rate_limits: self.model_rate_limits.clone(),
             request_gate: Arc::clone(&self.request_gate),
             pacing: self.pacing,
+            hive_free_retry_gap: self.hive_free_retry_gap,
         };
         let model = self.resolve_initial_model(model);
         let request_messages = messages.to_vec();
@@ -1799,6 +1824,58 @@ mod tests {
                 .expect("fallback");
             assert_eq!(result.content, "ok");
         }
+    }
+
+    #[tokio::test]
+    async fn hive_free_compatibility_retry_waits_after_error_response() {
+        use crate::providers::ChatRole;
+        use wiremock::{matchers::method, Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        let arrivals = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&arrivals);
+        let response_delay = Duration::from_millis(30);
+        let gap = Duration::from_millis(50);
+        Mock::given(method("POST"))
+            .respond_with(move |req: &wiremock::Request| {
+                recorded.lock().expect("arrivals").push(Instant::now());
+                let body = req.body_json::<Value>().expect("request");
+                if body.get("prompt_cache_key").is_some() {
+                    ResponseTemplate::new(400)
+                        .set_body_json(json!({"error":{"message":"unsupported prompt_cache_key"}}))
+                        .set_delay(response_delay)
+                } else {
+                    ResponseTemplate::new(200)
+                        .set_body_json(json!({"choices":[{"message":{"content":"ok"}}]}))
+                }
+            })
+            .expect(2)
+            .mount(&server)
+            .await;
+        let provider = LiteRouterProvider::with_pacing(
+            LiteRouterConfig {
+                api_key: "lr_test".into(),
+                base_url: server.uri(),
+                model: "gpt-4o-hive-test:free".into(),
+            },
+            RetryPolicy::none(),
+            RequestPacingConfig::disabled(),
+        )
+        .expect("provider")
+        .with_hive_free_retry_gap(gap);
+        assert!(provider.hive_retry_deadline("gpt-4o").is_none());
+        let messages = [
+            ChatMessage::text(ChatRole::System, "policy"),
+            ChatMessage::text(ChatRole::User, "hello"),
+        ];
+        let result = provider
+            .chat_with_tools(None, &messages, &[])
+            .await
+            .expect("compatibility retry");
+        assert_eq!(result.content, "ok");
+        let arrivals = arrivals.lock().expect("arrivals");
+        assert_eq!(arrivals.len(), 2);
+        assert!(arrivals[1] - arrivals[0] >= response_delay + gap);
     }
 
     #[tokio::test]

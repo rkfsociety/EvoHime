@@ -4,47 +4,92 @@ use sha2::Digest;
 // One queue for both Hive routes, even when a live gateway is replaced. The
 // lock is held only for a model call, never for an agent's tool execution.
 const HIVE_MODEL_REQUEST_GAP: Duration = Duration::from_secs(5);
-static HIVE_MODEL_REQUEST_GATE: HiveModelRequestGate =
-    HiveModelRequestGate::new(HIVE_MODEL_REQUEST_GAP);
+static HIVE_MODEL_REQUEST_GATE: HiveModelRequestGate = HiveModelRequestGate::new(
+    HIVE_MODEL_REQUEST_GAP,
+    evohime_model_gateway::HIVE_LITEROUTER_FREE_REQUEST_GAP,
+);
+
+struct HiveModelRequestDeadlines {
+    general: Option<tokio::time::Instant>,
+    literouter_free: Option<tokio::time::Instant>,
+}
+
+impl HiveModelRequestDeadlines {
+    fn deadline(&self, literouter_free: bool) -> Option<tokio::time::Instant> {
+        if literouter_free {
+            self.general.max(self.literouter_free)
+        } else {
+            self.general
+        }
+    }
+}
 
 struct HiveModelRequestGate {
-    next_request: tokio::sync::Mutex<Option<tokio::time::Instant>>,
+    next_request: tokio::sync::Mutex<HiveModelRequestDeadlines>,
     gap: Duration,
+    literouter_free_gap: Duration,
 }
 
 impl HiveModelRequestGate {
-    const fn new(gap: Duration) -> Self {
+    const fn new(gap: Duration, literouter_free_gap: Duration) -> Self {
         Self {
-            next_request: tokio::sync::Mutex::const_new(None),
+            next_request: tokio::sync::Mutex::const_new(HiveModelRequestDeadlines {
+                general: None,
+                literouter_free: None,
+            }),
             gap,
+            literouter_free_gap,
         }
     }
 
-    async fn acquire(&self) -> HiveModelRequestSlot<'_> {
+    async fn acquire(&self, literouter_free: bool) -> HiveModelRequestSlot<'_> {
         // Tokio's mutex admits waiters in FIFO order. Keep the lock during
         // the cooldown so later callers cannot overtake the next waiter.
         let next_request = self.next_request.lock().await;
-        if let Some(deadline) = *next_request {
+        if let Some(deadline) = next_request.deadline(literouter_free) {
             tokio::time::sleep_until(deadline).await;
         }
         HiveModelRequestSlot {
             next_request,
             gap: self.gap,
+            literouter_free_gap: literouter_free.then_some(self.literouter_free_gap),
         }
     }
 }
 
 struct HiveModelRequestSlot<'a> {
-    next_request: tokio::sync::MutexGuard<'a, Option<tokio::time::Instant>>,
+    next_request: tokio::sync::MutexGuard<'a, HiveModelRequestDeadlines>,
     gap: Duration,
+    literouter_free_gap: Option<Duration>,
 }
 
 impl Drop for HiveModelRequestSlot<'_> {
     fn drop(&mut self) {
         // Release on success, error, timeout or cancellation. A cancelled
         // waiter never receives a slot and does not reset the cooldown.
-        *self.next_request = Some(tokio::time::Instant::now() + self.gap);
+        let now = tokio::time::Instant::now();
+        self.next_request.general = Some(now + self.gap);
+        if let Some(gap) = self.literouter_free_gap {
+            self.next_request.literouter_free = Some(now + gap);
+        }
     }
+}
+
+fn hive_literouter_free_route(
+    gateway: &ModelGateway,
+    route: Option<&str>,
+    model: Option<&str>,
+) -> bool {
+    route.is_some_and(|route| {
+        matches!(
+            gateway.route_provider_kind(route),
+            Ok(evohime_model_gateway::providers::ProviderKind::LiteRouter)
+        ) && gateway.resolve_model_name(route, model).is_ok_and(|model| {
+            // An empty LiteRouter model resolves to the ranked free default.
+            model.trim().is_empty()
+                || evohime_model_gateway::config::is_free_tier_model(&model)
+        })
+    })
 }
 
 fn provider_error_code(error: &ProviderError) -> &'static str {
@@ -1706,7 +1751,9 @@ impl ToolAgent {
             // per-call model timeout. Queen and children share this gate.
             let model_slot = if is_hive_route {
                 let queued_at = tokio::time::Instant::now();
-                let slot = HIVE_MODEL_REQUEST_GATE.acquire().await;
+                let literouter_free =
+                    hive_literouter_free_route(gateway, effective_route_pin, selected_model);
+                let slot = HIVE_MODEL_REQUEST_GATE.acquire(literouter_free).await;
                 write_model_trace(
                     "hive.model_queue.admitted",
                     serde_json::json!({
@@ -1903,30 +1950,57 @@ mod hive_model_request_gate_tests {
     #[tokio::test]
     async fn serializes_calls_and_waits_after_release() {
         let gap = Duration::from_millis(30);
-        let gate = HiveModelRequestGate::new(gap);
-        let first = gate.acquire().await;
+        let gate = HiveModelRequestGate::new(gap, gap);
+        let first = gate.acquire(false).await;
         assert!(
-            tokio::time::timeout(Duration::from_millis(10), gate.acquire())
+            tokio::time::timeout(Duration::from_millis(10), gate.acquire(false))
                 .await
                 .is_err()
         );
         let released = tokio::time::Instant::now();
         drop(first);
-        let second = gate.acquire().await;
+        let second = gate.acquire(false).await;
         assert!(released.elapsed() >= gap);
         drop(second);
     }
 
     #[tokio::test]
+    async fn free_cooldown_is_shared_without_extending_other_routes() {
+        let gap = Duration::from_millis(10);
+        let free_gap = Duration::from_millis(60);
+        let gate = HiveModelRequestGate::new(gap, free_gap);
+        let first = gate.acquire(true).await;
+        drop(first);
+        let free_deadline = {
+            let deadlines = gate.next_request.lock().await;
+            let general = deadlines.deadline(false).expect("general deadline");
+            let free = deadlines.deadline(true).expect("free deadline");
+            assert_eq!(free - general, free_gap - gap);
+            free
+        };
+        let other = gate.acquire(false).await;
+        drop(other);
+        {
+            let deadlines = gate.next_request.lock().await;
+            assert_eq!(deadlines.literouter_free, Some(free_deadline));
+            assert_eq!(deadlines.deadline(false), deadlines.general);
+        }
+        let second = gate.acquire(true).await;
+        assert!(tokio::time::Instant::now() >= free_deadline);
+        drop(second);
+    }
+
+    #[tokio::test]
     async fn cancelled_waiter_does_not_block_following_calls() {
-        let gate = HiveModelRequestGate::new(Duration::from_millis(30));
-        drop(gate.acquire().await);
+        let gap = Duration::from_millis(30);
+        let gate = HiveModelRequestGate::new(gap, gap);
+        drop(gate.acquire(false).await);
         assert!(
-            tokio::time::timeout(Duration::from_millis(1), gate.acquire())
+            tokio::time::timeout(Duration::from_millis(1), gate.acquire(false))
                 .await
                 .is_err()
         );
-        let next = tokio::time::timeout(Duration::from_secs(2), gate.acquire())
+        let next = tokio::time::timeout(Duration::from_secs(2), gate.acquire(false))
             .await
             .expect("queue remains usable");
         drop(next);
