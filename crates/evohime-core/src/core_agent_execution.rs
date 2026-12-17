@@ -4644,8 +4644,10 @@ impl ToolAgent {
                     None
                 } else {
                     child_scope.as_ref().and_then(|scope| {
-                        super::hive_delegation::apply_hive_child_scope(&call.name, &mut input, scope)
-                            .err()
+                        super::hive_delegation::apply_hive_child_scope(
+                            &call.name, &mut input, scope,
+                        )
+                        .err()
                     })
                 };
                 if !guardrail_blocked
@@ -4708,23 +4710,21 @@ impl ToolAgent {
                 // the loop stays consistent. A partial overlap, an unavailable
                 // (clipped) previous result or an unknown revision is not
                 // rejected: those fall through to a normal read.
-                let read_coverage_reject =
-                    if guardrail_blocked
-                        || loadout_miss.is_some()
-                        || session_miss.is_some()
-                        || child_scope_error.is_some()
-                    {
-                        None
-                    } else {
-                        planned_read_target(&call.name, &input).and_then(|(path, offset, limit)| {
-                            let end = offset.saturating_add(limit.saturating_sub(1));
-                            let revision =
-                                observed_file_revision_for(&path, &observed_file_revisions)?;
-                            read_coverage
-                                .lookup(&path, &revision, offset, end)
-                                .map(|hit| (path, hit))
-                        })
-                    };
+                let read_coverage_reject = if guardrail_blocked
+                    || loadout_miss.is_some()
+                    || session_miss.is_some()
+                    || child_scope_error.is_some()
+                {
+                    None
+                } else {
+                    planned_read_target(&call.name, &input).and_then(|(path, offset, limit)| {
+                        let end = offset.saturating_add(limit.saturating_sub(1));
+                        let revision = observed_file_revision_for(&path, &observed_file_revisions)?;
+                        read_coverage
+                            .lookup(&path, &revision, offset, end)
+                            .map(|hit| (path, hit))
+                    })
+                };
                 let push_order_blocked = auto_git_push_due
                     && !matches!(
                         call.name.as_str(),

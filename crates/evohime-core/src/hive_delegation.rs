@@ -595,9 +595,9 @@ fn hive_path_component_valid(part: &str) -> bool {
     !part.is_empty()
         && !matches!(part, "." | "..")
         && !part.ends_with(['.', ' '])
-        && !part.chars().any(|ch| {
-            ch.is_control() || matches!(ch, ':' | '*' | '?' | '"' | '<' | '>' | '|')
-        })
+        && !part
+            .chars()
+            .any(|ch| ch.is_control() || matches!(ch, ':' | '*' | '?' | '"' | '<' | '>' | '|'))
 }
 
 /// Validates a workspace-relative implementer scope for controlled fan-out.
@@ -681,7 +681,8 @@ pub(super) struct HiveChildScope {
 
 impl HiveChildScope {
     pub(super) fn new(root: &std::path::Path, scope: &str) -> Result<Self, ToolError> {
-        let relative = normalized_implementer_scope(Some(scope)).ok_or_else(scoped_boundary_error)?;
+        let relative =
+            normalized_implementer_scope(Some(scope)).ok_or_else(scoped_boundary_error)?;
         let root = root.canonicalize().map_err(|_| scoped_boundary_error())?;
         if !root.is_dir() {
             return Err(scoped_boundary_error());
@@ -831,9 +832,13 @@ pub(super) fn apply_hive_child_scope(
     let target = scope.target(requested)?;
     let scope_metadata = scoped_path_metadata(&scope.root, &scope.relative)?;
     let scope_valid = if scope.directory {
-        scope_metadata.as_ref().is_some_and(std::fs::Metadata::is_dir)
+        scope_metadata
+            .as_ref()
+            .is_some_and(std::fs::Metadata::is_dir)
     } else {
-        scope_metadata.as_ref().is_none_or(std::fs::Metadata::is_file)
+        scope_metadata
+            .as_ref()
+            .is_none_or(std::fs::Metadata::is_file)
     };
     if !scope_valid {
         return Err(scoped_boundary_error());
@@ -847,7 +852,10 @@ pub(super) fn apply_hive_child_scope(
             ));
         }
         Some(metadata) if matches!(tool_name, "read" | "write" | "edit") && !metadata.is_file() => {
-            return Err(HiveChildScope::invalid_input(tool_name, "path must be a file"));
+            return Err(HiveChildScope::invalid_input(
+                tool_name,
+                "path must be a file",
+            ));
         }
         None if tool_name != "write" => {
             return Err(ToolError::NotFound {
@@ -1247,8 +1255,7 @@ impl ToolAgent {
                         | "write"
                         | "edit"
                         | "file_delete"
-                ) && (boundary.directory
-                    || !matches!(tool.as_str(), "list_dir" | "glob" | "grep"))
+                ) && (boundary.directory || !matches!(tool.as_str(), "list_dir" | "glob" | "grep"))
             });
         }
         let agent_session_id =
@@ -1875,7 +1882,11 @@ mod tests {
         // The global sandbox may recover a unique suffix elsewhere. The
         // scoped gate must reject the miss before that fallback can run.
         std::fs::create_dir_all(workspace.path().join("other/crates/Core")).unwrap();
-        std::fs::write(workspace.path().join("other/crates/Core/missing.rs"), "outside").unwrap();
+        std::fs::write(
+            workspace.path().join("other/crates/Core/missing.rs"),
+            "outside",
+        )
+        .unwrap();
         let mut missing = serde_json::json!({"path":"missing.rs"});
         assert!(matches!(
             apply_hive_child_scope("read", &mut missing, &scope),
