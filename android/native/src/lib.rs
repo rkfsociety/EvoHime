@@ -611,18 +611,16 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_chat(
             }
             mobile_history::activity(root_path,&chat_id,&turn,"interrupted",previous_seconds,calls,&steps)?;
             let mut messages = journal.hive_agent_history(&chat_id).await.map_err(|_| "Не удалось прочитать историю")?;
-            // Automatic capability selection. Private notes never enter a public-search turn.
-            let wants_network=use_network!=jni::sys::JNI_FALSE && account.is_none();
-            let explicit_search=wants_network && modules::explicit_public_search(&prompt);
-            let mut network=wants_network;
-            if use_memory!=jni::sys::JNI_FALSE && !explicit_search {
+            // Public tools are advertised independently of the prompt wording.
+            // Private notes are not injected into a network-capable model round.
+            let network=use_network!=jni::sys::JNI_FALSE && account.is_none();
+            let mut private_memory=None;
+            if use_memory!=jni::sys::JNI_FALSE {
                 match modules::memory_context(&journal,&prompt).await {
-                    Ok(Some(context))=>{
-                        network=false;
-                        messages.insert(0,ChatMessage::text(ChatRole::System,context));
-                    }
+                    Ok(Some(context)) if network=>{private_memory=Some(context);}
+                    Ok(Some(context))=>{messages.insert(0,ChatMessage::text(ChatRole::System,context));}
                     Ok(None)=>{},
-                    Err(_)=>{network=false;}
+                    Err(_)=>{mobile_tools::diagnostic(root_path,"memory_context_unavailable",0);}
                 }
             }
             let outcomes=mobile_history::model_outcomes(root_path,&chat_id)?;
@@ -661,7 +659,7 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_chat(
             let timeout_seconds = if use_tools!=jni::sys::JNI_FALSE||use_network!=jni::sys::JNI_FALSE||account.is_some(){budget.seconds}else{600};
             let completed = tokio::time::timeout(
                 std::time::Duration::from_secs(timeout_seconds),
-                mobile_tools::complete(&mut provider, &provider_id, &model, messages, options, Path::new(&root), &chat_id, &turn, &prompt, use_tools != jni::sys::JNI_FALSE, network, account.as_ref(), automatic_publish!=jni::sys::JNI_FALSE, budget, &mut report),
+                mobile_tools::complete(&mut provider, &provider_id, &model, messages, options, Path::new(&root), &chat_id, &turn, &prompt, use_tools != jni::sys::JNI_FALSE, network, private_memory, account.as_ref(), automatic_publish!=jni::sys::JNI_FALSE, budget, &mut report),
             ).await.map_err(|_| {
                 mobile_tools::diagnostic(Path::new(&root), "chat_timeout", 0);
                 let _=mobile_history::turn_diagnostic(root_path,&chat_id,&turn,"chat_timeout",0);

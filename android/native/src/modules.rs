@@ -126,16 +126,6 @@ pub(super) async fn capture_preference(journal:&EventJournal,prompt:&str)->Resul
     }
     save(journal,preference_id(id),note.into()).await
 }
-pub(super) fn explicit_public_search(prompt:&str)->bool{
-    let value=prompt.to_lowercase();
-    ["найди в интернете","поищи в интернете","проверь в интернете","найди в сети",
-     "поищи информацию в интернете","найди информацию в интернете","поищи в сети",
-     "посмотри в интернете","посмотри в сети","проверь в сети","загугли","поищи информацию",
-     "поиск в интернете","погугли","найди сайт","найди ссылку","посмотри сайт",
-     "проверь сайт","актуальные новости","последние новости","курс валют",
-     "погода","https://","http://","search the web","search online","look up online",
-     "latest news","weather forecast"].iter().any(|word|value.contains(*word))
-}
 async fn snapshot(journal: &EventJournal, hive: &HoneycombEngine, registry:&evohime_core::module_registry::ModuleRegistry) -> Value {
     let world = hive.world();
     let foreground = FOREGROUND_PROJECT.lock().ok().and_then(|slot| slot.clone());
@@ -212,12 +202,6 @@ mod tests {
         assert!(preference_candidate("Я предпочитаю короткие ответы?").is_none());
         assert!(preference_candidate("Мой пароль 123").is_none());
         assert!(preference_candidate("Я предпочитаю чай").is_none());
-        assert!(explicit_public_search("Найди в интернете документацию"));
-        assert!(explicit_public_search("Попробуй ещё раз. Поищи в интернете информацию про локального агента Яндекса"));
-        assert!(explicit_public_search("Поищи информацию в интернете про обновление"));
-        assert!(explicit_public_search("Посмотри в сети последние новости"));
-        assert!(explicit_public_search("Search online for the release"));
-        assert!(!explicit_public_search("Что я предпочитаю?"));
         assert!(valid_note_id(&preference_id(1)));
     }
     #[test]
