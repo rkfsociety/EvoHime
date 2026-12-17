@@ -256,11 +256,13 @@ fn versioned_workspace_evidence_survives_an_edit_without_changing_history() {
             .unwrap(),
         version
     );
-    let (bytes, count): (Vec<u8>, i64) = db.query_row(
-        "SELECT bytes, refcount FROM model_request_blocks WHERE content_hash=?1",
-        [&version],
-        |row| Ok((row.get(0)?, row.get(1)?)),
-    ).unwrap();
+    let (bytes, count): (Vec<u8>, i64) = db
+        .query_row(
+            "SELECT bytes, refcount FROM model_request_blocks WHERE content_hash=?1",
+            [&version],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
     assert_eq!(bytes.as_slice(), b"original evidence");
     assert_eq!(count, 2);
     let mut third = second.clone();
@@ -273,10 +275,13 @@ fn versioned_workspace_evidence_survives_an_edit_without_changing_history() {
         .source_ref_id = "rag:other:chunk".into();
     third.context_projection.context_projection_hash =
         third.context_projection.compute_hash().unwrap();
-    repo.commit_envelope(&third, CommitMode::FullForDispatch).unwrap();
+    repo.commit_envelope(&third, CommitMode::FullForDispatch)
+        .unwrap();
     assert!(matches!(
         repo.capture_workspace_evidence(&third.request_id, "rag:other:chunk", &path, &version),
-        Err(ModelProvenanceError::Contract(ProvenanceError::SourceChanged))
+        Err(ModelProvenanceError::Contract(
+            ProvenanceError::SourceChanged
+        ))
     ));
 }
 

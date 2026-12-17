@@ -613,8 +613,9 @@ impl<'a> ModelProvenanceRepository<'a> {
         // source reference, path and version, never new on-disk contents.
         if source_version != "workspace-v1" {
             let tx = self.connection.unchecked_transaction()?;
-            let retained: Option<Vec<u8>> = tx.query_row(
-                "SELECT blocks.bytes FROM model_request_sources src
+            let retained: Option<Vec<u8>> = tx
+                .query_row(
+                    "SELECT blocks.bytes FROM model_request_sources src
                  JOIN model_requests req ON req.request_id=src.request_id
                  JOIN model_request_block_refs refs ON refs.request_id=src.request_id
                     AND refs.content_hash=src.source_hash AND refs.role='evidence'
@@ -624,9 +625,15 @@ impl<'a> ModelProvenanceRepository<'a> {
                     AND src.source_version=?4 AND src.source_hash=?4
                     AND req.status NOT IN ('redacted','retention_pruned')
                     AND blocks.bytes IS NOT NULL LIMIT 1",
-                params![request_id, source_ref_id, canonical_path.to_string_lossy(), source_version],
-                |row| row.get(0),
-            ).optional()?;
+                    params![
+                        request_id,
+                        source_ref_id,
+                        canonical_path.to_string_lossy(),
+                        source_version
+                    ],
+                    |row| row.get(0),
+                )
+                .optional()?;
             if let Some(bytes) = retained {
                 if hash_bytes_bytes(&bytes) != source_version {
                     return Err(ProvenanceError::SourceChanged.into());
