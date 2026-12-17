@@ -86,8 +86,7 @@ fn hive_literouter_free_route(
             Ok(evohime_model_gateway::providers::ProviderKind::LiteRouter)
         ) && gateway.resolve_model_name(route, model).is_ok_and(|model| {
             // An empty LiteRouter model resolves to the ranked free default.
-            model.trim().is_empty()
-                || evohime_model_gateway::config::is_free_tier_model(&model)
+            model.trim().is_empty() || evohime_model_gateway::config::is_free_tier_model(&model)
         })
     })
 }
