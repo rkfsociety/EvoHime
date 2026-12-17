@@ -10,6 +10,7 @@ pub mod cross_modal_ui_grounding;
 pub mod ide_companion_bridge;
 pub mod mobile_device_automation_runtime;
 pub mod native_computer_use_runtime;
+mod windows_observation;
 
 use evohime_service_contract::{
     ServiceCapabilityDescriptor, ServiceContractError, ServiceDescriptor, ServiceHandler,
@@ -36,8 +37,18 @@ impl ServiceHandler for ComputerUseService {
             capabilities: vec![
                 ServiceCapabilityDescriptor {
                     name: "computer_use.screen_info".to_owned(),
-                    description: "Reads active display geometry for UI grounding.".to_owned(),
+                    description: "Reads display geometry; does not authorize input.".to_owned(),
                     input_schema: serde_json::json!({ "type": "object", "properties": {} }),
+                    required_permissions: vec!["computer_use.read".to_owned()],
+                    supports_streaming: false,
+                },
+                ServiceCapabilityDescriptor {
+                    name: "computer_use.window_candidates".to_owned(),
+                    description: "Lists visible Windows window candidates; not action authority."
+                        .to_owned(),
+                    input_schema: serde_json::json!({
+                        "type": "object", "properties": {}, "additionalProperties": false
+                    }),
                     required_permissions: vec!["computer_use.read".to_owned()],
                     supports_streaming: false,
                 },
@@ -80,7 +91,14 @@ impl ServiceHandler for ComputerUseService {
         _caller_session_id: Option<&str>,
     ) -> Result<serde_json::Value, ServiceContractError> {
         match capability {
-            "computer_use.screen_info" => Ok(serde_json::json!({ "displays": [] })),
+            "computer_use.screen_info" => {
+                windows_observation::validate_empty_request(&payload)?;
+                windows_observation::screen_info()
+            }
+            "computer_use.window_candidates" => {
+                windows_observation::validate_empty_request(&payload)?;
+                windows_observation::window_candidates()
+            }
             "computer_use.mobile_status" => Ok(serde_json::json!({ "devices": [] })),
             "computer_use.ide_bridge" => {
                 let action = payload
@@ -119,6 +137,36 @@ mod tests {
                 caller_session_id: None,
             },
         );
-        assert!(matches!(resp, ServiceResponse::InvokeResult { .. }));
+        // CI may run without an interactive desktop, or on another OS.
+        match resp {
+            ServiceResponse::InvokeResult { payload, .. } => {
+                assert!(!payload["displays"]
+                    .as_array()
+                    .expect("display list")
+                    .is_empty());
+                assert_eq!(payload["action_authority"], false);
+            }
+            ServiceResponse::Error { error, .. } => {
+                assert_eq!(
+                    error.code,
+                    evohime_service_contract::ServiceErrorCode::Unavailable
+                );
+            }
+            other => panic!("unexpected response: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn observation_rejects_unexpected_arguments_before_platform_access() {
+        let svc = ComputerUseService::new();
+        for capability in ["computer_use.screen_info", "computer_use.window_candidates"] {
+            let error = svc
+                .invoke(capability, serde_json::json!({"click": true}), None)
+                .expect_err("unexpected fields must fail closed");
+            assert_eq!(
+                error.code,
+                evohime_service_contract::ServiceErrorCode::InvalidInput
+            );
+        }
     }
 }

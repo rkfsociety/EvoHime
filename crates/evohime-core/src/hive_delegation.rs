@@ -855,7 +855,10 @@ pub(super) fn apply_hive_child_scope(
         return Err(scoped_boundary_error());
     }
     let directory_tool = matches!(tool_name, "list_dir" | "glob" | "grep");
-    let read_only = matches!(tool_name, "read" | "file_stat" | "list_dir" | "glob" | "grep");
+    let read_only = matches!(
+        tool_name,
+        "read" | "file_stat" | "list_dir" | "glob" | "grep"
+    );
     let requested = match input.get("path") {
         Some(value) => value.as_str().ok_or_else(scoped_boundary_error)?,
         None if directory_tool => ".",

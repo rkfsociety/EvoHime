@@ -2,6 +2,15 @@
 
 Статус: active implementation contract. Исходный issue #163 удаляется после сохранения плана; план не означает, что функциональность уже реализована.
 
+## Текущая реализация (не acceptance)
+
+Добавлен read-only Windows adapter в существующий сервис: `computer_use.screen_info`
+перечисляет мониторы, `computer_use.window_candidates` возвращает ограниченный
+список видимых окон с PID, временем создания процесса, HWND и геометрией.
+Кандидаты не являются разрешением или токеном действия: повторное создание
+HWND внутри процесса ещё не отслеживается. Скриншоты, UIA и действия не
+подключены. Windows CI и GUI acceptance ещё не подтверждены.
+
 ## Цель
 
 Расширить metadata-only native_computer_use_runtime до Core-owned Windows execution с exact window identity, fresh observation, UI Automation-first action, background-first delivery и отдельной postcondition verification.
