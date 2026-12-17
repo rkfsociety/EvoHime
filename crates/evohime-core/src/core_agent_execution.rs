@@ -2671,11 +2671,10 @@ impl ToolAgent {
             system_prompt.push_str(
                 "\nПроверка перед коммитом: используй существующий проектный тест или run_script. Успешный shell сам по себе не является доказательством проверки. Не создавай и не удаляй временный скрипт среди отслеживаемых или новых неигнорируемых файлов: это изменит ревизию и аннулирует доказательства. Не меняй .gitignore или Git-конфигурацию ради прохождения проверки.",
             );
-            let temporary_paths =
-                crate::agent_git_change_sets::ignored_verification_script_paths(
-                    &context.workspace_root,
-                )
-                .await;
+            let temporary_paths = crate::agent_git_change_sets::ignored_verification_script_paths(
+                &context.workspace_root,
+            )
+            .await;
             if temporary_paths.is_empty() {
                 system_prompt.push_str(
                     " Core не нашёл безопасного игнорируемого пути для временного скрипта. Используй существующую проверку или запроси у родителя подготовку настоящего проверочного скрипта в составе задачи.",
