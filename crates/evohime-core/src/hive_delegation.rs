@@ -719,7 +719,7 @@ impl HiveChildScope {
         }
     }
 
-    fn target(&self, requested: &str) -> Result<String, ToolError> {
+    fn workspace_path(requested: &str) -> Result<String, ToolError> {
         use evohime_tool_runtime::revision_safe_workspace_files::{parse_logical_path, Namespace};
 
         let (namespace, relative) =
@@ -739,12 +739,46 @@ impl HiveChildScope {
             .filter(|part| !part.is_empty() && *part != ".")
             .collect::<Vec<_>>()
             .join("/");
+        if target.split('/').next().is_some_and(|part| {
+            matches!(
+                part.to_ascii_lowercase().as_str(),
+                "workspace" | "uploads" | "outputs" | "scratch"
+            )
+        }) {
+            return Err(scoped_boundary_error());
+        }
+        Ok(target)
+    }
+
+    fn read_target(&self, requested: &str) -> Result<String, ToolError> {
+        let target = Self::workspace_path(requested)?;
+        if target.is_empty() {
+            return Ok(".".into());
+        }
+        // Prefer a real workspace-relative dependency. Preserve support for
+        // short scoped paths, but never perform global suffix recovery.
+        if scoped_path_metadata(&self.root, &target)?.is_some() {
+            return Ok(target);
+        }
+        if let Ok(scoped) = self.target(requested) {
+            if scoped_path_metadata(&self.root, &scoped)?.is_some() {
+                return Ok(scoped);
+            }
+        }
+        Ok(target)
+    }
+
+    fn target(&self, requested: &str) -> Result<String, ToolError> {
+        let target = Self::workspace_path(requested)?;
         if Self::same_path(&target, &self.relative) {
             return Ok(self.relative.clone());
         }
         if !self.directory {
             let name = self.relative.rsplit('/').next().unwrap_or_default();
-            if !target.contains('/') && Self::same_path(name, &target) {
+            if !target.contains('/')
+                && Self::same_path(name, &target)
+                && scoped_path_metadata(&self.root, &target)?.is_none()
+            {
                 return Ok(self.relative.clone());
             }
             return Err(Self::invalid_input(
@@ -764,6 +798,11 @@ impl HiveChildScope {
             if Self::same_path(prefix, &self.relative) && suffix.starts_with('/') {
                 return Ok(format!("{}{suffix}", self.relative));
             }
+        }
+        // An existing workspace-relative path outside the assigned scope is
+        // an explicit dependency, not an instruction to create a shadow file.
+        if scoped_path_metadata(&self.root, &target)?.is_some() {
+            return Err(scoped_boundary_error());
         }
         Ok(format!("{}/{target}", self.relative))
     }
@@ -816,12 +855,7 @@ pub(super) fn apply_hive_child_scope(
         return Err(scoped_boundary_error());
     }
     let directory_tool = matches!(tool_name, "list_dir" | "glob" | "grep");
-    if directory_tool && !scope.directory {
-        return Err(HiveChildScope::invalid_input(
-            tool_name,
-            "the assigned scope is a file, not a directory; use read, file_stat, edit or write on that file",
-        ));
-    }
+    let read_only = matches!(tool_name, "read" | "file_stat" | "list_dir" | "glob" | "grep");
     let requested = match input.get("path") {
         Some(value) => value.as_str().ok_or_else(scoped_boundary_error)?,
         None if directory_tool => ".",
@@ -829,7 +863,11 @@ pub(super) fn apply_hive_child_scope(
             return Err(HiveChildScope::invalid_input(tool_name, "path is required"));
         }
     };
-    let target = scope.target(requested)?;
+    let target = if read_only {
+        scope.read_target(requested)?
+    } else {
+        scope.target(requested)?
+    };
     let scope_metadata = scoped_path_metadata(&scope.root, &scope.relative)?;
     let scope_valid = if scope.directory {
         scope_metadata
@@ -840,7 +878,7 @@ pub(super) fn apply_hive_child_scope(
             .as_ref()
             .is_none_or(std::fs::Metadata::is_file)
     };
-    if !scope_valid {
+    if !read_only && !scope_valid {
         return Err(scoped_boundary_error());
     }
     let metadata = scoped_path_metadata(&scope.root, &target)?;
@@ -848,7 +886,7 @@ pub(super) fn apply_hive_child_scope(
         Some(metadata) if directory_tool && !metadata.is_dir() => {
             return Err(HiveChildScope::invalid_input(
                 tool_name,
-                "path must be a directory inside the assigned scope",
+                "path must be a directory inside the workspace",
             ));
         }
         Some(metadata) if matches!(tool_name, "read" | "write" | "edit") && !metadata.is_file() => {
@@ -861,7 +899,7 @@ pub(super) fn apply_hive_child_scope(
             return Err(ToolError::NotFound {
                 tool: tool_name.to_owned(),
                 path: target,
-                hint: "; exact path does not exist inside the assigned scope".into(),
+                hint: "; exact path does not exist inside the workspace or assigned scope".into(),
             });
         }
         _ => {}
@@ -1242,7 +1280,7 @@ impl ToolAgent {
             .as_deref()
             .map(|scope| HiveChildScope::new(&context.workspace_root, scope))
             .transpose()?;
-        if let Some(boundary) = &scoped_boundary {
+        if scoped_boundary.is_some() {
             allowed_tools.retain(|tool| {
                 matches!(
                     tool.as_str(),
@@ -1255,7 +1293,7 @@ impl ToolAgent {
                         | "write"
                         | "edit"
                         | "file_delete"
-                ) && (boundary.directory || !matches!(tool.as_str(), "list_dir" | "glob" | "grep"))
+                )
             });
         }
         let agent_session_id =
@@ -1327,6 +1365,7 @@ impl ToolAgent {
             selection_cache: Arc::clone(&self.selection_cache),
             benchmark_attempt: None,
         };
+        let completion_status = std::sync::Arc::new(std::sync::OnceLock::new());
         let execution_context = ConversationExecutionContext {
             preferred_route_hint: Some("hive".to_owned()),
             hive_project_root: project_root.map(std::path::Path::to_path_buf),
@@ -1334,6 +1373,7 @@ impl ToolAgent {
             history: agent_history,
             continuation_attempt: None,
             defer_completion_event: true,
+            completion_status: Some(completion_status.clone()),
             conversation_id: None,
             session_binding: parent_binding.cloned(),
             read_only_subagent: read_only,
@@ -1358,11 +1398,11 @@ impl ToolAgent {
         };
         let scope_guidance = match &scoped_boundary {
             Some(boundary) if boundary.directory => format!(
-                "Назначенный каталог: {}. Для обзора используй list_dir(path=.), затем относительные пути внутри этого каталога.",
+                "Область записи: каталог {}. Читать зависимости можно по workspace-relative путям во всём проекте в пределах разрешений. list_dir(path=.) показывает корень workspace. Изменяй только назначенный каталог.",
                 boundary.relative
             ),
             Some(boundary) => format!(
-                "Назначен ровно один файл: {}. Используй read, file_stat, edit или write с этим путём. Не вызывай list_dir, glob или grep: область не является каталогом.",
+                "Область записи: ровно один файл {}. Читать и искать зависимости можно во всём workspace в пределах разрешений. Используй точные workspace-relative пути; изменяй только назначенный файл.",
                 boundary.relative
             ),
             None => "Если расположение файла неизвестно, начни с list_dir для текущего корня (path=.), затем используй реальные имена из результата.".to_owned(),
@@ -1526,7 +1566,9 @@ impl ToolAgent {
                     .as_deref()
                     .filter(|_| committed)
                     .unwrap_or("-");
-                let evidence = format!("Core: mutated={mutated}, verified={verified}, diff_checked={diff_checked}, commit={commit}");
+                let terminal_status = completion_status.get().copied().flatten();
+                let delivery_status = terminal_status.unwrap_or("completed");
+                let evidence = format!("Core: mutated={mutated}, verified={verified}, diff_checked={diff_checked}, commit={commit}, terminal_status={delivery_status}");
                 Ok(ToolResult {
                     output: format!(
                         "hive_delegate_agent ({display_name}, role={role}, status=accepted):\n{evidence}\n{bounded}"
@@ -1537,6 +1579,7 @@ impl ToolAgent {
                         "agent_session_id": agent_session_id,
                         "child_task_id": child_task_id,
                         "status": "accepted",
+                        "terminal_status": terminal_status,
                         "summary": bounded,
                         "read_only": read_only,
                         "researched": researched,
@@ -1870,7 +1913,12 @@ mod tests {
 
         let mut listing = serde_json::json!({"path":"."});
         apply_hive_child_scope("list_dir", &mut listing, &scope).unwrap();
-        assert_eq!(listing["path"], "crates/Core");
+        assert_eq!(listing["path"], ".");
+        std::fs::write(workspace.path().join("build.gradle.kts"), "dependency").unwrap();
+        let mut dependency = serde_json::json!({"path":"build.gradle.kts"});
+        apply_hive_child_scope("read", &mut dependency, &scope).unwrap();
+        assert_eq!(dependency["path"], "build.gradle.kts");
+        assert!(apply_hive_child_scope("write", &mut dependency, &scope).is_err());
 
         let mut escape = serde_json::json!({"path":"../outside.txt"});
         assert!(apply_hive_child_scope("write", &mut escape, &scope).is_err());
@@ -1895,7 +1943,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn exact_file_scope_read_passes_real_registry_and_blocks_directory_search() {
+    async fn exact_file_scope_allows_dependency_reads_but_blocks_other_writes() {
         let workspace = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(workspace.path().join("docs")).unwrap();
         std::fs::write(workspace.path().join("docs/gdd.md"), "game design").unwrap();
@@ -1948,15 +1996,28 @@ mod tests {
         );
         for tool in ["list_dir", "glob", "grep"] {
             let mut input = serde_json::json!({"path":"."});
-            assert!(matches!(
-                apply_hive_child_scope(tool, &mut input, &scope),
-                Err(ToolError::InvalidInput { .. })
-            ));
+            apply_hive_child_scope(tool, &mut input, &scope).unwrap();
+            assert_eq!(input["path"], ".");
         }
         let mut outside = serde_json::json!({"path":"docs/other.md"});
-        assert!(apply_hive_child_scope("read", &mut outside, &scope).is_err());
+        apply_hive_child_scope("read", &mut outside, &scope).unwrap();
+        assert_eq!(outside["path"], "docs/other.md");
+        let dependency = registry
+            .execute(&context, "read", outside.clone())
+            .await
+            .unwrap();
+        assert_eq!(dependency.output, "1: outside scope");
+        for path in ["../outside.md", "uploads/other.md", "C:/outside.md"] {
+            let mut input = serde_json::json!({"path":path});
+            assert!(apply_hive_child_scope("read", &mut input, &scope).is_err());
+        }
+        for tool in ["write", "edit", "file_delete"] {
+            assert!(apply_hive_child_scope(tool, &mut outside.clone(), &scope).is_err());
+        }
         let mut batch = serde_json::json!({"files":[{"path":"gdd.md"},{"path":"docs/other.md"}]});
-        assert!(apply_hive_child_scope("read_many", &mut batch, &scope).is_err());
+        apply_hive_child_scope("read_many", &mut batch, &scope).unwrap();
+        assert_eq!(batch["files"][0]["path"], "docs/gdd.md");
+        assert_eq!(batch["files"][1]["path"], "docs/other.md");
         let new_file = HiveChildScope::new(workspace.path(), "docs/new.md").unwrap();
         let mut write = serde_json::json!({"path":"new.md","content":"new"});
         apply_hive_child_scope("write", &mut write, &new_file).unwrap();

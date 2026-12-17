@@ -75,6 +75,8 @@ pub struct ConversationExecutionContext {
     /// When true, terminal `CoreEvent::TaskCompleted` / `CoreEvent::TaskFailed`
     /// emissions are deferred to the coordinating continuation loop.
     pub defer_completion_event: bool,
+    /// Per-attempt completion result shared with a deferred-event owner.
+    pub(crate) completion_status: Option<Arc<std::sync::OnceLock<Option<&'static str>>>>,
     /// Optional conversation/chat identifier associated with this task.
     pub conversation_id: Option<String>,
     /// Optional immutable per-run binding for provider, model, and permission mode.

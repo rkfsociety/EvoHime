@@ -547,6 +547,7 @@ pub(super) async fn handle(state: Arc<Mutex<CoordinatorState>>, command: CoreCom
                     .unwrap_or(0);
                 let mut stagnation_count: u32 = 0;
                 let mut last_attempt_output: Option<String> = None;
+                let mut terminal_status = None;
                 loop {
                     let attempt = if let Some((run, policy)) = &continuation_context {
                         if policy.budget.max_wall_clock_ms.is_some_and(|limit| {
@@ -665,6 +666,7 @@ pub(super) async fn handle(state: Arc<Mutex<CoordinatorState>>, command: CoreCom
                     } else {
                         (prompt.clone(), 0)
                     };
+                    let attempt_status = Arc::new(std::sync::OnceLock::new());
                     result = match executor.as_ref() {
                         Some(executor) => {
                             let execution = executor.execute_in_conversation(
@@ -680,6 +682,7 @@ pub(super) async fn handle(state: Arc<Mutex<CoordinatorState>>, command: CoreCom
                                     history: conversation_history.clone(),
                                     continuation_attempt: current_attempt,
                                     defer_completion_event: is_continuation_run,
+                                    completion_status: Some(attempt_status.clone()),
                                     conversation_id: conversation_id.clone(),
                                     session_binding: session_binding.clone(),
                                     read_only_subagent: false,
@@ -702,6 +705,7 @@ pub(super) async fn handle(state: Arc<Mutex<CoordinatorState>>, command: CoreCom
                             Err(AgentRunError::Cancelled)
                         }
                     };
+                    terminal_status = attempt_status.get().copied().flatten();
                     let Some((run_id, attempt_index)) = attempt else {
                         if let Some(journal) = &journal {
                             if let Some((mut run, policy)) =
@@ -804,7 +808,7 @@ pub(super) async fn handle(state: Arc<Mutex<CoordinatorState>>, command: CoreCom
                     };
                     continuation_index = continuation_index.saturating_add(1);
                     let success = result.is_ok();
-                    let mut required_gates_passed = true;
+                    let mut required_gates_passed = terminal_status.is_none();
                     let mut pending_approval = false;
                     let mut pending_approval_id: Option<String> = None;
                     let mut gate_unknown = false;
@@ -1159,7 +1163,7 @@ pub(super) async fn handle(state: Arc<Mutex<CoordinatorState>>, command: CoreCom
                                 .send(CoreEvent::TaskCompleted {
                                     task_id,
                                     final_message,
-                                    terminal_status: None,
+                                    terminal_status,
                                 })
                                 .await;
                         }

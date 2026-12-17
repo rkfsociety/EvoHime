@@ -2076,6 +2076,9 @@ pub enum CoreCommand {
 /// ended on the reserved tool-free step with unmet delivery requirements.
 pub const TASK_TERMINAL_BUDGET_EXHAUSTED: &str = "budget_exhausted";
 
+/// A terminal response containing partial or unverified delivery results.
+pub const TASK_TERMINAL_PARTIAL: &str = "partial";
+
 /// Bounded events produced by the Core and projected to desktop clients.
 /// Sensitive prompt, tool, and context payloads are controlled by each event's
 /// contract; the IPC adapter serializes these values for transport.
@@ -2235,7 +2238,8 @@ pub enum CoreEvent {
         /// Plan 193.2: typed terminal outcome. `budget_exhausted` marks a task
         /// that ended on the reserved tool-free step with unmet delivery
         /// requirements, so consumers never mistake it for a normal
-        /// completion. `None` for a regular completion.
+        /// completion. `partial` marks unverified or unmet Hive requirements.
+        /// `None` for a regular completion.
         terminal_status: Option<&'static str>,
     },
     /// Reports that a task ended with an error.

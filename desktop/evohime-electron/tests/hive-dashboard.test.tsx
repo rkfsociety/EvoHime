@@ -3030,6 +3030,13 @@ describe('Hive diagnostic export', () => {
     expect(hiveLogLevel(event('tool.output', { output: 'finished' }, 'eva-pulse-test'))).toBe('info')
   })
 
+  it('marks a partial terminal result as a warning', () => {
+    const partial = event('task.completed', { terminal_status: 'partial' }, 'eva-pulse-test')
+    expect(hiveLogLevel(partial)).toBe('warning')
+    expect(formatHiveLogDiagnostics(partial)).toContain('terminal_status=partial')
+    expect(hiveLogLevel(event('task.completed', {}, 'eva-pulse-test'))).toBe('success')
+  })
+
   it('exports safe failure metadata and sequence without raw arguments or secrets', () => {
     const diagnostics = formatHiveLogDiagnostics({
       taskId: 'pulse', eventType: 'task.failed', sequenceId: 42, executionEvent: null, conversationEventLog: null,

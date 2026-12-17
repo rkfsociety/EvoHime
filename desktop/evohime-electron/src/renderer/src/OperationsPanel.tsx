@@ -1427,7 +1427,7 @@ function hiveActivityEventIcon(eventType: string, level: HiveLogLevel): UiIconNa
   switch (eventType) {
     case 'approval.required': return 'lock'
     case 'task.started': return 'workflow'
-    case 'task.completed': return 'check-circle'
+    case 'task.completed': return level === 'warning' ? 'alert-triangle' : 'check-circle'
     case 'task.failed': return 'alert-triangle'
     case 'task.stopped': return 'stop'
     case 'tool.started': return 'terminal'
@@ -1480,8 +1480,14 @@ function hiveToolFailure(body: Record<string, unknown>): string | undefined {
   return 'tool_execution_failed'
 }
 
+function isIncompleteHiveCompletion(body: Record<string, unknown>): boolean {
+  const status = body['terminal_status'] ?? body['status']
+  return typeof status === 'string' && status !== 'completed' && status.length > 0
+}
+
 export function hiveLogLevel(event: CoreEvent): HiveLogLevel {
   const eventType = event.eventType
+  if (eventType === 'task.completed' && isIncompleteHiveCompletion(eventBody(event))) return 'warning'
   if (eventType === 'tool.output' && hiveToolFailure(eventBody(event))) return 'warning'
   if (eventType === 'approval.required') return 'warning'
   if (/(failed|denied|dead_letter|error|cancelled|timed_out|stopped)/.test(eventType)) return 'warning'
@@ -1688,6 +1694,9 @@ function describeHiveEvent(
   const taskLabel = actor === 'Королева Ева' ? event.taskId : actor
   if (event.eventType === 'task.failed' && !body['error_code'] && !body['error']) {
     return `Задача остановлена с ошибкой · ${taskLabel}`
+  }
+  if (event.eventType === 'task.completed' && isIncompleteHiveCompletion(body)) {
+    return `Задача завершена частично · ${taskLabel}`
   }
   if (event.eventType === 'task.completed' && !body['final_message'] && !body['summary']) {
     return `Задача завершена · ${taskLabel}`
@@ -2323,10 +2332,12 @@ function extractHiveChatMessages(
     if (event.eventType === 'task.completed' || event.eventType === 'agent.message.finalized') {
       const finalMessage = readEventString(payload, 'final_message') || readEventString(payload, 'summary')
       const existing = queenByTask.get(taskKey)
-      if (finalMessage.length > 0 && (!existing || existing.text.trim().length === 0)) {
-        queenByTask.set(taskKey, { text: finalMessage, order: event.sequenceId, failed: false })
+      if (finalMessage.length > 0) {
+        queenByTask.set(taskKey, { text: finalMessage, order: event.sequenceId,
+          failed: (existing?.failed ?? false) || isIncompleteHiveCompletion(payload ?? {}) })
       } else if (existing) {
-        queenByTask.set(taskKey, { ...existing, order: event.sequenceId })
+        queenByTask.set(taskKey, { ...existing, order: event.sequenceId,
+          failed: existing.failed || isIncompleteHiveCompletion(payload ?? {}) })
       }
       continue
     }

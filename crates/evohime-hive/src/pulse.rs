@@ -2238,6 +2238,11 @@ fn replay_projections_from_records(records: &[HiveEventRecord]) -> Vec<Observati
     by_child.into_values().collect()
 }
 
+fn completion_status_is_success(payload: &[u8]) -> bool {
+    let status = extract_event_text_field(payload, "TaskCompleted", "terminal_status");
+    status.is_empty() || status == "completed"
+}
+
 fn task_terminal_outcome(records: &[HiveEventRecord], target_task_id: &str) -> Option<bool> {
     let mut outcome = None;
     for record in records {
@@ -2247,7 +2252,7 @@ fn task_terminal_outcome(records: &[HiveEventRecord], target_task_id: &str) -> O
             continue;
         }
         match record.event_type.as_str() {
-            "task.completed" => outcome = Some(true),
+            "task.completed" => outcome = Some(completion_status_is_success(&record.payload)),
             "task.failed" | "task.stopped" => outcome = Some(false),
             _ => {}
         }
@@ -2277,7 +2282,9 @@ fn evolution_task_outcome(
                     || trimmed.starts_with("SKIP\r")
                     || trimmed.starts_with("SKIP:")
                     || trimmed.starts_with("SKIP.");
-                if is_skip {
+                if !completion_status_is_success(&record.payload) {
+                    outcome = Some(EvolutionOutcome::Failed(message));
+                } else if is_skip {
                     outcome = Some(EvolutionOutcome::Skipped);
                 } else if trimmed.starts_with("FAILED") || trimmed.contains("FAILED:") {
                     outcome = Some(EvolutionOutcome::Failed(message));
@@ -3586,6 +3593,34 @@ mod tests {
             Some(false)
         );
         assert_eq!(task_terminal_outcome(&[record], "unrelated"), None);
+    }
+
+    #[test]
+    fn partial_completion_does_not_confirm_autonomous_delivery() {
+        for status in ["partial", "budget_exhausted"] {
+            let record = HiveEventRecord {
+                sequence_id: 1,
+                task_id: "root".into(),
+                event_type: "task.completed".into(),
+                payload: serde_json::to_vec(&serde_json::json!({
+                    "TaskCompleted": {
+                        "task_id": "root",
+                        "terminal_status": status,
+                        "final_message": "some work done"
+                    }
+                }))
+                .unwrap(),
+                created_at_ms: 1,
+            };
+            assert_eq!(
+                task_terminal_outcome(std::slice::from_ref(&record), "root"),
+                Some(false)
+            );
+            assert!(matches!(
+                evolution_task_outcome(&[record], "root"),
+                Some(EvolutionOutcome::Failed(_))
+            ));
+        }
     }
 
     #[test]
