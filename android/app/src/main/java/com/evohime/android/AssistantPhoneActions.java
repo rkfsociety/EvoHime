@@ -1,6 +1,12 @@
 package com.evohime.android;
 
 import android.app.KeyguardManager;
+import android.Manifest;
+import android.hardware.camera2.CameraAccessException;
+import android.hardware.camera2.CameraCharacteristics;
+import android.hardware.camera2.CameraManager;
+import android.media.AudioManager;
+import android.provider.AlarmClock;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
@@ -16,7 +22,9 @@ final class AssistantPhoneActions {
     static final class Result {
         final Intent intent;
         final String message;
-        Result(Intent intent,String message){this.intent=intent;this.message=message;}
+        final boolean completed;
+        Result(Intent intent,String message){this(intent,message,false);}
+        Result(Intent intent,String message,boolean completed){this.intent=intent;this.message=message;this.completed=completed;}
     }
     private AssistantPhoneActions(){}
 
@@ -47,8 +55,58 @@ final class AssistantPhoneActions {
         }
     }
 
+    private static Result executeDevice(Context context,AssistantDeviceCommand command){
+        if(command.kind==AssistantDeviceCommand.Kind.INVALID)return new Result(null,command.message);
+        KeyguardManager lock=context.getSystemService(KeyguardManager.class);
+        if(lock!=null&&lock.isDeviceLocked())return new Result(null,"Сначала разблокируйте телефон.");
+        try{
+            switch(command.kind){
+                case TIMER:
+                    return new Result(new Intent(AlarmClock.ACTION_SET_TIMER)
+                        .putExtra(AlarmClock.EXTRA_LENGTH,command.value)
+                        .putExtra(AlarmClock.EXTRA_SKIP_UI,false),"Открываю таймер в приложении часов.");
+                case ALARM:
+                    return new Result(new Intent(AlarmClock.ACTION_SET_ALARM)
+                        .putExtra(AlarmClock.EXTRA_HOUR,command.value)
+                        .putExtra(AlarmClock.EXTRA_MINUTES,command.minute)
+                        .putExtra(AlarmClock.EXTRA_SKIP_UI,false),"Открываю будильник в приложении часов.");
+                case TORCH:
+                    if(context.checkSelfPermission(Manifest.permission.CAMERA)!=PackageManager.PERMISSION_GRANTED)
+                        return new Result(null,"Разрешите управление фонариком в настройках помощника.");
+                    CameraManager cameras=context.getSystemService(CameraManager.class);
+                    if(cameras==null)return new Result(null,"Фонарик недоступен.");
+                    for(String id:cameras.getCameraIdList()){
+                        CameraCharacteristics info=cameras.getCameraCharacteristics(id);
+                        if(Boolean.TRUE.equals(info.get(CameraCharacteristics.FLASH_INFO_AVAILABLE))
+                                &&Integer.valueOf(CameraCharacteristics.LENS_FACING_BACK).equals(info.get(CameraCharacteristics.LENS_FACING))){
+                            cameras.setTorchMode(id,command.value==1);
+                            return new Result(null,command.value==1?"Фонарик включён.":"Фонарик выключен.",true);
+                        }
+                    }
+                    return new Result(null,"На задней камере нет доступного фонарика.");
+                case VOLUME:case VOLUME_STEP:
+                    AudioManager audio=context.getSystemService(AudioManager.class);
+                    if(audio==null||audio.isVolumeFixed())return new Result(null,"Громкость недоступна для изменения.");
+                    int stream=AudioManager.STREAM_MUSIC;
+                    int min=audio.getStreamMinVolume(stream),max=audio.getStreamMaxVolume(stream);
+                    int target=command.kind==AssistantDeviceCommand.Kind.VOLUME?
+                        min+Math.round((max-min)*command.value/100f):
+                        Math.max(min,Math.min(max,audio.getStreamVolume(stream)+command.value));
+                    audio.setStreamVolume(stream,target,AudioManager.FLAG_SHOW_UI);
+                    int actual=audio.getStreamVolume(stream);
+                    int percent=max==min?0:Math.round((actual-min)*100f/(max-min));
+                    return new Result(null,"Громкость мультимедиа: "+percent+"%.",true);
+                default:return new Result(null,"Команда недоступна.");
+            }
+        }catch(CameraAccessException|RuntimeException error){
+            return new Result(null,"Не удалось выполнить команду. Проверьте разрешения и состояние устройства.");
+        }
+    }
+
     /** Null means regular conversation; a matched command is never sent to the model. */
     static Result resolve(Context context,String spoken){
+        AssistantDeviceCommand device=AssistantDeviceCommand.parse(spoken);
+        if(device!=null)return executeDevice(context,device);
         String input=commandInput(spoken);
         if(input.isEmpty())return null;
         final JSONObject command;

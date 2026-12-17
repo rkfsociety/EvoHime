@@ -512,7 +512,14 @@ final class EvaAssistantSession extends VoiceInteractionSession implements Recog
         AssistantPhoneActions.Result command = AssistantPhoneActions.resolve(context, prompt);
         if (command == null) return false;
         if (command.intent == null) {
+            transcript.setText("Вы: " + prompt);
+            transcript.setVisibility(View.VISIBLE);
+            answer.setText(command.message);
+            answerScroll.setVisibility(View.VISIBLE);
+            answerScroll.scrollTo(0, 0);
+            replayButton.setVisibility(View.GONE);
             updateStatus(command.message);
+            if (command.completed) speak(command.message);
             return true;
         }
         main.removeCallbacks(followUp);

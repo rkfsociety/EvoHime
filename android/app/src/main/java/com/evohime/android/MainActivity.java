@@ -141,7 +141,7 @@ public final class MainActivity extends Activity {
     private static final int UPDATE_PERMISSION_REQUEST=7342;
     private TextView assistantState;
     private LinearLayout assistantSettingsBody;
-    private static final int ASSISTANT_MIC_REQUEST=7341;
+    private static final int ASSISTANT_MIC_REQUEST=7341, ASSISTANT_TORCH_REQUEST=7343;
     private static final String REPO = "https://github.com/rkfsociety/EvoHime/releases/download/";
     private static final String RELEASE_API="https://api.github.com/repos/rkfsociety/EvoHime/releases/tags/android-latest";
     @Override public void onCreate(Bundle state) {
@@ -215,6 +215,13 @@ public final class MainActivity extends Activity {
             else Toast.makeText(this,"Микрофон уже разрешён",Toast.LENGTH_SHORT).show();
         });
         assistantPanel.addView(label("Вызывайте Еву кнопкой или гарнитурой. Распознавание использует системную службу. Ева отвечает в панели помощника и сохраняет отдельный разговор.",12,0xffa9b9cd));
+        Button torchPermission=action("Разрешение фонарика");assistantPanel.addView(torchPermission);
+        torchPermission.setOnClickListener(v->{
+            if(checkSelfPermission(android.Manifest.permission.CAMERA)!=android.content.pm.PackageManager.PERMISSION_GRANTED)
+                requestPermissions(new String[]{android.Manifest.permission.CAMERA},ASSISTANT_TORCH_REQUEST);
+            else Toast.makeText(this,"Управление фонариком разрешено",Toast.LENGTH_SHORT).show();
+        });
+        assistantPanel.addView(label("Разрешение камеры требуется только для фонарика; Ева не снимает фото или видео.",12,0xffa9b9cd));
         addAssistantProfileSettings(assistantPanel);
         styleSection(assistantPanel);assistantSettingsBody=foldSection(assistantPanel,false,()->assistantState.getText().toString(),refresh->assistantSettingsSummary=refresh);
         refreshAssistantStatus();
@@ -462,7 +469,7 @@ public final class MainActivity extends Activity {
             if(edit.commit())routeHint.setText("Сохранено: "+AssistantProfile.read(this).description());
             else routeHint.setText("Не удалось сохранить настройки. Повторите.");
         });
-        panel.addView(label("Примеры команд: «Открой камеру», «Открой настройки Wi-Fi», «Ева, открой Telegram».",12,0xffa9b9cd));
+        panel.addView(label("Примеры: «Поставь таймер на 5 минут», «Поставь будильник на 7:30», «Включи фонарик», «Сделай громкость 50 процентов», «Открой Telegram».",12,0xffa9b9cd));
     }
 
     private void refreshAssistantStatus(){
@@ -476,7 +483,7 @@ public final class MainActivity extends Activity {
     }
     @Override public void onRequestPermissionsResult(int requestCode,String[] permissions,int[] grantResults){
         super.onRequestPermissionsResult(requestCode,permissions,grantResults);
-        if(requestCode==ASSISTANT_MIC_REQUEST)refreshAssistantStatus();
+        if(requestCode==ASSISTANT_MIC_REQUEST||requestCode==ASSISTANT_TORCH_REQUEST)refreshAssistantStatus();
     }
     private void consumeAssistantIntent(Intent intent){
         if(intent==null)return;
