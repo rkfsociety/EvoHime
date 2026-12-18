@@ -4,7 +4,7 @@ import type { CityIsland, CityIslandUnavailableReason, HoneycombAgent, Honeycomb
 import { applyCityIslandToHoneycombCity } from '@shared/hive-city-map'
 import { ACTIVITY_LABELS, activityColor, activityFor, drawActivity, drawPacket, drawWave, heatOpacity, moduleTouches, pulseColor } from './pulse-effects'
 import { translate } from '../../i18n'
-import { DEFAULT_PULSE_PALETTE, readPulsePalette, resolvePulseAccent, type PulsePalette } from './pulse-palette'
+import { DEFAULT_PULSE_PALETTE, readPulsePalette, type PulsePalette } from '@shared/hive-pulse-palette'
 import { placePulseLabel, wrapPulseLabel, type LabelBox } from './pulse-label-layout'
 import {
   buildPulseLayout,
@@ -346,6 +346,15 @@ function mapUnavailableText(reason: CityIslandUnavailableReason | null | undefin
     case 'scan_timeout': return 'Сканирование проекта превысило лимит времени'
     default: return 'Карта проекта недоступна'
   }
+}
+
+/** Converts the theme's CSS color (including oklch) to canvas sRGB. */
+function resolvePulseAccent(color: string, context: CanvasRenderingContext2D): string {
+  context.clearRect(0, 0, 1, 1)
+  context.fillStyle = color
+  context.fillRect(0, 0, 1, 1)
+  const [red, green, blue] = context.getImageData(0, 0, 1, 1).data
+  return '#' + [red, green, blue].map((channel) => (channel ?? 0).toString(16).padStart(2, '0')).join('')
 }
 
 function agentColor(role: string): string {

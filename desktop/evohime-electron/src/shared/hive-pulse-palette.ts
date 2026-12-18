@@ -30,7 +30,7 @@ export const DEFAULT_PULSE_PALETTE: PulsePalette = {
 }
 
 /** Canvas colors must be concrete hex values so opacity can be appended safely. */
-export function readPulsePalette(style: Pick<CSSStyleDeclaration, 'getPropertyValue'>, resolvedAccent?: string): PulsePalette {
+export function readPulsePalette(style: { getPropertyValue: (name: string) => string }, resolvedAccent?: string): PulsePalette {
   const read = (name: string, fallback: string): string => {
     const value = style.getPropertyValue(name).trim()
     return /^#[\da-f]{6}$/i.test(value) ? value : fallback
@@ -50,13 +50,4 @@ export function readPulsePalette(style: Pick<CSSStyleDeclaration, 'getPropertyVa
     accent: resolvedAccent && /^#[\da-f]{6}$/i.test(resolvedAccent)
       ? resolvedAccent : read('--accent', read('--chosen-color', defaults.accent))
   }
-}
-
-/** Converts the theme's CSS color (including oklch) to canvas sRGB. */
-export function resolvePulseAccent(color: string, context: CanvasRenderingContext2D): string {
-  context.clearRect(0, 0, 1, 1)
-  context.fillStyle = color
-  context.fillRect(0, 0, 1, 1)
-  const [red, green, blue] = context.getImageData(0, 0, 1, 1).data
-  return '#' + [red, green, blue].map((channel) => (channel ?? 0).toString(16).padStart(2, '0')).join('')
 }

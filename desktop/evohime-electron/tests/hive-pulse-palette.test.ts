@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { DEFAULT_PULSE_PALETTE, readPulsePalette } from '../src/renderer/src/components/hive/pulse-palette'
+import { DEFAULT_PULSE_PALETTE, readPulsePalette } from '../src/shared/hive-pulse-palette'
 
 describe('Hive canvas theme', () => {
   it('uses the current theme and resolved accent for canvas colors', () => {
