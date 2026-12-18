@@ -17,6 +17,10 @@ use evohime_service_contract::execution_trace_evaluation::{
 use rusqlite::OptionalExtension;
 use std::collections::{BTreeMap, HashSet};
 
+// Ledger events contain bounded metadata. Reject oversized/corrupt rows before
+// deserializing them or passing them to SQLite's JSON functions.
+const MAX_CAPTURED_LEDGER_EVENT_BYTES: usize = 65_536;
+
 type ReceiptRow = (
     String,
     String,
@@ -201,17 +205,35 @@ pub fn freeze_benchmark_attempt(
     let mut statement = database
         .connection()
         .prepare(
-            "SELECT payload,event_id,event_type,state_after,sequence_id
+            "SELECT CASE WHEN length(payload) <= ?4 THEN payload END,
+                    event_id,event_type,state_after,sequence_id,task_id,action_id
              FROM events
              WHERE run_scope='benchmark_attempt' AND run_id=?1
-             ORDER BY sequence_id",
+               AND CASE WHEN length(payload) <= ?4 AND json_valid(CAST(payload AS TEXT))
+                   THEN json_extract(CAST(payload AS TEXT),'$.attempt_id') = ?2
+                   ELSE 1 END
+             ORDER BY sequence_id LIMIT ?3",
         )
         .map_err(unavailable)?;
-    let mut rows = statement.query([run_id]).map_err(unavailable)?;
+    // Each successful call has three ledger rows and two normalized events.
+    // Read one extra row to detect overflow without retaining an unbounded run.
+    let max_rows = evohime_service_contract::execution_trace_evaluation::MAX_TRACE_EVENTS * 3 / 2;
+    let mut rows = statement
+        .query(rusqlite::params![
+            run_id,
+            attempt_id,
+            (max_rows + 1) as i64,
+            MAX_CAPTURED_LEDGER_EVENT_BYTES as i64
+        ])
+        .map_err(unavailable)?;
     let mut actions: BTreeMap<String, Vec<(i64, ExecutionEventV1)>> = BTreeMap::new();
     let mut event_ids = HashSet::new();
     let mut last_sequence = 0_i64;
+    let mut task_id = None;
     while let Some(row) = rows.next().map_err(unavailable)? {
+        if event_ids.len() >= max_rows {
+            return Err(Error::EventLimitExceeded);
+        }
         let payload: Vec<u8> = row.get(0).map_err(unavailable)?;
         let event: ExecutionEventV1 =
             serde_json::from_slice(&payload).map_err(|_| Error::InvalidEventShape)?;
@@ -220,12 +242,18 @@ pub fn freeze_benchmark_attempt(
         let event_type: String = row.get(2).map_err(unavailable)?;
         let state_after: Option<String> = row.get(3).map_err(unavailable)?;
         let sequence: i64 = row.get(4).map_err(unavailable)?;
-        if event.run_scope != RunScope::BenchmarkAttempt || event.run_id != run_id {
+        let stored_task: String = row.get(5).map_err(unavailable)?;
+        let stored_action: Option<String> = row.get(6).map_err(unavailable)?;
+        if event.run_scope != RunScope::BenchmarkAttempt
+            || event.run_id != run_id
+            || event.attempt_id.as_deref() != Some(attempt_id)
+            || event.task_id != stored_task
+            || event.action_id != stored_action
+            || task_id.as_ref().is_some_and(|id| id != &event.task_id)
+        {
             return Err(Error::InvalidEventShape);
         }
-        if event.attempt_id.as_deref() != Some(attempt_id) {
-            continue;
-        }
+        task_id = Some(event.task_id.clone());
         if event.task_id.trim().is_empty()
             || event.event_id != event_id
             || event.body.kind_str() != event_type

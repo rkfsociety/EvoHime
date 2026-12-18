@@ -233,6 +233,30 @@ fn trace_evaluation_reason_code(error: TraceEvaluationError) -> &'static str {
     }
 }
 
+// Frozen cassettes can be evaluated again without executing tools. This binds
+// the report to both the selected observation and its assertion contract.
+fn trace_report_matches(
+    context: BenchmarkAttemptContext<'_>,
+    report: &TraceEvaluationReport,
+) -> bool {
+    let Some(fixture) = context.challenge.trace_fixture.as_ref() else {
+        return false;
+    };
+    if context.mode == BenchmarkMode::Real {
+        return fixture.contract.canonical_hash().ok().as_deref()
+            == Some(report.contract_hash.as_str());
+    }
+    let observation = fixture.observations.iter().find(|observation| {
+        observation.model_profile_id == context.model.id
+            && observation.agent_profile_id == context.agent.id
+            && observation.attempt_number == context.number
+    });
+    observation
+        .and_then(|observation| evaluate_trace(&observation.trace, &fixture.contract).ok())
+        .as_ref()
+        == Some(report)
+}
+
 fn valid_trace_reason_code(code: &str) -> bool {
     matches!(
         code,
@@ -241,6 +265,7 @@ fn valid_trace_reason_code(code: &str) -> bool {
             | "trace_observation_missing"
             | "real_trace_capture_unavailable"
             | "trace_digest_mismatch"
+            | "trace_contract_mismatch"
             | "trace_source_identity_mismatch"
             | "invalid_trace_reason_code"
             | "invalid_output_digest"
@@ -344,7 +369,9 @@ pub fn run_matrix<E: BenchmarkExecutor>(
                             agent,
                         };
                         let mut result = executor.execute_attempt(context);
-                        if policy.mode != BenchmarkMode::Real && result.trace_evaluation.is_none() {
+                        if result.trace_evaluation.is_none()
+                            && (policy.mode != BenchmarkMode::Real || challenge.trace_fixture.is_some())
+                        {
                             result.failure_class = Some(FailureClass::Evaluator);
                             result.output_digest.clear();
                             result.tool_trace_digest.clear();
@@ -406,6 +433,18 @@ pub fn run_matrix<E: BenchmarkExecutor>(
                                         && result.trace_source_attempt_id.as_deref()
                                             == Some(attempt_ref.as_str())
                                 };
+                            let evaluation_matches = result
+                                .trace_evaluation
+                                .as_ref()
+                                .is_some_and(|report| trace_report_matches(context, report));
+                            if !evaluation_matches {
+                                result.outcome = AttemptOutcome::Invalid;
+                                result.failure_class = Some(FailureClass::Evaluator);
+                                result.trace_reason_code = Some("trace_contract_mismatch".into());
+                                if let Some(evaluation) = result.trace_evaluation.as_mut() {
+                                    evaluation.outcome = TraceEvaluationOutcome::Invalid;
+                                }
+                            }
                             if !source_identity_matches {
                                 result.outcome = AttemptOutcome::Invalid;
                                 result.failure_class = Some(FailureClass::Evaluator);
@@ -1485,4 +1524,97 @@ pub fn redact_report(report: &BenchmarkReport) -> Result<Value, BenchmarkValidat
     }
     serde_json::to_value(report)
         .map_err(|_| BenchmarkValidationError::InvalidField("report".into()))
+}
+
+#[cfg(test)]
+mod trace_integrity_tests {
+    use super::*;
+
+    struct AlteredTraceReport;
+
+    impl BenchmarkExecutor for AlteredTraceReport {
+        fn execute_attempt(&self, context: BenchmarkAttemptContext<'_>) -> AttemptResult {
+            let mut result = TraceFixtureBenchmarkExecutor.execute_attempt(context);
+            if let Some(report) = result.trace_evaluation.as_mut() {
+                report.assertions.clear();
+            }
+            result
+        }
+
+        fn execute(
+            &self,
+            challenge: &BenchmarkChallenge,
+            model: &ModelProfile,
+            agent: &AgentProfile,
+            seed: u64,
+        ) -> AttemptResult {
+            TraceFixtureBenchmarkExecutor.execute(challenge, model, agent, seed)
+        }
+    }
+
+    #[test]
+    fn real_mode_cannot_pass_without_required_trace_capture() {
+        let suite: BenchmarkSuite =
+            serde_json::from_str(include_str!("../../../tests/evals/benchmarks/core.json"))
+                .expect("benchmark fixture");
+        let policy = BenchmarkPolicy {
+            attempts: 1,
+            max_parallelism: 1,
+            seed: 0,
+            global_token_budget: None,
+            global_cost_budget_micros: None,
+            mode: BenchmarkMode::Real,
+        };
+        let report = run_matrix(
+            &suite,
+            &policy,
+            "matrix-run",
+            "commit",
+            &DeterministicBenchmarkExecutor,
+            &BTreeMap::new(),
+        )
+        .expect("valid matrix");
+        assert_eq!(report.attempts[0].outcome, AttemptOutcome::Unavailable);
+        assert_eq!(
+            report.attempts[0].trace_status,
+            TraceEvidenceStatus::Unavailable
+        );
+        assert_eq!(
+            report.attempts[0].trace_reason_code.as_deref(),
+            Some("trace_unavailable")
+        );
+    }
+
+    #[test]
+    fn altered_assertions_cannot_pass_with_a_matching_trace_digest() {
+        let suite: BenchmarkSuite =
+            serde_json::from_str(include_str!("../../../tests/evals/benchmarks/core.json"))
+                .expect("benchmark fixture");
+        let policy = BenchmarkPolicy {
+            attempts: 1,
+            max_parallelism: 1,
+            seed: 0,
+            global_token_budget: None,
+            global_cost_budget_micros: None,
+            mode: BenchmarkMode::Deterministic,
+        };
+        let report = run_matrix(
+            &suite,
+            &policy,
+            "matrix-run",
+            "commit",
+            &AlteredTraceReport,
+            &BTreeMap::new(),
+        )
+        .expect("valid matrix");
+        assert_eq!(report.attempts[0].outcome, AttemptOutcome::Invalid);
+        assert_eq!(
+            report.attempts[0].trace_status,
+            TraceEvidenceStatus::Invalid
+        );
+        assert_eq!(
+            report.attempts[0].trace_reason_code.as_deref(),
+            Some("trace_contract_mismatch")
+        );
+    }
 }

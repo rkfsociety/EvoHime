@@ -7559,7 +7559,7 @@ mod tests {
         use evohime_model_gateway::{providers::mock::MockProvider, ModelGateway};
         use evohime_service_contract::execution_trace_evaluation::{
             evaluate_trace, TraceAssertion, TraceAssertionRule, TraceEvaluationContract,
-            TraceEvaluationOutcome, TraceEventKind, EVALUATION_CONTRACT_VERSION,
+            TraceEvaluationError, TraceEvaluationOutcome, TraceEventKind, EVALUATION_CONTRACT_VERSION,
             TRACE_SCHEMA_VERSION,
         };
 
@@ -7692,6 +7692,28 @@ mod tests {
             .map(|event| event.event_id.as_str())
             .collect::<std::collections::HashSet<_>>();
         assert!(trace_ids_one.is_disjoint(&trace_ids_two));
+
+        // Indexed metadata must agree with the signed action's ledger events.
+        journal
+            .database()
+            .lock()
+            .await
+            .connection()
+            .execute(
+                "UPDATE events SET task_id='different-task'
+                 WHERE run_scope='benchmark_attempt' AND task_id=?1",
+                [context_one.task_id.to_string()],
+            )
+            .expect("tamper indexed task");
+        assert!(matches!(
+            crate::receipt_trace::freeze_benchmark_attempt(
+                journal.database().lock().await,
+                &keys,
+                run_id,
+                "1",
+            ),
+            Err(TraceEvaluationError::InvalidEventShape)
+        ));
     }
 
     #[test]
