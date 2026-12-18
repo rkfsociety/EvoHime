@@ -38,8 +38,9 @@ mod platform {
             WindowsAndMessaging::{
                 GetAncestor, GetForegroundWindow, GetMessageW, GetWindowThreadProcessId,
                 PeekMessageW, PostThreadMessageW, EVENT_OBJECT_FOCUS, EVENT_OBJECT_HIDE,
-                EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_SHOW, EVENT_SYSTEM_FOREGROUND, GA_ROOT,
-                GA_ROOTOWNER, MSG, PM_NOREMOVE, WINEVENT_OUTOFCONTEXT, WM_QUIT,
+                EVENT_OBJECT_NAMECHANGE, EVENT_OBJECT_SHOW, EVENT_OBJECT_STATECHANGE,
+                EVENT_SYSTEM_FOREGROUND, GA_ROOT, GA_ROOTOWNER, MSG, PM_NOREMOVE,
+                WINEVENT_OUTOFCONTEXT, WM_QUIT,
             },
         },
     };
@@ -70,6 +71,60 @@ mod platform {
         WORKER.get_or_init(|| Mutex::new(None))
     }
 
+    fn route(
+        ctx: &mut Context,
+        event: u32,
+        hwnd: usize,
+        root: usize,
+        top: usize,
+        pid: u32,
+    ) -> Option<(Option<usize>, &'static str)> {
+        let excluded = ctx.excluded.contains(&top) || ctx.excluded.contains(&root);
+        let exact = ctx
+            .targets
+            .iter()
+            .position(|(handle, p)| *p == pid && (*handle == hwnd || *handle == root));
+        let index = if excluded {
+            None
+        } else {
+            exact.or_else(|| {
+                if ctx.switches && (event == EVENT_SYSTEM_FOREGROUND || ctx.foreground == top) {
+                    ctx.targets.iter().position(|(_, p)| *p == pid)
+                } else {
+                    None
+                }
+            })
+        };
+        if excluded && event != EVENT_SYSTEM_FOREGROUND {
+            return None;
+        }
+        if ctx.switches && event != EVENT_SYSTEM_FOREGROUND && ctx.foreground != top {
+            return None;
+        }
+        let kind = match (event, index) {
+            (EVENT_SYSTEM_FOREGROUND, Some(_)) => {
+                ctx.inside = true;
+                ctx.foreground = top;
+                "foreground"
+            }
+            (EVENT_SYSTEM_FOREGROUND, None) if ctx.switches && ctx.inside => {
+                ctx.inside = false;
+                "scope_left"
+            }
+            (_, None) => return None,
+            (EVENT_OBJECT_SHOW, _) => "shown",
+            (EVENT_OBJECT_HIDE, _) => "hidden",
+            (EVENT_OBJECT_NAMECHANGE, _) => "changed",
+            (EVENT_OBJECT_STATECHANGE, _) => "state",
+            (EVENT_OBJECT_FOCUS, _) => "focus",
+            _ => return None,
+        };
+        if ctx.switches && !ctx.inside && kind != "scope_left" {
+            return None;
+        }
+        Some((if kind == "scope_left" { None } else { index }, kind))
+    }
+
     unsafe extern "system" fn callback(
         _: HWINEVENTHOOK,
         event: u32,
@@ -96,51 +151,11 @@ mod platform {
             unsafe {
                 GetWindowThreadProcessId(hwnd, &mut pid);
             }
-            let excluded =
-                ctx.excluded.contains(&(top as usize)) || ctx.excluded.contains(&(root as usize));
-            let exact = ctx.targets.iter().position(|(handle, p)| {
-                *p == pid && (*handle == hwnd as usize || *handle == root as usize)
-            });
-            let index = if excluded {
-                None
-            } else {
-                exact.or_else(|| {
-                    if ctx.switches && event == EVENT_SYSTEM_FOREGROUND {
-                        ctx.targets.iter().position(|(_, p)| *p == pid)
-                    } else if ctx.switches && ctx.foreground == top as usize {
-                        ctx.targets.iter().position(|(_, p)| *p == pid)
-                    } else {
-                        None
-                    }
-                })
+            let Some((target, kind)) =
+                route(ctx, event, hwnd as usize, root as usize, top as usize, pid)
+            else {
+                return;
             };
-            if excluded && event != EVENT_SYSTEM_FOREGROUND {
-                return;
-            }
-            if ctx.switches && event != EVENT_SYSTEM_FOREGROUND && ctx.foreground != top as usize {
-                return;
-            }
-            let kind = match (event, index) {
-                (EVENT_SYSTEM_FOREGROUND, Some(_)) => {
-                    ctx.inside = true;
-                    ctx.foreground = top as usize;
-                    "foreground"
-                }
-                (EVENT_SYSTEM_FOREGROUND, None) if ctx.switches && ctx.inside => {
-                    ctx.inside = false;
-                    "scope_left"
-                }
-                (_, None) => return,
-                (EVENT_OBJECT_SHOW, _) => "shown",
-                (EVENT_OBJECT_HIDE, _) => "hidden",
-                (EVENT_OBJECT_NAMECHANGE, _) => "changed",
-                (EVENT_OBJECT_FOCUS, _) => "focus",
-                _ => return,
-            };
-            if ctx.switches && !ctx.inside && kind != "scope_left" {
-                return;
-            }
-            let target = if kind == "scope_left" { None } else { index };
             let handle = target.map(|_| format!("{:x}", top as usize));
             if ctx
                 .sender
@@ -150,6 +165,47 @@ mod platform {
                 ctx.dropped.fetch_add(1, Ordering::Relaxed);
             }
         });
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn switches_between_allowed_processes_and_excludes_other_windows() {
+            let (sender, _) = mpsc::sync_channel(1);
+            let mut ctx = Context {
+                targets: vec![(10, 100), (20, 200)],
+                sender,
+                dropped: Arc::new(AtomicU64::new(0)),
+                switches: true,
+                inside: false,
+                foreground: 0,
+                excluded: HashSet::from([30]),
+            };
+            assert_eq!(
+                route(&mut ctx, EVENT_SYSTEM_FOREGROUND, 10, 10, 10, 100),
+                Some((Some(0), "foreground"))
+            );
+            assert_eq!(
+                route(&mut ctx, EVENT_SYSTEM_FOREGROUND, 21, 21, 21, 200),
+                Some((Some(1), "foreground"))
+            );
+            assert_eq!(
+                route(&mut ctx, EVENT_OBJECT_STATECHANGE, 21, 21, 21, 200),
+                Some((Some(1), "state"))
+            );
+            assert_eq!(
+                route(&mut ctx, EVENT_SYSTEM_FOREGROUND, 30, 30, 30, 100),
+                Some((None, "scope_left"))
+            );
+            assert_eq!(route(&mut ctx, EVENT_OBJECT_SHOW, 30, 30, 30, 100), None);
+            assert_eq!(route(&mut ctx, EVENT_OBJECT_SHOW, 21, 21, 21, 200), None);
+            assert_eq!(
+                route(&mut ctx, EVENT_SYSTEM_FOREGROUND, 40, 40, 40, 400),
+                None
+            );
+        }
     }
 
     fn stop(slot: &mut Option<Worker>) {
@@ -295,6 +351,7 @@ mod platform {
                             EVENT_OBJECT_SHOW,
                             EVENT_OBJECT_HIDE,
                             EVENT_OBJECT_NAMECHANGE,
+                            EVENT_OBJECT_STATECHANGE,
                             EVENT_OBJECT_FOCUS,
                         ] {
                             ok &= add(event, pid);

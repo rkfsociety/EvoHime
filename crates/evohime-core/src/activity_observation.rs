@@ -43,6 +43,8 @@ struct Entry {
 
 #[derive(Default)]
 struct State {
+    generation: u64,
+    cancel: Option<tokio_util::sync::CancellationToken>,
     selection: Option<Selection>,
     windows: Vec<Window>,
     paused: bool,
@@ -156,6 +158,7 @@ fn label(kind: &str, profile: &str) -> &'static str {
         ("shown", _) => "Показан элемент интерфейса",
         ("hidden", _) => "Скрыт элемент интерфейса",
         ("focus", _) => "Изменился фокус элемента",
+        ("state", _) => "Изменилось состояние элемента",
         ("save_dialog", _) => "Показано окно сохранения",
         ("open_dialog", _) => "Показано окно открытия",
         ("file", _) => "Запись файла на диск подтверждена",
@@ -269,6 +272,10 @@ pub(crate) async fn command(operation: &str, settings: &str, registry: &ModuleRe
     match operation {
         "activity.status" => {}
         "activity.stop" | "activity.pause" => {
+            s.generation = s.generation.wrapping_add(1);
+            if let Some(cancel) = s.cancel.take() {
+                cancel.cancel();
+            }
             if s.hooks {
                 if service(registry, json!({"operation":"stop"}))
                     .await
@@ -385,6 +392,8 @@ pub(crate) async fn command(operation: &str, settings: &str, registry: &ModuleRe
                 return json!({"status":"desktop_unavailable"});
             }
             s.selection = Some(config);
+            s.generation = s.generation.wrapping_add(1);
+            s.cancel = Some(tokio_util::sync::CancellationToken::new());
             s.windows = windows;
             s.paused = false;
             s.hooks = true;
@@ -429,6 +438,7 @@ fn classify_event(event: &str, sample: Option<&Value>) -> (&'static str, &'stati
         "shown" => ("shown", "observed"),
         "hidden" => ("hidden", "observed"),
         "focus" => ("focus", "observed"),
+        "state" => ("state", "observed"),
         "changed" if sample.is_some() => ("changed", "observed"),
         _ => ("gap", "unavailable"),
     }
@@ -582,16 +592,51 @@ fn confirmed_file(previous: &str, current: &str) -> bool {
     !previous.is_empty() && previous == current
 }
 
+struct PollGuard;
+static POLLING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+impl Drop for PollGuard {
+    fn drop(&mut self) {
+        POLLING.store(false, std::sync::atomic::Ordering::Release);
+    }
+}
+
 pub(crate) async fn poll(registry: &ModuleRegistry) {
-    let Ok(mut s) = state().try_lock() else {
-        return;
-    };
-    if !observing(&s) {
+    use std::sync::atomic::Ordering;
+    if POLLING
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
         return;
     }
-    let events = match service(registry, json!({"operation":"poll"})).await {
+    let _guard = PollGuard;
+    let (generation, cancel) = {
+        let Ok(s) = state().try_lock() else {
+            return;
+        };
+        if !observing(&s) {
+            return;
+        }
+        let Some(cancel) = s.cancel.clone() else {
+            return;
+        };
+        (s.generation, cancel)
+    };
+    tokio::select! {
+        biased;
+        _ = cancel.cancelled() => {},
+        _ = poll_inner(registry, generation) => {},
+    }
+}
+
+async fn poll_inner(registry: &ModuleRegistry, generation: u64) {
+    let events = service(registry, json!({"operation":"poll"})).await;
+    let events = match events {
         Ok(v) => v,
         Err(_) => {
+            let mut s = state().lock().await;
+            if s.generation != generation {
+                return;
+            }
             let _ = service(registry, json!({"operation":"stop"})).await;
             s.status = "desktop_unavailable".into();
             s.paused = true;
@@ -607,35 +652,49 @@ pub(crate) async fn poll(registry: &ModuleRegistry) {
             return;
         }
     };
-    if events["dropped"].as_u64().unwrap_or_default() > 0 {
-        record(&mut s, "Ева", "gap", "events_dropped", "general", now());
-    }
     let list = if events["events"].as_array().is_some_and(|v| !v.is_empty()) {
         service(registry, json!({"operation":"list"})).await.ok()
     } else {
         None
     };
+    {
+        let mut s = state().lock().await;
+        if s.generation != generation || !observing(&s) {
+            return;
+        }
+        if events["dropped"].as_u64().unwrap_or_default() > 0 {
+            record(&mut s, "Ева", "gap", "events_dropped", "general", now());
+        }
+    }
     let mut handled = HashSet::new();
     let mut samples = 0usize;
     for event in events["events"].as_array().into_iter().flatten() {
         let kind = event["kind"].as_str().unwrap_or_default();
-        if kind == "scope_left" {
-            record(&mut s, "Ева", "gap", "outside_scope", "general", now());
-            continue;
-        }
-        let Some(index) = event["target"]
-            .as_u64()
-            .and_then(|i| usize::try_from(i).ok())
-        else {
-            continue;
+        let (w, switches, visual) = {
+            let mut s = state().lock().await;
+            if s.generation != generation || !observing(&s) {
+                return;
+            }
+            if kind == "scope_left" {
+                record(&mut s, "Ева", "gap", "outside_scope", "general", now());
+                continue;
+            }
+            let Some(index) = event["target"]
+                .as_u64()
+                .and_then(|i| usize::try_from(i).ok())
+            else {
+                continue;
+            };
+            if !handled.insert((index, kind.to_owned())) {
+                continue;
+            }
+            let Some(w) = s.windows.get(index).cloned() else {
+                continue;
+            };
+            let switches = s.selection.as_ref().is_some_and(|c| c.scope == "switches");
+            let visual = s.selection.as_ref().is_some_and(|c| c.visual);
+            (w, switches, visual)
         };
-        if !handled.insert((index, kind.to_owned())) {
-            continue;
-        }
-        let Some(w) = s.windows.get(index).cloned() else {
-            continue;
-        };
-        let switches = s.selection.as_ref().is_some_and(|c| c.scope == "switches");
         let event_hwnd = event["hwnd"].as_str().unwrap_or_default();
         let current = list
             .as_ref()
@@ -644,13 +703,9 @@ pub(crate) async fn poll(registry: &ModuleRegistry) {
                 v.iter().find(|c| {
                     let target = &c["target"];
                     !sensitive_title(c["title"].as_str().unwrap_or_default())
-                        && if switches {
+                        && if switches || hwnd(target) == event_hwnd {
                             hwnd(target) == event_hwnd
                                 && target["pid"] == w.target["pid"]
-                                && target["process_start_filetime"]
-                                    == w.target["process_start_filetime"]
-                        } else if hwnd(target) == event_hwnd {
-                            target["pid"] == w.target["pid"]
                                 && target["process_start_filetime"]
                                     == w.target["process_start_filetime"]
                         } else {
@@ -660,6 +715,10 @@ pub(crate) async fn poll(registry: &ModuleRegistry) {
             })
             .map(|c| c["target"].clone());
         if current.is_none() {
+            let mut s = state().lock().await;
+            if s.generation != generation || !observing(&s) {
+                return;
+            }
             record(
                 &mut s,
                 &w.app,
@@ -671,6 +730,10 @@ pub(crate) async fn poll(registry: &ModuleRegistry) {
             continue;
         }
         if samples >= 4 {
+            let mut s = state().lock().await;
+            if s.generation != generation || !observing(&s) {
+                return;
+            }
             record(
                 &mut s,
                 "Ева",
@@ -695,17 +758,26 @@ pub(crate) async fn poll(registry: &ModuleRegistry) {
         } else {
             None
         };
-        let visual = s.selection.as_ref().is_some_and(|c| c.visual);
-        let visual_kind = if visual
-            && sample.is_none()
-            && matches!(kind, "shown" | "changed" | "foreground")
-            && current.is_some()
-            && now().saturating_sub(*s.last_visual.get(hwnd(&w.target)).unwrap_or(&0)) >= 30_000
-        {
-            s.last_visual.insert(hwnd(&w.target).to_owned(), now());
-            match current.as_ref() {
-                Some(target) => crate::local_observation::passive_visual(target).await,
-                None => None,
+        let capture =
+            if visual && sample.is_none() && matches!(kind, "shown" | "changed" | "foreground") {
+                let mut s = state().lock().await;
+                if s.generation != generation || !observing(&s) {
+                    return;
+                }
+                let key = hwnd(&w.target).to_owned();
+                let due = now().saturating_sub(*s.last_visual.get(&key).unwrap_or(&0)) >= 30_000;
+                if due {
+                    s.last_visual.insert(key, now());
+                }
+                due
+            } else {
+                false
+            };
+        let visual_kind = if capture {
+            if let Some(target) = current.as_ref() {
+                crate::local_observation::passive_visual(target).await
+            } else {
+                None
             }
         } else {
             None
@@ -715,26 +787,53 @@ pub(crate) async fn poll(registry: &ModuleRegistry) {
         } else {
             classify_event(kind, sample.as_ref())
         };
+        let mut s = state().lock().await;
+        if s.generation != generation || !observing(&s) {
+            return;
+        }
         record(&mut s, &w.app, classified, evidence, &w.profile, now());
         if sample.is_none() && visual_kind.is_none() && matches!(kind, "shown" | "foreground") {
             record(&mut s, &w.app, "gap", "ui_unavailable", &w.profile, now());
         }
     }
-    let root = s
-        .selection
-        .as_ref()
-        .and_then(|c| c.project.as_ref())
-        .and_then(|r| r.canonicalize().ok());
+    let (root, pending) = {
+        let s = state().lock().await;
+        if s.generation != generation || !observing(&s) {
+            return;
+        }
+        let root = s
+            .selection
+            .as_ref()
+            .and_then(|c| c.project.as_ref())
+            .and_then(|r| r.canonicalize().ok());
+        (
+            root,
+            s.pending
+                .iter()
+                .take(8)
+                .map(|(p, v)| (p.clone(), v.clone()))
+                .collect::<Vec<_>>(),
+        )
+    };
     if let Some(root) = root {
-        let time = now();
-        let pending: Vec<_> = s.pending.keys().cloned().collect();
-        for path in pending.into_iter().take(8) {
+        for (path, pending_at) in pending {
+            let time = now();
+            if time.saturating_sub(pending_at.0) < 2000 {
+                continue;
+            }
             let file = path.clone();
             let directory = root.clone();
             let sig = tokio::task::spawn_blocking(move || file_signature(&file, &directory))
                 .await
                 .ok()
                 .flatten();
+            let mut s = state().lock().await;
+            if s.generation != generation || !observing(&s) {
+                return;
+            }
+            if s.pending.get(&path) != Some(&pending_at) {
+                continue;
+            }
             let Some(sig) = sig else {
                 s.pending.remove(&path);
                 record(
@@ -747,13 +846,7 @@ pub(crate) async fn poll(registry: &ModuleRegistry) {
                 );
                 continue;
             };
-            let Some((at, _, previous)) = s.pending.get(&path) else {
-                continue;
-            };
-            if time.saturating_sub(*at) < 2000 {
-                continue;
-            }
-            if confirmed_file(previous, &sig) {
+            if confirmed_file(&pending_at.2, &sig) {
                 s.pending.remove(&path);
                 record(
                     &mut s,
@@ -769,7 +862,6 @@ pub(crate) async fn poll(registry: &ModuleRegistry) {
         }
     }
 }
-
 #[cfg(windows)]
 pub(crate) async fn watch_failed() {
     let mut s = state().lock().await;
