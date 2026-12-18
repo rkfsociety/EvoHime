@@ -185,20 +185,23 @@ mod tests {
 
     #[test]
     fn watched_repositories_validation() {
+        let plain = tempfile::tempdir().expect("directory");
+        let missing_path = plain.path().join("missing-project");
+        let missing_path = missing_path.to_string_lossy().into_owned();
         let missing = HiveSettings {
-            watched_repositories: vec!["C:\\definitely\\missing\\project".into()],
+            watched_repositories: vec![missing_path.clone()],
             ..HiveSettings::default()
         };
+        // Stored projects may be offline. New registrations must exist.
+        assert!(missing.validate().is_ok());
         assert!(matches!(
-            missing.validate(),
+            validate_project_directory(&missing_path),
             Err(HiveSettingsError::InvalidProjectPath(_))
         ));
-        let plain = tempfile::tempdir().expect("directory");
         let not_git = HiveSettings {
             watched_repositories: vec![plain.path().to_string_lossy().into_owned()],
             ..HiveSettings::default()
         };
-        // An ordinary project directory does not require Git.
         assert!(not_git.validate().is_ok());
         assert!(HiveSettings::default().validate().is_ok());
     }

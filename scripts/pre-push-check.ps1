@@ -98,6 +98,21 @@ try {
   $touchedModules = [System.Collections.Generic.HashSet[string]]::new()
   $touchedShared = [System.Collections.Generic.List[string]]::new()
   foreach ($file in $changedFiles) {
+    # This wrapper only re-exports the contract in production. Its final
+    # module contains tests, which do not require a Hive release.
+    if ($file -eq 'crates/evohime-hive/src/settings.rs') {
+      $before = @(git show "${baseRef}:${file}" 2>$null) -join "`n"
+      $beforeOk = $LASTEXITCODE -eq 0
+      $after = @(git show "HEAD:${file}" 2>$null) -join "`n"
+      $afterOk = $LASTEXITCODE -eq 0
+      $testModule = [regex]::new('(?m)^#\[cfg\(test\)\]\r?\nmod tests \{')
+      $oldMarker = $testModule.Match($before)
+      $newMarker = $testModule.Match($after)
+      if ($beforeOk -and $afterOk -and $oldMarker.Success -and $newMarker.Success -and
+          $before.Substring(0, $oldMarker.Index) -ceq $after.Substring(0, $newMarker.Index)) {
+        continue
+      }
+    }
     $matched = $false
     foreach ($glob in $dedicated.Keys) {
       $isDirPattern = $glob.EndsWith('/')
