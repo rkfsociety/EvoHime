@@ -30,5 +30,8 @@ try {
             throw "Benchmark attempt $($attempt.attempt_id) is missing trace hashes"
         }
     }
+    $artifactDir = Join-Path $repo 'artifacts/eval-gate'
+    New-Item -ItemType Directory -Force -Path $artifactDir | Out-Null
+    $lines | Select-Object -Last 1 | Set-Content -LiteralPath (Join-Path $artifactDir 'benchmark-report.json') -Encoding utf8
     Write-Output "benchmark matrix: PASS ($($report.metrics.Count) combinations; $Attempts attempts)"
 } finally { Pop-Location }

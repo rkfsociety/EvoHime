@@ -75,5 +75,7 @@ jobs:
         if: always()
         with:
           name: redacted-execution-trace-evidence
-          path: artifacts/eval-gate/summary.jsonl
+          path: |
+            artifacts/eval-gate/summary.jsonl
+            artifacts/eval-gate/benchmark-report.json
           if-no-files-found: ignore
