@@ -142,7 +142,7 @@ impl IpcBridge {
                         );
                     }
                     let outcome = runtime
-                        .drive(&start_payload["run_id"].as_str().unwrap_or_default())
+                        .drive(start_payload["run_id"].as_str().unwrap_or_default())
                         .await;
                     let mut finish_payload = start_payload;
                     finish_payload["outcome"] = serde_json::Value::String(
