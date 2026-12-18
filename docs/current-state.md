@@ -1,6 +1,6 @@
 # EvoHime — текущее состояние
 
-Обновлено: 2026-12-11.
+Обновлено: 2026-12-18.
 
 Этот файл описывает подтверждённое состояние текущего checkout. Исторические
 release-gates и результаты отдельных завершённых планов находятся в
@@ -1033,52 +1033,14 @@ diagnostics обязательны для опасных операций. По�
 runtime переиспользует canonical hash, ограничивает глубину графа 64 узлами и
 публикует bounded dispatch metrics.
 
-## Execution trace contract (план 184, этапы 1–2)
+## Execution Trace Evaluation (план 184, закрыт 2026-12-18)
 
-Versioned redacted contract живёт в
-`crates/evohime-service-contract/src/execution_trace_evaluation.rs`: trace schema v1,
-evaluation contract v1, максимум 4096 events, 128 assertions, 256 элементов
-в assertion list и 128 символов на identifier. Raw prompts, tool arguments,
-provider output и reasoning не являются полями trace. Canonical hash имеет
-вид `sha256:<64 lowercase hex>`; `ExecutionTrace::legacy_tool_trace_digest()`
-возвращает те же digest bytes в прежнем 64-hex формате поля
-`AttemptResult::tool_trace_digest`, без второго trace store.
-
-Validation требует непрерывную event sequence, уникальные event ids,
-предшествующий ToolCall для RetryStarted, уникальные effect ids,
-согласованные outcome для нормализованных событий и matching approval до
-EffectCommitted. Пустой trace классифицируется как incomplete, превышение
-лимита — отдельно. Unknown event kinds и дополнительные payload-поля
-отвергаются serde-контрактом.
-
-Exact-SHA baseline `f034f3d82a07176fa17d58688b5b9e0f76ebd5b8` прошёл Core
-tests/lint/release build, Linux CLI/IPC, Rust documentation/doc-tests, UI
-bundle tests/build, module-router и compatible manifest; run IDs и scope
-проверок записаны в `release-evidence.md`. Этап 184.1 закрыт на уровне контракта.
-
-Этап 184.2 подключает trace capture для live local matrix challenges с
-`trace_fixture`: attempt запускается через Core `ToolAgent` с локальным
-capability allowlist `read`, `read_many`, `glob`, `grep`, `file_stat`.
-Каждый attempt получает отдельный временный workspace; разрешён только
-`FilesystemRead`, а модельный маршрут ограничен loopback и не передаёт
-credential. Core применяет лимиты tool-шагов, output tokens и timeout из
-benchmark-конфигурации. В ledger записываются run/attempt scope, tool call,
-результат и ссылка на подписанную квитанцию; снимок трассы оценивается только
-по этим наблюдениям. Неуспешная или неполная трасса не даёт pass. Обычные
-ToolAgent runs остаются вне capture, а challenges без `trace_fixture`
-сохраняют digest-only путь. При восстановлении проверяются границы числа и
-размера записей, идентичность задачи и индексных полей. Матрица сверяет отчёт
-с выбранной кассетой и не принимает отсутствие обязательной трассы. Тесты обновлены
-в исходниках; локальные тесты и
-сборка запрещены правилами проекта, CI ещё не подтверждён, поэтому этап
-остаётся частично подключённым.
-
-Существующие workflow-node и receipt-tracked terminal paths по-прежнему
-проверяют фактическое имя/аргументы и подпись квитанции. Для workflow-узлов
-проверяются все попытки до принятого результата, порядок и лимит; симуляция,
-секретные вызовы, unknown outcome и отсутствующая квитанция не дают pass.
-Успешный возврат подтверждённой команды не доказывает изменение данных во
-внешнем сервисе. Evaluation не меняет разрешения.
+Trace v1, Core capture, детерминированная оценка, Benchmark Matrix и CLI
+подключены. Core проверяет наблюдённые события и подписанные квитанции,
+изолирует run/attempt и ограничивает объём чтения. Неполные данные не дают
+pass. Обычные runs без capture сохраняют digest-only путь. Контракт находится
+в [review-quality.md](architecture/review-quality.md), CI evidence — в
+[release-evidence.md](release-evidence.md).
 
 ## Declared analysis kernel tool (план 192, этап 1)
 

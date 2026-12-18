@@ -32,6 +32,40 @@ IPC additive command 242/event 87, storage schema 88. Queue не являетс�
 provider SDK или network sink: diagnostics и потенциальная external telemetry
 разделены, внешний egress остаётся default-closed и за пределами v1.
 
+## Execution Trace Evaluation
+
+Контракты trace v1 и evaluation v1 определены в
+`evohime-service-contract::execution_trace_evaluation`. Пределы составляют 4096 событий,
+128 assertions и 256 элементов в списке assertion. Core получает
+наблюдения из существующего execution ledger и проверенных подписанных
+квитанций. Нормализованная трасса содержит идентификаторы, хеши, порядок и
+результаты событий. Тексты запросов, аргументы, вывод инструментов и reasoning
+в неё не входят. Отдельное хранилище трасс не создаётся.
+
+`receipt_trace` проверяет standalone terminal receipts и изолированные
+попытки локального Benchmark Matrix. `workflow_trace` проверяет реальные
+Tool/McpTool dispatch, последовательность повторов и связанное разрешение.
+Подтверждение возврата команды не доказывает изменение внешней системы.
+Обычный ToolAgent без receipt capture продолжает digest-only путь. Отсутствие
+обязательной трассы, повреждённая цепочка, неизвестный исход или превышение
+границ исключают pass. Оценивание не запускает инструменты и не меняет права.
+
+Оценщик проверяет точную последовательность и подпоследовательность вызовов,
+хеши канонических аргументов, запрещённые инструменты, порядок approval и
+эффекта, ссылки на evidence, эквивалентность retry и лимиты. Результат
+содержит bounded причины по assertions и хеши трассы и контракта.
+`tool_trace_digest` сохраняет 64-символьный формат; значения старого
+алгоритма несопоставимы с digest trace v1. Baseline утверждается явно через
+Core, сравнение требует совместимых suite, policy и профилей.
+
+Benchmark Matrix связывает результат с run/attempt и выбранной кассетой.
+Static оценивает frozen trace, deterministic также выполняет Core deterministic
+evals. Real требует явного локального маршрута и ограниченного read-only
+workspace; для challenge с trace fixture Core записывает фактические вызовы и
+квитанции. Недоступный real runtime не заменяется synthetic mode.
+CLI и CI публикуют только redacted отчёты, hashes и bounded reason codes.
+Схема fixtures и команды описаны в [evaluations.md](../evaluations.md).
+
 ## Reliability, recovery и diagnostics
 
 Support snapshots distinguish blocked checks from skipped checks, report bounded

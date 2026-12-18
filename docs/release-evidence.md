@@ -7,6 +7,34 @@ redacted: допускаются commit, contract/schema versions, test IDs, has
 typed outcomes, bounded metrics и recovery state; credentials, raw provider
 output, transcripts, absolute paths и PII запрещены.
 
+## План 184 — Execution Trace Evaluation (закрыт 2026-12-18)
+
+Core 0.0.000810 и Workflow Engine 0.0.20 опубликованы. На SHA
+`b1bd3378da7efe0d6955767ed8aea4501b7c6c2f` успешны
+[Core](https://github.com/rkfsociety/EvoHime/actions/runs/50370503972),
+[Workflow Engine](https://github.com/rkfsociety/EvoHime/actions/runs/50370509697)
+и [trace gates](https://github.com/rkfsociety/EvoHime/actions/runs/50370387479).
+Релизы [Core](https://github.com/rkfsociety/EvoHime/releases/tag/module-core-v0.0.000810)
+и [Workflow Engine](https://github.com/rkfsociety/EvoHime/releases/tag/module-workflow-engine-v0.0.20)
+подтверждены. Исправление теста сохранённых проектов Улья на следующем SHA
+`d3d30019a1c22cdc3b9d5816b1783c903c96b4a5` прошло
+[Hive CI](https://github.com/rkfsociety/EvoHime/actions/runs/50372791006) и
+[compatible manifest](https://github.com/rkfsociety/EvoHime/actions/runs/50373393747).
+
+[Trace gate 50374534284](https://github.com/rkfsociety/EvoHime/actions/runs/50374534284)
+на `1330e21446e3302f68ab4b38e2c4d5f7efc6e117` сохранил redacted
+`benchmark-report.json` и `summary.jsonl`. Static benchmark проверил три
+отдельных source attempts `fixture-core-run/fixture-core-attempt-{1,2,3}`.
+Для первого trace hash
+`sha256:f56f2b6373b2fa013fcb556b9e4e629ec65e9e38aa703ab5a5e067500bf9f8ba`,
+contract hash `sha256:5c55fd9ce8ec522cba74813a7ed614edf643a232fc884e9454aca4f27db46e5a`,
+report hash `sha256:d616190c08e4e9122425818afd6ef415abd5ed69f947fffa6c678733bc961b8f`.
+SHA-256 файла benchmark report
+`d59801104ad28ab2c629044ecc4b2dba3c4dc1b0d78b27ca37b38dcb7160cd91`.
+Live local-model benchmark с реальной моделью в этом CI не запускался.
+Локально выполнены статический просмотр, `git diff --check` и
+`pre-push-check.ps1`; сборки и тесты выполнены в CI.
+
 ## Plan 205 — Scheduled tasks user surface (реализовано, CI pending)
 
 Добавлены создание расписания из готового invocation preset, pinned snapshot и
