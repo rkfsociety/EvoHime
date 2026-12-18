@@ -92,6 +92,71 @@
   }
 }
 
+:root {
+  --hive-map-background: #1c1926;
+  --hive-map-edge: #15131e;
+  --hive-map-grid: #302b3e;
+  --hive-map-city: #272233;
+  --hive-map-street: #1d1928;
+  --hive-map-line: #50475f;
+  --hive-map-cluster: #302a3d;
+  --hive-map-roof: #3b334a;
+  --hive-map-detail: #574b68;
+  --hive-map-label: #211c2c;
+  --hive-map-text: #e8e8ef;
+  --hive-map-muted: #aaa3bb;
+  --hive-map-working: #e0b341;
+  --hive-map-roof-inner: #332c42;
+  --hive-map-queen-outer: #30283e;
+  --hive-map-queen-mid: #3b3150;
+  --hive-map-queen-inner: #493b61;
+  --hive-map-queen-core: #5b4978;
+}
+
+:root[data-theme='light'] {
+  --hive-map-background: #eeedf4;
+  --hive-map-edge: #e1dfeb;
+  --hive-map-grid: #d6d2e1;
+  --hive-map-city: #e6e2ef;
+  --hive-map-street: #d8d3e4;
+  --hive-map-line: #ada5bf;
+  --hive-map-cluster: #ddd7e9;
+  --hive-map-roof: #d1c8e1;
+  --hive-map-detail: #aaa0bd;
+  --hive-map-label: #f6f4fa;
+  --hive-map-text: #25212e;
+  --hive-map-muted: #595267;
+  --hive-map-working: #936500;
+  --hive-map-roof-inner: #e1daed;
+  --hive-map-queen-outer: #d9d0e9;
+  --hive-map-queen-mid: #c8b9e0;
+  --hive-map-queen-inner: #b8a6d8;
+  --hive-map-queen-core: #a18bc9;
+}
+
+@media (prefers-color-scheme: light) {
+  :root[data-theme='system'] {
+    --hive-map-background: #eeedf4;
+    --hive-map-edge: #e1dfeb;
+    --hive-map-grid: #d6d2e1;
+    --hive-map-city: #e6e2ef;
+    --hive-map-street: #d8d3e4;
+    --hive-map-line: #ada5bf;
+    --hive-map-cluster: #ddd7e9;
+    --hive-map-roof: #d1c8e1;
+    --hive-map-detail: #aaa0bd;
+    --hive-map-label: #f6f4fa;
+    --hive-map-text: #25212e;
+    --hive-map-muted: #595267;
+    --hive-map-working: #936500;
+    --hive-map-roof-inner: #e1daed;
+    --hive-map-queen-outer: #d9d0e9;
+    --hive-map-queen-mid: #c8b9e0;
+    --hive-map-queen-inner: #b8a6d8;
+    --hive-map-queen-core: #a18bc9;
+  }
+}
+
 :root[data-accent='blue'] { --accent: #4d8fe8; --accent-soft: rgb(77 143 232 / 15%); }
 :root[data-accent='teal'] { --accent: #28a995; --accent-soft: rgb(40 169 149 / 15%); }
 :root[data-accent='rose'] { --accent: #d66d96; --accent-soft: rgb(214 109 150 / 15%); }
@@ -7550,20 +7615,13 @@ body {
 }
 
 .hive-stage {
-  --hive-hud-bg: rgb(11 14 28 / 46%);
-  --hive-hud-bg-strong: rgb(9 12 24 / 58%);
-  --hive-hud-border: rgb(141 130 232 / 34%);
-  --hive-hud-fg: #f1f5ff;
-  --hive-hud-muted: #a6b4d4;
-  --hive-hud-faint: #7b89ad;
-  --fg: var(--hive-hud-fg);
-  --fg-muted: var(--hive-hud-muted);
-  --fg-faint: var(--hive-hud-faint);
-  --bg-sunken: rgb(7 9 20 / 44%);
-  --bg-input: rgb(15 19 38 / 48%);
-  --surface-2: rgb(17 22 44 / 52%);
-  --border: rgb(255 255 255 / 12%);
-  --border-strong: rgb(141 130 232 / 50%);
+  --hive-hud-bg: var(--bg-raised);
+  --hive-hud-bg-strong: var(--bg-sunken);
+  --hive-hud-border: var(--border);
+  --hive-hud-fg: var(--fg);
+  --hive-hud-muted: var(--fg-muted);
+  --hive-hud-faint: var(--fg-faint);
+  --surface-2: var(--bg-active);
   position: relative;
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(330px, 382px);
@@ -10842,12 +10900,12 @@ body {
   min-width: 240px;
   max-width: 340px;
   padding: 10px 12px;
-  border: 1px solid rgb(251 146 60 / 42%);
-  border-radius: 12px;
-  background: rgb(10 15 30 / 56%);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  background: var(--hive-map-label);
   backdrop-filter: blur(16px) saturate(1.25);
   -webkit-backdrop-filter: blur(16px) saturate(1.25);
-  color: #e2e8f0;
+  color: var(--fg);
   font-size: 12px;
 }
 
@@ -10862,12 +10920,12 @@ body {
 .hive-city-scene__details h3 {
   margin: 0;
   font-size: 13px;
-  color: #fdba74;
+  color: var(--fg);
 }
 
 .hive-city-scene__details-subtitle {
   margin: 0 0 6px;
-  color: #94a3b8;
+  color: var(--fg-muted);
   font-size: 11px;
 }
 
@@ -10913,7 +10971,7 @@ body {
 .hive-city-scene[data-expanded='true'] {
   width: 100vw;
   height: 100vh;
-  background: radial-gradient(ellipse, #30294b, #100e1d);
+  background: var(--hive-map-background);
   border-radius: 0;
 }
 
@@ -10932,25 +10990,25 @@ body {
   align-items: center;
   gap: 6px;
   padding: 6px 8px;
-  border: 1px solid rgb(148 163 184 / 25%);
-  border-radius: 10px;
-  background: rgb(10 15 30 / 82%);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--hive-map-label);
   backdrop-filter: blur(10px);
-  color: #e2e8f0;
+  color: var(--fg);
   font: 12px var(--mono);
 }
 
 .hive-city-scene__camera-hud button {
   padding: 3px 8px;
-  border: 1px solid rgb(148 163 184 / 30%);
-  border-radius: 6px;
-  background: rgb(30 41 59 / 80%);
-  color: #f8fafc;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg-active);
+  color: var(--fg);
   cursor: pointer;
 }
 
 .hive-city-scene__camera-hud button:hover {
-  border-color: #38bdf8;
+  border-color: var(--accent);
 }
 
 .hive-city-scene__inspector {
@@ -10961,12 +11019,12 @@ body {
   min-width: 240px;
   max-width: 340px;
   padding: 10px 12px;
-  border: 1px solid rgb(56 189 248 / 40%);
-  border-radius: 12px;
-  background: rgb(10 15 30 / 56%);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  background: var(--hive-map-label);
   backdrop-filter: blur(16px) saturate(1.25);
   -webkit-backdrop-filter: blur(16px) saturate(1.25);
-  color: #e2e8f0;
+  color: var(--fg);
   font-size: 12px;
 }
 
@@ -10981,14 +11039,14 @@ body {
 .hive-city-scene__inspector-head button {
   border: 0;
   background: transparent;
-  color: #94a3b8;
+  color: var(--fg-muted);
   font-size: 16px;
   cursor: pointer;
 }
 
 .hive-city-scene__inspector p {
   margin: 0 0 6px;
-  color: #cbd5e1;
+  color: var(--fg-muted);
 }
 
 .hive-city-scene__inspector ul {
@@ -11118,9 +11176,6 @@ body {
 
 /* Hive overview keeps the map in its own viewport beside the agents and activity. */
 .hive-stage--dashboard {
-  --hive-hud-bg: #101323;
-  --hive-hud-bg-strong: #14182b;
-  --hive-hud-border: rgb(153 158 202 / 20%);
   --hive-panel-radius: 12px;
   display: grid;
   grid-template-columns: minmax(180px, 0.72fr) minmax(0, 1.65fr) minmax(270px, 0.88fr);
@@ -11133,7 +11188,7 @@ body {
     "provider provider provider";
   column-gap: 10px;
   padding: 10px;
-  background: #0b0d1a;
+  background: var(--bg);
 }
 
 .hive-toolbar,
@@ -11320,7 +11375,7 @@ body {
   min-height: 0;
   border: 1px solid var(--hive-hud-border);
   border-radius: var(--hive-panel-radius);
-  background: radial-gradient(ellipse at center, #11162a 0%, #0a0d1b 76%);
+  background: var(--hive-map-background);
   overflow: hidden;
 }
 
