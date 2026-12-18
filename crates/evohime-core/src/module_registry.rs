@@ -345,6 +345,63 @@ impl ServiceTransport for StdioProcessTransport {
     }
 }
 
+// Pin the native desktop contract before publishing any advertised routes.
+fn validate_desktop_routes(descriptor: &ServiceDescriptor) -> Result<(), ServiceContractError> {
+    for cap in &descriptor.capabilities {
+        let permission = match cap.name.as_str() {
+            "computer_use.screen_info"
+            | "computer_use.window_candidates"
+            | "computer_use.observe_window" => "computer_use.read",
+            "computer_use.execute_toggle" => "computer_use.execute",
+            _ => continue,
+        };
+        let permissions = &cap.required_permissions;
+        let allowed = permissions.iter().any(|item| item == permission);
+        if descriptor.service_id != "computer-use" || !allowed {
+            return Err(ServiceContractError::permission_denied(
+                "invalid native desktop capability owner or permission",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn validate_window_sample(
+    target: &serde_json::Value,
+    sample: &serde_json::Value,
+    read_only: bool,
+) -> Result<(), ServiceContractError> {
+    let bad_sample = || ServiceContractError::invalid_input("invalid desktop observation");
+    let window = sample["window"].as_object().ok_or_else(bad_sample)?;
+    let fields = [
+        "hwnd",
+        "pid",
+        "thread_id",
+        "process_start_filetime",
+        "bounds",
+        "dpi",
+    ];
+    // Captions can change independently and must not be used as identity.
+    for field in fields {
+        if target[field].is_null() || target[field] != sample["window"][field] {
+            return Err(bad_sample());
+        }
+    }
+    let nodes = sample["nodes"].as_array().ok_or_else(bad_sample)?;
+    if window.len() != fields.len()
+        || sample["status"] != "bounded_sample"
+        || sample["action_authority"].as_bool() != Some(false)
+        || sample["sensitive"].as_bool() != Some(true)
+        || sample["persistence"] != "ephemeral_only"
+        || nodes.is_empty()
+        || nodes.len() > 96
+        || (read_only && (!sample["observation"].is_null() || sample["action_ttl_ms"] != 0))
+    {
+        return Err(bad_sample());
+    }
+    Ok(())
+}
+
 impl ModuleRegistry {
     /// Creates an empty [`ModuleRegistry`].
     pub fn new() -> Self {
@@ -415,6 +472,7 @@ impl ModuleRegistry {
         transport: Arc<dyn ServiceTransport>,
     ) -> Result<(), ServiceContractError> {
         validate_descriptor(&descriptor)?;
+        validate_desktop_routes(&descriptor)?;
 
         let mut guard = self
             .state
@@ -620,6 +678,8 @@ impl ModuleRegistry {
             return Err(ServiceContractError::permission_denied(reason));
         }
 
+        let selection = (capability_name == "computer_use.observe_window")
+            .then(|| (payload.clone(), caller_session_id.is_none()));
         let response = transport
             .send(ServiceRequest::Invoke {
                 request_id: request_id.clone(),
@@ -633,7 +693,12 @@ impl ModuleRegistry {
             ServiceResponse::InvokeResult {
                 request_id: resp_id,
                 payload,
-            } if resp_id == request_id => Ok(payload),
+            } if resp_id == request_id => {
+                if let Some((target, read_only)) = selection {
+                    validate_window_sample(&target, &payload, read_only)?;
+                }
+                Ok(payload)
+            }
             ServiceResponse::InvokeResult {
                 request_id: resp_id,
                 ..
@@ -730,6 +795,73 @@ mod tests {
                 supports_streaming: false,
             }],
         }
+    }
+
+    #[test]
+    fn desktop_routes_require_the_native_owner_and_permission() {
+        let registry = ModuleRegistry::new();
+        let mut descriptor = sample_descriptor("computer-use", "computer_use.observe_window");
+        let transport = Arc::new(MockTransport);
+        assert!(registry
+            .register(descriptor.clone(), transport.clone())
+            .is_err());
+        descriptor.capabilities[0].required_permissions = vec!["computer_use.read".to_owned()];
+        let mut foreign = descriptor.clone();
+        foreign.service_id = "other".to_owned();
+        assert!(registry.register(foreign, transport.clone()).is_err());
+        registry
+            .register(descriptor.clone(), transport.clone())
+            .expect("native observation");
+        descriptor.capabilities[0].name = "computer_use.execute_toggle".to_owned();
+        assert!(registry.register(descriptor, transport).is_err());
+    }
+
+    #[test]
+    fn window_sample_must_match_selection_and_read_only_scope() {
+        use serde_json::json;
+
+        let mut target = json!({
+            "hwnd": "a1", "pid": 42, "thread_id": 8, "dpi": 96,
+            "process_start_filetime": "123456",
+            "bounds": {"left": 0, "top": 0, "right": 100, "bottom": 80}
+        });
+        let mut sample = json!({
+            "window": target, "status": "bounded_sample", "nodes": [{"index": 0}],
+            "action_authority": false, "sensitive": true, "persistence": "ephemeral_only",
+            "observation": null, "action_ttl_ms": 0
+        });
+        target["title"] = json!("mutable");
+        assert!(validate_window_sample(&target, &sample, true).is_ok());
+        for field in sample["window"].as_object().expect("window").keys() {
+            let mut changed = target.clone();
+            changed[field.as_str()] = json!(null);
+            assert!(validate_window_sample(&changed, &sample, true).is_err());
+        }
+        let mut changed = target.clone();
+        changed["pid"] = json!(43);
+        assert!(validate_window_sample(&changed, &sample, true).is_err());
+        sample["observation"] = json!("unexpected");
+        assert!(validate_window_sample(&target, &sample, true).is_err());
+        sample["observation"] = json!(null);
+        sample["action_authority"] = json!(true);
+        assert!(validate_window_sample(&target, &sample, true).is_err());
+    }
+
+    #[tokio::test]
+    async fn registry_rejects_an_echo_instead_of_a_window_sample() {
+        let registry = ModuleRegistry::new();
+        let name = "computer_use.observe_window";
+        let mut descriptor = sample_descriptor("computer-use", name);
+        descriptor.capabilities[0].required_permissions = vec!["computer_use.read".to_owned()];
+        registry
+            .register(descriptor, Arc::new(MockTransport))
+            .expect("register desktop");
+        let target = serde_json::json!({"hwnd": "a1"});
+        let error = registry
+            .invoke("read-1", name, target, None, |_| Ok(()))
+            .await
+            .expect_err("echo is not a sample");
+        assert_eq!(error.code, ServiceErrorCode::InvalidInput);
     }
 
     /// Pins the handshake proof derivation used by `StdioProcessTransport` to
