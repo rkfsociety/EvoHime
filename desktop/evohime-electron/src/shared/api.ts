@@ -985,6 +985,8 @@ export interface ChatRecord {
   readonly workbenchPresentation: WorkbenchPresentation
   readonly archived?: boolean
   readonly session?: ChatSessionSettings
+  readonly automationScheduleId?: string
+  readonly automationRunId?: string
 }
 
 export interface WorkbenchPresentation {
@@ -1002,6 +1004,8 @@ export interface ChatSummary {
   readonly messageCount: number
   readonly archived?: boolean
   readonly session?: ChatSessionSettings
+  readonly automationScheduleId?: string
+  readonly automationRunId?: string
 }
 
 /**
@@ -2594,6 +2598,7 @@ export interface CommandPayloads {
   'automation.listEvents': { runId: string; afterSequence?: number; limit?: number }
   'automation.cancel': { runId: string }
   'automation.setScheduleEnabled': { scheduleId: string; enabled: boolean }
+  'automation.deleteSchedule': { scheduleId: string }
   'hive.getCityMap': Record<string, never>
   'hive.getHoneycombWorld': Record<string, never>
   'hive.getHoneycombDelta': { fromRevision: number }
@@ -3000,6 +3005,7 @@ export interface CommandResults {
   'automation.listEvents': { accepted: boolean }
   'automation.cancel': { accepted: boolean }
   'automation.setScheduleEnabled': { accepted: boolean }
+  'automation.deleteSchedule': { accepted: boolean }
   /** Живая карта-архипелаг напрямую от `evohime-hive-daemon`; `available: false`
    * при недоступном демоне, таймауте или старом протоколе. */
   'hive.getCityMap': HiveCityMapOutcome

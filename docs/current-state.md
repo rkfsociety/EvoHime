@@ -937,7 +937,18 @@ Node transport; allowlist URL, bounded-размер и проверка Windows-
 `ScheduledPanel` получает schedules через `automation.listSchedules` и меняет
 активность через `automation.setScheduleEnabled`. Список ограничен 64
 элементами, отображает owner (`user` или `workspace`), UTC-время, revision и
-последний слот. Приостановленные записи явно помечаются как `paused`.
+последний слот. Приостановленные записи явно помечаются как `paused`. Для
+готового invocation preset `WorkflowPanel` сохраняет расписание с pinned
+snapshot (`preset_id`, revision и content hash), а Core при необходимости
+идемпотентно создаёт auto-definition. Доступны запуск сейчас, удаление без
+удаления истории, просмотр runs/events и просмотр результата в automation-чате.
+
+Core остаётся владельцем lifecycle: scheduled preset публикует
+`automation.run_started` и `automation.run_finished`, а shell создаёт
+идемпотентный чат по `automationRunId` и сохраняет `automationScheduleId` в
+метаданных чата. Renderer получает только bounded IPC projection; prompts,
+credentials и runtime state в UI не хранятся. CI должен подтвердить полный
+сквозной сценарий после push.
 
 Функциональность background execution не представлена отдельной вкладкой и
 остаётся Core-owned контрактом: authenticated command 262/event 107 передаёт

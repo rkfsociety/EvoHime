@@ -28,12 +28,18 @@ interface ScheduleListProjection {
   readonly error_code?: string
 }
 
+interface RunProjection { readonly run_id: string; readonly definition_id: string; readonly revision: number; readonly state: string }
+interface RunListProjection { readonly runs?: readonly RunProjection[] }
+interface RunEventProjection { readonly run_sequence: number; readonly event_type: string }
+interface EventListProjection { readonly events?: readonly RunEventProjection[] }
+
 const CONNECTED_STATES: readonly ConnectionState[] = ['connected', 'replaying', 'resyncing']
 
 export function ScheduledPanel({ connection, events, workspace }: ScheduledPanelProps): React.JSX.Element {
   const api = useShellApi()
   const [message, setMessage] = useState<string | null>(null)
   const [requested, setRequested] = useState(false)
+  const [selectedRun, setSelectedRun] = useState<RunProjection | null>(null)
   const connected = CONNECTED_STATES.includes(connection)
   const ownerScope = workspace ?? 'user'
 
@@ -43,6 +49,8 @@ export function ScheduledPanel({ connection, events, workspace }: ScheduledPanel
   )
   const projection = useMemo(() => parseProjection(scheduleEvent), [scheduleEvent])
   const schedules = projection?.schedules ?? []
+  const runs = useMemo(() => parsePayload<RunListProjection>(events, 'automation.runs')?.runs ?? [], [events])
+  const runEvents = useMemo(() => parsePayload<EventListProjection>(events, 'automation.events')?.events ?? [], [events])
 
   const refresh = useCallback(() => {
     if (!api || !connected) return
@@ -65,6 +73,39 @@ export function ScheduledPanel({ connection, events, workspace }: ScheduledPanel
     setMessage(outcome.ok ? (schedule.enabled ? 'Расписание приостановлено.' : 'Расписание включено.') : outcome.message)
     if (outcome.ok) refresh()
   }, [api, connected, refresh])
+
+  const deleteSchedule = useCallback(async (schedule: ScheduleProjection) => {
+    if (!api || !connected) return
+    const outcome = await api.invoke('automation.deleteSchedule', { scheduleId: schedule.schedule_id })
+    setMessage(outcome.ok ? 'Расписание удалено.' : outcome.message)
+    if (outcome.ok) refresh()
+  }, [api, connected, refresh])
+
+  const triggerNow = useCallback(async (schedule: ScheduleProjection) => {
+    if (!api || !connected) return
+    const outcome = await api.invoke('automation.trigger', {
+      definitionId: schedule.definition_id,
+      revision: schedule.revision,
+      ownerScope,
+      triggerKey: `schedule:${schedule.schedule_id}`,
+      inputJson: '{}',
+      correlationId: schedule.schedule_id,
+      idempotencyKey: `manual:${schedule.schedule_id}:${Date.now()}`
+    })
+    setMessage(outcome.ok ? 'Запуск поставлен в очередь.' : outcome.message)
+    if (outcome.ok) void api.invoke('automation.listRuns', { ownerScope, definitionId: schedule.definition_id, limit: 32 })
+  }, [api, connected, ownerScope])
+
+  const showRuns = useCallback(async (schedule: ScheduleProjection) => {
+    if (!api || !connected) return
+    setSelectedRun(null)
+    await api.invoke('automation.listRuns', { ownerScope, definitionId: schedule.definition_id, limit: 32 })
+  }, [api, connected, ownerScope])
+
+  const showEvents = useCallback(async (run: RunProjection) => {
+    setSelectedRun(run)
+    if (api && connected) await api.invoke('automation.listEvents', { runId: run.run_id, afterSequence: -1, limit: 128 })
+  }, [api, connected])
 
   return (
     <section className="panel scheduled-panel" aria-label={translate("Запланированные задачи")}>
@@ -115,9 +156,22 @@ export function ScheduledPanel({ connection, events, workspace }: ScheduledPanel
               <button type="button" className="button" onClick={() => void setEnabled(schedule)}>
                 {translate(schedule.enabled ? translate("Пауза") : translate("Включить"))}
               </button>
+              <button type="button" className="button" onClick={() => void triggerNow(schedule)} disabled={!connected}>{translate("Запустить сейчас")}</button>
+              <button type="button" className="button" onClick={() => void showRuns(schedule)} disabled={!connected}>{translate("История")}</button>
+              <button type="button" className="button button--danger" onClick={() => void deleteSchedule(schedule)} disabled={!connected}>{translate("Удалить")}</button>
             </article>
           ))}
         </div>
+      ) : null}
+
+      {runs.length > 0 ? (
+        <section className="scheduled-history" aria-label={translate("История запусков")}>
+          <h3>{translate("История запусков")}</h3>
+          <ul>
+            {runs.map((run) => <li key={run.run_id}><button type="button" className="button button--quiet" onClick={() => void showEvents(run)}>{run.run_id} · {translate(run.state)}</button></li>)}
+          </ul>
+          {selectedRun ? <div className="scheduled-history__events"><strong>{selectedRun.run_id}</strong>{runEvents.map((event) => <div key={event.run_sequence}>#{event.run_sequence} · {translate(event.event_type)}</div>)}</div> : null}
+        </section>
       ) : null}
 
       {message ? <p className="scheduled-panel__message" role="status">{translate(message)}</p> : null}
@@ -132,6 +186,12 @@ function parseProjection(event: CoreEvent | undefined): ScheduleListProjection |
   } catch {
     return null
   }
+}
+
+function parsePayload<T>(events: readonly CoreEvent[], eventType: string): T | null {
+  const event = events.find((item) => item.eventType === eventType)
+  if (!event) return null
+  try { return JSON.parse(event.payload) as T } catch { return null }
 }
 
 function formatTime(hour: number, minute: number): string {

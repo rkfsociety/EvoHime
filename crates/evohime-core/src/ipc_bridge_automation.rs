@@ -1,5 +1,13 @@
 use super::*;
 
+pub(crate) struct ScheduledPresetContext {
+    pub(crate) schedule_id: String,
+    pub(crate) preset_id: String,
+    pub(crate) preset_revision: u64,
+    pub(crate) definition_id: String,
+    pub(crate) slot: String,
+}
+
 impl IpcBridge {
     pub(crate) fn workflow_runtime(
         &self,
@@ -48,6 +56,7 @@ impl IpcBridge {
         preset: crate::invocation_presets::InvocationPreset,
         workspace_path: String,
         idempotency_key: String,
+        scheduled: Option<ScheduledPresetContext>,
     ) -> Result<String, String> {
         preset.validate().map_err(|error| error.to_string())?;
         let Some(template) = crate::workflow_templates::template(&preset.workflow_id) else {
@@ -101,7 +110,57 @@ impl IpcBridge {
             .start(start)
             .await
             .map_err(|error| error.code().to_string())?;
-        if !self
+        if let Some(context) = scheduled {
+            let run_id_for_event = started.clone();
+            let workspace_for_event = workspace_path.clone();
+            let journal = self.journal.clone();
+            let schedule_id = context.schedule_id;
+            let preset_id = context.preset_id;
+            let preset_revision = context.preset_revision;
+            let definition_id = context.definition_id;
+            let slot = context.slot;
+            let event_schedule_id = schedule_id.clone();
+            let runtime = self.workflow_runtime(&workspace_path);
+            let spawned = self
+                .background_tasks
+                .try_spawn(async move {
+                    let start_payload = serde_json::json!({
+                        "schedule_id": schedule_id,
+                        "run_id": run_id_for_event,
+                        "preset_id": preset_id,
+                        "preset_revision": preset_revision,
+                        "definition_id": definition_id,
+                        "slot": slot,
+                        "workspace_path": workspace_for_event,
+                    });
+                    {
+                        let database = journal.database().lock().await;
+                        let _ = database.append_event(
+                            &event_schedule_id,
+                            "automation.run_started",
+                            &serde_json::to_vec(&start_payload).unwrap_or_default(),
+                        );
+                    }
+                    let outcome = runtime.drive(&start_payload["run_id"].as_str().unwrap_or_default()).await;
+                    let mut finish_payload = start_payload;
+                    finish_payload["outcome"] = serde_json::Value::String(
+                        if outcome.is_ok() { "succeeded" } else { "failed" }.into(),
+                    );
+                    if let Err(error) = outcome {
+                        finish_payload["error_code"] = serde_json::Value::String(error.to_string());
+                    }
+                    let database = journal.database().lock().await;
+                    let _ = database.append_event(
+                        finish_payload["schedule_id"].as_str().unwrap_or_default(),
+                        "automation.run_finished",
+                        &serde_json::to_vec(&finish_payload).unwrap_or_default(),
+                    );
+                })
+                .await;
+            if !spawned {
+                return Err("background task capacity is exhausted".into());
+            }
+        } else if !self
             .spawn_workflow_drive(started.clone(), workspace_path)
             .await
         {
@@ -205,12 +264,61 @@ impl IpcBridge {
                 return serde_json::json!({"saved":false,"error_code":"invalid_preset_snapshot"});
             }
         }
-        let definition = evohime_local_storage::automation_store::get_definition(
+        let mut definition = evohime_local_storage::automation_store::get_definition(
             database.connection(),
             &request.definition_id,
             request.revision,
             &request.owner_scope,
         );
+        let expected_definition_id = if !request.preset_id.is_empty() {
+            let digest = <sha2::Sha256 as sha2::Digest>::digest(
+                format!(
+                    "{}|{}|{}",
+                    request.owner_scope, request.preset_id, request.preset_revision
+                )
+                .as_bytes(),
+            );
+            Some(format!("auto:{}", hex::encode(&digest[..8])))
+        } else {
+            None
+        };
+        if matches!(definition, Ok(None))
+            && expected_definition_id.as_deref() != Some(request.definition_id.as_str())
+        {
+            return serde_json::json!({ "saved": false, "error_code": "unknown_definition" });
+        }
+        if matches!(definition, Ok(None)) && !request.preset_id.is_empty() {
+            let definition_json = serde_json::json!({
+                "kind": "invocation_preset",
+                "preset_id": &request.preset_id,
+                "preset_revision": request.preset_revision,
+                "preset_content_hash": &request.preset_content_hash,
+            })
+            .to_string();
+            let definition_hash = hex::encode(<sha2::Sha256 as sha2::Digest>::digest(
+                definition_json.as_bytes(),
+            ));
+            let record = evohime_local_storage::automation_store::AutomationDefinitionRecord {
+                definition_id: request.definition_id.clone(),
+                revision: request.revision,
+                owner_scope: request.owner_scope.clone(),
+                definition_json,
+                definition_hash,
+            };
+            if let Err(error) = evohime_local_storage::automation_store::insert_definition(
+                database.connection(),
+                &record,
+                now_ms(),
+            ) {
+                return serde_json::json!({ "saved": false, "error_code": error.to_string() });
+            }
+            definition = evohime_local_storage::automation_store::get_definition(
+                database.connection(),
+                &request.definition_id,
+                request.revision,
+                &request.owner_scope,
+            );
+        }
         match definition {
             Ok(None) => serde_json::json!({
                 "saved": false,
@@ -455,6 +563,21 @@ impl IpcBridge {
         serde_json::json!({ "schedule_id": request.schedule_id, "enabled": request.enabled, "updated": enabled, "error_code": if enabled { "" } else { "unknown_schedule" } })
     }
 
+    pub(crate) async fn dispatch_delete_automation_schedule(
+        &self,
+        request: generated::DeleteAutomationSchedule,
+    ) -> serde_json::Value {
+        if request.schedule_id.is_empty() || request.schedule_id.len() > crate::automation::MAX_ID_BYTES {
+            return serde_json::json!({ "deleted": false, "error_code": "invalid_schedule_id" });
+        }
+        let database = self.journal.database().lock().await;
+        let deleted = evohime_local_storage::automation_store::delete_schedule(
+            database.connection(),
+            &request.schedule_id,
+        ).unwrap_or(false);
+        serde_json::json!({ "schedule_id": request.schedule_id, "deleted": deleted, "error_code": if deleted { "" } else { "unknown_schedule" } })
+    }
+
     /// Polls every enabled schedule once. The compare-and-swap cursor is
     /// advanced before a trigger is admitted, so a second Core generation
     /// cannot publish the same wall-clock slot. The normal automation runtime
@@ -557,7 +680,18 @@ impl IpcBridge {
                 match preset {
                     Some(preset) => {
                         let result = self
-                            .start_invocation_preset(preset, workspace_path, idempotency_key)
+                            .start_invocation_preset(
+                                preset,
+                                workspace_path,
+                                idempotency_key,
+                                Some(ScheduledPresetContext {
+                                    schedule_id: schedule_id.clone(),
+                                    preset_id: preset_id.clone(),
+                                    preset_revision,
+                                    definition_id: schedule.definition_id.clone(),
+                                    slot: slot.clone(),
+                                }),
+                            )
                             .await;
                         if result.is_err() {
                             let database = self.journal.database().lock().await;

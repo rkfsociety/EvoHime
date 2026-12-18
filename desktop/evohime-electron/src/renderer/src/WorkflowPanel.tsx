@@ -35,6 +35,13 @@ const POLL_TIMEOUT_MS = 5_000
 const EVENT_PAGE_SIZE = 200
 const TERMINAL_RUN_STATES = new Set(['completed', 'failed', 'cancelled', 'degraded', 'interrupted'])
 
+async function automationDefinitionId(ownerScope: string, presetId: string, revision: number): Promise<string> {
+  const bytes = new TextEncoder().encode(`${ownerScope}|${presetId}|${revision}`)
+  const digest = await globalThis.crypto.subtle.digest('SHA-256', bytes)
+  const hex = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('')
+  return `auto:${hex.slice(0, 16)}`
+}
+
 interface WorkflowPollCycle {
   readonly baselineSequence: number
   readonly coreIdentity: string
@@ -119,6 +126,10 @@ export function WorkflowPanel({ connection, events, workspace }: Props): React.J
   const [inputs, setInputs] = useState<Record<string, string>>({})
   const [runId, setRunId] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
+  const [schedulingPreset, setSchedulingPreset] = useState<string | null>(null)
+  const [scheduleHour, setScheduleHour] = useState(9)
+  const [scheduleMinute, setScheduleMinute] = useState(0)
+  const [scheduleTimezone, setScheduleTimezone] = useState(-new Date().getTimezoneOffset())
   const [workflowEvents, setWorkflowEvents] = useState<readonly WorkflowEventEntry[]>([])
   const workflowEventCursor = useRef(-1)
   const workflowEventMap = useRef(new Map<number, WorkflowEventEntry>())
@@ -303,6 +314,29 @@ export function WorkflowPanel({ connection, events, workspace }: Props): React.J
     }
   }, [api, connected, runId])
 
+  const savePresetSchedule = useCallback(async (preset: { id: string; revision: number; content_hash: string }) => {
+    if (!api || !workspace) return
+    const definitionId = await automationDefinitionId(workspace, preset.id, preset.revision)
+    const revision = Number(template?.version) || preset.revision
+    const outcome = await api.invoke('automation.saveSchedule', {
+      scheduleId: `schedule:${workspace}:${preset.id}`,
+      definitionId,
+      revision,
+      ownerScope: workspace,
+      hour: scheduleHour,
+      minute: scheduleMinute,
+      timezoneMinutes: scheduleTimezone,
+      missedGraceMs: 3_600_000,
+      enabled: true,
+      presetId: preset.id,
+      presetRevision: preset.revision,
+      presetContentHash: preset.content_hash,
+      workspacePath: workspace
+    })
+    setNotice(outcome.ok ? 'Расписание сохранено.' : outcome.message)
+    if (outcome.ok) setSchedulingPreset(null)
+  }, [api, scheduleHour, scheduleMinute, scheduleTimezone, template, workspace])
+
   const start = useCallback(async () => {
     if (!api || !template) return
     if (!workspace) {
@@ -434,6 +468,17 @@ export function WorkflowPanel({ connection, events, workspace }: Props): React.J
                 }
               >
                 {translate("Запустить")}</button>
+              <button type="button" disabled={!api || !connected || preset.state !== 'ready'} onClick={() => setSchedulingPreset(preset.id)}>
+                {translate("Настроить расписание")}</button>
+              {schedulingPreset === preset.id ? (
+                <div className="workflow__schedule-form">
+                  <label>{translate("Час")} <input type="number" min={0} max={23} value={scheduleHour} onChange={(event) => setScheduleHour(Number(event.target.value))} /></label>
+                  <label>{translate("Минута")} <input type="number" min={0} max={59} value={scheduleMinute} onChange={(event) => setScheduleMinute(Number(event.target.value))} /></label>
+                  <label>{translate("Timezone, минуты от UTC")} <input type="number" min={-1439} max={1439} value={scheduleTimezone} onChange={(event) => setScheduleTimezone(Number(event.target.value))} /></label>
+                  <button type="button" onClick={() => void savePresetSchedule(preset)}>{translate("Сохранить расписание")}</button>
+                  <button type="button" onClick={() => setSchedulingPreset(null)}>{translate("Отмена")}</button>
+                </div>
+              ) : null}
             </li>
           ))}
         </ul>

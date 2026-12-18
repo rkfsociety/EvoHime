@@ -3443,6 +3443,12 @@ function dispatch(
       }
       return accepted(client.send({ setAutomationScheduleEnabled: { scheduleId, enabled: value['enabled'] } }))
     }
+
+    case 'automation.deleteSchedule': {
+      const scheduleId = asBoundedString(asRecord(payload)['scheduleId'])
+      if (scheduleId === null) return failure('invalid-payload', 'Некорректный идентификатор расписания.')
+      return accepted(client.send({ deleteAutomationSchedule: { scheduleId } }))
+    }
   }
 }
 

@@ -71,6 +71,7 @@ let mainWindow: BrowserWindow | null = null
 let tray: TrayController | null = null
 let overlay: OverlayController | null = null
 let client: CorePipeClient | null = null
+let shellChats: ChatStore | null = null
 let supervisorProcess: ChildProcess | null = null
 let supervisorLivenessTimer: NodeJS.Timeout | null = null
 let recoveryMode = false
@@ -232,6 +233,7 @@ if (process.argv.includes('--evohime-browser-backend')) {
       repair?.observe(event, lastShellState?.connection === 'connected', recentCoreEvents)
       broadcast({ kind: 'core-event', event })
       observeAmbientEvent(event.eventType, event.payload)
+      observeAutomationChatEvent(event)
       notifyWhenHidden(event.eventType)
       // Индикатор поверх всех окон коротко вспыхивает, когда ядро распознало
       // обращение «Ева, …» — тот же сигнал, что панель показывает карточкой.
@@ -375,7 +377,7 @@ if (process.argv.includes('--evohime-browser-backend')) {
       providers,
       codex: codex!,
       repair: repair!,
-      chats: new ChatStore(ChatStore.defaultPath(dataDirectory())),
+      chats: (shellChats = new ChatStore(ChatStore.defaultPath(dataDirectory()))),
       restartCore,
       updates,
       listenerRuntime: listenerRuntime!,
@@ -610,6 +612,20 @@ function observeAmbientEvent(eventType: string, payload: string): void {
     setAmbientState(typeof value.state === 'string' ? (value.state as ListeningState) : null)
   } catch {
     setAmbientState(null)
+  }
+}
+
+function observeAutomationChatEvent(event: import('@shared/api').CoreEvent): void {
+  if (event.eventType !== 'automation.run_started' || !shellChats) return
+  try {
+    const value = JSON.parse(event.payload) as Record<string, unknown>
+    const scheduleId = typeof value['schedule_id'] === 'string' ? value['schedule_id'] : ''
+    const runId = typeof value['run_id'] === 'string' ? value['run_id'] : event.taskId
+    const workspacePath = typeof value['workspace_path'] === 'string' ? value['workspace_path'] : null
+    const prompt = typeof value['prompt'] === 'string' ? value['prompt'] : `Запуск расписания ${scheduleId}`
+    void shellChats.createAutomationChat(workspacePath, scheduleId, runId, prompt)
+  } catch {
+    // Keep the lifecycle event visible even when its optional chat metadata is malformed.
   }
 }
 

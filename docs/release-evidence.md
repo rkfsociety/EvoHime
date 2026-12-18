@@ -1,11 +1,23 @@
 # EvoHime — release evidence и rollback matrix
 
-Обновлено: 2026-11-27.
+Обновлено: 2026-12-18.
 
 Этот документ описывает evidence для поставки. Artifact bundle должен быть
 redacted: допускаются commit, contract/schema versions, test IDs, hashes,
 typed outcomes, bounded metrics и recovery state; credentials, raw provider
 output, transcripts, absolute paths и PII запрещены.
+
+## Plan 205 — Scheduled tasks user surface (реализовано, CI pending)
+
+Добавлены создание расписания из готового invocation preset, pinned snapshot и
+Core auto-definition, управление расписанием, удаление с сохранением истории,
+runs/events и automation-чаты в Electron shell. Scheduled preset публикует
+`automation.run_started`/`automation.run_finished`; renderer не владеет
+runtime-state.
+
+Локально выполнены только `git diff --check`, просмотр diff и штатная генерация
+protobuf bindings. Rust/Electron сборки и тесты не запускались по правилу 4
+`AGENTS.md`; обязательное подтверждение — в CI после push.
 
 ## Plan 202 — Микроядерная декомпозиция Core и изолированные модули-сервисы (закрыт 2026-11-27)
 

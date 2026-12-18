@@ -182,6 +182,21 @@ limits and effect-boundary revalidation. Scheduler timezone/missed-tick,
 durable cursor and additive Electron automation IPC are covered by the
 automation boundary and release evidence gates.
 
+### Scheduled tasks user surface (Plan 205)
+
+Готовый invocation preset может быть сохранён как расписание с immutable
+snapshot (`preset_id`, revision и content hash). Core проверяет snapshot,
+создаёт отсутствующую auto-definition в том же database lock и владеет
+cursor/schedule state. `automation.deleteSchedule` удаляет только schedule row;
+`automation_runs` и их events остаются доступными для истории.
+
+Для scheduled preset Core публикует bounded
+`automation.run_started`/`automation.run_finished` с идентификаторами
+расписания, запуска, preset и workspace. Electron main идемпотентно создаёт
+automation chat по `automationRunId`, а renderer показывает только IPC
+projection, не получая SQLite, credentials или runtime state. Полная
+проверка single-flight, recovery и terminal outcomes подтверждается CI.
+
 ### Continuation Policy v1 (план 26, текущий implementation slice)
 
 Continuation Policy отделяет Goal и Workflow от решения о следующем bounded

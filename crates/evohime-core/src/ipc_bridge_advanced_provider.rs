@@ -1130,7 +1130,7 @@ impl IpcBridge {
                 }
             }
             return match self
-                .start_invocation_preset(preset, workspace, idempotency)
+                .start_invocation_preset(preset, workspace, idempotency, None)
                 .await
             {
                 Ok(run_id) => {

@@ -197,6 +197,33 @@ export class ChatStore {
     })
   }
 
+  /** Creates one chat for a scheduled run, or returns the existing one. */
+  async createAutomationChat(workspacePath: string | null, scheduleId: string, runId: string, prompt: string): Promise<ChatRecord | null> {
+    const normalized = normalizeChatWorkspacePath(workspacePath)
+    const text = prompt.trim().slice(0, MAX_PROMPT_CHARS)
+    if (normalized === undefined || scheduleId.trim().length === 0 || runId.trim().length === 0 || text.length === 0) return null
+    return this.mutate(async () => {
+      const current = (await this.read()).chats
+      const existing = current.find((chat) => chat.automationRunId === runId)
+      if (existing) return existing
+      const stamp = this.now()
+      const chat: ChatRecord = {
+        id: `automation:${runId}`,
+        workspacePath: normalized,
+        title: `Автозадача · ${titleFromPrompt(text)}`,
+        createdMs: stamp,
+        updatedMs: stamp,
+        taskIds: [runId],
+        messages: [{ taskId: runId, clientMessageId: runId, prompt: text, atMs: stamp }],
+        workbenchPresentation: DEFAULT_WORKBENCH,
+        automationScheduleId: scheduleId,
+        automationRunId: runId
+      }
+      await this.write({ chats: [chat, ...current] })
+      return chat
+    })
+  }
+
   async renameChat(chatId: string, title: string): Promise<ChatRecord | null> {
     const trimmed = title.trim().slice(0, MAX_TITLE_CHARS)
     if (trimmed.length === 0) return null
@@ -450,7 +477,9 @@ function summarize(chat: ChatRecord): ChatSummary {
     updatedMs: chat.updatedMs,
     messageCount: chat.messages.length,
     ...(chat.archived ? { archived: true } : {}),
-    ...(chat.session ? { session: chat.session } : {})
+    ...(chat.session ? { session: chat.session } : {}),
+    ...(chat.automationScheduleId ? { automationScheduleId: chat.automationScheduleId } : {}),
+    ...(chat.automationRunId ? { automationRunId: chat.automationRunId } : {})
   }
 }
 
@@ -495,7 +524,9 @@ function parseChat(value: unknown): ChatRecord | null {
     messages,
     workbenchPresentation: parseWorkbenchPresentation(record['workbenchPresentation']),
     ...(record['archived'] === true ? { archived: true } : {}),
-    ...(session !== undefined ? { session } : {})
+    ...(session !== undefined ? { session } : {}),
+    ...(typeof record['automationScheduleId'] === 'string' ? { automationScheduleId: record['automationScheduleId'].slice(0, 256) } : {}),
+    ...(typeof record['automationRunId'] === 'string' ? { automationRunId: record['automationRunId'].slice(0, 256) } : {})
   }
 }
 

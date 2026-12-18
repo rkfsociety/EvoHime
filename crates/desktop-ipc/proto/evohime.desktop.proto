@@ -1662,6 +1662,10 @@ message SetAutomationScheduleEnabled {
   bool enabled = 2;
 }
 
+message DeleteAutomationSchedule {
+  string schedule_id = 1;
+}
+
 // Plan 27: additive metadata-only retained-child surface. Core derives actor,
 // sender and receiver from the authenticated session.
 message ListRetainedChildren { string parent_id = 1; uint32 limit = 2; }
@@ -1846,6 +1850,7 @@ message CommandEnvelope {
     ListAutomationEvents list_automation_events = 134;
     CancelAutomationRun cancel_automation_run = 135;
     SetAutomationScheduleEnabled set_automation_schedule_enabled = 136;
+    DeleteAutomationSchedule delete_automation_schedule = 1000;
     GetTaskCheckpoint get_task_checkpoint = 137;
     ResolveTaskCheckpoint resolve_task_checkpoint = 138;
     ListSkills list_skills = 139;
