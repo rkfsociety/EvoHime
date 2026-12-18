@@ -616,6 +616,8 @@ fn classify_failure_error(error: &str) -> &'static str {
         "hive_child_result_persist_failed"
     } else if lower.contains("hive_workspace_path_misses") {
         "hive_workspace_path_misses"
+    } else if lower.contains("git_push_history_diverged") {
+        "git_push_history_diverged"
     } else if lower.contains("tool_repeated_failures") {
         "tool_repeated_failures"
     } else if lower.contains("unknown hive role") {
@@ -844,6 +846,10 @@ mod tests {
             (
                 "tool_repeated_failures: private detail",
                 "tool_repeated_failures",
+            ),
+            (
+                "git_push_history_diverged: private detail",
+                "git_push_history_diverged",
             ),
             (
                 "agent runtime failed: internal detail",

@@ -530,6 +530,16 @@ fn hive_auto_push_due(
     }
 }
 
+// Git rejects a non-fast-forward push until the histories are reconciled.
+// Repeating the same push cannot change that result.
+fn hive_push_history_diverged(tool_name: &str, automatic_due: bool, ok: bool, output: &str) -> bool {
+    if tool_name != "git_push" || !automatic_due || ok {
+        return false;
+    }
+    let output = output.to_ascii_lowercase();
+    output.contains("non-fast-forward") || output.contains("(fetch first)")
+}
+
 fn hive_auto_push_due_after_delivery_review(
     automatic_enabled: bool,
     policy: crate::hive_settings::HiveGitPushPolicy,
@@ -6287,11 +6297,25 @@ impl ToolAgent {
                 );
                 let terminal_policy_denied =
                     policy_denial_should_stop_task(policy_denied, push_order_blocked);
+                let push_history_diverged = hive_push_history_diverged(
+                    &call.name,
+                    auto_git_push_due,
+                    outcome.ok,
+                    &outcome.output,
+                );
                 if terminal_policy_denied
+                    || push_history_diverged
                     || failures_without_success >= 5
                     || consecutive_hive_path_misses >= 3
                 {
-                    let message = if terminal_policy_denied {
+                    let message = if push_history_diverged {
+                        write_model_trace(
+                            "task.git_push_history_diverged",
+                            serde_json::json!({"task_id": task_id}),
+                        );
+                        "git_push_history_diverged: Git отклонил публикацию из-за расхождения истории. Локальный коммит сохранён. Проверь upstream и безопасно интегрируй изменения перед новой попыткой push."
+                            .to_owned()
+                    } else if terminal_policy_denied {
                         let path_details = path_metadata
                             .map(|metadata| {
                                 format!(
@@ -6509,6 +6533,34 @@ fn counts_toward_consecutive_failure_stop(tool_name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn automatic_hive_push_stops_only_on_history_rejection() {
+        assert!(super::hive_push_history_diverged(
+            "git_push",
+            true,
+            false,
+            "! [rejected] HEAD -> main (non-fast-forward)"
+        ));
+        assert!(super::hive_push_history_diverged(
+            "git_push",
+            true,
+            false,
+            "! [rejected] main -> main (fetch first)"
+        ));
+        assert!(!super::hive_push_history_diverged(
+            "git_push", true, false, "authentication failed"
+        ));
+        assert!(!super::hive_push_history_diverged(
+            "git_push", false, false, "non-fast-forward"
+        ));
+        assert!(!super::hive_push_history_diverged(
+            "git_push", true, true, "non-fast-forward"
+        ));
+        assert!(!super::hive_push_history_diverged(
+            "git_status", true, false, "non-fast-forward"
+        ));
+    }
+
     use super::{
         active_goal_id_from_prompt, adaptive_catalog_query, append_incomplete_delivery_notice,
         append_incomplete_goal_notice, append_tool_evidence_reference,
