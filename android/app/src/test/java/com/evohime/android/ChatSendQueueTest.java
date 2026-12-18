@@ -20,6 +20,15 @@ public class ChatSendQueueTest {
         assertEquals(RouterProvider.UNOROUTER,item.provider);assertTrue(item.useTools);
         assertEquals("draft",ChatSendQueue.recoverUnstored(java.util.Collections.singletonList(item),"draft"));
     }
+    @Test public void rejectsDuplicateTurnIdentityEvenWhileRunningOrPaused(){
+        ChatSendQueue q=new ChatSendQueue();
+        ChatSendQueue.Item a=item("chat","first");
+        ChatSendQueue.Item duplicate=ChatSendQueue.Item.restoredPending("chat",a.turnId,RouterProvider.LITEROUTER,"model","first",ChatEffort.AUTO,false,false,false,"","","",0);
+        assertTrue(q.offer(a));assertFalse(q.offer(a));assertFalse(q.offer(duplicate));
+        assertSame(a,q.begin());assertFalse(q.offer(duplicate));
+        q.fail(a);assertFalse(q.offer(duplicate));assertEquals(1,q.size());
+        q.resume();assertSame(a,q.begin());q.complete(a);assertTrue(q.isEmpty());
+    }
     @Test public void acceptsDuringActiveTurnAndPreservesOrder(){
         ChatSendQueue q=new ChatSendQueue();
         ChatSendQueue.Item a=item("chat","first"),b=item("chat","second");

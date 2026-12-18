@@ -9,8 +9,8 @@ android {
         applicationId 'com.evohime.android'
         minSdk 29
         targetSdk 35
-        versionCode 120
-        versionName '0.0.120'
+        versionCode 121
+        versionName '0.0.121'
         buildConfigField 'String', 'GITHUB_OAUTH_CLIENT_ID', '"' + githubClientId + '"'
     }
     buildFeatures { buildConfig true }
