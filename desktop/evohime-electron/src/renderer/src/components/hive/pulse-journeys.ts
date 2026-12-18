@@ -132,6 +132,12 @@ export function clusterAccessPath(
   routed: readonly (readonly { x: number; y: number }[])[] = []
 ): { x: number; y: number }[] {
   const candidates: { x: number; y: number }[][] = []
+  if (layout.cityBlocks) {
+    // Prefer orthogonal street routes. The existing clearance/obstacle
+    // scorer still owns the choice and the fallback if a street is blocked.
+    candidates.push([pointOf(agent.x, agent.y), pointOf(agent.x, target.y), pointOf(target.x, target.y)])
+    candidates.push([pointOf(agent.x, agent.y), pointOf(target.x, agent.y), pointOf(target.x, target.y)])
+  }
   candidates.push([pointOf(agent.x, agent.y), pointOf(target.x, target.y)])
 
   const dx = target.x - cluster.x

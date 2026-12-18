@@ -90,6 +90,8 @@ export interface PulseCityLayout {
   readonly centerX: number
   readonly centerY: number
   readonly queenRadius: number
+  /** Orthographic project blocks and streets instead of the legacy orbit view. */
+  readonly cityBlocks?: boolean
   readonly agents: readonly PulseAgentNode[]
   readonly clusters: readonly PulseClusterNode[]
 }
@@ -287,7 +289,8 @@ export function buildPrimaryPulseLayout(
   city: HoneycombCity,
   world: HoneycombWorldState,
   activeAgentsOnly = false,
-  spreadAgents = false
+  spreadAgents = false,
+  cityBlocks = false
 ): PulseCityLayout {
   const flatAgents = city.sectors.flatMap((sector) =>
     sector.agents.filter((agent) => !activeAgentsOnly || agent.busy).map((agent) => ({ agent, sectorLabel: sector.label }))
@@ -369,6 +372,51 @@ export function buildPrimaryPulseLayout(
       y: Math.sin(angle) * radius
     }
   })
+
+  if (cityBlocks) {
+    // Stable district order is independent of task/dispatch order. Grow the
+    // central street plaza with the number of agent homes, never overlap blocks.
+    const sortedGroups = [...groups].sort((a, b) => a.id.localeCompare(b.id))
+    const blockRadius = (group: ClusterGroup): number => {
+      const count = Math.max(1, group.modules.length)
+      const columns = Math.ceil(Math.sqrt(count))
+      const halfGrid = (columns - 1) * (PULSE_MODULE_RADIUS * 2 + MODULE_GRID_GAP) / 2 + 25
+      const files = group.modules.reduce((sum, module) => sum + module.fileCount, 0)
+      return Math.SQRT2 * Math.max(halfGrid, 48 + Math.min(95, Math.sqrt(Math.max(0, files)) * 1.5))
+    }
+    const halfPlaza = Math.max(100, agents.length * 9)
+    const homes = agents.map((agent) => {
+      const dx = Math.cos(agent.angle)
+      const dy = Math.sin(agent.angle)
+      const distance = halfPlaza / Math.max(Math.abs(dx), Math.abs(dy), 0.001)
+      return { ...agent, x: dx * distance, y: dy * distance }
+    })
+    const largestHalf = Math.max(48, ...sortedGroups.map((group) => blockRadius(group) / Math.SQRT2))
+    const pitch = largestHalf * 2 + 34
+    const base = halfPlaza + largestHalf + 48
+    const slots: { x: number; y: number }[] = []
+    // Four first blocks surround the Queen; additional blocks grow outward.
+    for (let layer = 0; slots.length < sortedGroups.length; layer += 1) {
+      for (let row = 0; row <= layer; row += 1) {
+        for (let col = 0; col <= layer; col += 1) {
+          if (Math.max(row, col) !== layer) continue
+          for (const [sx, sy] of [[-1, -1], [1, -1], [-1, 1], [1, 1]] as const) {
+            slots.push({ x: sx * (base + col * pitch), y: sy * (base + row * pitch) })
+          }
+        }
+      }
+    }
+    const cityClusters = sortedGroups.map((group, index): PulseClusterNode => {
+      const slot = slots[index]!
+      const angle = Math.atan2(slot.y, slot.x)
+      const orbitRadius = Math.hypot(slot.x, slot.y)
+      return {
+        ...toClusterNode(group, angle, orbitRadius, agentsByGroup.get(group.id) ?? [], 0),
+        x: slot.x, y: slot.y, radius: blockRadius(group)
+      }
+    })
+    return { city, centerX: 0, centerY: 0, queenRadius: PULSE_QUEEN_RADIUS, cityBlocks: true, agents: homes, clusters: cityClusters }
+  }
 
   const pulseNodeById = new Map(agents.map((node) => [node.id, node] as const))
 
@@ -547,7 +595,7 @@ function shiftCityLayout(
  * Полная раскладка сцены: каждый проект — независимая песочница
  * со своей Королевой, агентами и кластерами, без связей между проектами.
  */
-export function buildPulseLayout(world: HoneycombWorldState, activeAgentsOnly = false, spreadAgents = false): PulseLayout {
+export function buildPulseLayout(world: HoneycombWorldState, activeAgentsOnly = false, spreadAgents = false, cityBlocks = false): PulseLayout {
   if (world.cities.length === 0) {
     return {
       primary: {
@@ -580,7 +628,7 @@ export function buildPulseLayout(world: HoneycombWorldState, activeAgentsOnly = 
     return 0
   })
 
-  const localLayouts = orderedCities.map((city) => buildPrimaryPulseLayout(city, world, activeAgentsOnly, spreadAgents))
+  const localLayouts = orderedCities.map((city) => buildPrimaryPulseLayout(city, world, activeAgentsOnly, spreadAgents, cityBlocks))
   if (localLayouts.length === 1) {
     return {
       primary: localLayouts[0]!,

@@ -129,6 +129,33 @@ describe('HivePulseScene (2D Canvas, пульсы)', () => {
     for (const agent of primary.agents) expect(agent.y).toBeCloseTo(primary.centerY)
   })
 
+  it('lays out real city districts as stable square blocks around the Queen', () => {
+    const world = buildHoneycombStudioWorld({
+      stage: 'pipeline', paused: false, primaryProjectConfigured: true,
+      projectCount: 1, agentCount: 5, remodelSeed: 0
+    })
+    const { primary } = buildPulseLayout(world, false, true, true)
+    const withoutDispatches = buildPulseLayout({ ...world, activeDispatches: [] }, false, true, true).primary
+    expect(primary.cityBlocks).toBe(true)
+    expect(primary.clusters.length).toBeGreaterThan(0)
+    expect(primary.clusters.map(({ id, x, y }) => ({ id, x, y })))
+      .toEqual(withoutDispatches.clusters.map(({ id, x, y }) => ({ id, x, y })))
+    for (const [index, district] of primary.clusters.entries()) {
+      expect(district.moduleRotation).toBe(0)
+      const half = district.radius / Math.SQRT2
+      expect(Math.abs(district.x - primary.centerX)).toBeGreaterThan(half)
+      expect(Math.abs(district.y - primary.centerY)).toBeGreaterThan(half)
+      district.modules.forEach((_, moduleIndex) => {
+        const offset = clusterModuleOffset(district, moduleIndex)
+        expect(Math.max(Math.abs(offset.x), Math.abs(offset.y)) + PULSE_MODULE_RADIUS).toBeLessThan(half)
+      })
+      for (const other of primary.clusters.slice(index + 1)) {
+        const separation = half + other.radius / Math.SQRT2
+        expect(Math.max(Math.abs(district.x - other.x), Math.abs(district.y - other.y))).toBeGreaterThan(separation)
+      }
+    }
+  })
+
   it('wraps full names without ellipses, even when a word is wider than one line', () => {
     const measure = (value: string): number => Array.from(value).length
     expect(wrapPulseLabel('Исследователь правил проекта', 16, measure))

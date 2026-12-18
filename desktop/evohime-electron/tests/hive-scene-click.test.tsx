@@ -38,7 +38,7 @@ describe('клики по сцене', () => {
       agentCount: 3,
       remodelSeed: 0
     })
-    const layout = buildPulseLayout(world)
+    const layout = buildPulseLayout(world, false, false, true)
     const agent = layout.primary.agents[0]!
     // Камера: (0,0), zoom 0.5 → экранные = мировые * 0.5 относительно центра.
     // jsdom: rect.left=0, rect.width=0 → screen = world*0.5.
@@ -63,7 +63,7 @@ describe('клики по сцене', () => {
       agentCount: 3,
       remodelSeed: 0
     })
-    const agent = buildPulseLayout(world, false, true).primary.agents[0]!
+    const agent = buildPulseLayout(world, false, true, true).primary.agents[0]!
     const activeAgents = [{ id: 'live-task', displayName: agent.name, role: agent.role, currentAction: 'executing' }]
     const onAgentSelectionChange = vi.fn()
     const scene = (selectedAgentId: string | null) => (
