@@ -476,7 +476,6 @@ impl ModuleRegistry {
         .map_err(|_| "desktop_observation_unavailable".into())
     }
 
-
     /// Creates an empty [`ModuleRegistry`].
     pub fn new() -> Self {
         Self::default()
