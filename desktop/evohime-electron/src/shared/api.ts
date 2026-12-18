@@ -2327,7 +2327,9 @@ export interface CommandPayloads {
    * означает «не менять устройство».
    */
   'ambient.setListening': { enabled: boolean; paused: boolean; deviceId?: string }
-  'observation.command': { operation: 'start' | 'pause' | 'resume' | 'stop' | 'status'; settingsJson: string }
+  'observation.command': { operation: 'start' | 'pause' | 'resume' | 'stop' | 'status' |
+    'activity.list' | 'activity.start' | 'activity.pause' | 'activity.resume' | 'activity.stop' |
+    'activity.status' | 'activity.delete'; settingsJson: string }
   'shell.pickFolder': Record<string, never>
   'ambient.getStatus': Record<string, never>
   'ambient.listEpisodes': { sinceMs?: number; limit?: number; cursor?: string }

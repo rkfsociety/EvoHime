@@ -16,6 +16,7 @@ import { useShellApi } from './shell-api'
 import { UpdateIndicator } from './UpdateIndicator'
 import { ProjectSidebar } from './ProjectSidebar'
 import { TaskTimeline } from './TaskTimeline'
+import { ActivityIndicator } from './ActivityObservationPanel'
 import type { SettingsTab } from './SettingsModal'
 import { RecoveryBanner } from './RecoveryBanner'
 import { ProviderStateProvider, useProviderState } from './provider-state'
@@ -425,6 +426,7 @@ function AppContent(): React.JSX.Element {
           <h2 className="topbar__title">{translate(title)}</h2>
           <span className="topbar__path" title={workspace ?? undefined}>{workspace ?? t('папка не выбрана')}</span>
           <span className="topbar__spacer" />
+          <ActivityIndicator events={events} connected={connection === 'connected'} open={() => setView('scheduled')} />
           <details className="topbar-activity">
             <summary className="topbar__panel-toggle">
               {activeTaskIds === null ? t('Проверка активности') : appBusy ? t('Ева работает') : t('Ева ожидает')}

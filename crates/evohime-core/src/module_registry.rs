@@ -386,6 +386,7 @@ fn validate_desktop_routes(descriptor: &ServiceDescriptor) -> Result<(), Service
     for cap in &descriptor.capabilities {
         let permission = match cap.name.as_str() {
             "computer_use.screen_info"
+            | "computer_use.passive_events"
             | "computer_use.window_candidates"
             | "computer_use.observe_window" => "computer_use.read",
             "computer_use.execute_toggle" => "computer_use.execute",
@@ -494,7 +495,7 @@ impl ModuleRegistry {
         summarize_app_window(&sample, pid)
     }
 
-    async fn desktop_read(
+    pub(crate) async fn desktop_read(
         &self,
         capability: &str,
         payload: serde_json::Value,

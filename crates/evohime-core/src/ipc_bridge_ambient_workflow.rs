@@ -62,6 +62,14 @@ impl IpcBridge {
                     let result = if authenticated_client
                         .is_some_and(|client| client.client_role == "shell")
                     {
+                        if request.operation.starts_with("activity.") {
+                            let result = crate::activity_observation::command(
+                                &request.operation, &request.settings_json, &self.module_registry()
+                            ).await;
+                            let event = if request.operation == "activity.list" { "local.activity.windows" } else { "local.activity" };
+                            self.write_response(writer, event, serde_json::to_vec(&result)?).await?;
+                            return Ok(());
+                        }
                         crate::local_observation::command(request)
                     } else {
                         serde_json::json!({"active":false,"status":"unauthorized"})

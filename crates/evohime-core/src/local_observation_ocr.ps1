@@ -21,7 +21,7 @@ try {
     $bitmap = $null
     $memory = [System.IO.MemoryStream]::new()
     try {
-        if ($request.mode -eq 'window') {
+        if ($request.mode -in @('window', 'passive')) {
             Add-Type @'
 using System;
 using System.Runtime.InteropServices;
@@ -29,13 +29,23 @@ public static class LocalObservationWindow {
     [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hwnd);
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hwnd, out Rect rect);
     [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr hwnd, IntPtr dc, uint flags);
+    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
     [StructLayout(LayoutKind.Sequential)] public struct Rect { public int Left, Top, Right, Bottom; }
 }
 '@
-            if ([string]$request.process -notmatch '^[a-zA-Z0-9_-]+$') { throw 'window_unavailable' }
-            $windows = @(Get-Process -Name ([string]$request.process) -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 })
-            if ($windows.Count -ne 1) { throw 'window_unavailable' }
-            $handle = $windows[0].MainWindowHandle
+            if ($request.mode -eq 'passive') {
+                $handle = [IntPtr]([Convert]::ToInt64([string]$request.hwnd, 16))
+                [uint32]$actualPid = 0
+                $null = [LocalObservationWindow]::GetWindowThreadProcessId($handle, [ref]$actualPid)
+                if ($actualPid -ne [uint32]$request.pid) { throw 'window_unavailable' }
+                $process = Get-Process -Id $actualPid -ErrorAction Stop
+                if ($process.StartTime.ToUniversalTime().ToFileTimeUtc().ToString() -ne [string]$request.started) { throw 'window_unavailable' }
+            } else {
+                if ([string]$request.process -notmatch '^[a-zA-Z0-9_-]+$') { throw 'window_unavailable' }
+                $windows = @(Get-Process -Name ([string]$request.process) -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 })
+                if ($windows.Count -ne 1) { throw 'window_unavailable' }
+                $handle = $windows[0].MainWindowHandle
+            }
             if ([LocalObservationWindow]::IsIconic($handle)) { throw 'window_minimized' }
             $rect = [LocalObservationWindow+Rect]::new()
             if (-not [LocalObservationWindow]::GetWindowRect($handle, [ref]$rect)) { throw 'window_unavailable' }
@@ -80,7 +90,7 @@ public static class LocalObservationWindow {
                 $bitmap.Save($memory, [System.Drawing.Imaging.ImageFormat]::Png)
             } finally { $file.Dispose() }
         }
-        if ($request.mode -eq 'window') { $bitmap.Save($memory, [System.Drawing.Imaging.ImageFormat]::Png) }
+        if ($request.mode -in @('window', 'passive')) { $bitmap.Save($memory, [System.Drawing.Imaging.ImageFormat]::Png) }
         $sha = [System.Security.Cryptography.SHA256]::Create()
         try { $hash = [BitConverter]::ToString($sha.ComputeHash($memory.ToArray())).Replace('-', '') }
         finally { $sha.Dispose() }

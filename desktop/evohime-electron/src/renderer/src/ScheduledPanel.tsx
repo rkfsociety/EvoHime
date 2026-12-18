@@ -5,6 +5,7 @@ import type { ConnectionState, CoreEvent } from '@shared/api'
 
 import { useShellApi } from './shell-api'
 import { LocalObservationPanel } from './LocalObservationPanel'
+import { ActivityObservationPanel } from './ActivityObservationPanel'
 
 interface ScheduledPanelProps {
   readonly connection: ConnectionState
@@ -123,6 +124,7 @@ export function ScheduledPanel({ connection, events, workspace }: ScheduledPanel
         </div>
       </header>
 
+      <ActivityObservationPanel connected={connected} events={events} />
       <LocalObservationPanel connected={connected} events={events} />
       <div className="scheduled-panel__scope">
         <span className="scheduled-panel__scope-dot" aria-hidden="true" />

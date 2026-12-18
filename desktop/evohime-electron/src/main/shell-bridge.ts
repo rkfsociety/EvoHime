@@ -2445,7 +2445,9 @@ function dispatch(
       const value = asRecord(payload)
       const operation = value['operation']
       const settingsJson = value['settingsJson']
-      if ((operation !== 'start' && operation !== 'pause' && operation !== 'resume' && operation !== 'stop' && operation !== 'status') ||
+        if ((typeof operation !== 'string' || !['start', 'pause', 'resume', 'stop', 'status',
+          'activity.list', 'activity.start', 'activity.pause', 'activity.resume', 'activity.stop',
+          'activity.status', 'activity.delete'].includes(operation)) ||
           typeof settingsJson !== 'string' || settingsJson.length > 16384) {
         return failure('invalid-payload', 'Некорректные параметры наблюдения.')
       }

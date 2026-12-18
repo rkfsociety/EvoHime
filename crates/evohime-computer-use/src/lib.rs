@@ -10,6 +10,7 @@ pub mod cross_modal_ui_grounding;
 pub mod ide_companion_bridge;
 pub mod mobile_device_automation_runtime;
 pub mod native_computer_use_runtime;
+mod passive_events;
 mod toggle_contract;
 mod window_target;
 mod windows_observation;
@@ -38,6 +39,18 @@ impl ServiceHandler for ComputerUseService {
             version: env!("CARGO_PKG_VERSION").to_owned(),
             contract_version: SERVICE_CONTRACT_VERSION,
             capabilities: vec![
+                ServiceCapabilityDescriptor {
+                    name: "computer_use.passive_events".to_owned(),
+                    description: "Starts, polls or stops scoped read-only window notifications."
+                        .to_owned(),
+                    input_schema: serde_json::json!({"type":"object","required":["operation"],"properties":{
+                        "operation":{"type":"string","enum":["list","start","poll","stop"]},
+                        "targets":{"type":"array","maxItems":16},"mode":{"type":"string"},
+                        "excluded":{"type":"array","maxItems":128}
+                    },"additionalProperties":false}),
+                    required_permissions: vec!["computer_use.read".to_owned()],
+                    supports_streaming: false,
+                },
                 ServiceCapabilityDescriptor {
                     name: "computer_use.screen_info".to_owned(),
                     description: "Reads display geometry; does not authorize input.".to_owned(),
@@ -109,6 +122,7 @@ impl ServiceHandler for ComputerUseService {
         caller_session_id: Option<&str>,
     ) -> Result<serde_json::Value, ServiceContractError> {
         match capability {
+            "computer_use.passive_events" => passive_events::invoke(payload),
             "computer_use.screen_info" => {
                 windows_observation::validate_empty_request(&payload)?;
                 windows_observation::screen_info()

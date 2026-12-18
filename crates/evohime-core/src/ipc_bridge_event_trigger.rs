@@ -106,6 +106,8 @@ impl IpcBridge {
         #[cfg(windows)]
         let mut watchers: std::collections::HashMap<std::path::PathBuf, WorkspaceWatcher> =
             std::collections::HashMap::new();
+        #[cfg(windows)]
+        let mut activity_watcher: Option<(std::path::PathBuf, WorkspaceWatcher)> = None;
         let mut watcher_refresh = tokio::time::interval(std::time::Duration::from_secs(2));
         watcher_refresh.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
@@ -134,6 +136,7 @@ impl IpcBridge {
                 Some(message) = watch_receiver.recv() => {
                     match message {
                         WorkspaceWatchMessage::Changed { root, path, change_kind } => {
+                            crate::activity_observation::file_changed(&root, &path, change_kind).await;
                             if let Err(error) = self.dispatch_workspace_event_trigger(&root, &path, change_kind, &mut runtime).await {
                                 tracing::error!(root = %root.display(), path = %path.display(), %error, "workspace event trigger dispatch failed");
                             }
@@ -148,6 +151,22 @@ impl IpcBridge {
                 }
                 _ = watcher_refresh.tick() => {
                     crate::local_observation::tick();
+                    let registry = self.module_registry();
+                    tokio::spawn(async move { crate::activity_observation::poll(&registry).await; });
+                    #[cfg(windows)]
+                    {
+                        let desired = crate::activity_observation::watch_root().await
+                            .filter(|root| !watchers.contains_key(root));
+                        if activity_watcher.as_ref().map(|(root, _)| root) != desired.as_ref() {
+                            if let Some((_, watcher)) = activity_watcher.take() { watcher.stop(); }
+                            if let Some(root) = desired {
+                                match WorkspaceWatcher::start(root.clone(), watch_sender.clone()).await {
+                                    Ok(watcher) => activity_watcher = Some((root, watcher)),
+                                    Err(_) => crate::activity_observation::watch_failed().await,
+                                }
+                            }
+                        }
+                    }
                     #[cfg(windows)]
                     if let Err(error) = self.refresh_workspace_watchers(&mut watchers, watch_sender.clone()).await {
                         tracing::warn!(%error, "workspace event watcher refresh failed");
@@ -157,6 +176,10 @@ impl IpcBridge {
         }
         #[cfg(windows)]
         for (_, watcher) in watchers {
+            watcher.stop();
+        }
+        #[cfg(windows)]
+        if let Some((_, watcher)) = activity_watcher {
             watcher.stop();
         }
     }

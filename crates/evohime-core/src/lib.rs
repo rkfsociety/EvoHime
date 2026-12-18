@@ -18,6 +18,7 @@
 //! assert!(!CoreVersion::current().is_empty());
 //! ```
 
+mod activity_observation;
 mod core_prelude;
 mod local_observation;
 mod markdown_observation;

@@ -371,6 +371,27 @@ async fn recognize(input: Value) -> Result<Recognition, String> {
     serde_json::from_slice(&output.stdout).map_err(|_| "recognition_unavailable".into())
 }
 
+/// Returns only fixed visual classifications; recognized text is discarded.
+pub(crate) async fn passive_visual(target: &Value) -> Option<&'static str> {
+    let result = recognize(json!({"mode":"passive","hwnd":target["hwnd"],
+        "pid":target["pid"],"started":target["process_start_filetime"]}))
+    .await
+    .ok()?;
+    if !result.error.is_empty() {
+        return None;
+    }
+    for line in result.lines {
+        let text = line.trim().to_lowercase();
+        if matches!(text.as_str(), "save as" | "сохранить как") {
+            return Some("save_dialog");
+        }
+        if matches!(text.as_str(), "open file" | "открыть файл") {
+            return Some("open_dialog");
+        }
+    }
+    None
+}
+
 #[cfg(not(windows))]
 async fn recognize(_: Value) -> Result<Recognition, String> {
     Err("windows_required".into())
