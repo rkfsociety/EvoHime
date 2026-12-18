@@ -669,7 +669,10 @@ pub fn set_schedule_enabled(
 
 /// Deletes a schedule while retaining its run history for auditability.
 pub fn delete_schedule(connection: &Connection, schedule_id: &str) -> rusqlite::Result<bool> {
-    Ok(connection.execute("DELETE FROM automation_schedules WHERE schedule_id=?1", [schedule_id])? == 1)
+    Ok(connection.execute(
+        "DELETE FROM automation_schedules WHERE schedule_id=?1",
+        [schedule_id],
+    )? == 1)
 }
 
 /// Inserts a run record with its creation and update timestamps set to `now_ms`.

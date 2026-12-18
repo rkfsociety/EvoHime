@@ -117,7 +117,12 @@ impl IpcBridge {
             }
             Some(generated::command_envelope::Command::DeleteAutomationSchedule(request)) => {
                 let result = self.dispatch_delete_automation_schedule(request).await;
-                self.write_response(writer, "automation.schedule_deleted", serde_json::to_vec(&result)?).await?;
+                self.write_response(
+                    writer,
+                    "automation.schedule_deleted",
+                    serde_json::to_vec(&result)?,
+                )
+                .await?;
             }
 
             _ => unreachable!("command routed to the wrong domain"),

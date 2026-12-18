@@ -141,13 +141,21 @@ impl IpcBridge {
                             &serde_json::to_vec(&start_payload).unwrap_or_default(),
                         );
                     }
-                    let outcome = runtime.drive(&start_payload["run_id"].as_str().unwrap_or_default()).await;
+                    let outcome = runtime
+                        .drive(&start_payload["run_id"].as_str().unwrap_or_default())
+                        .await;
                     let mut finish_payload = start_payload;
                     finish_payload["outcome"] = serde_json::Value::String(
-                        if outcome.is_ok() { "succeeded" } else { "failed" }.into(),
+                        if outcome.is_ok() {
+                            "succeeded"
+                        } else {
+                            "failed"
+                        }
+                        .into(),
                     );
                     if let Err(error) = outcome {
-                        finish_payload["error_code"] = serde_json::Value::String(error.code().into());
+                        finish_payload["error_code"] =
+                            serde_json::Value::String(error.code().into());
                     }
                     let database = journal.database().lock().await;
                     let _ = database.append_event(
@@ -567,14 +575,17 @@ impl IpcBridge {
         &self,
         request: generated::DeleteAutomationSchedule,
     ) -> serde_json::Value {
-        if request.schedule_id.is_empty() || request.schedule_id.len() > crate::automation::MAX_ID_BYTES {
+        if request.schedule_id.is_empty()
+            || request.schedule_id.len() > crate::automation::MAX_ID_BYTES
+        {
             return serde_json::json!({ "deleted": false, "error_code": "invalid_schedule_id" });
         }
         let database = self.journal.database().lock().await;
         let deleted = evohime_local_storage::automation_store::delete_schedule(
             database.connection(),
             &request.schedule_id,
-        ).unwrap_or(false);
+        )
+        .unwrap_or(false);
         serde_json::json!({ "schedule_id": request.schedule_id, "deleted": deleted, "error_code": if deleted { "" } else { "unknown_schedule" } })
     }
 
