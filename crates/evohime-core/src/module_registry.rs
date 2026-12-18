@@ -6,6 +6,7 @@
 //! dispatch, and routes capability invocations without coupling `evohime-core`
 //! to module-internal implementations.
 
+use serde_json::Value;
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::io::{Read, Write};
@@ -402,7 +403,80 @@ fn validate_window_sample(
     Ok(())
 }
 
+fn select_app_window(candidates: &Value, pid: u32) -> Result<Value, String> {
+    if pid == 0
+        || candidates["status"] != "candidates_only"
+        || candidates["truncated"].as_bool() != Some(false)
+        || candidates["action_authority"].as_bool() != Some(false)
+    {
+        return Err("desktop_incomplete_candidates".into());
+    }
+    let windows = candidates["windows"].as_array().ok_or("no_windows")?;
+    let mut matching = windows.iter().filter(|window| window["pid"] == pid);
+    let selected = matching.next().ok_or("desktop_window_not_found")?;
+    let mut target = selected.clone();
+    if matching.next().is_some() {
+        return Err("desktop_ambiguous_window".into());
+    }
+    if let Some(fields) = target.as_object_mut() {
+        fields.remove("title");
+    }
+    Ok(target)
+}
+
+fn summarize_app_window(sample: &Value, pid: u32) -> Result<Value, String> {
+    let nodes = sample["nodes"].as_array().ok_or("desktop_no_controls")?;
+    let count = |kind: i32| {
+        nodes
+            .iter()
+            .filter(|node| node["control_type"] == kind)
+            .count()
+    };
+    Ok(serde_json::json!({
+        "pid": pid,
+        "status": "bounded_sample",
+        "complete_tree": false,
+        "controls": nodes.len(),
+        "buttons": count(50000),
+        "checkboxes": count(50002),
+        "edit_fields": count(50004),
+        "checked_checkboxes": nodes.iter().filter(|node| {
+            node["control_type"] == 50002 && node["toggle_state"].as_bool() == Some(true)
+        }).count()
+    }))
+}
+
 impl ModuleRegistry {
+    /// Reads a bounded UIA summary without exposing captions, labels or action tokens.
+    pub async fn inspect_app(&self, pid: u32) -> Result<serde_json::Value, String> {
+        let candidates = self
+            .desktop_read("computer_use.window_candidates", serde_json::json!({}))
+            .await?;
+        let target = select_app_window(&candidates, pid)?;
+        let sample = self
+            .desktop_read("computer_use.observe_window", target)
+            .await?;
+        summarize_app_window(&sample, pid)
+    }
+
+    async fn desktop_read(
+        &self,
+        capability: &str,
+        payload: serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        let id = generate_handshake_nonce().map_err(|_| "desktop_request_unavailable")?;
+        self.invoke(id, capability, payload, None, |permissions| {
+            if permissions == ["computer_use.read"] {
+                Ok(())
+            } else {
+                Err("desktop_permission_mismatch".into())
+            }
+        })
+        .await
+        .map_err(|_| "desktop_observation_unavailable".into())
+    }
+
+
     /// Creates an empty [`ModuleRegistry`].
     pub fn new() -> Self {
         Self::default()
@@ -795,6 +869,36 @@ mod tests {
                 supports_streaming: false,
             }],
         }
+    }
+
+    #[test]
+    fn desktop_inspection_is_unique_and_keeps_labels_private() {
+        use serde_json::json;
+
+        let window = json!({"pid": 42, "title": "private"});
+        let mut list = json!({
+            "status": "candidates_only", "truncated": false,
+            "action_authority": false, "windows": [window, {"pid": 7}]
+        });
+        let target = select_app_window(&list, 42).expect("one match");
+        assert_eq!(target, json!({"pid": 42}));
+        assert!(select_app_window(&list, 8).is_err());
+        list["truncated"] = json!(true);
+        assert!(select_app_window(&list, 42).is_err());
+        list["truncated"] = json!(false);
+        list["windows"][1] = window;
+        assert!(select_app_window(&list, 42).is_err());
+
+        let sample = json!({"nodes": [
+            {"control_type": 50002, "name": "private", "toggle_state": true},
+            {"control_type": 50004}, {"control_type": 50000}
+        ]});
+        let summary = summarize_app_window(&sample, 42).expect("summary");
+        assert_eq!(summary["controls"], 3);
+        assert_eq!(summary["checked_checkboxes"], 1);
+        assert_eq!(summary["edit_fields"], 1);
+        assert_eq!(summary["buttons"], 1);
+        assert!(!summary.to_string().contains("private"));
     }
 
     #[test]

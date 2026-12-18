@@ -489,6 +489,7 @@ pub fn builtin_input_schema(tool_id: &str) -> Value {
             serde_json::json!({"app":string("Application name or alias from the local catalog")}),
             &["app"],
         ),
+        "app_inspect" => object(serde_json::json!({"pid":integer()}), &["pid"]),
         "app_list" => object(
             serde_json::json!({"query":string("Optional substring filter"),"limit":integer()}),
             &[],

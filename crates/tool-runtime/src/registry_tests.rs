@@ -2185,3 +2185,38 @@ fn a_null_argument_envelope_means_an_empty_object() {
         );
     });
 }
+
+#[test]
+fn app_inspection_requires_an_attached_reader_and_valid_pid() {
+    run_async_test_with_large_stack(async {
+        let registry = ToolRegistry::bootstrap();
+        assert!(registry.resolve_tool_id("app_inspect").is_none());
+        let registry = registry.with_app_inspector(|pid| async move {
+            Ok(serde_json::json!({"pid": pid, "controls": 3}))
+        });
+        let name = "app_inspect";
+        assert_eq!(registry.resolve_tool_id(name), Some(name));
+        let context = ToolContext {
+            workspace_root: PathBuf::new(),
+            task_id: Uuid::nil(),
+            session_id: None,
+            progress_tx: None,
+            eva_workspace_root: None,
+            self_development_profile: None,
+            agent_depth: 0,
+            self_development_test_gate: Default::default(),
+        };
+        let cancel = CancellationToken::new();
+        let invalid = serde_json::json!({"pid": 0});
+        let result = registry
+            .dispatch_builtin(&context, name, invalid, cancel.clone())
+            .await;
+        assert!(matches!(result, Err(ToolError::InvalidInput { .. })));
+        let input = serde_json::json!({"pid": 42});
+        let result = registry
+            .dispatch_builtin(&context, name, input, cancel)
+            .await
+            .expect("desktop summary");
+        assert_eq!(result.structured["pid"], 42);
+    });
+}

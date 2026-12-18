@@ -582,6 +582,8 @@ const CROSS_LINGUAL_PREFIXES: &[(&str, &[&str])] = &[
         "приложен",
         &["app", "applications", "open", "app_open", "app_list"],
     ),
+    ("окн", &["app_inspect", "window"]),
+    ("window", &["app_inspect"]),
     ("собери", &["build", "cargo", "cargo_build"]),
     ("сборк", &["build", "cargo", "cargo_build"]),
     (

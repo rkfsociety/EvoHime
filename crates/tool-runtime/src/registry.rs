@@ -833,6 +833,9 @@ fn dry_run_preview(name: &str, input: &Value) -> ToolResult {
     }
 }
 
+type ReadUi = std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value, String>> + Send>>;
+type AppInspector = std::sync::Arc<dyn Fn(u32) -> ReadUi + Send + Sync>;
+
 /// Registry for builtin tools, policy checks, approvals, and dispatch.
 #[derive(Clone)]
 pub struct ToolRegistry {
@@ -842,6 +845,7 @@ pub struct ToolRegistry {
     /// it to prove that every declaration has a unique id.
     registration_count: usize,
     permissions: PermissionEngine,
+    app_inspector: Option<AppInspector>,
     /// Optional Core-owned kernel host. Absent means the declared kernel tool
     /// fails closed with `analysis_kernel_unavailable`; there is no in-process
     /// fallback that would bypass the supervisor worker.
@@ -1486,9 +1490,26 @@ impl ToolRegistry {
             manifest_cache: HashMap::new(),
             registration_count: 0,
             permissions,
+            app_inspector: None,
             kernel_host: None,
             mcp_servers: crate::mcp_server_registry::McpServerRegistry::default(),
         }
+    }
+
+    /// Registers the optional Windows desktop reader supplied by Core.
+    pub fn with_app_inspector<F, Fut>(mut self, inspect: F) -> Self
+    where
+        F: Fn(u32) -> Fut + Send + Sync + 'static,
+        Fut: std::future::Future<Output = Result<Value, String>> + Send + 'static,
+    {
+        self.app_inspector = Some(std::sync::Arc::new(move |pid| Box::pin(inspect(pid))));
+        self.register(ToolDefinition {
+            name: "app_inspect",
+            description: "Sample Windows window control counts by process ID from app_open",
+            permissions: tools::app::OPEN_PERMISSIONS,
+            timeout: Duration::from_secs(12),
+        });
+        self
     }
 
     /// Attaches the Core-owned analysis kernel host to this registry.
@@ -1952,6 +1973,26 @@ impl ToolRegistry {
             tools::app::OPEN_NAME => tools::app::open(ctx, input).await,
             tools::app::LIST_NAME => tools::app::list(ctx, input).await,
 
+            "app_inspect" => {
+                let pid = input["pid"]
+                    .as_u64()
+                    .and_then(|value| u32::try_from(value).ok())
+                    .filter(|value| *value != 0)
+                    .ok_or_else(|| ToolError::InvalidInput {
+                        tool: name.into(),
+                        message: "expected a positive Windows process ID".into(),
+                    })?;
+                let inspect = self
+                    .app_inspector
+                    .as_ref()
+                    .ok_or_else(|| ToolError::Execution("desktop_unavailable".into()))?;
+                let structured = inspect(pid).await.map_err(ToolError::Execution)?;
+                Ok(ToolResult {
+                    output: structured.to_string(),
+                    structured,
+                })
+            }
+
             // Cargo/Rust Build Tools
             tools::cargo::BUILD_NAME => tools::cargo::build(ctx, input).await,
             tools::cargo::TEST_NAME => tools::cargo::test(ctx, input).await,
@@ -2272,6 +2313,9 @@ fn canonical_policy_subject(
 }
 
 fn scope_from_input(tool_name: &str, input: &Value) -> String {
+    if tool_name == "app_inspect" {
+        return format!("desktop:pid:{}", input["pid"]);
+    }
     if tool_name == tools::shell::NAME {
         if let Some((_, _, Some(cwd))) = tools::shell::resolve_invocation(input) {
             return cwd.replace('\\', "/");
@@ -2425,6 +2469,15 @@ fn approval_preview(
         .or_else(|| (tool_name == tools::shell::NAME).then(|| scope.to_string()));
 
     match tool_name {
+        "app_inspect" => ApprovalPreview {
+            kind: "app_inspect".into(),
+            summary: format!("Проверить окно Windows процесса {}", input["pid"]),
+            command: None,
+            cwd: None,
+            path: None,
+            details: None,
+            truncated: false,
+        },
         tools::app::OPEN_NAME => ApprovalPreview {
             kind: "app_open".into(),
             summary: "Открыть приложение".into(),

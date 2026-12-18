@@ -311,15 +311,22 @@ async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             Err(error) => tracing::warn!(error = %error, "failed to load MCP server catalog"),
         }
     }
-    let tools = std::sync::Arc::new(
-        evohime_tool_runtime::ToolRegistry::bootstrap()
-            .with_kernel_host(kernel_host.clone())
-            .with_mcp_servers(mcp_servers),
-    );
+    let module_registry = evohime_core::module_registry::ModuleRegistry::new();
+    let tools = evohime_tool_runtime::ToolRegistry::bootstrap()
+        .with_kernel_host(kernel_host.clone())
+        .with_mcp_servers(mcp_servers);
+    #[cfg(windows)]
+    let tools = {
+        let desktop = module_registry.clone();
+        tools.with_app_inspector(move |pid| {
+            let registry = desktop.clone();
+            async move { registry.inspect_app(pid).await }
+        })
+    };
+    let tools = std::sync::Arc::new(tools);
     let _permission_audit_task =
         evohime_core::attach_permission_audit_sink(journal.clone(), &tools).await;
     evohime_core::permission_rules::apply_rules(tools.permissions(), &data_dir).await;
-    let module_registry = evohime_core::module_registry::ModuleRegistry::new();
     if let Ok(exe_path) = std::env::current_exe() {
         if let Some(bin_dir) = exe_path.parent().map(std::path::Path::to_path_buf) {
             let assets_dir = bin_dir.join("assets").join("core-assets");
