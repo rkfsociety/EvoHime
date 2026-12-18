@@ -89,6 +89,11 @@ public final class AssistantTurnStateTest {
         assertEquals("Первая фраза.", chunks.get(0));
     }
 
+    @Test public void speechChunksAcceptMaximumLimit() {
+        String text = "Первая фраза. 😀 Вторая фраза.";
+        assertEquals(java.util.List.of(text), AssistantPrompt.speechChunks(text, Integer.MAX_VALUE));
+    }
+
     @Test public void speechChunksPreserveTextAndUnicode() {
         String text = "Привет мир 😀 ещё текст";
         java.util.List<String> chunks = AssistantPrompt.speechChunks(text, 8);

@@ -21,7 +21,7 @@ final class AssistantPrompt {
         java.util.ArrayList<String> chunks = new java.util.ArrayList<>();
         if (value == null || limit < 2) return chunks;
         for (int start = 0; start < value.length();) {
-            int end = Math.min(value.length(), start + limit);
+            int end = start + Math.min(value.length() - start, limit);
             if (end < value.length()) {
                 if (Character.isHighSurrogate(value.charAt(end - 1))
                         && Character.isLowSurrogate(value.charAt(end))) end--;
