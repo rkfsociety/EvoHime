@@ -7559,8 +7559,8 @@ mod tests {
         use evohime_model_gateway::{providers::mock::MockProvider, ModelGateway};
         use evohime_service_contract::execution_trace_evaluation::{
             evaluate_trace, TraceAssertion, TraceAssertionRule, TraceEvaluationContract,
-            TraceEvaluationError, TraceEvaluationOutcome, TraceEventKind, EVALUATION_CONTRACT_VERSION,
-            TRACE_SCHEMA_VERSION,
+            TraceEvaluationError, TraceEvaluationOutcome, TraceEventKind,
+            EVALUATION_CONTRACT_VERSION, TRACE_SCHEMA_VERSION,
         };
 
         let state = tempfile::tempdir().expect("benchmark state");

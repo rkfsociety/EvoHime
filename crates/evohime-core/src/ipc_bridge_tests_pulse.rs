@@ -189,7 +189,8 @@ async fn unavailable_registered_project_does_not_block_adding_or_removing_projec
 
     let rejected = bridge
         .save_watched_repositories(
-            &serde_json::json!([new_path.clone(), old_path, data.path().join("missing")]).to_string(),
+            &serde_json::json!([new_path.clone(), old_path, data.path().join("missing")])
+                .to_string(),
         )
         .await
         .expect("reject a new missing project");
@@ -202,7 +203,12 @@ async fn unavailable_registered_project_does_not_block_adding_or_removing_projec
     let removed: serde_json::Value = serde_json::from_slice(&removed).expect("response");
     assert_eq!(removed["accepted"], true);
     assert_eq!(
-        journal.hive_settings().await.expect("reload").projects.len(),
+        journal
+            .hive_settings()
+            .await
+            .expect("reload")
+            .projects
+            .len(),
         1
     );
 }

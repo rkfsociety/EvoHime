@@ -370,7 +370,8 @@ pub fn run_matrix<E: BenchmarkExecutor>(
                         };
                         let mut result = executor.execute_attempt(context);
                         if result.trace_evaluation.is_none()
-                            && (policy.mode != BenchmarkMode::Real || challenge.trace_fixture.is_some())
+                            && (policy.mode != BenchmarkMode::Real
+                                || challenge.trace_fixture.is_some())
                         {
                             result.failure_class = Some(FailureClass::Evaluator);
                             result.output_digest.clear();
