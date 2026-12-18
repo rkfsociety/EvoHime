@@ -152,7 +152,7 @@ impl<H: ServiceHandler + 'static> ServiceTransport for LinkedServiceTransport<H>
 pub struct StdioProcessTransport {
     executable: PathBuf,
     launch_args: Vec<String>,
-    process: Arc<Mutex<Option<Child>>>,
+    process: Arc<Mutex<Option<ServiceChild>>>,
 }
 
 impl Clone for StdioProcessTransport {
@@ -187,34 +187,25 @@ impl StdioProcessTransport {
             .process
             .lock()
             .map_err(|_| ServiceContractError::unavailable("service process lock poisoned"))?;
-        if guard.is_none() {
-            *guard = Some(self.spawn_authenticated_child()?);
-        }
-        let child = guard
-            .as_mut()
-            .ok_or_else(|| ServiceContractError::unavailable("service process handle missing"))?;
-        let stdin = child
-            .stdin
-            .as_mut()
-            .ok_or_else(|| ServiceContractError::unavailable("service stdin is unavailable"))?;
-        if let Err(err) = stdin.write_all(&frame).and_then(|()| stdin.flush()) {
-            *guard = None;
-            return Err(ServiceContractError::unavailable(format!(
-                "failed to write to service stdin: {err}"
-            )));
-        }
-        let stdout = child
-            .stdout
-            .as_mut()
-            .ok_or_else(|| ServiceContractError::unavailable("service stdout is unavailable"))?;
-        let response = read_response_frame(stdout);
-        if response.is_err() {
-            *guard = None;
-        }
-        if matches!(request, ServiceRequest::Shutdown) {
-            *guard = None;
-        }
-        response
+        let keep = self.keep_session(&request, guard.is_some());
+        let action = matches!(
+            &request,
+            ServiceRequest::Invoke { capability, .. } if capability == "computer_use.execute_toggle"
+        );
+        exchange_session(
+            &mut guard,
+            keep,
+            action,
+            || self.spawn_authenticated_child().map(ServiceChild),
+            |child| exchange_frame(&mut child.0, &frame),
+        )
+    }
+
+    fn keep_session(&self, request: &ServiceRequest, active: bool) -> bool {
+        let file = self.executable.file_name().and_then(|name| name.to_str());
+        file == Some("evohime-computer-use.exe")
+            && !matches!(request, ServiceRequest::Shutdown)
+            && (active || matches!(request, ServiceRequest::Invoke { .. }))
     }
 
     /// Spawns a child process with a fresh session secret and completes the
@@ -315,15 +306,59 @@ fn read_response_frame(stdout: &mut impl Read) -> Result<ServiceResponse, Servic
     decode_frame(&full_frame)
 }
 
-impl Drop for StdioProcessTransport {
+// The last shared slot owner reaps the child. A transient spawn_blocking
+// clone must never invalidate another request's live UIA observation.
+struct ServiceChild(Child);
+
+impl Drop for ServiceChild {
     fn drop(&mut self) {
-        if let Ok(mut guard) = self.process.lock() {
-            if let Some(mut child) = guard.take() {
-                let _ = child.kill();
-                let _ = child.wait();
-            }
-        }
+        let _ = self.0.kill();
+        let _ = self.0.wait();
     }
+}
+
+fn exchange_session<T, R>(
+    slot: &mut Option<T>,
+    keep: bool,
+    require_existing: bool,
+    spawn: impl FnOnce() -> Result<T, ServiceContractError>,
+    exchange: impl FnOnce(&mut T) -> Result<R, ServiceContractError>,
+) -> Result<R, ServiceContractError> {
+    let mut session = match slot.take() {
+        Some(session) => session,
+        None if require_existing => {
+            return Err(ServiceContractError::unavailable(
+                "desktop session lost; observe again",
+            ));
+        }
+        None => spawn()?,
+    };
+    // Never replay a frame after an I/O failure: dispatch may have occurred.
+    let response = exchange(&mut session)?;
+    if keep {
+        *slot = Some(session);
+    }
+    Ok(response)
+}
+
+fn exchange_frame(
+    child: &mut Child,
+    frame: &[u8],
+) -> Result<ServiceResponse, ServiceContractError> {
+    let stdin = child
+        .stdin
+        .as_mut()
+        .ok_or_else(|| ServiceContractError::unavailable("service stdin is unavailable"))?;
+    if let Err(err) = stdin.write_all(frame).and_then(|()| stdin.flush()) {
+        return Err(ServiceContractError::unavailable(format!(
+            "failed to write to service stdin: {err}"
+        )));
+    }
+    let stdout = child
+        .stdout
+        .as_mut()
+        .ok_or_else(|| ServiceContractError::unavailable("service stdout is unavailable"))?;
+    read_response_frame(stdout)
 }
 
 impl ServiceTransport for StdioProcessTransport {
@@ -868,6 +903,57 @@ mod tests {
                 supports_streaming: false,
             }],
         }
+    }
+
+    #[test]
+    fn only_desktop_invocations_start_a_persistent_session() {
+        let desktop = StdioProcessTransport::new("evohime-computer-use.exe", &[]);
+        let worker = desktop.clone();
+        let other = StdioProcessTransport::new("evohime-verify.exe", &[]);
+        let observe = ServiceRequest::Invoke {
+            request_id: "read".into(),
+            capability: "computer_use.observe_window".into(),
+            payload: Value::Null,
+            caller_session_id: None,
+        };
+        assert!(Arc::ptr_eq(&desktop.process, &worker.process));
+        assert!(!worker.keep_session(&ServiceRequest::DescribeCapabilities, false));
+        assert!(worker.keep_session(&observe, false));
+        assert!(worker.keep_session(&ServiceRequest::Ping, true));
+        assert!(!worker.keep_session(&ServiceRequest::Shutdown, true));
+        assert!(!other.keep_session(&observe, false));
+    }
+
+    #[test]
+    fn desktop_session_survives_worker_clones_and_fails_closed_after_io_loss() {
+        let shared = Arc::new(Mutex::new(None));
+        let spawn = || Ok(0_u32);
+        let step = |counter: &mut u32| {
+            *counter += 1;
+            Ok(*counter)
+        };
+        {
+            let worker = Arc::clone(&shared);
+            let mut slot = worker.lock().expect("lock");
+            let first = exchange_session(&mut slot, true, false, spawn, step);
+            assert_eq!(first.expect("observe"), 1);
+        }
+        let mut slot = shared.lock().expect("lock");
+        let second = exchange_session(&mut slot, true, true, spawn, step);
+        assert_eq!(second.expect("same session"), 2);
+        let mut attempts = 0;
+        let failed = exchange_session(&mut slot, true, true, spawn, |_| {
+            attempts += 1;
+            Err::<(), _>(ServiceContractError::unavailable("lost response"))
+        });
+        assert!(failed.is_err());
+        assert_eq!(attempts, 1);
+        assert!(slot.is_none());
+        assert!(exchange_session(&mut slot, true, true, spawn, step).is_err());
+        assert!(slot.is_none());
+        let next = exchange_session(&mut slot, false, false, spawn, step);
+        assert_eq!(next.expect("fresh session"), 1);
+        assert!(slot.is_none());
     }
 
     #[test]
