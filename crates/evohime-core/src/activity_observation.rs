@@ -248,9 +248,26 @@ fn projection(s: &State) -> Value {
 }
 
 async fn service(registry: &ModuleRegistry, payload: Value) -> Result<Value, String> {
-    registry
-        .desktop_read("computer_use.passive_events", payload)
+    use crate::logging::{write_activity_failure, ActivityStage};
+    let stage = match payload["operation"].as_str() {
+        Some("list") => Some(ActivityStage::List),
+        Some("start") => Some(ActivityStage::Start),
+        Some("poll") => Some(ActivityStage::Poll),
+        Some("stop") => Some(ActivityStage::Stop),
+        _ => None,
+    };
+    match registry
+        .desktop_read_detailed("computer_use.passive_events", payload)
         .await
+    {
+        Ok(value) => Ok(value),
+        Err(error) => {
+            if let Some(stage) = stage {
+                write_activity_failure(stage, error.code);
+            }
+            Err("desktop_observation_unavailable".into())
+        }
+    }
 }
 
 pub(crate) async fn command(operation: &str, settings: &str, registry: &ModuleRegistry) -> Value {

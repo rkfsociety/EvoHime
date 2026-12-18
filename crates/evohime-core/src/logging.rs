@@ -10,6 +10,43 @@ use serde_json::{json, Value};
 
 use crate::{observability, sensitive_data_guardrails};
 
+/// Operations at the passive observation service boundary.
+#[derive(Clone, Copy, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ActivityStage {
+    List,
+    Start,
+    Poll,
+    Stop,
+}
+
+fn activity_failure_fields(
+    stage: ActivityStage,
+    code: evohime_service_contract::ServiceErrorCode,
+) -> Value {
+    json!({"stage": stage, "code": code})
+}
+
+/// Logs only the operation and the service error category, never its message or payload.
+pub(crate) fn write_activity_failure(
+    stage: ActivityStage,
+    code: evohime_service_contract::ServiceErrorCode,
+) {
+    let record = json!({
+        "timestamp_ms": now_millis_u64(),
+        "level": "warn",
+        "event": "activity.computer_use_failed",
+        "fields": activity_failure_fields(stage, code),
+    });
+    let Ok(mut line) = serde_json::to_vec(&record) else {
+        return;
+    };
+    line.push(b'\n');
+    if append_line_dated(&dated_logs_dir(), "core", &line).is_err() {
+        tracing::warn!("activity diagnostic write failed");
+    }
+}
+
 fn diagnostic_device_id() -> &'static str {
     static ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     ID.get_or_init(|| {
@@ -493,6 +530,27 @@ pub(crate) fn write_observability_hook(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn activity_failures_preserve_stage_and_code_only() {
+        use evohime_service_contract::ServiceErrorCode;
+
+        for (stage, name) in [
+            (ActivityStage::List, "list"),
+            (ActivityStage::Start, "start"),
+            (ActivityStage::Poll, "poll"),
+            (ActivityStage::Stop, "stop"),
+        ] {
+            assert_eq!(
+                activity_failure_fields(stage, ServiceErrorCode::InvalidInput),
+                json!({"stage": name, "code": "invalid_input"})
+            );
+            assert_eq!(
+                activity_failure_fields(stage, ServiceErrorCode::Unavailable),
+                json!({"stage": name, "code": "unavailable"})
+            );
+        }
+    }
 
     #[test]
     fn writes_one_valid_json_record_per_line() {

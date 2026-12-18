@@ -501,6 +501,27 @@ impl ModuleRegistry {
         payload: serde_json::Value,
     ) -> Result<serde_json::Value, String> {
         let id = generate_handshake_nonce().map_err(|_| "desktop_request_unavailable")?;
+        self.desktop_read_with_id(id, capability, payload)
+            .await
+            .map_err(|_| "desktop_observation_unavailable".into())
+    }
+
+    /// Reads a desktop capability with the original typed service error.
+    pub(crate) async fn desktop_read_detailed(
+        &self,
+        capability: &str,
+        payload: Value,
+    ) -> Result<Value, ServiceContractError> {
+        let id = generate_handshake_nonce()?;
+        self.desktop_read_with_id(id, capability, payload).await
+    }
+
+    async fn desktop_read_with_id(
+        &self,
+        id: String,
+        capability: &str,
+        payload: Value,
+    ) -> Result<Value, ServiceContractError> {
         self.invoke(id, capability, payload, None, |permissions| {
             if permissions == ["computer_use.read"] {
                 Ok(())
@@ -509,7 +530,6 @@ impl ModuleRegistry {
             }
         })
         .await
-        .map_err(|_| "desktop_observation_unavailable".into())
     }
 
     /// Creates an empty [`ModuleRegistry`].
@@ -863,6 +883,45 @@ mod tests {
     use evohime_service_contract::{ServiceErrorCode, SERVICE_CONTRACT_VERSION};
 
     struct MockTransport;
+
+    struct FailingDesktopTransport;
+
+    impl ServiceTransport for FailingDesktopTransport {
+        fn send(
+            &self,
+            request: ServiceRequest,
+        ) -> ServiceFuture<'_, Result<ServiceResponse, ServiceContractError>> {
+            Box::pin(async move {
+                match request {
+                    ServiceRequest::Invoke { request_id, .. } => Ok(ServiceResponse::Error {
+                        request_id: Some(request_id),
+                        error: ServiceContractError::invalid_input("private diagnostic"),
+                    }),
+                    _ => Ok(ServiceResponse::Pong {
+                        contract_version: SERVICE_CONTRACT_VERSION,
+                    }),
+                }
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn detailed_desktop_read_preserves_service_error_code() {
+        let registry = ModuleRegistry::new();
+        let mut descriptor = sample_descriptor("computer-use", "computer_use.passive_events");
+        descriptor.capabilities[0].required_permissions = vec!["computer_use.read".into()];
+        registry
+            .register(descriptor, Arc::new(FailingDesktopTransport))
+            .expect("desktop registration");
+        let error = registry
+            .desktop_read_detailed(
+                "computer_use.passive_events",
+                serde_json::json!({"operation":"start"}),
+            )
+            .await
+            .expect_err("service failure");
+        assert_eq!(error.code, ServiceErrorCode::InvalidInput);
+    }
 
     impl ServiceTransport for MockTransport {
         fn send(
