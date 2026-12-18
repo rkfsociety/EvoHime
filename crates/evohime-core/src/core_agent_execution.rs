@@ -3702,6 +3702,11 @@ impl ToolAgent {
                     serde_json::json!({
                         "task_id": task_id,
                         "run_id": attempt_trace.run_id,
+                        "selected_route": provenance_result.result.selected_route,
+                        "provider": self.gateway
+                            .route_provider_kind(&provenance_result.result.selected_route)
+                            .ok()
+                            .map(|kind| kind.as_str()),
                         "attempts": attempt_trace.attempts,
                         "result": attempt_trace.result,
                         "circuit_opened_during_run": attempt_trace.circuit_opened_during_run

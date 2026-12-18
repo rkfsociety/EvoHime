@@ -75,15 +75,19 @@ pub async fn open(_ctx: &ToolContext, value: serde_json::Value) -> Result<ToolRe
     .await
     .map_err(|error| ToolError::Execution(format!("launch task failed: {error}")))?;
     let pid = launched.map_err(|error| ToolError::Execution(format!("launch failed: {error}")))?;
-    Ok(ToolResult {
-        output: format!("Открыто: {}", entry.title),
+    Ok(opened_result(&entry, pid))
+}
+
+fn opened_result(entry: &crate::app_catalog::AppEntry, pid: u32) -> ToolResult {
+    ToolResult {
+        output: format!("Открыто: {} (PID: {pid})", entry.title),
         structured: json!({
             "app_id": entry.id,
             "title": entry.title,
             "path": entry.exec.display().to_string(),
             "pid": pid,
         }),
-    })
+    }
 }
 
 pub async fn list(_ctx: &ToolContext, value: serde_json::Value) -> Result<ToolResult, ToolError> {
@@ -171,6 +175,20 @@ mod tests {
                 crate::tools::self_development::TestGate::default(),
             )),
         }
+    }
+
+    #[test]
+    fn opened_result_exposes_process_id_to_the_agent() {
+        let entry = crate::app_catalog::AppEntry {
+            id: "notepad".into(),
+            title: "Блокнот".into(),
+            aliases: Vec::new(),
+            exec: "notepad.exe".into(),
+            args: Vec::new(),
+        };
+        let result = opened_result(&entry, 42);
+        assert_eq!(result.output, "Открыто: Блокнот (PID: 42)");
+        assert_eq!(result.structured["pid"], 42);
     }
 
     #[tokio::test]
