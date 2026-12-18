@@ -5001,7 +5001,10 @@ impl ToolAgent {
                 let file_gate_path = file_gate_target(&call.name, &input).map(|(path, _)| path);
                 let unsafe_hive_merge = hive_world
                     && matches!(call.name.as_str(), "git_merge" | "git_cherry_pick")
-                    && !isolated_hive_worktree(&workspace_root, hive_project_root.as_deref());
+                    && !isolated_hive_worktree(
+                        &context.workspace_root,
+                        hive_project_root.as_deref(),
+                    );
                 let outcome = if unsafe_hive_merge {
                     recovery::ToolOutcome {
                         ok: false,
@@ -6361,7 +6364,7 @@ impl ToolAgent {
                     && effective_hive_permissions.edit
                     && effective_hive_permissions.commit
                     && effective_hive_permissions.push
-                    && isolated_hive_worktree(&workspace_root, hive_project_root.as_deref())
+                    && isolated_hive_worktree(&context.workspace_root, hive_project_root.as_deref())
                 {
                     hive_recovery_needs_test =
                         verification_test_passed || delivery_requirements.verification_command;
