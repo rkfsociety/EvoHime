@@ -2447,6 +2447,21 @@ impl ToolAgent {
         if task_intent.intent == "image_generation" {
             required_ids.push(evohime_tool_runtime::image_generation::NAME);
         }
+        let observation_prompt = prompt.to_lowercase();
+        if [
+            "наблюдай",
+            "наблюдение",
+            "наблюдения",
+            "следи за",
+            "мониторинг",
+            "monitor",
+            "watch ",
+        ]
+        .iter()
+        .any(|phrase| observation_prompt.contains(phrase))
+        {
+            required_ids.push(evohime_tool_runtime::local_observation::NAME);
+        }
         if request_mentions_workflow(&prompt) {
             required_ids.extend_from_slice(&WORKFLOW_TOOL_IDS);
         }

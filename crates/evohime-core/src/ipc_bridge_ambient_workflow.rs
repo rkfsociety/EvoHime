@@ -57,6 +57,17 @@ impl IpcBridge {
             #[allow(unreachable_patterns)]
             match command.command {
                 None => {}
+                Some(generated::command_envelope::Command::LocalObservation(request)) => {
+                    let result = if authenticated_client
+                        .is_some_and(|client| client.client_role == "shell")
+                    {
+                        crate::local_observation::command(request)
+                    } else {
+                        serde_json::json!({"active":false,"status":"unauthorized"})
+                    };
+                    self.write_response(writer, "local.observation", serde_json::to_vec(&result)?)
+                        .await?;
+                }
                 Some(command) => match command {
             c @ generated::command_envelope::Command::ContextNamespace(..) | c @ generated::command_envelope::Command::BackgroundExecution(..) | c @ generated::command_envelope::Command::CodeReviewLane(..) | c @ generated::command_envelope::Command::StaticAnalysisPacks(..) | c @ generated::command_envelope::Command::ContextLoadouts(..) | c @ generated::command_envelope::Command::SkillSourceLifecycle(..) | c @ generated::command_envelope::Command::KernelCapabilityFacade(..) | c @ generated::command_envelope::Command::AuthorizedSecurityAssessment(..) | c @ generated::command_envelope::Command::RuntimeServiceGraph(..) | c @ generated::command_envelope::Command::AgentProgramOptimizer(..) | c @ generated::command_envelope::Command::ProjectKnowledgeNotebook(..) | c @ generated::command_envelope::Command::GitRemotePublicationProtocol(..) | c @ generated::command_envelope::Command::VoiceInputDictation(..) | c @ generated::command_envelope::Command::OfflineExperienceConsolidation(..) | c @ generated::command_envelope::Command::DeterministicReviewExecutionPlan(..) | c @ generated::command_envelope::Command::MultiReviewerEnsemble(..) | c @ generated::command_envelope::Command::LanguageIntelligence(..) => self.dispatch_workspace_contracts(writer, request_id, client_id, command_hash, Some(c)).await?,
             c @ generated::command_envelope::Command::HardwareFitEvidence(..) => self.dispatch_workspace_contracts(writer, request_id, client_id, command_hash, Some(c)).await?,

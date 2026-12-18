@@ -19,6 +19,8 @@
 //! ```
 
 mod core_prelude;
+mod local_observation;
+mod markdown_observation;
 pub(crate) use core_prelude::*;
 pub use core_prelude::{
     CoreVersion, EventSink, AGENT_IDENTITY_PROMPT, DEFAULT_TASK_TIMEOUT_SECONDS,

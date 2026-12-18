@@ -147,6 +147,7 @@ impl IpcBridge {
                     }
                 }
                 _ = watcher_refresh.tick() => {
+                    crate::local_observation::tick();
                     #[cfg(windows)]
                     if let Err(error) = self.refresh_workspace_watchers(&mut watchers, watch_sender.clone()).await {
                         tracing::warn!(%error, "workspace event watcher refresh failed");

@@ -693,6 +693,9 @@ impl ToolAgent {
         input: serde_json::Value,
         cancellation: CancellationToken,
     ) -> Result<evohime_tool_runtime::ToolResult, evohime_tool_runtime::ToolError> {
+        if name == evohime_tool_runtime::local_observation::NAME {
+            return Self::execute_local_observation_tool(context, input);
+        }
         if name == evohime_tool_runtime::image_generation::NAME {
             return self
                 .execute_image_generation_tool(context, input, cancellation)
@@ -719,6 +722,9 @@ impl ToolAgent {
         input: serde_json::Value,
         cancellation: CancellationToken,
     ) -> Result<evohime_tool_runtime::ToolResult, evohime_tool_runtime::ToolError> {
+        if name == evohime_tool_runtime::local_observation::NAME {
+            return Self::execute_local_observation_tool(context, input);
+        }
         if name == evohime_tool_runtime::image_generation::NAME {
             return self
                 .execute_image_generation_tool(context, input, cancellation)
@@ -736,6 +742,72 @@ impl ToolAgent {
                 .execute_after_durable_approval(context, name, input, cancellation)
                 .await
         }
+    }
+
+    fn execute_local_observation_tool(
+        context: &ToolContext,
+        input: serde_json::Value,
+    ) -> Result<evohime_tool_runtime::ToolResult, evohime_tool_runtime::ToolError> {
+        use evohime_tool_runtime::{ToolError, ToolResult};
+        let invalid = || ToolError::InvalidInput {
+            tool: "local_observation".into(),
+            message: "Invalid observation settings".into(),
+        };
+        let operation = input
+            .get("operation")
+            .and_then(serde_json::Value::as_str)
+            .filter(|s| matches!(*s, "start" | "pause" | "resume" | "stop" | "status"))
+            .ok_or_else(invalid)?;
+        let root = context
+            .workspace_root
+            .canonicalize()
+            .map_err(|_| invalid())?;
+        let mut settings = input
+            .get("settings")
+            .cloned()
+            .unwrap_or(serde_json::Value::Null);
+        if operation == "start" {
+            let target = settings
+                .get_mut("target")
+                .and_then(serde_json::Value::as_object_mut)
+                .ok_or_else(invalid)?;
+            // The chat tool can only write into its authorized workspace.
+            target.insert("root".into(), serde_json::json!(root));
+            let profile = settings
+                .get("profile")
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(invalid)?;
+            if !matches!(profile, "journal" | "markdown") {
+                return Err(invalid());
+            }
+        }
+        let result = crate::local_observation::command_for(
+            evohime_desktop_ipc::generated::LocalObservationCommand {
+                operation: operation.into(),
+                settings_json: settings.to_string(),
+            },
+            Some(root),
+        );
+        if result
+            .get("status")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|s| {
+                matches!(
+                    s,
+                    "invalid_settings"
+                        | "invalid_operation"
+                        | "observation_owned_by_another_task"
+                        | "state_persistence_failed"
+                        | "state_unavailable"
+                )
+            })
+        {
+            return Err(ToolError::Execution(result.to_string()));
+        }
+        Ok(ToolResult {
+            output: result.to_string(),
+            structured: result,
+        })
     }
 
     async fn execute_image_generation_tool(

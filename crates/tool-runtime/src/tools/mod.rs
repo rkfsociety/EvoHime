@@ -30,6 +30,8 @@ pub mod http;
 /// Explicit chat-requested image generation; execution is owned by Core.
 pub mod image_generation;
 pub mod list;
+/// Core-owned local observation contract.
+pub mod local_observation;
 /// Structured tool and execution log access.
 pub mod logs;
 /// SSRF-guarded remote MCP JSON-RPC invocation.

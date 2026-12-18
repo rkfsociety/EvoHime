@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { ConnectionState, CoreEvent } from '@shared/api'
 
 import { useShellApi } from './shell-api'
+import { LocalObservationPanel } from './LocalObservationPanel'
 
 interface ScheduledPanelProps {
   readonly connection: ConnectionState
@@ -122,6 +123,7 @@ export function ScheduledPanel({ connection, events, workspace }: ScheduledPanel
         </div>
       </header>
 
+      <LocalObservationPanel connected={connected} events={events} />
       <div className="scheduled-panel__scope">
         <span className="scheduled-panel__scope-dot" aria-hidden="true" />
         <span>{translate("Область расписаний")}</span>

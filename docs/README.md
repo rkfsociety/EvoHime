@@ -94,3 +94,6 @@ socket. Electron desktop shell и supervisor остаются Windows-компо
 Electron renderer — встроенный desktop UI, а отдельный сетевой web-runtime не используется. `start-dev.ps1` собирает native package и открывает Electron `EvoHime.exe`; клиент сам запускает единственный скрытый supervisor, а supervisor — Core. Updater поставляется единым самодостаточным модулем: `updater\EvoHimeUpdater.exe`, его `app.asar` и Rust worker со встроенным transaction/recovery engine входят в общий `updater.zip`. `-SkipBuild` допустим только при наличии готового `.evohime-native\windows-x64`.
 
 При изменении архитектуры, runtime-контрактов или статуса реализации обновляйте соответствующий канонический документ и дату состояния. Не дублируйте подробный план в `roadmap.md` и не добавляйте инструкции для отдельного web-продукта.
+## Локальное наблюдение
+
+Настройка и ограничения описаны в [локальном наблюдении](local-observation.md).

@@ -62,6 +62,7 @@ const NAMESPACED_TOOL_FAMILIES: &[(&str, &str)] = &[
     ("shell", "bash"),
     ("http", "web_fetch"),
     ("image_generation", "image_generate"),
+    ("local_observation", "local_observation"),
 ];
 
 /// Canonical input-schema catalog for builtin tools.  The registry and Core
@@ -76,6 +77,7 @@ pub fn builtin_input_schema(tool_id: &str) -> Value {
         // owns the schema, and the manifest derives it instead of a stub.
         "run_analysis" => crate::tools::analysis::input_schema(),
         "image_generate" => crate::tools::image_generation::input_schema(),
+        "local_observation" => crate::tools::local_observation::input_schema(),
         "sqlite_inspect" => {
             crate::tools::sqlite_inspect::input_schema(crate::tools::sqlite_inspect::Action::Tables)
         }

@@ -173,6 +173,7 @@ const CORE_GATEWAY_TOOLS: &[&str] = &[
     tools::goal::CREATE_NAME,
     tools::goal::NAME,
     tools::image_generation::NAME,
+    tools::local_observation::NAME,
     tools::workflow::CATALOG_NAME,
     tools::workflow::START_NAME,
     tools::workflow::STATUS_NAME,
@@ -305,6 +306,7 @@ fn builtin_side_effect(name: &str) -> crate::SideEffectClass {
         name,
         tools::write::NAME
             | tools::patch::NAME
+            | tools::local_observation::NAME
             | "file_move"
             | "file_copy"
             | "mkdir"
@@ -405,6 +407,7 @@ fn builtin_platform_backend(name: &str) -> crate::PlatformBackend {
         tools::filesystem::NAME
             | tools::filesystem_many::NAME
             | tools::write::NAME
+            | tools::local_observation::NAME
             | tools::patch::NAME
             | "file_delete"
             | "file_move"
@@ -727,7 +730,7 @@ pub enum ToolPreflightDecision {
 /// the expected declared surface. A test asserts equality with the actual
 /// bootstrap result, so updating `bootstrap` without this constant fails the
 /// test suite.
-pub const BUILTIN_TOOL_COUNT: usize = 106;
+pub const BUILTIN_TOOL_COUNT: usize = 107;
 
 const DRY_RUN_TOOLS: &[&str] = &[
     "write",
@@ -1421,6 +1424,12 @@ impl ToolRegistry {
             permissions: tools::image_generation::PERMISSIONS,
             timeout: tools::image_generation::TIMEOUT,
         });
+        registry.register(ToolDefinition {
+            name: tools::local_observation::NAME,
+            description: tools::local_observation::DESCRIPTION,
+            permissions: tools::local_observation::PERMISSIONS,
+            timeout: tools::local_observation::TIMEOUT,
+        });
         for name in [
             tools::workflow::CATALOG_NAME,
             tools::workflow::START_NAME,
@@ -1845,6 +1854,7 @@ impl ToolRegistry {
                 tools::analysis::execute(ctx, input, self.kernel_host.as_ref()).await
             }
             tools::image_generation::NAME => tools::image_generation::execute(ctx, input).await,
+            tools::local_observation::NAME => tools::local_observation::execute(ctx, input).await,
             tools::workflow::CATALOG_NAME
             | tools::workflow::START_NAME
             | tools::workflow::STATUS_NAME

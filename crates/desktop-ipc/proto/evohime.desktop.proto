@@ -2016,7 +2016,13 @@ message CommandEnvelope {
     HiveProjectLifecycleCommand hive_project_lifecycle = 299;
     HiveProjectDetailCommand hive_project_detail = 300;
     ReplayHiveProjectionEventsCommand replay_hive_projection_events = 301;
+    LocalObservationCommand local_observation = 302;
   }
+}
+
+message LocalObservationCommand {
+  string operation = 1;
+  string settings_json = 2;
 }
 
 // Read-only aggregated hive visualization state for the operations panel. The

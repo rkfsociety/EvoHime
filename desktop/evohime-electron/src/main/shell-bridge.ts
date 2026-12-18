@@ -204,6 +204,7 @@ function dispatch(
         ? submitDiagnostics().then((value) => ({ ok: true, value })).catch((error) => failure('protocol-error', error instanceof Error ? error.message : 'Не удалось отправить диагностический bundle.'))
         : failure('protocol-error', 'Отправка диагностического bundle недоступна в этой сборке.')
 
+    case 'shell.pickFolder':
     case 'shell.pickHiveProjectFolder': {
       const window = BrowserWindow.getFocusedWindow()
       const dialogOptions: Electron.OpenDialogOptions = {
@@ -2440,6 +2441,17 @@ function dispatch(
 
     // Постоянное слушание (план 04.5). Оболочка только пересылает: ядро
     // заново проверяет capability, политику и подтверждение удаления.
+    case 'observation.command': {
+      const value = asRecord(payload)
+      const operation = value['operation']
+      const settingsJson = value['settingsJson']
+      if ((operation !== 'start' && operation !== 'pause' && operation !== 'resume' && operation !== 'stop' && operation !== 'status') ||
+          typeof settingsJson !== 'string' || settingsJson.length > 16384) {
+        return failure('invalid-payload', 'Некорректные параметры наблюдения.')
+      }
+      return accepted(client.send({ localObservation: { operation, settingsJson } }))
+    }
+
     case 'ambient.setListening': {
       const value = asRecord(payload)
       const deviceId = asOptionalBoundedString(value['deviceId'])

@@ -113,6 +113,8 @@ pub use tools::git_advanced;
 pub use tools::goal;
 /// Core-owned chat image-generation tool contract.
 pub use tools::image_generation;
+/// Core-owned local observation tool contract.
+pub use tools::local_observation;
 /// Log inspection tool adapter.
 pub use tools::logs;
 /// Model Context Protocol tool adapter.

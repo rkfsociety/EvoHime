@@ -1736,6 +1736,8 @@ export const RENDERER_COMMANDS = [
   'ollama.checkRuntime',
   'ollama.installRuntime',
   'ambient.setListening',
+  'observation.command',
+  'shell.pickFolder',
   'ambient.getStatus',
   'ambient.listEpisodes',
   'ambient.getEpisode',
@@ -2325,6 +2327,8 @@ export interface CommandPayloads {
    * означает «не менять устройство».
    */
   'ambient.setListening': { enabled: boolean; paused: boolean; deviceId?: string }
+  'observation.command': { operation: 'start' | 'pause' | 'resume' | 'stop' | 'status'; settingsJson: string }
+  'shell.pickFolder': Record<string, never>
   'ambient.getStatus': Record<string, never>
   'ambient.listEpisodes': { sinceMs?: number; limit?: number; cursor?: string }
   'ambient.getEpisode': { episodeId: string }
@@ -2854,6 +2858,8 @@ export interface CommandResults {
    * постановки команды в очередь.
    */
   'ambient.setListening': { accepted: boolean }
+  'observation.command': { accepted: boolean }
+  'shell.pickFolder': { cancelled: boolean; path: string }
   'ambient.getStatus': { accepted: boolean }
   'ambient.listEpisodes': { accepted: boolean }
   'ambient.getEpisode': { accepted: boolean }
