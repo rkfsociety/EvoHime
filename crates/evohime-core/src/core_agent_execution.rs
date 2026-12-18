@@ -532,7 +532,12 @@ fn hive_auto_push_due(
 
 // Git rejects a non-fast-forward push until the histories are reconciled.
 // Repeating the same push cannot change that result.
-fn hive_push_history_diverged(tool_name: &str, automatic_due: bool, ok: bool, output: &str) -> bool {
+fn hive_push_history_diverged(
+    tool_name: &str,
+    automatic_due: bool,
+    ok: bool,
+    output: &str,
+) -> bool {
     if tool_name != "git_push" || !automatic_due || ok {
         return false;
     }
@@ -6548,16 +6553,28 @@ mod tests {
             "! [rejected] main -> main (fetch first)"
         ));
         assert!(!super::hive_push_history_diverged(
-            "git_push", true, false, "authentication failed"
+            "git_push",
+            true,
+            false,
+            "authentication failed"
         ));
         assert!(!super::hive_push_history_diverged(
-            "git_push", false, false, "non-fast-forward"
+            "git_push",
+            false,
+            false,
+            "non-fast-forward"
         ));
         assert!(!super::hive_push_history_diverged(
-            "git_push", true, true, "non-fast-forward"
+            "git_push",
+            true,
+            true,
+            "non-fast-forward"
         ));
         assert!(!super::hive_push_history_diverged(
-            "git_status", true, false, "non-fast-forward"
+            "git_status",
+            true,
+            false,
+            "non-fast-forward"
         ));
     }
 
