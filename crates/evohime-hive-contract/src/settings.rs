@@ -1059,7 +1059,7 @@ impl HiveSettings {
             }
         }
         for path in &self.watched_repositories {
-            validate_project_directory(path)?;
+            validate_stored_project_path(path)?;
         }
         if self.project_permissions.len() > MAX_HIVE_PROJECTS_HARD_LIMIT
             || self.project_permissions.keys().any(|path| {
@@ -1102,7 +1102,7 @@ impl HiveSettings {
                     "duplicate project_id: {trimmed_id}"
                 )));
             }
-            validate_project_directory(&project.path)?;
+            validate_stored_project_path(&project.path)?;
             if self.projects[..idx]
                 .iter()
                 .any(|other| paths_refer_to_same_repo(&other.path, &project.path))
@@ -1706,11 +1706,28 @@ pub fn paths_refer_to_same_repo(left: &str, right: &str) -> bool {
     !ca.is_empty() && ca == cb
 }
 
-/// Validates that an ordinary Hive project path is absolute and points to an existing directory.
+// Persisted projects can become temporarily unavailable or move between launches.
+// Keep their identity and permissions until the user explicitly updates them.
+fn validate_stored_project_path(path: &str) -> Result<(), HiveSettingsError> {
+    let trimmed = path.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 4_096
+        || trimmed.contains('\0')
+        || !std::path::Path::new(trimmed).is_absolute()
+    {
+        return Err(HiveSettingsError::InvalidProjectPath(format!(
+            "project path must be a bounded absolute path: {trimmed}"
+        )));
+    }
+    Ok(())
+}
+
+/// Validates that a newly selected Hive project path points to an existing absolute directory.
 pub fn validate_project_directory(path: &str) -> Result<(), HiveSettingsError> {
+    validate_stored_project_path(path)?;
     let trimmed = path.trim();
     let candidate = std::path::Path::new(trimmed);
-    if trimmed.is_empty() || !candidate.is_absolute() || !candidate.is_dir() {
+    if !candidate.is_dir() {
         return Err(HiveSettingsError::InvalidProjectPath(format!(
             "project directory must be an existing absolute directory: {trimmed}"
         )));

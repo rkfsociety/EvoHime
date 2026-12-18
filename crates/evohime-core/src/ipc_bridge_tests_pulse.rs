@@ -156,6 +156,58 @@ async fn rejects_legacy_eva_workspace_setting_key_without_special_path() {
 }
 
 #[tokio::test]
+async fn unavailable_registered_project_does_not_block_adding_or_removing_projects() {
+    let data = tempfile::tempdir().expect("data directory");
+    let journal = EventJournal::open(data.path().join("projects.db")).expect("journal opens");
+    let bridge = IpcBridge::new(journal.clone());
+    let old = tempfile::tempdir().expect("old project directory");
+    let old_path = crate::hive_settings::canonicalize_project_path(&old.path().to_string_lossy());
+    let saved = bridge
+        .save_watched_repositories(&serde_json::json!([old_path.clone()]).to_string())
+        .await
+        .expect("register old project");
+    let saved: serde_json::Value = serde_json::from_slice(&saved).expect("response");
+    assert_eq!(saved["accepted"], true);
+    let old_id = journal.hive_settings().await.expect("settings").projects[0]
+        .project_id
+        .clone();
+    old.close().expect("remove temporary project directory");
+
+    let new = tempfile::tempdir().expect("new project directory");
+    let new_path = new.path().to_string_lossy().into_owned();
+    let saved = bridge
+        .save_watched_repositories(
+            &serde_json::json!([old_path.clone(), new_path.clone()]).to_string(),
+        )
+        .await
+        .expect("add project with unavailable registration");
+    let saved: serde_json::Value = serde_json::from_slice(&saved).expect("response");
+    assert_eq!(saved["accepted"], true);
+    let settings = journal.hive_settings().await.expect("reload settings");
+    assert_eq!(settings.projects.len(), 2);
+    assert_eq!(settings.projects[0].project_id, old_id);
+
+    let rejected = bridge
+        .save_watched_repositories(
+            &serde_json::json!([new_path.clone(), old_path, data.path().join("missing")]).to_string(),
+        )
+        .await
+        .expect("reject a new missing project");
+    let rejected: serde_json::Value = serde_json::from_slice(&rejected).expect("response");
+    assert_eq!(rejected["accepted"], false);
+    let removed = bridge
+        .save_watched_repositories(&serde_json::json!([new_path]).to_string())
+        .await
+        .expect("remove unavailable project");
+    let removed: serde_json::Value = serde_json::from_slice(&removed).expect("response");
+    assert_eq!(removed["accepted"], true);
+    assert_eq!(
+        journal.hive_settings().await.expect("reload").projects.len(),
+        1
+    );
+}
+
+#[tokio::test]
 async fn adds_plain_directory_as_project_without_git_and_saves_permissions() {
     let directory = tempfile::tempdir().expect("data directory");
     let journal =

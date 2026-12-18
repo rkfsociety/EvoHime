@@ -88,14 +88,21 @@ impl IpcBridge {
             {
                 continue;
             }
-            if let Err(error) = crate::hive_settings::validate_project_directory(candidate) {
-                return serde_json::to_vec(&serde_json::json!({
-                    "accepted": false,
-                    "setting_key": "watched_repositories",
-                    "watched_repositories": previous,
-                    "error_code": error.to_string(),
-                }))
-                .map_err(|serialization_error| serialization_error.to_string());
+            // Existing projects may have moved or be on an offline drive.
+            // Validate new registrations on selection while preserving old IDs.
+            let already_registered = previous.iter().any(|existing| {
+                crate::hive_settings::paths_refer_to_same_repo(existing, candidate)
+            });
+            if !already_registered {
+                if let Err(error) = crate::hive_settings::validate_project_directory(candidate) {
+                    return serde_json::to_vec(&serde_json::json!({
+                        "accepted": false,
+                        "setting_key": "watched_repositories",
+                        "watched_repositories": previous,
+                        "error_code": error.to_string(),
+                    }))
+                    .map_err(|serialization_error| serialization_error.to_string());
+                }
             }
             normalized.push(candidate.to_owned());
         }
