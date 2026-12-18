@@ -167,47 +167,6 @@ mod platform {
         });
     }
 
-    #[cfg(test)]
-    mod tests {
-        use super::*;
-
-        #[test]
-        fn switches_between_allowed_processes_and_excludes_other_windows() {
-            let (sender, _) = mpsc::sync_channel(1);
-            let mut ctx = Context {
-                targets: vec![(10, 100), (20, 200)],
-                sender,
-                dropped: Arc::new(AtomicU64::new(0)),
-                switches: true,
-                inside: false,
-                foreground: 0,
-                excluded: HashSet::from([30]),
-            };
-            assert_eq!(
-                route(&mut ctx, EVENT_SYSTEM_FOREGROUND, 10, 10, 10, 100),
-                Some((Some(0), "foreground"))
-            );
-            assert_eq!(
-                route(&mut ctx, EVENT_SYSTEM_FOREGROUND, 21, 21, 21, 200),
-                Some((Some(1), "foreground"))
-            );
-            assert_eq!(
-                route(&mut ctx, EVENT_OBJECT_STATECHANGE, 21, 21, 21, 200),
-                Some((Some(1), "state"))
-            );
-            assert_eq!(
-                route(&mut ctx, EVENT_SYSTEM_FOREGROUND, 30, 30, 30, 100),
-                Some((None, "scope_left"))
-            );
-            assert_eq!(route(&mut ctx, EVENT_OBJECT_SHOW, 30, 30, 30, 100), None);
-            assert_eq!(route(&mut ctx, EVENT_OBJECT_SHOW, 21, 21, 21, 200), None);
-            assert_eq!(
-                route(&mut ctx, EVENT_SYSTEM_FOREGROUND, 40, 40, 40, 400),
-                None
-            );
-        }
-    }
-
     fn stop(slot: &mut Option<Worker>) {
         if let Some(w) = slot.take() {
             unsafe {
@@ -394,6 +353,46 @@ mod platform {
                 Ok(json!({"status":"started"}))
             }
             _ => Err(invalid()),
+        }
+    }
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn switches_between_allowed_processes_and_excludes_other_windows() {
+            let (sender, _) = mpsc::sync_channel(1);
+            let mut ctx = Context {
+                targets: vec![(10, 100), (20, 200)],
+                sender,
+                dropped: Arc::new(AtomicU64::new(0)),
+                switches: true,
+                inside: false,
+                foreground: 0,
+                excluded: HashSet::from([30]),
+            };
+            assert_eq!(
+                route(&mut ctx, EVENT_SYSTEM_FOREGROUND, 10, 10, 10, 100),
+                Some((Some(0), "foreground"))
+            );
+            assert_eq!(
+                route(&mut ctx, EVENT_SYSTEM_FOREGROUND, 21, 21, 21, 200),
+                Some((Some(1), "foreground"))
+            );
+            assert_eq!(
+                route(&mut ctx, EVENT_OBJECT_STATECHANGE, 21, 21, 21, 200),
+                Some((Some(1), "state"))
+            );
+            assert_eq!(
+                route(&mut ctx, EVENT_SYSTEM_FOREGROUND, 30, 30, 30, 100),
+                Some((None, "scope_left"))
+            );
+            assert_eq!(route(&mut ctx, EVENT_OBJECT_SHOW, 30, 30, 30, 100), None);
+            assert_eq!(route(&mut ctx, EVENT_OBJECT_SHOW, 21, 21, 21, 200), None);
+            assert_eq!(
+                route(&mut ctx, EVENT_SYSTEM_FOREGROUND, 40, 40, 40, 400),
+                None
+            );
         }
     }
 }
