@@ -142,6 +142,22 @@ struct MergeInput {
     no_ff: bool,
 }
 
+async fn require_clean_git_worktree(ctx: &ToolContext) -> Result<(), ToolError> {
+    let mut command = Command::new("git");
+    command
+        .current_dir(&ctx.workspace_root)
+        .args(["status", "--porcelain"]);
+    let output = run_bounded_git(&mut command)
+        .await
+        .map_err(|error| ToolError::Execution(format!("git status failed: {error}")))?;
+    if !output.status.success() || !output.stdout.is_empty() {
+        return Err(ToolError::Execution(
+            "Git integration requires a clean working tree".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// Merges the requested branch into the current branch.
 pub async fn merge(ctx: &ToolContext, input: Value) -> Result<ToolResult, ToolError> {
     let opts: MergeInput = serde_json::from_value(input).map_err(|e| ToolError::InvalidInput {
@@ -149,8 +165,16 @@ pub async fn merge(ctx: &ToolContext, input: Value) -> Result<ToolResult, ToolEr
         message: e.to_string(),
     })?;
 
+    if opts.branch.is_empty() || opts.branch.starts_with('-') {
+        return Err(ToolError::InvalidInput {
+            tool: MERGE_NAME.to_owned(),
+            message: "merge requires a branch or revision, not an option".into(),
+        });
+    }
+    require_clean_git_worktree(ctx).await?;
+
     let mut cmd = Command::new("git");
-    cmd.arg("merge");
+    cmd.args(["merge", "--no-edit"]);
 
     if opts.no_ff {
         cmd.arg("--no-ff");
@@ -340,6 +364,14 @@ pub async fn cherry_pick(ctx: &ToolContext, input: Value) -> Result<ToolResult, 
             tool: CHERRY_PICK_NAME.to_string(),
             message: e.to_string(),
         })?;
+
+    if opts.commit.is_empty() || opts.commit.starts_with('-') {
+        return Err(ToolError::InvalidInput {
+            tool: CHERRY_PICK_NAME.to_owned(),
+            message: "cherry-pick requires a revision, not an option".into(),
+        });
+    }
+    require_clean_git_worktree(ctx).await?;
 
     let mut command = Command::new("git");
     command

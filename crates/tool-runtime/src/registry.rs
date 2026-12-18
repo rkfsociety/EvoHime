@@ -296,6 +296,7 @@ fn builtin_side_effect(name: &str) -> crate::SideEffectClass {
             | tools::browser::OPEN_NAME
             | tools::browser::EXTRACT_NAME
             | tools::mcp::NAME
+            | tools::git::FETCH_NAME
             | tools::image_generation::NAME
     ) {
         return crate::SideEffectClass::Network;
@@ -312,6 +313,7 @@ fn builtin_side_effect(name: &str) -> crate::SideEffectClass {
             | tools::script::NAME
             | "git_commit"
             | "git_pull"
+            | "git_fetch"
             | "git_push"
             | "git_branch_create"
             | "git_branch_switch"
@@ -381,7 +383,10 @@ fn builtin_supports_cancellation(name: &str) -> bool {
 fn builtin_network_access(name: &str) -> crate::NetworkAccess {
     if matches!(
         name,
-        tools::http::NAME | tools::browser::OPEN_NAME | tools::browser::EXTRACT_NAME
+        tools::http::NAME
+            | tools::browser::OPEN_NAME
+            | tools::browser::EXTRACT_NAME
+            | tools::git::FETCH_NAME
     ) {
         crate::NetworkAccess::PolicyAllowlist
     } else if name == tools::mcp::NAME {
@@ -722,7 +727,7 @@ pub enum ToolPreflightDecision {
 /// the expected declared surface. A test asserts equality with the actual
 /// bootstrap result, so updating `bootstrap` without this constant fails the
 /// test suite.
-pub const BUILTIN_TOOL_COUNT: usize = 105;
+pub const BUILTIN_TOOL_COUNT: usize = 106;
 
 const DRY_RUN_TOOLS: &[&str] = &[
     "write",
@@ -734,6 +739,7 @@ const DRY_RUN_TOOLS: &[&str] = &[
     "shell",
     "run_script",
     "git_commit",
+    "git_fetch",
     "git_reset",
     "git_rebase",
     "git_push",
@@ -1001,6 +1007,12 @@ impl ToolRegistry {
             description: tools::git::COMMIT_DESCRIPTION,
             permissions: tools::git::COMMIT_PERMISSIONS,
             timeout: tools::git::COMMIT_TIMEOUT,
+        });
+        registry.register(ToolDefinition {
+            name: tools::git::FETCH_NAME,
+            description: tools::git::FETCH_DESCRIPTION,
+            permissions: tools::git::FETCH_PERMISSIONS,
+            timeout: tools::git::FETCH_TIMEOUT,
         });
         registry.register(ToolDefinition {
             name: tools::git::PULL_NAME,
@@ -1861,6 +1873,7 @@ impl ToolRegistry {
             tools::git::STATUS_NAME => tools::git::status(ctx, input).await,
             tools::git::DIFF_NAME => tools::git::diff(ctx, input).await,
             tools::git::COMMIT_NAME => tools::git::commit(ctx, input).await,
+            tools::git::FETCH_NAME => tools::git::fetch(ctx, input).await,
             tools::git::PULL_NAME => tools::git::pull(ctx, input).await,
             tools::git::PUSH_NAME => tools::git::push(ctx, input).await,
             tools::git::LOG_NAME => tools::git::log(ctx, input).await,
@@ -2427,6 +2440,7 @@ fn command_from_input(tool_name: &str, input: &Value) -> Option<String> {
         tools::git::STATUS_NAME => "git status",
         tools::git::DIFF_NAME => "git diff",
         tools::git::COMMIT_NAME => "git commit",
+        tools::git::FETCH_NAME => "git fetch",
         tools::git::PULL_NAME => "git pull",
         tools::git::PUSH_NAME => "git push",
         _ => return None,

@@ -3,9 +3,14 @@
 > Проект: **EvoHime** — локальный Windows AI-agent (Electron-оболочка + Rust Core + SQLite + supervisor).
 > Дата сверки: 2026-12-10. Источник истины: `crates/tool-runtime`.
 > Реестр: `ToolRegistry::bootstrap()` в `crates/tool-runtime/src/registry.rs`.
-> Встроенных инструментов: **105** (`BUILTIN_TOOL_COUNT`, `crates/tool-runtime/src/registry.rs`).
+> Встроенных инструментов: **106** (`BUILTIN_TOOL_COUNT`, `crates/tool-runtime/src/registry.rs`).
 >
 > Номера строк в цитатах зафиксированы на дату сверки и могут сдвигаться после правок; ориентируйтесь на имена функций и путей.
+
+`git_fetch` принимает `remote` и `branch`, проверяет настроенный remote и
+обновляет соответствующий remote-tracking ref без изменения HEAD и файлов.
+Реализация находится в `crates/tool-runtime/src/tools/git.rs`. Остальная часть
+справочника ниже отражает предыдущую сверку.
 
 ## 0.1 Что именно описано
 

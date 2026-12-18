@@ -47,6 +47,16 @@ pub const PULL_PERMISSIONS: &[Permission] = &[Permission::GitWrite];
 /// Maximum runtime for a repository pull.
 pub const PULL_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// Stable registry identifier for fetching a configured remote branch.
+pub const FETCH_NAME: &str = "git_fetch";
+/// User-facing description of the remote branch fetch tool.
+pub const FETCH_DESCRIPTION: &str =
+    "Fetch a configured remote branch without changing the working tree";
+/// Permission required to update remote-tracking references.
+pub const FETCH_PERMISSIONS: &[Permission] = &[Permission::GitWrite];
+/// Maximum runtime for a remote branch fetch.
+pub const FETCH_TIMEOUT: Duration = Duration::from_secs(60);
+
 /// Stable registry identifier for publishing commits to a remote.
 pub const PUSH_NAME: &str = "git_push";
 /// User-facing description of the push tool.
@@ -113,6 +123,13 @@ struct RemoteInput {
     branch: Option<String>,
     #[serde(default)]
     force: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FetchInput {
+    remote: String,
+    branch: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -362,6 +379,43 @@ fn validate_commit_paths(ctx: &ToolContext, paths: &[String]) -> Result<Vec<Stri
         validated.push(trimmed.to_string());
     }
     Ok(validated)
+}
+
+/// Fetches one configured branch into its remote-tracking reference without changing HEAD.
+pub async fn fetch(ctx: &ToolContext, input: Value) -> Result<ToolResult, ToolError> {
+    let input: FetchInput =
+        serde_json::from_value(input).map_err(|error| ToolError::InvalidInput {
+            tool: FETCH_NAME.to_owned(),
+            message: error.to_string(),
+        })?;
+    validate_configured_remote(ctx, &input.remote).await?;
+    let source = format!("refs/heads/{}", input.branch);
+    let destination = format!("refs/remotes/{}/{}", input.remote, input.branch);
+    for reference in [&source, &destination] {
+        let mut command = Command::new("git");
+        command.args(["check-ref-format", reference]);
+        let output = run_bounded_git(&mut command).await.map_err(|error| {
+            ToolError::Execution(format!("failed to validate Git reference: {error}"))
+        })?;
+        if !output.status.success() {
+            return Err(ToolError::InvalidInput {
+                tool: FETCH_NAME.to_owned(),
+                message: "invalid remote branch reference".into(),
+            });
+        }
+    }
+    let refspec = format!("{source}:{destination}");
+    run_git(
+        ctx,
+        &[
+            "fetch",
+            "--no-tags",
+            "--no-recurse-submodules",
+            &input.remote,
+            &refspec,
+        ],
+    )
+    .await
 }
 
 /// Pulls from the configured remote using fast-forward-only semantics.
@@ -1087,6 +1141,46 @@ mod tests {
         .await
         .expect("push succeeds");
         assert!(!push_result.output.is_empty());
+
+        let head_before = StdCommand::new("git")
+            .args(["rev-parse", "HEAD"])
+            .current_dir(&ctx.workspace_root)
+            .output()
+            .expect("HEAD before fetch")
+            .stdout;
+        run(
+            ctx.workspace_root.as_path(),
+            &[
+                "git",
+                "update-ref",
+                "-d",
+                &format!("refs/remotes/origin/{branch}"),
+            ],
+        );
+        fetch(&ctx, json!({"remote": "origin", "branch": branch}))
+            .await
+            .expect("fetch succeeds");
+        run(
+            ctx.workspace_root.as_path(),
+            &[
+                "git",
+                "rev-parse",
+                "--verify",
+                &format!("refs/remotes/origin/{branch}"),
+            ],
+        );
+        let head_after = StdCommand::new("git")
+            .args(["rev-parse", "HEAD"])
+            .current_dir(&ctx.workspace_root)
+            .output()
+            .expect("HEAD after fetch")
+            .stdout;
+        assert_eq!(head_before, head_after);
+        assert!(
+            fetch(&ctx, json!({"remote": "origin", "branch": "bad:ref"}))
+                .await
+                .is_err()
+        );
 
         let pull_result = pull(
             &ctx,

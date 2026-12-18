@@ -413,6 +413,7 @@ fn bootstrap_registers_read_and_read_many_with_catalog_meta_tools() {
         "git_list_changed_files",
         "git_cherry_pick",
         "git_commit",
+        "git_fetch",
         "git_diff",
         "git_log",
         "git_merge",
@@ -1911,6 +1912,7 @@ fn network_tools_declare_how_destinations_are_authorized() {
     let registry = ToolRegistry::bootstrap();
     for (name, expected) in [
         ("web_fetch", crate::NetworkAccess::PolicyAllowlist),
+        ("git_fetch", crate::NetworkAccess::PolicyAllowlist),
         ("browser_open_page", crate::NetworkAccess::PolicyAllowlist),
         ("browser_extract", crate::NetworkAccess::PolicyAllowlist),
         ("mcp_call", crate::NetworkAccess::ConfiguredServers),

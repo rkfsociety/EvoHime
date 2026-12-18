@@ -412,6 +412,10 @@ pub fn builtin_input_schema(tool_id: &str) -> Value {
             serde_json::json!({"path":string("Workspace-relative file path"),"start_line":integer(),"end_line":integer()}),
             &["path"],
         ),
+        "git_fetch" => object(
+            serde_json::json!({"remote":string("Configured remote name"),"branch":string("Remote branch name")}),
+            &["remote", "branch"],
+        ),
         "git_pull" => object(
             serde_json::json!({"remote":string("Optional configured remote"),"branch":string("Optional branch")}),
             &[],
@@ -1273,6 +1277,7 @@ mod tests {
             ("eva_workspace_git_diff", serde_json::json!([])),
             ("eva_workspace_git_commit", serde_json::json!(["message"])),
             ("eva_workspace_git_push", serde_json::json!([])),
+            ("git_fetch", serde_json::json!(["remote", "branch"])),
         ] {
             let schema = builtin_input_schema(tool);
             assert_eq!(schema["type"], "object");

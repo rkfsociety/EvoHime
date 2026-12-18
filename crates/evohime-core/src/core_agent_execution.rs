@@ -118,7 +118,8 @@ fn hive_project_tool_permission(
         name if name.starts_with("cargo_") && name != "cargo_fmt" => !permissions.run_commands,
         "cargo_fmt" => !permissions.edit,
         "git_commit" => !permissions.commit,
-        "git_push" => !permissions.push,
+        "git_push" | "git_fetch" => !permissions.push,
+        "git_merge" | "git_cherry_pick" => !permissions.commit || !permissions.edit,
         "eva_workspace_read_file" | "eva_workspace_git_status" | "eva_workspace_git_diff" => {
             !permissions.allow_self_tools || !permissions.read
         }
@@ -543,6 +544,77 @@ fn hive_push_history_diverged(
     }
     let output = output.to_ascii_lowercase();
     output.contains("non-fast-forward") || output.contains("(fetch first)")
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HivePushRecovery {
+    Fetch,
+    Merge,
+    Verify,
+}
+
+fn isolated_hive_worktree(workspace: &std::path::Path, project: Option<&std::path::Path>) -> bool {
+    let Some(project) = project else { return false };
+    let Ok(parent) = project.join(".evohime/worktrees/hive").canonicalize() else {
+        return false;
+    };
+    let Ok(workspace) = workspace.canonicalize() else {
+        return false;
+    };
+    workspace.parent() == Some(parent.as_path()) && workspace.join(".git").is_file()
+}
+
+fn hive_recovery_verification_ready(
+    test: bool,
+    diff: bool,
+    needs_test: bool,
+    needs_diff: bool,
+) -> bool {
+    (test || (!needs_test && diff)) && (!needs_diff || diff)
+}
+
+fn hive_recovery_tool_allowed(phase: HivePushRecovery, tool: &str, verified: bool) -> bool {
+    if matches!(
+        tool,
+        "git_status" | "git_remote_list" | "git_log" | "git_show" | "git_diff"
+    ) {
+        return true;
+    }
+    match phase {
+        HivePushRecovery::Fetch => tool == "git_fetch",
+        HivePushRecovery::Merge => tool == "git_merge",
+        HivePushRecovery::Verify => {
+            (tool == "git_push" && verified)
+                || matches!(
+                    tool,
+                    "bash"
+                        | "run_script"
+                        | "cargo_test"
+                        | "cargo_check"
+                        | "cargo_clippy"
+                        | "cargo_build"
+                )
+        }
+    }
+}
+
+fn hive_recovery_verification_tool(tool: &str, arguments: &str) -> bool {
+    let success = recovery::ToolOutcome {
+        ok: true,
+        kind: None,
+        output: String::new(),
+        structured: serde_json::json!({"exit_code": 0}),
+    };
+    let (test, diff) = classify_tool_verification(tool, arguments, &success);
+    test == Some(true) || diff == Some(true)
+}
+
+fn hive_recovery_guidance(phase: HivePushRecovery) -> &'static str {
+    match phase {
+        HivePushRecovery::Fetch => "Git отклонил push из-за расхождения. Вызови git_fetch для настроенного upstream.",
+        HivePushRecovery::Merge => "Вызови git_merge для полученной remote-tracking ветки. При конфликте работа будет сохранена для ручного разбора.",
+        HivePushRecovery::Verify => "После merge повтори требуемые проверки проекта и git diff --check. После успешных проверок вызови git_push.",
+    }
 }
 
 fn hive_auto_push_due_after_delivery_review(
@@ -2350,7 +2422,22 @@ impl ToolAgent {
         let mut appended_tool_ids = Vec::new();
         let mut required_ids = delivery_required_tool_ids(delivery_requirements);
         if automatic_git_push_enabled {
-            required_ids.push("git_push");
+            required_ids.extend_from_slice(&[
+                "git_push",
+                "git_fetch",
+                "git_merge",
+                "git_log",
+                "git_show",
+                "git_diff",
+                "git_status",
+                "git_remote_list",
+                "bash",
+                "run_script",
+                "cargo_test",
+                "cargo_check",
+                "cargo_clippy",
+                "cargo_build",
+            ]);
         }
         let task_intent = evohime_context_budget::route_intent(
             &crate::context_budget::default_intent_rules(),
@@ -3247,6 +3334,10 @@ impl ToolAgent {
         let mut successful_hive_commits = 0_u32;
         let mut successful_hive_pushes = 0_u32;
         let mut auto_git_push_due_logged = false;
+        let mut hive_push_recovery: Option<HivePushRecovery> = None;
+        let mut hive_recovery_needs_test = false;
+        let mut hive_recovery_needs_diff = false;
+        let mut hive_recovery_steps = 0u8;
         let mut goal_pending_nudges = 0u8;
         let mut delivery_review_attempts = 0u8;
         let mut delivery_review_complete_in_run = false;
@@ -4040,7 +4131,9 @@ impl ToolAgent {
                             }),
                         );
                     } else {
-                        let next_step = if auto_git_push_due {
+                        let next_step = if let Some(phase) = hive_push_recovery {
+                            hive_recovery_guidance(phase)
+                        } else if auto_git_push_due {
                             "Немедленно вызови `git_push` для upstream-ветки, указанной в настройке Улья; не выполняй другие изменения до успешного push."
                         } else {
                             delivery_next_step_for_agent(
@@ -4672,6 +4765,22 @@ impl ToolAgent {
                         });
                     }
                 }
+                if !guardrail_blocked {
+                    if let Some(target) = hive_git_push_target.as_ref() {
+                        match (hive_push_recovery, call.name.as_str()) {
+                            (Some(HivePushRecovery::Fetch), "git_fetch") => {
+                                input = serde_json::json!({"remote": target.remote, "branch": target.branch});
+                            }
+                            (Some(HivePushRecovery::Merge), "git_merge") => {
+                                input = serde_json::json!({
+                                    "branch": format!("refs/remotes/{}/{}", target.remote, target.branch),
+                                    "no_ff": false
+                                });
+                            }
+                            _ => {}
+                        }
+                    }
+                }
                 // The conversation trace explains what the model asked a tool to
                 // do, so `tool.started` carries the requested arguments. They
                 // pass the same guardrail as the call itself and are bounded so
@@ -4847,11 +4956,36 @@ impl ToolAgent {
                             .map(|hit| (path, hit))
                     })
                 };
-                let push_order_blocked = auto_git_push_due
-                    && !matches!(
-                        call.name.as_str(),
-                        "git_push" | "eva_workspace_git_push" | "git_status" | "git_remote_list"
-                    );
+                let recovery_verified = hive_recovery_verification_ready(
+                    verification_test_passed,
+                    diff_check_passed,
+                    hive_recovery_needs_test,
+                    hive_recovery_needs_diff,
+                );
+                let recovery_phase = hive_push_recovery;
+                let push_order_blocked = if let Some(phase) = hive_push_recovery {
+                    !hive_recovery_tool_allowed(phase, &call.name, recovery_verified)
+                        || (phase == HivePushRecovery::Verify
+                            && matches!(
+                                call.name.as_str(),
+                                "bash"
+                                    | "run_script"
+                                    | "cargo_test"
+                                    | "cargo_check"
+                                    | "cargo_clippy"
+                                    | "cargo_build"
+                            )
+                            && !hive_recovery_verification_tool(&call.name, &call.arguments))
+                } else {
+                    auto_git_push_due
+                        && !matches!(
+                            call.name.as_str(),
+                            "git_push"
+                                | "eva_workspace_git_push"
+                                | "git_status"
+                                | "git_remote_list"
+                        )
+                };
                 let manual_push_blocked = hive_project_push_policy_active
                     && hive_git_push_policy == crate::hive_settings::HiveGitPushPolicy::Manual
                     && git_push_attempt
@@ -4865,7 +4999,19 @@ impl ToolAgent {
                 // Plan 193.2: the dispatch chain below hands the arguments over
                 // to individual tools, so the gate target is resolved once here.
                 let file_gate_path = file_gate_target(&call.name, &input).map(|(path, _)| path);
-                let outcome = if untyped_git_push_blocked {
+                let unsafe_hive_merge = hive_world
+                    && matches!(call.name.as_str(), "git_merge" | "git_cherry_pick")
+                    && !isolated_hive_worktree(&workspace_root, hive_project_root.as_deref());
+                let outcome = if unsafe_hive_merge {
+                    recovery::ToolOutcome {
+                        ok: false,
+                        kind: Some(recovery::ToolFailureKind::Denied(
+                            recovery::DenialSource::Policy,
+                        )),
+                        output: "Hive Git integration requires an isolated worktree".into(),
+                        structured: serde_json::json!({}),
+                    }
+                } else if untyped_git_push_blocked {
                     recovery::ToolOutcome {
                         ok: false,
                         kind: Some(recovery::ToolFailureKind::Denied(
@@ -4898,7 +5044,7 @@ impl ToolAgent {
                         kind: Some(recovery::ToolFailureKind::Denied(
                             recovery::DenialSource::Policy,
                         )),
-                        output: "Hive project settings require publishing the committed changes now; only git_push and read-only Git diagnostics are available until it succeeds".into(),
+                        output: "Hive publication is pending; follow the current Git recovery or push step".into(),
                         structured: serde_json::json!({}),
                     }
                 } else if let Some(session_miss) = session_miss {
@@ -5976,6 +6122,7 @@ impl ToolAgent {
                 }
                 let mutated = outcome.ok
                     && (DELIVERY_MUTATION_TOOLS.contains(&call.name.as_str())
+                        || matches!(call.name.as_str(), "git_merge" | "git_cherry_pick")
                         || (self.hive_delivery.is_some()
                             && matches!(
                                 call.name.as_str(),
@@ -6202,6 +6349,54 @@ impl ToolAgent {
                     );
                 }
                 messages.push(ChatMessage::tool_observation(call.id, wrapped_output));
+                let push_history_diverged = hive_push_history_diverged(
+                    &call.name,
+                    auto_git_push_due,
+                    outcome.ok,
+                    &outcome.output,
+                );
+                let mut recovery_started = false;
+                if push_history_diverged
+                    && recovery_phase.is_none()
+                    && effective_hive_permissions.edit
+                    && effective_hive_permissions.commit
+                    && effective_hive_permissions.push
+                    && isolated_hive_worktree(&workspace_root, hive_project_root.as_deref())
+                {
+                    hive_recovery_needs_test =
+                        verification_test_passed || delivery_requirements.verification_command;
+                    hive_recovery_needs_diff =
+                        diff_check_passed || delivery_requirements.diff_check;
+                    hive_push_recovery = Some(HivePushRecovery::Fetch);
+                    recovery_started = true;
+                    write_model_trace(
+                        "task.git_push_recovery_started",
+                        serde_json::json!({"task_id": task_id}),
+                    );
+                    deferred_guidance.push(hive_recovery_guidance(HivePushRecovery::Fetch).into());
+                } else if let Some(phase) = recovery_phase {
+                    hive_recovery_steps = hive_recovery_steps.saturating_add(1);
+                    if outcome.ok && phase == HivePushRecovery::Fetch && call.name == "git_fetch" {
+                        hive_push_recovery = Some(HivePushRecovery::Merge);
+                        deferred_guidance
+                            .push(hive_recovery_guidance(HivePushRecovery::Merge).into());
+                    } else if outcome.ok
+                        && phase == HivePushRecovery::Merge
+                        && call.name == "git_merge"
+                    {
+                        verification_test_passed = false;
+                        diff_check_passed = false;
+                        verification_done = false;
+                        hive_push_recovery = Some(HivePushRecovery::Verify);
+                        deferred_guidance
+                            .push(hive_recovery_guidance(HivePushRecovery::Verify).into());
+                    } else if outcome.ok
+                        && phase == HivePushRecovery::Verify
+                        && call.name == "git_push"
+                    {
+                        hive_push_recovery = None;
+                    }
+                }
                 if delivery_requirements.mutation && !mutation_done {
                     if outcome.ok && !DELIVERY_MUTATION_TOOLS.contains(&call.name.as_str()) {
                         steps_without_mutation = steps_without_mutation.saturating_add(1);
@@ -6229,7 +6424,7 @@ impl ToolAgent {
                 } else if mutation_done {
                     steps_without_mutation = 0;
                 }
-                if failed {
+                if failed && !recovery_started {
                     let schema = evohime_tool_runtime::builtin_input_schema(&call.name);
                     let description = self
                         .tools
@@ -6271,7 +6466,12 @@ impl ToolAgent {
                         retry_examples
                             .push("grep={\"query\":\"нужный текст\",\"path\":\".\"}".into());
                     }
-                    let retry_hint = if push_order_blocked {
+                    let retry_hint = if push_order_blocked && recovery_phase.is_some() {
+                        recovery_phase
+                            .map(hive_recovery_guidance)
+                            .unwrap_or_default()
+                            .to_owned()
+                    } else if push_order_blocked {
                         "Немедленно вызови `git_push` с remote и веткой из настроек проекта. Не делегируй эту операцию и не выполняй другие изменения до успешного push.".to_string()
                     } else if pulse_survey
                         && call.name == delegate_name
@@ -6302,18 +6502,23 @@ impl ToolAgent {
                 );
                 let terminal_policy_denied =
                     policy_denial_should_stop_task(policy_denied, push_order_blocked);
-                let push_history_diverged = hive_push_history_diverged(
-                    &call.name,
-                    auto_git_push_due,
-                    outcome.ok,
-                    &outcome.output,
-                );
+                let recovery_failed = !outcome.ok
+                    && matches!(
+                        (recovery_phase, call.name.as_str()),
+                        (Some(HivePushRecovery::Fetch), "git_fetch")
+                            | (Some(HivePushRecovery::Merge), "git_merge")
+                    );
+                let recovery_exhausted = hive_push_recovery.is_some() && hive_recovery_steps >= 12;
                 if terminal_policy_denied
-                    || push_history_diverged
+                    || (push_history_diverged && !recovery_started)
+                    || recovery_failed
+                    || recovery_exhausted
                     || failures_without_success >= 5
                     || consecutive_hive_path_misses >= 3
                 {
-                    let message = if push_history_diverged {
+                    let message = if recovery_failed || recovery_exhausted {
+                        "git_push_recovery_failed: Не удалось безопасно завершить интеграцию и проверку. Локальная работа сохранена в Hive worktree; проверь состояние Git перед продолжением.".to_owned()
+                    } else if push_history_diverged {
                         write_model_trace(
                             "task.git_push_history_diverged",
                             serde_json::json!({"task_id": task_id}),
@@ -6538,6 +6743,26 @@ fn counts_toward_consecutive_failure_stop(tool_name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn hive_push_recovery_requires_fetch_merge_and_fresh_verification() {
+        use super::{
+            hive_recovery_tool_allowed as allowed, hive_recovery_verification_ready as ready,
+            HivePushRecovery as Phase,
+        };
+
+        assert!(allowed(Phase::Fetch, "git_fetch", false));
+        assert!(!allowed(Phase::Fetch, "git_merge", false));
+        assert!(allowed(Phase::Merge, "git_merge", false));
+        assert!(!allowed(Phase::Merge, "git_push", true));
+        assert!(!allowed(Phase::Verify, "git_push", false));
+        assert!(allowed(Phase::Verify, "git_push", true));
+        assert!(!ready(false, false, false, false));
+        assert!(!ready(false, true, true, true));
+        assert!(!ready(true, false, true, true));
+        assert!(ready(true, true, true, true));
+        assert!(ready(false, true, false, true));
+    }
+
     #[test]
     fn automatic_hive_push_stops_only_on_history_rejection() {
         assert!(super::hive_push_history_diverged(
@@ -6981,6 +7206,13 @@ mod tests {
             hive_project_tool_permission("git_branch_create", enabled, true),
             Some(Permission::GitWrite)
         );
+        for tool in ["git_fetch", "git_merge", "git_cherry_pick"] {
+            assert_eq!(hive_project_tool_permission(tool, enabled, true), None);
+            assert_eq!(
+                hive_project_tool_permission(tool, permissions, true),
+                Some(Permission::GitWrite)
+            );
+        }
         // Self-Tools require allow_self_tools=true in addition to category permissions.
         assert_eq!(
             hive_project_tool_permission("eva_workspace_read_file", enabled, true),

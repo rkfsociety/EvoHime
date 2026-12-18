@@ -1050,7 +1050,7 @@ artifact refs are revalidated when read. URLs are never fetched implicitly.
 ## Tool surface hardening, adaptive catalog и versioned prompt profile (план 191)
 
 - **Единая поверхность builtin-инструментов (`crates/tool-runtime`):**
-  `ToolRegistry::bootstrap` и `BUILTIN_TOOL_COUNT` (105 инструментов, включая
+  `ToolRegistry::bootstrap` и `BUILTIN_TOOL_COUNT` (106 инструментов, включая
   `skill_load`, `image_generate` и `shell`) задают каноническую поверхность; `EXPECTED_TOOL_COUNT` в Core
   выводится напрямую из `BUILTIN_TOOL_COUNT`. `dispatch_builtin` един для
   обычного и post-approval путей. Все зарегистрированные схемы проходят

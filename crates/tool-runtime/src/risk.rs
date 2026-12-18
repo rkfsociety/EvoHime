@@ -61,6 +61,7 @@ pub fn classify_call_risk(tool_name: &str, input: &Value) -> ToolRiskLevel {
         | "web_fetch"
         | "memory_search"
         | "git_pull"
+        | "git_fetch"
         | "browser_session_navigate" => ToolRiskLevel::Low,
         "mcp_discover" => ToolRiskLevel::Low,
 
