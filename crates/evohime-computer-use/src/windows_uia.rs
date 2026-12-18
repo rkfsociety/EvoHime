@@ -25,6 +25,37 @@ pub(crate) fn execute_toggle(
     ))
 }
 
+#[cfg(any(windows, test))]
+const MAX_LABEL: usize = 160;
+
+#[cfg(any(windows, test))]
+#[derive(Debug, PartialEq, Eq)]
+struct ToggleIdentity {
+    kind: i32,
+    label: String,
+    bounds: (i32, i32, i32, i32),
+}
+
+#[cfg(any(windows, test))]
+impl ToggleIdentity {
+    fn new(kind: i32, label: &str, bounds: (i32, i32, i32, i32)) -> Option<Self> {
+        let (left, top, right, bottom) = bounds;
+        if !matches!(kind, 50000 | 50002)
+            || label.trim().is_empty()
+            || label.chars().count() > MAX_LABEL
+            || left >= right
+            || top >= bottom
+        {
+            return None;
+        }
+        Some(Self {
+            kind,
+            label: label.to_owned(),
+            bounds,
+        })
+    }
+}
+
 #[cfg(windows)]
 pub(crate) use platform::{execute_toggle, observe};
 
@@ -49,7 +80,6 @@ mod platform {
 
     const MAX_NODES: usize = 96;
     const MAX_DEPTH: usize = 10;
-    const MAX_LABEL: usize = 160;
     const TRANSACTION_TIMEOUT_MS: u32 = 500;
     const OBSERVATION_BUDGET: Duration = Duration::from_secs(3);
     const ACTION_TTL: Duration = Duration::from_secs(30);
@@ -63,6 +93,25 @@ mod platform {
         index: usize,
         element: IUIAutomationElement,
         before: bool,
+        identity: ToggleIdentity,
+    }
+
+    impl LiveToggle {
+        fn matches_identity(&self) -> bool {
+            let element = &self.element;
+            let Ok(kind) = (unsafe { element.CurrentControlType() }) else {
+                return false;
+            };
+            let Ok(rect) = (unsafe { element.CurrentBoundingRectangle() }) else {
+                return false;
+            };
+            let bounds = (rect.left, rect.top, rect.right, rect.bottom);
+            let Ok(name) = (unsafe { element.CurrentName() }) else {
+                return false;
+            };
+            let current = ToggleIdentity::new(kind.0, &name.to_string(), bounds);
+            current.as_ref() == Some(&self.identity)
+        }
     }
 
     struct LiveObservation {
@@ -217,7 +266,8 @@ mod platform {
         }
         let pattern = eligible_toggle(&entry.element, pid).ok_or_else(stale)?;
         let before_focus = focus_state(&live.automation).ok_or_else(stale)?;
-        if toggle_state(&pattern) != Some(request.before)
+        if !entry.matches_identity()
+            || toggle_state(&pattern) != Some(request.before)
             || !inside_root(&live, &entry.element)
             || !same_root(&live)
             || !focus_unchanged(&live.automation, &before_focus)
@@ -241,7 +291,8 @@ mod platform {
             .and_then(toggle_state);
         // Provider calls during readback can change the target or focus.
         // Never confirm an effect on an element that has since left the window.
-        if !inside_root(&live, &entry.element)
+        if !entry.matches_identity()
+            || !inside_root(&live, &entry.element)
             || !same_root(&live)
             || !focus_unchanged(&live.automation, &before_focus)
         {
@@ -314,32 +365,37 @@ mod platform {
             let name = if control_type.is_some_and(|kind| !matches!(kind, 50004 | 50030)) {
                 unsafe { element.CurrentName() }
                     .ok()
-                    .map(|name| name.to_string().chars().take(MAX_LABEL).collect::<String>())
+                    .map(|name| name.to_string())
+                    .map(|text| text.chars().take(MAX_LABEL + 1).collect::<String>())
             } else {
                 None
             };
             let enabled = unsafe { element.CurrentIsEnabled() }
                 .ok()
                 .map(|flag| flag.as_bool());
-            let bounds = unsafe { element.CurrentBoundingRectangle() }
-                .ok()
-                .map(|rect| {
-                    json!({
-                        "left": rect.left, "top": rect.top,
-                        "right": rect.right, "bottom": rect.bottom
-                    })
-                });
+            let rect = unsafe { element.CurrentBoundingRectangle() }.ok();
+            let bounds = rect.as_ref().map(|rect| {
+                json!({
+                    "left": rect.left, "top": rect.top,
+                    "right": rect.right, "bottom": rect.bottom
+                })
+            });
             let id = self.nodes.len();
-            let state = eligible_toggle(element, self.pid)
-                .as_ref()
-                .and_then(toggle_state);
-            if let Some(before) = state {
+            // Derive authority from the exact sample, never from a second capture.
+            let state = rect.and_then(|rect| {
+                let area = (rect.left, rect.top, rect.right, rect.bottom);
+                let label = name.as_deref()?;
+                let identity = ToggleIdentity::new(control_type?, label, area)?;
+                let before = toggle_state(&eligible_toggle(element, self.pid)?)?;
                 self.toggles.push(LiveToggle {
                     index: id,
                     element: element.clone(),
                     before,
+                    identity,
                 });
-            }
+                Some(before)
+            });
+            let name = name.map(|text| text.chars().take(MAX_LABEL).collect::<String>());
             self.nodes.push(json!({
                 "index": id, "parent": parent, "depth": depth,
                 "control_type": control_type, "name": name, "enabled": enabled,
@@ -473,6 +529,21 @@ mod tests {
     use crate::ComputerUseService;
     use evohime_service_contract::{ServiceErrorCode, ServiceHandler};
     use serde_json::json;
+
+    #[test]
+    fn recycled_toggle_requires_a_fresh_sample() {
+        let area = (-50, 0, -10, 20);
+        let sample = super::ToggleIdentity::new(50002, "A", area);
+        assert!(sample.is_some());
+        assert_ne!(sample, super::ToggleIdentity::new(50002, "B", area));
+        assert_ne!(sample, super::ToggleIdentity::new(50000, "A", area));
+        let moved = (-49, 0, -9, 20);
+        assert_ne!(sample, super::ToggleIdentity::new(50002, "A", moved));
+        assert!(super::ToggleIdentity::new(50002, " ", area).is_none());
+        assert!(super::ToggleIdentity::new(50002, "A", (1, 0, 1, 2)).is_none());
+        let long = "X".repeat(161);
+        assert!(super::ToggleIdentity::new(50002, &long, area).is_none());
+    }
 
     #[test]
     fn malformed_target_fails_before_uia_access() {
