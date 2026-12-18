@@ -36,6 +36,7 @@ final class AssistantTurnState {
 
     Turn retry() {
         if (busy || !failed || turn == null) return null;
+        turn = new Turn(turn.id, turn.prompt);
         return start();
     }
 

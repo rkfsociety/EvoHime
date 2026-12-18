@@ -14,8 +14,13 @@ public final class AssistantTurnStateTest {
         assertNull(state.begin("Не потерять первый запрос"));
         assertTrue(state.finish(first, null, "", "Ева занята"));
         assertTrue(state.failed());
-        assertSame(first, state.retry());
-        assertTrue(state.finish(first, "Привет!", "Привет!", ""));
+        AssistantTurnState.Turn retry = state.retry();
+        assertNotSame(first, retry);
+        assertEquals(first.id, retry.id);
+        assertFalse(state.progress(first, "Старое событие"));
+        assertFalse(state.finish(first, "Старый ответ", "", ""));
+        assertTrue(state.busy());
+        assertTrue(state.finish(retry, "Привет!", "Привет!", ""));
         assertEquals(first.id, state.answerId());
         assertEquals("Привет!", state.answer());
         assertNull(state.retry());
@@ -61,7 +66,9 @@ public final class AssistantTurnStateTest {
         assertFalse(state.localResult("Громче", "Громкость 50%", true));
         assertTrue(state.finish(turn, null, "", "Ошибка"));
         assertFalse(state.localResult("Громче", "Громкость 50%", true));
-        assertSame(turn, state.retry());
+        AssistantTurnState.Turn retry = state.retry();
+        assertNotSame(turn, retry);
+        assertEquals(turn.id, retry.id);
     }
 
     @Test public void callbackEpochRejectsStaleRecognizerEvents() {

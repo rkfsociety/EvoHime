@@ -119,8 +119,10 @@ final class AssistantConversation {
                 final String answer = reply, spoken = speech, failure = error;
                 MAIN.post(() -> {
                     // A replay of this same turn after a crash returns the durable answer.
-                    if (answer != null) pending(app).edit().clear().commit();
-                    finish(turn, answer, spoken, failure);
+                    if (STATE.finish(turn, answer, spoken, failure)) {
+                        if (answer != null) pending(app).edit().clear().commit();
+                        notifyObserver();
+                    }
                 });
             });
         } catch (RuntimeException | LinkageError ignored) {
