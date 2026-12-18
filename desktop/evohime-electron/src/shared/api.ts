@@ -1893,6 +1893,7 @@ export const RENDERER_COMMANDS = [
   'automation.listEvents',
   'automation.cancel',
   'automation.setScheduleEnabled',
+  'automation.deleteSchedule',
   'hive.getCityMap',
   'hive.getHoneycombWorld',
   'hive.getHoneycombDelta',

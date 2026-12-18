@@ -147,7 +147,7 @@ impl IpcBridge {
                         if outcome.is_ok() { "succeeded" } else { "failed" }.into(),
                     );
                     if let Err(error) = outcome {
-                        finish_payload["error_code"] = serde_json::Value::String(error.to_string());
+                        finish_payload["error_code"] = serde_json::Value::String(error.code().into());
                     }
                     let database = journal.database().lock().await;
                     let _ = database.append_event(
