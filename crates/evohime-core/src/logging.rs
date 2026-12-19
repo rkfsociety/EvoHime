@@ -574,8 +574,14 @@ mod tests {
                 json!({"stage": name, "code": "unavailable", "reason": "transport"})
             );
         }
-        assert_eq!(activity_failure_reason("failed to read response header: private"), "transport");
-        assert_eq!(activity_failure_reason("observer not started"), "session_missing");
+        assert_eq!(
+            activity_failure_reason("failed to read response header: private"),
+            "transport"
+        );
+        assert_eq!(
+            activity_failure_reason("observer not started"),
+            "session_missing"
+        );
         assert_eq!(activity_failure_reason("private message"), "other");
     }
 

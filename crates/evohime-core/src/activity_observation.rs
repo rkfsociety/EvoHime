@@ -653,7 +653,10 @@ async fn recover_observation(registry: &ModuleRegistry, s: &State) -> bool {
     if s.paused || !s.hooks || s.windows.is_empty() {
         return false;
     }
-    if service(registry, json!({"operation":"stop"})).await.is_err() {
+    if service(registry, json!({"operation":"stop"}))
+        .await
+        .is_err()
+    {
         return false;
     }
     let Ok(list) = service(registry, json!({"operation":"list"})).await else {
