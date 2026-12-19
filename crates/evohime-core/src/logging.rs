@@ -23,20 +23,44 @@ pub(crate) enum ActivityStage {
 fn activity_failure_fields(
     stage: ActivityStage,
     code: evohime_service_contract::ServiceErrorCode,
+    reason: &str,
 ) -> Value {
-    json!({"stage": stage, "code": code})
+    json!({"stage": stage, "code": code, "reason": reason})
 }
 
-/// Logs only the operation and the service error category, never its message or payload.
+fn activity_failure_reason(message: &str) -> &'static str {
+    if message.starts_with("failed to spawn ") {
+        "spawn"
+    } else if message.starts_with("service authentication")
+        || message.starts_with("unexpected response to the authentication")
+        || message.starts_with("failed to write authentication")
+    {
+        "authentication"
+    } else if message.starts_with("failed to read response")
+        || message.starts_with("failed to write to service")
+    {
+        "transport"
+    } else if message == "observer not started" {
+        "session_missing"
+    } else if message == "window enumeration unavailable in the service desktop" {
+        "window_enumeration"
+    } else if message == "window notifications unavailable" {
+        "notifications"
+    } else {
+        "other"
+    }
+}
+
+/// Logs fixed diagnostic categories without the service message or payload.
 pub(crate) fn write_activity_failure(
     stage: ActivityStage,
-    code: evohime_service_contract::ServiceErrorCode,
+    error: &evohime_service_contract::ServiceContractError,
 ) {
     let record = json!({
         "timestamp_ms": now_millis_u64(),
         "level": "warn",
         "event": "activity.computer_use_failed",
-        "fields": activity_failure_fields(stage, code),
+        "fields": activity_failure_fields(stage, error.code, activity_failure_reason(&error.message)),
     });
     let Ok(mut line) = serde_json::to_vec(&record) else {
         return;
@@ -532,7 +556,7 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn activity_failures_preserve_stage_and_code_only() {
+    fn activity_failures_preserve_only_safe_categories() {
         use evohime_service_contract::ServiceErrorCode;
 
         for (stage, name) in [
@@ -542,14 +566,17 @@ mod tests {
             (ActivityStage::Stop, "stop"),
         ] {
             assert_eq!(
-                activity_failure_fields(stage, ServiceErrorCode::InvalidInput),
-                json!({"stage": name, "code": "invalid_input"})
+                activity_failure_fields(stage, ServiceErrorCode::InvalidInput, "other"),
+                json!({"stage": name, "code": "invalid_input", "reason": "other"})
             );
             assert_eq!(
-                activity_failure_fields(stage, ServiceErrorCode::Unavailable),
-                json!({"stage": name, "code": "unavailable"})
+                activity_failure_fields(stage, ServiceErrorCode::Unavailable, "transport"),
+                json!({"stage": name, "code": "unavailable", "reason": "transport"})
             );
         }
+        assert_eq!(activity_failure_reason("failed to read response header: private"), "transport");
+        assert_eq!(activity_failure_reason("observer not started"), "session_missing");
+        assert_eq!(activity_failure_reason("private message"), "other");
     }
 
     #[test]

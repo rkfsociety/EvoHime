@@ -53,6 +53,7 @@ struct State {
     pending: HashMap<PathBuf, (u64, u64, String)>,
     last_visual: HashMap<String, u64>,
     hooks: bool,
+    recovery_attempted: bool,
 }
 
 fn state() -> &'static Mutex<State> {
@@ -249,6 +250,7 @@ fn projection(s: &State) -> Value {
 
 async fn service(registry: &ModuleRegistry, payload: Value) -> Result<Value, String> {
     use crate::logging::{write_activity_failure, ActivityStage};
+    use evohime_service_contract::ServiceErrorCode;
     let stage = match payload["operation"].as_str() {
         Some("list") => Some(ActivityStage::List),
         Some("start") => Some(ActivityStage::Start),
@@ -256,16 +258,31 @@ async fn service(registry: &ModuleRegistry, payload: Value) -> Result<Value, Str
         Some("stop") => Some(ActivityStage::Stop),
         _ => None,
     };
-    match registry
-        .desktop_read_detailed("computer_use.passive_events", payload)
-        .await
-    {
+    let retry_list = matches!(stage, Some(ActivityStage::List));
+    let result = registry
+        .desktop_read_detailed("computer_use.passive_events", payload.clone())
+        .await;
+    // Listing is read-only and can safely open a fresh transport after an I/O failure.
+    let result = match result {
+        Err(error) if retry_list && error.code == ServiceErrorCode::Unavailable => {
+            registry
+                .desktop_read_detailed("computer_use.passive_events", payload)
+                .await
+        }
+        result => result,
+    };
+    match result {
         Ok(value) => Ok(value),
         Err(error) => {
             if let Some(stage) = stage {
-                write_activity_failure(stage, error.code);
+                write_activity_failure(stage, &error);
             }
-            Err("desktop_observation_unavailable".into())
+            Err(if error.code == ServiceErrorCode::Unavailable {
+                "desktop_observation_unavailable"
+            } else {
+                "desktop_observation_failed"
+            }
+            .into())
         }
     }
 }
@@ -414,6 +431,7 @@ pub(crate) async fn command(operation: &str, settings: &str, registry: &ModuleRe
             s.windows = windows;
             s.paused = false;
             s.hooks = true;
+            s.recovery_attempted = false;
             s.status = "watching".into();
             s.pending.clear();
             s.last_visual.clear();
@@ -611,6 +629,47 @@ fn confirmed_file(previous: &str, current: &str) -> bool {
 
 struct PollGuard;
 static POLLING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn recovery_targets(windows: &[Window], list: &Value) -> Option<Vec<Value>> {
+    let candidates = list["windows"].as_array()?;
+    windows
+        .iter()
+        .map(|window| {
+            let candidate = candidates.iter().find(|candidate| {
+                same_window(&window.target, &candidate["target"])
+                    && safe_app(candidate["app"].as_str().unwrap_or_default()) == window.app
+                    && !sensitive_title(candidate["title"].as_str().unwrap_or_default())
+            })?;
+            Some(candidate["target"].clone())
+        })
+        .collect()
+}
+
+// Called with the state locked so a concurrent pause cannot race with reactivation.
+async fn recover_observation(registry: &ModuleRegistry, s: &State) -> bool {
+    let Some(config) = &s.selection else {
+        return false;
+    };
+    if s.paused || !s.hooks || s.windows.is_empty() {
+        return false;
+    }
+    if service(registry, json!({"operation":"stop"})).await.is_err() {
+        return false;
+    }
+    let Ok(list) = service(registry, json!({"operation":"list"})).await else {
+        return false;
+    };
+    let Some(targets) = recovery_targets(&s.windows, &list) else {
+        return false;
+    };
+    service(
+        registry,
+        json!({"operation":"start","mode":config.scope,"targets":targets,"excluded":config.excluded_windows}),
+    )
+    .await
+    .is_ok()
+}
+
 impl Drop for PollGuard {
     fn drop(&mut self) {
         POLLING.store(false, std::sync::atomic::Ordering::Release);
@@ -649,15 +708,34 @@ async fn poll_inner(registry: &ModuleRegistry, generation: u64) {
     let events = service(registry, json!({"operation":"poll"})).await;
     let events = match events {
         Ok(v) => v,
-        Err(_) => {
+        Err(error) => {
             let mut s = state().lock().await;
             if s.generation != generation {
                 return;
             }
-            let _ = service(registry, json!({"operation":"stop"})).await;
-            s.status = "desktop_unavailable".into();
+            if error == "desktop_observation_unavailable" && !s.recovery_attempted {
+                s.recovery_attempted = true;
+                if recover_observation(registry, &s).await {
+                    record(
+                        &mut s,
+                        "Ева",
+                        "gap",
+                        "desktop_unavailable",
+                        "general",
+                        now(),
+                    );
+                    return;
+                }
+            }
+            let stopped = service(registry, json!({"operation":"stop"})).await.is_ok();
+            s.status = if stopped {
+                "desktop_unavailable"
+            } else {
+                "stop_unconfirmed"
+            }
+            .into();
             s.paused = true;
-            s.hooks = false;
+            s.hooks = !stopped;
             record(
                 &mut s,
                 "Ева",
@@ -899,6 +977,25 @@ pub(crate) async fn watch_failed() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recovery_requires_every_original_window_and_rejects_sensitive_titles() {
+        let target = json!({"hwnd":"a","pid":12,"thread_id":7,"process_start_filetime":"123"});
+        let windows = vec![Window {
+            target: target.clone(),
+            app: "Editor".into(),
+            profile: "general".into(),
+        }];
+        let candidate = json!({"target":target,"app":"Editor","title":"Document"});
+        assert!(recovery_targets(&windows, &json!({"windows":[candidate.clone()]})).is_some());
+        assert!(recovery_targets(&windows, &json!({"windows":[]})).is_none());
+        let mut changed = candidate.clone();
+        changed["target"]["process_start_filetime"] = json!("456");
+        assert!(recovery_targets(&windows, &json!({"windows":[changed]})).is_none());
+        let mut sensitive = candidate;
+        sensitive["title"] = json!("Sign in");
+        assert!(recovery_targets(&windows, &json!({"windows":[sensitive]})).is_none());
+    }
 
     #[test]
     fn switching_and_dialogs_are_observations_until_disk_evidence() {
