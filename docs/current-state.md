@@ -380,6 +380,13 @@ only with durable run-specific evidence, and prevents another run of the same
 task from bypassing an unresolved effect. Doctor separates blocked and resumable
 runs; terminal effects are not counted as resumable. No automatic replay is
 performed. Performance and real-profile recovery require Windows measurements.
+
+Schema 188 retires previously blocked, unleased agent-task effects without
+terminal events during upgrade. Their outcome remains unknown, the original recovery evidence is
+retained, and an audit event records the retirement. The same task identifier
+cannot automatically start another run after retirement. A new task can be
+created after inspecting any possible workspace effects. Active leases and
+unverified recovery states are left untouched.
 Issue #171 follow-up: a failed child result journal write is no longer accepted
 as a successful delegation; existing workspace effects must be inspected before
 another delegation. Detailed Doctor preserves safe provider failure codes for

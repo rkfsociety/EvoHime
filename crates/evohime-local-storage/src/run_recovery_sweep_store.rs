@@ -42,7 +42,7 @@ impl LocalDatabase {
         self.connection
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM agent_run_effects
-                   WHERE task_id = ?1 AND run_id <> ?2 AND state IN ('executing', 'unknown'))
+                   WHERE task_id = ?1 AND run_id <> ?2 AND state IN ('executing', 'unknown', 'abandoned_unknown'))
                  OR EXISTS(SELECT 1 FROM run_effects e JOIN runs r ON r.id = e.run_id
                    WHERE r.work_item_id = ?1 AND e.run_id <> ?2
                      AND e.state IN ('executing', 'unknown'))",
