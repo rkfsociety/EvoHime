@@ -16,6 +16,22 @@ import { ProviderStateProvider } from '../src/renderer/src/provider-state'
 import { PROVIDER_PROFILE_LABELS } from '../src/renderer/src/provider-labels'
 import { getProviderSchema } from '../src/renderer/src/provider-schema'
 
+async function chooseHiveModel(dialog: HTMLElement, label: string, model: string): Promise<void> {
+  await userEvent.click(within(dialog).getByRole('button', { name: label }))
+  await userEvent.click(within(within(dialog).getByRole('listbox', { name: 'Список моделей' }))
+    .getByRole('option', { name: model || 'По умолчанию провайдера' }))
+}
+
+async function hiveModelOptions(dialog: HTMLElement): Promise<string[]> {
+  const button = within(dialog).getByRole('button', { name: 'Модель Улья' })
+  await userEvent.click(button)
+  const options = within(within(dialog).getByRole('listbox', { name: 'Список моделей' }))
+    .getAllByRole('option').map((option) => option.textContent ?? '')
+    .filter((name) => name !== 'По умолчанию провайдера')
+  await userEvent.click(button)
+  return options
+}
+
 async function openQueenChatDrawer(): Promise<void> {
   await userEvent.click(await screen.findByRole('button', { name: 'Написать Еве' }))
 }
@@ -695,9 +711,8 @@ describe('hive dashboard', () => {
     const providerSelect = within(dialog).getByLabelText('Провайдер Улья')
     expect(within(providerSelect).getByRole('option', { name: 'UnoRouter' })).toHaveProperty('value', 'unorouter')
     expect(within(within(dialog).getByLabelText('Резервный провайдер Улья')).getByRole('option', { name: 'UnoRouter' })).toHaveProperty('value', 'unorouter')
-    const modelSelect = within(dialog).getByLabelText('Модель Улья')
     await userEvent.selectOptions(providerSelect, 'ollama')
-    await userEvent.selectOptions(modelSelect, 'qwen2.5-coder:7b')
+    await chooseHiveModel(dialog, 'Модель Улья', 'qwen2.5-coder:7b')
     await userEvent.click(within(dialog).getByRole('button', { name: 'Сохранить провайдер Улья' }))
 
     await waitFor(() => {
@@ -2266,10 +2281,9 @@ describe('hive dashboard', () => {
     await userEvent.click(within(dialog).getByRole('tab', { name: 'Провайдеры' }))
 
     const providerSelect = within(dialog).getByLabelText('Провайдер Улья') as HTMLSelectElement
-    const modelSelect = within(dialog).getByLabelText('Модель Улья') as HTMLSelectElement
 
     expect(providerSelect.value).toBe('literouter')
-    expect(modelSelect.value).toBe('glm-5.3-flash-cheap:free')
+    expect(within(dialog).getByRole('button', { name: 'Модель Улья' }).textContent).toContain('glm-5.3-flash-cheap:free')
 
     await userEvent.click(within(dialog).getByRole('tab', { name: 'Лимиты и бюджет' }))
     const getPrimaryRpm = () => {
@@ -2279,33 +2293,31 @@ describe('hive dashboard', () => {
     expect(getPrimaryRpm().value).toBe('10')
 
     await userEvent.click(within(dialog).getByRole('tab', { name: 'Провайдеры' }))
-    const balancedModelSelect = within(dialog).getByLabelText('Модель Улья') as HTMLSelectElement
-    await userEvent.selectOptions(balancedModelSelect, 'glm-5.3-flash-balanced:free')
-    expect(balancedModelSelect.value).toBe('glm-5.3-flash-balanced:free')
-    expect(balancedModelSelect.getAttribute('data-selected-model-rpm')).toBe('3')
+    await chooseHiveModel(dialog, 'Модель Улья', 'glm-5.3-flash-balanced:free')
+    expect(within(dialog).getByRole('button', { name: 'Модель Улья' }).textContent).toContain('glm-5.3-flash-balanced:free')
     await userEvent.click(within(dialog).getByRole('tab', { name: 'Лимиты и бюджет' }))
     await waitFor(() => expect(getPrimaryRpm().value).toBe('3'))
 
     await userEvent.click(within(dialog).getByRole('tab', { name: 'Провайдеры' }))
     await userEvent.selectOptions(within(dialog).getByLabelText('Провайдер Улья'), 'deepseek')
-    expect((within(dialog).getByLabelText('Модель Улья') as HTMLSelectElement).value).toBe('deepseek-chat')
+    expect(within(dialog).getByRole('button', { name: 'Модель Улья' }).textContent).toContain('deepseek-chat')
     await userEvent.click(within(dialog).getByRole('tab', { name: 'Лимиты и бюджет' }))
     expect(getPrimaryRpm().value).toBe('60')
 
     await userEvent.click(within(dialog).getByRole('tab', { name: 'Провайдеры' }))
     await userEvent.selectOptions(within(dialog).getByLabelText('Провайдер Улья'), 'openai_responses')
-    expect((within(dialog).getByLabelText('Модель Улья') as HTMLSelectElement).value).toBe('')
+    expect(within(dialog).getByRole('button', { name: 'Модель Улья' }).textContent).toContain('По умолчанию провайдера')
     await userEvent.click(within(dialog).getByRole('tab', { name: 'Лимиты и бюджет' }))
     expect(getPrimaryRpm().value).toBe('0')
 
     await userEvent.click(within(dialog).getByRole('tab', { name: 'Провайдеры' }))
     await userEvent.selectOptions(within(dialog).getByLabelText('Провайдер Улья'), 'literouter')
-    expect((within(dialog).getByLabelText('Модель Улья') as HTMLSelectElement).value).toBe('glm-5.3-flash-cheap:free')
+    expect(within(dialog).getByRole('button', { name: 'Модель Улья' }).textContent).toContain('glm-5.3-flash-cheap:free')
     await userEvent.click(within(dialog).getByRole('tab', { name: 'Лимиты и бюджет' }))
     expect(getPrimaryRpm().value).toBe('10')
 
     await userEvent.click(within(dialog).getByRole('tab', { name: 'Провайдеры' }))
-    await userEvent.selectOptions(within(dialog).getByLabelText('Модель Улья'), 'glm-5.3-flash-balanced:free')
+    await chooseHiveModel(dialog, 'Модель Улья', 'glm-5.3-flash-balanced:free')
     await userEvent.click(within(dialog).getByRole('tab', { name: 'Лимиты и бюджет' }))
     await waitFor(() => expect(getPrimaryRpm().value).toBe('3'))
   })
@@ -2338,9 +2350,8 @@ describe('hive dashboard', () => {
     await userEvent.click(within(dialog).getByRole('tab', { name: 'Провайдеры' }))
 
     const fallbackProviderSelect = within(dialog).getByLabelText('Резервный провайдер Улья')
-    const fallbackModelSelect = within(dialog).getByLabelText('Резервная модель Улья')
     await userEvent.selectOptions(fallbackProviderSelect, 'rout')
-    await userEvent.selectOptions(fallbackModelSelect, 'openai/gpt-6-luna')
+    await chooseHiveModel(dialog, 'Резервная модель Улья', 'openai/gpt-6-luna')
     await userEvent.click(within(dialog).getByRole('button', { name: 'Сохранить резервный провайдер' }))
 
     await waitFor(() => {
@@ -2574,8 +2585,7 @@ describe('hive dashboard', () => {
       />
     )
 
-    const modelSelect = within(dialog).getByLabelText('Модель Улья') as HTMLSelectElement
-    const freeOptionValues = Array.from(modelSelect.options).map((option) => option.value).filter(Boolean)
+    const freeOptionValues = await hiveModelOptions(dialog)
     expect(freeOptionValues).toEqual(['glm-5.3-flash-cheap:free', 'deepseek-r1:free'])
     expect(freeOptionValues.every((modelId) => modelId.endsWith(':free'))).toBe(true)
 
@@ -2606,10 +2616,7 @@ describe('hive dashboard', () => {
       />
     )
 
-    await waitFor(() => {
-      const paidOptionValues = Array.from(modelSelect.options).map((option) => option.value).filter(Boolean)
-      expect(paidOptionValues).toEqual(['claude-3-7-sonnet', 'gpt-4.1'])
-    })
+    expect(await hiveModelOptions(dialog)).toEqual(['claude-3-7-sonnet', 'gpt-4.1'])
   })
 
   it('не подставляет статический список моделей Улья при ошибке каталога и показывает причину', async () => {
@@ -2637,11 +2644,10 @@ describe('hive dashboard', () => {
     )
     const dialog = await screen.findByRole('dialog', { name: 'Настройки улья' })
     await userEvent.click(within(dialog).getByRole('tab', { name: 'Провайдеры' }))
-    const modelSelect = within(dialog).getByLabelText('Модель Улья') as HTMLSelectElement
 
     const catalogError = await within(dialog).findByRole('alert')
     expect(catalogError.textContent).toContain('Провайдер не ответил вовремя.')
-    expect(Array.from(modelSelect.options).map((option) => option.value).filter(Boolean)).toEqual([])
+    expect(await hiveModelOptions(dialog)).toEqual([])
   })
 
   it('copies_hive_logs_with_context_and_payloads_to_clipboard', async () => {

@@ -526,11 +526,12 @@ export function ModelPicker({ connection, events, provider = 'literouter', profi
   )
 }
 
-interface ModelDropdownProps {
+export interface ModelDropdownProps {
   readonly models: readonly ModelOption[]
   readonly current: string
   readonly onSelect: (model: string) => void
-  readonly onToggleFavorite: (model: string) => void
+  readonly onToggleFavorite?: (model: string) => void
+  readonly label?: string
   readonly disabled?: boolean
   readonly capabilityFilter?: {
     readonly checked: boolean
@@ -597,7 +598,8 @@ function emptyCatalogReason(status: CatalogStatus | null, profileId: ProviderPro
  * grey text on white inside the dark composer. This one is styled by the app,
  * and a catalogue of dozens of models needs a filter anyway.
  */
-function ModelDropdown({ models, current, onSelect, onToggleFavorite, disabled = false, capabilityFilter }: ModelDropdownProps): React.JSX.Element {
+/** Searchable model list used by the composer and provider settings. */
+export function ModelDropdown({ models, current, onSelect, onToggleFavorite, label, disabled = false, capabilityFilter }: ModelDropdownProps): React.JSX.Element {
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState('')
   const root = useRef<HTMLDivElement | null>(null)
@@ -630,7 +632,7 @@ function ModelDropdown({ models, current, onSelect, onToggleFavorite, disabled =
       <button
         type="button"
         className="model-picker__button"
-        aria-label={translate("Модель")}
+        aria-label={label ?? translate("Модель")}
         aria-expanded={open}
         title={current || undefined}
         disabled={disabled || models.length === 0}
@@ -639,7 +641,7 @@ function ModelDropdown({ models, current, onSelect, onToggleFavorite, disabled =
           setOpen((value) => !value)
         }}
       >
-        <span className="model-picker__value">{translate(current || translate("загрузка моделей…"))}</span>
+        <span className="model-picker__value">{translate(current || models.find((model) => model.value === current)?.label || translate("загрузка моделей…"))}</span>
         <span className="model-picker__chevron" aria-hidden="true"><UiIcon name="chevron-down" size={12} /></span>
       </button>
 
@@ -684,7 +686,7 @@ function ModelDropdown({ models, current, onSelect, onToggleFavorite, disabled =
                   >
                     <span className="model-picker__option-label" title={model.value}>{translate(model.label)}</span>
                   </button>
-                  <button
+                  {onToggleFavorite && <button
                     type="button"
                     className={`model-picker__star${model.favorite ? ' model-picker__star--active' : ''}`}
                     aria-label={model.favorite ? translate('Убрать из избранного') : translate('Добавить в избранное')}
@@ -692,11 +694,11 @@ function ModelDropdown({ models, current, onSelect, onToggleFavorite, disabled =
                     title={model.favorite ? translate('Убрать из избранного') : translate('Добавить в избранное')}
                     onClick={(event) => {
                       event.stopPropagation()
-                      onToggleFavorite(model.value)
+                      onToggleFavorite?.(model.value)
                     }}
                   >
                     {model.favorite ? '★' : '☆'}
-                  </button>
+                  </button>}
                 </li>
               ))
             )}

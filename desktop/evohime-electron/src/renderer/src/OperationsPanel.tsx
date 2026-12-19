@@ -16,6 +16,7 @@ import { LimitResetScheduleFields, formatResetTime, parseResetTime } from './Mod
 import { useShellApi } from './shell-api'
 import { useProviderState } from './provider-state'
 import { ModelPicker } from './ModelPicker'
+import { HiveCatalogDropdown } from './HiveCatalogDropdown'
 import { AnalysisKernelPanel } from './AnalysisKernelPanel'
 import { UiIcon } from './UiIcon'
 import type { UiIconName } from './UiIcon'
@@ -5480,17 +5481,17 @@ export function HiveDashboard({
                       </select>
                     </label>
                   ) : null}
-                  <label className="hive-provider" htmlFor="hive-model-input">
+                  <div className="hive-provider hive-settings-model">
                     <span>{translate('Модель Улья')}</span>
                     <div className="hive-settings-modal__row">
-                      <select
-                        id="hive-model-input"
-                        aria-label={translate('Модель Улья')}
-                        data-selected-model-rpm={selectedPrimaryModelSettings?.limits.rpm ?? ''}
-                        value={hiveModelDraft}
+                      <HiveCatalogDropdown
+                        label={translate('Модель Улья')}
+                        models={hiveCatalogModels}
+                        current={hiveModelDraft.trim()}
+                        includeCurrent={((hiveProviderProfile.trim() !== 'literouter' && hiveProviderProfile.trim() !== 'unorouter') ||
+                          (hiveTier === 'free' ? hiveModelDraft.trim().endsWith(':free') : !hiveModelDraft.trim().endsWith(':free')))}
                         disabled={!connected || hiveProviderBusy}
-                        onChange={(changeEvent) => {
-                          const nextModel = changeEvent.target.value
+                        onSelect={(nextModel) => {
                           primaryModelDraftChangeRef.current = nextModel.trim()
                           setHiveModelDraft(nextModel)
                           const modelSettings = modelSettingsFor(savedPrimaryProviderConfigBase, nextModel)
@@ -5516,18 +5517,7 @@ export function HiveDashboard({
                           setHiveProviderError(null)
                           setHiveProviderSaved(false)
                         }}
-                      >
-                        <option value="">{translate('По умолчанию провайдера')}</option>
-                        {hiveModelDraft.trim().length > 0 &&
-                          !hiveCatalogModels.includes(hiveModelDraft.trim()) &&
-                          ((hiveProviderProfile.trim() !== 'literouter' && hiveProviderProfile.trim() !== 'unorouter') ||
-                            (hiveTier === 'free' ? hiveModelDraft.trim().endsWith(':free') : !hiveModelDraft.trim().endsWith(':free'))) ? (
-                          <option value={hiveModelDraft.trim()}>{hiveModelDraft.trim()}</option>
-                        ) : null}
-                        {hiveCatalogModels.map((modelId) => (
-                          <option key={modelId} value={modelId}>{modelId}</option>
-                        ))}
-                      </select>
+                      />
                       <button
                         type="button"
                         disabled={!connected || hiveProviderBusy}
@@ -5536,7 +5526,7 @@ export function HiveDashboard({
                         {translate(hiveProviderBusy ? 'Сохранение…' : 'Сохранить провайдер Улья')}
                       </button>
                     </div>
-                  </label>
+                  </div>
                 </div>
                 {hiveCatalogLoading ? <small role="status" className="hive-settings-hint">{translate('Загрузка каталога моделей…')}</small> : null}
                 {hiveCatalogError ? <p role="alert" className="hive-console__error">{translate('Каталог моделей:')}{' '}{translate(hiveCatalogError)}</p> : null}
@@ -5654,16 +5644,17 @@ export function HiveDashboard({
                       </select>
                     </label>
                   ) : null}
-                  <label className="hive-provider" htmlFor="hive-fallback-model-select">
+                  <div className="hive-provider hive-settings-model">
                     <span>{translate('Резервная модель Улья')}</span>
                     <div className="hive-settings-modal__row">
-                      <select
-                        id="hive-fallback-model-select"
-                        aria-label={translate('Резервная модель Улья')}
-                        value={hiveFallbackModelDraft}
+                      <HiveCatalogDropdown
+                        label={translate('Резервная модель Улья')}
+                        models={hiveFallbackCatalogModels}
+                        current={hiveFallbackModelDraft.trim()}
+                        includeCurrent={((hiveFallbackProviderProfile.trim() !== 'literouter' && hiveFallbackProviderProfile.trim() !== 'unorouter') ||
+                          (hiveFallbackTier === 'free' ? hiveFallbackModelDraft.trim().endsWith(':free') : !hiveFallbackModelDraft.trim().endsWith(':free')))}
                         disabled={!connected || hiveFallbackProviderBusy || hiveFallbackProviderProfile.trim().length === 0}
-                        onChange={(changeEvent) => {
-                          const nextModel = changeEvent.target.value
+                        onSelect={(nextModel) => {
                           fallbackModelDraftChangeRef.current = nextModel.trim()
                           setHiveFallbackModelDraft(nextModel)
                           const modelSettings = modelSettingsFor(savedFallbackProviderConfigBase, nextModel)
@@ -5689,18 +5680,7 @@ export function HiveDashboard({
                           setHiveFallbackProviderError(null)
                           setHiveFallbackProviderSaved(false)
                         }}
-                      >
-                        <option value="">{translate('По умолчанию провайдера')}</option>
-                        {hiveFallbackModelDraft.trim().length > 0 &&
-                          !hiveFallbackCatalogModels.includes(hiveFallbackModelDraft.trim()) &&
-                          ((hiveFallbackProviderProfile.trim() !== 'literouter' && hiveFallbackProviderProfile.trim() !== 'unorouter') ||
-                            (hiveFallbackTier === 'free' ? hiveFallbackModelDraft.trim().endsWith(':free') : !hiveFallbackModelDraft.trim().endsWith(':free'))) ? (
-                          <option value={hiveFallbackModelDraft.trim()}>{hiveFallbackModelDraft.trim()}</option>
-                        ) : null}
-                        {hiveFallbackCatalogModels.map((modelId) => (
-                          <option key={modelId} value={modelId}>{modelId}</option>
-                        ))}
-                      </select>
+                      />
                       <button
                         type="button"
                         disabled={!connected || hiveFallbackProviderBusy}
@@ -5709,7 +5689,7 @@ export function HiveDashboard({
                         {translate(hiveFallbackProviderBusy ? 'Сохранение…' : 'Сохранить резервный провайдер')}
                       </button>
                     </div>
-                  </label>
+                  </div>
                 </div>
                 {hiveFallbackCatalogLoading ? <small role="status" className="hive-settings-hint">{translate('Загрузка каталога моделей…')}</small> : null}
                 {hiveFallbackCatalogError ? <p role="alert" className="hive-console__error">{translate('Каталог резервных моделей:')}{' '}{translate(hiveFallbackCatalogError)}</p> : null}
