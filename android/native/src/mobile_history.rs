@@ -238,6 +238,10 @@ pub(super) fn turn_diagnostic(root:&Path,chat:&str,turn:&str,code:&str,number:u6
     }
     record(root,chat,turn,ACTIVITY,&json!({"diagnostic":{"kind":"diagnostic","detail":code,"number":number,"at_ms":evohime_core::task_memory::now_millis()}}))
 }
+pub(super) fn measurement(root:&Path,chat:&str,turn:&str,mut event:Value)->Result<(),String>{
+    event["at_ms"]=json!(evohime_core::task_memory::now_millis());
+    record(root,chat,turn,ACTIVITY,&json!({"diagnostic":event}))
+}
 fn append_export_event(entry:&mut Value,value:&Value){
     if !entry["timeline"].is_array(){entry["timeline"]=json!([]);}
     let mut omitted=entry["timeline_omitted"].as_u64().unwrap_or_default();

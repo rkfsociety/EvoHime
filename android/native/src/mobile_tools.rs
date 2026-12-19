@@ -219,6 +219,7 @@ struct AndroidToolHost<'a>{
     proposal:Option<Value>,
     write_failed:bool,
     stage_revision:u64,
+    detailed:bool,
 }
 impl PortableToolHost for AndroidToolHost<'_>{
     fn repeatable_read(&self,name:&str)->bool{
@@ -235,6 +236,8 @@ impl PortableToolHost for AndroidToolHost<'_>{
     }
     fn activity_detail(&self,call:&NativeToolCall)->String{tool_activity(call)}
     async fn execute(&mut self,call:&NativeToolCall,call_number:u64)->Result<String,&'static str>{
+        let started=std::time::Instant::now();
+        let result=async {
         if super::mobile_github::is_tool(&call.name){
             if let Some(account)=self.account{
                 let result=super::mobile_github::execute(account,call,&mut self.proposal).await;
@@ -276,6 +279,28 @@ impl PortableToolHost for AndroidToolHost<'_>{
         }else if let Some(registry)=self.registry.as_ref(){
             execute(registry,&self.ctx,call).await
         }else{Err("tool_not_allowed")}
+        }.await;
+        if self.detailed{
+            let mut metrics=match &result{
+                Ok(raw)=>super::mobile_trace::result_metrics(raw),
+                Err(code)=>json!({"error":code}),
+            };
+            if matches!(call.name.as_str(),"github_read_file_range"|"github_staged"|"github_find_files"|"github_search_file") && call.arguments.len()<=16384{
+                if let Ok(args)=serde_json::from_str::<Value>(&call.arguments){
+                    metrics["requested_offset"]=json!(args["offset"].as_u64().unwrap_or(0));
+                    if matches!(call.name.as_str(),"github_read_file_range"|"github_staged"){
+                        metrics["requested_length"]=json!(args["length"].as_u64().unwrap_or(4000));
+                    }
+                }
+            }
+            metrics["kind"]=json!("tool_result");
+            metrics["duration_ms"]=json!(started.elapsed().as_millis() as u64);
+            metrics["attempt_call"]=json!(call_number);
+            if super::mobile_history::measurement(self.root,self.chat,self.turn,metrics).is_err(){
+                diagnostic(self.root,"turn_diagnostic_storage_failed",0);
+            }
+        }
+        result
     }
     fn diagnostic(&self,event:&'static str,number:u64){
         diagnostic(self.root,event,number);
@@ -289,13 +314,13 @@ impl PortableToolHost for AndroidToolHost<'_>{
 
 pub(super) async fn complete(
     provider: &mut PortableModelSession, provider_id: &str, model: &str, mut messages: Vec<ChatMessage>,
-    options: ChatRequestOptions, root: &Path, chat:&str, turn:&str, prompt:&str, enabled: bool, network: bool, private_memory: Option<String>, account: Option<&super::mobile_github::Account>, automatic_publish: bool,budget:TaskBudget,
+    options: ChatRequestOptions, root: &Path, chat:&str, turn:&str, prompt:&str, enabled: bool, network: bool, private_memory: Option<String>, account: Option<&super::mobile_github::Account>, automatic_publish: bool,budget:TaskBudget,detailed:bool,
     progress: &mut impl FnMut(&str, &str),
 ) -> Result<(ChatResult, Option<Value>), String> {
     let modules=super::linked_registry()?;
     // Authenticated turns never advertise public network tools.
     let network=network&&account.is_none();
-    let mut host=AndroidToolHost{root,chat,turn,checkpoint_prompt:String::new(),registry:enabled.then(ToolRegistry::bootstrap),ctx:context(root),network,private_recall:PrivateRecall::new(private_memory),account,proposal:None,write_failed:false,stage_revision:0};
+    let mut host=AndroidToolHost{root,chat,turn,checkpoint_prompt:String::new(),registry:enabled.then(ToolRegistry::bootstrap),ctx:context(root),network,private_recall:PrivateRecall::new(private_memory),account,proposal:None,write_failed:false,stage_revision:0,detailed};
     let resume=prompt.trim()=="/continue";
     let saved=if resume{
         Some(super::mobile_history::load_plan(root,chat)?.ok_or("Нет сохранённого незавершённого плана в этом чате.")?)

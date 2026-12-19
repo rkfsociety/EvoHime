@@ -57,6 +57,7 @@ final class ChatActivityPanel extends LinearLayout {
         trace.accept(kind,detail);
         refresh();
     }
+    void cancelled(){restoredState="Остановлено";finish(false);}
     void finish(boolean success){trace.finish(success);stopped=SystemClock.elapsedRealtime();removeCallbacks(tick);refresh();}
     private void setUsage(org.json.JSONObject data){
         usageText=ChatUsageText.format(data,false);usageDetails=ChatUsageText.format(data,true);

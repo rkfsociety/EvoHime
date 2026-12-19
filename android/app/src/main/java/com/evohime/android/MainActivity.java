@@ -89,6 +89,8 @@ public final class MainActivity extends Activity {
     private final java.util.IdentityHashMap<ChatSendQueue.Item,JSONObject> retryActivity=new java.util.IdentityHashMap<>();
     private View interruptedRecovery;
     private Button recoveryResumeButton,retryQueue,cancelQueue;
+    private ChatSendQueue.Item activeTurn;
+    private boolean stopRequested;
     private View recoveredQueueHeader;
     private Button recoveredQueueAction;
     private final java.util.LinkedHashMap<ChatPendingDrafts.Entry,View> recoveredCards=new java.util.LinkedHashMap<>();
@@ -297,6 +299,11 @@ public final class MainActivity extends Activity {
         Button history=action("История обновлений");updatePanel.addView(history);
         history.setOnClickListener(v->showUpdateHistory());
         LinearLayout diagnostics=section(advanced,"Диагностика",8);
+        android.widget.CheckBox details=new android.widget.CheckBox(this);
+        details.setText("Подробный журнал запросов и инструментов");
+        details.setChecked(getPreferences(0).getBoolean("trace_metrics",true));
+        details.setOnCheckedChangeListener((v,on)->getPreferences(0).edit().putBoolean("trace_metrics",on).apply());
+        diagnostics.addView(details);
         Button export=action("Выгрузить логи");diagnostics.addView(export);
         export.setOnClickListener(v->{
             Intent intent=new Intent(Intent.ACTION_CREATE_DOCUMENT);
@@ -755,8 +762,8 @@ public final class MainActivity extends Activity {
         chatActions.setOnClickListener(v->{
             EvaPopupMenu menu=new EvaPopupMenu(chatActions);
             menu.getMenu().add(0,1,0,"Обновить историю").setEnabled(!chatBusy&&sendQueue.isEmpty());
-            menu.getMenu().add(0,2,1,"Экспорт чата в Markdown (.md)").setEnabled(historyReady&&exportChatId.isEmpty());
-            menu.getMenu().add(0,3,2,"Уведомления Евы");
+            menu.getMenu().add(0,2,1,"Экспорт чата").setEnabled(historyReady&&exportChatId.isEmpty());
+            menu.getMenu().add(0,3,4,"Уведомления Евы");
             menu.setOnMenuItemClickListener(item->{
                 if(item.getItemId()==1){if(!chatBusy&&sendQueue.isEmpty())refreshChat();return true;}
                 if(item.getItemId()==2){beginChatExport();return true;}
@@ -813,7 +820,14 @@ public final class MainActivity extends Activity {
         composer.setSaveEnabled(false);
         composer.setOnFocusChangeListener((v,focused)->{if(focused&&openMenu!=ComposerMenu.NONE)closeComposerMenu();});
         row.addView(composer,new LinearLayout.LayoutParams(0,-2,1));send=action("↑");stylePrimaryButton(send);send.setTextSize(22);send.setPadding(0,0,0,0);send.setContentDescription("Отправить сообщение");LinearLayout.LayoutParams sendParams=new LinearLayout.LayoutParams(dp(TOUCH_SIZE),dp(TOUCH_SIZE));sendParams.leftMargin=dp(SMALL_SPACE);row.addView(send,sendParams);refreshComposerOptions();
-        send.setEnabled(false);send.setOnClickListener(v->submitChat());
+        send.setEnabled(false);send.setOnClickListener(v->{
+            if(!showStop()){submitChat();return;}
+            if(!stopRequested){
+                stopRequested=NativeBridge.stopTurn(activeTurn.chatId,activeTurn.turnId);
+                if(!stopRequested)Toast.makeText(this,"Задача уже завершается",Toast.LENGTH_SHORT).show();
+                updateSendAvailability();
+            }
+        });
         chatStatus.setOnClickListener(v->{if(sendQueue.isPaused()){sendQueue.resume();startNextMessage();}else if(!historyReady&&!chatBusy)refreshChat();});
         composer.addTextChangedListener(new TextWatcher(){
             @Override public void beforeTextChanged(CharSequence s,int start,int count,int after){}
@@ -1382,8 +1396,15 @@ public final class MainActivity extends Activity {
         if(hiveProjects!=null)hiveProjects.setText("Локальные проекты: "+catalog.projects().size());
     }
     private void setChatBusy(boolean value){chatBusy=value;updateHomeAvailability();updateSendAvailability();renderUpdate();refreshEvaNavigation();}
+    private boolean showStop(){
+        return ChatSendQueue.showStop(activeTurn,catalog.chatId(),composer.getText());
+    }
     private void updateSendAvailability(){
         if(send==null||composer==null)return;
+        boolean stop=showStop();
+        send.setText(stop?"■":"↑");
+        send.setContentDescription(stop?(stopRequested?"Останавливаю задачу":"Остановить задачу"):"Отправить сообщение");
+        if(stop){send.setEnabled(!stopRequested);return;}
         send.setEnabled(!updateInstalling&&historyReady&&tlsVerifierReady&&!githubReview&&!githubAccountBusy&&!sendQueue.isFull()&&!composer.getText().toString().trim().isEmpty());
     }
     private void scrollToLatest(){
@@ -1834,14 +1855,19 @@ public final class MainActivity extends Activity {
                 if(!item.githubSession.isEmpty()&&!getPreferences(0).getBoolean("use_github_account",false))throw new IllegalStateException("GitHub disabled");
                 GithubAccount account=item.githubSession.isEmpty()?null:GithubAccount.require(this,item.githubSession);
                 if(isDestroyed()||isFinishing())throw new IllegalStateException("Activity unavailable before dispatch");
-                reply=NativeBridge.chat(ProviderSecret.load(this,item.provider),item.model,item.prompt,getFilesDir().getAbsolutePath(),item.turnId,item.chatId,projectId,item.provider.id,item.effort.id,item.useMemory&&automaticMemoryEnabled(),item.useTools,item.useNetwork,account==null?"":account.token,account==null?"":scopeForTurn(account,item),automatic,(kind,detail)->{
+                reply=NativeBridge.chat(ProviderSecret.load(this,item.provider),item.model,item.prompt,getFilesDir().getAbsolutePath(),item.turnId,item.chatId,projectId,item.provider.id,item.effort.id,item.useMemory&&automaticMemoryEnabled(),item.useTools,item.useNetwork,account==null?"":account.token,account==null?"":scopeForTurn(account,item),automatic,getPreferences(0).getBoolean("trace_metrics",true),(kind,detail)->{
                     if("accepted".equals(kind)){
                         // Native has durably accepted the turn; remove the UI-only draft even if the screen is gone.
                         try{pendingDrafts.remove(item.chatId,item.turnId);}catch(Exception ignored){}
                     }
                     runOnUiThread(()->{
                         if(isDestroyed())return;
-                        if("accepted".equals(kind))item.persisted=true;
+                        if("accepted".equals(kind)){
+                            item.persisted=true;
+                            activeTurn=item;
+                            stopRequested=false;
+                            updateSendAvailability();
+                        }
                         if("resume_available".equals(kind))resumeSaved[0]=true;
                         if("resume_cleared".equals(kind)){resumeSaved[0]=false;clearResumeCard();}
                         boolean follow=!messageScroll.canScrollVertically(1);
@@ -1865,6 +1891,18 @@ public final class MainActivity extends Activity {
                 if(isDestroyed()){
                     EvaTaskNotice.post(getApplicationContext(),item.chatId,item.turnId,
                         result==null||!result.startsWith("OK\n")?EvaTaskNotice.Kind.ATTENTION:review!=null?EvaTaskNotice.Kind.REVIEW:EvaTaskNotice.Kind.REPLY);
+                    return;
+                }
+                activeTurn=null;
+                stopRequested=false;
+                updateSendAvailability();
+                if("CANCELLED".equals(result)||"CANCELLED_PARTIAL".equals(result)){
+                    activity.cancelled();
+                    sendQueue.complete(item);
+                    pendingBubbles.remove(item);
+                    if("CANCELLED_PARTIAL".equals(result))Toast.makeText(this,"Часть журнала не сохранена",Toast.LENGTH_LONG).show();
+                    updateQueueUi();
+                    startNextMessage();
                     return;
                 }
                 if(result!=null&&result.startsWith("OK\n")){
@@ -2965,8 +3003,8 @@ public final class MainActivity extends Activity {
         if(!historyReady||!exportChatId.isEmpty())return;
         exportChatId=catalog.chatId();exportChatTitle=catalog.chatName();exportProjectTitle=catalog.projectName();
         Intent intent=new Intent(Intent.ACTION_CREATE_DOCUMENT);
-        intent.addCategory(Intent.CATEGORY_OPENABLE);intent.setType("text/markdown");
-        intent.putExtra(Intent.EXTRA_TITLE,"EvoHime-chat-"+System.currentTimeMillis()+".md");
+        intent.addCategory(Intent.CATEGORY_OPENABLE);intent.setType("application/zip");
+        intent.putExtra(Intent.EXTRA_TITLE,"EvoHime-chat-"+System.currentTimeMillis()+".zip");
         try{startActivityForResult(intent,CHAT_EXPORT_REQUEST);}
         catch(android.content.ActivityNotFoundException|SecurityException e){
             clearChatExport();Toast.makeText(this,"Нет приложения для сохранения файла",Toast.LENGTH_LONG).show();
@@ -2988,13 +3026,20 @@ public final class MainActivity extends Activity {
                     +"EvoHime Android "+BuildConfig.VERSION_NAME+" · "+java.time.Instant.now()+"\n\n";
                 try(OutputStream output=getContentResolver().openOutputStream(target,"w")){
                     if(output==null)throw new IOException("Document unavailable");
-                    output.write(header.getBytes(StandardCharsets.UTF_8));
-                    output.write(reply.substring(3).getBytes(StandardCharsets.UTF_8));
+                    JSONObject files=new JSONObject(reply.substring(3));
+                    try(java.util.zip.ZipOutputStream zip=new java.util.zip.ZipOutputStream(output)){
+                        for(String name:new String[]{"summary.md","chat.md","events.jsonl"}){
+                            zip.putNextEntry(new java.util.zip.ZipEntry(name));
+                            if(name.equals("chat.md"))zip.write(header.getBytes(StandardCharsets.UTF_8));
+                            zip.write(files.getString(name).getBytes(StandardCharsets.UTF_8));
+                            zip.closeEntry();
+                        }
+                    }
                 }
                 ok=true;
-            }catch(IOException|RuntimeException|LinkageError ignored){}
+            }catch(IOException|JSONException|RuntimeException|LinkageError ignored){}
             final boolean saved=ok;
-            runOnUiThread(()->{if(!isDestroyed())Toast.makeText(this,saved?"Чат сохранён в Markdown":"Не удалось сохранить чат",Toast.LENGTH_LONG).show();});
+            runOnUiThread(()->{if(!isDestroyed())Toast.makeText(this,saved?"Экспорт завершён":"Не удалось сохранить чат",Toast.LENGTH_LONG).show();});
         }).start();
     }
     @Override protected void onActivityResult(int requestCode,int resultCode,Intent data){

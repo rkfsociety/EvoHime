@@ -4,6 +4,14 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class ChatSendQueueTest {
+    @Test public void stopOnlyForActiveChatWithEmptyComposer(){
+        ChatSendQueue.Item active=item("chat","work");
+        assertTrue(ChatSendQueue.showStop(active,"chat",""));
+        assertTrue(ChatSendQueue.showStop(active,"chat","  "));
+        assertFalse(ChatSendQueue.showStop(active,"chat","next"));
+        assertFalse(ChatSendQueue.showStop(active,"other",""));
+        assertFalse(ChatSendQueue.showStop(null,"chat",""));
+    }
     private ChatSendQueue.Item item(String chat,String text){return new ChatSendQueue.Item(chat,RouterProvider.LITEROUTER,"model",text,ChatEffort.AUTO);}
     @Test public void recoveryUsesOriginalTurnWithoutAutomaticGrant(){
         ChatSendQueue.Item a=ChatSendQueue.Item.recovery("chat","turn","session","owner/repo","main",42);

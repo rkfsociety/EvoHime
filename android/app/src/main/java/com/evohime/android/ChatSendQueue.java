@@ -99,6 +99,9 @@ final class ChatSendQueue {
         if(paused||running!=null)return null;
         running=items.peekFirst();return running;
     }
+    static boolean showStop(Item active,String chat,CharSequence draft){
+        return active!=null&&active.chatId.equals(chat)&&draft.toString().trim().isEmpty();
+    }
     void complete(Item item){requireRunning(item);items.removeFirst();running=null;}
     void fail(Item item){requireRunning(item);running=null;paused=true;}
     void resume(){paused=false;}

@@ -91,7 +91,7 @@ final class AssistantConversation {
                             // account, project binding, or automatic publication grant.
                             String result = NativeBridge.chat(key, model, prompt,
                                 app.getFilesDir().getAbsolutePath(), turn.id, AssistantPrompt.CHAT_ID,
-                                "local", provider.id, effort, memory, tools, network, "", "", false,
+                                "local", provider.id, effort, memory, tools, network, "", "", false, false,
                                 (kind, detail) -> {
                                     String label = progressLabel(kind, detail);
                                     if (label != null) MAIN.post(() -> {

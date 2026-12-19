@@ -4,6 +4,7 @@ use jni::{objects::{JClass, JObject, JString, JValue}, sys::jstring, JNIEnv};
 use std::path::{Path, PathBuf};
 mod modules;
 mod mobile_tools;
+mod mobile_trace;
 mod mobile_evals;
 mod mobile_network;
 mod mobile_github;
@@ -485,9 +486,15 @@ mod tests {
         mobile_history::checkpoint(root.path(),chat,turn,1,1,&serde_json::json!({"kind":"tool_start","detail":"github_read_file_range||src/lib.rs","elapsed_seconds":1})).unwrap();
         mobile_history::checkpoint(root.path(),chat,turn,2,1,&serde_json::json!({"kind":"tool_ok","detail":"github_read_file_range||src/lib.rs","elapsed_seconds":2})).unwrap();
         mobile_history::turn_diagnostic(root.path(),chat,turn,"provider_api",0).unwrap();
+        mobile_history::measurement(root.path(),chat,turn,serde_json::json!({"kind":"tool_result","offset":4000,"end_offset":8000})).unwrap();
+        let trace=export_metrics(&mobile_history::rows(root.path(),chat,true).unwrap(),chat,true).unwrap();
+        assert!(!trace.contains("audit"));
+        assert!(trace.lines().any(|line|serde_json::from_str::<serde_json::Value>(line).unwrap()["event"]["offset"]==4000));
+        assert!(!export_metrics(&mobile_history::rows(root.path(),chat,true).unwrap(),chat,false).unwrap().contains("audit"));
         assert!(mobile_history::turn_diagnostic(root.path(),chat,turn,"secret text",0).is_err());
         let export=export_android_chat(root.path(),chat).unwrap();
         assert!(export.contains("Хронология сохранённых событий"));
+        assert!(export.contains("end_offset=8000"));
         assert!(export.contains("+1 с · Начало инструмента"));
         assert!(export.contains("provider_api · HTTP-статус неизвестен"));
         assert!(!export.contains("secret text"));assert!(!export.contains("## Ева\n"));
@@ -554,7 +561,7 @@ fn chat_progress(env: &mut JNIEnv, callback: &JObject, kind: &str, detail: &str)
 
 #[no_mangle]
 pub extern "system" fn Java_com_evohime_android_NativeBridge_chat(
-    mut env: JNIEnv, _class: JClass, key: JString, model: JString, prompt: JString, root: JString, turn: JString, chat_id: JString, project_id: JString, provider_id: JString, effort: JString, use_memory: jni::sys::jboolean, use_tools: jni::sys::jboolean, use_network: jni::sys::jboolean, github_token: JString, github_scope: JString, automatic_publish: jni::sys::jboolean, progress: JObject,
+    mut env: JNIEnv, _class: JClass, key: JString, model: JString, prompt: JString, root: JString, turn: JString, chat_id: JString, project_id: JString, provider_id: JString, effort: JString, use_memory: jni::sys::jboolean, use_tools: jni::sys::jboolean, use_network: jni::sys::jboolean, github_token: JString, github_scope: JString, automatic_publish: jni::sys::jboolean, detailed: jni::sys::jboolean, progress: JObject,
 ) -> jstring {
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<String, String> {
         use evohime_model_gateway::providers::{ChatMessage, ChatRole, ChatRequestOptions, ReasoningEffort};
@@ -590,6 +597,8 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_chat(
             let task=evohime_core::portable_task::PortableTask{chat:&chat_id,workspace:"android-local",turn:&turn};
             let registry=linked_registry()?;
             let admission=task.begin(&journal,&registry,&prompt).await?;
+            let detailed=detailed!=jni::sys::JNI_FALSE;
+            let (registration,cancel)=mobile_trace::register(&chat_id,&turn)?;
             chat_progress(&mut env, &progress, "accepted", "");
             if let evohime_core::portable_task::Admission::Completed(text)=admission{
                 let stored=mobile_history::turn_usage(Path::new(&root),&chat_id,&turn)?;
@@ -631,13 +640,23 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_chat(
             chat_progress(&mut env,&progress,"usage_total",&usage.value().to_string());
             let mut activity_saved=true;
             let mut partial=false;
+            let mut model_start=None::<std::time::Instant>;
+            let mut tool_start=None::<std::time::Instant>;
             let mut report = |kind: &str, detail: &str| {
-                if kind=="tool_start"{calls+=1;}
+                if kind=="tool_start"{calls+=1;tool_start=Some(std::time::Instant::now());}
                 if kind=="partial"||kind=="budget"{partial=true;}
                 if kind=="usage_start"||kind=="usage"{
-                    if kind=="usage_start"{usage.start();}
+                    if kind=="usage_start"{usage.start();model_start=Some(std::time::Instant::now());}
                     else if let Ok(value)=serde_json::from_str::<serde_json::Value>(detail){usage.response(&provider_id,&model,&value);}
                     let total=usage.value();
+                    if detailed && kind=="usage"{
+                        let v=serde_json::from_str::<serde_json::Value>(detail).unwrap_or_default();
+                        let event=serde_json::json!({"kind":"model_result","request":total["requests"],
+                            "duration_ms":model_start.take().map(|t|t.elapsed().as_millis() as u64),
+                            "input":v["prompt_tokens"].as_u64(),"output":v["completion_tokens"].as_u64(),
+                            "cached":v["cache_read_input_tokens"].as_u64()});
+                        if mobile_history::measurement(root_path,&chat_id,&turn,event).is_err(){activity_saved=false;}
+                    }
                     if mobile_history::save_usage(root_path,&chat_id,&turn,&total).is_err(){usage_saved=false;}
                     chat_progress(&mut env,&progress,"usage_total",&total.to_string());
                     return;
@@ -647,7 +666,9 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_chat(
                 if matches!(kind,"model"|"pacing"|"tool_start"|"tool_ok"|"tool_error"|"tool_skipped"|"tool_limited"|"budget"|"budget_expanded"|"reads_restored"){
                     let safe_detail=if matches!(kind,"model"|"pacing"){""}else{detail};
                     if steps.len()>=mobile_history::MAX_ACTIVITY_STEPS{steps.remove(0);}
-                    steps.push(serde_json::json!({"kind":kind,"detail":safe_detail.chars().take(160).collect::<String>(),
+                    let duration=if matches!(kind,"tool_ok"|"tool_error"|"tool_limited"){tool_start.take().map(|t|t.elapsed().as_millis() as u64)}else{None};
+                    steps.push(serde_json::json!({"call":if kind=="tool_start"||duration.is_some(){Some(calls)}else{None},
+                        "duration_ms":duration,"kind":kind,"detail":safe_detail.chars().take(160).collect::<String>(),
                         "elapsed_seconds":previous_seconds.saturating_add(started.elapsed().as_secs()),"at_ms":evohime_core::task_memory::now_millis()}));
                     if let Some(step)=steps.last(){
                         if mobile_history::checkpoint(root_path,&chat_id,&turn,previous_seconds.saturating_add(started.elapsed().as_secs()),calls,step).is_err(){activity_saved=false;}
@@ -657,16 +678,32 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_chat(
             };
             let budget=evohime_core::portable_agent::TaskBudget::adaptive();
             let timeout_seconds = if use_tools!=jni::sys::JNI_FALSE||use_network!=jni::sys::JNI_FALSE||account.is_some(){budget.seconds}else{600};
-            let completed = tokio::time::timeout(
+            let completed = {
+                use futures_util::future::{select,Either};
+                let work = tokio::time::timeout(
                 std::time::Duration::from_secs(timeout_seconds),
-                mobile_tools::complete(&mut provider, &provider_id, &model, messages, options, Path::new(&root), &chat_id, &turn, &prompt, use_tools != jni::sys::JNI_FALSE, network, private_memory, account.as_ref(), automatic_publish!=jni::sys::JNI_FALSE, budget, &mut report),
-            ).await.map_err(|_| {
+                mobile_tools::complete(&mut provider, &provider_id, &model, messages, options, Path::new(&root), &chat_id, &turn, &prompt, use_tools != jni::sys::JNI_FALSE, network, private_memory, account.as_ref(), automatic_publish!=jni::sys::JNI_FALSE, budget, detailed, &mut report),
+                );
+                futures_util::pin_mut!(work);
+                let outcome=match select(cancel,work).await{
+                    Either::Left(_)=>None,
+                    Either::Right((outcome,_))=>Some(outcome),
+                };
+                outcome
+            };
+            drop(registration);
+            drop(report);
+            let Some(completed)=completed else{
+                task.cancel(&journal,&registry).await?;
+                let saved=mobile_history::activity(root_path,&chat_id,&turn,"cancelled",previous_seconds.saturating_add(started.elapsed().as_secs()),calls,&steps).is_ok();
+                return Ok(if saved&&activity_saved&&usage_saved{"CANCELLED"}else{"CANCELLED_PARTIAL"}.into());
+            };
+            let completed=completed.map_err(|_| {
                 mobile_tools::diagnostic(Path::new(&root), "chat_timeout", 0);
                 let _=mobile_history::turn_diagnostic(root_path,&chat_id,&turn,"chat_timeout",0);
                 "Provider timeout"
             }).map_err(str::to_owned).and_then(|result|result);
-            // Release the callback borrows before persisting the bounded activity.
-            drop(report);
+
             if !activity_saved{chat_progress(&mut env,&progress,"usage_warning","Не удалось сохранить часть активности");}
             if !usage_saved && mobile_history::save_usage(root_path,&chat_id,&turn,&usage.value()).is_err(){
                 chat_progress(&mut env,&progress,"usage_warning","Не удалось сохранить расход");
@@ -770,12 +807,15 @@ fn export_activity(data:&serde_json::Value)->String{
                 "model"=>"Запрос к модели","pacing"=>"Возможное ожидание лимита запросов (старый журнал)","tool_start"=>"Начало инструмента",
                 "tool_ok"=>"Инструмент выполнен","tool_error"=>"Ошибка инструмента","tool_skipped"=>"Повтор пропущен",
                 "tool_limited"=>"Инструмент ограничен бюджетом","budget"=>"Достигнут лимит","budget_expanded"=>"Бюджет расширен",
-                "reads_restored"=>"Восстановлены результаты чтения","attempt_resumed"=>"Задача возобновлена","diagnostic"=>"Диагностика",_=>continue,
+                "tool_result"=>"Результат инструмента","model_result"=>"Ответ модели","reads_restored"=>"Восстановлены результаты чтения","attempt_resumed"=>"Задача возобновлена","diagnostic"=>"Диагностика",_=>continue,
             };
             let detail=event["detail"].as_str().unwrap_or("");
             let prefix=event["elapsed_seconds"].as_u64().map(|n|format!("+{n} с · ")).unwrap_or_default();
             out.push_str(&format!("\n- {prefix}{label}"));
             if !detail.is_empty(){out.push_str(&format!(" · {detail}"));}
+            for key in ["call","request","duration_ms","bytes","requested_offset","requested_length","offset","end_offset","start_line","next_offset","total_chars","total","input","output","cached","base_sha","error"]{
+                if !event[key].is_null(){out.push_str(&format!(" · {key}={}",event[key]));}
+            }
             if kind=="diagnostic"{
                 let number=event["number"].as_u64().unwrap_or_default();
                 if matches!(detail,"provider_api"|"provider_timeout"|"provider_unreachable"|"provider_transport"|"provider_stream"|"provider_configuration"|"provider_context_length_exceeded"|"provider_quota_exhausted"|"provider_rate_limited"|"provider_model_not_found"|"provider_auth_rejected"|"provider_unavailable"|"provider_request_rejected"){
@@ -791,8 +831,12 @@ fn export_activity(data:&serde_json::Value)->String{
 
 // Read the durable transcript in a single SQLite snapshot. Model history is
 // deliberately limited to 40 messages and 64 KiB, so it cannot serve exports.
+#[cfg(test)]
 fn export_android_chat(root: &Path, chat_id: &str) -> Result<String, String> {
-    let rows=mobile_history::rows(root,chat_id,true)?;
+    render_chat(&mobile_history::rows(root,chat_id,true)?)
+}
+
+fn render_chat(rows:&[serde_json::Value])->Result<String,String>{
     let mut output=String::new();
     for row in rows {
         let (role,content)=match row["role"].as_str().unwrap_or("") {
@@ -807,6 +851,35 @@ fn export_android_chat(root: &Path, chat_id: &str) -> Result<String, String> {
     Ok(output)
 }
 
+fn export_metrics(rows:&[serde_json::Value],chat:&str,jsonl:bool)->Result<String,String>{
+    use serde_json::json;
+    let mut output=String::new();
+    for row in rows{
+        if row["role"]!="activity"{continue;}
+        let mut data=row["data"].clone();
+        let turn=&row["turn"];
+        let events=data["timeline"].take();
+        let fallback=data["steps"].take();
+        if !jsonl{
+            output.push_str(&format!("## Задача {turn}\n\n{}\n\n",export_activity(&data)));
+            continue;
+        }
+        let summary=json!({"schema":1,"chat":chat,"turn":turn,"kind":"summary","state":data["state"],
+            "seconds":data["seconds"],"calls":data["calls"],"usage":data["usage"],"omitted":data["timeline_omitted"]});
+        output.push_str(&summary.to_string());
+        output.push('\n');
+        if let Some(list)=events.as_array().or_else(||fallback.as_array()){
+            for (index,event) in list.iter().enumerate(){
+                let line=json!({"schema":1,"chat":chat,"turn":turn,"index":index,"event":event});
+                output.push_str(&line.to_string());
+                output.push('\n');
+            }
+        }
+        if output.len()>16*1024*1024{return Err("Diagnostic export too large".into());}
+    }
+    Ok(output)
+}
+
 #[no_mangle]
 pub extern "system" fn Java_com_evohime_android_NativeBridge_exportChat(
     mut env: JNIEnv, _class: JClass, root: JString, chat_id: JString,
@@ -814,7 +887,12 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_exportChat(
     let result = (|| -> Result<String, String> {
         let root: String = env.get_string(&root).map_err(|_| "JNI path error")?.into();
         let chat_id: String = env.get_string(&chat_id).map_err(|_| "JNI chat error")?.into();
-        export_android_chat(Path::new(&root), &chat_id)
+        let rows=mobile_history::rows(Path::new(&root),&chat_id,true)?;
+        Ok(serde_json::json!({
+            "chat.md":render_chat(&rows)?,
+            "summary.md":export_metrics(&rows,&chat_id,false)?,
+            "events.jsonl":export_metrics(&rows,&chat_id,true)?,
+        }).to_string())
     })();
     let value = match result { Ok(text) => format!("OK\n{text}"), Err(error) => format!("ERR\n{error}") };
     env.new_string(value).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut())
