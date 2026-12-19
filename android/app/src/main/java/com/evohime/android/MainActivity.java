@@ -80,8 +80,8 @@ public final class MainActivity extends Activity {
     private int homeHeaderActionCount;
     private TextView chatStatus;
     private boolean chatBusy,historyReady;
-    private static final int CHAT_EXPORT_REQUEST=6042, COPY_MESSAGE_ACTION=6043, CANCEL_WAITING_ACTION=6044;
-    private String exportChatId="",exportChatTitle="",exportProjectTitle="";
+    private static final int COPY_MESSAGE_ACTION=6043, CANCEL_WAITING_ACTION=6044;
+    private boolean chatExportBusy;
     private final ChatSendQueue sendQueue=new ChatSendQueue();
     private final java.util.IdentityHashMap<ChatSendQueue.Item,TextView> pendingBubbles=new java.util.IdentityHashMap<>();
     private final java.util.IdentityHashMap<ChatSendQueue.Item,View> pendingActions=new java.util.IdentityHashMap<>();
@@ -153,11 +153,6 @@ public final class MainActivity extends Activity {
         catalog=new ChatCatalog(getPreferences(0));
         expandedProjects.addAll(getPreferences(0).getStringSet("home_expanded_projects",Collections.singleton(catalog.activeProject().id)));
         expandedArchives.addAll(getPreferences(0).getStringSet("home_expanded_archives",Collections.emptySet()));
-        if(state!=null){
-            exportChatId=state.getString("export_chat_id","");
-            exportChatTitle=state.getString("export_chat_title","");
-            exportProjectTitle=state.getString("export_project_title","");
-        }
         android.content.SharedPreferences draftPrefs=getSharedPreferences("chat_drafts",MODE_PRIVATE);
         pendingDrafts=new ChatPendingDrafts(new AndroidPendingDraftStore(draftPrefs));
         chatDrafts=new ChatDrafts(id->draftPrefs.getString(id,""),(id,value)->{
@@ -579,9 +574,6 @@ public final class MainActivity extends Activity {
     @Override protected void onSaveInstanceState(Bundle out){
         rememberDraft();super.onSaveInstanceState(out);out.putInt("page",currentPage);
         if(currentPage==0&&chatPane.getVisibility()==View.VISIBLE)out.putString("open_chat",catalog.chatId());
-        out.putString("export_chat_id",exportChatId);
-        out.putString("export_chat_title",exportChatTitle);
-        out.putString("export_project_title",exportProjectTitle);
     }
     private int dp(int value){return Math.round(value*getResources().getDisplayMetrics().density);}
     private void renderProviderKeyState(){
@@ -3055,52 +3047,43 @@ public final class MainActivity extends Activity {
         if(android.os.Build.VERSION.SDK_INT<33)Toast.makeText(this,"Сообщение скопировано",Toast.LENGTH_SHORT).show();
     }
     private void beginChatExport(){
-        if(!historyReady||!exportChatId.isEmpty())return;
-        exportChatId=catalog.chatId();exportChatTitle=catalog.chatName();exportProjectTitle=catalog.projectName();updateExportAvailability();
-        Intent intent=new Intent(Intent.ACTION_CREATE_DOCUMENT);
-        intent.addCategory(Intent.CATEGORY_OPENABLE);intent.setType("application/zip");
-        intent.putExtra(Intent.EXTRA_TITLE,"EvoHime-chat-"+System.currentTimeMillis()+".zip");
-        try{startActivityForResult(intent,CHAT_EXPORT_REQUEST);}
-        catch(android.content.ActivityNotFoundException|SecurityException e){
-            clearChatExport();Toast.makeText(this,"Нет приложения для сохранения файла",Toast.LENGTH_LONG).show();
-        }
-    }
-    private void updateExportAvailability(){
-        if(chatExport==null)return;
-        boolean enabled=historyReady&&exportChatId.isEmpty();
-        chatExport.setEnabled(enabled);chatExport.setAlpha(enabled?1f:.45f);
-    }
-    private void clearChatExport(){exportChatId="";exportChatTitle="";exportProjectTitle="";updateExportAvailability();}
-    private void finishChatExport(int resultCode,Intent data){
-        final String id=exportChatId,title=exportChatTitle,project=exportProjectTitle;
-        clearChatExport();
-        if(resultCode!=RESULT_OK||data==null||data.getData()==null||id.isEmpty())return;
-        final Uri target=data.getData();
+        if(!historyReady||chatExportBusy)return;
+        final String id=catalog.chatId(),title=catalog.chatName(),project=catalog.projectName();
+        chatExportBusy=true;updateExportAvailability();
         new Thread(()->{
-            boolean ok=false;
+            Uri shared=null;
             try{
                 String reply=NativeBridge.exportChat(getFilesDir().getAbsolutePath(),id);
                 if(reply==null||!reply.startsWith("OK\n"))throw new IOException("Chat export unavailable");
-                String header="# "+title.replace('\n',' ').replace('\r',' ')+"\n\n"
-                    +"Проект: "+project.replace('\n',' ').replace('\r',' ')+"\n\n"
-                    +"EvoHime Android "+BuildConfig.VERSION_NAME+" · "+java.time.Instant.now()+"\n\n";
-                try(OutputStream output=getContentResolver().openOutputStream(target,"w")){
-                    if(output==null)throw new IOException("Document unavailable");
-                    JSONObject files=new JSONObject(reply.substring(3));
-                    try(java.util.zip.ZipOutputStream zip=new java.util.zip.ZipOutputStream(output)){
-                        for(String name:new String[]{"summary.md","chat.md","events.jsonl"}){
-                            zip.putNextEntry(new java.util.zip.ZipEntry(name));
-                            if(name.equals("chat.md"))zip.write(header.getBytes(StandardCharsets.UTF_8));
-                            zip.write(files.getString(name).getBytes(StandardCharsets.UTF_8));
-                            zip.closeEntry();
-                        }
-                    }
-                }
-                ok=true;
+                JSONObject files=new JSONObject(reply.substring(3));
+                ByteArrayOutputStream diagnostics=new ByteArrayOutputStream();
+                DiagnosticLog.export(getFilesDir(),diagnostics);
+                String markdown=ChatExportMarkdown.render(title,project,BuildConfig.VERSION_NAME,
+                    java.time.Instant.now().toString(),files.getString("summary.md"),files.getString("chat.md"),
+                    files.getString("events.jsonl"),diagnostics.toString("UTF-8"));
+                shared=ChatExportProvider.write(getApplicationContext(),markdown);
             }catch(IOException|JSONException|RuntimeException|LinkageError ignored){}
-            final boolean saved=ok;
-            runOnUiThread(()->{if(!isDestroyed())Toast.makeText(this,saved?"Экспорт завершён":"Не удалось сохранить чат",Toast.LENGTH_LONG).show();});
+            final Uri file=shared;
+            runOnUiThread(()->{
+                chatExportBusy=false;updateExportAvailability();
+                if(isDestroyed()||isFinishing())return;
+                if(file==null){Toast.makeText(this,"Не удалось подготовить чат",Toast.LENGTH_LONG).show();return;}
+                Intent send=new Intent(Intent.ACTION_SEND);
+                send.setType(ChatExportProvider.MIME);
+                send.putExtra(Intent.EXTRA_STREAM,file);
+                send.setClipData(android.content.ClipData.newUri(getContentResolver(),"EvoHime chat",file));
+                send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                try{startActivity(Intent.createChooser(send,"Поделиться чатом"));}
+                catch(android.content.ActivityNotFoundException|SecurityException e){
+                    Toast.makeText(this,"Нет приложения для отправки файла",Toast.LENGTH_LONG).show();
+                }
+            });
         }).start();
+    }
+    private void updateExportAvailability(){
+        if(chatExport==null)return;
+        boolean enabled=historyReady&&!chatExportBusy;
+        chatExport.setEnabled(enabled);chatExport.setAlpha(enabled?1f:.45f);
     }
     @Override protected void onActivityResult(int requestCode,int resultCode,Intent data){
         super.onActivityResult(requestCode,resultCode,data);
@@ -3110,7 +3093,6 @@ public final class MainActivity extends Activity {
             else {updateMessage="Разрешение не предоставлено. Обновление сохранено.";renderUpdate();}
             return;
         }
-        if(requestCode==CHAT_EXPORT_REQUEST){finishChatExport(resultCode,data);return;}
         if(requestCode!=DiagnosticLog.EXPORT_REQUEST||resultCode!=RESULT_OK||data==null||data.getData()==null)return;
         final Uri target=data.getData();
         new Thread(()->{
