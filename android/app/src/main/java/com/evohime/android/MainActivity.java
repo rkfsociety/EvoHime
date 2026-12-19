@@ -299,11 +299,11 @@ public final class MainActivity extends Activity {
         Button history=action("История обновлений");updatePanel.addView(history);
         history.setOnClickListener(v->showUpdateHistory());
         LinearLayout diagnostics=section(advanced,"Диагностика",8);
-        android.widget.CheckBox details=new android.widget.CheckBox(this);
-        details.setText("Подробный журнал запросов и инструментов");
-        details.setChecked(getPreferences(0).getBoolean("trace_metrics",true));
-        details.setOnCheckedChangeListener((v,on)->getPreferences(0).edit().putBoolean("trace_metrics",on).apply());
-        diagnostics.addView(details);
+        android.widget.CheckBox traceMetricsOption=new android.widget.CheckBox(this);
+        traceMetricsOption.setText("Подробный журнал запросов и инструментов");
+        traceMetricsOption.setChecked(getPreferences(0).getBoolean("trace_metrics",true));
+        traceMetricsOption.setOnCheckedChangeListener((v,on)->getPreferences(0).edit().putBoolean("trace_metrics",on).apply());
+        diagnostics.addView(traceMetricsOption);
         Button export=action("Выгрузить логи");diagnostics.addView(export);
         export.setOnClickListener(v->{
             Intent intent=new Intent(Intent.ACTION_CREATE_DOCUMENT);
