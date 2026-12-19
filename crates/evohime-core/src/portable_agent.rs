@@ -16,6 +16,8 @@ use std::time::Duration;
 const MAX_SIGNATURE_BYTES: usize = 16 * 1024;
 const MAX_RESULT_BYTES: usize = 32 * 1024;
 const ERROR_RESERVE: usize = 4096;
+const RECENT_READ_BYTES: usize = 96 * 1024;
+const MAX_PARALLEL_READS: usize = 4;
 
 /// Model and tool budget policy for a single task.
 #[derive(Clone, Copy)]
@@ -81,6 +83,25 @@ impl TaskBudget {
 pub trait PortableToolHost {
     /// Whether a successful identical read may be suppressed in this turn.
     fn repeatable_read(&self, name: &str) -> bool;
+
+    /// Whether a read has no dependency on another call in the same batch.
+    fn parallel_read(&self, _name: &str) -> bool {
+        false
+    }
+
+    /// Executes a group of independent reads in input order. Hosts may overlap
+    /// the I/O, but must return one result per input and never perform writes.
+    async fn execute_reads(
+        &mut self,
+        calls: &[NativeToolCall],
+        first: u64,
+    ) -> Vec<Result<String, &'static str>> {
+        let mut results = Vec::with_capacity(calls.len());
+        for (index, call) in calls.iter().enumerate() {
+            results.push(self.execute(call, first + index as u64).await);
+        }
+        results
+    }
 
     /// Returns canonicalizable arguments for a repeatable read's turn-local identity.
     /// Hosts may normalize equivalent defaults or include a mutable resource revision.
@@ -202,9 +223,12 @@ fn report_response(progress: &mut impl FnMut(&str, &str), response: &ChatResult,
     }
 }
 
+type ReadSignature = (String, String);
+
 #[derive(Default)]
 struct ReadGuard {
-    completed: HashSet<(String, String)>,
+    completed: BTreeMap<ReadSignature, String>,
+    failures: BTreeMap<ReadSignature, (&'static str, usize)>,
     observations: HashSet<(String, String)>,
 }
 
@@ -222,7 +246,7 @@ fn canonical_json(value: &Value) -> Value {
     }
 }
 
-fn read_signature(call: &NativeToolCall, arguments: &str) -> Option<(String, String)> {
+fn read_signature(call: &NativeToolCall, arguments: &str) -> Option<ReadSignature> {
     if arguments.len() > MAX_SIGNATURE_BYTES {
         return None;
     }
@@ -237,23 +261,103 @@ fn read_signature(call: &NativeToolCall, arguments: &str) -> Option<(String, Str
 }
 
 impl ReadGuard {
-    fn repeated(&self, signature: &Option<(String, String)>) -> bool {
+    fn repeated(&self, signature: &Option<ReadSignature>) -> bool {
         signature
             .as_ref()
-            .is_some_and(|value| self.completed.contains(value))
+            .is_some_and(|value| self.completed.contains_key(value))
     }
 
-    fn record(&mut self, signature: Option<(String, String)>, output: &str) -> bool {
+    fn record(&mut self, signature: Option<ReadSignature>, output: &str) -> bool {
         if let Some(signature) = signature {
             let novel = self
                 .observations
                 .insert((signature.0.clone(), output.to_owned()));
-            self.completed.insert(signature);
+            self.completed.insert(signature, output.to_owned());
             novel
         } else {
             true
         }
     }
+}
+
+// Keep protocol pairs, original instructions, write evidence and provider reasoning
+// intact. Only older successful repeatable observations can be restored from cache.
+fn observation_hash(content: &str) -> u64 {
+    let mut hash = DefaultHasher::new();
+    content.hash(&mut hash);
+    hash.finish()
+}
+
+fn compact_reads(messages: &mut [ChatMessage], ids: &HashSet<(String, u64)>) -> usize {
+    let mut retained = 0usize;
+    let mut removed = 0usize;
+    for message in messages.iter_mut().rev() {
+        if message.role != ChatRole::Tool
+            || !message
+                .tool_call_id
+                .as_ref()
+                .is_some_and(|id| ids.contains(&(id.clone(), observation_hash(&message.content))))
+        {
+            continue;
+        }
+        retained = retained.saturating_add(message.content.len());
+        if retained <= RECENT_READ_BYTES || message.content.len() <= 512 {
+            continue;
+        }
+        let Ok(value) = serde_json::from_str::<Value>(&message.content) else {
+            continue;
+        };
+        if value["ok"] != true {
+            continue;
+        }
+        let output = &value["output"];
+        let mut metadata = json!({
+            "ok": true, "compacted": true,
+            "message": "Older observation omitted from context. Repeat the identical read to restore its cached full result; never use this marker as file content."
+        });
+        for key in [
+            "repository",
+            "branch",
+            "path",
+            "base_sha",
+            "offset",
+            "end_offset",
+            "next_offset",
+            "total_chars",
+            "total",
+        ] {
+            if let Some(field) = output.get(key) {
+                metadata[key] = field.clone();
+            }
+        }
+        let replacement = metadata.to_string();
+        if replacement.len() < message.content.len() {
+            removed += message.content.len() - replacement.len();
+            message.content = replacement;
+        }
+    }
+    removed
+}
+
+fn permanent_read_error(code: &str) -> bool {
+    matches!(
+        code,
+        "github_invalid_range"
+            | "github_invalid_path"
+            | "github_invalid_input"
+            | "github_non_text"
+            | "github_file_missing"
+            | "github_review_too_large"
+            | "github_response_too_large"
+            | "github_head_changed"
+            | "github_not_found"
+            | "github_invalid_repository"
+            | "github_invalid_scope"
+            | "github_auth_failed"
+            | "github_base_required"
+            | "github_invalid_ref"
+            | "github_permission_or_rate_limit"
+    )
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -457,6 +561,8 @@ pub async fn run(
 ) -> Result<ChatResult, String> {
     let mut state = TaskState::default();
     let mut warned = false;
+    let mut compactable = HashSet::new();
+    let mut last_batch_failed = false;
     let mut limits = AdaptiveBudget::new(budget);
     for round in 0..=budget.rounds {
         if budget.adaptive && limits.near(&state, round) && limits.expand(&state, round) {
@@ -469,6 +575,10 @@ pub async fn run(
             state.stop(limits.active, round)
         };
         if let Some(stop) = stop {
+            let removed = compact_reads(&mut messages, &compactable);
+            if removed > 0 {
+                host.diagnostic("context_compacted_bytes", removed as u64);
+            }
             let response = finish_at_budget(
                 provider, messages, options, host, progress, stop, round, &state,
             )
@@ -485,6 +595,10 @@ pub async fn run(
                     limits.active.rounds.saturating_sub(round),
                     limits.active.calls.saturating_sub(state.attempts),
                     limits.active.output_bytes.saturating_sub(state.output_bytes))));
+        }
+        let removed = compact_reads(&mut messages, &compactable);
+        if removed > 0 {
+            host.diagnostic("context_compacted_bytes", removed as u64);
         }
         progress("model", "");
         host.diagnostic("provider_request", round as u64);
@@ -515,6 +629,11 @@ pub async fn run(
             }
         }
         if response.tool_calls.is_empty() {
+            if last_batch_failed {
+                progress("partial", "unresolved_tool_error");
+                host.diagnostic("unresolved_tool_error", state.calls as u64);
+                response.content.push_str("\n\nПоследняя группа инструментов содержит необработанную ошибку. Результат может быть неполным.");
+            }
             host.diagnostic("provider_response", state.calls as u64);
             return Ok(response);
         }
@@ -555,7 +674,71 @@ pub async fn run(
             ChatMessage::assistant_tool_calls(response.content, response.tool_calls.clone())
                 .with_reasoning_content(response.thinking),
         );
-        for call in response.tool_calls {
+        last_batch_failed = false;
+        let mut pending = std::collections::VecDeque::from(response.tool_calls);
+        let mut prefetched = std::collections::VecDeque::new();
+        while let Some(call) = pending.pop_front() {
+            // Only dispatch consecutive independent, unique, advertised reads.
+            // Reserve worst-case result space before starting concurrent I/O.
+            if prefetched.is_empty()
+                && host.parallel_read(&call.name)
+                && limits.remaining_output(&state) >= MAX_PARALLEL_READS * MAX_RESULT_BYTES
+            {
+                let eligible = |candidate: &NativeToolCall, seen: &mut HashSet<_>| {
+                    specs
+                        .iter()
+                        .any(|spec| spec.function.name == candidate.name)
+                        && host.parallel_read(&candidate.name)
+                        && host.repeatable_read(&candidate.name)
+                        && read_signature(candidate, &host.read_arguments(candidate)).is_some_and(
+                            |sig| {
+                                !state.guard.completed.contains_key(&sig)
+                                    && !state.guard.failures.get(&sig).is_some_and(
+                                        |(code, count)| permanent_read_error(code) || *count >= 2,
+                                    )
+                                    && seen.insert(sig)
+                            },
+                        )
+                };
+                let mut seen = HashSet::new();
+                if eligible(&call, &mut seen) {
+                    let mut group = vec![call.clone()];
+                    while group.len() < MAX_PARALLEL_READS
+                        && pending
+                            .front()
+                            .is_some_and(|next| eligible(next, &mut seen))
+                    {
+                        if let Some(next) = pending.pop_front() {
+                            group.push(next);
+                        }
+                    }
+                    if group.len() > 1 {
+                        host.diagnostic("parallel_read_batch", group.len() as u64);
+                        for item in &group {
+                            progress("tool_start", &host.activity_detail(item));
+                        }
+                        let results = host.execute_reads(&group, state.calls as u64 + 1).await;
+                        if results.len() != group.len() {
+                            host.diagnostic("parallel_read_result_mismatch", group.len() as u64);
+                            return Err("Неполный ответ группы чтений".into());
+                        }
+                        // Restore consumed calls for the existing accounting path.
+                        for item in group.iter().skip(1).rev() {
+                            pending.push_front(item.clone());
+                        }
+                        prefetched.extend(group.into_iter().zip(results));
+                    }
+                }
+            }
+            let precomputed = if let Some((first, _)) = prefetched.front() {
+                if first.id == call.id {
+                    prefetched.pop_front().map(|(_, result)| result)
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
             state.attempts += 1;
             let advertised = specs.iter().any(|spec| spec.function.name == call.name);
             let name = if advertised {
@@ -577,6 +760,7 @@ pub async fn run(
                 progress("tool_limited", &detail);
                 json!({"ok": false, "error": "tool_budget_exhausted"}).to_string()
             } else if !advertised {
+                last_batch_failed = true;
                 progress("tool_error", &detail);
                 host.diagnostic("tool_not_allowed", state.calls as u64);
                 json!({"ok": false, "error": "tool_not_allowed"}).to_string()
@@ -584,16 +768,47 @@ pub async fn run(
                 state.skipped += 1;
                 host.diagnostic("tool_repeat_no_progress", state.skipped as u64);
                 progress("tool_skipped", &detail);
-                json!({
-                    "ok": false,
-                    "error": "tool_repeat_no_progress",
-                    "message": "The identical successful read is already in this turn. Use that result or change the query/range; no fresh remote read was performed."
-                })
-                .to_string()
+                let cached = signature
+                    .as_ref()
+                    .and_then(|key| state.guard.completed.get(key));
+                if let Some(value) = cached.filter(|value| {
+                    !messages
+                        .iter()
+                        .any(|m| m.role == ChatRole::Tool && m.content.as_str() == value.as_str())
+                }) {
+                    if value.len() > limits.remaining_output(&state) {
+                        state.output_full = true;
+                        json!({"ok":false,"error":"tool_result_budget_exhausted"}).to_string()
+                    } else {
+                        compactable.insert((call.id.clone(), observation_hash(value)));
+                        host.diagnostic("tool_cache_hit", state.skipped as u64);
+                        value.clone()
+                    }
+                } else {
+                    json!({
+                        "ok": true, "reused": true,
+                        "message": "The identical successful read is already in this context. No fresh remote read was performed."
+                    }).to_string()
+                }
+            } else if let Some((code, _)) = signature
+                .as_ref()
+                .and_then(|key| state.guard.failures.get(key))
+                .filter(|(code, count)| permanent_read_error(code) || *count >= 2)
+            {
+                last_batch_failed = true;
+                state.skipped += 1;
+                progress("tool_skipped", &detail);
+                host.diagnostic("tool_error_reused", state.skipped as u64);
+                json!({"ok":false,"error":code,"message":"Identical read previously failed. Correct the arguments or use a different tool; do not retry unchanged."}).to_string()
             } else {
                 state.calls += 1;
-                progress("tool_start", &detail);
-                let result = host.execute(&call, state.calls as u64).await;
+                let result = match precomputed {
+                    Some(result) => result,
+                    None => {
+                        progress("tool_start", &detail);
+                        host.execute(&call, state.calls as u64).await
+                    }
+                };
                 // Expand before accounting for a large result, but only
                 // using progress that has already been accepted into context.
                 let needs_expansion = result.as_ref().is_ok_and(|value| {
@@ -616,6 +831,9 @@ pub async fn run(
                                 ..Default::default()
                             });
                         }
+                        if signature.is_some() {
+                            compactable.insert((call.id.clone(), observation_hash(&value)));
+                        }
                         if state.guard.record(signature, &value) {
                             if budget.adaptive {
                                 state.observe(&call, &value, round);
@@ -623,12 +841,19 @@ pub async fn run(
                             value
                         } else {
                             host.diagnostic("tool_observation_reused", state.calls as u64);
-                            json!({
-                                "ok": true,
-                                "reused": true,
-                                "message": "The identical observation is already in this turn. Use the existing result; this call produced no new evidence."
-                            })
-                            .to_string()
+                            if messages
+                                .iter()
+                                .any(|m| m.role == ChatRole::Tool && m.content == value)
+                            {
+                                json!({
+                                    "ok": true,
+                                    "reused": true,
+                                    "message": "The identical observation is already in this context. This call produced no new evidence."
+                                })
+                                .to_string()
+                            } else {
+                                value
+                            }
                         }
                     }
                     Ok(value) if value.len() <= MAX_RESULT_BYTES => {
@@ -638,11 +863,18 @@ pub async fn run(
                         json!({"ok": false, "error": "tool_result_budget_exhausted"}).to_string()
                     }
                     Ok(_) => {
+                        last_batch_failed = true;
                         progress("tool_error", &detail);
                         host.diagnostic("tool_output_too_large", state.calls as u64);
                         json!({"ok": false, "error": "tool_output_too_large"}).to_string()
                     }
                     Err(code) => {
+                        last_batch_failed = true;
+                        if let Some(key) = signature {
+                            let entry = state.guard.failures.entry(key).or_insert((code, 0));
+                            entry.0 = code;
+                            entry.1 += 1;
+                        }
                         progress("tool_error", &detail);
                         host.diagnostic(code, state.calls as u64);
                         json!({"ok": false, "error": code}).to_string()
@@ -679,11 +911,29 @@ mod tests {
     #[derive(Default)]
     struct Host {
         executed: Vec<String>,
+        batches: Vec<usize>,
     }
 
     impl PortableToolHost for Host {
         fn repeatable_read(&self, name: &str) -> bool {
             name == "read"
+        }
+
+        fn parallel_read(&self, name: &str) -> bool {
+            name == "read"
+        }
+
+        async fn execute_reads(
+            &mut self,
+            calls: &[NativeToolCall],
+            first: u64,
+        ) -> Vec<Result<String, &'static str>> {
+            self.batches.push(calls.len());
+            let mut results = Vec::new();
+            for (index, call) in calls.iter().enumerate() {
+                results.push(self.execute(call, first + index as u64).await);
+            }
+            results
         }
 
         async fn execute(
@@ -692,6 +942,9 @@ mod tests {
             _call_number: u64,
         ) -> Result<String, &'static str> {
             self.executed.push(call.name.clone());
+            if call.arguments.contains(r#""fail":true"#) {
+                return Err("github_invalid_range");
+            }
             Ok(json!({"ok": true, "arguments": call.arguments}).to_string())
         }
 
@@ -762,7 +1015,8 @@ mod tests {
         )
         .await
         .expect("answer");
-        assert_eq!(result.content, "done");
+        assert!(result.content.starts_with("done"));
+        assert!(result.content.contains("необработанную ошибку"));
         assert_eq!(host.executed, ["read"]);
         assert_eq!(provider.tool_counts, [1, 1]);
     }
@@ -811,6 +1065,115 @@ mod tests {
         assert!(guard.repeated(&first));
         assert!(guard.repeated(&alias));
         assert!(guard.record(Some(("read".into(), "next".into())), "new"));
+    }
+
+    #[tokio::test]
+    async fn independent_reads_batch_in_order_without_crossing_write() {
+        let registry = ModuleRegistry::linked_portable().expect("modules");
+        let mut host = Host::default();
+        let mut provider = Model {
+            responses: VecDeque::from([
+                ChatResult {
+                    tool_calls: vec![
+                        call("1", "read", r#"{"offset":0}"#),
+                        call("2", "read", r#"{"offset":1}"#),
+                        call("3", "write", "{}"),
+                        call("4", "read", r#"{"offset":2}"#),
+                    ],
+                    ..Default::default()
+                },
+                ChatResult {
+                    content: "done".into(),
+                    ..Default::default()
+                },
+            ]),
+            tool_counts: Vec::new(),
+        };
+        let specs = [
+            ToolSpec::function("read", "Read", json!({"type":"object"})),
+            ToolSpec::function("write", "Write", json!({"type":"object"})),
+        ];
+        run(
+            &mut provider,
+            "test-model",
+            Vec::new(),
+            ChatRequestOptions::default(),
+            &specs,
+            &registry,
+            &mut host,
+            TaskBudget::adaptive(),
+            &mut |_, _| {},
+        )
+        .await
+        .expect("answer");
+        assert_eq!(host.batches, [2]);
+        assert_eq!(host.executed, ["read", "read", "write", "read"]);
+    }
+
+    #[test]
+    fn old_reads_compact_without_losing_protocol_or_write_evidence() {
+        let mut messages = vec![ChatMessage::text(ChatRole::User, "original")];
+        let mut ids = HashSet::new();
+        for index in 0..8 {
+            let id = index.to_string();
+            let content = json!({"ok":true,"output":{"path":"src/lib.rs","offset":index,"text":"я".repeat(10000)}}).to_string();
+            ids.insert((id.clone(), observation_hash(&content)));
+            messages.push(ChatMessage::assistant_tool_calls(
+                "",
+                vec![call(&id, "read", "{}")],
+            ));
+            messages.push(ChatMessage::tool_observation(id, content));
+        }
+        messages.push(ChatMessage::tool_observation("write", "x".repeat(20000)));
+        assert!(compact_reads(&mut messages, &ids) > 0);
+        assert_eq!(messages.len(), 18);
+        assert_eq!(messages[0].content, "original");
+        assert_eq!(messages[2].tool_call_id.as_deref(), Some("0"));
+        let compact: Value = serde_json::from_str(&messages[2].content).expect("marker");
+        assert_eq!(compact["compacted"], true);
+        assert_eq!(compact["offset"], 0);
+        assert_eq!(messages[17].content.len(), 20000);
+        assert_eq!(compact_reads(&mut messages, &ids), 0);
+    }
+
+    #[tokio::test]
+    async fn permanent_read_error_is_not_repeated_and_marks_partial() {
+        let registry = ModuleRegistry::linked_portable().expect("modules");
+        let mut host = Host::default();
+        let mut provider = Model {
+            responses: VecDeque::from([
+                ChatResult {
+                    tool_calls: vec![call("1", "read", r#"{"fail":true}"#)],
+                    ..Default::default()
+                },
+                ChatResult {
+                    tool_calls: vec![call("2", "read", r#"{"fail":true}"#)],
+                    ..Default::default()
+                },
+                ChatResult {
+                    content: "partial".into(),
+                    ..Default::default()
+                },
+            ]),
+            tool_counts: Vec::new(),
+        };
+        let specs = [ToolSpec::function("read", "Read", json!({"type":"object"}))];
+        let mut partial = false;
+        run(
+            &mut provider,
+            "test-model",
+            Vec::new(),
+            ChatRequestOptions::default(),
+            &specs,
+            &registry,
+            &mut host,
+            TaskBudget::adaptive(),
+            &mut |kind, _| partial |= kind == "partial",
+        )
+        .await
+        .expect("answer");
+        assert_eq!(host.executed, ["read"]);
+        assert!(partial);
     }
 
     #[tokio::test]

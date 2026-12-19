@@ -641,9 +641,9 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_chat(
             let mut activity_saved=true;
             let mut partial=false;
             let mut model_start=None::<std::time::Instant>;
-            let mut tool_start=None::<std::time::Instant>;
+            let mut tool_starts=std::collections::VecDeque::<(u64,std::time::Instant)>::new();
             let mut report = |kind: &str, detail: &str| {
-                if kind=="tool_start"{calls+=1;tool_start=Some(std::time::Instant::now());}
+                if kind=="tool_start"{calls+=1;tool_starts.push_back((calls,std::time::Instant::now()));}
                 if kind=="partial"||kind=="budget"{partial=true;}
                 if kind=="usage_start"||kind=="usage"{
                     if kind=="usage_start"{usage.start();model_start=Some(std::time::Instant::now());}
@@ -651,7 +651,7 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_chat(
                     let total=usage.value();
                     if detailed && kind=="usage"{
                         let v=serde_json::from_str::<serde_json::Value>(detail).unwrap_or_default();
-                        let event=serde_json::json!({"kind":"model_result","request":total["requests"],
+                        let event=serde_json::json!({"kind":"model_result","request":total["requests"],"provider":provider_id.chars().filter(|c|c.is_ascii_alphanumeric()||matches!(*c,'-'|'_'|'.')).take(80).collect::<String>(),"model":model.chars().filter(|c|c.is_ascii_alphanumeric()||matches!(*c,'-'|'_'|'.'|'/'|':'|'@')).take(160).collect::<String>(),
                             "duration_ms":model_start.take().map(|t|t.elapsed().as_millis() as u64),
                             "input":v["prompt_tokens"].as_u64(),"output":v["completion_tokens"].as_u64(),
                             "cached":v["cache_read_input_tokens"].as_u64()});
@@ -663,11 +663,12 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_chat(
                 }
                 // Retain the latest bounded activity, not just the first steps.
                 // Tool detail is selected display metadata, not raw arguments or output.
-                if matches!(kind,"model"|"pacing"|"tool_start"|"tool_ok"|"tool_error"|"tool_skipped"|"tool_limited"|"budget"|"budget_expanded"|"reads_restored"){
+                if matches!(kind,"model"|"pacing"|"tool_start"|"tool_ok"|"tool_error"|"tool_skipped"|"tool_limited"|"budget"|"budget_expanded"|"reads_restored"|"partial"){
                     let safe_detail=if matches!(kind,"model"|"pacing"){""}else{detail};
                     if steps.len()>=mobile_history::MAX_ACTIVITY_STEPS{steps.remove(0);}
-                    let duration=if matches!(kind,"tool_ok"|"tool_error"|"tool_limited"){tool_start.take().map(|t|t.elapsed().as_millis() as u64)}else{None};
-                    steps.push(serde_json::json!({"call":if kind=="tool_start"||duration.is_some(){Some(calls)}else{None},
+                    let finished=if matches!(kind,"tool_ok"|"tool_error"|"tool_limited"){tool_starts.pop_front()}else{None};
+                    let duration=finished.map(|(_,t)|t.elapsed().as_millis() as u64);
+                    steps.push(serde_json::json!({"call":if kind=="tool_start"{Some(calls)}else{finished.map(|(number,_)|number)},
                         "duration_ms":duration,"kind":kind,"detail":safe_detail.chars().take(160).collect::<String>(),
                         "elapsed_seconds":previous_seconds.saturating_add(started.elapsed().as_secs()),"at_ms":evohime_core::task_memory::now_millis()}));
                     if let Some(step)=steps.last(){
@@ -806,14 +807,14 @@ fn export_activity(data:&serde_json::Value)->String{
             let label=match kind{
                 "model"=>"Запрос к модели","pacing"=>"Возможное ожидание лимита запросов (старый журнал)","tool_start"=>"Начало инструмента",
                 "tool_ok"=>"Инструмент выполнен","tool_error"=>"Ошибка инструмента","tool_skipped"=>"Повтор пропущен",
-                "tool_limited"=>"Инструмент ограничен бюджетом","budget"=>"Достигнут лимит","budget_expanded"=>"Бюджет расширен",
+                "tool_limited"=>"Инструмент ограничен бюджетом","budget"=>"Достигнут лимит","budget_expanded"=>"Бюджет расширен","partial"=>"Неполный результат",
                 "tool_result"=>"Результат инструмента","model_result"=>"Ответ модели","reads_restored"=>"Восстановлены результаты чтения","attempt_resumed"=>"Задача возобновлена","diagnostic"=>"Диагностика",_=>continue,
             };
             let detail=event["detail"].as_str().unwrap_or("");
             let prefix=event["elapsed_seconds"].as_u64().map(|n|format!("+{n} с · ")).unwrap_or_default();
             out.push_str(&format!("\n- {prefix}{label}"));
             if !detail.is_empty(){out.push_str(&format!(" · {detail}"));}
-            for key in ["call","request","duration_ms","bytes","requested_offset","requested_length","offset","end_offset","start_line","next_offset","total_chars","total","input","output","cached","base_sha","error"]{
+            for key in ["call","attempt_call","request","duration_ms","bytes","requested_offset","requested_length","offset","end_offset","start_line","next_offset","total_chars","total","input","output","cached","base_sha","error","provider","model"]{
                 if !event[key].is_null(){out.push_str(&format!(" · {key}={}",event[key]));}
             }
             if kind=="diagnostic"{

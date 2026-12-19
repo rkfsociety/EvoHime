@@ -384,8 +384,19 @@ fn rows_with_missing_activity(root:&Path,chat:&str,all:bool,project_missing:bool
             }
             if let Some(mut activity)=projected{
                 if !answered&&task_state==Some("cancelled"){activity["state"]=json!("cancelled");}
-                if answered&&matches!(activity["state"].as_str(),Some("interrupted"|"failed")){activity["state"]=json!("completed");}
-                if activity["state"]=="prepared"&&outcomes.get(turn).is_some_and(|o|o["state"]=="published"){activity["state"]=json!("completed");}
+                if answered&&matches!(activity["state"].as_str(),Some("interrupted"|"failed")){
+                    let partial=activity["steps"].as_array().is_some_and(|steps|steps.iter().rev()
+                        .take_while(|step|step["kind"]!="attempt_resumed")
+                        .any(|step|matches!(step["kind"].as_str(),Some("partial"|"budget"))));
+                    activity["state"]=json!(if partial{"partial"}else if outcomes.contains_key(turn){"prepared"}else{"completed"});
+                }
+                if activity["state"]=="prepared"{
+                    match outcomes.get(turn).and_then(|o|o["state"].as_str()){
+                        Some("published")=>activity["state"]=json!("completed"),
+                        Some("cancelled"|"rejected"|"uncertain")=>activity["state"]=json!("partial"),
+                        _=>{},
+                    }
+                }
                 if can_recover&&matches!(activity["state"].as_str(),Some("interrupted"|"failed")){activity["recover_prompt"]=json!(content);}
                 result.push(json!({"role":"activity","data":activity,"turn":turn}));
             }
@@ -512,6 +523,8 @@ mod tests {
         assert_eq!(recovered[1]["data"]["steps"].as_array().unwrap().len(),2);
         // Durable final answer wins over an interrupted marker.
         assert_eq!(recovered[1]["data"]["state"],"completed");
+        checkpoint(root.path(),chat,"turn-1",22,1,&json!({"kind":"partial","detail":"unresolved_tool_error"})).unwrap();
+        assert_eq!(rows(root.path(),chat,true).unwrap()[1]["data"]["state"],"partial");
         activity(root.path(),chat,"turn-1","completed",45,2,&[]).unwrap();
         github(root.path(),chat,"turn-1","pending",&plan,&Value::Null).unwrap();
         github(root.path(),chat,"turn-1","publishing",&plan,&Value::Null).unwrap();
