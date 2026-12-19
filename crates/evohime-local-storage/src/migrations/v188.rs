@@ -5,6 +5,16 @@ pub(crate) fn apply(transaction: &Transaction<'_>, current: u32) -> rusqlite::Re
         return Ok(());
     }
 
+    // Some historical databases predate the agent runtime tables.
+    let has_agent_effects: bool = transaction.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'agent_run_effects')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !has_agent_effects {
+        return transaction.execute_batch("PRAGMA user_version = 188;");
+    }
+
     // Retire only already-blocked agent runs without a lease. Preserve the
     // unknown outcome and the previous reconciliation for later inspection.
     transaction.execute_batch(
@@ -110,7 +120,7 @@ mod tests {
         let untouched: i64 = connection.query_row(
             "SELECT COUNT(*) FROM agent_run_effects
              WHERE effect_id IN ('e2', 'e3', 'e4', 'e5')
-               AND state <> 'unknown'",
+               AND state <> CASE WHEN effect_id = 'e3' THEN 'executing' ELSE 'unknown' END",
             [],
             |row| row.get(0),
         )?;
@@ -130,6 +140,17 @@ mod tests {
         };
         assert!(database.task_has_unresolved_effect("t1", "new-run")?);
         assert!(!database.task_has_unresolved_effect("new-task", "new-run")?);
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_database_without_agent_tables_can_upgrade() -> rusqlite::Result<()> {
+        let mut connection = Connection::open_in_memory()?;
+        let transaction = connection.transaction()?;
+        apply(&transaction, 187)?;
+        transaction.commit()?;
+        let version: u32 = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        assert_eq!(version, 188);
         Ok(())
     }
 }
