@@ -290,16 +290,70 @@ async fn service(registry: &ModuleRegistry, payload: Value) -> Result<Value, Str
 /// Lists process names with visible windows without exposing window titles.
 pub(crate) async fn observation_apps(registry: &ModuleRegistry) -> Result<Value, String> {
     let list = service(registry, json!({"operation":"list"})).await?;
-    let mut apps: Vec<_> = list["windows"]
+    summarize_windows(&list)
+}
+
+fn window_id(target: &Value) -> String {
+    use sha2::{Digest, Sha256};
+    hex::encode(Sha256::digest(target.to_string().as_bytes()))
+}
+
+pub(crate) async fn approved_target(
+    registry: &ModuleRegistry,
+    input: &Value,
+) -> Result<Value, String> {
+    let list = service(registry, json!({"operation":"list"})).await?;
+    let windows = list["windows"]
         .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|window| window["app"].as_str())
-        .map(safe_app)
-        .collect();
+        .ok_or("desktop_observation_failed")?;
+    let mut matches = windows.iter().filter(|w| {
+        w["target"]["pid"] == input["pid"]
+            && input["window_id"] == window_id(&w["target"])
+            && w["app"]
+                .as_str()
+                .is_some_and(|a| input["app"] == safe_app(a))
+            && w["title"].as_str().is_some_and(|t| !sensitive_title(t))
+    });
+    let current = matches.next().ok_or("desktop_target_changed")?;
+    if matches.next().is_some() {
+        return Err("desktop_ambiguous_window".into());
+    }
+    Ok(current["target"].clone())
+}
+
+fn summarize_windows(list: &Value) -> Result<Value, String> {
+    let entries = list["windows"]
+        .as_array()
+        .ok_or("desktop_observation_failed")?;
+    let mut windows = Vec::new();
+    let mut apps = Vec::new();
+    let mut incomplete = list["truncated"] != false;
+    for entry in entries {
+        let target = &entry["target"];
+        let Some((app, pid)) = entry["app"]
+            .as_str()
+            .zip(target["pid"].as_u64())
+            .filter(|(_, pid)| (1..=u64::from(u32::MAX)).contains(pid))
+        else {
+            incomplete = true;
+            continue;
+        };
+        if sensitive_title(entry["title"].as_str().unwrap_or_default()) {
+            incomplete = true;
+            continue;
+        }
+        let app = safe_app(app);
+        let bounds = &target["bounds"];
+        windows.push(json!({
+            "app": app, "pid": pid, "window_id":window_id(target), "foreground": entry["foreground"].as_bool(),
+            "bounds": {"left":bounds["left"].as_i64(),"top":bounds["top"].as_i64(),
+                "right":bounds["right"].as_i64(),"bottom":bounds["bottom"].as_i64()}
+        }));
+        apps.push(app);
+    }
     apps.sort();
     apps.dedup();
-    Ok(json!({"processes":apps}))
+    Ok(json!({"processes":apps,"windows":windows,"truncated":incomplete}))
 }
 
 pub(crate) async fn command(operation: &str, settings: &str, registry: &ModuleRegistry) -> Value {
@@ -995,6 +1049,24 @@ pub(crate) async fn watch_failed() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn window_summary_exposes_geometry_without_private_titles_or_handles() {
+        let window = json!({"app":"Editor","title":"secret document","foreground":true,
+            "target":{"hwnd":"deadbeef","pid":42,"bounds":{"left":-500,"top":10,"right":0,"bottom":300}}});
+        let id = window_id(&window["target"]);
+        let mut protected = window.clone();
+        protected["title"] = json!("Password");
+        let list =
+            summarize_windows(&json!({"windows":[window,protected],"truncated":false})).unwrap();
+        assert_eq!(
+            list,
+            json!({"processes":["Editor"],"truncated":true,"windows":[
+                {"app":"Editor","pid":42,"window_id":id,"foreground":true,"bounds":{"left":-500,"top":10,"right":0,"bottom":300}}
+            ]})
+        );
+        assert!(summarize_windows(&json!({})).is_err());
+    }
 
     #[test]
     fn recovery_requires_every_original_window_and_rejects_sensitive_titles() {

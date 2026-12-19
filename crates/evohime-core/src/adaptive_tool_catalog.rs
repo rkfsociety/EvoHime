@@ -186,6 +186,76 @@ pub(crate) fn resolve_tool_call_name(name: &str, allowed_tool_ids: &[String]) ->
         .cloned()
 }
 
+pub(crate) fn desktop_tools(prompt: &str) -> &'static [&'static str] {
+    let text = prompt.to_lowercase();
+    let has = |markers: &[&str]| markers.iter().any(|marker| text.contains(marker));
+    if has(&[
+        "снимок окна",
+        "скриншот окна",
+        "снимок экрана",
+        "скриншот экрана",
+        "управляй окном",
+        "управляй пк",
+        "управляй компьютером",
+        "кликни в",
+        "нажми в",
+        "нарисуй в",
+        "напечатай в",
+        "введи в",
+        "window screenshot",
+        "рабочего стола",
+        "рабочем столе",
+        "рабочий стол",
+        "управление пк",
+        "управления пк",
+        "управления моим компьютером",
+        "открытые окна",
+        "открыты окна",
+        "окна открыты",
+        "окна сейчас открыты",
+        "активное окно",
+        "какое окно",
+        "управление окнами",
+        "мышью",
+        "клавиатурой",
+        "через интерфейс windows",
+        "desktop control",
+        "active window",
+        "open windows",
+        "using the mouse",
+        "computer use",
+    ]) || (has(&[
+        "открой",
+        "запусти",
+        "переключи",
+        "перемести",
+        "open ",
+        "launch ",
+        "switch to ",
+    ]) && has(&[
+        "приложен",
+        "блокнот",
+        "калькулятор",
+        "окно",
+        "paint",
+        "notepad",
+        "calculator",
+        "application",
+        "window ",
+    ])) {
+        &[
+            "app_list",
+            "app_open",
+            "app_inspect",
+            "local_observation",
+            "app_control",
+            "app_snapshot",
+        ]
+    } else {
+        &[]
+    }
+}
+
 pub fn select_deterministic(
     projection: &ToolCatalogProjection,
     query: &str,
@@ -199,6 +269,7 @@ pub fn select_deterministic(
     } else {
         max_tools
     };
+    let desktop = desktop_tools(query);
     let query_tokens = expand_query_tokens(query);
     let mut ranked = projection
         .tools
@@ -212,7 +283,13 @@ pub fn select_deterministic(
                 .iter()
                 .filter(|token| haystack.contains(*token))
                 .count();
-            (score, tool.tool_id.clone())
+            // Rank only projected tools. An explicit desktop request can also
+            // mention many unrelated tools in prohibitions.
+            let priority = usize::from(desktop.contains(&tool.tool_id.as_str()));
+            (
+                score + priority * (query_tokens.len() + 1),
+                tool.tool_id.clone(),
+            )
         })
         .collect::<Vec<_>>();
     ranked.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
@@ -752,6 +829,23 @@ mod tests {
             compatible_core: ">=0.1".into(),
             protocol_version: "1".into(),
         }
+    }
+
+    #[test]
+    fn desktop_search_prioritizes_only_authorized_tools() {
+        let projection = build_projection(
+            &[
+                manifest("git_status", "git script shell"),
+                manifest("local_observation", "observe"),
+                manifest("app_open", "launch"),
+            ],
+            "p",
+            "g",
+        )
+        .unwrap();
+        let selected =
+            select_deterministic(&projection, "Открой Блокнот без git script shell", 2).unwrap();
+        assert_eq!(selected.selected_ids, ["app_open", "local_observation"]);
     }
 
     #[test]

@@ -29,8 +29,22 @@ use evohime_service_contract::{
 /// Boxed `Send` future returned by [`ServiceTransport`].
 pub type ServiceFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
+/// Created only after Core has recorded a policy-authorized action.
+pub struct ApprovedWindowAction {
+    id: String,
+    target: Value,
+    input: Value,
+    cancellation: tokio_util::sync::CancellationToken,
+    created: std::time::Instant,
+}
+
 /// Transport abstraction between `evohime-core` and an isolated service module.
 pub trait ServiceTransport: Send + Sync {
+    /// Generic and linked transports cannot authorize foreground input.
+    fn control(&self, _: ApprovedWindowAction) -> ServiceFuture<'_, Result<Value, String>> {
+        Box::pin(async { Err("desktop_transport_unavailable".into()) })
+    }
+
     /// Sends one [`ServiceRequest`] to the target module and awaits its
     /// [`ServiceResponse`].
     fn send(
@@ -196,7 +210,7 @@ impl StdioProcessTransport {
             &mut guard,
             keep,
             action,
-            || self.spawn_authenticated_child().map(ServiceChild),
+            || self.spawn_authenticated_child(),
             |child| exchange_frame(&mut child.0, &frame),
         )
     }
@@ -212,7 +226,7 @@ impl StdioProcessTransport {
     /// `Authenticate` handshake before the child becomes usable. On any
     /// handshake failure the child is killed so the next request starts from a
     /// clean state.
-    fn spawn_authenticated_child(&self) -> Result<Child, ServiceContractError> {
+    fn spawn_authenticated_child(&self) -> Result<ServiceChild, ServiceContractError> {
         let session_secret = generate_session_secret().map_err(|err| {
             ServiceContractError::unavailable(format!(
                 "failed to generate service session secret: {}",
@@ -240,7 +254,7 @@ impl StdioProcessTransport {
             let _ = child.wait();
             return Err(err);
         }
-        Ok(child)
+        Ok(ServiceChild(child, session_secret))
     }
 }
 
@@ -308,7 +322,7 @@ fn read_response_frame(stdout: &mut impl Read) -> Result<ServiceResponse, Servic
 
 // The last shared slot owner reaps the child. A transient spawn_blocking
 // clone must never invalidate another request's live UIA observation.
-struct ServiceChild(Child);
+struct ServiceChild(Child, String);
 
 impl Drop for ServiceChild {
     fn drop(&mut self) {
@@ -361,7 +375,59 @@ fn exchange_frame(
     read_response_frame(stdout)
 }
 
+impl StdioProcessTransport {
+    fn dispatch_window_action(&self, action: ApprovedWindowAction) -> Result<Value, String> {
+        if self.executable.file_name().and_then(|n| n.to_str()) != Some("evohime-computer-use.exe")
+        {
+            return Err("desktop_wrong_service".to_owned());
+        }
+        let mut slot = self.process.lock().map_err(|_| "desktop_unavailable")?;
+        let child = slot.as_mut().ok_or("desktop_session_lost")?;
+        if action.cancellation.is_cancelled() || action.created.elapsed().as_secs() >= 5 {
+            return Err("desktop_action_expired".into());
+        }
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|_| "desktop_clock")?
+            .as_millis() as u64;
+        let body = serde_json::json!({"id":action.id, "time":now, "target":action.target, "input":action.input}).to_string();
+        let proof = compute_service_proof(&child.1, &format!("window-control-v1/{body}"));
+        let frame = encode_frame(&ServiceRequest::Invoke {
+            request_id: action.id.clone(),
+            capability: "computer_use.control_window".into(),
+            caller_session_id: Some(action.id.clone()),
+            payload: serde_json::json!({"body":body,"proof":proof}),
+        })
+        .map_err(|_| "desktop_invalid_action")?;
+        if action.cancellation.is_cancelled() {
+            return Err("desktop_cancelled".into());
+        }
+        match exchange_frame(&mut child.0, &frame) {
+            Ok(ServiceResponse::InvokeResult {
+                request_id,
+                payload,
+            }) if request_id == action.id => Ok(payload),
+            Ok(ServiceResponse::Error { error, .. }) => {
+                Err(format!("desktop_control: {}", error.message))
+            }
+            _ => {
+                *slot = None;
+                Err("desktop_unknown_effect_do_not_retry".into())
+            }
+        }
+    }
+}
+
 impl ServiceTransport for StdioProcessTransport {
+    fn control(&self, action: ApprovedWindowAction) -> ServiceFuture<'_, Result<Value, String>> {
+        let this = self.clone();
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || this.dispatch_window_action(action))
+                .await
+                .map_err(|_| "desktop_unknown_effect_do_not_retry".to_owned())?
+        })
+    }
+
     fn send(
         &self,
         request: ServiceRequest,
@@ -389,7 +455,7 @@ fn validate_desktop_routes(descriptor: &ServiceDescriptor) -> Result<(), Service
             | "computer_use.passive_events"
             | "computer_use.window_candidates"
             | "computer_use.observe_window" => "computer_use.read",
-            "computer_use.execute_toggle" => "computer_use.execute",
+            "computer_use.execute_toggle" | "computer_use.control_window" => "computer_use.execute",
             _ => continue,
         };
         let permissions = &cap.required_permissions;
@@ -473,6 +539,11 @@ fn summarize_app_window(sample: &Value, pid: u32) -> Result<Value, String> {
         "status": "bounded_sample",
         "complete_tree": false,
         "controls": nodes.len(),
+        "elements":nodes.iter().take(96).map(|node| {
+            let b=&node["physical_screen_bounds"];
+            serde_json::json!({"kind":node["control_type"].as_i64(),"enabled":node["enabled"].as_bool(),
+                "bounds":[b["left"].as_i64(),b["top"].as_i64(),b["right"].as_i64(),b["bottom"].as_i64()]})
+        }).collect::<Vec<_>>(),
         "buttons": count(50000),
         "checkboxes": count(50002),
         "edit_fields": count(50004),
@@ -483,6 +554,40 @@ fn summarize_app_window(sample: &Value, pid: u32) -> Result<Value, String> {
 }
 
 impl ModuleRegistry {
+    pub(crate) async fn control_window(
+        &self,
+        id: String,
+        target: Value,
+        input: Value,
+        cancellation: tokio_util::sync::CancellationToken,
+    ) -> Result<Value, String> {
+        let transport = {
+            let state = self.state.read().map_err(|_| "desktop_unavailable")?;
+            let module = state
+                .modules
+                .get("computer-use")
+                .ok_or("desktop_unavailable")?;
+            if !matches!(module.availability, ModuleAvailability::Ready)
+                || !module.descriptor.capabilities.iter().any(|c| {
+                    c.name == "computer_use.control_window"
+                        && c.required_permissions == ["computer_use.execute"]
+                })
+            {
+                return Err("desktop_control_unavailable".into());
+            }
+            Arc::clone(&module.transport)
+        };
+        transport
+            .control(ApprovedWindowAction {
+                id,
+                target,
+                input,
+                cancellation,
+                created: std::time::Instant::now(),
+            })
+            .await
+    }
+
     /// Reads a bounded UIA summary without exposing captions, labels or action tokens.
     pub async fn inspect_app(&self, pid: u32) -> Result<serde_json::Value, String> {
         let candidates = self

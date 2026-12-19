@@ -180,6 +180,7 @@ mod platform {
         let invalid = || ServiceContractError::invalid_input("invalid passive observation request");
         if payload["operation"] == "list" {
             let candidates = crate::windows_observation::window_candidates()?;
+            let active = unsafe { GetForegroundWindow() } as usize;
             let mut windows = Vec::new();
             for candidate in candidates["windows"].as_array().into_iter().flatten() {
                 let Some(pid) = candidate["pid"]
@@ -213,7 +214,12 @@ mod platform {
                     .as_object_mut()
                     .and_then(|o| o.remove("title"))
                     .unwrap_or(Value::Null);
-                windows.push(json!({"target":target,"app":app,"title":title}));
+                let foreground = target["hwnd"]
+                    .as_str()
+                    .and_then(|id| usize::from_str_radix(id, 16).ok())
+                    .is_some_and(|id| id != 0 && id == active);
+                windows
+                    .push(json!({"target":target,"app":app,"title":title,"foreground":foreground}));
             }
             return Ok(json!({"windows":windows,"truncated":candidates["truncated"]}));
         }

@@ -83,7 +83,7 @@ pub fn classify_call_risk(tool_name: &str, input: &Value) -> ToolRiskLevel {
         // — произвольную командную строку платформенной оболочки, поэтому их
         // влияние такое же широкое, как у `bash`.
         "bash" | "git_push" | "git_rebase" | "file_delete" | "eva_workspace_run_command"
-        | "run_script" | "shell" => ToolRiskLevel::High,
+        | "run_script" | "shell" | "app_control" | "app_snapshot" => ToolRiskLevel::High,
 
         // A hard reset discards uncommitted changes; soft and mixed only move
         // repository pointers/index state and retain the working tree.

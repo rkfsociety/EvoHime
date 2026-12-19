@@ -2222,3 +2222,61 @@ fn app_inspection_requires_an_attached_reader_and_valid_pid() {
         assert_eq!(result.structured["pid"], 42);
     });
 }
+
+#[test]
+fn desktop_actions_respect_allow_ask_deny_and_never_run_for_children() {
+    run_async_test_with_large_stack(async {
+        use evohime_permissions::PermissionMode;
+        let registry =
+            ToolRegistry::bootstrap().with_app_inspector(|_| async { Ok(serde_json::json!({})) });
+        let mut context = ToolContext {
+            workspace_root: PathBuf::new(),
+            task_id: Uuid::new_v4(),
+            session_id: None,
+            progress_tx: None,
+            eva_workspace_root: None,
+            self_development_profile: None,
+            agent_depth: 0,
+            self_development_test_gate: Default::default(),
+        };
+        for name in ["app_control", "app_snapshot"] {
+            let mut data = serde_json::json!({"pid":42,"app":"Editor","window_id":"sample"});
+            if name == "app_control" {
+                data["operation"] = serde_json::json!("activate");
+            }
+            context.agent_depth = 0;
+            for mode in [
+                PermissionMode::Deny,
+                PermissionMode::Ask,
+                PermissionMode::Allow,
+            ] {
+                registry
+                    .permissions()
+                    .set_mode(Permission::ShellExecute, mode)
+                    .await;
+                let decision = registry
+                    .preflight(&context, name, &data)
+                    .await
+                    .expect("valid desktop request");
+                assert!(matches!(
+                    (mode, decision),
+                    (PermissionMode::Deny, ToolPreflightDecision::Denied(_))
+                        | (
+                            PermissionMode::Ask,
+                            ToolPreflightDecision::ApprovalRequired { .. }
+                        )
+                        | (PermissionMode::Allow, ToolPreflightDecision::Allowed { .. })
+                ));
+            }
+            assert!(registry
+                .preflight(&context, name, &serde_json::json!({}))
+                .await
+                .is_err());
+            context.agent_depth = 1;
+            assert!(matches!(
+                registry.preflight(&context, name, &data).await,
+                Ok(ToolPreflightDecision::Denied(_))
+            ));
+        }
+    });
+}

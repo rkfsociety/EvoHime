@@ -495,6 +495,20 @@ pub fn builtin_input_schema(tool_id: &str) -> Value {
             serde_json::json!({"app":string("Application name or alias from the local catalog")}),
             &["app"],
         ),
+        "app_snapshot" => object(
+            serde_json::json!({"app":string("Exact process name"),"pid":integer(),"window_id":string("Fresh window identifier")}),
+            &["app", "pid", "window_id"],
+        ),
+        "app_control" => object(
+            serde_json::json!({
+                "app":string("Exact app name"),"pid":integer(),"window_id":string("Fresh window identifier"),
+                "operation":{"type":"string","enum":["activate","left","right","click","drag","type","enter"]},
+                "x":{"type":"integer","minimum":0},"y":{"type":"integer","minimum":0},
+                "end_x":{"type":"integer","minimum":0},"end_y":{"type":"integer","minimum":0},
+                "text":{"type":"string","minLength":1,"maxLength":256}
+            }),
+            &["app", "pid", "window_id", "operation"],
+        ),
         "app_inspect" => object(serde_json::json!({"pid":integer()}), &["pid"]),
         "app_list" => object(
             serde_json::json!({"query":string("Optional substring filter"),"limit":integer()}),

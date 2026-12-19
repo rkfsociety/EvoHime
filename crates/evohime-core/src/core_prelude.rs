@@ -613,6 +613,10 @@ pub(crate) fn catalog_preflight_input(tool_name: &str) -> serde_json::Value {
             "query": "EvoHime",
             "path": "."
         }),
+        "app_control" => {
+            serde_json::json!({"pid":1,"app":"catalog","window_id":"probe","operation":"activate"})
+        }
+        "app_snapshot" => serde_json::json!({"pid":1,"app":"catalog","window_id":"probe"}),
         TOOL_WRITE => serde_json::json!({
             "path": ".evohime-catalog-probe",
             "content": ""

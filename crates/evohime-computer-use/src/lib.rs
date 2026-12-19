@@ -12,6 +12,7 @@ pub mod mobile_device_automation_runtime;
 pub mod native_computer_use_runtime;
 mod passive_events;
 mod toggle_contract;
+mod window_control;
 mod window_target;
 mod windows_observation;
 mod windows_uia;
@@ -74,6 +75,16 @@ impl ServiceHandler for ComputerUseService {
                         .to_owned(),
                     input_schema: window_target::observation_schema(),
                     required_permissions: vec!["computer_use.read".to_owned()],
+                    supports_streaming: false,
+                },
+                ServiceCapabilityDescriptor {
+                    name: "computer_use.control_window".to_owned(),
+                    description:
+                        "One signed foreground window action with independent target validation"
+                            .into(),
+                    input_schema: serde_json::json!({"type":"object","additionalProperties":false,
+                        "required":["body","proof"],"properties":{"body":{"type":"string"},"proof":{"type":"string"}}}),
+                    required_permissions: vec!["computer_use.execute".into()],
                     supports_streaming: false,
                 },
                 ServiceCapabilityDescriptor {
@@ -140,6 +151,7 @@ impl ServiceHandler for ComputerUseService {
                 };
                 windows_uia::observe(&target, session)
             }
+            "computer_use.control_window" => window_control::invoke(payload, caller_session_id),
             "computer_use.execute_toggle" => {
                 let request = toggle_contract::ToggleRequest::parse(payload)?;
                 toggle_contract::authorize(&request, caller_session_id)?;

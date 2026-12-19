@@ -328,6 +328,7 @@ impl ToolAgent {
         name: &str,
         input: serde_json::Value,
         cancellation: CancellationToken,
+        pending_image: &mut Option<evohime_model_gateway::providers::ChatImage>,
     ) -> Result<evohime_tool_runtime::ToolResult, evohime_tool_runtime::ToolError> {
         let preflight = match self.tools.preflight(context, name, &input).await {
             Ok(preflight) => preflight,
@@ -490,9 +491,24 @@ impl ToolAgent {
                     };
                     self.record_benchmark_tool_call(context, request).await?;
                 }
-                let result = self
-                    .execute_tool_effect(context, name, input, cancellation)
-                    .await;
+                let result = if matches!(name, "app_control" | "app_snapshot") {
+                    let id = request
+                        .as_ref()
+                        .map(|r| r.action_id)
+                        .unwrap_or_else(Uuid::nil);
+                    self.execute_tool_after_approval(
+                        context,
+                        name,
+                        id,
+                        pending_image,
+                        input,
+                        cancellation,
+                    )
+                    .await
+                } else {
+                    self.execute_tool_effect(context, name, input, cancellation)
+                        .await
+                };
                 if let Some(request) = request {
                     if matches!(
                         &result,
@@ -721,9 +737,50 @@ impl ToolAgent {
         &self,
         context: &ToolContext,
         name: &str,
+        action_id: Uuid,
+        pending_image: &mut Option<evohime_model_gateway::providers::ChatImage>,
         input: serde_json::Value,
         cancellation: CancellationToken,
     ) -> Result<evohime_tool_runtime::ToolResult, evohime_tool_runtime::ToolError> {
+        if matches!(name, "app_control" | "app_snapshot") {
+            use evohime_tool_runtime::{ToolError, ToolResult};
+            if action_id.is_nil() || context.agent_depth != 0 || cancellation.is_cancelled() {
+                return Err(ToolError::Execution("desktop_approval_required".into()));
+            }
+            let registry = self
+                .module_registry
+                .as_ref()
+                .ok_or_else(|| ToolError::Execution("desktop_unavailable".into()))?;
+            let target = crate::activity_observation::approved_target(registry, &input)
+                .await
+                .map_err(ToolError::Execution)?;
+            if name == "app_snapshot" {
+                let image = crate::window_snapshot::capture(target.clone())
+                    .await
+                    .map_err(ToolError::Execution)?;
+                if cancellation.is_cancelled()
+                    || crate::activity_observation::approved_target(registry, &input)
+                        .await
+                        .map_err(ToolError::Execution)?
+                        != target
+                {
+                    return Err(ToolError::Execution("desktop_target_changed".into()));
+                }
+                *pending_image = Some(image);
+                return Ok(ToolResult {
+                    output: "Window image prepared for next model request".into(),
+                    structured: serde_json::json!({"status":"prepared","pid":input["pid"]}),
+                });
+            }
+            let structured = registry
+                .control_window(action_id.to_string(), target, input, cancellation)
+                .await
+                .map_err(ToolError::Execution)?;
+            return Ok(ToolResult {
+                output: structured.to_string(),
+                structured,
+            });
+        }
         if name == evohime_tool_runtime::local_observation::NAME {
             return self
                 .execute_local_observation_tool(context, input, cancellation)
