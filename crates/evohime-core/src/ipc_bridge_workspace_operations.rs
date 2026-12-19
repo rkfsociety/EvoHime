@@ -68,6 +68,14 @@ impl IpcBridge {
             active_tools: bounded_count(diagnostics.active),
             available_tools: bounded_count(diagnostics.available),
             degraded_tools: bounded_count(diagnostics.degraded),
+            degraded_tool_names: diagnostics
+                .tools
+                .iter()
+                .filter(|tool| {
+                    tool.status == evohime_tool_runtime::ToolAvailabilityStatus::Degraded
+                })
+                .map(|tool| tool.tool_id.clone())
+                .collect(),
             unavailable_tools: diagnostics.unavailable,
             retired_tools: bounded_count(diagnostics.retired),
             missing_dependencies: diagnostics.missing_dependencies,

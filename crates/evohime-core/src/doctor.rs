@@ -187,6 +187,8 @@ pub struct ToolsProbe {
     pub available_tools: u32,
     /// Active tools that work with a documented limitation.
     pub degraded_tools: u32,
+    /// Canonical identifiers of active tools with limited availability.
+    pub degraded_tool_names: Vec<String>,
     /// Names of active tools that cannot run in the current environment.
     pub unavailable_tools: Vec<String>,
     /// Number of retired ids kept only for legacy refusal.
@@ -712,6 +714,9 @@ fn validate_snapshot(snapshot: &DoctorSnapshot) -> Result<(), DoctorError> {
     if snapshot.scheduler.stale_threshold_ms == 0 {
         return Err(DoctorError::InvalidProbe("scheduler stale threshold"));
     }
+    for name in &snapshot.tools.degraded_tool_names {
+        validate_text("tools.degraded_tool_names[]", name, MAX_TEXT_CHARS)?;
+    }
     for name in &snapshot.tools.unavailable_tools {
         validate_text("tools.unavailable_tools[]", name, MAX_TEXT_CHARS)?;
     }
@@ -801,6 +806,7 @@ mod tests {
                 active_tools: 32,
                 available_tools: 32,
                 degraded_tools: 0,
+                degraded_tool_names: Vec::new(),
                 unavailable_tools: Vec::new(),
                 retired_tools: 0,
                 missing_dependencies: Vec::new(),

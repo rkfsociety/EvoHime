@@ -1530,6 +1530,7 @@ mod ui_truthfulness {
                 active_tools: 12,
                 available_tools: 12,
                 degraded_tools: 0,
+                degraded_tool_names: Vec::new(),
                 unavailable_tools: Vec::new(),
                 retired_tools: 0,
                 missing_dependencies: Vec::new(),

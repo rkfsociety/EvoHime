@@ -33,6 +33,8 @@ pub struct HealthResult {
     pub safe_summary: String,
     pub remediation_hint: Option<String>,
     pub duration_ms: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub details: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -69,6 +71,34 @@ pub fn validate_id(value: &str) -> Result<(), &'static str> {
         return Err("id_contains_control");
     }
     Ok(())
+}
+
+/// Formats bounded registry identifiers for a support snapshot without paths or tool payloads.
+pub(crate) fn tool_availability_details(tools: &crate::doctor::ToolsProbe) -> String {
+    fn names(values: &[String]) -> String {
+        values
+            .iter()
+            .filter(|name| {
+                !name.is_empty()
+                    && name.len() <= 64
+                    && !["secret", "token", "password", "bearer", "sk-"]
+                        .iter()
+                        .any(|marker| name.to_ascii_lowercase().contains(marker))
+                    && name
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+            })
+            .take(8)
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+    format!(
+        "degraded=[{}]; unavailable=[{}]; missing_programs=[{}]",
+        names(&tools.degraded_tool_names),
+        names(&tools.unavailable_tools),
+        names(&tools.missing_dependencies)
+    )
 }
 
 pub fn build_snapshot(
@@ -119,6 +149,15 @@ pub fn build_snapshot(
                         .and_then(|v| v.as_str())
                         .map(|v| bounded(v, 256)),
                     duration_ms,
+                    details: if check.get("id").and_then(serde_json::Value::as_str) == Some("tools")
+                    {
+                        check
+                            .get("details")
+                            .and_then(serde_json::Value::as_str)
+                            .map(|value| bounded(value, 1024))
+                    } else {
+                        None
+                    },
                 })
                 .collect::<Vec<_>>()
         })
@@ -231,6 +270,39 @@ mod tests {
         assert!(text.contains("PASS"));
         assert!(!text.contains("secret"));
         assert!(text.contains("\"raw_payloads_included\":false"));
+    }
+
+    #[test]
+    fn tool_details_include_only_bounded_registry_identifiers() {
+        let tools = crate::doctor::ToolsProbe {
+            degraded_tool_names: vec!["shell".into(), "private/path".into()],
+            unavailable_tools: vec!["archive_read".into()],
+            missing_dependencies: vec!["zip".into()],
+            ..Default::default()
+        };
+        let details = tool_availability_details(&tools);
+        assert!(details.contains("degraded=[shell]"));
+        assert!(details.contains("unavailable=[archive_read]"));
+        assert!(details.contains("missing_programs=[zip]"));
+        assert!(!details.contains("private"));
+
+        let report = serde_json::json!({"checks": [
+            {"id": "tools", "status": "WARN", "details": details},
+            {"id": "storage", "status": "OK", "details": "private"}
+        ]});
+        let bytes = build_snapshot(
+            &serde_json::to_vec(&report).unwrap(),
+            String::new(),
+            String::new(),
+            String::new(),
+            0,
+            0,
+            0,
+        )
+        .unwrap();
+        let snapshot: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(snapshot["health"][0]["details"], details);
+        assert!(snapshot["health"][1].get("details").is_none());
     }
 
     #[test]

@@ -6591,16 +6591,9 @@ impl ToolAgent {
                         hive_world,
                     )
                     .await;
-                    if defer_completion_event {
-                        return Err(AgentRunError::Internal(message));
-                    }
-                    let _ = events
-                        .send(CoreEvent::TaskFailed {
-                            task_id: task_id.clone(),
-                            error: message.clone(),
-                        })
-                        .await;
-                    return Ok(message);
+                    // The coordinator records the terminal failure and closes the
+                    // journal. Returning Ok here incorrectly marked the run successful.
+                    return Err(AgentRunError::Internal(message));
                 }
             }
             for guidance in deferred_guidance {
@@ -6628,16 +6621,7 @@ impl ToolAgent {
             hive_world,
         )
         .await;
-        if defer_completion_event {
-            return Err(AgentRunError::Internal(message));
-        }
-        let _ = events
-            .send(CoreEvent::TaskFailed {
-                task_id,
-                error: message.clone(),
-            })
-            .await;
-        Ok(message)
+        Err(AgentRunError::Internal(message))
     }
 }
 
@@ -8701,6 +8685,49 @@ mod tests {
             .expect("test thread starts")
             .join()
             .expect("test thread completes");
+    }
+
+    #[test]
+    fn repeated_tool_failures_return_failure_to_the_coordinator() {
+        std::thread::Builder::new()
+            .stack_size(32 * 1024 * 1024)
+            .spawn(|| {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .expect("test runtime")
+                    .block_on(async {
+                        use evohime_model_gateway::{
+                            providers::mock::MockProvider, ChatResult, ModelGateway, NativeToolCall,
+                        };
+                        let workspace = tempfile::tempdir().expect("workspace");
+                        let calls = (0..5).map(|index| ChatResult {
+                            tool_calls: vec![NativeToolCall {
+                                id: format!("read-{index}"),
+                                name: "read".into(),
+                                arguments: serde_json::json!({"path": format!("missing-{index}.txt")}).to_string(),
+                            }],
+                            ..ChatResult::default()
+                        }).collect();
+                        let provider = MockProvider::with_tool_call_sequence("mock", calls);
+                        let permissions = PermissionEngine::new();
+                        permissions.set_all_modes(PermissionMode::Allow).await;
+                        let agent = ToolAgent::new(
+                            Arc::new(ModelGateway::from_provider(Arc::new(provider))),
+                            Arc::new(ToolRegistry::bootstrap_with_permissions(permissions)),
+                        );
+                        let (tx, mut rx) = tokio::sync::mpsc::channel(512);
+                        let events = crate::EventSink::new(tx);
+                        let result = agent.run_once("missing-files", "Прочитай отсутствующие файлы", workspace.path(), &events).await;
+                        assert!(matches!(result, Err(crate::AgentRunError::Internal(ref message)) if message.contains("tool_repeated_failures")));
+                        while let Ok(event) = rx.try_recv() {
+                            assert!(!matches!(event, crate::CoreEvent::TaskCompleted { .. }));
+                        }
+                    });
+            })
+            .expect("test thread")
+            .join()
+            .expect("test completes");
     }
 
     async fn missing_write_precondition_uses_the_hash_from_a_successful_read_inner() {
