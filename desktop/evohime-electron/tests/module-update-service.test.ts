@@ -51,26 +51,14 @@ describe('ModuleUpdateService', () => {
 
     await service.prepareComponents(['listener-runtime'])
 
-    const expectedPath = process.platform === 'win32'
-      ? '"C:\\Program Files\\EvoHime\\evohime-updater.exe"'
-      : 'C:\\Program Files\\EvoHime\\evohime-updater.exe'
-    const expectedInstall = process.platform === 'win32'
-      ? '"C:\\Program Files\\EvoHime"'
-      : 'C:\\Program Files\\EvoHime'
-    const expectedRelaunch = process.platform === 'win32'
-      ? '"C:\\Program Files\\EvoHime\\EvoHime.exe"'
-      : 'C:\\Program Files\\EvoHime\\EvoHime.exe'
-    const expectedHealth = process.platform === 'win32'
-      ? '"C:\\data\\EvoHime\\update-state\\health.json"'
-      : 'C:\\data\\EvoHime\\update-state\\health.json'
     expect(spawnMock).toHaveBeenCalledWith(
-      expectedPath,
-      ['--apply', '--install-dir', expectedInstall, '--wait-pid', String(process.pid), '--relaunch', expectedRelaunch, '--health-file', expectedHealth],
+      'C:\\Program Files\\EvoHime\\evohime-updater.exe',
+      ['--apply', '--install-dir', 'C:\\Program Files\\EvoHime', '--wait-pid', String(process.pid), '--relaunch', 'C:\\Program Files\\EvoHime\\EvoHime.exe', '--health-file', 'C:\\data\\EvoHime\\update-state\\health.json'],
       expect.objectContaining({
         detached: true,
         windowsHide: true,
-        shell: process.platform === 'win32',
-        stdio: 'ignore'
+        shell: false,
+        stdio: ['ignore', 'ignore', 'pipe']
       })
     )
     expect(quitForApply).toBe(false)
@@ -127,6 +115,29 @@ describe('ModuleUpdateService', () => {
 
     expect(service.status.phase).toBe('failed')
     expect(service.status.error).toContain('без диагностического статуса')
+  })
+
+  it('reports redacted worker stderr when no structured status is available', async () => {
+    let close: ((code: number | null, signal: NodeJS.Signals | null) => void) | undefined
+    let stderr: ((chunk: string) => void) | undefined
+    spawnMock.mockImplementationOnce(() => ({
+      stderr: { on: (_event: string, listener: (chunk: string) => void) => { stderr = listener } },
+      once: vi.fn((event: string, listener: (code: number | null, signal: NodeJS.Signals | null) => void) => {
+        if (event === 'close') close = listener
+      }),
+      unref: vi.fn()
+    }))
+    const service = new ModuleUpdateService({
+      dataDirectory: 'C:\\missing-update-state', branch: 'main', enabled: true,
+      updaterPath: 'C:\\EvoHime\\evohime-updater.exe', installDirectory: 'C:\\EvoHime',
+      emit: () => {}, intervalMs: 60_000
+    })
+    await service.prepareComponents(['shell-host'])
+    stderr?.('updater: failed to open C:\\Users\\roman\\missing.exe')
+    close?.(1, null)
+    expect(service.status.error).toContain('[PATH]')
+    expect(service.status.error).not.toContain('roman')
+    service.stop()
   })
 
   it('accepts a successful updater self-replacement handoff', async () => {
@@ -229,9 +240,9 @@ describe('ModuleUpdateService', () => {
       expect(quitForApply).toBe(false)
       expect(spawnMock).toHaveBeenCalledTimes(2)
       const applyCall = spawnMock.mock.calls[1] as unknown as [string, readonly string[]] | undefined
-      const expectedInstall = process.platform === 'win32' ? `"${install}"` : install
-      const expectedRelaunch = process.platform === 'win32' ? `"${join(install, 'EvoHime.exe')}"` : join(install, 'EvoHime.exe')
-      const expectedHealth = process.platform === 'win32' ? `"${join(root, 'update-state', 'health.json')}"` : join(root, 'update-state', 'health.json')
+      const expectedInstall = install
+      const expectedRelaunch = join(install, 'EvoHime.exe')
+      const expectedHealth = join(root, 'update-state', 'health.json')
       expect(applyCall?.[1]).toEqual([
         '--apply',
         '--install-dir',

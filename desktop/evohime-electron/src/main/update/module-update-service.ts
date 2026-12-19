@@ -4,6 +4,7 @@ import { join, win32 } from 'node:path'
 
 import { disabledUpdateStatus, initialUpdateSteps, type UpdateStatus } from '@shared/update'
 import { parsePercent } from '@shared/updater'
+import { redactError, redactText } from '../diagnostics/redact'
 import { readInstalledModules } from './installed-modules'
 
 export interface ModuleUpdaterStatus {
@@ -362,24 +363,26 @@ export class ModuleUpdateService {
     let resolveCompletion: (succeeded: boolean) => void = () => {}
     const completion = new Promise<boolean>((resolve) => { resolveCompletion = resolve })
     try {
-      const useWindowsShell = process.platform === 'win32'
-      const child = spawn(
-        useWindowsShell ? quoteShellArgument(this.options.updaterPath) : this.options.updaterPath,
-        useWindowsShell
-          ? args.map((argument, index) => index === 2 || index === 6 || index === 8 ? quoteShellArgument(argument) : argument)
-          : args,
-        { detached: true, stdio: 'ignore', windowsHide: true, shell: useWindowsShell }
-      )
-      child.once('error', () => {
+      const child = spawn(this.options.updaterPath, args, {
+        detached: true, stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true, shell: false
+      })
+      let diagnostic = ''
+      let spawnFailed = false
+      child.stderr?.on('data', (chunk: Buffer | string) => {
+        diagnostic = (diagnostic + chunk.toString()).slice(0, 2_000)
+      })
+      child.once('error', (error) => {
+        spawnFailed = true
         if (mode === '--stage') {
           this.refresh()
           resolveCompletion(false)
           return
         }
-        this.patchLocal({ phase: 'failed', message: 'Не удалось запустить updater worker.', error: 'Updater worker недоступен.' })
+        this.patchLocal({ phase: 'failed', message: 'Не удалось запустить updater worker.', error: redactError(error) })
         resolveCompletion(false)
       })
       child.once('close', (code: number | null, signal: NodeJS.Signals | null) => {
+        if (spawnFailed) return
         const workerStatus = this.refresh()
         if (mode === '--stage') {
           resolveCompletion(code === 0)
@@ -412,7 +415,7 @@ export class ModuleUpdateService {
         this.patchLocal({
           phase: 'failed',
           message: `Не удалось ${action} модульные обновления.`,
-          error: code === 0
+          error: diagnostic.trim() ? redactText(diagnostic.trim()) : code === 0
             ? `updater: worker завершился ${reason}.`
             : `updater: worker завершился с ${reason} без диагностического статуса.`
         })
@@ -512,10 +515,6 @@ export class ModuleUpdateService {
     }
     return parsed
   }
-}
-
-function quoteShellArgument(value: string): string {
-  return `"${value.replace(/"/g, '\\"')}"`
 }
 
 function asNonNegativeNumber(value: unknown): number | null {

@@ -2,7 +2,7 @@ import { parseWindowTheme } from '@shared/window-theme'
 import { app, BrowserWindow, ipcMain, Menu, nativeImage, screen, Tray } from 'electron'
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { release } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import { spawn } from 'node:child_process'
 
 import type { ShellLog } from './diagnostics/logger'
@@ -12,6 +12,7 @@ import { loadUpdateConfig } from './update/config'
 import { ModuleUpdateService, shouldApplyBootstrap } from './update/module-update-service'
 import { updaterUiStatus, type UpdaterUiStatus } from '@shared/updater'
 import { clearUpdaterStart, recordUpdaterStart } from './update/crash-loop'
+import { updaterInstallDirectory } from './updater-instance'
 
 const STATUS_CHANNEL = 'updater.status'
 const CHECK_INTERVAL_MS = 350
@@ -25,7 +26,7 @@ export interface UpdaterWindowOptions extends HardeningOptions {
 export async function runUpdaterApplication(options: UpdaterWindowOptions): Promise<void> {
   await app.whenReady()
   hardenSession(options)
-  const installDirectory = installDirectoryFromArgs()
+  const installDirectory = updaterInstallDirectory(process.argv, app.getPath('exe'))
   const config = loadUpdateConfig({
     dataDirectory: dataDirectory(),
     executablePath: join(installDirectory, 'EvoHime.exe'),
@@ -352,12 +353,4 @@ export async function runUpdaterApplication(options: UpdaterWindowOptions): Prom
     })
   })
   app.on('window-all-closed', () => app.quit())
-}
-
-function installDirectoryFromArgs(): string {
-  const value = process.argv
-    .slice(2)
-    .flatMap((argument, index, argumentsList) => argument === '--install-dir' ? [argumentsList[index + 1] ?? ''] : [])
-    .find((argument) => argument.trim().length > 0)
-  return resolve(value ?? app.getPath('exe').replace(/[\\/][^\\/]+$/, ''))
 }

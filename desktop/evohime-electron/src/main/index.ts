@@ -830,7 +830,7 @@ function launchStandaloneUpdaterForApply(installDirectory: string): boolean {
   if (!existsSync(updaterExecutable)) return false
   try {
     log('info', 'shell.launch_standalone_updater', { updaterExecutable, installDirectory })
-    const child = spawn(updaterExecutable, ['--install-dir', installDirectory], {
+    const child = spawn(updaterExecutable, ['--evohime-updater', '--install-dir', installDirectory], {
       cwd: installDirectory,
       detached: true,
       stdio: 'ignore',
