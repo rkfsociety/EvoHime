@@ -34,8 +34,11 @@ pub(crate) fn apply(transaction: &Transaction<'_>, current: u32) -> rusqlite::Re
            SELECT task_id, 'run.recovery.abandoned',
              CAST('{\"outcome\":\"unknown\",\"automatic_retry\":false}' AS BLOB)
            FROM retired_agent_runs;
-         UPDATE agent_run_effects SET state = 'abandoned_unknown'
-           WHERE effect_id IN (SELECT effect_id FROM retired_agent_runs);
+         UPDATE agent_run_effects
+            SET state = 'abandoned_unknown',
+                completed_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+          WHERE state = 'unknown'
+            AND effect_id IN (SELECT effect_id FROM retired_agent_runs);
          DROP TABLE retired_agent_runs;
          PRAGMA user_version = 188;",
     )
@@ -51,7 +54,8 @@ mod tests {
         let mut connection = Connection::open_in_memory()?;
         connection.execute_batch(
             "CREATE TABLE agent_run_effects (
-               run_id TEXT, effect_id TEXT, task_id TEXT, kind TEXT, state TEXT);
+               effect_id TEXT PRIMARY KEY, run_id TEXT, task_id TEXT, kind TEXT,
+               state TEXT, completed_at TEXT);
              CREATE TABLE agent_run_recovery (
                id INTEGER PRIMARY KEY, run_id TEXT, effect_id TEXT, state TEXT,
                idempotency_key TEXT, verifier TEXT, evidence_json BLOB, decision TEXT);
@@ -60,12 +64,12 @@ mod tests {
              CREATE TABLE run_effects (run_id TEXT, state TEXT);
              CREATE TABLE runs (id TEXT, work_item_id TEXT);
              CREATE TABLE events (task_id TEXT, event_type TEXT, payload BLOB);
-             INSERT INTO agent_run_effects VALUES
-               ('old', 'e1', 't1', 'agent_task', 'unknown'),
-               ('leased', 'e2', 't2', 'agent_task', 'unknown'),
-               ('active', 'e3', 't3', 'agent_task', 'executing'),
-               ('unverified', 'e4', 't4', 'agent_task', 'unknown'),
-               ('with-evidence', 'e5', 't5', 'agent_task', 'unknown');
+             INSERT INTO agent_run_effects(effect_id, run_id, task_id, kind, state) VALUES
+               ('e1', 'old', 't1', 'agent_task', 'unknown'),
+               ('e2', 'leased', 't2', 'agent_task', 'unknown'),
+               ('e3', 'active', 't3', 'agent_task', 'executing'),
+               ('e4', 'unverified', 't4', 'agent_task', 'unknown'),
+               ('e5', 'with-evidence', 't5', 'agent_task', 'unknown');
              INSERT INTO agent_run_recovery(run_id, effect_id, state) VALUES
                ('old', 'e1', 'BLOCKED'), ('leased', 'e2', 'BLOCKED'),
                ('unverified', 'e4', 'RECONCILING'), ('with-evidence', 'e5', 'BLOCKED');
@@ -97,6 +101,29 @@ mod tests {
             |row| row.get(0),
         )?;
         assert_eq!(audit, 1);
+        let completed_at: Option<String> = connection.query_row(
+            "SELECT completed_at FROM agent_run_effects WHERE effect_id = 'e1'",
+            [],
+            |row| row.get(0),
+        )?;
+        assert!(completed_at.is_some());
+        let untouched: i64 = connection.query_row(
+            "SELECT COUNT(*) FROM agent_run_effects
+             WHERE effect_id IN ('e2', 'e3', 'e4', 'e5')
+               AND state <> 'unknown'",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(untouched, 0);
+        let transaction = connection.transaction()?;
+        apply(&transaction, 188)?;
+        transaction.commit()?;
+        let audit_after_replay: i64 = connection.query_row(
+            "SELECT COUNT(*) FROM events WHERE event_type = 'run.recovery.abandoned'",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(audit_after_replay, 1);
         let database = crate::LocalDatabase {
             path: Default::default(),
             connection,
