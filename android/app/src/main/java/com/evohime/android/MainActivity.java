@@ -53,7 +53,7 @@ public final class MainActivity extends Activity {
     private static final int PANEL_RADIUS=16, CONTROL_RADIUS=14, ROW_RADIUS=12;
     private static final int TOUCH_SIZE=48, SPACE=8, SMALL_SPACE=4;
     private Button composerProvider,composerModel,composerEffort;
-    private ImageButton composerAccess;
+    private ImageButton composerAccess,chatExport;
     private final ChatWorkMode.Session accessMode=new ChatWorkMode.Session();
     private LinearLayout composerMenuHeader;
     private enum ComposerMenu { NONE, PROVIDER, MODEL, EFFORT, ACCESS }
@@ -175,7 +175,7 @@ public final class MainActivity extends Activity {
         }
         LinearLayout layout = new LinearLayout(this);
         layout.setOrientation(LinearLayout.VERTICAL);
-        int p = dp(12);
+        int p = dp(10);
         layout.setPadding(p,p,p,p);
         layout.setOnApplyWindowInsetsListener((v, insets) -> {
             android.graphics.Insets bars = android.os.Build.VERSION.SDK_INT >= 30 ? insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.ime()) : android.graphics.Insets.of(insets.getSystemWindowInsetLeft(), insets.getSystemWindowInsetTop(), insets.getSystemWindowInsetRight(), insets.getSystemWindowInsetBottom());
@@ -327,20 +327,20 @@ public final class MainActivity extends Activity {
         developer.setContentDescription("Открыть меню диагностики");
         LinearLayout.LayoutParams developerLp=new LinearLayout.LayoutParams(-1,-2);developerLp.topMargin=dp(24);settingsContent.addView(developer,developerLp);
         developer.setOnClickListener(v->showDeveloperMenu());
-        LinearLayout nav=new LinearLayout(this);mainNavigation=nav;nav.setGravity(android.view.Gravity.CENTER);nav.setPadding(dp(4),dp(4),dp(4),dp(4));nav.setBackground(gradient(new int[]{0xff141e2b,0xff101722},0xff273748,24));
+        LinearLayout nav=new LinearLayout(this);mainNavigation=nav;nav.setGravity(android.view.Gravity.CENTER);nav.setPadding(dp(4),dp(3),dp(4),dp(3));nav.setBackground(gradient(new int[]{0xff172d43,0xff0c1726},0x66527f9c,30));
         // Keep page IDs stable and preserve the central Eva destination.
         for(int i=0;i<5;i++)tabs.add(null);
         for(int index:MobileNavigation.order()){
-            TextView tab=label(MobileNavigation.label(index),10,0xffa9b9cd);
+            TextView tab=label(MobileNavigation.label(index),11,0xffb3c8dd);
             NavIcon icon=new NavIcon(index);
             int size=dp(22);icon.setBounds(0,0,size,size);
             tab.setCompoundDrawables(null,icon,null,null);tab.setCompoundDrawablePadding(dp(2));
-            tab.setGravity(android.view.Gravity.CENTER);tab.setPadding(dp(1),dp(3),dp(1),dp(3));tab.setMinHeight(dp(52));tab.setFocusable(true);
-            tab.setSingleLine(true);tab.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            tab.setGravity(android.view.Gravity.CENTER);tab.setPadding(dp(1),dp(3),dp(1),dp(3));tab.setMinHeight(dp(48));tab.setFocusable(true);
+            tab.setMaxLines(2);tab.setEllipsize(android.text.TextUtils.TruncateAt.END);
             tab.setContentDescription(MobileNavigation.label(index));tab.setOnClickListener(v->selectPage(index));tabs.set(index,tab);
             nav.addView(tab,new LinearLayout.LayoutParams(0,-2,1f));
         }
-        LinearLayout.LayoutParams navParams=new LinearLayout.LayoutParams(-1,-2); navParams.topMargin=dp(6); layout.addView(nav,navParams); selectPage(state==null?0:state.getInt("page",0)); setContentView(layout);
+        LinearLayout.LayoutParams navParams=new LinearLayout.LayoutParams(-1,-2); navParams.topMargin=dp(8); layout.addView(nav,navParams); selectPage(state==null?0:state.getInt("page",0)); setContentView(layout);
         String launchAction=getIntent()==null?null:getIntent().getAction();
         boolean regularLaunch=!AssistantPrompt.OPEN_HISTORY.equals(launchAction)&&!AssistantPrompt.OPEN_SETTINGS.equals(launchAction)&&!EvaTaskNotice.ACTION.equals(launchAction);
         String openChat=state==null?getPreferences(0).getString("last_open_chat",""):state.getString("open_chat","");
@@ -532,7 +532,7 @@ public final class MainActivity extends Activity {
         if(tabs.isEmpty()||tabs.get(0)==null)return;
         TextView eva=tabs.get(0);
         int color=!sendQueue.isEmpty()&&!sendQueue.isPaused()&&!githubReview?0xffb7aaff:0;
-        eva.setBackground(currentPage==0?(color==0?primaryNavigation(true):gradient(new int[]{0xff294c63,0xff303950},color,17)):null);
+        eva.setBackground(currentPage==0?(color==0?primaryNavigation(true):gradient(new int[]{0xff23496c,0xff18314c},color,24)):null);
         eva.setTextColor(color!=0?color:currentPage==0?0xffecf4ff:0xffa9b9cd);
         eva.setContentDescription(color!=0?"Ева, обрабатывает запрос":"Ева");
     }
@@ -547,11 +547,11 @@ public final class MainActivity extends Activity {
         @Override public void draw(android.graphics.Canvas c){
             c.save();c.translate(getBounds().left,getBounds().top);c.scale(getBounds().width()/24f,getBounds().height()/24f);
             android.graphics.Paint p=new android.graphics.Paint(3);p.setColor(selected?0xff64c8ff:0xffb7c9dc);p.setStyle(android.graphics.Paint.Style.STROKE);p.setStrokeWidth(1.7f);p.setStrokeCap(android.graphics.Paint.Cap.ROUND);
-            if(kind==0||kind==1){android.graphics.Path h=new android.graphics.Path();for(int i=0;i<6;i++){double a=Math.PI*i/3;float x=12+9*(float)Math.cos(a),y=12+9*(float)Math.sin(a);if(i==0)h.moveTo(x,y);else h.lineTo(x,y);}h.close();c.drawPath(h,p);c.drawCircle(12,12,kind==0?3:5,p);}
+            if(kind==1){android.graphics.Path h=new android.graphics.Path();for(int i=0;i<6;i++){double a=Math.PI*i/3;float x=12+9*(float)Math.cos(a),y=12+9*(float)Math.sin(a);if(i==0)h.moveTo(x,y);else h.lineTo(x,y);}h.close();c.drawPath(h,p);c.drawCircle(12,12,4,p);}
             else if(kind==2){c.drawCircle(12,7,3,p);c.drawArc(5,12,19,24,180,180,false,p);}
             else if(kind==3){for(int x=4;x<20;x+=9)for(int y=4;y<20;y+=9)c.drawRoundRect(x,y,x+7,y+7,1,1,p);}
             else if(kind==5){android.graphics.Path h=new android.graphics.Path();h.moveTo(3,19);h.lineTo(3,5);h.lineTo(10,5);h.lineTo(12,8);h.lineTo(21,8);h.lineTo(21,19);h.close();c.drawPath(h,p);}
-            else if(kind==6){c.drawRoundRect(3,4,21,17,4,4,p);c.drawLine(8,17,5,21,p);c.drawLine(5,21,5,15,p);for(int x=8;x<=16;x+=4)c.drawCircle(x,10.5f,.5f,p);}
+            else if(kind==0||kind==6){c.drawRoundRect(3,4,21,17,4,4,p);c.drawLine(8,17,5,21,p);c.drawLine(5,21,5,15,p);for(int x=8;x<=16;x+=4)c.drawCircle(x,10.5f,.5f,p);}
             else if(kind==7){c.drawOval(4,3,20,9,p);c.drawLine(4,6,4,18,p);c.drawLine(20,6,20,18,p);c.drawArc(4,15,20,21,0,180,false,p);c.drawArc(4,9,20,15,0,180,false,p);}
             else if(kind==8){c.drawRoundRect(6,6,18,18,2,2,p);c.drawRect(9,9,15,15,p);for(int x=8;x<=16;x+=4){c.drawLine(x,3,x,6,p);c.drawLine(x,18,x,21,p);c.drawLine(3,x,6,x,p);c.drawLine(18,x,21,x,p);}}
             else if(kind==9){c.drawArc(4,4,20,20,35,285,false,p);c.drawLine(20,3,20,10,p);c.drawLine(20,10,14,10,p);}
@@ -561,6 +561,7 @@ public final class MainActivity extends Activity {
             else if(kind==14){c.drawCircle(5,12,2,p);c.drawCircle(19,5,2,p);c.drawCircle(19,19,2,p);c.drawLine(7,11,17,6,p);c.drawLine(7,13,17,18,p);}
             else if(kind==15){c.drawRoundRect(3,8,21,20,2,2,p);c.drawRoundRect(8,3,16,8,1,1,p);c.drawLine(3,13,21,13,p);c.drawLine(10,13,14,13,p);}
             else if(kind==16){c.drawRoundRect(3,3,10,10,1,1,p);c.drawRoundRect(14,14,21,21,1,1,p);c.drawLine(10,6.5f,17.5f,6.5f,p);c.drawLine(17.5f,6.5f,17.5f,14,p);}
+            else if(kind==17){c.drawLine(12,3,12,15,p);c.drawLine(7,10,12,15,p);c.drawLine(12,15,17,10,p);c.drawRoundRect(4,17,20,21,2,2,p);}
             else if(kind==10){android.graphics.Path h=new android.graphics.Path();h.moveTo(2,12);h.lineTo(7,12);h.lineTo(10,5);h.lineTo(14,19);h.lineTo(17,12);h.lineTo(22,12);c.drawPath(h,p);}
             else {c.drawCircle(12,12,7,p);c.drawCircle(12,12,3,p);for(int i=0;i<8;i++){double a=i*Math.PI/4;c.drawLine(12+7*(float)Math.cos(a),12+7*(float)Math.sin(a),12+10*(float)Math.cos(a),12+10*(float)Math.sin(a),p);}}
             c.restore();
@@ -655,22 +656,22 @@ public final class MainActivity extends Activity {
         GradientDrawable d=new GradientDrawable(GradientDrawable.Orientation.TL_BR,colors);
         d.setCornerRadius(dp(radius));d.setStroke(dp(1),stroke);return d;
     }
-    private GradientDrawable glass(){return gradient(new int[]{0xff152332,0xff121826},0xff293a4c,PANEL_RADIUS);}
-    private GradientDrawable compactGlass(){return gradient(new int[]{0xff1b2a3a,0xff121826},0xff293a4c,ROW_RADIUS);}
-    private GradientDrawable accent(){return gradient(new int[]{0xff194b60,0xff22364e},0xff64c8ff,CONTROL_RADIUS);}
-    private GradientDrawable primaryNavigation(boolean selected){return selected?gradient(new int[]{0xff1b3d51,0xff172c40},0xff64c8ff,18):null;}
+    private GradientDrawable glass(){return gradient(new int[]{0xff1a2e43,0xff111c2c},0x70416e91,PANEL_RADIUS);}
+    private GradientDrawable compactGlass(){return gradient(new int[]{0xff1a324b,0xff101b2c},0x645783a5,ROW_RADIUS);}
+    private GradientDrawable accent(){return gradient(new int[]{0xff176c9d,0xff18426a,0xff12324f},0xff69d6ff,CONTROL_RADIUS);}
+    private GradientDrawable primaryNavigation(boolean selected){return selected?gradient(new int[]{0xff256c9f,0xff143d66,0xff112e4d},0xff6edaff,24):null;}
     private final class NavyBackground extends android.graphics.drawable.Drawable {
         private final android.graphics.Paint paint=new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
         private android.graphics.Shader upper,lower;
         @Override protected void onBoundsChange(android.graphics.Rect b){
             super.onBoundsChange(b);
             float w=b.width(),h=b.height();if(w<=0||h<=0)return;
-            upper=new android.graphics.RadialGradient(w*.93f,h*.12f,Math.max(w,h)*.57f,new int[]{0xff14263a,0x0014263a},null,android.graphics.Shader.TileMode.CLAMP);
-            lower=new android.graphics.RadialGradient(w*.12f,h*.89f,Math.max(w,h)*.53f,new int[]{0xff101b29,0x00101b29},null,android.graphics.Shader.TileMode.CLAMP);
+            upper=new android.graphics.RadialGradient(w*.93f,h*.12f,Math.max(w,h)*.57f,new int[]{0xff133358,0x00132642},null,android.graphics.Shader.TileMode.CLAMP);
+            lower=new android.graphics.RadialGradient(w*.12f,h*.89f,Math.max(w,h)*.53f,new int[]{0xff122a45,0x00101b29},null,android.graphics.Shader.TileMode.CLAMP);
         }
         @Override public void draw(android.graphics.Canvas c){
             android.graphics.Rect b=getBounds();if(b.isEmpty())return;
-            c.save();c.translate(b.left,b.top);paint.setStyle(android.graphics.Paint.Style.FILL);paint.setShader(null);paint.setColor(0xff0b0f17);c.drawRect(0,0,b.width(),b.height(),paint);
+            c.save();c.translate(b.left,b.top);paint.setStyle(android.graphics.Paint.Style.FILL);paint.setShader(null);paint.setColor(0xff080f1c);c.drawRect(0,0,b.width(),b.height(),paint);
             if(upper!=null&&lower!=null){paint.setShader(upper);c.drawRect(0,0,b.width(),b.height(),paint);paint.setShader(lower);c.drawRect(0,0,b.width(),b.height(),paint);}
             paint.setShader(null);c.restore();
         }
@@ -752,21 +753,40 @@ public final class MainActivity extends Activity {
         homeProjects=vertical();home.addView(homeProjects);
         homeRecent=vertical();homeRecent.setPadding(0,dp(12),0,0);home.addView(homeRecent);
         chatPane=vertical();chatPane.setFocusableInTouchMode(true);chatPane.setDescendantFocusability(android.view.ViewGroup.FOCUS_BEFORE_DESCENDANTS);chatPane.setVisibility(View.GONE);
-        page.addView(chatPane,new LinearLayout.LayoutParams(-1,-1));
-        LinearLayout chatHeader=new LinearLayout(this);chatHeader.setGravity(android.view.Gravity.CENTER_VERTICAL);chatHeader.setPadding(dp(4),dp(3),dp(4),dp(3));chatHeader.setBackground(compactGlass());
+        LinearLayout.LayoutParams chatParams=new LinearLayout.LayoutParams(-1,-1);chatParams.gravity=Gravity.CENTER_HORIZONTAL;
+        page.addView(chatPane,chatParams);
+        page.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->{
+            int available=page.getWidth()-page.getPaddingLeft()-page.getPaddingRight();
+            if(available<=0)return;
+            int width=Math.min(available,dp(ChatSurfacePresentation.MAX_CHAT_WIDTH_DP));
+            if(chatParams.width!=width){chatParams.width=width;chatPane.setLayoutParams(chatParams);}
+        });
+        LinearLayout chatHeader=new LinearLayout(this);chatHeader.setGravity(android.view.Gravity.CENTER_VERTICAL);chatHeader.setPadding(0,dp(2),0,dp(4));
         Button back=iconAction("‹","К проектам и чатам");chatHeader.addView(back,new LinearLayout.LayoutParams(dp(TOUCH_SIZE),dp(TOUCH_SIZE)));
-        LinearLayout titles=vertical();titles.setPadding(dp(SPACE),0,dp(SPACE),0);projectTitle=label("",12,0xffa9b9cd);
-        projectTitle.setSingleLine(true);projectTitle.setEllipsize(android.text.TextUtils.TruncateAt.END);titles.addView(projectTitle);
-        chatTitle=heading("",18);chatTitle.setMaxLines(1);chatTitle.setEllipsize(android.text.TextUtils.TruncateAt.END);titles.addView(chatTitle);chatHeader.addView(titles,new LinearLayout.LayoutParams(0,-2,1));
+        ImageView chatAvatar=new ImageView(this);chatAvatar.setImageResource(R.drawable.icon_foreground);
+        chatAvatar.setScaleType(ImageView.ScaleType.FIT_CENTER);chatAvatar.setPadding(dp(5),dp(5),dp(5),dp(5));
+        chatAvatar.setBackground(gradient(new int[]{0xff1b5279,0xff14283f},0xff5eb9e9,24));
+        chatAvatar.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        chatHeader.addView(chatAvatar,new LinearLayout.LayoutParams(dp(36),dp(36)));
+        LinearLayout titles=vertical();titles.setPadding(dp(SPACE),0,dp(SPACE),0);projectTitle=label("",12,0xffa9bfd8);
+        projectTitle.setSingleLine(true);projectTitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        chatTitle=heading("",18);chatTitle.setMaxLines(1);chatTitle.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        titles.addView(chatTitle);titles.addView(projectTitle);chatHeader.addView(titles,new LinearLayout.LayoutParams(0,-2,1));
+        chatExport=new ImageButton(this);chatExport.setImageDrawable(new NavIcon(17));
+        chatExport.setScaleType(ImageView.ScaleType.CENTER);chatExport.setPadding(0,0,0,0);
+        chatExport.setBackground(new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x24ffffff),
+            rounded(0x33263e58,0x405987aa,CONTROL_RADIUS),null));
+        chatExport.setContentDescription("Экспорт чата");chatExport.setTooltipText("Экспорт чата");
+        chatExport.setEnabled(false);chatExport.setAlpha(.45f);
+        chatHeader.addView(chatExport,new LinearLayout.LayoutParams(dp(TOUCH_SIZE),dp(TOUCH_SIZE)));
+        chatExport.setOnClickListener(v->beginChatExport());
         Button chatActions=iconAction("⋮","Действия чата");chatHeader.addView(chatActions,new LinearLayout.LayoutParams(dp(TOUCH_SIZE),dp(TOUCH_SIZE)));
         chatActions.setOnClickListener(v->{
             EvaPopupMenu menu=new EvaPopupMenu(chatActions);
             menu.getMenu().add(0,1,0,"Обновить историю").setEnabled(!chatBusy&&sendQueue.isEmpty());
-            menu.getMenu().add(0,2,1,"Экспорт чата").setEnabled(historyReady&&exportChatId.isEmpty());
             menu.getMenu().add(0,3,4,"Уведомления Евы");
             menu.setOnMenuItemClickListener(item->{
                 if(item.getItemId()==1){if(!chatBusy&&sendQueue.isEmpty())refreshChat();return true;}
-                if(item.getItemId()==2){beginChatExport();return true;}
                 if(item.getItemId()==3){requestTaskNotices(true);return true;}
                 return false;
             });
@@ -776,7 +796,7 @@ public final class MainActivity extends Activity {
         back.setOnClickListener(v->{if(openMenu!=ComposerMenu.NONE){closeComposerMenu();return;}showHome();});
         chatBody=new FrameLayout(this);
         chatPane.addView(chatBody,new LinearLayout.LayoutParams(-1,0,1));
-        messageScroll=new ScrollView(this);messageScroll.setFillViewport(true);messageScroll.setVerticalScrollBarEnabled(false);messages=vertical();messages.setPadding(dp(4),dp(8),dp(4),dp(12));messageScroll.addView(messages);
+        messageScroll=new ScrollView(this);messageScroll.setFillViewport(true);messageScroll.setVerticalScrollBarEnabled(false);messages=vertical();messages.setPadding(dp(2),dp(4),dp(2),dp(12));messageScroll.addView(messages);
         chatBody.addView(messageScroll,new FrameLayout.LayoutParams(-1,-1));
         jumpToLatest=iconAction("↓","К последнему сообщению");
         jumpToLatest.setBackground(new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x33ffffff),accent(),null));
@@ -788,7 +808,7 @@ public final class MainActivity extends Activity {
         messageScroll.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->refreshJumpToLatest());
         messages.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->refreshJumpToLatest());
         composerMenuPanel=vertical();composerMenuPanel.setPadding(dp(SPACE),dp(SMALL_SPACE),dp(SPACE),dp(SPACE));
-        composerMenuPanel.setBackground(gradient(new int[]{0xff1d2b40,0xff172236,0xff22243b},0x90657ca5,PANEL_RADIUS));
+        composerMenuPanel.setBackground(gradient(new int[]{0xff203b56,0xff132337,0xff111d2e},0x906da9d1,24));
         composerMenuPanel.setClipToOutline(true);
         composerMenuPanel.setElevation(dp(4));composerMenuPanel.setVisibility(View.GONE);
         composerMenuPanel.setClickable(true);composerMenuPanel.setFocusableInTouchMode(true);
@@ -803,23 +823,43 @@ public final class MainActivity extends Activity {
         queueActions.addView(retryQueue,new LinearLayout.LayoutParams(0,-2,1));
         cancelQueue=action("Отменить очередь");cancelQueue.setVisibility(View.GONE);
         queueActions.addView(cancelQueue,new LinearLayout.LayoutParams(0,-2,1));cancelQueue.setOnClickListener(v->confirmCancelQueue());chatPane.addView(queueStatusRow);
-        LinearLayout composerPanel=vertical();composerPanel.setPadding(dp(SPACE),dp(6),dp(SPACE),dp(SPACE));composerPanel.setBackground(gradient(new int[]{0xf024364b,0xf018273a},0x506fa8c2,22));
+        LinearLayout composerPanel=vertical();
+        LinearLayout optionGroup=vertical();
+        LinearLayout optionsSecond=new LinearLayout(this);optionsSecond.setGravity(Gravity.CENTER_VERTICAL);optionsSecond.setVisibility(View.GONE);
         LinearLayout options=new LinearLayout(this);options.setGravity(android.view.Gravity.CENTER_VERTICAL);
         composerProvider=composerOption(options,1.05f);composerModel=composerOption(options,1.90f);composerEffort=composerOption(options,1.10f);
         composerProvider.setOnClickListener(v->chooseComposerProvider());
         composerModel.setOnClickListener(v->chooseComposerModel());
         composerEffort.setOnClickListener(v->chooseComposerEffort());
-        composerPanel.addView(options,new LinearLayout.LayoutParams(-1,-2));
+        optionGroup.addView(options,new LinearLayout.LayoutParams(-1,-2));
+        optionGroup.addView(optionsSecond,new LinearLayout.LayoutParams(-1,-2));
+        composerPanel.addView(optionGroup,new LinearLayout.LayoutParams(-1,-2));
+        optionGroup.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->{
+            if(r<=l)return;
+            int widthDp=Math.round((r-l)/getResources().getDisplayMetrics().density);
+            boolean stacked=ChatSurfacePresentation.stackModelOptions(widthDp,getResources().getConfiguration().fontScale);
+            if(stacked==(optionsSecond.getVisibility()==View.VISIBLE))return;
+            options.removeAllViews();optionsSecond.removeAllViews();
+            addComposerOption(options,composerProvider,1.05f);
+            if(!stacked)addComposerOption(options,composerModel,1.90f);
+            addComposerOption(options,composerEffort,1.10f);
+            if(stacked)addComposerOption(optionsSecond,composerModel,1f);
+            optionsSecond.setVisibility(stacked?View.VISIBLE:View.GONE);
+        });
         LinearLayout row=new LinearLayout(this);row.setGravity(android.view.Gravity.BOTTOM);
-        LinearLayout.LayoutParams inputRowParams=new LinearLayout.LayoutParams(-1,-2);inputRowParams.topMargin=dp(SMALL_SPACE);
+        row.setPadding(dp(4),dp(4),dp(4),dp(4));
+        row.setBackground(gradient(new int[]{0xff1b3a57,0xff15283f,0xff14233a},0x995995be,26));
+        LinearLayout.LayoutParams inputRowParams=new LinearLayout.LayoutParams(-1,-2);inputRowParams.topMargin=dp(6);
         composerPanel.addView(row,inputRowParams);chatPane.addView(composerPanel);
         composerAccess=new ImageButton(this);composerAccess.setScaleType(ImageView.ScaleType.CENTER);composerAccess.setPadding(0,0,0,0);
         LinearLayout.LayoutParams accessParams=new LinearLayout.LayoutParams(dp(TOUCH_SIZE),dp(TOUCH_SIZE));accessParams.rightMargin=dp(SMALL_SPACE);
         row.addView(composerAccess,accessParams);composerAccess.setOnClickListener(v->chooseComposerAccess());
         composer=new EditText(this);composer.setHint("Сообщение Еве");composer.setMaxLines(5);composer.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE);composer.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEND);styleField(composer);
+        composer.setBackground(rounded(0x33101e30,0x405d86a9,22));
+        composer.setPadding(dp(12),dp(10),dp(12),dp(10));
         composer.setSaveEnabled(false);
         composer.setOnFocusChangeListener((v,focused)->{if(focused&&openMenu!=ComposerMenu.NONE)closeComposerMenu();});
-        row.addView(composer,new LinearLayout.LayoutParams(0,-2,1));send=action("↑");stylePrimaryButton(send);send.setTextSize(22);send.setPadding(0,0,0,0);send.setContentDescription("Отправить сообщение");LinearLayout.LayoutParams sendParams=new LinearLayout.LayoutParams(dp(TOUCH_SIZE),dp(TOUCH_SIZE));sendParams.leftMargin=dp(SMALL_SPACE);row.addView(send,sendParams);refreshComposerOptions();
+        row.addView(composer,new LinearLayout.LayoutParams(0,-2,1));send=action("↑");stylePrimaryButton(send);send.setTextSize(24);send.setMinWidth(0);send.setMinimumWidth(0);send.setPadding(0,0,0,0);send.setContentDescription("Отправить сообщение");LinearLayout.LayoutParams sendParams=new LinearLayout.LayoutParams(dp(TOUCH_SIZE),dp(TOUCH_SIZE));sendParams.leftMargin=dp(SMALL_SPACE);row.addView(send,sendParams);refreshComposerOptions();
         send.setEnabled(false);send.setOnClickListener(v->{
             if(!showStop()){submitChat();return;}
             if(!stopRequested){
@@ -846,9 +886,12 @@ public final class MainActivity extends Activity {
         Button button=action("");button.setTextSize(12);button.setSingleLine(true);
         button.setMinWidth(0);button.setMinimumWidth(0);button.setGravity(android.view.Gravity.CENTER);
         button.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        addComposerOption(parent,button,weight);return button;
+    }
+    private void addComposerOption(LinearLayout parent,Button button,float weight){
         LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,dp(TOUCH_SIZE),weight);
-        if(parent.getChildCount()>0)lp.leftMargin=dp(SMALL_SPACE);
-        parent.addView(button,lp);return button;
+        if(parent.getChildCount()>0)lp.setMarginStart(dp(SMALL_SPACE));
+        parent.addView(button,lp);
     }
     private Button iconAction(String symbol,String description){
         Button button=action(symbol);button.setTextSize(21);button.setPadding(0,0,0,0);
@@ -923,11 +966,22 @@ public final class MainActivity extends Activity {
         composerProvider.setContentDescription("Провайдер: "+providerSelection.chat().title+(openMenu==ComposerMenu.PROVIDER?", свернуть":", раскрыть"));
         composerModel.setContentDescription("Модель: "+modelLabel+(openMenu==ComposerMenu.MODEL?", свернуть":", раскрыть"));
         composerEffort.setContentDescription("Уровень размышления: "+reasoningEffort.label+(openMenu==ComposerMenu.EFFORT?", свернуть":", раскрыть"));
-        styleMenuChip(composerProvider,openMenu==ComposerMenu.PROVIDER);
-        styleMenuChip(composerModel,openMenu==ComposerMenu.MODEL);
-        styleMenuChip(composerEffort,openMenu==ComposerMenu.EFFORT);
+        composerProvider.setTooltipText(providerSelection.chat().title);
+        composerModel.setTooltipText(modelLabel);
+        composerEffort.setTooltipText(reasoningEffort.label);
+        styleComposerChip(composerProvider,openMenu==ComposerMenu.PROVIDER);
+        styleComposerChip(composerModel,openMenu==ComposerMenu.MODEL);
+        styleComposerChip(composerEffort,openMenu==ComposerMenu.EFFORT);
         refreshComposerAccess();
         if(openMenu==ComposerMenu.MODEL)refreshModelMenu();
+    }
+    private void styleComposerChip(Button button,boolean selected){
+        button.setSelected(selected);
+        GradientDrawable surface=selected?gradient(new int[]{0xff2b587c,0xff1d3653},0xff83cfff,24):
+            gradient(new int[]{0xff203b55,0xff122237},0x704e7f9f,24);
+        button.setBackgroundTintList(null);
+        button.setBackground(new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x30ffffff),surface,null));
+        button.setTextColor(0xffe6f3ff);button.setPadding(dp(8),0,dp(8),0);
     }
     private void hideKeyboard(View anchor){
         android.view.inputmethod.InputMethodManager keyboard=(android.view.inputmethod.InputMethodManager)getSystemService(INPUT_METHOD_SERVICE);
@@ -1401,6 +1455,7 @@ public final class MainActivity extends Activity {
     }
     private void updateSendAvailability(){
         if(send==null||composer==null)return;
+        updateExportAvailability();
         boolean stop=showStop();
         send.setText(stop?"■":"↑");
         send.setContentDescription(stop?(stopRequested?"Останавливаю задачу":"Остановить задачу"):"Отправить сообщение");
@@ -2323,11 +2378,11 @@ public final class MainActivity extends Activity {
             }
             @Override public void onDestroyActionMode(android.view.ActionMode mode){}
         });
-        bubble.setLineSpacing(dp(3),1.16f);bubble.setPadding(dp(user?14:6),dp(user?12:10),dp(user?14:6),dp(user?12:10));
-        if(user)bubble.setBackground(gradient(new int[]{0xff294b63,0xff303c54},0x50748bb1,20));
+        bubble.setLineSpacing(dp(2),1.10f);bubble.setPadding(dp(user?14:6),dp(user?11:8),dp(user?14:6),dp(user?11:8));
+        if(user)bubble.setBackground(gradient(new int[]{0xff22465f,0xff192e48,0xff17364e},0x997bb6d7,24));
         else bubble.setBackground(null);
         LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(user?-2:-1,-2);lp.gravity=user?android.view.Gravity.END:android.view.Gravity.START;
-        lp.topMargin=dp(user?16:10);lp.leftMargin=user?dp(34):0;lp.rightMargin=user?0:dp(2);parent.addView(bubble,index,lp);return bubble;
+        lp.topMargin=dp(user?12:8);lp.setMarginStart(user?dp(30):0);lp.setMarginEnd(user?0:dp(2));parent.addView(bubble,index,lp);return bubble;
     }
     private void selectPage(int index){if(githubReview&&index!=0)return;boolean returningToChat=currentPage!=0&&index==0;if(currentPage==0&&index!=0&&chatPane.getVisibility()==View.VISIBLE){rememberDraft();deactivateChatInput();}currentPage=MobileNavigation.restorePage(index);for(int i=0;i<screens.size();i++){screens.get(i).setVisibility(i==currentPage?View.VISIBLE:View.GONE);if(tabs.get(i)==null)continue;tabs.get(i).setTextColor(i==currentPage?0xffecf4ff:0xffa9b9cd);tabs.get(i).setSelected(i==currentPage);tabs.get(i).setBackground(primaryNavigation(i==currentPage));}if(returningToChat)deactivateChatInput();refreshEvaNavigation();updateChatChrome();if(currentPage==4&&memoryRefresh!=null)refreshMemory();if(currentPage==1||currentPage==2)ensureCore();}
     @Override protected void onResume(){
@@ -3001,7 +3056,7 @@ public final class MainActivity extends Activity {
     }
     private void beginChatExport(){
         if(!historyReady||!exportChatId.isEmpty())return;
-        exportChatId=catalog.chatId();exportChatTitle=catalog.chatName();exportProjectTitle=catalog.projectName();
+        exportChatId=catalog.chatId();exportChatTitle=catalog.chatName();exportProjectTitle=catalog.projectName();updateExportAvailability();
         Intent intent=new Intent(Intent.ACTION_CREATE_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);intent.setType("application/zip");
         intent.putExtra(Intent.EXTRA_TITLE,"EvoHime-chat-"+System.currentTimeMillis()+".zip");
@@ -3010,7 +3065,12 @@ public final class MainActivity extends Activity {
             clearChatExport();Toast.makeText(this,"Нет приложения для сохранения файла",Toast.LENGTH_LONG).show();
         }
     }
-    private void clearChatExport(){exportChatId="";exportChatTitle="";exportProjectTitle="";}
+    private void updateExportAvailability(){
+        if(chatExport==null)return;
+        boolean enabled=historyReady&&exportChatId.isEmpty();
+        chatExport.setEnabled(enabled);chatExport.setAlpha(enabled?1f:.45f);
+    }
+    private void clearChatExport(){exportChatId="";exportChatTitle="";exportProjectTitle="";updateExportAvailability();}
     private void finishChatExport(int resultCode,Intent data){
         final String id=exportChatId,title=exportChatTitle,project=exportProjectTitle;
         clearChatExport();

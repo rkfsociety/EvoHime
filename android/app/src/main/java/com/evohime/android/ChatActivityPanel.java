@@ -26,24 +26,24 @@ final class ChatActivityPanel extends LinearLayout {
         updateHeader();if(!trace.finished()&&isAttachedToWindow())postDelayed(this,1000);
     }};
     ChatActivityPanel(Context context){
-        super(context);setOrientation(VERTICAL);setPadding(dp(12),dp(12),dp(12),dp(10));
-        GradientDrawable surface=new GradientDrawable();surface.setColor(0x40172236);surface.setStroke(dp(1),0x44576f91);surface.setCornerRadius(dp(18));setBackground(surface);
+        super(context);setOrientation(VERTICAL);setPadding(dp(12),dp(10),dp(12),dp(10));
+        GradientDrawable surface=new GradientDrawable(GradientDrawable.Orientation.TL_BR,new int[]{0xff1d3953,0xff14263b,0xff112134});surface.setStroke(dp(1),0x997bb6d7);surface.setCornerRadius(dp(24));setBackground(surface);
         LinearLayout header=new LinearLayout(context);header.setGravity(Gravity.CENTER_VERTICAL);
         busy=new ProgressBar(context,null,android.R.attr.progressBarStyleSmall);
         busy.setIndeterminateTintList(ColorStateList.valueOf(0xff91d8ee));
-        LinearLayout.LayoutParams icon=new LinearLayout.LayoutParams(dp(16),dp(16));icon.rightMargin=dp(10);header.addView(busy,icon);
+        LinearLayout.LayoutParams icon=new LinearLayout.LayoutParams(dp(24),dp(24));icon.rightMargin=dp(10);header.addView(busy,icon);
         current=new TextView(context);current.setTextSize(15);current.setTypeface(Typeface.DEFAULT,Typeface.BOLD);current.setTextColor(0xffe6edff);
         header.addView(current,new LinearLayout.LayoutParams(0,-2,1));addView(header,new LayoutParams(-1,-2));
 
-        timeline=new LinearLayout(context);timeline.setOrientation(VERTICAL);timeline.setPadding(dp(3),dp(8),0,dp(6));
-        toggle=new TextView(context);toggle.setTextSize(13);toggle.setTextColor(0xff91d8ee);toggle.setPadding(dp(4),dp(10),dp(4),dp(10));
+        timeline=new LinearLayout(context);timeline.setOrientation(VERTICAL);timeline.setPadding(0,dp(4),0,dp(4));
+        toggle=new TextView(context);toggle.setTextSize(13);toggle.setTextColor(0xff91d8ee);toggle.setPadding(dp(4),dp(6),dp(4),dp(6));toggle.setMinHeight(dp(48));toggle.setGravity(Gravity.CENTER_VERTICAL);toggle.setFocusable(true);
         toggle.setOnClickListener(v->{expanded=!expanded;refresh();});addView(toggle,new LayoutParams(-1,-2));
         details=new TextView(context);details.setTextColor(0xffaebed8);details.setTextSize(13);details.setLineSpacing(dp(2),1.1f);details.setPadding(dp(4),dp(4),dp(4),dp(12));details.setTextIsSelectable(true);details.setVisibility(GONE);addView(details,new LayoutParams(-1,-2));
         addView(timeline,new LayoutParams(-1,-2));
 
         metrics=new TextView(context);metrics.setTextColor(0xffa5b4cf);metrics.setTextSize(12);metrics.setLineSpacing(dp(2),1.05f);
-        metrics.setPadding(dp(12),dp(9),dp(12),dp(9));
-        GradientDrawable bg=new GradientDrawable();bg.setColor(0x30293751);bg.setStroke(dp(1),0x55465775);bg.setCornerRadius(dp(12));metrics.setBackground(bg);
+        metrics.setPadding(dp(10),dp(8),dp(10),dp(8));metrics.setMinHeight(dp(48));
+        GradientDrawable bg=new GradientDrawable();bg.setColor(0x402a4a68);bg.setStroke(dp(1),0x405e8fb3);bg.setCornerRadius(dp(16));metrics.setBackground(bg);
         metrics.setFocusable(true);metrics.setOnClickListener(v->{metricsExpanded=!metricsExpanded;updateHeader();});
         addView(metrics,new LayoutParams(-1,-2));
         refresh();
@@ -94,10 +94,11 @@ final class ChatActivityPanel extends LinearLayout {
         current.setContentDescription(action);
         String summary=time+" · Инструменты: "+calls;
         if(!usageText.isEmpty()){
-            summary+="\n"+(metricsExpanded?usageDetails+"  ▴":usageText+"  ▾");
+            summary+="\n"+(metricsExpanded?usageDetails+"  ▴":ChatSurfacePresentation.compactUsage(usageText)+"  ▾");
         }
         metrics.setText(summary+(usageWarning.isEmpty()?"":"\n"+usageWarning));
-        metrics.setContentDescription(metrics.getText()+", "+(metricsExpanded?"свернуть статистику":"раскрыть статистику"));
+        metrics.setClickable(!usageText.isEmpty());metrics.setFocusable(!usageText.isEmpty());
+        metrics.setContentDescription(metrics.getText()+(usageText.isEmpty()?"":", "+(metricsExpanded?"свернуть статистику":"раскрыть статистику")));
         busy.setVisibility(trace.finished()?View.GONE:View.VISIBLE);
     }
     private void addEvent(String event){
@@ -113,15 +114,15 @@ final class ChatActivityPanel extends LinearLayout {
     }
     private void refresh(){
         updateHeader();timeline.removeAllViews();
-        int limit=trace.finished()?2:3;
+        int limit=ChatSurfacePresentation.visibleActivityRows(expanded);
         for(String event:trace.recentRows(limit))addEvent(event);
         int hidden=Math.max(0,trace.rows().size()-limit);
-        boolean hasDetails=hidden>0||trace.omittedRows()>0;
+        boolean hasDetails=trace.rows().size()>ChatSurfacePresentation.visibleActivityRows(false)||trace.omittedRows()>0;
         toggle.setVisibility(hasDetails?VISIBLE:GONE);
-        toggle.setText(expanded?"Свернуть историю  ▴":"История действий ("+hidden+")  ▾");
+        toggle.setText(expanded?"Свернуть историю  ▴":"История действий ("+trace.rows().size()+")  ▾");
         toggle.setContentDescription(toggle.getText());
-        details.setVisibility(expanded&&hasDetails?VISIBLE:GONE);
-        if(expanded&&hasDetails){
+        details.setVisibility(expanded&&(hidden>0||trace.omittedRows()>0)?VISIBLE:GONE);
+        if(expanded&&(hidden>0||trace.omittedRows()>0)){
             String prefix=trace.omittedRows()>0||restoredSeconds>=0?"Показаны последние сохранённые действия (до 160 событий).\n\n":"";
             // Avoid duplicating the visible recent tail in the expanded history.
             details.setText(prefix+android.text.TextUtils.join("\n\n",trace.rows().subList(0,hidden)));
