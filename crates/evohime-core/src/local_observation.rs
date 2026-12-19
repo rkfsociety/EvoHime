@@ -400,9 +400,9 @@ fn inspect_values(settings: &InspectSettings, lines: &[String]) -> Result<Value,
                 let value = rest.trim_start_matches(|c: char| c.is_whitespace() || c == ':');
                 if value.len() > 64
                     || !value.starts_with(|c: char| c.is_ascii_digit())
-                    || !value.chars().all(|c| {
-                        c.is_ascii_digit() || matches!(c, '.' | ',' | '%' | '/' | ' ')
-                    })
+                    || !value
+                        .chars()
+                        .all(|c| c.is_ascii_digit() || matches!(c, '.' | ',' | '%' | '/' | ' '))
                 {
                     return None;
                 }
@@ -701,7 +701,11 @@ mod tests {
         }))
         .unwrap();
         let lines = [
-            "Hero", "Уровень: 58", "Опыт 42,892%", "HP 100/100", "HP 90/100",
+            "Hero",
+            "Уровень: 58",
+            "Опыт 42,892%",
+            "HP 100/100",
+            "HP 90/100",
             "Unrelated 123",
         ]
         .map(str::to_owned);

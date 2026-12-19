@@ -158,7 +158,7 @@ export class ModuleUpdateService {
     } finally {
       this.checkInFlight = false
     }
-    if (this.options.autoStage && this.current.phase === 'available' && (this.current.availableModules?.length ?? 0) > 0) {
+    if (!this.current.blocking && this.options.autoStage && this.current.phase === 'available' && (this.current.availableModules?.length ?? 0) > 0) {
       void this.stageInBackground()
     }
     return this.current
@@ -467,7 +467,7 @@ export class ModuleUpdateService {
       : parsedPercent === null ? null : parsedPercent / 100
     const next: UpdateStatus = {
       phase,
-      blocking: false,
+      blocking: this.current.blocking,
       message,
       detail: '',
       steps: initialUpdateSteps().map((step) => ({ ...step, state: 'skipped' as const })),

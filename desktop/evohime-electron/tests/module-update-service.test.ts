@@ -541,6 +541,45 @@ describe('ModuleUpdateService', () => {
     }
   })
 
+  it('keeps launch-gate updates in the blocking worker instead of staging or opening another updater', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'evohime-launch-stage-'))
+    const closes: Array<(code: number | null, signal: NodeJS.Signals | null) => void> = []
+    let launchStandalone = false
+    spawnMock.mockImplementation(() => ({
+      once: vi.fn((event: string, listener: (code: number | null, signal: NodeJS.Signals | null) => void) => {
+        if (event === 'close') closes.push(listener)
+      }),
+      unref: vi.fn()
+    }))
+    const service = new ModuleUpdateService({
+      dataDirectory: root,
+      branch: 'main',
+      enabled: true,
+      autoStage: true,
+      updaterPath: 'updater.exe',
+      installDirectory: join(root, 'install'),
+      emit: () => {},
+      intervalMs: 60_000,
+      launchUpdaterOnApply: () => { launchStandalone = true; return true }
+    })
+    try {
+      const gate = service.runLaunchGate()
+      mkdirSync(join(root, 'update-state'))
+      writeFileSync(join(root, 'update-state', 'updater.json'), JSON.stringify({
+        phase: 'available',
+        available: [{ module: 'core', installed: '0.1.0', available: '0.2.0' }]
+      }))
+      closes.shift()?.(0, null)
+      await expect(gate).resolves.toBe('applying')
+      expect(launchStandalone).toBe(false)
+      expect(spawnMock.mock.calls.map((call) => call[1]?.[0])).toEqual(['--check', '--apply'])
+      closes.shift()?.(0, null)
+    } finally {
+      service.stop()
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
   it('starts background --stage when autoStage is enabled and maps staged to ready without quitting', async () => {
     const root = mkdtempSync(join(tmpdir(), 'evohime-auto-stage-'))
     try {

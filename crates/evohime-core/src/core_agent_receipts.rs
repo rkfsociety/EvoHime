@@ -694,7 +694,9 @@ impl ToolAgent {
         cancellation: CancellationToken,
     ) -> Result<evohime_tool_runtime::ToolResult, evohime_tool_runtime::ToolError> {
         if name == evohime_tool_runtime::local_observation::NAME {
-            return self.execute_local_observation_tool(context, input, cancellation).await;
+            return self
+                .execute_local_observation_tool(context, input, cancellation)
+                .await;
         }
         if name == evohime_tool_runtime::image_generation::NAME {
             return self
@@ -723,7 +725,9 @@ impl ToolAgent {
         cancellation: CancellationToken,
     ) -> Result<evohime_tool_runtime::ToolResult, evohime_tool_runtime::ToolError> {
         if name == evohime_tool_runtime::local_observation::NAME {
-            return self.execute_local_observation_tool(context, input, cancellation).await;
+            return self
+                .execute_local_observation_tool(context, input, cancellation)
+                .await;
         }
         if name == evohime_tool_runtime::image_generation::NAME {
             return self
@@ -758,12 +762,18 @@ impl ToolAgent {
         let operation = input
             .get("operation")
             .and_then(serde_json::Value::as_str)
-            .filter(|s| matches!(*s, "windows" | "inspect" | "start" | "pause" | "resume" | "stop" | "status"))
+            .filter(|s| {
+                matches!(
+                    *s,
+                    "windows" | "inspect" | "start" | "pause" | "resume" | "stop" | "status"
+                )
+            })
             .ok_or_else(invalid)?;
         if operation == "windows" {
-            let registry = self.module_registry.as_ref().ok_or_else(|| {
-                ToolError::Execution("desktop_observation_unavailable".into())
-            })?;
+            let registry = self
+                .module_registry
+                .as_ref()
+                .ok_or_else(|| ToolError::Execution("desktop_observation_unavailable".into()))?;
             let structured = crate::activity_observation::observation_apps(registry)
                 .await
                 .map_err(ToolError::Execution)?;

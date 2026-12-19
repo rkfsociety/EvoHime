@@ -766,7 +766,7 @@ function createUpdateService(): UpdateController {
       installDirectory: dirname(app.getPath('exe')),
       intervalMs: config.checkIntervalMs,
       periodicCheck: true,
-      autoStage: false,
+      autoStage: true,
       autoApplyOnIdle: true,
       canAutoApplyOnIdle: isIdleForAutoApply,
       onBeforeAutoApply: markRelaunchHiddenIfNeeded,
