@@ -47,6 +47,8 @@ describe('scheduled panel', () => {
     )
 
     expect(await screen.findByRole('heading', { name: 'review' })).toBeTruthy()
+    expect(screen.getByRole('region', { name: 'Наблюдение за работой' })).toBeTruthy()
+    expect(screen.getByRole('region', { name: 'Локальное наблюдение' })).toBeTruthy()
     expect(screen.getByText('09:05 · UTC+02:00 · ревизия 2')).toBeTruthy()
     await waitFor(() => expect(calls).toContainEqual({
       command: 'automation.listSchedules',

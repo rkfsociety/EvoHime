@@ -19,3 +19,16 @@ it('resumes a paused local observation', async () => {
     operation: 'resume', settingsJson: ''
   }))
 })
+
+
+it('keeps destination settings available and switches the source control', async () => {
+  render(<LocalObservationPanel connected events={[]} />)
+  const settings = screen.getByText('Параметры назначения')
+  expect(settings.closest('details')?.open).toBe(false)
+  await userEvent.click(settings)
+  expect(settings.closest('details')?.open).toBe(true)
+  expect(screen.getByLabelText('JSON назначения')).toBeTruthy()
+  await userEvent.selectOptions(screen.getByLabelText('Источник'), 'window')
+  expect(screen.getByLabelText('Имя процесса')).toBeTruthy()
+  expect(screen.queryByRole('button', { name: 'Выбрать папку' })).toBeNull()
+})

@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState } from 'react'
 import type { CoreEvent } from '@shared/api'
 import { useShellApi } from './shell-api'
+import { ObservationField, ObservationHeading } from './ObservationCard'
+import { useT } from './i18n'
 
 interface ObservationStatus {
   active: boolean
@@ -29,6 +31,7 @@ export function LocalObservationPanel({ connected, events }: {
   connected: boolean
   events: readonly CoreEvent[]
 }): React.JSX.Element {
+  const t = useT()
   const api = useShellApi()
   const [directory, setDirectory] = useState('')
   const [root, setRoot] = useState('')
@@ -69,36 +72,45 @@ export function LocalObservationPanel({ connected, events }: {
     }
   }
   return (
-    <section className="scheduled-history" aria-label="Локальное наблюдение">
-      <h3>Локальное наблюдение</h3>
-      <p>Распознавание и запись выполняются на компьютере.</p>
-      <label>Источник
-        <select value={mode} onChange={(e) => setMode(e.target.value as 'folder' | 'window')} disabled={status?.active}>
-          <option value="folder">Папка снимков</option><option value="window">Окно процесса</option>
-        </select>
-      </label>
-      {mode === 'folder'
-        ? <p><button className="button" disabled={!connected || status?.active} onClick={() => void choose(false)}>Выбрать папку</button> {directory || 'Папка не выбрана'}</p>
-        : <p><label>Имя процесса <input value={process} onChange={(e) => setProcess(e.target.value)} disabled={status?.active} /></label></p>}
-      <p><button className="button" disabled={!connected || status?.active} onClick={() => void choose(true)}>Выбрать проект</button> {root || 'Проект не выбран'}</p>
-      <label>Формат
-        <select value={profile} disabled={status?.active} onChange={(e) => {
-          const next = e.target.value as 'journal' | 'markdown'
-          setProfile(next)
-          setTarget(next === 'journal' ? '{"file":"observations.md"}' : JSON.stringify({
-            identity: '', current: 'account/characters.md', history: 'progress.md',
-            identity_column: 'Имя', primary_column: 'Уровень', primary_labels: 'Уровень|Ур.|Level|Lv.',
-            value_labels: 'Опыт|Exp', unit: '%',
-            secondary: { file: 'account/equipment.md', identity_column: 'Персонаж', primary_column: 'Ур.' }
-          }, null, 2))
-        }}><option value="journal">Журнал текста</option><option value="markdown">Таблицы Markdown</option></select>
-      </label>
-      <p><label>Параметры назначения <textarea value={target} onChange={(e) => setTarget(e.target.value)} disabled={status?.active} /></label></p>
-      <button className="button" disabled={!connected || !!status?.active || !root || (mode === 'folder' ? !directory : !process)} onClick={() => void request('start')}>Начать</button>
-      {status?.active && <button className="button" onClick={() => void request(status.paused ? 'resume' : 'pause')}>{status.paused ? 'Продолжить' : 'Пауза'}</button>}
-      <button className="button" disabled={!connected || !status?.active} onClick={() => void request('stop')}>Остановить</button>
-      <p role="status">{error || (status && (reasons[status.status] ?? status.status)) || 'Остановлено'}</p>
-      <small>Последнее обновление {status?.last_success ? new Date(status.last_success).toLocaleString() : '—'}</small>
+    <section className="observation-card" aria-label={t("Локальное наблюдение")}>
+      <ObservationHeading title="Локальное наблюдение" description="Распознавание и запись выполняются на компьютере."
+        status={(status && (reasons[status.status] ?? status.status)) || 'Остановлено'} active={!!status?.active && !status.paused} icon="local" />
+      {error && <p className="observation-card__error" role="alert">{error}</p>}
+      <div className="observation-form">
+        <ObservationField label="Источник">
+          <select value={mode} onChange={(e) => setMode(e.target.value as 'folder' | 'window')} disabled={status?.active}>
+            <option value="folder">{t("Папка снимков")}</option><option value="window">{t("Окно процесса")}</option>
+          </select>
+        </ObservationField>
+        {mode === 'folder'
+          ? <div className="observation-form__row observation-path"><button type="button" className="button" disabled={!connected || status?.active} onClick={() => void choose(false)}>{t("Выбрать папку")}</button>
+            <span title={directory}>{directory || t('Папка не выбрана')}</span></div>
+          : <ObservationField label="Имя процесса"><input value={process} onChange={(e) => setProcess(e.target.value)} disabled={status?.active} /></ObservationField>}
+        <div className="observation-form__row observation-path"><button type="button" className="button" disabled={!connected || status?.active} onClick={() => void choose(true)}>{t("Выбрать проект")}</button>
+          <span title={root}>{root || t('Проект не выбран')}</span></div>
+        <ObservationField label="Формат">
+          <select value={profile} disabled={status?.active} onChange={(e) => {
+            const next = e.target.value as 'journal' | 'markdown'
+            setProfile(next)
+            setTarget(next === 'journal' ? '{"file":"observations.md"}' : JSON.stringify({
+              identity: '', current: 'account/characters.md', history: 'progress.md',
+              identity_column: 'Имя', primary_column: 'Уровень', primary_labels: 'Уровень|Ур.|Level|Lv.',
+              value_labels: 'Опыт|Exp', unit: '%',
+              secondary: { file: 'account/equipment.md', identity_column: 'Персонаж', primary_column: 'Ур.' }
+            }, null, 2))
+          }}><option value="journal">{t("Журнал текста")}</option><option value="markdown">{t("Таблицы Markdown")}</option></select>
+        </ObservationField>
+        <details className="observation-advanced">
+          <summary>{t("Параметры назначения")}</summary>
+          <ObservationField label="JSON назначения"><textarea value={target} onChange={(e) => setTarget(e.target.value)} disabled={status?.active} /></ObservationField>
+        </details>
+      </div>
+      <div className="observation-card__actions">
+        <button type="button" className="button observation-primary" disabled={!connected || !!status?.active || !root || (mode === 'folder' ? !directory : !process)} onClick={() => void request('start')}>{t("Начать")}</button>
+        {status?.active && <button type="button" className="button" onClick={() => void request(status.paused ? 'resume' : 'pause')}>{t(status.paused ? 'Продолжить' : 'Пауза')}</button>}
+        <button type="button" className="button" disabled={!connected || !status?.active} onClick={() => void request('stop')}>{t("Остановить")}</button>
+      </div>
+      <small className="observation-card__updated">{t('Последнее обновление')} {status?.last_success ? new Date(status.last_success).toLocaleString() : '—'}</small>
     </section>
   )
 }

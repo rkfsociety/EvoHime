@@ -7,6 +7,7 @@ import { setAppLocale } from './i18n'
 import './styles.css'
 import './window-theme.css'
 import './workspace-theme.css'
+import './scheduled-observation.css'
 
 const appearance = loadAppearance()
 applyAppearance(appearance)

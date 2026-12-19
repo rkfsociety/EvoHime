@@ -124,8 +124,6 @@ export function ScheduledPanel({ connection, events, workspace }: ScheduledPanel
         </div>
       </header>
 
-      <ActivityObservationPanel connected={connected} events={events} />
-      <LocalObservationPanel connected={connected} events={events} />
       <div className="scheduled-panel__scope">
         <span className="scheduled-panel__scope-dot" aria-hidden="true" />
         <span>{translate("Область расписаний")}</span>
@@ -157,12 +155,14 @@ export function ScheduledPanel({ connection, events, workspace }: ScheduledPanel
                 <p>{translate(formatTime(schedule.hour, schedule.minute))} · {translate(formatTimezone(schedule.timezone_minutes))} {translate("· ревизия")} {translate(schedule.revision)}</p>
                 <small>{translate(schedule.last_slot ? `Последний слот: ${schedule.last_slot}` : translate("Ещё не запускалось"))}</small>
               </div>
-              <button type="button" className="button" onClick={() => void setEnabled(schedule)}>
-                {translate(schedule.enabled ? translate("Пауза") : translate("Включить"))}
-              </button>
-              <button type="button" className="button" onClick={() => void triggerNow(schedule)} disabled={!connected}>{translate("Запустить сейчас")}</button>
-              <button type="button" className="button" onClick={() => void showRuns(schedule)} disabled={!connected}>{translate("История")}</button>
-              <button type="button" className="button button--danger" onClick={() => void deleteSchedule(schedule)} disabled={!connected}>{translate("Удалить")}</button>
+              <div className="scheduled-card__actions">
+                <button type="button" className="button" onClick={() => void setEnabled(schedule)}>
+                  {translate(schedule.enabled ? translate("Пауза") : translate("Включить"))}
+                </button>
+                <button type="button" className="button" onClick={() => void triggerNow(schedule)} disabled={!connected}>{translate("Запустить сейчас")}</button>
+                <button type="button" className="button" onClick={() => void showRuns(schedule)} disabled={!connected}>{translate("История")}</button>
+                <button type="button" className="button button--danger" onClick={() => void deleteSchedule(schedule)} disabled={!connected}>{translate("Удалить")}</button>
+              </div>
             </article>
           ))}
         </div>
@@ -179,6 +179,14 @@ export function ScheduledPanel({ connection, events, workspace }: ScheduledPanel
       ) : null}
 
       {message ? <p className="scheduled-panel__message" role="status">{translate(message)}</p> : null}
+
+      <div className="observation-section">
+        <div className="observation-section__heading"><h2>{translate("Наблюдение")}</h2><p>{translate("Настрой источники и управляй сеансами наблюдения.")}</p></div>
+        <div className="observation-grid">
+          <ActivityObservationPanel connected={connected} events={events} />
+          <LocalObservationPanel connected={connected} events={events} />
+        </div>
+      </div>
     </section>
   )
 }
