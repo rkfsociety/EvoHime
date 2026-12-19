@@ -1349,7 +1349,7 @@ const ENGLISH: Readonly<Record<string, string>> = {
   'Прогресс скачивания обновления': 'Update download progress',
   'Обновление готово': 'Update is ready',
   'Доступно обновление': 'Update available',
-  'Изменения проверены. Применить обновление сейчас?': 'Changes have been verified. Apply the update now?',
+  'Обновление скачано. Ева установит его при простое компьютера. Можно обновить сейчас.': 'The update is downloaded. Eva will install it when the computer is idle. You can also update now.',
   'новая версия': 'new version',
   'Ожидание Core': 'Waiting for Core',
   'Развернуть': 'Expand',

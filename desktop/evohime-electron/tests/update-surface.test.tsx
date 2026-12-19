@@ -183,6 +183,7 @@ describe('sidebar update indicator', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Подтвердить установку обновления' }))
     expect(screen.getByRole('dialog', { name: 'Подтверждение обновления' })).toBeTruthy()
+    expect(screen.getByText('Обновление скачано. Ева установит его при простое компьютера. Можно обновить сейчас.')).toBeTruthy()
     expect(screen.getByText('shell-host')).toBeTruthy()
     expect(screen.getByText('1.2.0 → 1.3.0')).toBeTruthy()
 

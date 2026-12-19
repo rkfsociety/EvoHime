@@ -162,7 +162,7 @@ export function UpdateIndicator({ status, busy = false, busyTaskIds, busyReason 
           <div className="update-confirm__header">
             <div>
               <h2>{translate(ready ? translate("Обновление готово") : translate("Доступно обновление"))}</h2>
-              <p>{translate(ready ? translate("Изменения проверены. Применить обновление сейчас?") : status.message)}</p>
+              <p>{ready ? translate('Обновление скачано. Ева установит его при простое компьютера. Можно обновить сейчас.') : translate(status.message)}</p>
             </div>
           </div>
           <div className="update-confirm__status">
