@@ -2459,6 +2459,12 @@ impl ToolAgent {
         ]
         .iter()
         .any(|phrase| observation_prompt.contains(phrase))
+            || (["захват", "снимок", "скриншот", "кадр", "capture", "screenshot"]
+                .iter()
+                .any(|phrase| observation_prompt.contains(phrase))
+                && ["окн", "экран", "игр", "window", "screen", "game"]
+                    .iter()
+                    .any(|phrase| observation_prompt.contains(phrase)))
         {
             required_ids.push(evohime_tool_runtime::local_observation::NAME);
         }

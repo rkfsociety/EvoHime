@@ -333,6 +333,110 @@ struct Recognition {
     error: String,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InspectSettings {
+    process: String,
+    identity: String,
+    labels: Vec<String>,
+}
+
+fn inspect_settings(value: &Value) -> Result<InspectSettings, String> {
+    let settings: InspectSettings =
+        serde_json::from_value(value.clone()).map_err(|_| "invalid_inspect_settings")?;
+    if settings.process.is_empty()
+        || settings.process.len() > 100
+        || !settings
+            .process
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        || settings.identity.trim().is_empty()
+        || settings.identity.len() > 120
+        || settings.identity.contains(['\n', '\r'])
+        || settings.labels.is_empty()
+        || settings.labels.len() > 12
+        || settings.labels.iter().any(|label| {
+            label.trim().is_empty()
+                || label.len() > 64
+                || !label
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || matches!(c, ' ' | '/' | '.' | '-'))
+        })
+    {
+        return Err("invalid_inspect_settings".into());
+    }
+    let unique: std::collections::HashSet<_> = settings
+        .labels
+        .iter()
+        .map(|label| label.trim().to_lowercase())
+        .collect();
+    if unique.len() != settings.labels.len() {
+        return Err("invalid_inspect_settings".into());
+    }
+    Ok(settings)
+}
+
+#[cfg(any(windows, test))]
+fn inspect_values(settings: &InspectSettings, lines: &[String]) -> Result<Value, String> {
+    let identity = settings.identity.trim().to_lowercase();
+    let confirmed = lines.iter().any(|line| {
+        let line = line.trim().to_lowercase();
+        line == identity || line.split_whitespace().any(|word| word == identity)
+    });
+    if !confirmed {
+        return Err("identity_unconfirmed".into());
+    }
+    let mut values = serde_json::Map::new();
+    for label in &settings.labels {
+        let prefix = label.trim().to_lowercase();
+        let matches: Vec<_> = lines
+            .iter()
+            .filter_map(|line| {
+                let line = line.trim().to_lowercase();
+                let rest = line.strip_prefix(prefix.as_str())?;
+                if !rest.starts_with(|c: char| c.is_whitespace() || c == ':') {
+                    return None;
+                }
+                let value = rest.trim_start_matches(|c: char| c.is_whitespace() || c == ':');
+                if value.len() > 64
+                    || !value.starts_with(|c: char| c.is_ascii_digit())
+                    || !value.chars().all(|c| {
+                        c.is_ascii_digit() || matches!(c, '.' | ',' | '%' | '/' | ' ')
+                    })
+                {
+                    return None;
+                }
+                Some(value.trim().to_owned())
+            })
+            .collect();
+        if let [value] = matches.as_slice() {
+            values.insert(label.clone(), json!(value));
+        }
+    }
+    Ok(json!({"status":"captured","identity_confirmed":true,"values":values}))
+}
+
+/// Captures one explicitly named window locally and returns only requested numeric fields.
+pub(crate) async fn inspect_window(value: &Value) -> Result<Value, String> {
+    let settings = inspect_settings(value)?;
+    #[cfg(windows)]
+    {
+        let result = recognize(json!({"mode":"window","process":settings.process})).await?;
+        if !result.error.is_empty() {
+            return Err(result.error);
+        }
+        if result.hash.is_empty() {
+            return Err("capture_unavailable".into());
+        }
+        inspect_values(&settings, &result.lines)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = settings;
+        Err("windows_required".into())
+    }
+}
+
 #[cfg(windows)]
 async fn recognize(input: Value) -> Result<Recognition, String> {
     use std::process::Stdio;
@@ -589,6 +693,26 @@ async fn observe(settings: Settings, generation: u64, started: u64) -> Result<()
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inspection_returns_only_requested_unambiguous_values_for_the_identity() {
+        let settings = inspect_settings(&json!({
+            "process":"Example", "identity":"Hero", "labels":["Уровень","Опыт","HP"]
+        }))
+        .unwrap();
+        let lines = [
+            "Hero", "Уровень: 58", "Опыт 42,892%", "HP 100/100", "HP 90/100",
+            "Unrelated 123",
+        ]
+        .map(str::to_owned);
+        let result = inspect_values(&settings, &lines).unwrap();
+        assert_eq!(result["values"], json!({"Уровень":"58","Опыт":"42,892%"}));
+        assert!(inspect_values(&settings, &["Other".into()]).is_err());
+        assert!(inspect_settings(&json!({
+            "process":"../other", "identity":"Hero", "labels":["HP"]
+        }))
+        .is_err());
+    }
 
     #[test]
     fn growing_files_wait_for_a_stable_sample() {

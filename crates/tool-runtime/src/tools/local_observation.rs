@@ -7,17 +7,17 @@ use std::time::Duration;
 /// Stable identifier for local observation.
 pub const NAME: &str = "local_observation";
 /// Describes the persistent observation capability to chat agents.
-pub const DESCRIPTION: &str = "Start, pause, resume, stop or inspect local observation requested by the user. For a journal, supply settings with mode folder or window, directory, process, and target.file relative to the current workspace. For structured Markdown supply target identity, current, history, identity_column, primary_column, primary_labels, value_labels, unit, and optional secondary and refresh. OCR stays on the computer. Discover the source and destination from the user or workspace before starting.";
+pub const DESCRIPTION: &str = "Local observation and read-only window capture requested by the user. Use windows to list process names with visible windows. Use inspect for a single local OCR capture of a named process window: settings contains process, identity and labels (numeric field labels). Only matching numeric values and identity confirmation are returned. No image or full OCR text is returned. Start, pause, resume, stop or status manage persistent observation. For start supply settings with profile journal or markdown, mode folder or window, directory, process and target relative to the current workspace. Discover the source and destination before starting.";
 /// Observation reads local files and writes the selected workspace.
 pub const PERMISSIONS: &[Permission] = &[Permission::FilesystemRead, Permission::FilesystemWrite];
 /// Maximum time for command validation and dispatch.
-pub const TIMEOUT: Duration = Duration::from_secs(15);
+pub const TIMEOUT: Duration = Duration::from_secs(45);
 
 /// Returns the tool's chat input schema.
 pub fn input_schema() -> Value {
     json!({"type":"object","properties":{
-        "operation":{"type":"string","enum":["start","pause","resume","stop","status"]},
-        "settings":{"type":"object","description":"Start settings: profile journal or markdown, mode folder or window, directory, process, target. Core sets target.root to the task workspace. Journal target contains file. Markdown target contains identity, current, history, identity_column, primary_column, primary_labels, value_labels, unit and optional secondary or refresh."}
+        "operation":{"type":"string","enum":["windows","inspect","start","pause","resume","stop","status"]},
+        "settings":{"type":"object","description":"Inspect settings: process (executable name without extension), identity (visible identifier), labels (array of numeric field labels). Start settings: profile journal or markdown, mode folder or window, directory, process, target. Core sets target.root to the task workspace. Journal target contains file. Markdown target contains identity, current, history, identity_column, primary_column, primary_labels, value_labels, unit and optional secondary or refresh."}
     },"required":["operation"],"additionalProperties":false})
 }
 

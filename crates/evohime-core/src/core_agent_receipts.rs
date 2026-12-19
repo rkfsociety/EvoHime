@@ -694,7 +694,7 @@ impl ToolAgent {
         cancellation: CancellationToken,
     ) -> Result<evohime_tool_runtime::ToolResult, evohime_tool_runtime::ToolError> {
         if name == evohime_tool_runtime::local_observation::NAME {
-            return Self::execute_local_observation_tool(context, input);
+            return self.execute_local_observation_tool(context, input, cancellation).await;
         }
         if name == evohime_tool_runtime::image_generation::NAME {
             return self
@@ -723,7 +723,7 @@ impl ToolAgent {
         cancellation: CancellationToken,
     ) -> Result<evohime_tool_runtime::ToolResult, evohime_tool_runtime::ToolError> {
         if name == evohime_tool_runtime::local_observation::NAME {
-            return Self::execute_local_observation_tool(context, input);
+            return self.execute_local_observation_tool(context, input, cancellation).await;
         }
         if name == evohime_tool_runtime::image_generation::NAME {
             return self
@@ -744,9 +744,11 @@ impl ToolAgent {
         }
     }
 
-    fn execute_local_observation_tool(
+    async fn execute_local_observation_tool(
+        &self,
         context: &ToolContext,
         input: serde_json::Value,
+        cancellation: CancellationToken,
     ) -> Result<evohime_tool_runtime::ToolResult, evohime_tool_runtime::ToolError> {
         use evohime_tool_runtime::{ToolError, ToolResult};
         let invalid = || ToolError::InvalidInput {
@@ -756,8 +758,20 @@ impl ToolAgent {
         let operation = input
             .get("operation")
             .and_then(serde_json::Value::as_str)
-            .filter(|s| matches!(*s, "start" | "pause" | "resume" | "stop" | "status"))
+            .filter(|s| matches!(*s, "windows" | "inspect" | "start" | "pause" | "resume" | "stop" | "status"))
             .ok_or_else(invalid)?;
+        if operation == "windows" {
+            let registry = self.module_registry.as_ref().ok_or_else(|| {
+                ToolError::Execution("desktop_observation_unavailable".into())
+            })?;
+            let structured = crate::activity_observation::observation_apps(registry)
+                .await
+                .map_err(ToolError::Execution)?;
+            return Ok(ToolResult {
+                output: structured.to_string(),
+                structured,
+            });
+        }
         let root = context
             .workspace_root
             .canonicalize()
@@ -766,6 +780,17 @@ impl ToolAgent {
             .get("settings")
             .cloned()
             .unwrap_or(serde_json::Value::Null);
+        if operation == "inspect" {
+            let result = tokio::select! {
+                _ = cancellation.cancelled() => return Err(ToolError::Execution("observation_cancelled".into())),
+                result = crate::local_observation::inspect_window(&settings) => result,
+            };
+            let structured = result.map_err(ToolError::Execution)?;
+            return Ok(ToolResult {
+                output: structured.to_string(),
+                structured,
+            });
+        }
         if operation == "start" {
             let target = settings
                 .get_mut("target")

@@ -287,6 +287,21 @@ async fn service(registry: &ModuleRegistry, payload: Value) -> Result<Value, Str
     }
 }
 
+/// Lists process names with visible windows without exposing window titles.
+pub(crate) async fn observation_apps(registry: &ModuleRegistry) -> Result<Value, String> {
+    let list = service(registry, json!({"operation":"list"})).await?;
+    let mut apps: Vec<_> = list["windows"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|window| window["app"].as_str())
+        .map(safe_app)
+        .collect();
+    apps.sort();
+    apps.dedup();
+    Ok(json!({"processes":apps}))
+}
+
 pub(crate) async fn command(operation: &str, settings: &str, registry: &ModuleRegistry) -> Value {
     if operation == "activity.list" {
         return match service(registry, json!({"operation":"list"})).await {
