@@ -24,6 +24,25 @@ pub enum ToolError {
     /// The permission policy denied the requested operation.
     #[error("permission denied: {0:?}")]
     PermissionDenied(Permission),
+    /// An explicit project rule (`AGENTS.md`) denied the requested operation.
+    ///
+    /// Carries the machine-readable rule, the reason shown to the model and
+    /// the permitted alternative so recovery can explain the block.
+    #[error("project rule denied: {reason}")]
+    ProjectRuleDenied {
+        /// Stable rule identifier, for example `local_build` or `publication`.
+        rule: String,
+        /// Human-readable reason naming the rule and the blocked operation.
+        reason: String,
+        /// Permitted way to reach the same goal under the rule.
+        allowed: String,
+    },
+    /// The operating system refused access to a resource the sandbox allows.
+    ///
+    /// Distinct from [`ToolError::PermissionDenied`]: no policy change can
+    /// unlock it; the user must grant the OS-level right.
+    #[error("insufficient rights: {0}")]
+    InsufficientRights(String),
     /// A workspace path resolved outside the selected workspace boundary.
     #[error("workspace boundary denied: {0:?}")]
     WorkspaceBoundaryDenied(Permission),
@@ -1763,8 +1782,12 @@ impl ToolRegistry {
         cancellation: CancellationToken,
     ) -> Result<ToolResult, ToolError> {
         let name = self.resolve_tool_id(name).unwrap_or(name);
-        if let Some(reason) = crate::project_validation_policy::denial(ctx, name, &input) {
-            return Err(ToolError::Execution(reason));
+        if let Some(denial) = crate::project_validation_policy::denial(ctx, name, &input) {
+            return Err(ToolError::ProjectRuleDenied {
+                rule: denial.rule,
+                reason: denial.reason,
+                allowed: denial.allowed,
+            });
         }
         if name.starts_with(tools::self_development::TOOL_PREFIX)
             && !tools::self_development::profile_permitted(
@@ -2069,8 +2092,12 @@ impl ToolRegistry {
         cancellation: CancellationToken,
     ) -> Result<ToolResult, ToolError> {
         let name = self.resolve_tool_id(name).unwrap_or(name);
-        if let Some(reason) = crate::project_validation_policy::denial(ctx, name, &input) {
-            return Err(ToolError::Execution(reason));
+        if let Some(denial) = crate::project_validation_policy::denial(ctx, name, &input) {
+            return Err(ToolError::ProjectRuleDenied {
+                rule: denial.rule,
+                reason: denial.reason,
+                allowed: denial.allowed,
+            });
         }
         if dry_run_requested(&input) && DRY_RUN_TOOLS.contains(&name) {
             let mut preview = dry_run_preview(name, &input);
@@ -2165,8 +2192,12 @@ impl ToolRegistry {
         cancellation: CancellationToken,
     ) -> Result<ToolResult, ToolError> {
         let name = self.resolve_tool_id(name).unwrap_or(name);
-        if let Some(reason) = crate::project_validation_policy::denial(ctx, name, &input) {
-            return Err(ToolError::Execution(reason));
+        if let Some(denial) = crate::project_validation_policy::denial(ctx, name, &input) {
+            return Err(ToolError::ProjectRuleDenied {
+                rule: denial.rule,
+                reason: denial.reason,
+                allowed: denial.allowed,
+            });
         }
         let definition = self
             .tools

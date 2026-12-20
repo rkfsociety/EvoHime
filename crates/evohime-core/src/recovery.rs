@@ -13,6 +13,10 @@ pub enum DenialSource {
     User,
     /// The runtime escalation guard denied the call.
     Escalation,
+    /// An explicit project instruction prohibited the operation.
+    ProjectRule,
+    /// The operating system refused access.
+    OperatingSystem,
 }
 
 /// Normalized failure category used to choose recovery guidance.
@@ -41,6 +45,8 @@ pub fn failure_kind_name(kind: ToolFailureKind) -> &'static str {
         ToolFailureKind::Denied(DenialSource::WorkspaceBoundary) => "denied_workspace_boundary",
         ToolFailureKind::Denied(DenialSource::User) => "denied_user",
         ToolFailureKind::Denied(DenialSource::Escalation) => "denied_escalation",
+        ToolFailureKind::Denied(DenialSource::ProjectRule) => "denied_project_rule",
+        ToolFailureKind::Denied(DenialSource::OperatingSystem) => "insufficient_rights",
         ToolFailureKind::Timeout => "timeout",
         ToolFailureKind::NonZeroExit => "non_zero_exit",
         ToolFailureKind::Execution => "execution",
@@ -106,6 +112,14 @@ pub fn recovery_hint(
         }
         ToolFailureKind::Denied(DenialSource::Escalation) => {
             "Инструмент временно заблокирован после повторных ошибок на 2 шага; используй другой способ, затем вернись к нему.".into()
+        }
+        ToolFailureKind::Denied(DenialSource::ProjectRule) => structured
+            .get("allowed")
+            .and_then(Value::as_str)
+            .unwrap_or("Соблюдай правило проекта и выбери разрешённый способ.")
+            .to_owned(),
+        ToolFailureKind::Denied(DenialSource::OperatingSystem) => {
+            "ОС отказала в доступе. Сообщи хозяину, какие права требуются, и дождись разрешения.".into()
         }
         ToolFailureKind::Timeout => {
             "Вызов превысил таймаут; сузь объём: укажи конкретный путь вместо `.`, используй меньшую цель вроде `--lib`.".into()
@@ -763,6 +777,8 @@ impl ToolOutcome {
             ToolError::NotFound { .. } => ToolFailureKind::NotFound,
             ToolError::InvalidInput { .. } => ToolFailureKind::InvalidInput,
             ToolError::PermissionDenied(_) => ToolFailureKind::Denied(DenialSource::Policy),
+            ToolError::ProjectRuleDenied { .. } => ToolFailureKind::Denied(DenialSource::ProjectRule),
+            ToolError::InsufficientRights(_) => ToolFailureKind::Denied(DenialSource::OperatingSystem),
             ToolError::WorkspaceBoundaryDenied(_) => {
                 ToolFailureKind::Denied(DenialSource::WorkspaceBoundary)
             }
@@ -772,11 +788,16 @@ impl ToolOutcome {
             ToolError::TimedOut(_) => ToolFailureKind::Timeout,
             ToolError::Execution(_) | ToolError::UnknownTool(_) => ToolFailureKind::Execution,
         };
+        let structured = match &error {
+            ToolError::ProjectRuleDenied { rule, reason, allowed } =>
+                serde_json::json!({ "rule": rule, "reason": reason, "allowed": allowed }),
+            _ => Value::Null,
+        };
         Self {
             ok: false,
             kind: Some(kind),
             output: error.to_string(),
-            structured: Value::Null,
+            structured,
         }
     }
 
@@ -835,31 +856,9 @@ pub fn classify_tool_outcome(result: Result<ToolResult, ToolError>, output: Stri
         }
         Err(error) => {
             // Приоритетная классификация ошибок
-            let kind = match &error {
-                // Приоритет 1: NotFound
-                ToolError::NotFound { .. } => ToolFailureKind::NotFound,
-                // Приоритет 2: InvalidInput
-                ToolError::InvalidInput { .. } => ToolFailureKind::InvalidInput,
-                // Приоритет 3: PermissionDenied
-                ToolError::PermissionDenied(_) => ToolFailureKind::Denied(DenialSource::Policy),
-                ToolError::WorkspaceBoundaryDenied(_) => {
-                    ToolFailureKind::Denied(DenialSource::WorkspaceBoundary)
-                }
-                // Приоритет 4: TimedOut
-                ToolError::TimedOut(_) => ToolFailureKind::Timeout,
-                // Остальное: Execution или специфичные отказы
-                ToolError::NeedsApproval(_) => ToolFailureKind::Denied(DenialSource::Policy),
-                ToolError::ApprovalMismatch => ToolFailureKind::Denied(DenialSource::Policy),
-                ToolError::ApprovalDenied => ToolFailureKind::Denied(DenialSource::User),
-                ToolError::Execution(_) | ToolError::UnknownTool(_) => ToolFailureKind::Execution,
-            };
-
-            ToolOutcome {
-                ok: false,
-                kind: Some(kind),
-                output,
-                structured: Value::Null,
-            }
+            let mut outcome = ToolOutcome::from_error(error);
+            outcome.output = output;
+            outcome
         }
     }
 }
@@ -867,6 +866,25 @@ pub fn classify_tool_outcome(result: Result<ToolResult, ToolError>, output: Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn project_rule_denial_preserves_allowed_actions() {
+        let outcome = ToolOutcome::from_error(ToolError::ProjectRuleDenied {
+            rule: "local_build".into(),
+            reason: "Local builds are prohibited".into(),
+            allowed: "Use CI".into(),
+        });
+        assert_eq!(outcome.kind, Some(ToolFailureKind::Denied(DenialSource::ProjectRule)));
+        assert_eq!(outcome.structured["rule"], "local_build");
+        assert_eq!(
+            recovery_hint("shell", ToolFailureKind::Denied(DenialSource::ProjectRule), &outcome.structured, &Value::Null, ""),
+            "Use CI"
+        );
+        assert_eq!(
+            ToolOutcome::from_error(ToolError::InsufficientRights("read".into())).kind,
+            Some(ToolFailureKind::Denied(DenialSource::OperatingSystem))
+        );
+    }
     use serde_json::json;
     use std::time::Duration;
 

@@ -393,6 +393,9 @@ async fn read_bounded_with_limit(path: &Path, max_bytes: usize) -> Result<Vec<u8
 pub fn permission(error: RevisionError, tool: &str, permission: Permission) -> ToolError {
     match error {
         RevisionError::Escape => ToolError::WorkspaceBoundaryDenied(permission),
+        RevisionError::Io(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+            ToolError::InsufficientRights(format!("{tool}: {e}"))
+        }
         RevisionError::Io(e) if e.kind() == std::io::ErrorKind::NotFound => ToolError::NotFound {
             tool: tool.into(),
             path: String::new(),

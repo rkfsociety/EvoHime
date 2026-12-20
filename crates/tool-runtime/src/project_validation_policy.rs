@@ -1,9 +1,54 @@
 use serde_json::Value;
 use std::path::Path;
 
+use crate::shell_command;
+
+/// A project rule that denied a tool call, with recovery information.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RuleDenial {
+    /// Stable rule identifier (`local_build`, `file_edits`, `publication`).
+    pub rule: &'static str,
+    /// Human-readable reason naming the rule and the blocked operation.
+    pub reason: String,
+    /// Permitted way to reach the same goal under the rule.
+    pub allowed: String,
+}
+
+const FILE_EDIT_ALLOWED: &str = "Допустимо: чтение, поиск (grep, glob, list_dir), git status/diff/log и другие операции без изменения файлов. Изменения может внести только человек.";
+const PUBLICATION_ALLOWED: &str = "Допустимо: подготовить коммит локально (git add, git commit) и сообщить хозяину, что публикация готова и ожидает его решения. Просмотр релизов (gh release view) разрешён.";
+const LOCAL_BUILD_ALLOWED: &str = "Допустимо: чтение и поиск файлов, git status/diff/log/add/commit, gh run list/view для проверки CI, скрипт pre-push-check. Сборку и тесты выполняет CI после push; сообщи хозяину, если без локальной проверки не обойтись.";
+
+fn file_edit_denial(scope: &str) -> RuleDenial {
+    RuleDenial {
+        rule: "file_edits",
+        reason: format!("project_rule_denied: {scope}"),
+        allowed: FILE_EDIT_ALLOWED.into(),
+    }
+}
+
+fn publication_denial(reason: String) -> RuleDenial {
+    RuleDenial {
+        rule: "publication",
+        reason,
+        allowed: PUBLICATION_ALLOWED.into(),
+    }
+}
+
+fn local_build_denial(reason: String) -> RuleDenial {
+    RuleDenial {
+        rule: "local_build",
+        reason,
+        allowed: LOCAL_BUILD_ALLOWED.into(),
+    }
+}
+
 /// Applies explicit local validation restrictions in the workspace and working directory.
 /// Other free-form instructions remain guidance until a structured policy exists.
-pub(crate) fn denial(context: &crate::ToolContext, name: &str, input: &Value) -> Option<String> {
+pub(crate) fn denial(
+    context: &crate::ToolContext,
+    name: &str,
+    input: &Value,
+) -> Option<RuleDenial> {
     let root = if name.starts_with("eva_workspace_") {
         context
             .eva_workspace_root
@@ -20,7 +65,9 @@ pub(crate) fn denial(context: &crate::ToolContext, name: &str, input: &Value) ->
     }
     if file_edit_tool(name) {
         if forbids_file_edits(root) {
-            return Some("project_rule_denied: AGENTS.md explicitly prohibits file changes".into());
+            return Some(file_edit_denial(
+                "AGENTS.md explicitly prohibits file changes",
+            ));
         }
         for key in ["path", "from", "to", "source", "destination"] {
             let Some(path) = input.get(key).and_then(Value::as_str) else {
@@ -40,10 +87,9 @@ pub(crate) fn denial(context: &crate::ToolContext, name: &str, input: &Value) ->
             }
             for ancestor in target.ancestors().take_while(|path| *path != base) {
                 if ancestor.is_dir() && forbids_file_edits(ancestor) {
-                    return Some(
-                        "project_rule_denied: nested AGENTS.md explicitly prohibits file changes"
-                            .into(),
-                    );
+                    return Some(file_edit_denial(
+                        "nested AGENTS.md explicitly prohibits file changes",
+                    ));
                 }
             }
         }
@@ -73,7 +119,7 @@ pub(crate) fn denial(context: &crate::ToolContext, name: &str, input: &Value) ->
     None
 }
 
-fn publication_policy_denial(root: &Path, name: &str, input: &Value) -> Option<String> {
+fn publication_policy_denial(root: &Path, name: &str, input: &Value) -> Option<RuleDenial> {
     let instructions = std::fs::read_to_string(root.join("AGENTS.md")).ok()?;
     let forbidden = instructions.lines().any(|line| {
         let line = line
@@ -95,7 +141,11 @@ fn publication_policy_denial(root: &Path, name: &str, input: &Value) -> Option<S
         return None;
     }
     (!matches!(name, "git_push" | "eva_workspace_git_push") && is_publication_call(name, input))
-        .then(|| "project_rule_denied: AGENTS.md explicitly prohibits publication".into())
+        .then(|| {
+            publication_denial(
+                "project_rule_denied: AGENTS.md explicitly prohibits publication; this command publishes a release or package".into(),
+            )
+        })
 }
 
 /// Identifies direct release and package publication calls in shell tools.
@@ -107,33 +157,36 @@ pub fn is_publication_call(name: &str, input: &Value) -> bool {
     if !matches!(name, "shell" | "bash" | "eva_workspace_run_command") {
         return false;
     }
-    let command = if name == "bash" && input.get("program").is_some() {
+    if name == "bash" && input.get("program").is_some() {
         let Some(program) = input.get("program").and_then(Value::as_str) else {
             return false;
         };
-        let args: Vec<_> = input
+        let mut words = vec![program];
+        words.extend(input
             .get("args")
             .and_then(Value::as_array)
             .into_iter()
             .flatten()
-            .filter_map(Value::as_str)
-            .collect();
-        format!("{program} {}", args.join(" "))
-    } else {
-        let Some(command) = input.get("command").and_then(Value::as_str) else {
+            .filter_map(Value::as_str));
+        return is_release_publication(&words);
+    }
+    let Some(command) = input.get("command").and_then(Value::as_str) else {
+        return false;
+    };
+    shell_command::parse_command_line(command).iter().any(|command| {
+        let Some((program, args)) = shell_command::program_and_args(command) else {
             return false;
         };
-        command.to_owned()
-    };
-    command
-        .split([';', '|', '&', '\n', '\r'])
-        .any(is_release_publication)
+        let mut words = vec![program.as_str()];
+        words.extend(args.iter().map(String::as_str));
+        is_release_publication(&words)
+    })
 }
 
-fn is_release_publication(command: &str) -> bool {
+fn is_release_publication(command: &[&str]) -> bool {
     let words: Vec<_> = command
-        .split_whitespace()
-        .map(|word| word.trim_matches(['"', '\'']).to_ascii_lowercase())
+        .iter()
+        .map(|word| word.to_ascii_lowercase())
         .collect();
     let words: Vec<_> = words.iter().map(String::as_str).collect();
     match words.as_slice() {
@@ -162,7 +215,7 @@ fn is_release_publication(command: &str) -> bool {
     }
 }
 
-fn file_policy_denial(root: &Path, name: &str, input: &Value) -> Option<String> {
+fn file_policy_denial(root: &Path, name: &str, input: &Value) -> Option<RuleDenial> {
     if !forbids_file_edits(root) {
         return None;
     }
@@ -194,7 +247,7 @@ fn file_policy_denial(root: &Path, name: &str, input: &Value) -> Option<String> 
     } else {
         false
     };
-    blocked.then(|| "project_rule_denied: AGENTS.md explicitly prohibits file changes".into())
+    blocked.then(|| file_edit_denial("AGENTS.md explicitly prohibits file changes"))
 }
 
 fn read_only_command(command: &str) -> bool {
@@ -253,7 +306,7 @@ fn forbids_file_edits(root: &Path) -> bool {
     })
 }
 
-fn denial_for_root(root: &Path, name: &str, input: &Value) -> Option<String> {
+fn denial_for_root(root: &Path, name: &str, input: &Value) -> Option<RuleDenial> {
     let instructions = std::fs::read_to_string(root.join("AGENTS.md")).ok()?;
     let lower = instructions.to_lowercase();
     let forbidden = lower.contains("локально ничего не собираем и не тестируем")
@@ -310,7 +363,7 @@ fn denial_for_root(root: &Path, name: &str, input: &Value) -> Option<String> {
         }
         _ => false,
     };
-    denied.then(|| "project_rule_denied: AGENTS.md prohibits local builds and tests; use authorized CI. Use supported Git and GitHub commands or the documented pre-push script under this restriction".to_owned())
+    denied.then(|| local_build_denial("project_rule_denied: AGENTS.md prohibits local builds and tests; use authorized CI. Use supported Git and GitHub commands or the documented pre-push script under this restriction".to_owned()))
 }
 
 fn safe_word(word: &str) -> bool {

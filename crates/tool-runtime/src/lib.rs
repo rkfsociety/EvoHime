@@ -26,6 +26,7 @@ pub mod manifest;
 pub mod mcp_server_registry;
 /// Network access capability and host allow-list controls.
 pub mod network_capability;
+mod shell_command;
 mod project_validation_policy;
 mod registry;
 /// Workspace file operations guarded against revision races.
