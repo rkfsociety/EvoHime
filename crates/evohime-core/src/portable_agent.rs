@@ -785,7 +785,7 @@ pub async fn run(
                     host.diagnostic("tool_cache_hit", state.skipped as u64);
                     progress("tool_restored", &detail);
                     value.clone()
-                } else if let Some(value) = restorable {
+                } else if restorable.is_some() {
                     host.diagnostic("tool_repeat_no_progress", state.skipped as u64);
                     progress("tool_skipped", &detail);
                     state.output_full = true;
