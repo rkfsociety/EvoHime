@@ -1679,15 +1679,20 @@ public final class MainActivity extends Activity {
             addGithubRetry(card,catalog.chatId(),turn);
         }
         String url=data.optString("url");if(state.equals("published")&&!url.isEmpty()){TextView link=label(url,13,0xff80dfb4);link.setTextIsSelectable(true);card.addView(link);}
-        if(state.equals("published"))addGithubCi(card,catalog.chatId(),data.optString("repository"),data.optString("branch"),data.optString("sha"),false);
+        if(state.equals("published"))addGithubCi(card,catalog.chatId(),data.optString("repository"),data.optString("branch"),data.optString("sha"),turn,false);
         LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.topMargin=dp(8);messages.addView(card,lp);
     }
-    private void addGithubCi(LinearLayout card,String chat,String repository,String branch,String sha,boolean initial){
+    private void addGithubCi(LinearLayout card,String chat,String repository,String branch,String sha,String turn,boolean initial){
         if(!sha.matches("[0-9a-fA-F]{40}")||repository.isEmpty()||branch.isEmpty())return;
         TextView status=label("CI: результат ещё не проверен",13,0xffa9b9cd);card.addView(status);
         Button check=action("Проверить CI");card.addView(check);
         Button diagnose=action("Разобрать ошибки CI");card.addView(diagnose);diagnose.setVisibility(View.GONE);
+        int[] retries={initial?40:0};
+        Runnable retry=()->{
+            if(check.isAttachedToWindow()&&check.isEnabled()&&!isDestroyed()&&chat.equals(catalog.chatId()))check.performClick();
+        };
         Runnable inspect=()->{
+            check.removeCallbacks(retry);
             if(isDestroyed()||!chat.equals(catalog.chatId())||githubSession.isEmpty()||!getPreferences(0).getBoolean("use_github_account",false)){
                 status.setText("CI: подключите GitHub и включите доступ.");return;
             }
@@ -1702,8 +1707,8 @@ public final class MainActivity extends Activity {
                 try{
                     GithubAccount account=GithubAccount.require(this,session);
                     if(new JSONObject(account.scope).getLong("id")!=accountId)throw new IllegalStateException();
-                    response=NativeBridge.githubAccountRequest(getFilesDir().getAbsolutePath(),"ci_status",account.token,
-                        account.scopeFor(repository,branch),new JSONObject().put("sha",sha).toString());
+                    response=NativeBridge.githubAccountRequestWithTurn(getFilesDir().getAbsolutePath(),"ci_status",account.token,
+                        account.scopeFor(repository,branch),new JSONObject().put("sha",sha).toString(),chat,turn);
                 }catch(GithubDeviceLogin.ReauthRequired e){response="ERR\ngithub_auth_failed";}
                 catch(Exception|LinkageError e){response=null;}
                 final String result=response;
@@ -1715,7 +1720,7 @@ public final class MainActivity extends Activity {
                         JSONObject value=new JSONObject(result.substring(3));
                         if(!sha.equals(value.getString("sha")))throw new IllegalStateException();
                         JSONArray rows=value.getJSONArray("items");int total=value.getInt("total_count");
-                        if(total==0){status.setText("CI: запуски для этого коммита ещё не найдены.");return;}
+                        if(total==0){if(GithubPicker.pollCi(total,0,retries[0])){retries[0]--;check.postDelayed(retry,30000);}status.setText("CI: запуски для этого коммита ещё не найдены.");return;}
                         int passed=0,failed=0,active=0,other=0;
                         StringBuilder detail=new StringBuilder();
                         for(int i=0;i<rows.length();i++){
@@ -1731,6 +1736,7 @@ public final class MainActivity extends Activity {
                         status.setText("CI · "+sha.substring(0,7)+" · "+total+" запуск(ов)\nУспех: "+passed+" · Ошибки: "+failed+" · Активные: "+active+" · Другие: "+other
                             +(truncated?"\nПоказана только часть запусков; общий успех не подтверждён.":"")
                             +(rows.length()>10?"\nПоказаны первые 10 названий.":"")+detail);
+                        if(GithubPicker.pollCi(total,active,retries[0])){retries[0]--;check.postDelayed(retry,30000);}
                         diagnose.setVisibility(failed>0?View.VISIBLE:View.GONE);
                     }catch(Exception e){status.setText("CI: "+GithubPicker.error(result,"результат не удалось проверить."));}
                 });
@@ -3136,7 +3142,7 @@ public final class MainActivity extends Activity {
                 if(resultCard!=null&&notice.startsWith("GitHub: commit и push выполнены")&&response!=null){
                     try{
                         JSONObject published=new JSONObject(response.substring(3));
-                        addGithubCi(resultCard,item.chatId,item.githubRepository,item.githubBranch,published.getString("sha"),true);
+                        addGithubCi(resultCard,item.chatId,item.githubRepository,item.githubBranch,published.getString("sha"),item.turnId,true);
                     }catch(JSONException ignored){}
                 }
             });

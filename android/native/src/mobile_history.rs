@@ -252,6 +252,16 @@ fn append_export_event(entry:&mut Value,value:&Value){
     entry["timeline_omitted"]=json!(omitted);
 }
 
+fn ci_state(report:&Value)->&'static str{
+    let Some(items)=report["items"].as_array() else{return "pending";};
+    if items.iter().any(|r|matches!(r["conclusion"].as_str(),Some("failure"|"startup_failure"|"timed_out"|"action_required"|"cancelled"))){return "failed";}
+    if !items.is_empty()&&report["truncated"]==false&&report["total_count"].as_u64()==Some(items.len() as u64)
+        &&items.iter().all(|r|r["status"]=="completed"&&r["conclusion"]=="success"){return "success";}
+    "pending"
+}
+pub(super) fn save_ci(root:&Path,chat:&str,turn:&str,repo:&str,branch:&str,report:&Value)->Result<(),String>{
+    record(root,chat,turn,ACTIVITY,&json!({"ci":{"sha":report["sha"],"repository":repo,"branch":branch,"state":ci_state(report)}}))
+}
 pub(super) fn activity(root: &Path, chat: &str, turn: &str, status: &str, elapsed: u64, calls: u64, steps: &[Value]) -> Result<(), String> {
     record(root,chat,turn,ACTIVITY,&json!({"state":status,"seconds":elapsed,"calls":calls,"steps":steps}))
 }
@@ -390,9 +400,17 @@ fn rows_with_missing_activity(root:&Path,chat:&str,all:bool,project_missing:bool
                         .any(|step|matches!(step["kind"].as_str(),Some("partial"|"budget"))));
                     activity["state"]=json!(if partial{"partial"}else if outcomes.contains_key(turn){"prepared"}else{"completed"});
                 }
+                if let Some(outcome)=outcomes.get_mut(turn).filter(|o|o["state"]=="published"){
+                    let ci=&activity["ci"];
+                    if ci["sha"].is_string()&&ci["sha"]==outcome["sha"]&&ci["repository"]==outcome["repository"]&&ci["branch"]==outcome["branch"]{
+                        outcome["ci"]=ci["state"].clone();
+                    }
+                    if matches!(activity["state"].as_str(),Some("prepared"|"completed")){
+                        activity["state"]=json!(if outcome["ci"]=="success"{"completed"}else{"partial"});
+                    }
+                }
                 if activity["state"]=="prepared"{
                     match outcomes.get(turn).and_then(|o|o["state"].as_str()){
-                        Some("published")=>activity["state"]=json!("completed"),
                         Some("cancelled"|"rejected"|"uncertain")=>activity["state"]=json!("partial"),
                         _=>{},
                     }
@@ -411,7 +429,11 @@ fn rows_with_missing_activity(root:&Path,chat:&str,all:bool,project_missing:bool
 
 pub(super) fn outcome_text(data: &Value) -> String {
     let state=match data["state"].as_str().unwrap_or("") {
-        "published"=>"Commit и push выполнены",
+        "published"=>match data["ci"].as_str(){
+            Some("success")=>"Commit и push выполнены. Все найденные проверки CI прошли.",
+            Some("failed")=>"Commit и push выполнены. Проверки CI не прошли.",
+            _=>"Commit и push выполнены. Успех CI пока не подтверждён.",
+        },
         "cancelled"=>"Публикация отменена",
         "pending"=>"Предложение не опубликовано",
         "publishing"|"uncertain"=>"Результат публикации не подтверждён; проверьте ветку",
@@ -535,7 +557,17 @@ mod tests {
         assert_eq!(result[1]["role"],"activity");
         assert_eq!(result[3]["data"]["state"],"published");
         activity(root.path(),chat,"turn-1","prepared",45,2,&[]).unwrap();
+        assert_eq!(rows(root.path(),chat,true).unwrap()[1]["data"]["state"],"partial");
+        let mut report=json!({"sha":"abc","items":[],"total_count":0,"truncated":false});
+        assert_eq!(ci_state(&report),"pending");
+        report["items"]=json!([{"status":"completed","conclusion":"success"}]);
+        report["total_count"]=json!(1);
+        save_ci(root.path(),chat,"turn-1","owner/repo","main",&report).unwrap();
         assert_eq!(rows(root.path(),chat,true).unwrap()[1]["data"]["state"],"completed");
+        report["truncated"]=json!(true);
+        assert_eq!(ci_state(&report),"pending");
+        report["items"][0]["conclusion"]=json!("failure");
+        assert_eq!(ci_state(&report),"failed");
         // A realistic plan exceeds the journal's 64 KiB single-event limit.
         let large_plan=json!({"repository":"owner/repo","branch":"main","files":[{"path":"large.js","content":"я\\n".repeat(40000)}]});
         save_plan(root.path(),chat,"turn-1",&large_plan,"original task").unwrap();

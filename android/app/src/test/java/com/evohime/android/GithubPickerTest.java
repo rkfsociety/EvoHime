@@ -21,4 +21,10 @@ public class GithubPickerTest {
         assertTrue(GithubPicker.error("ERR\ngithub_workflow_permission:"+"a".repeat(40),"fallback").contains("workflow"));
         assertEquals("Сохранённый план недоступен или уже закрыт.",GithubPicker.error("ERR\ngithub_no_saved_plan","fallback"));
     }
+    @Test public void ciPollingWaitsForRunsAndStopsAtLimit(){
+        assertTrue(GithubPicker.pollCi(0,0,1));
+        assertTrue(GithubPicker.pollCi(3,1,1));
+        assertFalse(GithubPicker.pollCi(3,0,1));
+        assertFalse(GithubPicker.pollCi(3,1,0));
+    }
 }

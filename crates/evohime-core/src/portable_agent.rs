@@ -16,7 +16,13 @@ use std::time::Duration;
 const MAX_SIGNATURE_BYTES: usize = 16 * 1024;
 const MAX_RESULT_BYTES: usize = 32 * 1024;
 const ERROR_RESERVE: usize = 4096;
-const RECENT_READ_BYTES: usize = 96 * 1024;
+fn read_window(prompt_tokens: u32) -> usize {
+    match prompt_tokens {
+        40_000.. => 16 * 1024,
+        28_000.. => 32 * 1024,
+        _ => 64 * 1024,
+    }
+}
 const MAX_PARALLEL_READS: usize = 4;
 
 /// Model and tool budget policy for a single task.
@@ -288,7 +294,11 @@ fn observation_hash(content: &str) -> u64 {
     hash.finish()
 }
 
-fn compact_reads(messages: &mut [ChatMessage], ids: &HashSet<(String, u64)>) -> usize {
+fn compact_reads(
+    messages: &mut [ChatMessage],
+    ids: &HashSet<(String, u64)>,
+    limit: usize,
+) -> usize {
     let mut retained = 0usize;
     let mut removed = 0usize;
     for message in messages.iter_mut().rev() {
@@ -301,7 +311,9 @@ fn compact_reads(messages: &mut [ChatMessage], ids: &HashSet<(String, u64)>) -> 
             continue;
         }
         retained = retained.saturating_add(message.content.len());
-        if retained <= RECENT_READ_BYTES || message.content.len() <= 512 {
+        if retained <= limit.max(MAX_RESULT_BYTES.min(message.content.len()))
+            || message.content.len() <= 512
+        {
             continue;
         }
         let Ok(value) = serde_json::from_str::<Value>(&message.content) else {
@@ -563,19 +575,21 @@ pub async fn run(
     let mut warned = false;
     let mut compactable = HashSet::new();
     let mut last_batch_failed = false;
+    let mut window = read_window(0);
+    let mut patch_failures = 0usize;
     let mut limits = AdaptiveBudget::new(budget);
     for round in 0..=budget.rounds {
         if budget.adaptive && limits.near(&state, round) && limits.expand(&state, round) {
             host.diagnostic("task_budget_expanded", limits.active.rounds as u64);
             progress("budget_expanded", "");
         }
-        let stop = if budget.adaptive && state.stalled(round) {
+        let stop = if patch_failures >= 3 || (budget.adaptive && state.stalled(round)) {
             Some(BudgetStop::Stalled)
         } else {
             state.stop(limits.active, round)
         };
         if let Some(stop) = stop {
-            let removed = compact_reads(&mut messages, &compactable);
+            let removed = compact_reads(&mut messages, &compactable, window);
             if removed > 0 {
                 host.diagnostic("context_compacted_bytes", removed as u64);
             }
@@ -596,7 +610,7 @@ pub async fn run(
                     limits.active.calls.saturating_sub(state.attempts),
                     limits.active.output_bytes.saturating_sub(state.output_bytes))));
         }
-        let removed = compact_reads(&mut messages, &compactable);
+        let removed = compact_reads(&mut messages, &compactable, window);
         if removed > 0 {
             host.diagnostic("context_compacted_bytes", removed as u64);
         }
@@ -615,6 +629,9 @@ pub async fn run(
                     format!("Ошибка провайдера: {}", error.failure_code())
                 })?;
         report_response(progress, &response, saved);
+        if let Some(usage) = response.usage {
+            window = window.min(read_window(usage.prompt_tokens));
+        }
         let (visible, leaked) = visible_provider_text(&response.content);
         if leaked {
             response.content = visible.trim_end().to_owned();
@@ -680,7 +697,8 @@ pub async fn run(
         while let Some(call) = pending.pop_front() {
             // Only dispatch consecutive independent, unique, advertised reads.
             // Reserve worst-case result space before starting concurrent I/O.
-            if prefetched.is_empty()
+            if patch_failures < 3
+                && prefetched.is_empty()
                 && host.parallel_read(&call.name)
                 && limits.remaining_output(&state) >= MAX_PARALLEL_READS * MAX_RESULT_BYTES
             {
@@ -756,7 +774,7 @@ pub async fn run(
             } else {
                 None
             };
-            let output = if state.output_full {
+            let output = if patch_failures >= 3 || state.output_full {
                 progress("tool_limited", &detail);
                 json!({"ok": false, "error": "tool_budget_exhausted"}).to_string()
             } else if !advertised {
@@ -830,6 +848,9 @@ pub async fn run(
                 let remaining = limits.remaining_output(&state);
                 match result {
                     Ok(value) if value.len() <= MAX_RESULT_BYTES && value.len() <= remaining => {
+                        if matches!(name, "github_propose_patch" | "github_propose_commit") {
+                            patch_failures = 0;
+                        }
                         progress("tool_ok", &detail);
                         host.diagnostic("tool_success", state.calls as u64);
                         if let Some(content) = host.completion_after_tool(&call) {
@@ -885,7 +906,19 @@ pub async fn run(
                         }
                         progress("tool_error", &detail);
                         host.diagnostic(code, state.calls as u64);
-                        json!({"ok": false, "error": code}).to_string()
+                        if name == "github_propose_patch"
+                            && (code.starts_with("github_invalid_")
+                                || code.starts_with("github_patch_"))
+                        {
+                            patch_failures += 1;
+                            host.diagnostic("patch_rejected", patch_failures as u64);
+                            json!({
+                                "ok": false, "error": code,
+                                "hint": "Use one small unique edit. Required strings: base_sha, message, files[].path, files[].edits[].old and .new. Inspect github_staged before correcting. After two failures switch to a complete github_propose_commit only with verified full content, otherwise report partial work."
+                            }).to_string()
+                        } else {
+                            json!({"ok": false, "error": code}).to_string()
+                        }
                     }
                 }
             };
@@ -1114,7 +1147,7 @@ mod tests {
         let mut messages = vec![ChatMessage::tool_observation("1", full.clone())];
         let mut ids = HashSet::new();
         ids.insert(("1".to_owned(), observation_hash(&full)));
-        assert!(compact_reads(&mut messages, &ids) > 0);
+        assert!(compact_reads(&mut messages, &ids, read_window(0)) > 0);
         let compacted: Value = serde_json::from_str(&messages[0].content).expect("marker");
         assert_eq!(compacted["compacted"], true);
         assert!(guard.repeated(&signature));
@@ -1180,6 +1213,20 @@ mod tests {
     }
 
     #[test]
+    fn prompt_pressure_preserves_latest_read_and_compacts_older_data() {
+        let data = json!({"ok":true,"output":{"text":"a".repeat(12000)}}).to_string();
+        let mut messages = vec![
+            ChatMessage::tool_observation("a", data.clone()),
+            ChatMessage::tool_observation("b", data.clone()),
+        ];
+        let hash = observation_hash(&data);
+        let ids = HashSet::from([("a".to_owned(), hash), ("b".to_owned(), hash)]);
+        assert_eq!(compact_reads(&mut messages, &ids, read_window(0)), 0);
+        assert!(compact_reads(&mut messages, &ids, read_window(40000)) > 0);
+        assert_eq!(messages[1].content, data);
+    }
+
+    #[test]
     fn old_reads_compact_without_losing_protocol_or_write_evidence() {
         let mut messages = vec![ChatMessage::text(ChatRole::User, "original")];
         let mut ids = HashSet::new();
@@ -1194,7 +1241,7 @@ mod tests {
             messages.push(ChatMessage::tool_observation(id, content));
         }
         messages.push(ChatMessage::tool_observation("write", "x".repeat(20000)));
-        assert!(compact_reads(&mut messages, &ids) > 0);
+        assert!(compact_reads(&mut messages, &ids, read_window(0)) > 0);
         assert_eq!(messages.len(), 18);
         assert_eq!(messages[0].content, "original");
         assert_eq!(messages[2].tool_call_id.as_deref(), Some("0"));
@@ -1202,7 +1249,7 @@ mod tests {
         assert_eq!(compact["compacted"], true);
         assert_eq!(compact["offset"], 0);
         assert_eq!(messages[17].content.len(), 20000);
-        assert_eq!(compact_reads(&mut messages, &ids), 0);
+        assert_eq!(compact_reads(&mut messages, &ids, read_window(0)), 0);
     }
 
     #[tokio::test]
@@ -1369,6 +1416,51 @@ mod tests {
         assert_eq!(result.content, "done");
         assert_eq!(host.executed.len(), 20);
         assert_eq!(expanded, 1);
+    }
+
+    #[tokio::test]
+    async fn invalid_patches_stop_before_fourth_round() {
+        let registry = ModuleRegistry::linked_portable().expect("modules");
+        let mut host = Host::default();
+        let mut provider = Model {
+            responses: (0..12)
+                .map(|index| ChatResult {
+                    content: "still working".into(),
+                    tool_calls: vec![call(
+                        &index.to_string(),
+                        "github_propose_patch",
+                        r#"{"fail":true}"#,
+                    )],
+                    ..Default::default()
+                })
+                .collect(),
+            tool_counts: Vec::new(),
+        };
+        let mut stop = String::new();
+        let result = run(
+            &mut provider,
+            "test-model",
+            Vec::new(),
+            ChatRequestOptions::default(),
+            &[ToolSpec::function(
+                "github_propose_patch",
+                "Patch",
+                json!({"type":"object"}),
+            )],
+            &registry,
+            &mut host,
+            TaskBudget::adaptive(),
+            &mut |kind, detail| {
+                if kind == "budget" {
+                    stop = detail.to_owned();
+                }
+            },
+        )
+        .await
+        .expect("summary");
+        assert_eq!(stop, "stalled");
+        assert_eq!(host.executed.len(), 3);
+        assert!(result.tool_calls.is_empty());
     }
 
     #[tokio::test]

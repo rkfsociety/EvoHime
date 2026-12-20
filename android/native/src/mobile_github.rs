@@ -283,7 +283,7 @@ pub(super) fn specs()->Vec<ToolSpec>{
         ToolSpec::function("github_find_files","Find paths in the complete Git tree at the current branch HEAD. Filter by directory prefix, case-insensitive path substring and kind (file/directory/all). Returns up to 20 sorted entries with modes, SHA and size when available. Not a content search. Continue with next_offset, identical filters and base_sha. Fails if the tree is incomplete.",json!({"type":"object","properties":{"repository":{"type":"string"},"branch":{"type":"string"},"prefix":{"type":"string"},"query":{"type":"string"},"kind":{"type":"string","enum":["all","file","directory"]},"base_sha":{"type":"string"},"offset":{"type":"integer","minimum":0}},"additionalProperties":false})),
         ToolSpec::function("github_search_file","Find literal text within one existing UTF-8 file (up to 4 MiB). Returns numbered matching lines, up to 10 per page, with bounded snippets. Use next_offset (zero-based line index), same query and base_sha to continue. Case-sensitive by default; not a regex or repository-wide content search.",json!({"type":"object","properties":{"repository":{"type":"string"},"branch":{"type":"string"},"path":{"type":"string"},"query":{"type":"string","minLength":1,"maxLength":256},"case_sensitive":{"type":"boolean"},"base_sha":{"type":"string"},"offset":{"type":"integer","minimum":0}},"required":["path","query"],"additionalProperties":false})),
         ToolSpec::function("github_read_file_range","Read an exact UTF-8 character range from a file at the current branch HEAD. Offset is zero-based Unicode character index, not bytes. Continue at next_offset, passing returned base_sha to detect changes. A nonzero offset requires base_sha. Max 4000 characters per call. Files up to 4 MiB are supported; larger responses are rejected safely.",json!({"type":"object","properties":{"repository":{"type":"string"},"branch":{"type":"string"},"path":{"type":"string"},"base_sha":{"type":"string"},"offset":{"type":"integer","minimum":0},"length":{"type":"integer","minimum":1,"maximum":4000}},"required":["path"],"additionalProperties":false})),
-        ToolSpec::function("github_propose_patch","Stage exact unique replacements in existing or already staged UTF-8 files, preserving other text. Read github_staged or the original first and use its base_sha. Every old fragment must be nonempty, occur exactly once in the original, and not overlap another edit. Empty new text deletes the fragment. All edits in a batch refer to the file as staged before that batch, not earlier replacements in the same batch. Never publishes.",json!({"type":"object","properties":{"repository":{"type":"string"},"branch":{"type":"string"},"base_sha":{"type":"string"},"message":{"type":"string"},"files":{"type":"array","minItems":1,"maxItems":16,"items":{"type":"object","properties":{"path":{"type":"string"},"edits":{"type":"array","minItems":1,"maxItems":200,"items":{"type":"object","properties":{"old":{"type":"string"},"new":{"type":"string"}},"required":["old","new"],"additionalProperties":false}}},"required":["path","edits"],"additionalProperties":false}}},"required":["base_sha","message","files"],"additionalProperties":false})),
+        ToolSpec::function("github_propose_patch","Required format: {\"base_sha\":\"...\",\"message\":\"...\",\"files\":[{\"path\":\"...\",\"edits\":[{\"old\":\"...\",\"new\":\"...\"}]}]}. Stage exact unique replacements in existing or already staged UTF-8 files, preserving other text. Read github_staged or the original first and use its base_sha. Every old fragment must be nonempty, occur exactly once in the original, and not overlap another edit. Empty new text deletes the fragment. All edits in a batch refer to the file as staged before that batch, not earlier replacements in the same batch. Never publishes.",json!({"type":"object","properties":{"repository":{"type":"string"},"branch":{"type":"string"},"base_sha":{"type":"string"},"message":{"type":"string"},"files":{"type":"array","minItems":1,"maxItems":16,"items":{"type":"object","properties":{"path":{"type":"string"},"edits":{"type":"array","minItems":1,"maxItems":200,"items":{"type":"object","properties":{"old":{"type":"string"},"new":{"type":"string"}},"required":["old","new"],"additionalProperties":false}}},"required":["path","edits"],"additionalProperties":false}}},"required":["base_sha","message","files"],"additionalProperties":false})),
         ToolSpec::function("github_propose_commit","Stage up to 16 complete UTF-8 files per batch, up to 100 total files and 384 KiB text across the turn. Multiple batches merge at the same base_sha. Never publishes. For deletion set delete=true instead of content. Use a message describing the entire staged change.",json!({"type":"object","properties":{"repository":{"type":"string"},"branch":{"type":"string"},"base_sha":{"type":"string"},"message":{"type":"string"},"files":{"type":"array","maxItems":16,"items":{"type":"object","properties":{"path":{"type":"string"},"content":{"type":"string"},"delete":{"type":"boolean"}},"required":["path"],"additionalProperties":false}}},"required":["base_sha","message","files"],"additionalProperties":false})),
         ToolSpec::function("github_staged","Inspect the accumulated unpublished plan. Omit path to list staged paths (20 per page, offset); supply path to read staged text (4000 Unicode characters per page). This is not remote HEAD.",json!({"type":"object","properties":{"path":{"type":"string"},"offset":{"type":"integer","minimum":0},"length":{"type":"integer","minimum":1,"maximum":4000}},"additionalProperties":false})),
         ToolSpec::function("github_finalize_changes","Mark the complete staged plan ready for application review and atomic publication. Call only after verifying all requested changes are staged; supply a message describing the complete change, not the last batch. A successful call ends the tool phase and hands off to the application. Use the exact base_sha from github_staged. Never pushes by itself.",json!({"type":"object","properties":{"base_sha":{"type":"string"},"message":{"type":"string","maxLength":500}},"required":["base_sha"],"additionalProperties":false})),
@@ -604,11 +604,13 @@ async fn original_text(account:&Account,base:&str,path:&str)->Result<String,&'st
     if value.len()>MAX_REVIEW_OLD{return Err("github_review_too_large".into());}
     Ok(value)
 }
-// Scoped to this account instance/turn. Callers must still validate HEAD and file
-// mode before consulting the immutable commit-addressed bytes.
+// Scoped to this account instance/turn. Callers validate HEAD on each read. File mode is
+// immutable for the validated repository, commit and path.
 async fn readable_text(account:&Account,base:&str,path:&str)->Result<Arc<str>,&'static str>{
     let key=(account.repository.clone(),base.to_owned(),path.to_owned());
     if let Some(text)=account.read_cache.lock().ok().and_then(|cache|cache.get(&key)){return Ok(text);}
+    let (_,tree)=checked_tree(account,&json!({"base_sha":base})).await?;
+    if previous_file(&tree,path)?.is_none(){return Err("github_file_missing");}
     let text:Arc<str>=Arc::from(fetch_text(account,base,path).await?);
     if let Ok(mut cache)=account.read_cache.lock(){cache.insert(key,Arc::clone(&text));}
     Ok(text)
@@ -717,8 +719,6 @@ async fn search_file(account:&Account,input:&Value)->Result<Value,&'static str>{
     let offset=usize::try_from(optional_uint(input,"offset",0)?).map_err(|_|"github_invalid_range")?;
     let base=head(account).await?;
     validate_pinned_base(input,&base,offset)?;
-    let (_,tree)=checked_tree(account,&json!({"base_sha":base})).await?;
-    if previous_file(&tree,path)?.is_none(){return Err("github_file_missing");}
     let content=readable_text(account,&base,path).await?;
     let mut output=search_file_page(&content,query,sensitive,offset)?;
     output["base_sha"]=json!(base);output["repository"]=json!(account.repository);
@@ -744,16 +744,15 @@ async fn read_range(account:&Account,input:&Value)->Result<Value,&'static str>{
     if !(1..=MAX_RANGE_CHARS).contains(&length)||offset>LIMIT{return Err("github_invalid_range");}
     let base=head(account).await?;
     validate_pinned_base(input,&base,offset)?;
-    let (_,tree)=checked_tree(account,&json!({"base_sha":base})).await?;
-    if previous_file(&tree,path)?.is_none(){return Err("github_file_missing");}
     let content=readable_text(account,&base,path).await?;
+    let length=if input.get("length").is_none()&&offset==0&&content.len()>MAX_REVIEW_OLD{2000}else{length};
     let mut output=text_range(&content,offset,length)?;
     output["base_sha"]=json!(base);output["repository"]=json!(account.repository);
     output["branch"]=json!(account.branch);output["path"]=json!(path);
     Ok(output)
 }
-async fn patch_plan(account:&Account,input:&Value,staged:Option<&Value>)->Result<Value,&'static str>{
-    let base=string(input,"base_sha")?;let message=string(input,"message")?;
+fn validate_patch(input:&Value)->Result<(),&'static str>{
+    let base=string(input,"base_sha").map_err(|_|"github_patch_base_required")?;let message=string(input,"message").map_err(|_|"github_patch_message_required")?;
     if !sha(base)||message.trim().is_empty()||message.len()>500||message.chars().any(|c|c.is_control()&&c!='\n'){
         return Err("github_invalid_plan");
     }
@@ -761,16 +760,23 @@ async fn patch_plan(account:&Account,input:&Value,staged:Option<&Value>)->Result
     if files.is_empty()||files.len()>16||files.len()>MAX_FILES{return Err("github_invalid_plan");}
     let mut seen=std::collections::HashSet::new();let mut count=0usize;
     for file in files{
-        let path=string(file,"path")?;
+        let path=string(file,"path").map_err(|_|"github_patch_path_required")?;
         if !valid_path(path)||!seen.insert(path){return Err("github_invalid_path");}
-        let edits=file["edits"].as_array().ok_or("github_invalid_patch")?;
+        let edits=file["edits"].as_array().ok_or("github_patch_edits_required")?;
         count=count.saturating_add(edits.len());
         if edits.is_empty()||count>MAX_PATCH_EDITS{return Err("github_invalid_patch");}
         for e in edits{
-            let old=string(e,"old")?;let new=string(e,"new")?;
+            let old=string(e,"old").map_err(|_|"github_patch_old_required")?;let new=string(e,"new").map_err(|_|"github_patch_new_required")?;
             if old.is_empty()||old==new||!safe_text(old)||!safe_text(new){return Err("github_invalid_patch");}
         }
     }
+    Ok(())
+}
+async fn patch_plan(account:&Account,input:&Value,staged:Option<&Value>)->Result<Value,&'static str>{
+    validate_patch(input)?;
+    let base=string(input,"base_sha")?;let message=string(input,"message")?;
+    let files=input["files"].as_array().ok_or("github_invalid_plan")?;
+
     let (_,tree)=checked_tree(account,&json!({"base_sha":base})).await?;
     let mut rows=Vec::new();let(mut before_total,mut after_total)=(0usize,0usize);
     for file in files{
@@ -1019,6 +1025,14 @@ mod tests{
         assert!(validate_pinned_base(&json!({"base_sha":base}),&base,1).is_ok());
         assert_eq!(validate_pinned_base(&json!({"base_sha":"b".repeat(40)}),&base,1),Err("github_head_changed"));
         assert_eq!(validate_pinned_base(&json!({"base_sha":"wrong"}),&base,0),Err("github_invalid_ref"));
+    }
+    #[test]fn patch_reports_missing_fields_before_network(){
+        let mut input=json!({"base_sha":"a".repeat(40),"message":"fix","files":[{"path":"a.rs","edits":[{"old":"a"}]}]});
+        assert_eq!(validate_patch(&input),Err("github_patch_new_required"));
+        input["files"][0]["edits"][0]["new"]=json!("");
+        assert_eq!(validate_patch(&input),Ok(()));
+        input["files"][0]["path"]=Value::Null;
+        assert_eq!(validate_patch(&input),Err("github_patch_path_required"));
     }
     #[test]fn read_cache_is_bounded_and_commit_scoped(){
         let mut cache=ReadCache::default();
