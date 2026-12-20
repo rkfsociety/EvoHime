@@ -3,9 +3,9 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>EvoHime — ИИ-помощник для Windows</title>
-  <meta name="description" content="Ева помогает работать с кодом и задачами в Windows. Локальные и облачные модели, чаты и память проектов." />
-  <meta name="keywords" content="EvoHime, Eva AI, Local AI Agent for Windows, AI Coding Assistant, Rust Electron AI, Supervised Runtime, Ollama Windows client, OpenAI-compatible API, local AI assistant" />
+  <title>EvoHime — ИИ-помощник для Windows и Android</title>
+  <meta name="description" content="Ева помогает работать с кодом и задачами на Windows и Android. Чаты, проекты, агенты и GitHub." />
+  <meta name="keywords" content="EvoHime, Eva AI, AI assistant for Windows and Android, AI Coding Assistant, Rust Electron AI, Supervised Runtime, Ollama Windows client, OpenAI-compatible API, local AI assistant" />
   <meta name="robots" content="index, follow" />
   <meta name="google-site-verification" content="nXuKXxqOBJxVA0rdEb19rdyQCHvmKgNvuwtyCwUnm6w" />
   <meta name="yandex-verification" content="5f442615d060ff61" />
@@ -13,15 +13,15 @@
 
   <!-- Open Graph -->
   <meta property="og:type" content="website" />
-  <meta property="og:title" content="EvoHime — ИИ-помощник для Windows" />
-  <meta property="og:description" content="Ева помогает работать с кодом и задачами в Windows. Локальные и облачные модели, чаты и память проектов." />
+  <meta property="og:title" content="EvoHime — ИИ-помощник для Windows и Android" />
+  <meta property="og:description" content="Ева помогает работать с кодом и задачами на Windows и Android. Чаты, проекты, агенты и GitHub." />
   <meta property="og:url" content="https://rkfsociety.github.io/EvoHime/" />
   <meta property="og:site_name" content="EvoHime" />
 
   <!-- Twitter Card -->
   <meta name="twitter:card" content="summary_large_image" />
-  <meta name="twitter:title" content="EvoHime — ИИ-помощник для Windows" />
-  <meta name="twitter:description" content="Ева помогает работать с кодом и задачами в Windows. Локальные и облачные модели, чаты и память проектов." />
+  <meta name="twitter:title" content="EvoHime — ИИ-помощник для Windows и Android" />
+  <meta name="twitter:description" content="Ева помогает работать с кодом и задачами на Windows и Android. Чаты, проекты, агенты и GitHub." />
 
   <!-- Structured Data (JSON-LD) -->
   <script type="application/ld+json">
@@ -31,13 +31,13 @@
     "name": "EvoHime (Eva)",
     "alternateName": "Eva AI Assistant",
     "applicationCategory": "DeveloperApplication",
-    "operatingSystem": "Windows 10, Windows 11",
-    "softwareRequirements": "Windows 10 version 2004+ or Windows 11 (64-bit x64)",
+    "operatingSystem": "Windows 10, Windows 11, Android 10+",
+    "softwareRequirements": "Windows 10 version 2004+ or Windows 11 (64-bit x64), or Android 10+ (ARM64)",
     "license": "https://opensource.org/licenses/MIT",
     "url": "https://rkfsociety.github.io/EvoHime/",
     "downloadUrl": "https://github.com/rkfsociety/EvoHime/releases/download/installer/EvoHime-Setup.exe",
     "codeRepository": "https://github.com/rkfsociety/EvoHime",
-    "description": "Local AI Agent for Windows built with Rust Core, Electron UI, and a secure Windows Supervised Runtime. Supports Ollama, OpenAI-compatible API, LiteRouter, and local Codex CLI.",
+    "description": "Open-source AI assistant for Windows and Android with project chats and GitHub tools.",
     "offers": {
       "@type": "Offer",
       "price": "0",
@@ -278,7 +278,7 @@
 
     .grid {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
       gap: 18px;
     }
 
@@ -315,7 +315,7 @@
     /* Requirements & Security */
     .split {
       display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
       gap: 20px;
     }
 
@@ -413,26 +413,25 @@
   <main>
     <section class="hero">
       <div class="container">
-        <div class="badge"><bdi lang="ru">Windows x64 • Rust • Electron • Лицензия MIT</bdi><bdi lang="en">Windows x64 • Rust Core • Electron UI • MIT License</bdi></div>
-        <h1><bdi lang="ru">Ева — <span>ИИ-помощник</span> для Windows</bdi><bdi lang="en">Eva — your <span>AI assistant</span> for Windows</bdi></h1>
-        <p><bdi lang="ru"><strong>EvoHime</strong> работает на вашем компьютере. Ева изучает проект, помогает менять код и запускает команды с учётом заданных разрешений. Подключите локальную модель через Ollama или выберите облачный сервис.</bdi><bdi lang="en"><strong>EvoHime (Eva)</strong> is an open-source AI Coding Assistant that runs locally on Windows.
-          It understands your workspace, executes tasks with explicit approval gates, and connects to
-          <strong>Ollama</strong>, <strong>OpenAI-compatible APIs</strong>, LiteRouter, or local Codex CLI.</bdi></p>
+        <div class="badge"><bdi lang="ru">Windows x64 • Android ARM64 • Лицензия MIT</bdi><bdi lang="en">Windows x64 • Android ARM64 • MIT License</bdi></div>
+        <h1><bdi lang="ru">Ева — <span>ИИ-помощник</span> для Windows и Android</bdi><bdi lang="en">Eva — your <span>AI assistant</span> for Windows and Android</bdi></h1>
+        <p><bdi lang="ru">На компьютере Ева изучает код, меняет файлы и запускает команды с вашего разрешения. На телефоне можно вести чаты проектов, работать с GitHub и следить за агентами в Улье.</bdi><bdi lang="en">On your PC, Eva explores code, edits files and runs commands within your permissions. On Android, chat about projects, work with GitHub and see which agents are busy in the Hive.</bdi></p>
 
         <div class="cta-group">
           <a class="btn btn-primary" href="https://github.com/rkfsociety/EvoHime/releases/download/installer/EvoHime-Setup.exe"><bdi lang="ru">Скачать для Windows</bdi><bdi lang="en">Download for Windows</bdi></a>
+          <a class="btn btn-primary" href="https://github.com/rkfsociety/EvoHime/releases/download/android-latest/EvoHime-Android.apk"><bdi lang="ru">Скачать APK для Android</bdi><bdi lang="en">Download Android APK</bdi></a>
           <a class="btn btn-secondary" href="development/"><bdi lang="ru">Развитие проекта</bdi><bdi lang="en">Development dashboard</bdi></a>
-          <a class="btn btn-secondary" href="https://github.com/rkfsociety/EvoHime"><bdi lang="ru">Открыть GitHub</bdi><bdi lang="en">View on GitHub</bdi></a>
         </div>
 
         <div class="activity">
-          <a href="https://github.com/rkfsociety/EvoHime/releases/tag/installer"><bdi lang="ru">Установщик</bdi><bdi lang="en">Installer</bdi><time id="installer"></time></a>
+          <a href="https://github.com/rkfsociety/EvoHime/releases/tag/installer"><bdi lang="ru">Windows EXE</bdi><bdi lang="en">Windows EXE</bdi><time id="installer"></time></a>
+          <a href="https://github.com/rkfsociety/EvoHime/releases/tag/android-latest">Android <span id="apk-version">APK</span><time id="apk"></time></a>
           <a href="development/"><bdi lang="ru">Планы и отчёты</bdi><bdi lang="en">Plans and reports</bdi><time id="snapshot"></time></a>
           <a href="https://github.com/rkfsociety/EvoHime/commits/main/"><bdi lang="ru">Изменения в main</bdi><bdi lang="en">Changes on main</bdi><time id="main"></time></a>
         </div>
 
         <div class="arch-box" id="architecture">
-          <div class="arch-title"><bdi lang="ru">Как устроена Ева</bdi><bdi lang="en">Microkernel &amp; Modular Service Architecture</bdi></div>
+          <div class="arch-title"><bdi lang="ru">Как устроена Ева в Windows</bdi><bdi lang="en">Windows architecture</bdi></div>
 <pre><bdi lang="ru">EvoHime.exe               Интерфейс на Electron
         │ защищённый канал связи (desktop-ipc-v1)
 evohime-core.exe          Ядро на Rust, разрешения и SQLite
@@ -459,7 +458,7 @@ evohime-supervisor.exe    Windows Job Object, targeted service restarts &amp; cr
 
         <div class="grid">
           <article class="card">
-            <span class="card-tag"><bdi lang="ru">01 / ЯДРО И МОДУЛИ</bdi><bdi lang="en">01 / MICROKERNEL &amp; MODULES</bdi></span>
+            <span class="card-tag"><bdi lang="ru">01 / WINDOWS · ЯДРО</bdi><bdi lang="en">01 / WINDOWS CORE</bdi></span>
             <h3><bdi lang="ru">Независимые обновления</bdi><bdi lang="en">Rust Microkernel &amp; Services</bdi></h3>
             <p><bdi lang="ru">Ядро управляет задачами, разрешениями и данными в SQLite. Модули поиска, памяти, инструментов и улья можно обновлять по отдельности.</bdi><bdi lang="en">A lean Rust microkernel owns SQLite state and permission enforcement while isolated
               service modules (tools, model adapters, research, RAG, workflows, Hive) update independently.</bdi></p>
@@ -480,10 +479,20 @@ evohime-supervisor.exe    Windows Job Object, targeted service restarts &amp; cr
           </article>
 
           <article class="card">
-            <span class="card-tag"><bdi lang="ru">04 / МОДЕЛИ</bdi><bdi lang="en">04 / FLEXIBLE PROVIDERS</bdi></span>
+            <span class="card-tag"><bdi lang="ru">04 / МОДЕЛИ В WINDOWS</bdi><bdi lang="en">04 / WINDOWS MODELS</bdi></span>
             <h3><bdi lang="ru">Локальные и облачные модели</bdi><bdi lang="en">Ollama &amp; OpenAI-Compatible APIs</bdi></h3>
             <p><bdi lang="ru">Запускайте модели через Ollama или подключайте OpenAI Responses API, совместимые с OpenAI сервисы, LiteRouter и Codex CLI.</bdi><bdi lang="en">Run fully local models with Ollama or connect OpenAI-compatible APIs, OpenAI Responses API,
               LiteRouter, and local Codex CLI — switch models right before any task.</bdi></p>
+          </article>
+          <article class="card">
+            <span class="card-tag"><bdi lang="ru">05 / ANDROID</bdi><bdi lang="en">05 / ANDROID</bdi></span>
+            <h3><bdi lang="ru">Улей на телефоне</bdi><bdi lang="en">Hive on mobile</bdi></h3>
+            <p><bdi lang="ru">Откройте схему проекта и коснитесь агента, чтобы увидеть его имя, сектор и занятость. Зелёный ободок показывает, кто сейчас работает.</bdi><bdi lang="en">Tap an agent in the project diagram to see its name, sector and activity. A green ring marks busy agents.</bdi></p>
+          </article>
+          <article class="card">
+            <span class="card-tag"><bdi lang="ru">06 / ANDROID</bdi><bdi lang="en">06 / ANDROID</bdi></span>
+            <h3><bdi lang="ru">Работа с GitHub</bdi><bdi lang="en">GitHub on mobile</bdi></h3>
+            <p><bdi lang="ru">Читайте файлы репозитория, вносите правки и проверяйте результаты GitHub Actions из чата. Доступ к GitHub и поиск в интернете включаются отдельно.</bdi><bdi lang="en">Read repository files, make edits and check GitHub Actions from chat. GitHub access and web search are enabled separately.</bdi></p>
           </article>
         </div>
       </div>
@@ -493,7 +502,16 @@ evohime-supervisor.exe    Windows Job Object, targeted service restarts &amp; cr
       <div class="container">
         <div class="split">
           <div class="card">
-            <h3><bdi lang="ru">Системные требования</bdi><bdi lang="en">System Requirements</bdi></h3>
+            <h3><bdi lang="ru">Android · требования</bdi><bdi lang="en">Android requirements</bdi></h3>
+            <ul class="list">
+              <li><bdi lang="ru">Android 10 или новее</bdi><bdi lang="en">Android 10 or later</bdi></li>
+              <li>ARM64 (arm64-v8a)</li>
+              <li><bdi lang="ru">Подписанный файл</bdi><bdi lang="en">Signed package</bdi> <code>EvoHime-Android.apk</code></li>
+              <li><bdi lang="ru">Для обновления установите новый APK поверх текущей версии.</bdi><bdi lang="en">To update, install the new APK over the existing app.</bdi></li>
+            </ul>
+          </div>
+          <div class="card">
+            <h3><bdi lang="ru">Windows · требования</bdi><bdi lang="en">Windows requirements</bdi></h3>
             <ul class="list">
               <li><bdi lang="ru">Windows 10 версии 2004 или новее либо Windows 11</bdi><bdi lang="en">Windows 10 (version 2004 or later) or Windows 11</bdi></li>
               <li><bdi lang="ru">64-разрядный процессор x64</bdi><bdi lang="en">64-bit (x64) architecture</bdi></li>
@@ -506,12 +524,21 @@ evohime-supervisor.exe    Windows Job Object, targeted service restarts &amp; cr
             <h3><bdi lang="ru">Данные и безопасность</bdi><bdi lang="en">Privacy &amp; Security by Design</bdi></h3>
             <ul class="list">
               <li><bdi lang="ru">История чатов хранится на компьютере в SQLite</bdi><bdi lang="en">Workspace data and chat histories remain stored locally in SQLite</bdi></li>
-              <li><bdi lang="ru">Ключи API защищены средствами Windows DPAPI</bdi><bdi lang="en">API keys are encrypted with Windows DPAPI and never shown in UI</bdi></li>
+              <li><bdi lang="ru">В Windows ключи API защищены средствами Windows DPAPI</bdi><bdi lang="en">On Windows, API keys are encrypted with Windows DPAPI and never shown in UI</bdi></li>
               <li><bdi lang="ru">Подтверждение действий зависит от режима доступа</bdi><bdi lang="en">Your access mode determines which actions require approval.</bdi></li>
               <li><bdi lang="ru">Исходный код открыт по лицензии MIT</bdi><bdi lang="en">Open-source under the MIT License for transparent auditing</bdi></li>
             </ul>
           </div>
         </div>
+      </div>
+    </section>
+    <section id="roadmap" hidden>
+      <div class="container">
+        <div class="section-header">
+          <h2><bdi lang="ru">Что дальше</bdi><bdi lang="en">What’s next</bdi></h2>
+          <a href="development/"><bdi lang="ru">Все планы и отчёты →</bdi><bdi lang="en">All plans and reports →</bdi></a>
+        </div>
+        <div class="grid" id="directions"></div>
       </div>
     </section>
   </main>

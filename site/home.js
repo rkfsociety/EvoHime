@@ -17,8 +17,8 @@
   function select(lang) {
     const en = lang === "en";
     root.lang = en ? "en" : "ru";
-    document.title = en ? "EvoHime — AI assistant for Windows" : russian.title;
-    description.content = en ? "Work with code and tasks on Windows using local or cloud models, chats and project memory." : russian.description;
+    document.title = en ? "EvoHime — AI assistant for Windows and Android" : russian.title;
+    description.content = en ? "Work with code and tasks on Windows and Android using project chats, agents and GitHub." : russian.description;
     document.querySelector("nav").setAttribute("aria-label", en ? "Navigation" : "Навигация");
     buttons.forEach(button => button.setAttribute("aria-pressed", String(button.dataset.lang === root.lang)));
     formatDates();
@@ -48,5 +48,43 @@
   dateFor("installer", api + "releases/tags/installer", release =>
     release.assets.find(asset => asset.name === "EvoHime-Setup.exe")?.updated_at);
   dateFor("main", api + "commits/main", data => data.commit.committer.date);
-  dateFor("snapshot", "development/records.json", data => data.updated);
+  dateFor("apk", api + "releases/tags/android-latest", release => {
+    const apk = release.assets.find(asset => asset.name === "EvoHime-Android.apk");
+    const version = /^EvoHime Android (\d+(?:\.\d+)+)$/.exec(release.name);
+    if (apk && version) document.getElementById("apk-version").textContent = version[1];
+    return apk?.updated_at;
+  });
+
+  // Use the dashboard snapshot for both languages and all statuses.
+  dateFor("snapshot", "development/records.json", data => {
+    const labels = {
+      progress: ["В работе", "In progress"],
+      partial: ["Частично готово", "Partially implemented"],
+      planned: ["В планах", "Planned"]
+    };
+    function pair(parent, tag, ru, en) {
+      const node = document.createElement(tag);
+      for (const [lang, text] of [["ru", ru], ["en", en]]) {
+        const part = document.createElement("bdi");
+        part.lang = lang;
+        part.textContent = text;
+        node.append(part);
+      }
+      parent.append(node);
+      return node;
+    }
+    const grid = document.getElementById("directions");
+    for (const id of ["193", "210", "211"]) {
+      const item = data.items.find(entry => entry.id === id);
+      if (!item || !Object.hasOwn(labels, item.status)) continue;
+      const card = document.createElement("article");
+      card.className = "card";
+      pair(card, "span", ...labels[item.status]).className = "card-tag";
+      pair(card, "h3", item.title.ru, item.title.en);
+      pair(card, "p", item.summary.ru, item.summary.en);
+      grid.append(card);
+    }
+    document.getElementById("roadmap").hidden = !grid.childElementCount;
+    return data.updated;
+  });
 })();
