@@ -2727,6 +2727,11 @@ impl ToolAgent {
                 spec
             })
             .collect::<Vec<_>>();
+        // Схемы разрешённых инструментов, найденных через `tool_search`.
+        // Заполняется по ходу задачи и добавляется к наборам следующих
+        // итераций: найденный инструмент модель должна иметь возможность
+        // вызвать на следующем шаге.
+        let mut discovered_specs = std::collections::BTreeMap::<String, ToolSpec>::new();
 
         write_model_trace(
             "adaptive_tool_catalog.selection",
@@ -2777,6 +2782,14 @@ impl ToolAgent {
             });
             specs.retain(|spec| tool_names.contains(&spec.function.name));
         }
+        // Narrow roles keep their allowlist: a search result must not widen
+        // the surface of a scoped implementer or a read-only child agent.
+        let scoped_implementer_tool_ids: std::collections::BTreeSet<String> =
+            if is_scoped_implementer {
+                tool_names.iter().cloned().collect()
+            } else {
+                std::collections::BTreeSet::new()
+            };
         if reconciliation.mutation_skipped {
             write_model_trace(
                 "task.delivery_mutation_skipped",
@@ -3845,12 +3858,30 @@ impl ToolAgent {
             if !assembled.tool_specs.is_empty() {
                 specs = assembled.tool_specs.clone();
             }
+            // Инструменты, найденные через `tool_search` на предыдущих шагах,
+            // остаются доступны модели: без схемы модель не может их вызвать.
+            // Схема берётся только из `authorized_manifests`, то есть из
+            // инструментов, уже прошедших проверку прав.
+            if final_iteration {
+                specs.clear();
+            }
+            for (name, spec) in &discovered_specs {
+                if specs.iter().any(|current| &current.function.name == name) {
+                    continue;
+                }
+                specs.push(spec.clone());
+            }
+            specs.sort_by(|left, right| left.function.name.cmp(&right.function.name));
             // Keep blocked tools out of the model's catalog during recovery.
             // Read remains available to clear a file mutation escalation.
             specs.retain(|spec| {
                 let name = spec.function.name.as_str();
                 escalation_remaining.get(name).copied().unwrap_or(0) == 0
             });
+            tool_names = specs
+                .iter()
+                .map(|spec| spec.function.name.clone())
+                .collect::<Vec<_>>();
             let step_loadout = assembled.loadout.clone();
             let model_call_started_at = Instant::now();
             let _ = events
@@ -5627,6 +5658,33 @@ impl ToolAgent {
                                 evohime_tool_runtime::ToolError::Execution(error.to_string())
                             })?;
                             discovered_tool_ids.extend(search.selected_ids.iter().cloned());
+                            for id in &search.selected_ids {
+                                if discovered_specs.contains_key(id) {
+                                    continue;
+                                }
+                                if is_scoped_implementer
+                                    && !scoped_implementer_tool_ids.contains(id)
+                                {
+                                    continue;
+                                }
+                                if read_only_subagent && !subagent_tool_allowed(id) {
+                                    continue;
+                                }
+                                let Some(manifest) = authorized_manifests
+                                    .iter()
+                                    .find(|manifest| &manifest.tool_id == id)
+                                else {
+                                    continue;
+                                };
+                                let mut spec = ToolSpec::function(
+                                    manifest.tool_id.clone(),
+                                    manifest.description.clone(),
+                                    manifest.input_schema.clone(),
+                                );
+                                spec.function.manifest_hash =
+                                    Some(manifest.canonical_hash().unwrap_or_default());
+                                discovered_specs.insert(id.clone(), spec);
+                            }
                             let results = search
                                 .selected_ids
                                 .iter()
@@ -9442,6 +9500,101 @@ mod tests {
             .expect("test thread starts")
             .join()
             .expect("test thread completes");
+    }
+
+    // Regression: a tool that `tool_search` finds in the authorized catalog
+    // must be callable by the model on the next iteration. `git_push` is not
+    // part of the initial full-access working set, so before the fix the model
+    // could discover it but every call was refused as "not in this session".
+    #[test]
+    fn tool_search_result_becomes_callable_on_the_next_iteration() {
+        std::thread::Builder::new()
+            .name("evohime-tool-search-discovery-test".into())
+            .stack_size(32 * 1024 * 1024)
+            .spawn(|| {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .expect("test runtime")
+                    .block_on(async {
+                        use evohime_model_gateway::{
+                            providers::mock::MockProvider, ChatResult, ModelGateway, NativeToolCall,
+                        };
+                        let workspace = tempfile::tempdir().expect("workspace");
+                        let sequence = vec![
+                            ChatResult {
+                                content: String::new(),
+                                thinking: None,
+                                tool_calls: vec![NativeToolCall {
+                                    id: "search-1".into(),
+                                    name: "tool_search".into(),
+                                    arguments: r#"{"query":"git push"}"#.into(),
+                                }],
+                                usage: None,
+                            },
+                            ChatResult {
+                                content: String::new(),
+                                thinking: None,
+                                tool_calls: vec![NativeToolCall {
+                                    id: "push-1".into(),
+                                    name: "git_push".into(),
+                                    arguments: "{}".into(),
+                                }],
+                                usage: None,
+                            },
+                            ChatResult {
+                                content: "done".into(),
+                                ..ChatResult::default()
+                            },
+                        ];
+                        let permissions = PermissionEngine::new();
+                        permissions.set_all_modes(PermissionMode::Allow).await;
+                        let agent = ToolAgent::new(
+                            Arc::new(ModelGateway::from_provider(Arc::new(
+                                MockProvider::with_tool_call_sequence("mock", sequence),
+                            ))),
+                            Arc::new(ToolRegistry::bootstrap_with_permissions(permissions)),
+                        );
+                        let (tx, mut rx) = tokio::sync::mpsc::channel(512);
+                        let events = crate::EventSink::new(tx);
+                        let result = agent
+                            .run_once(
+                                "tool-search-discovery",
+                                "Найди инструмент публикации и опубликуй изменения.",
+                                workspace.path(),
+                                &events,
+                            )
+                            .await;
+                        let mut outputs = Vec::new();
+                        while let Ok(event) = rx.try_recv() {
+                            if let crate::CoreEvent::ToolOutput { tool_name, output, .. } = event {
+                                outputs.push((tool_name, output));
+                            }
+                        }
+                        let search = outputs
+                            .iter()
+                            .find(|(name, _)| name == "tool_search")
+                            .expect("tool_search ran");
+                        assert!(
+                            search.1.contains("git_push"),
+                            "git_push must be discoverable in the authorized catalog; got {}",
+                            search.1
+                        );
+                        let push = outputs
+                            .iter()
+                            .find(|(name, _)| name == "git_push")
+                            .expect("git_push must reach the tool after being discovered");
+                        assert!(
+                            !push.1.contains("не входит в набор этой сессии"),
+                            "a discovered tool must not be refused as out of session; got {}",
+                            push.1
+                        );
+                        assert!(result.is_ok(), "task completes: {result:?}");
+                    });
+            })
+            .expect("test thread")
+            .join()
+            .expect("test completes");
     }
 
     #[test]
