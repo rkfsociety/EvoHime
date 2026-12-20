@@ -117,6 +117,41 @@ pub fn project_push_denied(workspace_root: &Path, explicitly_requested: bool) ->
     push_denied_by_instruction(text, explicitly_requested)
 }
 
+/// Returns whether an explicit project rule prohibits a publication action.
+/// A conditional rule permits a directly authorized user publication request.
+pub fn project_publication_denied(workspace_root: &Path, explicitly_requested: bool) -> bool {
+    let Ok(bytes) = read_bounded_rule(&workspace_root.join("AGENTS.md")) else {
+        return false;
+    };
+    let Ok(text) = std::str::from_utf8(&bytes) else {
+        return false;
+    };
+    text.lines().any(|line| {
+        let line = line
+            .trim()
+            .trim_start_matches("- ")
+            .trim_start_matches("* ")
+            .trim()
+            .trim_end_matches(['.', '!'])
+            .to_lowercase();
+        let absolute = matches!(
+            line.as_str(),
+            "не публикуй релизы"
+                | "не выполняй публикацию"
+                | "do not publish releases"
+                | "never publish releases"
+        );
+        let conditional = matches!(
+            line.as_str(),
+            "не выполняй публикации без явного разрешения"
+                | "не публикуй релизы без явного разрешения"
+                | "do not publish without explicit authorization"
+                | "do not publish releases without explicit authorization"
+        );
+        absolute || (conditional && !explicitly_requested)
+    })
+}
+
 fn push_denied_by_instruction(text: &str, explicitly_requested: bool) -> bool {
     text.lines().any(|line| {
         let line = line
@@ -772,6 +807,20 @@ pub fn discover_guidance(
 mod tests {
     use super::*;
     use tempfile::tempdir;
+    #[test]
+    fn publication_restrictions_require_explicit_authorization() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(
+            root.path().join("AGENTS.md"),
+            "Do not publish releases without explicit authorization.",
+        )
+        .unwrap();
+        assert!(project_publication_denied(root.path(), false));
+        assert!(!project_publication_denied(root.path(), true));
+        std::fs::write(root.path().join("AGENTS.md"), "Do not publish releases.").unwrap();
+        assert!(project_publication_denied(root.path(), true));
+    }
+
     #[test]
     fn push_restrictions_distinguish_direct_requests_from_absolute_bans() {
         assert!(push_denied_by_instruction(

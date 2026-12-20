@@ -12,6 +12,9 @@ pub(crate) fn denial(context: &crate::ToolContext, name: &str, input: &Value) ->
     } else {
         &context.workspace_root
     };
+    if let Some(reason) = publication_policy_denial(root, name, input) {
+        return Some(reason);
+    }
     if let Some(reason) = file_policy_denial(root, name, input) {
         return Some(reason);
     }
@@ -57,6 +60,9 @@ pub(crate) fn denial(context: &crate::ToolContext, name: &str, input: &Value) ->
         return None;
     }
     for ancestor in target.ancestors().take_while(|path| *path != base) {
+        if let Some(reason) = publication_policy_denial(ancestor, name, input) {
+            return Some(reason);
+        }
         if let Some(reason) = file_policy_denial(ancestor, name, input) {
             return Some(reason);
         }
@@ -65,6 +71,95 @@ pub(crate) fn denial(context: &crate::ToolContext, name: &str, input: &Value) ->
         }
     }
     None
+}
+
+fn publication_policy_denial(root: &Path, name: &str, input: &Value) -> Option<String> {
+    let instructions = std::fs::read_to_string(root.join("AGENTS.md")).ok()?;
+    let forbidden = instructions.lines().any(|line| {
+        let line = line
+            .trim()
+            .trim_start_matches("- ")
+            .trim_start_matches("* ")
+            .trim()
+            .trim_end_matches(['.', '!'])
+            .to_lowercase();
+        matches!(
+            line.as_str(),
+            "не публикуй релизы"
+                | "не выполняй публикацию"
+                | "do not publish releases"
+                | "never publish releases"
+        )
+    });
+    if !forbidden {
+        return None;
+    }
+    (!matches!(name, "git_push" | "eva_workspace_git_push") && is_publication_call(name, input))
+        .then(|| "project_rule_denied: AGENTS.md explicitly prohibits publication".into())
+}
+
+/// Identifies direct release and package publication calls in shell tools.
+/// Script contents and arbitrary indirect commands cannot be classified here.
+pub fn is_publication_call(name: &str, input: &Value) -> bool {
+    if matches!(name, "git_push" | "eva_workspace_git_push") {
+        return true;
+    }
+    if !matches!(name, "shell" | "bash" | "eva_workspace_run_command") {
+        return false;
+    }
+    let command = if name == "bash" && input.get("program").is_some() {
+        let Some(program) = input.get("program").and_then(Value::as_str) else {
+            return false;
+        };
+        let args: Vec<_> = input
+            .get("args")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        format!("{program} {}", args.join(" "))
+    } else {
+        let Some(command) = input.get("command").and_then(Value::as_str) else {
+            return false;
+        };
+        command.to_owned()
+    };
+    command
+        .split([';', '|', '&', '\n', '\r'])
+        .any(is_release_publication)
+}
+
+fn is_release_publication(command: &str) -> bool {
+    let words: Vec<_> = command
+        .split_whitespace()
+        .map(|word| word.trim_matches(['"', '\'']).to_ascii_lowercase())
+        .collect();
+    let words: Vec<_> = words.iter().map(String::as_str).collect();
+    match words.as_slice() {
+        ["gh", "release", "create" | "edit" | "upload", ..]
+        | ["cargo" | "npm" | "pnpm" | "yarn", "publish", ..]
+        | ["npm" | "pnpm" | "yarn", "run", "publish", ..]
+        | ["docker", "push", ..]
+        | ["dotnet", "nuget", "push", ..] => true,
+        ["gh", "api", rest @ ..] => {
+            rest.iter().any(|arg| arg.contains("/releases"))
+                && rest.iter().any(|arg| {
+                    matches!(
+                        *arg,
+                        "post"
+                            | "patch"
+                            | "put"
+                            | "delete"
+                            | "-f"
+                            | "--field"
+                            | "--raw-field"
+                            | "--input"
+                    )
+                })
+        }
+        _ => false,
+    }
 }
 
 fn file_policy_denial(root: &Path, name: &str, input: &Value) -> Option<String> {
@@ -377,6 +472,73 @@ mod tests {
             root.path(),
             "run_script",
             &serde_json::json!({"interpreter":"powershell","script":"scripts/pre-push-check.ps1"})
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn publication_classifier_covers_typed_and_shell_calls() {
+        assert!(is_publication_call("git_push", &serde_json::json!({})));
+        assert!(is_publication_call(
+            "eva_workspace_git_push",
+            &serde_json::json!({})
+        ));
+        assert!(is_publication_call(
+            "bash",
+            &serde_json::json!({"program":"gh","args":["release","create","v1"]})
+        ));
+        assert!(is_publication_call(
+            "shell",
+            &serde_json::json!({"command":"git status; npm publish"})
+        ));
+        assert!(!is_publication_call(
+            "shell",
+            &serde_json::json!({"command":"gh release view v1"})
+        ));
+        assert!(!is_publication_call(
+            "run_script",
+            &serde_json::json!({"script":"release.ps1"})
+        ));
+    }
+
+    #[test]
+    fn explicit_publication_ban_allows_release_inspection() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("AGENTS.md"), "Do not publish releases.").unwrap();
+        assert!(publication_policy_denial(
+            root.path(),
+            "shell",
+            &serde_json::json!({"command":"gh release create v1"})
+        )
+        .is_some());
+        assert!(publication_policy_denial(
+            root.path(),
+            "bash",
+            &serde_json::json!({"program":"npm", "args":["publish"]})
+        )
+        .is_some());
+        assert!(publication_policy_denial(
+            root.path(),
+            "shell",
+            &serde_json::json!({"command":"gh api -X POST repos/a/b/releases"})
+        )
+        .is_some());
+        assert!(publication_policy_denial(
+            root.path(),
+            "shell",
+            &serde_json::json!({"command":"npm run publish"})
+        )
+        .is_some());
+        assert!(publication_policy_denial(
+            root.path(),
+            "shell",
+            &serde_json::json!({"command":"gh release view v1"})
+        )
+        .is_none());
+        assert!(publication_policy_denial(
+            root.path(),
+            "shell",
+            &serde_json::json!({"command":"gh api repos/a/b/releases/latest"})
         )
         .is_none());
     }

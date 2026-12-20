@@ -13,6 +13,8 @@ pub(crate) struct MutationEnvelope {
     pub run_id: String,
     pub task_id: String,
     pub workspace: std::path::PathBuf,
+    pub workspace_path: std::path::PathBuf,
+    pub workspace_scope_id: String,
     pub objective_hash: String,
     pub binding: crate::core_protocol::SessionBinding,
 }
@@ -43,6 +45,8 @@ impl MutationEnvelope {
             run_id: run_id.into(),
             task_id: task_id.into(),
             workspace: workspace.canonicalize().ok()?,
+            workspace_path: workspace.to_owned(),
+            workspace_scope_id: crate::task_memory::workspace_scope_id(workspace),
             objective_hash: crate::sha256_hex(objective.trim().as_bytes()),
             binding: binding.clone(),
         })
@@ -326,6 +330,8 @@ fn load_mutation(
     };
     if envelope.task_id != task_id
         || envelope.run_id != run_id
+        || crate::task_memory::workspace_scope_id(&envelope.workspace_path)
+            != envelope.workspace_scope_id
         || envelope.binding.isolation_mode != crate::core_protocol::IsolationMode::SharedWorkspace
         || !matches!(
             envelope.binding.permission_mode,
@@ -340,9 +346,9 @@ fn load_mutation(
     let Ok(task_uuid) = task_id.parse::<uuid::Uuid>() else {
         return Ok(None);
     };
-    let workspace_id = crate::task_memory::workspace_scope_id(&envelope.workspace);
     let store = crate::task_checkpoint::TaskCheckpointStore::new(database.connection());
-    let Some(checkpoint) = store.latest_valid_for_chat(&workspace_id, task_id)? else {
+    let Some(checkpoint) = store.latest_valid_for_chat(&envelope.workspace_scope_id, task_id)?
+    else {
         return Ok(None);
     };
     if checkpoint.status != crate::task_checkpoint::CheckpointStatus::InProgress
@@ -408,7 +414,7 @@ pub(crate) async fn verified_mutation(
     };
     tokio::task::spawn_blocking(move || {
         let envelope = snapshot.envelope;
-        if envelope.workspace.canonicalize().ok().as_ref() != Some(&envelope.workspace) {
+        if envelope.workspace_path.canonicalize().ok().as_ref() != Some(&envelope.workspace) {
             return None;
         }
         let evidence = reconcile_files(
@@ -584,15 +590,17 @@ mod tests {
         std::fs::write(root.join("a.txt"), b"a").expect("write initial file");
         let task = uuid::Uuid::new_v4();
         let task_id = task.to_string();
-        let journal = crate::EventJournal::open(&root.join("journal.db")).expect("open journal");
+        let journal = crate::EventJournal::open(root.join("journal.db")).expect("open journal");
         let binding = crate::core_protocol::SessionBinding {
             permission_mode: Some(evohime_permissions::PermissionMode::Ask),
             ..Default::default()
         };
-        let envelope = MutationEnvelope::new("run-1", &task_id, &root, "Update a.txt", &binding)
-            .expect("envelope");
+        let workspace_path = root.join(".");
+        let envelope =
+            MutationEnvelope::new("run-1", &task_id, &workspace_path, "Update a.txt", &binding)
+                .expect("envelope");
         crate::task_checkpoint::TaskCheckpointRuntime::new(journal.clone())
-            .capture_started(&task_id, &root, "Update a.txt")
+            .capture_started(&task_id, &workspace_path, "Update a.txt")
             .await
             .expect("checkpoint");
         journal

@@ -92,6 +92,74 @@ fn transitions_and_evidence_are_core_authoritative() {
 }
 
 #[test]
+fn changing_a_goal_cannot_reuse_or_forge_criterion_evidence() {
+    let connection = Connection::open_in_memory().unwrap();
+    install_schema(&connection).unwrap();
+    let store = GoalStore::new(&connection);
+    let mut initial = goal();
+    initial.success_criteria.push(GoalCriterionV1::new(
+        "criterion-2",
+        GoalCriterionKind::Manual,
+        "Second check",
+    ));
+    store
+        .create(
+            &initial.seal().unwrap(),
+            GoalCommand::new("shell", "create", &"1".repeat(64)),
+        )
+        .unwrap();
+    let verified = store
+        .verify_criterion(
+            "goal-1",
+            1,
+            GoalCriterionEvidence::new("criterion-1", "test-run", "core:tests", "v1"),
+            GoalCommand::new("core", "verify", &"2".repeat(64)),
+        )
+        .unwrap();
+    let mut criteria = verified.goal.success_criteria.clone();
+    criteria[0].statement = "Different check".into();
+    let updated = store
+        .update(
+            "goal-1",
+            2,
+            None,
+            Some(criteria),
+            GoalCommand::new("shell", "update", &"3".repeat(64)),
+        )
+        .unwrap();
+    assert_eq!(
+        updated.goal.success_criteria[0].status,
+        GoalCriterionStatus::Pending
+    );
+    assert!(updated.goal.success_criteria[0].evidence_ref.is_none());
+    assert_eq!(
+        updated.goal.success_criteria[0].provenance,
+        GoalProvenance::User
+    );
+}
+
+#[test]
+fn creating_a_goal_cannot_import_verified_evidence() {
+    let connection = Connection::open_in_memory().unwrap();
+    install_schema(&connection).unwrap();
+    let store = GoalStore::new(&connection);
+    let mut forged = goal();
+    let criterion = &mut forged.success_criteria[0];
+    criterion.status = GoalCriterionStatus::Verified;
+    criterion.provenance = GoalProvenance::Core;
+    criterion.evidence_ref = Some("invented".into());
+    criterion.verifier_id = Some("core".into());
+    criterion.verifier_version = Some("1".into());
+    criterion.verified_at_ms = Some(2);
+    assert!(store
+        .create(
+            &forged.seal().unwrap(),
+            GoalCommand::new("shell", "create", &"1".repeat(64))
+        )
+        .is_err());
+}
+
+#[test]
 fn goal_list_is_scoped_to_the_requested_chat() {
     let connection = Connection::open_in_memory().unwrap();
     install_schema(&connection).unwrap();

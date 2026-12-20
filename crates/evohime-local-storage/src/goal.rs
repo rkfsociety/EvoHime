@@ -789,6 +789,22 @@ impl<'a> GoalStore<'a> {
         if let Some(result) = self.replay(command.idempotency_key, command.command_hash)? {
             return Ok(result);
         }
+        if goal.version != 1 || goal.status != GoalStatus::Active {
+            return Err(invalid_field("goal", "new goals must be active at version 1").into());
+        }
+        if goal.success_criteria.iter().any(|criterion| {
+            criterion.status != GoalCriterionStatus::Pending
+                || criterion.provenance != GoalProvenance::User
+                || criterion.evidence_ref.is_some()
+                || criterion.verifier_id.is_some()
+                || criterion.verifier_version.is_some()
+                || criterion.verified_at_ms.is_some()
+        }) {
+            return Err(GoalError::AuthorityViolation {
+                field: "success_criteria".into(),
+            }
+            .into());
+        }
         let existing: Option<i64> = self
             .connection
             .query_row("SELECT 1 FROM goals WHERE id = ?1", [&goal.id], |row| {
@@ -872,12 +888,41 @@ impl<'a> GoalStore<'a> {
         }
         let current = self.require(id)?;
         check_version(&current, expected_version)?;
+        if matches!(
+            current.status,
+            GoalStatus::Completed | GoalStatus::Failed | GoalStatus::Cancelled
+        ) {
+            return Err(GoalError::InvalidStateTransition {
+                from: current.status,
+                to: GoalStatus::Active,
+            }
+            .into());
+        }
+        let objective_changed = objective
+            .as_ref()
+            .is_some_and(|value| value != &current.objective);
+        let previous_criteria = current.success_criteria.clone();
         let mut next = current;
         if let Some(objective) = objective {
             next.objective = objective;
         }
         if let Some(criteria) = criteria {
             next.success_criteria = criteria;
+        }
+        // Evidence applies to the exact objective and criterion it verified.
+        // Incoming criteria cannot introduce authoritative verification state.
+        for criterion in &mut next.success_criteria {
+            let previous = previous_criteria.iter().find(|old| {
+                old.id == criterion.id
+                    && old.kind == criterion.kind
+                    && old.statement == criterion.statement
+            });
+            if let Some(previous) = previous.filter(|_| !objective_changed) {
+                *criterion = previous.clone();
+            } else {
+                *criterion =
+                    GoalCriterionV1::new(&criterion.id, criterion.kind, &criterion.statement);
+            }
         }
         next.version += 1;
         next.updated_by = command.actor.trim().to_owned();
@@ -903,6 +948,13 @@ impl<'a> GoalStore<'a> {
         validate_id("verifier_version", evidence.verifier_version)?;
         let current = self.require(id)?;
         check_version(&current, expected_version)?;
+        if current.status != GoalStatus::Active {
+            return Err(GoalError::InvalidStateTransition {
+                from: current.status,
+                to: GoalStatus::Completed,
+            }
+            .into());
+        }
         let mut next = current;
         let Some(criterion) = next
             .success_criteria

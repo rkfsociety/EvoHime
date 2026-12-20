@@ -2,6 +2,20 @@
   "updated": "2026-12-20",
   "items": [
     {
+      "id": "autonomy-audit-2026-12-20",
+      "kind": "analysis",
+      "status": "partial",
+      "title": {
+        "ru": "Аудит автономности и восстановления",
+        "en": "Autonomy and recovery audit"
+      },
+      "summary": {
+        "ru": "Исправлены восстановление редактирования, проверка целей и ряд ошибок IPC. Проверка длинных задач и внешних эффектов продолжается.",
+        "en": "File-edit recovery, goal checks and several IPC issues were corrected. Long-running tasks and external effects still need verification."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-eva-self-work.md"
+    },
+    {
       "id": "184",
       "kind": "roadmap",
       "status": "done",

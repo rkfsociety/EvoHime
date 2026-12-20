@@ -16,6 +16,8 @@ pub(crate) struct ReadOnlyRunEnvelope {
     pub run_id: String,
     pub task_id: String,
     pub workspace: PathBuf,
+    pub workspace_path: PathBuf,
+    pub workspace_scope_id: String,
     pub objective_hash: String,
     pub provider: Option<String>,
     pub profile_id: Option<String>,
@@ -42,6 +44,8 @@ impl ReadOnlyRunEnvelope {
             run_id: run_id.into(),
             task_id: task_id.into(),
             workspace: workspace.canonicalize().ok()?,
+            workspace_path: workspace.to_owned(),
+            workspace_scope_id: crate::task_memory::workspace_scope_id(workspace),
             objective_hash: crate::sha256_hex(objective.trim().as_bytes()),
             provider: binding.provider.clone(),
             profile_id: binding.profile_id.clone(),
@@ -91,12 +95,17 @@ pub(crate) fn verified_envelope(
     let Ok(envelope) = serde_json::from_slice::<ReadOnlyRunEnvelope>(&payload) else {
         return Ok(None);
     };
-    if envelope.task_id != task_id || envelope.run_id != run_id {
+    if envelope.task_id != task_id
+        || envelope.run_id != run_id
+        || crate::task_memory::workspace_scope_id(&envelope.workspace_path)
+            != envelope.workspace_scope_id
+        || envelope.workspace_path.canonicalize().ok().as_ref() != Some(&envelope.workspace)
+    {
         return Ok(None);
     }
-    let workspace_id = crate::task_memory::workspace_scope_id(&envelope.workspace);
     let store = crate::task_checkpoint::TaskCheckpointStore::new(database.connection());
-    let Some(checkpoint) = store.latest_valid_for_chat(&workspace_id, task_id)? else {
+    let Some(checkpoint) = store.latest_valid_for_chat(&envelope.workspace_scope_id, task_id)?
+    else {
         return Ok(None);
     };
     if checkpoint.status != crate::task_checkpoint::CheckpointStatus::InProgress
@@ -199,41 +208,128 @@ impl crate::TaskCoordinator {
             let Some(binding) = envelope.binding_for(&envelope.workspace, &objective) else {
                 continue;
             };
+            let (allowed, reopened) =
+                reopen_verified_continuation(journal, &envelope.task_id).await?;
+            if !allowed {
+                continue;
+            }
+            let task_id = envelope.task_id.clone();
+            let goal_id = reopened_goal_id(journal, reopened.as_deref()).await?;
             let command = crate::CoreCommand::StartTask {
                 task_id: envelope.task_id,
                 prompt: objective,
-                workspace_root: Some(envelope.workspace),
+                workspace_root: Some(envelope.workspace_path),
                 hive_project_root: None,
                 hive_project_id: None,
                 preferred_route_hint: None,
                 conversation: None,
-                goal_id: None,
+                goal_id,
                 session_binding: Some(binding),
             };
             if self.dispatch(command).await.is_ok() {
                 dispatched += 1;
+            } else {
+                refence_continuation(journal, &task_id, reopened.as_deref()).await?;
             }
         }
         let pending_files =
             crate::file_effect_recovery::pending_mutation_resumes(journal, true).await?;
         for (envelope, objective, _) in pending_files {
+            let (allowed, reopened) =
+                reopen_verified_continuation(journal, &envelope.task_id).await?;
+            if !allowed {
+                continue;
+            }
+            let task_id = envelope.task_id.clone();
+            let goal_id = reopened_goal_id(journal, reopened.as_deref()).await?;
             let command = crate::CoreCommand::StartTask {
                 task_id: envelope.task_id,
                 prompt: objective,
-                workspace_root: Some(envelope.workspace),
+                workspace_root: Some(envelope.workspace_path),
                 hive_project_root: None,
                 hive_project_id: None,
                 preferred_route_hint: None,
                 conversation: None,
-                goal_id: None,
+                goal_id,
                 session_binding: Some(envelope.binding),
             };
             if self.dispatch(command).await.is_ok() {
                 dispatched += 1;
+            } else {
+                refence_continuation(journal, &task_id, reopened.as_deref()).await?;
             }
         }
         Ok(dispatched)
     }
+}
+
+async fn reopened_goal_id(
+    journal: &crate::EventJournal,
+    run_id: Option<&str>,
+) -> Result<Option<String>, evohime_local_storage::StorageError> {
+    let Some(run_id) = run_id else {
+        return Ok(None);
+    };
+    let database = journal.database().lock().await;
+    Ok(database.connection().query_row(
+        "SELECT goal_id FROM continuation_runs WHERE run_id=?1 AND state='running'",
+        [run_id],
+        |row| row.get::<_, Option<String>>(0),
+    )?)
+}
+
+// Called only for a verified, durably claimed resume envelope. Preserve the
+// original counters and policy; a blocked run cannot acquire a fresh budget.
+async fn reopen_verified_continuation(
+    journal: &crate::EventJournal,
+    task_id: &str,
+) -> Result<(bool, Option<String>), evohime_local_storage::StorageError> {
+    use rusqlite::OptionalExtension;
+    let database = journal.database().lock().await;
+    let connection = database.connection();
+    let run: Option<(String, bool)> = connection.query_row(
+        "SELECT r.run_id, (r.state='blocked' AND r.stop_reason='core_restart_requires_explicit_resume'
+          AND r.continuation_index < r.max_continuations AND r.used_model_turns < r.max_model_turns
+          AND (r.token_budget IS NULL OR r.token_used < r.token_budget)
+          AND (r.cost_budget_micros IS NULL OR r.cost_used_micros < r.cost_budget_micros)
+          AND (r.goal_id IS NULL OR EXISTS(SELECT 1 FROM goals g WHERE g.id=r.goal_id AND g.status='active')))
+         FROM continuation_runs r WHERE r.task_id=?1 ORDER BY r.updated_at_ms DESC LIMIT 1",
+        [task_id], |row| Ok((row.get(0)?, row.get::<_, Option<bool>>(1)?.unwrap_or(false))),
+    ).optional()?;
+    let Some((run_id, allowed)) = run else {
+        return Ok((true, None));
+    };
+    if !allowed {
+        return Ok((false, None));
+    }
+    let changed = evohime_local_storage::domains::runs::transition_run(
+        connection,
+        &run_id,
+        "blocked",
+        "running",
+        None,
+        crate::task_memory::now_millis() as i64,
+    )?;
+    Ok((changed, changed.then_some(run_id)))
+}
+
+async fn refence_continuation(
+    journal: &crate::EventJournal,
+    _task_id: &str,
+    run_id: Option<&str>,
+) -> Result<(), evohime_local_storage::StorageError> {
+    if let Some(run_id) = run_id {
+        let database = journal.database().lock().await;
+        evohime_local_storage::domains::runs::transition_run(
+            database.connection(),
+            run_id,
+            "running",
+            "blocked",
+            Some("core_restart_requires_explicit_resume"),
+            crate::task_memory::now_millis() as i64,
+        )?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -273,6 +369,57 @@ mod tests {
             .begin_agent_run("run-1", "task-1", "intent")
             .await
             .expect("begin run");
+        let goal = crate::goal::GoalV1 {
+            id: "goal-1".into(),
+            version: 1,
+            workspace_id: "workspace-1".into(),
+            chat_id: Some("chat-1".into()),
+            objective: "Inspect the project".into(),
+            success_criteria: vec![crate::goal::GoalCriterionV1::new(
+                "c1",
+                crate::goal::GoalCriterionKind::Manual,
+                "Inspect project",
+            )],
+            status: crate::goal::GoalStatus::Active,
+            progress_summary: String::new(),
+            completed_criteria: Vec::new(),
+            remaining_criteria: Vec::new(),
+            blockers: Vec::new(),
+            next_action: None,
+            workflow_run_ids: Vec::new(),
+            child_run_ids: Vec::new(),
+            checkpoint_id: None,
+            token_budget: None,
+            cost_budget_micros: None,
+            continuation_budget: Some(2),
+            created_at_ms: 1,
+            updated_at_ms: 1,
+            created_by: "core".into(),
+            updated_by: "core".into(),
+            content_hash: String::new(),
+        };
+        crate::goal::GoalRuntime::new(journal.clone())
+            .create(
+                &goal,
+                crate::goal::GoalCommand::new("core", "create-goal", &"a".repeat(64)),
+            )
+            .await
+            .expect("goal");
+        {
+            let database = journal.database().lock().await;
+            database.connection().execute(
+                "INSERT INTO continuation_policies (policy_id,revision,owner_scope,actor,enabled,canonical_json,content_hash,created_at_ms,updated_at_ms) VALUES ('policy',1,'scope','core',1,?1,'hash',1,1)",
+                [b"{}".as_slice()],
+            ).expect("policy");
+            database.connection().execute(
+                "INSERT INTO continuation_runs (run_id,idempotency_key,task_id,owner_scope,policy_id,policy_revision,policy_hash,goal_id,state,continuation_index,max_continuations,max_model_turns,created_at_ms,updated_at_ms) VALUES ('continuation','key','task-1','scope','policy',1,'hash','goal-1','running',1,2,8,1,1)",
+                [],
+            ).expect("continuation");
+        }
+        journal
+            .recover_continuation_runs()
+            .await
+            .expect("fence continuation");
         journal
             .recover_and_reconcile_after_restart()
             .await
@@ -297,6 +444,41 @@ mod tests {
             )
             .expect("check claim"));
         }
+        let (allowed, reopened) = reopen_verified_continuation(&journal, "task-1")
+            .await
+            .expect("reopen verified claim");
+        assert!(allowed);
+        assert_eq!(reopened.as_deref(), Some("continuation"));
+        assert_eq!(
+            reopened_goal_id(&journal, reopened.as_deref())
+                .await
+                .expect("goal binding")
+                .as_deref(),
+            Some("goal-1")
+        );
+        {
+            let database = journal.database().lock().await;
+            let (state, index): (String, i64) = database.connection().query_row(
+                "SELECT state,continuation_index FROM continuation_runs WHERE run_id='continuation'", [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            ).expect("read continuation");
+            assert_eq!((state.as_str(), index), ("running", 1));
+        }
+        refence_continuation(&journal, "task-1", reopened.as_deref())
+            .await
+            .expect("refence");
+        {
+            let database = journal.database().lock().await;
+            database.connection().execute(
+                "UPDATE continuation_runs SET continuation_index=max_continuations WHERE run_id='continuation'", [],
+            ).expect("exhaust budget");
+        }
+        assert!(
+            !reopen_verified_continuation(&journal, "task-1")
+                .await
+                .expect("check budget")
+                .0
+        );
         journal
             .record_audit("task-1", "task.cancelled", b"{}")
             .await

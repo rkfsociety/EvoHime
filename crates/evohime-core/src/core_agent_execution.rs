@@ -761,6 +761,49 @@ fn prompt_explicitly_forbids_git_push(prompt: &str) -> bool {
     .any(|marker| prompt.contains(marker))
 }
 
+fn prompt_explicitly_requests_publication(prompt: &str) -> bool {
+    let lower = prompt.to_lowercase();
+    if prompt_explicitly_forbids_publication(&lower) {
+        return false;
+    }
+    lower.lines().any(|line| {
+        let line = line.trim().trim_start_matches("- ").trim();
+        !line.contains('?')
+            && [
+                "опубликуй релиз",
+                "опубликуй пакет",
+                "выполни публикацию",
+                "publish release",
+                "publish the release",
+                "publish package",
+            ]
+            .iter()
+            .any(|prefix| line.starts_with(prefix))
+    })
+}
+
+fn prompt_explicitly_forbids_publication(prompt: &str) -> bool {
+    let lower = prompt.to_lowercase();
+    if lower.contains("без публикации") || lower.contains("without publishing") {
+        return true;
+    }
+    lower.lines().any(|line| {
+        let line = line.trim().trim_start_matches("- ").trim();
+        !line.contains("без ")
+            && !line.contains("without ")
+            && !line.contains("unless ")
+            && [
+                "не публикуй релиз",
+                "не публикуй пакет",
+                "не выполняй публикацию",
+                "do not publish",
+                "don't publish",
+            ]
+            .iter()
+            .any(|prefix| line.starts_with(prefix))
+    })
+}
+
 // These checks apply only to explicit delivery requests, never to ordinary edits.
 fn requested_publication_checks(prompt: &str) -> (bool, bool) {
     let lower = prompt.to_lowercase();
@@ -5009,6 +5052,14 @@ impl ToolAgent {
                             push_workspace,
                             explicit_user_push_request,
                         ));
+                let publication_blocked = !git_push_attempt
+                    && evohime_tool_runtime::is_publication_call(&call.name, &input)
+                    && (!prompt_explicitly_requests_publication(&user_prompt)
+                        || prompt_explicitly_forbids_publication(&user_prompt)
+                        || crate::project_instruction_stack::project_publication_denied(
+                            push_workspace,
+                            prompt_explicitly_requests_publication(&user_prompt),
+                        ));
                 let auto_git_push_due = automatic_git_push_enabled
                     && hive_auto_push_due(
                         hive_git_push_policy,
@@ -5319,6 +5370,16 @@ impl ToolAgent {
                         )),
                         output: "Hive Git integration requires an isolated worktree".into(),
                         structured: serde_json::json!({}),
+                    }
+                } else if publication_blocked {
+                    recovery::ToolOutcome {
+                        ok: false,
+                        kind: Some(recovery::ToolFailureKind::Denied(
+                            recovery::DenialSource::Policy,
+                        )),
+                        output: "Publication is prohibited by the user or workspace instructions"
+                            .into(),
+                        structured: serde_json::json!({"error_code":"project_publication_denied"}),
                     }
                 } else if project_push_blocked {
                     recovery::ToolOutcome {
@@ -7967,6 +8028,25 @@ mod tests {
         assert!(!prompt_explicitly_requests_git_push("Не делай git push"));
         assert!(prompt_explicitly_forbids_git_push(
             "Не выполняй git push после коммита"
+        ));
+    }
+
+    #[test]
+    fn publication_permission_distinguishes_requests_from_conditions() {
+        assert!(super::prompt_explicitly_requests_publication(
+            "Опубликуй релиз"
+        ));
+        assert!(!super::prompt_explicitly_requests_publication(
+            "Проверь публикацию релиза"
+        ));
+        assert!(!super::prompt_explicitly_requests_publication(
+            "Не выполняй публикацию без разрешения"
+        ));
+        assert!(!super::prompt_explicitly_forbids_publication(
+            "Не выполняй публикацию без разрешения"
+        ));
+        assert!(super::prompt_explicitly_forbids_publication(
+            "Не публикуй релиз"
         ));
     }
 

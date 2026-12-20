@@ -782,7 +782,11 @@ pub(super) async fn handle(state: Arc<Mutex<CoordinatorState>>, command: CoreCom
                                     completion_status: Some(attempt_status.clone()),
                                     conversation_id: conversation_id.clone(),
                                     session_binding: session_binding.clone(),
-                                    read_only_subagent: resume_envelope.is_some(),
+                                    read_only_subagent: resume_envelope.is_some()
+                                        || session_binding.as_ref().is_some_and(|binding| {
+                                            binding.permission_mode
+                                                == Some(evohime_permissions::PermissionMode::Deny)
+                                        }),
                                     agent_depth: 0,
                                     ..Default::default()
                                 },
