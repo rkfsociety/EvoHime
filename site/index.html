@@ -1,10 +1,10 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="ru">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>EvoHime (Eva) — Local AI Agent for Windows | Rust + Electron</title>
-  <meta name="description" content="EvoHime (Eva) is a Local AI Agent and AI Coding Assistant for Windows built on Rust + Electron with a secure Supervised Runtime, Ollama, and OpenAI-compatible API support." />
+  <title>EvoHime — ИИ-помощник для Windows</title>
+  <meta name="description" content="Ева помогает работать с кодом и задачами в Windows. Локальные и облачные модели, чаты и память проектов." />
   <meta name="keywords" content="EvoHime, Eva AI, Local AI Agent for Windows, AI Coding Assistant, Rust Electron AI, Supervised Runtime, Ollama Windows client, OpenAI-compatible API, local AI assistant" />
   <meta name="robots" content="index, follow" />
   <meta name="google-site-verification" content="nXuKXxqOBJxVA0rdEb19rdyQCHvmKgNvuwtyCwUnm6w" />
@@ -13,15 +13,15 @@
 
   <!-- Open Graph -->
   <meta property="og:type" content="website" />
-  <meta property="og:title" content="EvoHime (Eva) — Local AI Agent for Windows" />
-  <meta property="og:description" content="Open-source Local AI Agent and AI Coding Assistant for Windows powered by Rust Core, Electron UI, and a Windows Supervised Runtime. Supports Ollama and OpenAI-compatible APIs." />
+  <meta property="og:title" content="EvoHime — ИИ-помощник для Windows" />
+  <meta property="og:description" content="Ева помогает работать с кодом и задачами в Windows. Локальные и облачные модели, чаты и память проектов." />
   <meta property="og:url" content="https://rkfsociety.github.io/EvoHime/" />
   <meta property="og:site_name" content="EvoHime" />
 
   <!-- Twitter Card -->
   <meta name="twitter:card" content="summary_large_image" />
-  <meta name="twitter:title" content="EvoHime (Eva) — Local AI Agent for Windows" />
-  <meta name="twitter:description" content="Local AI Agent for Windows with Rust Core, Electron UI, Supervised Runtime, Ollama, and OpenAI-compatible API support." />
+  <meta name="twitter:title" content="EvoHime — ИИ-помощник для Windows" />
+  <meta name="twitter:description" content="Ева помогает работать с кодом и задачами в Windows. Локальные и облачные модели, чаты и память проектов." />
 
   <!-- Structured Data (JSON-LD) -->
   <script type="application/ld+json">
@@ -35,7 +35,7 @@
     "softwareRequirements": "Windows 10 version 2004+ or Windows 11 (64-bit x64)",
     "license": "https://opensource.org/licenses/MIT",
     "url": "https://rkfsociety.github.io/EvoHime/",
-    "downloadUrl": "https://github.com/rkfsociety/EvoHime/releases/latest",
+    "downloadUrl": "https://github.com/rkfsociety/EvoHime/releases/download/installer/EvoHime-Setup.exe",
     "codeRepository": "https://github.com/rkfsociety/EvoHime",
     "description": "Local AI Agent for Windows built with Rust Core, Electron UI, and a secure Windows Supervised Runtime. Supports Ollama, OpenAI-compatible API, LiteRouter, and local Codex CLI.",
     "offers": {
@@ -379,7 +379,15 @@
         width: 100%;
       }
     }
+    html[lang="ru"] bdi[lang="en"], html[lang="en"] bdi[lang="ru"] { display: none; }
+    .languages { display: flex; padding: 3px; border: 1px solid var(--border); border-radius: 24px; }
+    .languages button { color: inherit; background: transparent; border: 0; border-radius: 20px; cursor: pointer; min-width: 44px; height: 38px; font-weight: 600; }
+    .languages [aria-pressed="true"] { background: #99d9ff; color: #0b182c; }
+    .activity { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px 24px; margin: 0 auto 32px; font-size: .9rem; color: #abd6ff; }
+    .activity a:hover { text-decoration: underline; }
+    @media (max-width: 940px) { .nav-links { display: none; } }
   </style>
+  <script defer src="home.js"></script>
 </head>
 <body>
   <header>
@@ -388,46 +396,56 @@
         <span class="brand-dot" aria-hidden="true"></span>
         <span>EvoHime</span>
       </a>
-      <nav class="nav-links" aria-label="Primary">
-        <a href="#features">Features</a>
-        <a href="#architecture">Architecture</a>
-        <a href="#requirements">Requirements</a>
-        <a href="development/">Development</a>
+      <nav class="nav-links" aria-label="Навигация">
+        <a href="#features"><bdi lang="ru">Возможности</bdi><bdi lang="en">Features</bdi></a>
+        <a href="#architecture"><bdi lang="ru">Архитектура</bdi><bdi lang="en">Architecture</bdi></a>
+        <a href="#requirements"><bdi lang="ru">Требования</bdi><bdi lang="en">Requirements</bdi></a>
+        <a href="development/"><bdi lang="ru">Развитие</bdi><bdi lang="en">Development</bdi></a>
         <a href="https://github.com/rkfsociety/EvoHime">GitHub</a>
       </nav>
+      <div class="languages">
+        <button type="button" lang="ru" data-lang="ru" aria-pressed="true">RU</button>
+        <button type="button" lang="en" data-lang="en" aria-pressed="false">EN</button>
+      </div>
     </div>
   </header>
 
   <main>
     <section class="hero">
       <div class="container">
-        <div class="badge">Windows x64 • Rust Core • Electron UI • MIT License</div>
-        <h1>Local AI Agent for Windows with a <span>Supervised Runtime</span></h1>
-        <p>
-          <strong>EvoHime (Eva)</strong> is an open-source AI Coding Assistant that runs locally on Windows.
+        <div class="badge"><bdi lang="ru">Windows x64 • Rust • Electron • Лицензия MIT</bdi><bdi lang="en">Windows x64 • Rust Core • Electron UI • MIT License</bdi></div>
+        <h1><bdi lang="ru">Ева — <span>ИИ-помощник</span> для Windows</bdi><bdi lang="en">Eva — your <span>AI assistant</span> for Windows</bdi></h1>
+        <p><bdi lang="ru"><strong>EvoHime</strong> работает на вашем компьютере. Ева изучает проект, помогает менять код и запускает команды с учётом заданных разрешений. Подключите локальную модель через Ollama или выберите облачный сервис.</bdi><bdi lang="en"><strong>EvoHime (Eva)</strong> is an open-source AI Coding Assistant that runs locally on Windows.
           It understands your workspace, executes tasks with explicit approval gates, and connects to
-          <strong>Ollama</strong>, <strong>OpenAI-compatible APIs</strong>, LiteRouter, or local Codex CLI.
-        </p>
+          <strong>Ollama</strong>, <strong>OpenAI-compatible APIs</strong>, LiteRouter, or local Codex CLI.</bdi></p>
 
         <div class="cta-group">
-          <a class="btn btn-primary" href="https://github.com/rkfsociety/EvoHime/releases/latest">
-            Download Latest Release
-          </a>
-          <a class="btn btn-secondary" href="development/">Development dashboard</a>
-          <a class="btn btn-secondary" href="https://github.com/rkfsociety/EvoHime">
-            View on GitHub
-          </a>
+          <a class="btn btn-primary" href="https://github.com/rkfsociety/EvoHime/releases/download/installer/EvoHime-Setup.exe"><bdi lang="ru">Скачать для Windows</bdi><bdi lang="en">Download for Windows</bdi></a>
+          <a class="btn btn-secondary" href="development/"><bdi lang="ru">Развитие проекта</bdi><bdi lang="en">Development dashboard</bdi></a>
+          <a class="btn btn-secondary" href="https://github.com/rkfsociety/EvoHime"><bdi lang="ru">Открыть GitHub</bdi><bdi lang="en">View on GitHub</bdi></a>
         </div>
 
-        <div class="arch-box" id="architecture" aria-label="EvoHime process architecture">
-          <div class="arch-title">Microkernel &amp; Modular Service Architecture</div>
-<pre>EvoHime.exe               Electron desktop UI (IPC projection only)
+        <div class="activity">
+          <a href="https://github.com/rkfsociety/EvoHime/releases/tag/installer"><bdi lang="ru">Установщик</bdi><bdi lang="en">Installer</bdi><time id="installer"></time></a>
+          <a href="development/"><bdi lang="ru">Планы и отчёты</bdi><bdi lang="en">Plans and reports</bdi><time id="snapshot"></time></a>
+          <a href="https://github.com/rkfsociety/EvoHime/commits/main/"><bdi lang="ru">Изменения в main</bdi><bdi lang="en">Changes on main</bdi><time id="main"></time></a>
+        </div>
+
+        <div class="arch-box" id="architecture">
+          <div class="arch-title"><bdi lang="ru">Как устроена Ева</bdi><bdi lang="en">Microkernel &amp; Modular Service Architecture</bdi></div>
+<pre><bdi lang="ru">EvoHime.exe               Интерфейс на Electron
+        │ защищённый канал связи (desktop-ipc-v1)
+evohime-core.exe          Ядро на Rust, разрешения и SQLite
+        ├──► Модули          Инструменты, модели, поиск, память и улей
+        ├──► core-assets     Инструкции, сценарии и правила
+        ▲
+evohime-supervisor.exe    Контроль процессов и восстановление после сбоев</bdi><bdi lang="en">EvoHime.exe               Electron desktop UI (IPC projection only)
         │ named pipe (authenticated desktop-ipc-v1)
 evohime-core.exe          Rust microkernel: orchestration, approvals, SQLite
         ├──► service modules  tools, model-adapters, research, rag-memory, workflow, hive, listener
         ├──► core-assets      declarative prompts, recipes &amp; policies (no-rebuild updates)
         ▲
-evohime-supervisor.exe    Windows Job Object, targeted service restarts &amp; crash recovery</pre>
+evohime-supervisor.exe    Windows Job Object, targeted service restarts &amp; crash recovery</bdi></pre>
         </div>
       </div>
     </section>
@@ -435,48 +453,37 @@ evohime-supervisor.exe    Windows Job Object, targeted service restarts &amp; cr
     <section id="features">
       <div class="container">
         <div class="section-header">
-          <h2>Built for Real Local Engineering Work</h2>
-          <p>
-            Every boundary is explicit: the UI never touches SQLite or your workspace directly,
-            and sensitive operations always pause for your approval.
-          </p>
+          <h2><bdi lang="ru">Как Ева работает с проектом</bdi><bdi lang="en">Built for Real Local Engineering Work</bdi></h2>
+          <p><bdi lang="ru">Интерфейс показывает ход работы. Доступом к файлам, командам и базе данных управляет ядро.</bdi><bdi lang="en">The core controls access to files, commands and storage. The interface displays progress.</bdi></p>
         </div>
 
         <div class="grid">
           <article class="card">
-            <span class="card-tag">01 / MICROKERNEL &amp; MODULES</span>
-            <h3>Rust Microkernel &amp; Services</h3>
-            <p>
-              A lean Rust microkernel owns SQLite state and permission enforcement while isolated
-              service modules (tools, model adapters, research, RAG, workflows, Hive) update independently.
-            </p>
+            <span class="card-tag"><bdi lang="ru">01 / ЯДРО И МОДУЛИ</bdi><bdi lang="en">01 / MICROKERNEL &amp; MODULES</bdi></span>
+            <h3><bdi lang="ru">Независимые обновления</bdi><bdi lang="en">Rust Microkernel &amp; Services</bdi></h3>
+            <p><bdi lang="ru">Ядро управляет задачами, разрешениями и данными в SQLite. Модули поиска, памяти, инструментов и улья можно обновлять по отдельности.</bdi><bdi lang="en">A lean Rust microkernel owns SQLite state and permission enforcement while isolated
+              service modules (tools, model adapters, research, RAG, workflows, Hive) update independently.</bdi></p>
           </article>
 
           <article class="card">
-            <span class="card-tag">02 / ELECTRON UI</span>
-            <h3>Clean Desktop Interface</h3>
-            <p>
-              Focused Electron desktop client with English and Russian UI, live execution tracking,
-              scheduled task view, persistent memory overview, and saved chat histories.
-            </p>
+            <span class="card-tag"><bdi lang="ru">02 / ИНТЕРФЕЙС</bdi><bdi lang="en">02 / ELECTRON UI</bdi></span>
+            <h3><bdi lang="ru">Чаты и задачи</bdi><bdi lang="en">Clean Desktop Interface</bdi></h3>
+            <p><bdi lang="ru">Следите за выполнением команд, планируйте задачи и возвращайтесь к истории чатов. Интерфейс доступен на русском и английском.</bdi><bdi lang="en">Focused Electron desktop client with English and Russian UI, live execution tracking,
+              scheduled task view, persistent memory overview, and saved chat histories.</bdi></p>
           </article>
 
           <article class="card">
-            <span class="card-tag">03 / SUPERVISED RUNTIME</span>
-            <h3>Windows Supervisor &amp; Isolation</h3>
-            <p>
-              A dedicated supervisor process isolates the process tree via Windows Job Objects,
-              authenticates local named-pipe IPC, and recovers the core after unexpected crashes.
-            </p>
+            <span class="card-tag"><bdi lang="ru">03 / НАДЁЖНОСТЬ</bdi><bdi lang="en">03 / SUPERVISED RUNTIME</bdi></span>
+            <h3><bdi lang="ru">Восстановление после сбоя</bdi><bdi lang="en">Windows Supervisor &amp; Isolation</bdi></h3>
+            <p><bdi lang="ru">Отдельная служба следит за процессами Евы в Windows, проверяет соединение с интерфейсом и перезапускает ядро после сбоя.</bdi><bdi lang="en">A dedicated supervisor process isolates the process tree via Windows Job Objects,
+              authenticates local named-pipe IPC, and recovers the core after unexpected crashes.</bdi></p>
           </article>
 
           <article class="card">
-            <span class="card-tag">04 / FLEXIBLE PROVIDERS</span>
-            <h3>Ollama &amp; OpenAI-Compatible APIs</h3>
-            <p>
-              Run fully local models with Ollama or connect OpenAI-compatible APIs, OpenAI Responses API,
-              LiteRouter, and local Codex CLI — switch models right before any task.
-            </p>
+            <span class="card-tag"><bdi lang="ru">04 / МОДЕЛИ</bdi><bdi lang="en">04 / FLEXIBLE PROVIDERS</bdi></span>
+            <h3><bdi lang="ru">Локальные и облачные модели</bdi><bdi lang="en">Ollama &amp; OpenAI-Compatible APIs</bdi></h3>
+            <p><bdi lang="ru">Запускайте модели через Ollama или подключайте OpenAI Responses API, совместимые с OpenAI сервисы, LiteRouter и Codex CLI.</bdi><bdi lang="en">Run fully local models with Ollama or connect OpenAI-compatible APIs, OpenAI Responses API,
+              LiteRouter, and local Codex CLI — switch models right before any task.</bdi></p>
           </article>
         </div>
       </div>
@@ -486,22 +493,22 @@ evohime-supervisor.exe    Windows Job Object, targeted service restarts &amp; cr
       <div class="container">
         <div class="split">
           <div class="card">
-            <h3>System Requirements</h3>
+            <h3><bdi lang="ru">Системные требования</bdi><bdi lang="en">System Requirements</bdi></h3>
             <ul class="list">
-              <li>Windows 10 (version 2004 or later) or Windows 11</li>
-              <li>64-bit (x64) architecture</li>
-              <li>No separate Node.js or Rust installation required for end users</li>
-              <li>Single web installer (<code>EvoHime-Setup.exe</code>) for install and repair</li>
+              <li><bdi lang="ru">Windows 10 версии 2004 или новее либо Windows 11</bdi><bdi lang="en">Windows 10 (version 2004 or later) or Windows 11</bdi></li>
+              <li><bdi lang="ru">64-разрядный процессор x64</bdi><bdi lang="en">64-bit (x64) architecture</bdi></li>
+              <li><bdi lang="ru">Отдельно устанавливать Node.js и Rust не нужно</bdi><bdi lang="en">No separate Node.js or Rust installation required for end users</bdi></li>
+              <li><bdi lang="ru">Установка и восстановление через интернет с помощью <code>EvoHime-Setup.exe</code></bdi><bdi lang="en">Single web installer (<code>EvoHime-Setup.exe</code>) for install and repair</bdi></li>
             </ul>
           </div>
 
           <div class="card">
-            <h3>Privacy &amp; Security by Design</h3>
+            <h3><bdi lang="ru">Данные и безопасность</bdi><bdi lang="en">Privacy &amp; Security by Design</bdi></h3>
             <ul class="list">
-              <li>Workspace data and chat histories remain stored locally in SQLite</li>
-              <li>API keys are encrypted with Windows DPAPI and never shown in UI</li>
-              <li>File edits, commands, and recovery steps require explicit confirmation</li>
-              <li>Open-source under the MIT License for transparent auditing</li>
+              <li><bdi lang="ru">История чатов хранится на компьютере в SQLite</bdi><bdi lang="en">Workspace data and chat histories remain stored locally in SQLite</bdi></li>
+              <li><bdi lang="ru">Ключи API защищены средствами Windows DPAPI</bdi><bdi lang="en">API keys are encrypted with Windows DPAPI and never shown in UI</bdi></li>
+              <li><bdi lang="ru">Подтверждение действий зависит от режима доступа</bdi><bdi lang="en">Your access mode determines which actions require approval.</bdi></li>
+              <li><bdi lang="ru">Исходный код открыт по лицензии MIT</bdi><bdi lang="en">Open-source under the MIT License for transparent auditing</bdi></li>
             </ul>
           </div>
         </div>
@@ -511,13 +518,13 @@ evohime-supervisor.exe    Windows Job Object, targeted service restarts &amp; cr
 
   <footer>
     <div class="container footer-inner">
-      <div>© EvoHime — Open-source under the MIT License.</div>
+      <div><bdi lang="ru">© EvoHime — открытый проект под лицензией MIT</bdi><bdi lang="en">© EvoHime — Open-source under the MIT License.</bdi></div>
       <div class="footer-links">
-        <a href="https://github.com/rkfsociety/EvoHime">Repository</a>
-        <a href="https://github.com/rkfsociety/EvoHime/releases/latest">Releases</a>
+        <a href="https://github.com/rkfsociety/EvoHime"><bdi lang="ru">Репозиторий</bdi><bdi lang="en">Repository</bdi></a>
+        <a href="https://github.com/rkfsociety/EvoHime/releases"><bdi lang="ru">Релизы</bdi><bdi lang="en">Releases</bdi></a>
         <a href="https://github.com/rkfsociety/EvoHime/blob/main/README.md">README (EN)</a>
         <a href="https://github.com/rkfsociety/EvoHime/blob/main/README.ru.md">README (RU)</a>
-        <a href="https://github.com/rkfsociety/EvoHime/issues">Issues</a>
+        <a href="https://github.com/rkfsociety/EvoHime/issues"><bdi lang="ru">Сообщить о проблеме</bdi><bdi lang="en">Issues</bdi></a>
       </div>
     </div>
   </footer>

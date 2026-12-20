@@ -2,7 +2,7 @@
   "use strict";
   const words = {
     ru: {
-      eyebrow: "EVOHIME / DEVELOPMENT", heading: "Развитие проекта",
+      eyebrow: "EVOHIME / РАЗВИТИЕ", heading: "Развитие проекта",
       intro: "Дорожная карта, результаты анализов и состояние направлений разработки Евы.",
       updated: "Снимок данных", all: "Все записи", roadmap: "Дорожная карта", analysis: "Анализы", decision: "Решения", accepted: "Принято",
       search: "Поиск по записям", placeholder: "Название, номер или описание", filter: "Статус",
@@ -38,6 +38,10 @@
   function render() {
     const t = words[lang];
     document.documentElement.lang = lang;
+    const en = lang === "en";
+    document.querySelector(".languages").setAttribute("aria-label", en ? "Language" : "Язык");
+    byId("stats").setAttribute("aria-label", en ? "Overview" : "Обзор");
+    document.querySelector(".tabs").setAttribute("aria-label", en ? "Sections" : "Разделы");
     document.title = "EvoHime — " + t.heading;
     document.querySelectorAll("[data-i18n]").forEach(node => { node.textContent = t[node.dataset.i18n]; });
     document.querySelectorAll("[data-lang]").forEach(node => node.setAttribute("aria-pressed", String(node.dataset.lang === lang)));
@@ -98,7 +102,12 @@
   byId("search").addEventListener("input", renderCards);
   byId("status").addEventListener("change", renderCards);
   render();
-  fetch("records.json").then(response => {
+  window.addEventListener("pageshow", event => {
+    if (!event.persisted) return;
+    try { lang = localStorage.getItem("evohime-dev-language") === "en" ? "en" : "ru"; } catch {}
+    render();
+  });
+  fetch("records.json", { cache: "no-cache" }).then(response => {
     if (!response.ok) throw new Error("Data unavailable");
     return response.json();
   }).then(data => {

@@ -25,6 +25,32 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Check both site languages and dashboard data
+        run: |
+          node --check site/home.js
+          node --check site/development/dashboard.js
+          python3 - <<'PY'
+          import json, re
+          from datetime import date
+          from pathlib import Path
+
+          home = Path("site/index.html").read_text()
+          assert '<html lang="ru">' in home
+          assert 'src="home.js"' in home
+          pairs = re.findall(r'<bdi lang="ru">(.+?)</bdi><bdi lang="en">(.+?)</bdi>', home, re.S)
+          assert pairs and len(pairs) * 2 == home.count("<bdi ")
+          assert all(a.strip() and b.strip() for a, b in pairs)
+          data = json.loads(Path("site/development/records.json").read_text())
+          date.fromisoformat(data["updated"])
+          ids = set()
+          for item in data["items"]:
+              assert item["id"] and item["id"] not in ids, item["id"]
+              ids.add(item["id"])
+              for field in ("title", "summary"):
+                  for lang in ("ru", "en"):
+                      assert item[field][lang].strip(), item["id"]
+          PY
+
       - name: Setup Pages
         uses: actions/configure-pages@v5
 
