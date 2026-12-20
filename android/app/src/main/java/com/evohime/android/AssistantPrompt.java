@@ -47,6 +47,36 @@ final class AssistantPrompt {
         return chunks;
     }
 
+    /**
+     * Plain text for the platform TTS engine: Markdown decoration is removed, the wording
+     * stays intact. The original answer is never changed and remains in the chat history.
+     */
+    static String speechText(String value) {
+        if (value == null) return "";
+        String text = value;
+        // Fenced and inline code blocks keep only their content.
+        text = text.replaceAll("(?s)```[a-zA-Z0-9_-]*\\s*\\n?", "").replace("```", "");
+        text = text.replace("`", "");
+        // Images are dropped, links keep their visible label.
+        text = text.replaceAll("!\\[([^\\]]*)\\]\\([^)]*\\)", "$1");
+        text = text.replaceAll("\\[([^\\]]*)\\]\\([^)]*\\)", "$1");
+        // Headings, blockquotes, list markers and horizontal rules are not spoken.
+        text = text.replaceAll("(?m)^\\s{0,3}#{1,6}\\s*", "");
+        text = text.replaceAll("(?m)^\\s{0,3}>\\s?", "");
+        text = text.replaceAll("(?m)^\\s*[-*+]\\s+", "");
+        text = text.replaceAll("(?m)^\\s*\\d+\\.\\s+", "");
+        text = text.replaceAll("(?m)^\\s*(-{3,}|(?:\\*\\s*){3,}|(?:_\\s*){3,})\\s*$", "");
+        // Emphasis markers around words; a lone asterisk between words (2*2) is kept.
+        text = text.replaceAll("(?<![\\p{L}\\p{N}])\\*{1,3}(?=\\S)", "");
+        text = text.replaceAll("(?<=\\S)\\*{1,3}(?![\\p{L}\\p{N}])", "");
+        text = text.replaceAll("(?<![\\p{L}\\p{N}])_{1,3}(?=\\S)", "");
+        text = text.replaceAll("(?<=\\S)_{1,3}(?![\\p{L}\\p{N}])", "");
+        text = text.replaceAll("~~", "");
+        // Collapse the whitespace left by removed markup.
+        text = text.replaceAll("[ \\t\\x0B\\f\\r]+", " ").replaceAll(" *\\n *", "\n").replaceAll("\\n{3,}", "\n\\n");
+        return text.trim();
+    }
+
     static String normalize(String value) {
         if (value == null) return "";
         String text = value.trim();

@@ -105,8 +105,10 @@ final class AssistantConversation {
                                     error = "Ева занята другим запросом. Повторите после его завершения.";
                             } else {
                                 try {
-                                    speech = AssistantPrompt.preparedText(
-                                        NativeBridge.voiceRequest("voice.output_prepare", reply));
+                                    // Only the spoken copy loses Markdown decoration;
+                                    // the durable answer above stays verbatim for the chat history.
+                                    speech = AssistantPrompt.speechText(AssistantPrompt.preparedText(
+                                        NativeBridge.voiceRequest("voice.output_prepare", reply)));
                                 } catch (Exception | LinkageError ignored) {
                                     // The text answer is already durable and must remain visible.
                                 }
