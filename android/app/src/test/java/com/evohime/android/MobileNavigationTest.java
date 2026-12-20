@@ -6,7 +6,10 @@ import static org.junit.Assert.*;
 public class MobileNavigationTest {
     @Test public void visibleTabsExcludeRetiredModulesAndKeepStableIds(){
         int[] order=MobileNavigation.order();
-        assertArrayEquals(new int[]{1,2,0,4},order);
+        assertArrayEquals(new int[]{1,2,0,5,4},order);
+        assertEquals("Чаты",MobileNavigation.label(order[2]));
+        assertEquals("Задачи",MobileNavigation.label(order[3]));
+        for(int page:order)assertEquals(page,MobileNavigation.restorePage(page));
         assertEquals("Настройки",MobileNavigation.label(4));
         for(int page:order)assertEquals(page==0,MobileNavigation.isPrimary(page));
         assertTrue(MobileNavigation.isPrimary(order[2]));
