@@ -452,6 +452,12 @@ fn map_tool_error(error: ToolError) -> NodeError {
             "permission_denied",
             format!("право {permission:?} не выдано"),
         ),
+        ToolError::ProjectRuleDenied { reason, .. } => {
+            NodeError::permanent("project_rule_denied", bounded(&reason))
+        }
+        ToolError::InsufficientRights(message) => {
+            NodeError::permanent("insufficient_rights", bounded(&message))
+        }
         ToolError::WorkspaceBoundaryDenied(permission) => NodeError::permanent(
             "workspace_boundary_denied",
             format!("путь вышел за выбранный workspace для права {permission:?}"),

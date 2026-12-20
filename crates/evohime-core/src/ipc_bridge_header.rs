@@ -331,6 +331,8 @@ fn bounded_tool_error_code(error: &evohime_tool_runtime::ToolError) -> &'static 
         evohime_tool_runtime::ToolError::UnknownTool(_) => "unknown_tool",
         evohime_tool_runtime::ToolError::InvalidInput { .. } => "invalid_input",
         evohime_tool_runtime::ToolError::PermissionDenied(_) => "permission_denied",
+        evohime_tool_runtime::ToolError::ProjectRuleDenied { .. } => "project_rule_denied",
+        evohime_tool_runtime::ToolError::InsufficientRights(_) => "insufficient_rights",
         evohime_tool_runtime::ToolError::WorkspaceBoundaryDenied(_) => "permission_denied",
         evohime_tool_runtime::ToolError::NotFound { .. } => "not_found",
         evohime_tool_runtime::ToolError::NeedsApproval(_) => "approval_required",
@@ -741,7 +743,9 @@ pub(crate) struct AuthenticatedIpcClient {
 impl AuthenticatedIpcClient {
     /// Whether this connection belongs to the standalone Hive observation daemon.
     pub(crate) fn is_hive_daemon(&self) -> bool {
-        self.client_capabilities.iter().any(|cap| cap == "hive-daemon")
+        self.client_capabilities
+            .iter()
+            .any(|cap| cap == "hive-daemon")
     }
 }
 

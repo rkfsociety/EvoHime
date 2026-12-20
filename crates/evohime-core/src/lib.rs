@@ -282,8 +282,8 @@ pub mod plan_context;
 /// Read-only multi-model plan review re-exported from `evohime-receipts`.
 pub use evohime_receipts::plan_review;
 pub(crate) mod file_effect_recovery;
-pub(crate) mod resume_conversation;
 pub mod prompt_strategy;
+pub(crate) mod resume_conversation;
 pub(crate) mod task_checkpoint;
 pub(crate) mod task_resume;
 pub(crate) mod telemetry;

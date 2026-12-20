@@ -358,13 +358,22 @@ fn load_mutation(
         return Ok(None);
     };
     if let Some(goal_id) = envelope.goal_id.as_deref() {
-        if !crate::task_resume::goal_binding_matches(database, task_id, Some(goal_id), Some(goal_id))? {
+        if !crate::task_resume::goal_binding_matches(
+            database,
+            task_id,
+            Some(goal_id),
+            Some(goal_id),
+        )? {
             return Ok(None);
         }
     }
     if let Some(conversation) = &envelope.conversation {
         if !crate::resume_conversation::valid(
-            database, conversation, task_id, &envelope.workspace_path, &checkpoint.objective,
+            database,
+            conversation,
+            task_id,
+            &envelope.workspace_path,
+            &checkpoint.objective,
         )? {
             return Ok(None);
         }
@@ -548,7 +557,12 @@ pub(crate) async fn claimed_mutation_matches(
             && original.trim() == objective.trim()
             && binding == Some(&envelope.binding)
             && envelope.conversation.as_ref().map(|c| &c.context) == conversation
-            && crate::task_resume::goal_binding_matches(&database, task_id, envelope.goal_id.as_deref(), goal_id)?
+            && crate::task_resume::goal_binding_matches(
+                &database,
+                task_id,
+                envelope.goal_id.as_deref(),
+                goal_id,
+            )?
         {
             return Ok(Some(evidence));
         }

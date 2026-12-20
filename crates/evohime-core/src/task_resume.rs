@@ -121,7 +121,11 @@ pub(crate) fn verified_envelope(
     }
     if let Some(conversation) = &envelope.conversation {
         if !crate::resume_conversation::valid(
-            database, conversation, task_id, &envelope.workspace_path, &checkpoint.objective,
+            database,
+            conversation,
+            task_id,
+            &envelope.workspace_path,
+            &checkpoint.objective,
         )? {
             return Ok(None);
         }
@@ -201,14 +205,19 @@ pub(crate) fn goal_binding_matches(
     requested: Option<&str>,
 ) -> Result<bool, evohime_local_storage::StorageError> {
     use rusqlite::OptionalExtension;
-    let durable: Option<Option<String>> = database.connection().query_row(
-        "SELECT goal_id FROM continuation_runs WHERE task_id = ?1
+    let durable: Option<Option<String>> = database
+        .connection()
+        .query_row(
+            "SELECT goal_id FROM continuation_runs WHERE task_id = ?1
          ORDER BY updated_at_ms DESC, rowid DESC LIMIT 1",
-        [task_id], |row| row.get(0),
-    ).optional()?;
+            [task_id],
+            |row| row.get(0),
+        )
+        .optional()?;
     Ok(match durable {
-        Some(goal) => goal.as_deref() == requested
-            && original.is_none_or(|id| goal.as_deref() == Some(id)),
+        Some(goal) => {
+            goal.as_deref() == requested && original.is_none_or(|id| goal.as_deref() == Some(id))
+        }
         None => original.is_none() && requested.is_none(),
     })
 }
@@ -221,11 +230,16 @@ pub(crate) fn goal_in_scope(
     conversation: Option<&crate::core_protocol::ConversationTaskContext>,
 ) -> Result<bool, evohime_local_storage::StorageError> {
     let store = evohime_local_storage::goal::GoalStore::new(database.connection());
-    let Some(goal) = store.get(goal_id)? else { return Ok(false) };
+    let Some(goal) = store.get(goal_id)? else {
+        return Ok(false);
+    };
     let scope = crate::goal::workspace_id_from_path(&workspace.to_string_lossy());
     Ok(goal.workspace_id == scope
         && goal.status == evohime_local_storage::goal::GoalStatus::Active
-        && goal.chat_id.as_deref().is_none_or(|id| conversation.is_some_and(|c| c.conversation_id == id)))
+        && goal
+            .chat_id
+            .as_deref()
+            .is_none_or(|id| conversation.is_some_and(|c| c.conversation_id == id)))
 }
 
 /// Checks a previously queued resume before bypassing a blocked checkpoint.
@@ -469,9 +483,12 @@ mod tests {
         {
             let database = journal.database().lock().await;
             let chat = crate::core_protocol::ConversationTaskContext {
-                conversation_id: "chat-1".into(), before_sequence: 1,
+                conversation_id: "chat-1".into(),
+                before_sequence: 1,
             };
-            assert!(goal_in_scope(&database, "goal-1", &workspace, Some(&chat)).expect("goal scope"));
+            assert!(
+                goal_in_scope(&database, "goal-1", &workspace, Some(&chat)).expect("goal scope")
+            );
             assert!(!goal_in_scope(&database, "goal-1", &workspace, None).expect("goal scope"));
             database.connection().execute(
                 "INSERT INTO continuation_policies (policy_id,revision,owner_scope,actor,enabled,canonical_json,content_hash,created_at_ms,updated_at_ms) VALUES ('policy',1,'scope','core',1,?1,'hash',1,1)",
@@ -512,9 +529,15 @@ mod tests {
             )
             .expect("check claim"));
             assert!(!claimed_resume_matches(
-                &database, "task-1", &workspace, "Inspect the project",
-                Some(&binding), None, Some("another-goal"),
-            ).expect("reject substituted goal"));
+                &database,
+                "task-1",
+                &workspace,
+                "Inspect the project",
+                Some(&binding),
+                None,
+                Some("another-goal"),
+            )
+            .expect("reject substituted goal"));
         }
         let (allowed, reopened) = reopen_verified_continuation(&journal, "task-1")
             .await
