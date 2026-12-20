@@ -367,11 +367,12 @@ function dispatch(
         return failure('invalid-payload', 'Некорректные параметры задачи.')
       }
       log('info', 'shell.command_forwarded', { command })
+      const effectivePermissionMode = permissionMode ??
+        (workspacePath.length > 0 ? workspaces.permissionMode(workspacePath) : undefined)
       if (workspacePath.length > 0 && permissionMode === undefined) {
-        // The picker is optimistic and its initial sync is asynchronous. Make
-        // the persisted workspace mode authoritative at the task boundary so
-        // a visible "Полный доступ" can never race with a stale Core mode.
-        applyWorkspacePermissionMode(client, workspaces.permissionMode(workspacePath))
+        // Apply the same persisted mode before dispatch and bind it to this
+        // task so recovery cannot inherit a later global permission setting.
+        applyWorkspacePermissionMode(client, effectivePermissionMode)
       }
       const effectiveRouteHint = conversationId === HIVE_SYSTEM_CHAT_ID ? 'hive' : (preferredRouteHint ?? '')
       const startTask = {
@@ -384,7 +385,7 @@ function dispatch(
         ...(provider ? { provider } : {}),
         ...(profileId ? { profileId } : {}),
         ...(model && model.length > 0 ? { model } : {}),
-        ...(permissionMode ? { permissionMode } : {}),
+        ...(effectivePermissionMode ? { permissionMode: effectivePermissionMode } : {}),
         ...(isolationMode ? { isolationMode } : {}),
         ...(reasoningEffort && reasoningEffort !== 'auto' ? { reasoningEffort } : {})
       }

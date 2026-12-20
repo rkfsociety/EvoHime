@@ -1,7 +1,7 @@
 use super::*;
 
 /// Core-owned identity and cursor for a task submitted in an existing chat.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ConversationTaskContext {
     /// Conversation whose completed messages may inform this task.
     pub conversation_id: String,

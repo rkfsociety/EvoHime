@@ -309,6 +309,7 @@ pub(super) async fn handle(state: Arc<Mutex<CoordinatorState>>, command: CoreCom
             }
             let journalled_tx = state_guard.journalled_tx.clone();
             drop(state_guard);
+            let resume_conversation_context = conversation.clone();
             let conversation_id = conversation
                 .as_ref()
                 .map(|value| value.conversation_id.clone());
@@ -381,45 +382,54 @@ pub(super) async fn handle(state: Arc<Mutex<CoordinatorState>>, command: CoreCom
             tokio::spawn(async move {
                 let _background_permit = background_permit;
                 let intent_hash = crate::sha256_hex(prompt.as_bytes());
-                // Only standalone, explicitly read-only tasks can be
-                // considered for automatic recovery. Conversation and Hive
-                // tasks retain their own lifecycle and authorization.
-                let resume_envelope = if !queen_task
-                    && conversation_id.is_none()
-                    && !hive_route
-                    && preferred_route_hint.is_none()
-                    && goal_id.is_none()
+                // Hive retains its own lifecycle and authorization.
+                let resume_conversation = match (&journal, &resume_conversation_context) {
+                    (Some(journal), Some(context)) => {
+                        let database = journal.database().lock().await;
+                        crate::resume_conversation::capture(
+                            &database, context, &task_id, &workspace_root, &prompt,
+                        ).unwrap_or(None)
+                    }
+                    _ => None,
+                };
+                let conversation_recoverable = resume_conversation_context.is_none()
+                    || resume_conversation.is_some();
+                let goal_recoverable = match (&journal, goal_id.as_deref()) {
+                    (_, None) => true,
+                    (Some(journal), Some(goal)) => {
+                        let database = journal.database().lock().await;
+                        crate::task_resume::goal_in_scope(
+                            &database, goal, &workspace_root, resume_conversation_context.as_ref(),
+                        ).unwrap_or(false)
+                    }
+                    _ => false,
+                };
+                let resume_envelope = if !queen_task && conversation_recoverable
+                    && goal_recoverable && !hive_route && preferred_route_hint.is_none()
                 {
                     session_binding.as_ref().and_then(|binding| {
                         crate::task_resume::ReadOnlyRunEnvelope::new(
-                            &run_id,
-                            &task_id,
-                            &workspace_root,
-                            &prompt,
-                            binding,
-                        )
+                            &run_id, &task_id, &workspace_root, &prompt, binding,
+                        ).map(|mut envelope| {
+                            envelope.conversation = resume_conversation.clone();
+                            envelope.goal_id = goal_id.clone();
+                            envelope
+                        })
                     })
-                } else {
-                    None
-                };
-                let mutation_envelope = if !queen_task
-                    && conversation_id.is_none()
-                    && !hive_route
-                    && preferred_route_hint.is_none()
-                    && goal_id.is_none()
+                } else { None };
+                let mutation_envelope = if !queen_task && conversation_recoverable
+                    && goal_recoverable && !hive_route && preferred_route_hint.is_none()
                 {
                     session_binding.as_ref().and_then(|binding| {
                         crate::file_effect_recovery::MutationEnvelope::new(
-                            &run_id,
-                            &task_id,
-                            &workspace_root,
-                            &prompt,
-                            binding,
-                        )
+                            &run_id, &task_id, &workspace_root, &prompt, binding,
+                        ).map(|mut envelope| {
+                            envelope.conversation = resume_conversation.clone();
+                            envelope.goal_id = goal_id.clone();
+                            envelope
+                        })
                     })
-                } else {
-                    None
-                };
+                } else { None };
                 let mut file_resume_evidence = None;
                 if let Some(journal) = &journal {
                     let checkpoint_runtime =
@@ -430,6 +440,8 @@ pub(super) async fn handle(state: Arc<Mutex<CoordinatorState>>, command: CoreCom
                         &workspace_root,
                         &prompt,
                         session_binding.as_ref(),
+                        resume_conversation_context.as_ref(),
+                        goal_id.as_deref(),
                     )
                     .await
                     .unwrap_or(None);
@@ -443,6 +455,8 @@ pub(super) async fn handle(state: Arc<Mutex<CoordinatorState>>, command: CoreCom
                             &workspace_root,
                             &prompt,
                             session_binding.as_ref(),
+                            resume_conversation_context.as_ref(),
+                            goal_id.as_deref(),
                         )
                         .unwrap_or(false)
                     };

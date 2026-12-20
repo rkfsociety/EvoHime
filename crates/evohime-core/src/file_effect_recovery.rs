@@ -15,6 +15,10 @@ pub(crate) struct MutationEnvelope {
     pub workspace: std::path::PathBuf,
     pub workspace_path: std::path::PathBuf,
     pub workspace_scope_id: String,
+    #[serde(default)]
+    pub conversation: Option<crate::resume_conversation::ResumeConversation>,
+    #[serde(default)]
+    pub goal_id: Option<String>,
     pub objective_hash: String,
     pub binding: crate::core_protocol::SessionBinding,
 }
@@ -47,6 +51,8 @@ impl MutationEnvelope {
             workspace: workspace.canonicalize().ok()?,
             workspace_path: workspace.to_owned(),
             workspace_scope_id: crate::task_memory::workspace_scope_id(workspace),
+            conversation: None,
+            goal_id: None,
             objective_hash: crate::sha256_hex(objective.trim().as_bytes()),
             binding: binding.clone(),
         })
@@ -351,6 +357,18 @@ fn load_mutation(
     else {
         return Ok(None);
     };
+    if let Some(goal_id) = envelope.goal_id.as_deref() {
+        if !crate::task_resume::goal_binding_matches(database, task_id, Some(goal_id), Some(goal_id))? {
+            return Ok(None);
+        }
+    }
+    if let Some(conversation) = &envelope.conversation {
+        if !crate::resume_conversation::valid(
+            database, conversation, task_id, &envelope.workspace_path, &checkpoint.objective,
+        )? {
+            return Ok(None);
+        }
+    }
     if checkpoint.status != crate::task_checkpoint::CheckpointStatus::InProgress
         || crate::sha256_hex(checkpoint.objective.trim().as_bytes()) != envelope.objective_hash
     {
@@ -518,18 +536,24 @@ pub(crate) async fn claimed_mutation_matches(
     workspace: &Path,
     objective: &str,
     binding: Option<&crate::core_protocol::SessionBinding>,
+    conversation: Option<&crate::core_protocol::ConversationTaskContext>,
+    goal_id: Option<&str>,
 ) -> Result<Option<Vec<(String, String)>>, evohime_local_storage::StorageError> {
     let workspace = workspace.canonicalize().ok();
-    Ok(pending_mutation_resumes(journal, false)
-        .await?
-        .into_iter()
-        .find_map(|(envelope, original, evidence)| {
-            (envelope.task_id == task_id
-                && workspace.as_ref() == Some(&envelope.workspace)
-                && original.trim() == objective.trim()
-                && binding == Some(&envelope.binding))
-            .then_some(evidence)
-        }))
+    let pending = pending_mutation_resumes(journal, false).await?;
+    let database = journal.database().lock().await;
+    for (envelope, original, evidence) in pending {
+        if envelope.task_id == task_id
+            && workspace.as_ref() == Some(&envelope.workspace)
+            && original.trim() == objective.trim()
+            && binding == Some(&envelope.binding)
+            && envelope.conversation.as_ref().map(|c| &c.context) == conversation
+            && crate::task_resume::goal_binding_matches(&database, task_id, envelope.goal_id.as_deref(), goal_id)?
+        {
+            return Ok(Some(evidence));
+        }
+    }
+    Ok(None)
 }
 
 #[cfg(test)]
@@ -656,7 +680,9 @@ mod tests {
                 &task_id,
                 &root,
                 "Update a.txt",
-                Some(&binding)
+                Some(&binding),
+                None,
+                None,
             )
             .await
             .expect("check binding")

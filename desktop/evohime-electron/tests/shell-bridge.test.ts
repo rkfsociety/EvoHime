@@ -480,7 +480,7 @@ describe('renderer command surface', () => {
     expect(outcome).toEqual({ ok: true, value: { accepted: true } })
     expect(sent).toEqual([
       { permissionMode: { mode: 'full' } },
-      { startTask: { taskId: 'task-1', prompt: 'сделай', workspacePath: 'C:\\work', preferredRouteHint: '', executionKind: 'dialogue' } }
+      { startTask: { taskId: 'task-1', prompt: 'сделай', workspacePath: 'C:\\work', preferredRouteHint: '', executionKind: 'dialogue', permissionMode: 'full' } }
     ])
   })
 
@@ -519,6 +519,7 @@ describe('renderer command surface', () => {
         workspacePath: 'C:\\work',
         preferredRouteHint: '',
         executionKind: 'dialogue',
+        permissionMode: 'ask',
         conversationId: 'conversation-1',
         clientMessageId: 'client-1'
       }
@@ -600,7 +601,8 @@ describe('renderer command surface', () => {
         prompt: 'исправь тесты',
         workspacePath: 'C:\\work',
         preferredRouteHint: 'codex_cli',
-        executionKind: 'coding'
+        executionKind: 'coding',
+        permissionMode: 'ask'
       }
     })
   })

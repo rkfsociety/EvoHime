@@ -18,6 +18,10 @@ pub(crate) struct ReadOnlyRunEnvelope {
     pub workspace: PathBuf,
     pub workspace_path: PathBuf,
     pub workspace_scope_id: String,
+    #[serde(default)]
+    pub conversation: Option<crate::resume_conversation::ResumeConversation>,
+    #[serde(default)]
+    pub goal_id: Option<String>,
     pub objective_hash: String,
     pub provider: Option<String>,
     pub profile_id: Option<String>,
@@ -46,6 +50,8 @@ impl ReadOnlyRunEnvelope {
             workspace: workspace.canonicalize().ok()?,
             workspace_path: workspace.to_owned(),
             workspace_scope_id: crate::task_memory::workspace_scope_id(workspace),
+            conversation: None,
+            goal_id: None,
             objective_hash: crate::sha256_hex(objective.trim().as_bytes()),
             provider: binding.provider.clone(),
             profile_id: binding.profile_id.clone(),
@@ -108,6 +114,18 @@ pub(crate) fn verified_envelope(
     else {
         return Ok(None);
     };
+    if let Some(goal_id) = envelope.goal_id.as_deref() {
+        if !goal_binding_matches(database, task_id, Some(goal_id), Some(goal_id))? {
+            return Ok(None);
+        }
+    }
+    if let Some(conversation) = &envelope.conversation {
+        if !crate::resume_conversation::valid(
+            database, conversation, task_id, &envelope.workspace_path, &checkpoint.objective,
+        )? {
+            return Ok(None);
+        }
+    }
     if checkpoint.status != crate::task_checkpoint::CheckpointStatus::InProgress
         || envelope
             .binding_for(&envelope.workspace, &checkpoint.objective)
@@ -174,6 +192,42 @@ pub(crate) fn pending_read_only_resumes(
     Ok(pending)
 }
 
+/// A goal may be supplied by the original request or created during it.
+/// Only the latest durable continuation for this task may supply its identity.
+pub(crate) fn goal_binding_matches(
+    database: &evohime_local_storage::LocalDatabase,
+    task_id: &str,
+    original: Option<&str>,
+    requested: Option<&str>,
+) -> Result<bool, evohime_local_storage::StorageError> {
+    use rusqlite::OptionalExtension;
+    let durable: Option<Option<String>> = database.connection().query_row(
+        "SELECT goal_id FROM continuation_runs WHERE task_id = ?1
+         ORDER BY updated_at_ms DESC, rowid DESC LIMIT 1",
+        [task_id], |row| row.get(0),
+    ).optional()?;
+    Ok(match durable {
+        Some(goal) => goal.as_deref() == requested
+            && original.is_none_or(|id| goal.as_deref() == Some(id)),
+        None => original.is_none() && requested.is_none(),
+    })
+}
+
+/// Confirms that an explicitly requested goal belongs to this workspace and chat.
+pub(crate) fn goal_in_scope(
+    database: &evohime_local_storage::LocalDatabase,
+    goal_id: &str,
+    workspace: &Path,
+    conversation: Option<&crate::core_protocol::ConversationTaskContext>,
+) -> Result<bool, evohime_local_storage::StorageError> {
+    let store = evohime_local_storage::goal::GoalStore::new(database.connection());
+    let Some(goal) = store.get(goal_id)? else { return Ok(false) };
+    let scope = crate::goal::workspace_id_from_path(&workspace.to_string_lossy());
+    Ok(goal.workspace_id == scope
+        && goal.status == evohime_local_storage::goal::GoalStatus::Active
+        && goal.chat_id.as_deref().is_none_or(|id| conversation.is_some_and(|c| c.conversation_id == id)))
+}
+
 /// Checks a previously queued resume before bypassing a blocked checkpoint.
 pub(crate) fn claimed_resume_matches(
     database: &evohime_local_storage::LocalDatabase,
@@ -181,15 +235,21 @@ pub(crate) fn claimed_resume_matches(
     workspace: &Path,
     objective: &str,
     binding: Option<&SessionBinding>,
+    conversation: Option<&crate::core_protocol::ConversationTaskContext>,
+    goal_id: Option<&str>,
 ) -> Result<bool, evohime_local_storage::StorageError> {
-    Ok(pending_read_only_resumes(database, false)?
-        .into_iter()
-        .any(|(envelope, original)| {
-            envelope.task_id == task_id
-                && envelope.binding_for(workspace, objective).as_ref() == binding
-                && binding.is_some()
-                && original.trim() == objective.trim()
-        }))
+    for (envelope, original) in pending_read_only_resumes(database, false)? {
+        if envelope.task_id == task_id
+            && envelope.binding_for(workspace, objective).as_ref() == binding
+            && binding.is_some()
+            && envelope.conversation.as_ref().map(|c| &c.context) == conversation
+            && original.trim() == objective.trim()
+            && goal_binding_matches(database, task_id, envelope.goal_id.as_deref(), goal_id)?
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 impl crate::TaskCoordinator {
@@ -222,7 +282,7 @@ impl crate::TaskCoordinator {
                 hive_project_root: None,
                 hive_project_id: None,
                 preferred_route_hint: None,
-                conversation: None,
+                conversation: envelope.conversation.map(|c| c.context),
                 goal_id,
                 session_binding: Some(binding),
             };
@@ -249,7 +309,7 @@ impl crate::TaskCoordinator {
                 hive_project_root: None,
                 hive_project_id: None,
                 preferred_route_hint: None,
-                conversation: None,
+                conversation: envelope.conversation.map(|c| c.context),
                 goal_id,
                 session_binding: Some(envelope.binding),
             };
@@ -345,7 +405,7 @@ mod tests {
             permission_mode: Some(PermissionMode::Deny),
             ..Default::default()
         };
-        let envelope = ReadOnlyRunEnvelope::new(
+        let mut envelope = ReadOnlyRunEnvelope::new(
             "run-1",
             "task-1",
             &workspace,
@@ -353,6 +413,7 @@ mod tests {
             &binding,
         )
         .expect("read-only envelope");
+        envelope.goal_id = Some("goal-1".into());
         crate::task_checkpoint::TaskCheckpointRuntime::new(journal.clone())
             .capture_started("task-1", &workspace, "Inspect the project")
             .await
@@ -372,7 +433,7 @@ mod tests {
         let goal = crate::goal::GoalV1 {
             id: "goal-1".into(),
             version: 1,
-            workspace_id: "workspace-1".into(),
+            workspace_id: crate::goal::workspace_id_from_path(&workspace.to_string_lossy()),
             chat_id: Some("chat-1".into()),
             objective: "Inspect the project".into(),
             success_criteria: vec![crate::goal::GoalCriterionV1::new(
@@ -407,6 +468,11 @@ mod tests {
             .expect("goal");
         {
             let database = journal.database().lock().await;
+            let chat = crate::core_protocol::ConversationTaskContext {
+                conversation_id: "chat-1".into(), before_sequence: 1,
+            };
+            assert!(goal_in_scope(&database, "goal-1", &workspace, Some(&chat)).expect("goal scope"));
+            assert!(!goal_in_scope(&database, "goal-1", &workspace, None).expect("goal scope"));
             database.connection().execute(
                 "INSERT INTO continuation_policies (policy_id,revision,owner_scope,actor,enabled,canonical_json,content_hash,created_at_ms,updated_at_ms) VALUES ('policy',1,'scope','core',1,?1,'hash',1,1)",
                 [b"{}".as_slice()],
@@ -441,8 +507,14 @@ mod tests {
                 &workspace,
                 "Inspect the project",
                 Some(&binding),
+                None,
+                Some("goal-1"),
             )
             .expect("check claim"));
+            assert!(!claimed_resume_matches(
+                &database, "task-1", &workspace, "Inspect the project",
+                Some(&binding), None, Some("another-goal"),
+            ).expect("reject substituted goal"));
         }
         let (allowed, reopened) = reopen_verified_continuation(&journal, "task-1")
             .await
