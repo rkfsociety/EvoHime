@@ -192,44 +192,49 @@ fn is_git_push_words(words: &[&str]) -> bool {
     false
 }
 
-fn any_shell_command(name: &str, input: &Value, matches: impl Fn(&[&str]) -> bool) -> bool {
-    if !matches!(name, "shell" | "bash" | "eva_workspace_run_command") {
+fn command_matches(words: &[&str], predicate: &impl Fn(&[&str]) -> bool, depth: u8) -> bool {
+    if predicate(words) {
+        return true;
+    }
+    if depth == 0 {
         return false;
     }
-    if name == "bash" && input.get("program").is_some() {
-        let Some(program) = input.get("program").and_then(Value::as_str) else {
-            return false;
-        };
-        let mut words = vec![program];
-        words.extend(
-            input
-                .get("args")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str),
-        );
-        return matches(&words);
-    }
-    let Some(command) = input.get("command").and_then(Value::as_str) else {
+    let Some(program) = words.first() else {
         return false;
     };
-    shell_command::parse_command_line(command)
+    let program = program
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(program)
+        .to_ascii_lowercase();
+    let flag = match program.trim_end_matches(".exe") {
+        "pwsh" | "powershell" => "-command",
+        "bash" | "sh" => "-c",
+        "cmd" => "/c",
+        _ => return false,
+    };
+    let Some(index) = words
+        .iter()
+        .position(|word| word.eq_ignore_ascii_case(flag))
+    else {
+        return false;
+    };
+    let Some(script) = words.get(index + 1) else {
+        return false;
+    };
+    shell_command::parse_command_line(script)
         .iter()
         .any(|command| {
-            let words: Vec<_> = command
+            let nested: Vec<_> = command
                 .words
                 .iter()
                 .map(|word| word.text.as_str())
                 .collect();
-            matches(&words)
+            command_matches(&nested, predicate, depth - 1)
         })
 }
 
-fn is_publication_call_with_push(name: &str, input: &Value, include_push: bool) -> bool {
-    if matches!(name, "git_push" | "eva_workspace_git_push") {
-        return include_push;
-    }
+fn any_shell_command(name: &str, input: &Value, predicate: impl Fn(&[&str]) -> bool) -> bool {
     if !matches!(name, "shell" | "bash" | "eva_workspace_run_command") {
         return false;
     }
@@ -246,7 +251,7 @@ fn is_publication_call_with_push(name: &str, input: &Value, include_push: bool) 
                 .flatten()
                 .filter_map(Value::as_str),
         );
-        return is_release_publication(&words, include_push);
+        return command_matches(&words, &predicate, 2);
     }
     let Some(command) = input.get("command").and_then(Value::as_str) else {
         return false;
@@ -259,8 +264,17 @@ fn is_publication_call_with_push(name: &str, input: &Value, include_push: bool) 
             };
             let mut words = vec![program.as_str()];
             words.extend(args.iter().map(String::as_str));
-            is_release_publication(&words, include_push)
+            command_matches(&words, &predicate, 2)
         })
+}
+
+fn is_publication_call_with_push(name: &str, input: &Value, include_push: bool) -> bool {
+    if matches!(name, "git_push" | "eva_workspace_git_push") {
+        return include_push;
+    }
+    any_shell_command(name, input, |words| {
+        is_release_publication(words, include_push)
+    })
 }
 
 fn is_release_publication(command: &[&str], include_push: bool) -> bool {
@@ -269,7 +283,18 @@ fn is_release_publication(command: &[&str], include_push: bool) -> bool {
     }
     let words: Vec<_> = command
         .iter()
-        .map(|word| word.to_ascii_lowercase())
+        .enumerate()
+        .map(|(index, word)| {
+            if index == 0 {
+                word.rsplit(['/', '\\'])
+                    .next()
+                    .unwrap_or(word)
+                    .trim_end_matches(".exe")
+                    .to_ascii_lowercase()
+            } else {
+                word.to_ascii_lowercase()
+            }
+        })
         .collect();
     let words: Vec<_> = words.iter().map(String::as_str).collect();
     match words.as_slice() {
@@ -614,6 +639,14 @@ mod tests {
 
     #[test]
     fn publication_classifier_covers_typed_and_shell_calls() {
+        assert!(is_git_push_call(
+            "shell",
+            &serde_json::json!({"command":"pwsh -NoProfile -Command \"git -C repo push origin main\""})
+        ));
+        assert!(is_release_publication_call(
+            "bash",
+            &serde_json::json!({"program":"bash","args":["-c","npm publish"]})
+        ));
         assert!(is_release_publication_call(
             "shell",
             &serde_json::json!({"command":"git push origin main && npm publish"})
