@@ -23,4 +23,13 @@
 
 ## Выпуски
 
-Для подтверждения публикации сверять SHA запуска, тег модуля и совместимый manifest. Последний проверенный зелёный набор для `38303f0c` включает [Core](https://github.com/rkfsociety/EvoHime/actions/runs/50632114933), [Android](https://github.com/rkfsociety/EvoHime/actions/runs/50632061500), [router](https://github.com/rkfsociety/EvoHime/actions/runs/50632061407), [Rust documentation](https://github.com/rkfsociety/EvoHime/actions/runs/50632061416) и [manifest](https://github.com/rkfsociety/EvoHime/actions/runs/50633033627).
+Для подтверждения публикации сверять SHA запуска, тег модуля и совместимый manifest. Для `1b1c0400` успешно завершились [Core](https://github.com/rkfsociety/EvoHime/actions/runs/50638326618), [Android](https://github.com/rkfsociety/EvoHime/actions/runs/50638233072), [router](https://github.com/rkfsociety/EvoHime/actions/runs/50638233095), [Rust documentation](https://github.com/rkfsociety/EvoHime/actions/runs/50638233045), [manifest](https://github.com/rkfsociety/EvoHime/actions/runs/50639114596) и оба запуска cache cleanup.
+
+| Модуль | Опубликованный выпуск | Коммит тега |
+| --- | --- | --- |
+| Core | [0.0.000843](https://github.com/rkfsociety/EvoHime/releases/tag/module-core-v0.0.000843) | `1b1c0400` |
+| Shell Host | [0.0.000216](https://github.com/rkfsociety/EvoHime/releases/tag/module-shell-host-v0.0.000216) | `d38ee3e8` |
+| Supervisor | [0.0.000073](https://github.com/rkfsociety/EvoHime/releases/tag/module-supervisor-v0.0.000073) | `9ab58020` |
+| UI Bundle | [0.0.0448](https://github.com/rkfsociety/EvoHime/releases/tag/module-ui-bundle-v0.0.0448) | `99fe9d58` |
+
+На проверенном ПК установлен Core 0.0.000841. Версия 0.0.000843 опубликована, но не установлена в рамках аудита. Команда `adb devices` не показала подключённых Android-устройств. Замеры токенов, восстановление после реального сбоя и поведение интерфейса на устройствах требуют повторного практического прогона.
