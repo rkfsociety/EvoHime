@@ -162,25 +162,29 @@ pub fn is_publication_call(name: &str, input: &Value) -> bool {
             return false;
         };
         let mut words = vec![program];
-        words.extend(input
-            .get("args")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str));
+        words.extend(
+            input
+                .get("args")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str),
+        );
         return is_release_publication(&words);
     }
     let Some(command) = input.get("command").and_then(Value::as_str) else {
         return false;
     };
-    shell_command::parse_command_line(command).iter().any(|command| {
-        let Some((program, args)) = shell_command::program_and_args(command) else {
-            return false;
-        };
-        let mut words = vec![program.as_str()];
-        words.extend(args.iter().map(String::as_str));
-        is_release_publication(&words)
-    })
+    shell_command::parse_command_line(command)
+        .iter()
+        .any(|command| {
+            let Some((program, args)) = shell_command::program_and_args(command) else {
+                return false;
+            };
+            let mut words = vec![program.as_str()];
+            words.extend(args.iter().map(String::as_str));
+            is_release_publication(&words)
+        })
 }
 
 fn is_release_publication(command: &[&str]) -> bool {

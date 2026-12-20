@@ -1784,7 +1784,7 @@ impl ToolRegistry {
         let name = self.resolve_tool_id(name).unwrap_or(name);
         if let Some(denial) = crate::project_validation_policy::denial(ctx, name, &input) {
             return Err(ToolError::ProjectRuleDenied {
-                rule: denial.rule,
+                rule: denial.rule.into(),
                 reason: denial.reason,
                 allowed: denial.allowed,
             });
@@ -2094,7 +2094,7 @@ impl ToolRegistry {
         let name = self.resolve_tool_id(name).unwrap_or(name);
         if let Some(denial) = crate::project_validation_policy::denial(ctx, name, &input) {
             return Err(ToolError::ProjectRuleDenied {
-                rule: denial.rule,
+                rule: denial.rule.into(),
                 reason: denial.reason,
                 allowed: denial.allowed,
             });
@@ -2194,7 +2194,7 @@ impl ToolRegistry {
         let name = self.resolve_tool_id(name).unwrap_or(name);
         if let Some(denial) = crate::project_validation_policy::denial(ctx, name, &input) {
             return Err(ToolError::ProjectRuleDenied {
-                rule: denial.rule,
+                rule: denial.rule.into(),
                 reason: denial.reason,
                 allowed: denial.allowed,
             });

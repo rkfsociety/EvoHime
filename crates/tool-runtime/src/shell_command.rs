@@ -113,7 +113,9 @@ pub fn parse_command_line(command: &str) -> Vec<SimpleCommand> {
             '\\' => {
                 word_started = true;
                 if let Some(&next) = chars.peek() {
-                    if next.is_whitespace() || matches!(next, '\\' | '\'' | '"' | ';' | '|' | '&' | '$' | '`') {
+                    if next.is_whitespace()
+                        || matches!(next, '\\' | '\'' | '"' | ';' | '|' | '&' | '$' | '`')
+                    {
                         word.push(next);
                         chars.next();
                     } else {

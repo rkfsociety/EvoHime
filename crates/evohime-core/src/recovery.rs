@@ -777,8 +777,12 @@ impl ToolOutcome {
             ToolError::NotFound { .. } => ToolFailureKind::NotFound,
             ToolError::InvalidInput { .. } => ToolFailureKind::InvalidInput,
             ToolError::PermissionDenied(_) => ToolFailureKind::Denied(DenialSource::Policy),
-            ToolError::ProjectRuleDenied { .. } => ToolFailureKind::Denied(DenialSource::ProjectRule),
-            ToolError::InsufficientRights(_) => ToolFailureKind::Denied(DenialSource::OperatingSystem),
+            ToolError::ProjectRuleDenied { .. } => {
+                ToolFailureKind::Denied(DenialSource::ProjectRule)
+            }
+            ToolError::InsufficientRights(_) => {
+                ToolFailureKind::Denied(DenialSource::OperatingSystem)
+            }
             ToolError::WorkspaceBoundaryDenied(_) => {
                 ToolFailureKind::Denied(DenialSource::WorkspaceBoundary)
             }
@@ -789,8 +793,11 @@ impl ToolOutcome {
             ToolError::Execution(_) | ToolError::UnknownTool(_) => ToolFailureKind::Execution,
         };
         let structured = match &error {
-            ToolError::ProjectRuleDenied { rule, reason, allowed } =>
-                serde_json::json!({ "rule": rule, "reason": reason, "allowed": allowed }),
+            ToolError::ProjectRuleDenied {
+                rule,
+                reason,
+                allowed,
+            } => serde_json::json!({ "rule": rule, "reason": reason, "allowed": allowed }),
             _ => Value::Null,
         };
         Self {
@@ -874,10 +881,19 @@ mod tests {
             reason: "Local builds are prohibited".into(),
             allowed: "Use CI".into(),
         });
-        assert_eq!(outcome.kind, Some(ToolFailureKind::Denied(DenialSource::ProjectRule)));
+        assert_eq!(
+            outcome.kind,
+            Some(ToolFailureKind::Denied(DenialSource::ProjectRule))
+        );
         assert_eq!(outcome.structured["rule"], "local_build");
         assert_eq!(
-            recovery_hint("shell", ToolFailureKind::Denied(DenialSource::ProjectRule), &outcome.structured, &Value::Null, ""),
+            recovery_hint(
+                "shell",
+                ToolFailureKind::Denied(DenialSource::ProjectRule),
+                &outcome.structured,
+                &Value::Null,
+                ""
+            ),
             "Use CI"
         );
         assert_eq!(
