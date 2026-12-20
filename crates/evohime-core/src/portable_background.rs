@@ -1,7 +1,9 @@
 //! Portable, explicitly authorized scheduled agents on the existing durable workflow store.
 //! Platform hosts supply wake-ups and execution; Core owns admission and fenced outcomes.
 use crate::{durable_background_execution as contract, EventJournal};
-use evohime_local_storage::{automation_store as runs, durable_background_execution_store as schedules};
+use evohime_local_storage::{
+    automation_store as runs, durable_background_execution_store as schedules,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -39,36 +41,61 @@ pub struct AgentDefinition {
 
 impl AgentDefinition {
     fn valid(&self) -> bool {
-        let project_ok = self.project == "local" || (self.project.len() == 36 && uuid::Uuid::parse_str(&self.project).is_ok());
+        let project_ok = self.project == "local"
+            || (self.project.len() == 36 && uuid::Uuid::parse_str(&self.project).is_ok());
         let github_ok = if self.github_session.is_empty() {
             self.repository.is_empty() && self.branch.is_empty()
         } else {
             uuid::Uuid::parse_str(&self.github_session).is_ok()
-                && self.repository.len() <= 200 && self.repository.split('/').count() == 2
-                && self.repository.bytes().all(|b| b.is_ascii_alphanumeric() || b"/._-".contains(&b))
-                && !self.branch.is_empty() && self.branch.len() <= 200 && !self.branch.chars().any(char::is_control)
+                && self.repository.len() <= 200
+                && self.repository.split('/').count() == 2
+                && self
+                    .repository
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"/._-".contains(&b))
+                && !self.branch.is_empty()
+                && self.branch.len() <= 200
+                && !self.branch.chars().any(char::is_control)
         };
-        project_ok && github_ok
-            && matches!(self.provider.as_str(), "literouter" | "routmy" | "unorouter" | "deepseek")
-            && !self.model.trim().is_empty() && self.model.len() <= 200 && !self.model.chars().any(char::is_control)
-            && !self.task.trim().is_empty() && self.task.len() <= 8000
+        project_ok
+            && github_ok
+            && matches!(
+                self.provider.as_str(),
+                "literouter" | "routmy" | "unorouter" | "deepseek"
+            )
+            && !self.model.trim().is_empty()
+            && self.model.len() <= 200
+            && !self.model.chars().any(char::is_control)
+            && !self.task.trim().is_empty()
+            && self.task.len() <= 8000
             && (!self.publish || !self.github_session.is_empty())
             && (MIN_INTERVAL..=MAX_INTERVAL).contains(&self.interval_ms)
     }
 }
 
-fn now() -> i64 { crate::task_memory::now_millis() as i64 }
-fn failure<E: std::fmt::Display>(_: E) -> String { "Хранилище фоновых задач недоступно".into() }
+fn now() -> i64 {
+    crate::task_memory::now_millis() as i64
+}
+fn failure<E: std::fmt::Display>(_: E) -> String {
+    "Хранилище фоновых задач недоступно".into()
+}
 fn id_valid(id: &str) -> bool {
-    id.strip_prefix("android-hive-").is_some_and(|s| uuid::Uuid::parse_str(s).is_ok())
+    id.strip_prefix("android-hive-")
+        .is_some_and(|s| uuid::Uuid::parse_str(s).is_ok())
 }
 
 /// Creates an immutable definition and a durable recurring schedule.
 pub async fn create(journal: &EventJournal, definition: AgentDefinition) -> Result<String, String> {
-    if !definition.valid() { return Err("Неверные параметры команды".into()); }
+    if !definition.valid() {
+        return Err("Неверные параметры команды".into());
+    }
     {
         let db = journal.database.lock().await;
-        if schedules::list_background_schedules(db.connection(), SCOPE, 256).map_err(failure)?.len() >= 32 {
+        if schedules::list_background_schedules(db.connection(), SCOPE, 256)
+            .map_err(failure)?
+            .len()
+            >= 32
+        {
             return Err("Достигнут лимит расписаний".into());
         }
     }
@@ -77,10 +104,18 @@ pub async fn create(journal: &EventJournal, definition: AgentDefinition) -> Resu
     let hash = hex::encode(Sha256::digest(body.as_bytes()));
     {
         let db = journal.database.lock().await;
-        runs::insert_definition(db.connection(), &runs::AutomationDefinitionRecord {
-            definition_id: id.clone(), revision: 1, owner_scope: SCOPE.into(),
-            definition_json: body, definition_hash: hash,
-        }, now()).map_err(failure)?;
+        runs::insert_definition(
+            db.connection(),
+            &runs::AutomationDefinitionRecord {
+                definition_id: id.clone(),
+                revision: 1,
+                owner_scope: SCOPE.into(),
+                definition_json: body,
+                definition_hash: hash,
+            },
+            now(),
+        )
+        .map_err(failure)?;
     }
     let request = json!({
         "schedule_id":id, "definition_id":id, "revision":1, "owner_scope":SCOPE,
@@ -89,19 +124,29 @@ pub async fn create(journal: &EventJournal, definition: AgentDefinition) -> Resu
         "workspace_path":""
     });
     let bytes = serde_json::to_vec(&request).map_err(failure)?;
-    let response = journal.durable_background_command("create_schedule", &id, SCOPE, &bytes, 1, "").await?;
+    let response = journal
+        .durable_background_command("create_schedule", &id, SCOPE, &bytes, 1, "")
+        .await?;
     let value: Value = serde_json::from_slice(&response).map_err(failure)?;
-    if value["saved"] != true { return Err("Не удалось создать расписание".into()); }
+    if value["saved"] != true {
+        return Err("Не удалось создать расписание".into());
+    }
     Ok(id)
 }
 
 /// Enables or disables a schedule. Disabling also cancels its pending or running occurrence.
 pub async fn enable(journal: &EventJournal, id: &str, enabled: bool) -> Result<(), String> {
-    if !id_valid(id) { return Err("Неверный ID команды".into()); }
+    if !id_valid(id) {
+        return Err("Неверный ID команды".into());
+    }
     let bytes = serde_json::to_vec(&json!({"enabled":enabled})).map_err(failure)?;
-    let response = journal.durable_background_command("set_schedule_enabled", id, SCOPE, &bytes, 1, "").await?;
+    let response = journal
+        .durable_background_command("set_schedule_enabled", id, SCOPE, &bytes, 1, "")
+        .await?;
     let value: Value = serde_json::from_slice(&response).map_err(failure)?;
-    if value["status"] != "ok" { return Err("Расписание недоступно".into()); }
+    if value["status"] != "ok" {
+        return Err("Расписание недоступно".into());
+    }
     if !enabled {
         let mut db = journal.database.lock().await;
         for run in runs::list_runs(db.connection(), SCOPE, id, 256).map_err(failure)? {
@@ -115,10 +160,14 @@ pub async fn enable(journal: &EventJournal, id: &str, enabled: bool) -> Result<(
 
 /// Removes a disabled schedule while retaining its execution history.
 pub async fn delete(journal: &EventJournal, id: &str) -> Result<(), String> {
-    if !id_valid(id) { return Err("Неверный ID команды".into()); }
+    if !id_valid(id) {
+        return Err("Неверный ID команды".into());
+    }
     let db = journal.database.lock().await;
-    let found = schedules::list_background_schedules(db.connection(), SCOPE, 256).map_err(failure)?
-        .into_iter().any(|s| s.schedule_id == id && !s.enabled);
+    let found = schedules::list_background_schedules(db.connection(), SCOPE, 256)
+        .map_err(failure)?
+        .into_iter()
+        .any(|s| s.schedule_id == id && !s.enabled);
     if !found || !runs::delete_schedule(db.connection(), id).map_err(failure)? {
         return Err("Сначала остановите расписание".into());
     }
@@ -127,23 +176,36 @@ pub async fn delete(journal: &EventJournal, id: &str) -> Result<(), String> {
 
 /// Polls the shared scheduler and returns queued occurrences for this platform.
 pub async fn due(journal: &EventJournal) -> Result<Vec<String>, String> {
-    journal.poll_durable_background_execution(now()).await.map_err(failure)?;
+    journal
+        .poll_durable_background_execution(now())
+        .await
+        .map_err(failure)?;
     let db = journal.database.lock().await;
-    Ok(runs::list_runs(db.connection(), SCOPE, "", 256).map_err(failure)?
-        .into_iter().filter(|r| r.state == "queued").map(|r| r.run_id).collect())
+    Ok(runs::list_runs(db.connection(), SCOPE, "", 256)
+        .map_err(failure)?
+        .into_iter()
+        .filter(|r| r.state == "queued")
+        .map(|r| r.run_id)
+        .collect())
 }
 
 /// Reads the credential-free authorization for a queued occurrence.
 pub async fn peek(journal: &EventJournal, run_id: &str) -> Result<AgentDefinition, String> {
     let db = journal.database.lock().await;
-    let run = runs::get_run(db.connection(), run_id).map_err(failure)?.ok_or("Задача не найдена")?;
+    let run = runs::get_run(db.connection(), run_id)
+        .map_err(failure)?
+        .ok_or("Задача не найдена")?;
     if run.owner_scope != SCOPE || run.state != "queued" || !id_valid(&run.definition_id) {
         return Err("Задача недоступна".into());
     }
     let record = runs::get_definition(db.connection(), &run.definition_id, run.revision, SCOPE)
-        .map_err(failure)?.ok_or("Определение не найдено")?;
-    let definition: AgentDefinition = serde_json::from_str(&record.definition_json).map_err(failure)?;
-    if !definition.valid() || hex::encode(Sha256::digest(record.definition_json.as_bytes())) != record.definition_hash {
+        .map_err(failure)?
+        .ok_or("Определение не найдено")?;
+    let definition: AgentDefinition =
+        serde_json::from_str(&record.definition_json).map_err(failure)?;
+    if !definition.valid()
+        || hex::encode(Sha256::digest(record.definition_json.as_bytes())) != record.definition_hash
+    {
         return Err("Определение повреждено".into());
     }
     Ok(definition)
@@ -152,81 +214,178 @@ pub async fn peek(journal: &EventJournal, run_id: &str) -> Result<AgentDefinitio
 /// Claims one occurrence with fenced transitions and returns its immutable authorization.
 pub async fn claim(journal: &EventJournal, run_id: &str) -> Result<AgentDefinition, String> {
     let mut db = journal.database.lock().await;
-    let run = runs::get_run(db.connection(), run_id).map_err(failure)?.ok_or("Задача не найдена")?;
+    let run = runs::get_run(db.connection(), run_id)
+        .map_err(failure)?
+        .ok_or("Задача не найдена")?;
     if run.owner_scope != SCOPE || run.state != "queued" || !id_valid(&run.definition_id) {
         return Err("Задача уже занята или остановлена".into());
     }
-    let enabled = schedules::list_background_schedules(db.connection(), SCOPE, 256).map_err(failure)?
-        .iter().any(|s| s.definition_id == run.definition_id && s.enabled);
-    if !enabled { return Err("Расписание выключено".into()); }
+    let enabled = schedules::list_background_schedules(db.connection(), SCOPE, 256)
+        .map_err(failure)?
+        .iter()
+        .any(|s| s.definition_id == run.definition_id && s.enabled);
+    if !enabled {
+        return Err("Расписание выключено".into());
+    }
     let record = runs::get_definition(db.connection(), &run.definition_id, run.revision, SCOPE)
-        .map_err(failure)?.ok_or("Определение не найдено")?;
-    let definition: AgentDefinition = serde_json::from_str(&record.definition_json).map_err(failure)?;
-    if !definition.valid() || hex::encode(Sha256::digest(record.definition_json.as_bytes())) != record.definition_hash {
+        .map_err(failure)?
+        .ok_or("Определение не найдено")?;
+    let definition: AgentDefinition =
+        serde_json::from_str(&record.definition_json).map_err(failure)?;
+    if !definition.valid()
+        || hex::encode(Sha256::digest(record.definition_json.as_bytes())) != record.definition_hash
+    {
         return Err("Определение повреждено".into());
     }
     for (from, to, a, b) in [
-        ("queued", "starting", contract::RunState::Queued, contract::RunState::Dispatching),
-        ("starting", "running", contract::RunState::Dispatching, contract::RunState::Running),
+        (
+            "queued",
+            "starting",
+            contract::RunState::Queued,
+            contract::RunState::Dispatching,
+        ),
+        (
+            "starting",
+            "running",
+            contract::RunState::Dispatching,
+            contract::RunState::Running,
+        ),
     ] {
-        if !contract::transition_allowed(a, b) || !runs::transition_run(db.connection_mut(), runs::RunTransition {
-            run_id, from_state: from, to_state: to, generation: run.generation,
-            event_type: "android_hive.transition", payload_json: "{}", now_ms: now(),
-        }).map_err(failure)? { return Err("Задача уже занята".into()); }
+        if !contract::transition_allowed(a, b)
+            || !runs::transition_run(
+                db.connection_mut(),
+                runs::RunTransition {
+                    run_id,
+                    from_state: from,
+                    to_state: to,
+                    generation: run.generation,
+                    event_type: "android_hive.transition",
+                    payload_json: "{}",
+                    now_ms: now(),
+                },
+            )
+            .map_err(failure)?
+        {
+            return Err("Задача уже занята".into());
+        }
     }
     Ok(definition)
 }
 
 /// Persists a publication intent before any remote mutation. A missing outcome
 /// after a restart requires manual remote verification and is never replayed.
-pub async fn publication_intent(journal: &EventJournal, run_id: &str, plan: &Value) -> Result<(), String> {
+pub async fn publication_intent(
+    journal: &EventJournal,
+    run_id: &str,
+    plan: &Value,
+) -> Result<(), String> {
     let encoded = serde_json::to_string(plan).map_err(failure)?;
-    if encoded.len() > 512 * 1024 || plan["ready"] != true { return Err("Неверный план".into()); }
+    if encoded.len() > 512 * 1024 || plan["ready"] != true {
+        return Err("Неверный план".into());
+    }
     let mut db = journal.database.lock().await;
-    let run = runs::get_run(db.connection(), run_id).map_err(failure)?.ok_or("Задача не найдена")?;
-    if run.owner_scope != SCOPE || run.state != "running" { return Err("Задача остановлена".into()); }
+    let run = runs::get_run(db.connection(), run_id)
+        .map_err(failure)?
+        .ok_or("Задача не найдена")?;
+    if run.owner_scope != SCOPE || run.state != "running" {
+        return Err("Задача остановлена".into());
+    }
     let record = runs::get_definition(db.connection(), &run.definition_id, run.revision, SCOPE)
-        .map_err(failure)?.ok_or("Определение не найдено")?;
+        .map_err(failure)?
+        .ok_or("Определение не найдено")?;
     let def: AgentDefinition = serde_json::from_str(&record.definition_json).map_err(failure)?;
-    let enabled = schedules::list_background_schedules(db.connection(), SCOPE, 256).map_err(failure)?
-        .iter().any(|s| s.definition_id == run.definition_id && s.enabled);
-    if !def.valid() || !def.publish || !enabled
+    let enabled = schedules::list_background_schedules(db.connection(), SCOPE, 256)
+        .map_err(failure)?
+        .iter()
+        .any(|s| s.definition_id == run.definition_id && s.enabled);
+    if !def.valid()
+        || !def.publish
+        || !enabled
         || hex::encode(Sha256::digest(record.definition_json.as_bytes())) != record.definition_hash
         || plan["repository"].as_str() != Some(def.repository.as_str())
-        || plan["branch"].as_str() != Some(def.branch.as_str()) {
+        || plan["branch"].as_str() != Some(def.branch.as_str())
+    {
         return Err("Публикация не разрешена".into());
     }
     let events = runs::list_run_events(db.connection(), run_id, -1, 256).map_err(failure)?;
-    if events.iter().any(|e| e.event_type == "android_hive.publish_intent") {
+    if events
+        .iter()
+        .any(|e| e.event_type == "android_hive.publish_intent")
+    {
         return Err("Публикация уже запрашивалась".into());
     }
-    let payload = json!({"plan":plan,"hash":hex::encode(Sha256::digest(encoded.as_bytes()))}).to_string();
-    if !runs::transition_run(db.connection_mut(), runs::RunTransition {
-        run_id, from_state:"running", to_state:"running", generation:run.generation,
-        event_type:"android_hive.publish_intent", payload_json:&payload, now_ms:now(),
-    }).map_err(failure)? { return Err("Задача остановлена".into()); }
+    let payload =
+        json!({"plan":plan,"hash":hex::encode(Sha256::digest(encoded.as_bytes()))}).to_string();
+    if !runs::transition_run(
+        db.connection_mut(),
+        runs::RunTransition {
+            run_id,
+            from_state: "running",
+            to_state: "running",
+            generation: run.generation,
+            event_type: "android_hive.publish_intent",
+            payload_json: &payload,
+            now_ms: now(),
+        },
+    )
+    .map_err(failure)?
+    {
+        return Err("Задача остановлена".into());
+    }
     Ok(())
 }
 
 /// Records a bounded result or a stable failure without replaying a model request.
-pub async fn finish(journal: &EventJournal, run_id: &str, result: Result<&str, &str>) -> Result<(), String> {
+pub async fn finish(
+    journal: &EventJournal,
+    run_id: &str,
+    result: Result<&str, &str>,
+) -> Result<(), String> {
     let mut db = journal.database.lock().await;
-    let run = runs::get_run(db.connection(), run_id).map_err(failure)?.ok_or("Задача не найдена")?;
-    if run.owner_scope != SCOPE || run.state != "running" { return Err("Задача остановлена".into()); }
+    let run = runs::get_run(db.connection(), run_id)
+        .map_err(failure)?
+        .ok_or("Задача не найдена")?;
+    if run.owner_scope != SCOPE || run.state != "running" {
+        return Err("Задача остановлена".into());
+    }
     let (state, next, payload) = match result {
-        Ok(text) => ("completed", contract::RunState::Completed, json!({"result":text.chars().take(8000).collect::<String>()})),
+        Ok(text) => (
+            "completed",
+            contract::RunState::Completed,
+            json!({"result":text.chars().take(8000).collect::<String>()}),
+        ),
         Err(code) => {
-            let events = runs::list_run_events(db.connection(), run_id, -1, 256).map_err(failure)?;
-            let uncertain = events.iter().any(|e| e.event_type == "android_hive.publish_intent");
-            ("failed", contract::RunState::Failed, json!({"error":if uncertain {"publication_uncertain_check_github".into()} else {code.chars().take(80).collect::<String>()}}))
-        },
+            let events =
+                runs::list_run_events(db.connection(), run_id, -1, 256).map_err(failure)?;
+            let uncertain = events
+                .iter()
+                .any(|e| e.event_type == "android_hive.publish_intent");
+            (
+                "failed",
+                contract::RunState::Failed,
+                json!({"error":if uncertain {"publication_uncertain_check_github".into()} else {code.chars().take(80).collect::<String>()}}),
+            )
+        }
     };
-    if !contract::transition_allowed(contract::RunState::Running, next) { return Err("Неверный переход".into()); }
-    let saved = runs::transition_run(db.connection_mut(), runs::RunTransition {
-        run_id, from_state:"running", to_state:state, generation:run.generation,
-        event_type:"android_hive.result", payload_json:&payload.to_string(), now_ms:now(),
-    }).map_err(failure)?;
-    if !saved { return Err("Задача остановлена".into()); }
+    if !contract::transition_allowed(contract::RunState::Running, next) {
+        return Err("Неверный переход".into());
+    }
+    let saved = runs::transition_run(
+        db.connection_mut(),
+        runs::RunTransition {
+            run_id,
+            from_state: "running",
+            to_state: state,
+            generation: run.generation,
+            event_type: "android_hive.result",
+            payload_json: &payload.to_string(),
+            now_ms: now(),
+        },
+    )
+    .map_err(failure)?;
+    if !saved {
+        return Err("Задача остановлена".into());
+    }
     Ok(())
 }
 
@@ -235,10 +394,19 @@ pub async fn recover(journal: &EventJournal) -> Result<(), String> {
     let mut db = journal.database.lock().await;
     for run in runs::list_runs(db.connection(), SCOPE, "", 256).map_err(failure)? {
         if matches!(run.state.as_str(), "starting" | "running") {
-            let _ = runs::transition_run(db.connection_mut(), runs::RunTransition {
-                run_id:&run.run_id, from_state:&run.state, to_state:"blocked", generation:run.generation,
-                event_type:"android_hive.interrupted", payload_json:r#"{"error":"unknown_after_restart"}"#, now_ms:now(),
-            }).map_err(failure)?;
+            let _ = runs::transition_run(
+                db.connection_mut(),
+                runs::RunTransition {
+                    run_id: &run.run_id,
+                    from_state: &run.state,
+                    to_state: "blocked",
+                    generation: run.generation,
+                    event_type: "android_hive.interrupted",
+                    payload_json: r#"{"error":"unknown_after_restart"}"#,
+                    now_ms: now(),
+                },
+            )
+            .map_err(failure)?;
         }
     }
     Ok(())
@@ -247,22 +415,38 @@ pub async fn recover(journal: &EventJournal) -> Result<(), String> {
 /// Returns schedules and recent results for the Android management surface.
 pub async fn list(journal: &EventJournal) -> Result<Value, String> {
     let db = journal.database.lock().await;
-    let schedules = schedules::list_background_schedules(db.connection(), SCOPE, 256).map_err(failure)?;
+    let schedules =
+        schedules::list_background_schedules(db.connection(), SCOPE, 256).map_err(failure)?;
     let mut definitions = Vec::new();
     for schedule in schedules {
-        if let Some(record) = runs::get_definition(db.connection(), &schedule.definition_id, schedule.revision, SCOPE).map_err(failure)? {
-            if let Ok(definition) = serde_json::from_str::<AgentDefinition>(&record.definition_json) {
+        if let Some(record) = runs::get_definition(
+            db.connection(),
+            &schedule.definition_id,
+            schedule.revision,
+            SCOPE,
+        )
+        .map_err(failure)?
+        {
+            if let Ok(definition) = serde_json::from_str::<AgentDefinition>(&record.definition_json)
+            {
                 definitions.push(json!({"id":schedule.schedule_id,"enabled":schedule.enabled,"definition":definition}));
             }
         }
     }
     let mut history = Vec::new();
     for run in runs::list_runs(db.connection(), SCOPE, "", 40).map_err(failure)? {
-        let events = runs::list_run_events(db.connection(), &run.run_id, -1, 256).map_err(failure)?;
-        let intent = events.iter().any(|e| e.event_type == "android_hive.publish_intent");
+        let events =
+            runs::list_run_events(db.connection(), &run.run_id, -1, 256).map_err(failure)?;
+        let intent = events
+            .iter()
+            .any(|e| e.event_type == "android_hive.publish_intent");
         let payload = if intent && run.state != "completed" {
             Some(json!({"error":"publication_uncertain_check_github"}))
-        } else { events.last().and_then(|e| serde_json::from_str::<Value>(&e.payload_json).ok()) };
+        } else {
+            events
+                .last()
+                .and_then(|e| serde_json::from_str::<Value>(&e.payload_json).ok())
+        };
         history.push(json!({"id":run.run_id,"schedule":run.definition_id,"state":run.state,"outcome":payload}));
     }
     Ok(json!({"schedules":definitions,"runs":history}))
@@ -272,9 +456,18 @@ pub async fn list(journal: &EventJournal) -> Result<Value, String> {
 mod tests {
     use super::*;
     fn definition() -> AgentDefinition {
-        AgentDefinition { project:"local".into(), provider:"literouter".into(), model:"test".into(),
-            task:"Review".into(), network:false, github_session:String::new(), repository:String::new(),
-            branch:String::new(), publish:false, interval_ms:MIN_INTERVAL }
+        AgentDefinition {
+            project: "local".into(),
+            provider: "literouter".into(),
+            model: "test".into(),
+            task: "Review".into(),
+            network: false,
+            github_session: String::new(),
+            repository: String::new(),
+            branch: String::new(),
+            publish: false,
+            interval_ms: MIN_INTERVAL,
+        }
     }
     #[tokio::test]
     async fn scheduled_runs_are_claimed_once_and_results_survive_restart() {
@@ -302,11 +495,16 @@ mod tests {
         let due_runs = due(&journal).await.unwrap();
         let run = &due_runs[0];
         claim(&journal, run).await.unwrap();
-        assert!(publication_intent(&journal, run, &json!({"ready":true})).await.is_err());
+        assert!(publication_intent(&journal, run, &json!({"ready":true}))
+            .await
+            .is_err());
         enable(&journal, &id, false).await.unwrap();
         assert!(finish(&journal, run, Ok("late")).await.is_err());
         delete(&journal, &id).await.unwrap();
-        assert!(list(&journal).await.unwrap()["schedules"].as_array().unwrap().is_empty());
+        assert!(list(&journal).await.unwrap()["schedules"]
+            .as_array()
+            .unwrap()
+            .is_empty());
     }
     #[test]
     fn rejects_invalid_intervals_and_unbound_github() {

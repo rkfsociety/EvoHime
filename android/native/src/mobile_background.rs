@@ -1,95 +1,146 @@
 //! JNI adapter for durable, user-authorized Android Hive schedules.
-use evohime_core::{portable_background as background, portable_agent::{self, TaskBudget}, EventJournal};
+use evohime_core::{
+    portable_agent::{self, TaskBudget},
+    portable_background as background, EventJournal,
+};
 use evohime_model_gateway::providers::{ChatMessage, ChatRequestOptions, ChatRole};
-use jni::{objects::{JClass, JString}, sys::jstring, JNIEnv};
+use jni::{
+    objects::{JClass, JString},
+    sys::jstring,
+    JNIEnv,
+};
 use serde_json::{json, Value};
 use std::path::Path;
 use std::sync::Mutex;
 use tokio::sync::oneshot;
 
-struct Active { run: String, stop: oneshot::Sender<()> }
+struct Active {
+    run: String,
+    stop: oneshot::Sender<()>,
+}
 static ACTIVE: Mutex<Option<Active>> = Mutex::new(None);
 static RUN_LOCK: Mutex<()> = Mutex::new(());
 static CANCELLED: Mutex<Option<std::collections::HashSet<String>>> = Mutex::new(None);
 struct Registration;
 impl Drop for Registration {
-    fn drop(&mut self) { if let Ok(mut active) = ACTIVE.lock() { active.take(); } }
+    fn drop(&mut self) {
+        if let Ok(mut active) = ACTIVE.lock() {
+            active.take();
+        }
+    }
 }
 fn register(run: &str) -> Result<(Registration, oneshot::Receiver<()>), String> {
     let (stop, rx) = oneshot::channel();
     let mut active = ACTIVE.lock().map_err(|_| "Остановка недоступна")?;
-    let cancelled = CANCELLED.lock().map_err(|_| "Остановка недоступна")?
-        .as_mut().is_some_and(|ids| ids.remove(run));
-    if cancelled { let _ = stop.send(()); return Ok((Registration, rx)); }
-    *active = Some(Active { run: run.into(), stop });
+    let cancelled = CANCELLED
+        .lock()
+        .map_err(|_| "Остановка недоступна")?
+        .as_mut()
+        .is_some_and(|ids| ids.remove(run));
+    if cancelled {
+        let _ = stop.send(());
+        return Ok((Registration, rx));
+    }
+    *active = Some(Active {
+        run: run.into(),
+        stop,
+    });
     Ok((Registration, rx))
 }
 fn string(env: &mut JNIEnv, value: &JString) -> Result<String, String> {
-    env.get_string(value).map(|s| s.into()).map_err(|_| "Ошибка JNI".into())
+    env.get_string(value)
+        .map(|s| s.into())
+        .map_err(|_| "Ошибка JNI".into())
 }
 fn journal(root: &str) -> Result<EventJournal, String> {
     super::probe(Path::new(root)).map_err(|_| "Ядро недоступно")?;
-    EventJournal::open(Path::new(root).join("evohime.db")).map_err(|_| "Хранилище недоступно".into())
+    EventJournal::open(Path::new(root).join("evohime.db"))
+        .map_err(|_| "Хранилище недоступно".into())
 }
 fn runtime() -> Result<tokio::runtime::Runtime, String> {
-    tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|_| "Ядро недоступно".into())
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|_| "Ядро недоступно".into())
 }
 fn response(env: &mut JNIEnv, result: Result<Value, String>) -> jstring {
-    let text = match result { Ok(value) => format!("OK\n{value}"), Err(error) => format!("ERR\n{error}") };
-    env.new_string(text).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut())
+    let text = match result {
+        Ok(value) => format!("OK\n{value}"),
+        Err(error) => format!("ERR\n{error}"),
+    };
+    env.new_string(text)
+        .map(|s| s.into_raw())
+        .unwrap_or(std::ptr::null_mut())
 }
 
 /// Creates, lists, enables, disables, or polls explicitly authorized schedules.
 #[no_mangle]
 pub extern "system" fn Java_com_evohime_android_NativeBridge_backgroundRequest(
-    mut env: JNIEnv, _class: JClass, root: JString, action: JString, payload: JString,
+    mut env: JNIEnv,
+    _class: JClass,
+    root: JString,
+    action: JString,
+    payload: JString,
 ) -> jstring {
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<Value, String> {
-        let root = string(&mut env, &root)?;
-        let action = string(&mut env, &action)?;
-        let payload = string(&mut env, &payload)?;
-        if payload.len() > 16000 { return Err("Слишком большой запрос".into()); }
-        let journal = journal(&root)?;
-        runtime()?.block_on(async {
-            match action.as_str() {
-                "create" => {
-                    let def: background::AgentDefinition = serde_json::from_str(&payload).map_err(|_| "Неверные параметры")?;
-                    Ok(json!({"id":background::create(&journal, def).await?}))
-                }
-                "list" => background::list(&journal).await,
-                "enable" => {
-                    let value: Value = serde_json::from_str(&payload).map_err(|_| "Неверные параметры")?;
-                    let id = value["id"].as_str().ok_or("Нет ID")?;
-                    let enabled = value["enabled"].as_bool().ok_or("Нет состояния")?;
-                    background::enable(&journal, id, enabled).await?;
-                    Ok(json!({}))
-                }
-                "delete" => {
-                    let value: Value = serde_json::from_str(&payload).map_err(|_| "Неверные параметры")?;
-                    background::delete(&journal, value["id"].as_str().ok_or("Нет ID")?).await?;
-                    Ok(json!({}))
-                }
-                "due" => {
-                    let mut due = Vec::new();
-                    for run in background::due(&journal).await? {
-                        if let Ok(def) = background::peek(&journal, &run).await {
-                            due.push(json!({"run":run,"definition":def}));
-                        }
-                    }
-                    Ok(json!(due))
-                }
-                _ => Err("Неизвестная операция".into()),
+    let result =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<Value, String> {
+            let root = string(&mut env, &root)?;
+            let action = string(&mut env, &action)?;
+            let payload = string(&mut env, &payload)?;
+            if payload.len() > 16000 {
+                return Err("Слишком большой запрос".into());
             }
-        })
-    })).unwrap_or_else(|_| Err("Ошибка фоновой задачи".into()));
+            let journal = journal(&root)?;
+            runtime()?.block_on(async {
+                match action.as_str() {
+                    "create" => {
+                        let def: background::AgentDefinition =
+                            serde_json::from_str(&payload).map_err(|_| "Неверные параметры")?;
+                        Ok(json!({"id":background::create(&journal, def).await?}))
+                    }
+                    "list" => background::list(&journal).await,
+                    "enable" => {
+                        let value: Value =
+                            serde_json::from_str(&payload).map_err(|_| "Неверные параметры")?;
+                        let id = value["id"].as_str().ok_or("Нет ID")?;
+                        let enabled = value["enabled"].as_bool().ok_or("Нет состояния")?;
+                        background::enable(&journal, id, enabled).await?;
+                        Ok(json!({}))
+                    }
+                    "delete" => {
+                        let value: Value =
+                            serde_json::from_str(&payload).map_err(|_| "Неверные параметры")?;
+                        background::delete(&journal, value["id"].as_str().ok_or("Нет ID")?).await?;
+                        Ok(json!({}))
+                    }
+                    "due" => {
+                        let mut due = Vec::new();
+                        for run in background::due(&journal).await? {
+                            if let Ok(def) = background::peek(&journal, &run).await {
+                                due.push(json!({"run":run,"definition":def}));
+                            }
+                        }
+                        Ok(json!(due))
+                    }
+                    _ => Err("Неизвестная операция".into()),
+                }
+            })
+        }))
+        .unwrap_or_else(|_| Err("Ошибка фоновой задачи".into()));
     response(&mut env, result)
 }
 
 /// Runs a claimed schedule using the selected provider and optional bound GitHub account.
 #[no_mangle]
 pub extern "system" fn Java_com_evohime_android_NativeBridge_backgroundRun(
-    mut env: JNIEnv, _class: JClass, root: JString, run: JString, provider: JString,
-    key: JString, token: JString, scope: JString,
+    mut env: JNIEnv,
+    _class: JClass,
+    root: JString,
+    run: JString,
+    provider: JString,
+    key: JString,
+    token: JString,
+    scope: JString,
 ) -> jstring {
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<Value, String> {
         let _lock = RUN_LOCK.try_lock().map_err(|_| "Команда занята")?;
@@ -189,16 +240,24 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_backgroundRun(
 /// Stops only the currently registered occurrence.
 #[no_mangle]
 pub extern "system" fn Java_com_evohime_android_NativeBridge_stopBackground(
-    mut env: JNIEnv, _class: JClass, run: JString,
+    mut env: JNIEnv,
+    _class: JClass,
+    run: JString,
 ) -> jni::sys::jboolean {
-    let Ok(run) = string(&mut env, &run) else { return 0; };
-    let Ok(mut active) = ACTIVE.lock() else { return 0; };
+    let Ok(run) = string(&mut env, &run) else {
+        return 0;
+    };
+    let Ok(mut active) = ACTIVE.lock() else {
+        return 0;
+    };
     if active.as_ref().is_some_and(|a| a.run == run) {
         return u8::from(active.take().is_some_and(|a| a.stop.send(()).is_ok()));
     }
     if let Ok(mut cancelled) = CANCELLED.lock() {
         let ids = cancelled.get_or_insert_with(Default::default);
-        if ids.len() >= 256 { ids.clear(); }
+        if ids.len() >= 256 {
+            ids.clear();
+        }
         ids.insert(run);
     }
     0

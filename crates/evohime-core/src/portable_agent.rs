@@ -774,7 +774,9 @@ pub async fn run(
                         .iter()
                         .any(|m| m.role == ChatRole::Tool && m.content.as_str() == value.as_str())
                 });
-                if let Some(value) = restorable.filter(|value| value.len() <= limits.remaining_output(&state)) {
+                if let Some(value) =
+                    restorable.filter(|value| value.len() <= limits.remaining_output(&state))
+                {
                     // The observation left the context through compaction; the
                     // identical read restores it from the attempt cache without
                     // a new remote request. This is real progress for the model,
@@ -1106,7 +1108,8 @@ mod tests {
     fn compacted_marker_keeps_restorable_original_in_guard() {
         let mut guard = ReadGuard::default();
         let signature = Some(("read".to_owned(), "p1".to_owned()));
-        let full = json!({"ok":true,"output":{"path":"a.rs","text":"x".repeat(20000)}}).to_string();
+        let full =
+            json!({"ok":true,"output":{"path":"a.rs","text":"x".repeat(120000)}}).to_string();
         assert!(guard.record(signature.clone(), &full));
         let mut messages = vec![ChatMessage::tool_observation("1", full.clone())];
         let mut ids = HashSet::new();
@@ -1115,7 +1118,10 @@ mod tests {
         let compacted: Value = serde_json::from_str(&messages[0].content).expect("marker");
         assert_eq!(compacted["compacted"], true);
         assert!(guard.repeated(&signature));
-        assert_eq!(guard.completed.get(signature.as_ref().unwrap()), Some(&full));
+        assert_eq!(
+            guard.completed.get(signature.as_ref().unwrap()),
+            Some(&full)
+        );
     }
 
     #[test]
