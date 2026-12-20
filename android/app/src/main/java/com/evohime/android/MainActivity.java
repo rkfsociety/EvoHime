@@ -2584,13 +2584,22 @@ public final class MainActivity extends Activity {
                     for(int j=0;j<agents.length();j++){
                         JSONObject member=agents.getJSONObject(j);
                         model.add(member.optString("city_id"),HiveDiagramModel.agentColor(
-                            member.optString("city"),member.optString("sector"),member.getString("name")),member.optBoolean("busy"));
+                            member.optString("city"),member.optString("sector"),member.getString("name")),member.optBoolean("busy"),
+                            member.getString("name"),member.optString("sector"));
                     }
                     HiveCityDiagram diagram=new HiveCityDiagram(this,model,city.getInt("sectors"),city.getInt("modules"),city.optBoolean("foreground_working")||(dispatch&&city.optBoolean("queen_working")));
                     card.setBackground(glass());
                     card.addView(diagram,new LinearLayout.LayoutParams(-1,dp(200)));
                     TextView caption=label(total==0?"Ева · центр Улья":model.caption(total),14,0xffb0d7e5);
                     caption.setGravity(Gravity.CENTER);card.addView(caption);
+                    if(model.colors.length>0){
+                        TextView details=label("Выберите точку или нажмите здесь для просмотра агентов",14,0xffe6faff);
+                        details.setGravity(Gravity.CENTER);
+                        details.setMinHeight(dp(48));
+                        details.setBackground(compactGlass());
+                        diagram.bindDetails(details);
+                        card.addView(details);
+                    }
                 }
                 if(total>0)card.addView(label("Круги — агенты, зелёный ободок — занят. Шестиугольники — секторы, квадраты — модули.",12,0xffa9b9cd));
                 if(city.optBoolean("queen_working")&&dispatch)card.addView(label("Королева распределяет задачи",13,0xff80dfb4));

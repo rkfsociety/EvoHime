@@ -4,7 +4,9 @@ import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.Path;
+import android.view.MotionEvent;
 import android.view.View;
+import android.widget.TextView;
 
 /** Schematic overview of counts, not a topology or a simulated dispatch network. */
 final class HiveCityDiagram extends View {
@@ -19,6 +21,40 @@ final class HiveCityDiagram extends View {
         // Exact counts and the diagram caption are accessible in adjacent native text views.
         setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
     }
+    private int selected=-1;
+    private TextView details;
+
+    void bindDetails(TextView view){
+        details=view;
+        view.setAccessibilityLiveRegion(ACCESSIBILITY_LIVE_REGION_POLITE);
+        view.setOnClickListener(v->select((selected+1)%agents.colors.length));
+        setClickable(true);
+    }
+
+    private void select(int index){
+        selected=index;
+        details.setText(agents.detail(index)+"\nСледующий агент ›");
+        invalidate();
+    }
+
+    @Override public boolean onTouchEvent(MotionEvent event){
+        if(details==null)return super.onTouchEvent(event);
+        float unit=Math.min(getWidth(),getHeight())/2.2f;
+        if(unit<=0)return false;
+        int index=agents.hit((event.getX()-getWidth()/2f)/unit,(event.getY()-getHeight()/2f)/unit);
+        if(event.getActionMasked()==MotionEvent.ACTION_DOWN)return index>=0;
+        if(event.getActionMasked()==MotionEvent.ACTION_UP&&index>=0){
+            select(index);
+            performClick();
+        }
+        return true;
+    }
+
+    @Override public boolean performClick(){
+        super.performClick();
+        return true;
+    }
+
     @Override protected void onDraw(Canvas canvas){
         super.onDraw(canvas);
         float cx=getWidth()/2f,cy=getHeight()/2f;
@@ -53,11 +89,18 @@ final class HiveCityDiagram extends View {
         int n=HiveDiagramModel.markers(count);
         paint.setStyle(Paint.Style.FILL);paint.setColor(color);
         for(int i=0;i<n;i++){
-            double angle=2*Math.PI*i/n-Math.PI/2;
+            double angle=HiveDiagramModel.angle(i,n);
             float x=cx+radius*(float)Math.cos(angle),y=cy+radius*(float)Math.sin(angle);
             if(kind==1)hex(canvas,x,y,size*1.35f,color);
             else if(kind==2)canvas.drawRoundRect(x-size,y-size,x+size,y+size,size*.3f,size*.3f,paint);
             else {
+                if(i==selected){
+                    paint.setColor(0xffffffff);
+                    paint.setStyle(Paint.Style.STROKE);
+                    paint.setStrokeWidth(size*.36f);
+                    canvas.drawCircle(x,y,size*2.15f,paint);
+                    paint.setStyle(Paint.Style.FILL);
+                }
                 if(i<agents.busy){
                     paint.setColor(0xff80dfb4);
                     paint.setStyle(Paint.Style.STROKE);
