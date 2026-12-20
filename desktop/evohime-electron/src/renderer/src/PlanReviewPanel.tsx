@@ -1,3 +1,4 @@
+import { UiIcon } from './UiIcon'
 import { useEffect, useMemo, useRef, useState } from 'react'
 
 import type { ConnectionState, CoreEvent, ModelLimits, ModelTier, PlanFile, PlanReviewResult, PlanRevisionResult } from '@shared/api'
@@ -513,7 +514,7 @@ export function PlanReviewPanel({ connection, events }: Props): React.JSX.Elemen
               <li key={`${plan.fileName}-${index}`}>
                 <span className="review-panel__file">{translate(plan.fileName)}</span>
                 <small>{translate(plan.sourceMarkdown.length)} {translate("символов")}</small>
-                <button type="button" aria-label={`Убрать ${plan.fileName}`} onClick={() => removePlan(index)} disabled={running}>×</button>
+                <button type="button" aria-label={`Убрать ${plan.fileName}`} onClick={() => removePlan(index)} disabled={running}><UiIcon name="x" size={16} /></button>
               </li>
             ))}
           </ul>

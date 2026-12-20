@@ -1,3 +1,4 @@
+import { UiIcon } from './UiIcon'
 import { useState } from 'react'
 
 import type { ChatThinkingLevel } from '@shared/api'
@@ -37,7 +38,7 @@ export function ThinkingEffortPicker({ value, disabled = false, onChange }: Thin
       >
         <span>{translate('Усилие')}</span>
         <span className="thinking-effort-picker__value">{translate(selectedLabel)}</span>
-        <span aria-hidden="true">⌄</span>
+        <UiIcon name="chevron-down" size={12} />
       </button>
       {open ? (
         <div className="thinking-effort-picker__menu" role="listbox" aria-label={translate('Усилие размышления')}>
