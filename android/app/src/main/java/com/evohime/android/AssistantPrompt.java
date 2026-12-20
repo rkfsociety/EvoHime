@@ -65,7 +65,7 @@ final class AssistantPrompt {
         text = text.replaceAll("(?m)^[ \\t]{0,3}>[ \\t]?", "");
         text = text.replaceAll("(?m)^[ \\t]*[-*+][ \\t]+", "");
         text = text.replaceAll("(?m)^[ \\t]*\\d+\\.[ \\t]+", "");
-        text = text.replaceAll("(?m)^[ \\t]*(-{3,}|(?:\\*[ \\t]*){3,}|(?:_[ \\t]*){3,})[ \\t]*$", "");
+        text = text.replaceAll("(?m)^[ \\t]*(-{3,}|(?:\\*[ \\t]*){3,}|(?:_[ \\t]*){3,})[ \\t]*(?:\\r?\\n|$)", "");
         // Emphasis markers around words; a lone asterisk between words (2*2) is kept.
         text = text.replaceAll("(?<![\\p{L}\\p{N}])\\*{1,3}(?=\\S)", "");
         text = text.replaceAll("(?<=\\S)\\*{1,3}(?![\\p{L}\\p{N}])", "");
@@ -73,7 +73,7 @@ final class AssistantPrompt {
         text = text.replaceAll("(?<=\\S)_{1,3}(?![\\p{L}\\p{N}])", "");
         text = text.replaceAll("~~", "");
         // Collapse the whitespace left by removed markup.
-        text = text.replaceAll("[ \\t\\x0B\\f\\r]+", " ").replaceAll(" *\\n *", "\n").replaceAll("\\n{3,}", "\n\\n");
+        text = text.replaceAll("[ \\t\\x0B\\f\\r]+", " ").replaceAll(" *\\n *", "\n").replaceAll("\\n{3,}", "\n\n");
         return text.trim();
     }
 
