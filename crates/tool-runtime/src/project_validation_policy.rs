@@ -57,7 +57,7 @@ fn denial_for_root(root: &Path, name: &str, input: &Value) -> Option<String> {
                     Some(words)
                         if words.iter().all(|word| argument_word(word)) && safe_word(program) =>
                     {
-                        allowed_project_command(&format!("{program} {}", words.join(" "))) == false
+                        !allowed_project_command(&format!("{program} {}", words.join(" ")))
                     }
                     _ => true,
                 }

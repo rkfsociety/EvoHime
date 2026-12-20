@@ -3460,7 +3460,7 @@ impl ToolAgent {
         // An explicit push may refer to commits that already exist. Require
         // evidence of the push even when this run has not created a commit.
         let mut push_pending = desktop_push;
-        let (ci_required, release_required) = requested_publication_checks(&prompt);
+        let (ci_required, release_required) = requested_publication_checks(&user_prompt);
         let mut pushed_revision: Option<String> = None;
         let mut ci_confirmed = false;
         let mut release_confirmed = false;

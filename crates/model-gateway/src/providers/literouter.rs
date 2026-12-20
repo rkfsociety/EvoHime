@@ -1137,12 +1137,22 @@ struct ApiUsage {
     cache_read_input_tokens: Option<u32>,
     #[serde(default)]
     prompt_tokens_details: Option<ApiPromptTokenDetails>,
+    #[serde(default)]
+    completion_tokens_details: Option<ApiCompletionTokenDetails>,
+    #[serde(default)]
+    cache_creation_input_tokens: Option<u32>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 struct ApiPromptTokenDetails {
     #[serde(default)]
     cached_tokens: Option<u32>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct ApiCompletionTokenDetails {
+    #[serde(default)]
+    reasoning_tokens: Option<u32>,
 }
 
 impl ApiUsage {
@@ -1158,9 +1168,11 @@ impl ApiUsage {
             prompt_tokens: self.prompt_tokens,
             completion_tokens: self.completion_tokens,
             total_tokens: self.total_tokens,
-            cache_creation_input_tokens: None,
+            cache_creation_input_tokens: self.cache_creation_input_tokens,
             cache_read_input_tokens,
-            thinking_tokens: None,
+            thinking_tokens: self
+                .completion_tokens_details
+                .and_then(|details| details.reasoning_tokens),
         };
         if usage.total_tokens == 0 {
             usage.total_tokens = usage.prompt_tokens.saturating_add(usage.completion_tokens);
@@ -1650,6 +1662,15 @@ mod tests {
     }
 
     #[test]
+    fn parses_completion_reasoning_and_cache_creation_usage() {
+        let usage: ApiUsage = serde_json::from_str(r#"{"prompt_tokens":100,"completion_tokens":20,"cache_creation_input_tokens":30,"completion_tokens_details":{"reasoning_tokens":7}}"#).expect("usage");
+        let usage = usage.into_llm_usage();
+        assert_eq!(usage.total_tokens, 120);
+        assert_eq!(usage.cache_creation_input_tokens, Some(30));
+        assert_eq!(usage.thinking_tokens, Some(7));
+    }
+
+    #[test]
     fn parses_deepseek_prompt_cache_hit_usage() {
         let result = parse_sse_line(
             r#"data: {"choices":[],"usage":{"prompt_tokens":100,"completion_tokens":20,"total_tokens":120,"prompt_tokens_details":{"cached_tokens":65},"prompt_cache_hit_tokens":65,"prompt_cache_miss_tokens":35}}"#,
@@ -1713,6 +1734,8 @@ mod tests {
                 prompt_cache_hit_tokens: None,
                 cache_read_input_tokens: None,
                 prompt_tokens_details: None,
+                completion_tokens_details: None,
+                cache_creation_input_tokens: None,
             }),
         };
         let result = payload.into_chat_result();

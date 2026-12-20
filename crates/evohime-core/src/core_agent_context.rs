@@ -515,9 +515,9 @@ fn aggregate_sample_usage(
         usages
             .iter()
             .copied()
-            .filter_map(project)
-            .fold(None::<u32>, |total, value| {
-                Some(total.unwrap_or_default().saturating_add(value))
+            .map(project)
+            .try_fold(0_u32, |total, value| {
+                value.map(|value| total.saturating_add(value))
             })
     };
     Some(evohime_model_gateway::LlmUsage {
@@ -530,6 +530,28 @@ fn aggregate_sample_usage(
         cache_read_input_tokens: sum_optional(|usage| usage.cache_read_input_tokens),
         thinking_tokens: sum_optional(|usage| usage.thinking_tokens),
     })
+}
+
+#[cfg(test)]
+mod usage_aggregation_tests {
+    use super::*;
+
+    #[test]
+    fn incomplete_cache_reporting_does_not_become_a_complete_total() {
+        let reported = evohime_model_gateway::LlmUsage {
+            cache_read_input_tokens: Some(12),
+            ..Default::default()
+        };
+        let unknown = evohime_model_gateway::LlmUsage::default();
+        assert_eq!(
+            aggregate_strategy_usages(&[reported, unknown]).cache_read_input_tokens,
+            None
+        );
+        assert_eq!(
+            aggregate_strategy_usages(&[reported, reported]).cache_read_input_tokens,
+            Some(24)
+        );
+    }
 }
 
 fn observed_sample_tokens(usage: evohime_model_gateway::LlmUsage) -> u64 {
@@ -551,12 +573,15 @@ fn aggregate_strategy_usages(
             .fold(0_u32, u32::saturating_add)
     };
     let sum_optional = |project: fn(evohime_model_gateway::LlmUsage) -> Option<u32>| {
+        if usages.is_empty() {
+            return None;
+        }
         usages
             .iter()
             .copied()
-            .filter_map(project)
-            .fold(None::<u32>, |total, value| {
-                Some(total.unwrap_or_default().saturating_add(value))
+            .map(project)
+            .try_fold(0_u32, |total, value| {
+                value.map(|value| total.saturating_add(value))
             })
     };
     evohime_model_gateway::LlmUsage {
