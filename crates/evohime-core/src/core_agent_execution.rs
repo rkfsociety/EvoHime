@@ -963,11 +963,11 @@ fn append_incomplete_goal_notice(message: &mut String, goal_id: &str, remaining:
 fn task_delivery_terminal_status(
     final_iteration: bool,
     unmet_delivery: bool,
-    hive_incomplete: bool,
+    review_gap: bool,
 ) -> Option<&'static str> {
     if final_iteration && unmet_delivery {
         Some(crate::core_protocol::TASK_TERMINAL_BUDGET_EXHAUSTED)
-    } else if hive_incomplete {
+    } else if unmet_delivery || review_gap {
         Some(crate::core_protocol::TASK_TERMINAL_PARTIAL)
     } else {
         None
@@ -4608,18 +4608,16 @@ impl ToolAgent {
                 // `budget_exhausted`, never as an ordinary completion.
                 let unmet_delivery =
                     !unmet_delivery_requirements.is_empty() || stalled_delivery_step.is_some();
-                let hive_incomplete = hive_world
-                    && (rag_report_degraded
-                        || unmet_delivery
-                        || delivery_review_unavailable
-                        || !delivery_review_missing.is_empty()
-                        || ((delivery_review_required || created_goal_id_in_run.is_some())
-                            && !delivery_review_complete_in_run)
-                        || pending_goal
-                            .as_ref()
-                            .is_some_and(|remaining| !remaining.is_empty()));
+                let review_gap = (hive_world && rag_report_degraded)
+                    || delivery_review_unavailable
+                    || !delivery_review_missing.is_empty()
+                    || ((delivery_review_required || created_goal_id_in_run.is_some())
+                        && !delivery_review_complete_in_run)
+                    || pending_goal
+                        .as_ref()
+                        .is_some_and(|remaining| !remaining.is_empty());
                 let terminal_status =
-                    task_delivery_terminal_status(final_iteration, unmet_delivery, hive_incomplete);
+                    task_delivery_terminal_status(final_iteration, unmet_delivery, review_gap);
                 if let Some(status) = completion_status.as_ref() {
                     let _ = status.set(terminal_status);
                 }
@@ -5634,7 +5632,7 @@ impl ToolAgent {
                                 return Err(evohime_tool_runtime::ToolError::InvalidInput {
                                     tool: "goal_create".into(),
                                     message: format!(
-                                        "success_criteria do not cover the original request: {message}"
+                                        "success_criteria do not cover the original request: {message}. Revise the criteria against the original request and retry goal_create without dropping existing requirements."
                                     ),
                                 });
                             }
@@ -8375,7 +8373,15 @@ mod tests {
     }
 
     #[test]
-    fn incomplete_hive_review_preserves_report_but_sets_terminal_status() {
+    fn stalled_delivery_before_the_iteration_limit_is_partial() {
+        assert_eq!(
+            super::task_delivery_terminal_status(false, true, false),
+            Some("partial")
+        );
+    }
+
+    #[test]
+    fn incomplete_review_preserves_report_but_sets_terminal_status() {
         assert_eq!(
             super::task_delivery_terminal_status(false, false, true),
             Some("partial")

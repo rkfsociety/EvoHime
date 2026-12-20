@@ -370,7 +370,7 @@ pub fn builtin_input_schema(tool_id: &str) -> Value {
                     "type": "array",
                     "items": string("Concrete verifiable criterion statement")
                 },
-                "continuation_budget": integer()
+                "continuation_budget": {"type":"integer","minimum":1,"maximum":50}
             }),
             &["objective"],
         ),
@@ -1490,6 +1490,14 @@ mod tests {
                 .is_err(),
             "limit above 1000 must be rejected by schema"
         );
+    }
+
+    #[test]
+    fn goal_creation_advertises_the_executor_budget_limits() {
+        let schema = builtin_input_schema("goal_create");
+        let budget = &schema["properties"]["continuation_budget"];
+        assert_eq!(budget["minimum"], 1);
+        assert_eq!(budget["maximum"], 50);
     }
 
     #[test]
