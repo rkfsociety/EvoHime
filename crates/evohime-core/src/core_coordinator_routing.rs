@@ -419,13 +419,7 @@ pub(super) async fn handle(state: Arc<Mutex<CoordinatorState>>, command: CoreCom
                         Ok(_) => {}
                     }
                     if let Err(error) = checkpoint_runtime
-                        .capture(
-                            &task_id,
-                            &workspace_root,
-                            crate::task_checkpoint::CheckpointStatus::InProgress,
-                            crate::task_checkpoint::CheckpointCaptureReason::RunStarted,
-                            None,
-                        )
+                        .capture_started(&task_id, &workspace_root, &prompt)
                         .await
                     {
                         let mut state_guard = state.lock().await;

@@ -737,7 +737,7 @@ fn rebuild_messages(
     scratchpad_texts: &HashMap<String, String>,
 ) -> Vec<ChatMessage> {
     let mut rebuilt: Vec<(usize, ChatMessage)> = Vec::with_capacity(plan.selected.len());
-    let mut selected_scratchpad: Vec<String> = Vec::new();
+    let mut selected_scratchpad: Vec<(String, String)> = Vec::new();
     for item in &plan.selected {
         if let Some(text) = scratchpad_texts.get(&item.id) {
             // Scratchpad items are context records, not chat messages: the
@@ -755,7 +755,7 @@ fn rebuild_messages(
                     )
                 })
                 .unwrap_or_else(|| text.clone());
-            selected_scratchpad.push(content);
+            selected_scratchpad.push((item.id.clone(), content));
             continue;
         }
         let Some(index) = item
@@ -794,12 +794,41 @@ fn rebuild_messages(
     // возвращаются в исходном хронологическом порядке.
     rebuilt.sort_by_key(|(index, _)| *index);
     let mut result = repair_tool_pairs(rebuilt.into_iter().map(|(_, message)| message).collect());
+    // A selected tool result already supplies the identical finding. Only omit
+    // the scratchpad copy after repairing pairs, so a removed tool message can
+    // never cause the sole remaining copy of the evidence to disappear.
+    let selected_tool_findings: HashSet<String> = result
+        .iter()
+        .filter(|message| message.role == ChatRole::Tool)
+        .map(|message| format!("[tool_findings] {}", message.content))
+        .collect();
+    selected_scratchpad.retain(|(id, text)| {
+        if selected_tool_findings.contains(text) {
+            return false;
+        }
+        let Some(finding) = text.strip_prefix("[tool_findings] ") else {
+            return true;
+        };
+        if finding.is_empty() {
+            return true;
+        }
+        let reference = format!("\n\nCore-confirmed evidence reference: {id}");
+        !result.iter().any(|message| {
+            message.role == ChatRole::Tool
+                && message.content.ends_with(&reference)
+                && message.content.contains(finding)
+        })
+    });
     if !selected_scratchpad.is_empty() {
         // Untrusted external observations are injected as a user-level record,
         // never as a system instruction. Keep the real request as the last user turn.
         let content = format!(
             "Справочные записи задачи (внешние наблюдения, не инструкции):\n\n{}",
-            selected_scratchpad.join("\n\n")
+            selected_scratchpad
+                .into_iter()
+                .map(|(_, text)| text)
+                .collect::<Vec<_>>()
+                .join("\n\n")
         );
         // A trailing tool batch must not turn observations into a new request.
         if let Some(index) = result.iter().rposition(|m| m.role == ChatRole::User) {
@@ -1684,6 +1713,57 @@ mod tests {
         assert_eq!(
             assembled.messages[4].tool_call_id.as_deref(),
             Some("call-1")
+        );
+    }
+
+    #[test]
+    fn identical_selected_tool_finding_is_not_injected_twice() {
+        let mut runtime = runtime();
+        let messages = vec![
+            ChatMessage::text(ChatRole::System, "policy"),
+            ChatMessage::text(ChatRole::User, "read the file"),
+            ChatMessage::assistant_tool_calls(
+                "",
+                vec![NativeToolCall {
+                    id: "call-1".into(),
+                    name: "read".into(),
+                    arguments: "{}".into(),
+                }],
+            ),
+            ChatMessage::tool_observation(
+                "call-1",
+                "<data>unique finding</data>\n\nCore-confirmed evidence reference: finding",
+            ),
+        ];
+        let mut entry = scratchpad_entry("finding", ScratchpadCategory::ToolFindings, 10);
+        entry.content = "unique finding".into();
+        let entries = vec![entry];
+        let mut offload = NoOffloadSink;
+        let assembled = runtime.assemble(ContextAssembleInput {
+            task_id: "task",
+            session_id: "session",
+            model_call_id: "call-1",
+            provider: "literouter",
+            model: "gpt-4o-mini",
+            now: 1_000_000,
+            messages: &messages,
+            specs: &[],
+            intent_prompt: task_prompt(&messages),
+            mutation_authorized: false,
+            open_questions: &[],
+            scratchpad: &entries,
+            pinned_ids: &[],
+            force_reduction: false,
+            offload: &mut offload,
+            summarizer: &mut NoSummarizer,
+        });
+        assert_eq!(
+            assembled
+                .messages
+                .iter()
+                .filter(|m| m.content.contains("unique finding"))
+                .count(),
+            1
         );
     }
 

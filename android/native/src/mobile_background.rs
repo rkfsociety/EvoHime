@@ -210,14 +210,15 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_backgroundRun(
                                 background::publication_intent(&journal, &run, plan).await?;
                                 let receipt = super::mobile_github::publish(account, &raw).await
                                     .map_err(|_| "publication_uncertain_check_github")?;
-                                return Ok(format!("{}\n\nПубликация подтверждена GitHub. {}",
-                                    result.content, receipt));
+                                return Ok((format!("{}\n\nПубликация подтверждена GitHub. {}",
+                                    result.content, receipt), false));
                             }
                         }
                     }
+                    if host.write_failed { return Err("publication_tool_failed".into()); }
                     if host.proposal.is_some() { return Err("unpublished_incomplete_plan".into()); }
                     if result.content.trim().is_empty() { return Err("empty_result".into()); }
-                    Ok(if partial { format!("Неполный результат (достигнут лимит).\n\n{}", result.content) } else { result.content })
+                    Ok((result.content, partial))
                 };
                 let outcome = tokio::select! {
                     _ = stop => Err("cancelled_by_system".to_owned()),
@@ -228,7 +229,8 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_backgroundRun(
                 outcome
             }.await;
             match work {
-                Ok(text) => background::finish(&journal, &run, Ok(&text)).await?,
+                Ok((text, true)) => background::finish_partial(&journal, &run, &text).await?,
+                Ok((text, false)) => background::finish(&journal, &run, Ok(&text)).await?,
                 Err(error) => background::finish(&journal, &run, Err(&error)).await?,
             }
             Ok(json!({}))

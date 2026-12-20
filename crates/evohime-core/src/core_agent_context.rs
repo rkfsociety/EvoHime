@@ -1110,8 +1110,8 @@ pub(super) fn format_model_call_id(
     iteration: usize,
 ) -> String {
     match continuation_attempt {
-        Some(attempt) if attempt > 1 => format!("{task_id}-c{attempt}-{iteration}"),
-        _ => format!("{task_id}-{iteration}"),
+        Some(attempt) => format!("{task_id}-c{attempt}-{iteration}"),
+        None => format!("{task_id}-{iteration}"),
     }
 }
 
@@ -2171,7 +2171,7 @@ mod prompt_strategy_fanout_tests {
     #[test]
     fn format_model_call_id_separates_continuation_attempts() {
         assert_eq!(format_model_call_id("task-1", None, 0), "task-1-0");
-        assert_eq!(format_model_call_id("task-1", Some(1), 0), "task-1-0");
+        assert_eq!(format_model_call_id("task-1", Some(1), 0), "task-1-c1-0");
         assert_eq!(format_model_call_id("task-1", Some(2), 0), "task-1-c2-0");
         assert_eq!(format_model_call_id("task-1", Some(3), 4), "task-1-c3-4");
     }

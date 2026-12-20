@@ -736,8 +736,10 @@ fn desktop_push_requested(prompt: &str) -> bool {
             "сделай commit и push",
             "commit and push",
             "выполни git push",
+            "выполни push",
             "сделай push",
             "запушь",
+            "push to ",
         ];
         !line.contains('?') && commands.iter().any(|prefix| line.starts_with(prefix))
     })
@@ -757,6 +759,61 @@ fn prompt_explicitly_forbids_git_push(prompt: &str) -> bool {
     ]
     .iter()
     .any(|marker| prompt.contains(marker))
+}
+
+// These checks apply only to explicit delivery requests, never to ordinary edits.
+fn requested_publication_checks(prompt: &str) -> (bool, bool) {
+    let lower = prompt.to_lowercase();
+    let mut ci = false;
+    let mut release = false;
+    for line in lower.lines() {
+        let line = line.trim().trim_start_matches("- ").trim();
+        if line.contains('?') {
+            continue;
+        }
+        ci |= [
+            "проверь ci",
+            "проверить ci",
+            "дождись ci",
+            "check ci",
+            "verify ci",
+            "wait for ci",
+            "проверь github actions",
+        ]
+        .iter()
+        .any(|prefix| line.starts_with(prefix));
+        release |= [
+            "проверь релиз",
+            "проверь публикацию релиза",
+            "подтверди публикацию",
+            "verify release",
+            "check release",
+        ]
+        .iter()
+        .any(|prefix| line.starts_with(prefix));
+    }
+    (ci, release)
+}
+
+// Accept structured provider output only for the exact pushed revision.
+fn publication_evidence(value: &serde_json::Value, sha: &str) -> (bool, bool) {
+    if sha.len() != 40 || !sha.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return (false, false);
+    }
+    let ci = value.as_array().is_some_and(|runs| {
+        !runs.is_empty()
+            && runs.iter().all(|run| {
+                run["headSha"].as_str() == Some(sha)
+                    && run["status"].as_str() == Some("completed")
+                    && run["conclusion"].as_str() == Some("success")
+            })
+    });
+    let release = value["isDraft"].as_bool() == Some(false)
+        && value["publishedAt"]
+            .as_str()
+            .is_some_and(|date| !date.is_empty())
+        && value["tagName"].as_str().is_some_and(|tag| !tag.is_empty());
+    (ci, release)
 }
 
 fn tool_call_is_git_push(tool_name: &str, input: &serde_json::Value) -> bool {
@@ -807,6 +864,15 @@ fn tool_call_is_git_push(tool_name: &str, input: &serde_json::Value) -> bool {
         .unwrap_or_default()
         .to_ascii_lowercase();
     command.contains("git push") || command.contains("git.exe push")
+}
+
+fn advance_tool_recovery_cooldowns(escalations: &mut std::collections::HashMap<String, u32>) {
+    escalations.retain(|name, remaining| {
+        if !matches!(name.as_str(), TOOL_EDIT | TOOL_WRITE) {
+            *remaining = remaining.saturating_sub(1);
+        }
+        *remaining > 0
+    });
 }
 
 fn update_observed_file_revision(
@@ -983,6 +1049,16 @@ fn append_incomplete_goal_notice(message: &mut String, goal_id: &str, remaining:
     message.push_str(" не завершена. Остались неподтверждённые критерии: ");
     message.push_str(&remaining.join(", "));
     message.push('.');
+}
+
+// Only a strictly smaller set of unverified criteria permits another nudge.
+fn record_goal_progress(best: &mut Option<usize>, pending: usize) -> bool {
+    if best.is_none_or(|previous| pending < previous) {
+        *best = Some(pending);
+        true
+    } else {
+        false
+    }
 }
 
 fn task_delivery_terminal_status(
@@ -3381,7 +3457,15 @@ impl ToolAgent {
         let mut mutation_done = false;
         let mut verification_done = false;
         let mut commit_done = false;
-        let mut push_pending = false;
+        // An explicit push may refer to commits that already exist. Require
+        // evidence of the push even when this run has not created a commit.
+        let mut push_pending = desktop_push;
+        let (ci_required, release_required) = requested_publication_checks(&prompt);
+        let mut pushed_revision: Option<String> = None;
+        let mut ci_confirmed = false;
+        let mut release_confirmed = false;
+        let mut published_tag: Option<String> = None;
+        let mut annotated_tag: Option<String> = None;
         let mut delivery_gate_repeats = 0u32;
         let mut last_delivery_missing: Option<Vec<&'static str>> = None;
         let (mut verification_test_passed, mut diff_check_passed) = inherited;
@@ -3433,6 +3517,7 @@ impl ToolAgent {
         let mut hive_recovery_needs_diff = false;
         let mut hive_recovery_steps = 0u8;
         let mut goal_pending_nudges = 0u8;
+        let mut best_pending_goal_count: Option<usize> = None;
         let mut checklist_retry_available = true;
         let mut delivery_review_attempts = 0u8;
         let mut delivery_review_complete_in_run = false;
@@ -3481,6 +3566,9 @@ impl ToolAgent {
         let mut desktop_listed = false;
         let mut desktop_followup = false;
         loop {
+            // Non-file tools cool down for a bounded number of model turns.
+            // File mutations remain unavailable until a successful read.
+            advance_tool_recovery_cooldowns(&mut escalation_remaining);
             let iteration = next_iteration;
             next_iteration = next_iteration.saturating_add(1);
             if !unbounded_steps
@@ -3731,6 +3819,12 @@ impl ToolAgent {
             if !assembled.tool_specs.is_empty() {
                 specs = assembled.tool_specs.clone();
             }
+            // Keep blocked tools out of the model's catalog during recovery.
+            // Read remains available to clear a file mutation escalation.
+            specs.retain(|spec| {
+                let name = spec.function.name.as_str();
+                escalation_remaining.get(name).copied().unwrap_or(0) == 0
+            });
             let step_loadout = assembled.loadout.clone();
             let model_call_started_at = Instant::now();
             let _ = events
@@ -4204,6 +4298,12 @@ impl ToolAgent {
                 if push_pending {
                     missing.push("подтвердить запрошенный push последнего коммита");
                 }
+                if desktop_push && ci_required && !ci_confirmed {
+                    missing.push("подтвердить успешный CI отправленного коммита");
+                }
+                if desktop_push && release_required && !release_confirmed {
+                    missing.push("подтвердить публикацию релиза отправленного коммита");
+                }
                 let auto_git_push_due = automatic_git_push_enabled
                     && hive_auto_push_due(
                         hive_git_push_policy,
@@ -4268,6 +4368,12 @@ impl ToolAgent {
                     } else {
                         let next_step = if let Some(phase) = hive_push_recovery {
                             hive_recovery_guidance(phase)
+                        } else if desktop_push
+                            && ((ci_required && !ci_confirmed)
+                                || (release_required && !release_confirmed))
+                            && !push_pending
+                        {
+                            "Проверь публикацию для отправленного SHA. Для CI вызови gh run list --commit <SHA> --limit 1000 --json headSha,status,conclusion. Для релиза вызови gh release view --json tagName,isDraft,publishedAt, затем gh api repos/{owner}/{repo}/git/ref/tags/<tag>. Для аннотированного тега проверь gh api repos/{owner}/{repo}/git/tags/<SHA тега>. При ошибке изучи логи, исправь причину в пределах разрешений. Если связь с SHA подтвердить невозможно, сообщи об этом."
                         } else if push_pending {
                             "Проверь правила проекта, состав коммита, версии, ветку и состояние CI. При наличии разрешения и выполнении условий используй git_push без force. После публикации проверь удалённый SHA и требуемые запуски CI. Если публикация заблокирована, укажи причину. Не создавай повторный коммит без изменений."
                         } else if auto_git_push_due {
@@ -4319,6 +4425,12 @@ impl ToolAgent {
                 } else {
                     None
                 };
+                if let Some(remaining) = pending_goal.as_ref() {
+                    if record_goal_progress(&mut best_pending_goal_count, remaining.len()) {
+                        goal_pending_nudges = 0;
+                    }
+                }
+                let goal_state_unavailable = goal_id.is_some() && pending_goal.is_none();
                 if let Some(remaining) = pending_goal
                     .as_ref()
                     .filter(|remaining| !remaining.is_empty())
@@ -4619,6 +4731,15 @@ impl ToolAgent {
                 let goal_id = created_goal_id_in_run
                     .as_deref()
                     .or(active_goal_id.as_deref());
+                if goal_state_unavailable {
+                    if let Some(goal_id) = goal_id {
+                        append_incomplete_goal_notice(
+                            &mut final_message,
+                            goal_id,
+                            &["состояние цели не удалось проверить".to_owned()],
+                        );
+                    }
+                }
                 if let (Some(journal), Some(goal_id)) = (&self.journal, goal_id) {
                     let runtime = crate::goal::GoalRuntime::new(journal.clone());
                     match runtime.get(goal_id).await {
@@ -4675,7 +4796,8 @@ impl ToolAgent {
                 // `budget_exhausted`, never as an ordinary completion.
                 let unmet_delivery =
                     !unmet_delivery_requirements.is_empty() || stalled_delivery_step.is_some();
-                let review_gap = (hive_world && rag_report_degraded)
+                let review_gap = goal_state_unavailable
+                    || (hive_world && rag_report_degraded)
                     || delivery_review_unavailable
                     || !delivery_review_missing.is_empty()
                     || ((delivery_review_required || created_goal_id_in_run.is_some())
@@ -5276,19 +5398,21 @@ impl ToolAgent {
                 } else if escalation_remaining.get(&call.name).copied().unwrap_or(0) > 0
                     && !exempt_from_repeated_failure_escalation(&call.name)
                 {
-                    if let Some(remaining) = escalation_remaining.get_mut(&call.name) {
-                        *remaining = remaining.saturating_sub(1);
-                    }
                     recovery::ToolOutcome {
                         ok: false,
                         kind: Some(recovery::ToolFailureKind::Denied(
                             recovery::DenialSource::Escalation,
                         )),
                         output: format!(
-                            "{} временно заблокирован после повторных ошибок",
-                            call.name
+                            "{} временно заблокирован после повторных ошибок. {}",
+                            call.name,
+                            if matches!(call.name.as_str(), TOOL_EDIT | TOOL_WRITE) {
+                                "Прочитай целевой файл заново и используй актуальный expected_hash и точный фрагмент. Успешное чтение восстановит доступ к редактированию."
+                            } else {
+                                "Выбери другой осмысленный шаг перед повторной попыткой."
+                            }
                         ),
-                        structured: serde_json::Value::Null,
+                        structured: serde_json::json!({"error_code":"tool_temporarily_blocked", "tool_name":call.name}),
                     }
                 } else if let Some((path, hit)) = read_coverage_reject {
                     let hint = recovery::read_coverage_pointer_hint(&path, &hit);
@@ -5684,7 +5808,9 @@ impl ToolAgent {
                                         "missing_count": review.missing_requirements.len(),
                                     }),
                                 );
-                                if !checklist_retry_available || review.complete {
+                                if !checklist_retry_available
+                                    || (review.complete && review.missing_requirements.is_empty())
+                                {
                                     break review;
                                 }
                                 checklist_retry_available = false;
@@ -6318,7 +6444,21 @@ impl ToolAgent {
                 if outcome.ok {
                     consecutive_failures.remove(&call.name);
                     failures_without_success = 0;
+                    if call.name == TOOL_READ {
+                        escalation_remaining.remove(TOOL_EDIT);
+                        escalation_remaining.remove(TOOL_WRITE);
+                        consecutive_failures.remove(TOOL_EDIT);
+                        consecutive_failures.remove(TOOL_WRITE);
+                    }
                 } else {
+                    if matches!(call.name.as_str(), TOOL_EDIT | TOOL_WRITE) {
+                        // A failed edit may have raced another writer. Permit a
+                        // fresh read even if the same read was recently seen.
+                        recent_tool_calls.forget_reads();
+                        if let Some(path) = file_gate_path.as_deref() {
+                            read_coverage.forget_path(path);
+                        }
+                    }
                     let failures = consecutive_failures.entry(call.name.clone()).or_default();
                     *failures += 1;
                     if counts_toward_consecutive_failure_stop(&call.name) {
@@ -6378,6 +6518,142 @@ impl ToolAgent {
                     push_pending = true;
                 } else if outcome.ok && call.name == "git_push" {
                     push_pending = false;
+                    if desktop_push {
+                        ci_confirmed = false;
+                        release_confirmed = false;
+                        published_tag = None;
+                        annotated_tag = None;
+                        pushed_revision = std::process::Command::new("git")
+                            .arg("-C")
+                            .arg(&context.workspace_root)
+                            .args(["rev-parse", "--verify", "HEAD"])
+                            .output()
+                            .ok()
+                            .filter(|output| output.status.success())
+                            .and_then(|output| String::from_utf8(output.stdout).ok())
+                            .map(|sha| sha.trim().to_owned());
+                    }
+                }
+                if desktop_push && call.name == TOOL_BASH && outcome.ok {
+                    if let Some(sha) = pushed_revision.as_deref() {
+                        if outcome
+                            .structured
+                            .get("exit_code")
+                            .and_then(serde_json::Value::as_i64)
+                            == Some(0)
+                            && outcome
+                                .structured
+                                .get("timed_out")
+                                .and_then(serde_json::Value::as_bool)
+                                != Some(true)
+                            && outcome
+                                .structured
+                                .get("stdout_truncated")
+                                .and_then(serde_json::Value::as_bool)
+                                != Some(true)
+                        {
+                            let input =
+                                serde_json::from_str::<serde_json::Value>(&call.arguments).ok();
+                            let invocation = input
+                                .as_ref()
+                                .and_then(evohime_tool_runtime::shell::resolve_invocation);
+                            if let Some((program, args, cwd)) = invocation {
+                                let args: Vec<&str> = args.iter().map(String::as_str).collect();
+                                let stdout = outcome
+                                    .structured
+                                    .get("stdout")
+                                    .and_then(serde_json::Value::as_str);
+                                if cwd.is_none() && matches!(program.as_str(), "gh" | "gh.exe") {
+                                    if let Some(value) = stdout.and_then(|text| {
+                                        serde_json::from_str::<serde_json::Value>(text).ok()
+                                    }) {
+                                        let (ci, release) = publication_evidence(&value, sha);
+                                        let local_json = args.contains(&"--json")
+                                            && !args.iter().any(|arg| {
+                                                matches!(
+                                                    *arg,
+                                                    "-R" | "--repo"
+                                                        | "--jq"
+                                                        | "-q"
+                                                        | "--template"
+                                                        | "-t"
+                                                ) || arg.starts_with("--repo=")
+                                            });
+                                        if args.len() == 8
+                                            && args.starts_with(&[
+                                                "run", "list", "--commit", sha, "--limit", "1000",
+                                                "--json",
+                                            ])
+                                            && local_json
+                                            && value
+                                                .as_array()
+                                                .is_some_and(|runs| runs.len() < 1000)
+                                        {
+                                            ci_confirmed = ci;
+                                        }
+                                        let release_view = args.len() == 4
+                                            && args.starts_with(&["release", "view", "--json"])
+                                            || args.len() == 5
+                                                && args.starts_with(&["release", "view"])
+                                                && !args[2].starts_with('-')
+                                                && args[3] == "--json";
+                                        if release_view && local_json {
+                                            published_tag = release
+                                                .then(|| {
+                                                    value["tagName"]
+                                                        .as_str()
+                                                        .unwrap_or_default()
+                                                        .to_owned()
+                                                })
+                                                .filter(|tag| {
+                                                    args.len() == 4 || args[2] == tag.as_str()
+                                                });
+                                            annotated_tag = None;
+                                            release_confirmed = false;
+                                        }
+                                        if args.len() == 2 && args[0] == "api" {
+                                            if let Some(tag) = published_tag.as_deref() {
+                                                let endpoint = format!(
+                                                    "repos/{{owner}}/{{repo}}/git/ref/tags/{tag}"
+                                                );
+                                                if args[1] == endpoint
+                                                    && value["ref"].as_str().is_some_and(
+                                                        |reference| {
+                                                            reference == format!("refs/tags/{tag}")
+                                                        },
+                                                    )
+                                                {
+                                                    release_confirmed = value["object"]["type"]
+                                                        .as_str()
+                                                        == Some("commit")
+                                                        && value["object"]["sha"].as_str()
+                                                            == Some(sha);
+                                                    annotated_tag = if value["object"]["type"]
+                                                        .as_str()
+                                                        == Some("tag")
+                                                    {
+                                                        value["object"]["sha"]
+                                                            .as_str()
+                                                            .map(str::to_owned)
+                                                    } else {
+                                                        None
+                                                    };
+                                                }
+                                            }
+                                            if let Some(tag_sha) = annotated_tag.as_deref() {
+                                                if args[1] == format!("repos/{{owner}}/{{repo}}/git/tags/{tag_sha}")
+                                                    && value["sha"].as_str() == Some(tag_sha)
+                                                {
+                                                    release_confirmed = value["object"]["type"].as_str() == Some("commit")
+                                                        && value["object"]["sha"].as_str() == Some(sha);
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
                 if commit_created {
                     successful_hive_commits = successful_hive_commits.saturating_add(1);
@@ -7249,6 +7525,29 @@ mod tests {
     }
 
     #[test]
+    fn goal_progress_requires_fewer_pending_criteria() {
+        let mut best = None;
+        assert!(super::record_goal_progress(&mut best, 5));
+        assert!(!super::record_goal_progress(&mut best, 5));
+        assert!(!super::record_goal_progress(&mut best, 6));
+        assert!(super::record_goal_progress(&mut best, 4));
+        assert!(!super::record_goal_progress(&mut best, 5));
+    }
+
+    #[test]
+    fn tool_recovery_cools_down_other_tools_but_keeps_edits_blocked_until_read() {
+        let mut escalations = std::collections::HashMap::from([
+            ("grep".to_owned(), 2),
+            (super::TOOL_EDIT.to_owned(), 2),
+        ]);
+        super::advance_tool_recovery_cooldowns(&mut escalations);
+        assert_eq!(escalations.get("grep"), Some(&1));
+        super::advance_tool_recovery_cooldowns(&mut escalations);
+        assert!(!escalations.contains_key("grep"));
+        assert!(escalations.contains_key(super::TOOL_EDIT));
+    }
+
+    #[test]
     fn read_coverage_accepts_full_reread_rejects_partial_overlap_and_resets_after_edit() {
         use crate::recovery::ReadCoverage;
 
@@ -7626,9 +7925,31 @@ mod tests {
     }
 
     #[test]
+    fn publication_evidence_requires_success_for_the_exact_revision() {
+        let sha = "0123456789abcdef0123456789abcdef01234567";
+        let runs =
+            serde_json::json!([{"headSha": sha, "status": "completed", "conclusion": "success"}]);
+        assert_eq!(super::publication_evidence(&runs, sha), (true, false));
+        assert_eq!(
+            super::publication_evidence(&runs, "invalid"),
+            (false, false)
+        );
+        let failed =
+            serde_json::json!([{"headSha": sha, "status": "completed", "conclusion": "failure"}]);
+        assert_eq!(super::publication_evidence(&failed, sha), (false, false));
+        let draft = serde_json::json!({"tagName": "v1", "isDraft": true, "publishedAt": "today"});
+        assert_eq!(super::publication_evidence(&draft, sha), (false, false));
+        let published =
+            serde_json::json!({"tagName": "v1", "isDraft": false, "publishedAt": "today"});
+        assert_eq!(super::publication_evidence(&published, sha), (false, true));
+    }
+
+    #[test]
     fn desktop_delivery_recognizes_a_compound_push_instruction() {
         let request = "Этап 5\n- Выполни commit и push в main.\n- Проверь CI.";
         assert!(super::desktop_push_requested(request));
+        assert!(super::desktop_push_requested("Выполни push в main"));
+        assert!(super::desktop_push_requested("Push to origin main"));
         assert!(!super::desktop_push_requested("Объясни commit and push"));
         assert!(!super::desktop_push_requested("Не выполняй commit и push"));
         let cancelled = format!("{request}\nНе делай push");

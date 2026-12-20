@@ -2322,6 +2322,69 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn a_child_flagged_request_outside_a_child_context_is_rejected() {
+        let (journal, _database_dir) = journal();
+        let workspace = workspace_with_file();
+        let executor = RegisteredChildExecutor::new(journal, workspace.path())
+            .with_tools(Some(Arc::new(ToolRegistry::bootstrap())));
+        let mut nested = request("researcher", &["fs.read"]);
+        nested.parent_is_child = true;
+        let error = executor
+            .run(&nested)
+            .await
+            .expect_err("parent flag outside child context must be rejected");
+        assert_eq!(error.code, "nested_child_forbidden");
+    }
+
+    #[tokio::test]
+    async fn a_hop_three_request_is_rejected_when_the_configured_depth_ceiling_is_two() {
+        let (journal, _database_dir) = journal();
+        let workspace = workspace_with_file();
+        let executor = RegisteredChildExecutor::new(journal, workspace.path())
+            .with_tools(Some(Arc::new(ToolRegistry::bootstrap())));
+        let mut nested = request("researcher", &["fs.read"]);
+        nested.parent_is_child = true;
+        let context = crate::child_execution_context::ChildExecutionContext::new(
+            "run-1:worker:hop2",
+            "run-1:worker",
+            2,
+            true,
+        );
+        let error = crate::child_execution_context::scope(context, executor.run(&nested))
+            .await
+            .expect_err("depth three must be rejected");
+        assert_eq!(error.code, "child_depth_exceeded");
+    }
+
+    #[tokio::test]
+    async fn configured_depth_one_rejects_a_second_hop() {
+        let (journal, _database_dir) = journal();
+        let settings = HiveSettings {
+            max_delegation_depth: 1,
+            ..HiveSettings::default()
+        };
+        journal
+            .save_hive_settings(&settings)
+            .await
+            .expect("persist settings");
+        let workspace = workspace_with_file();
+        let executor = RegisteredChildExecutor::new(journal, workspace.path())
+            .with_tools(Some(Arc::new(ToolRegistry::bootstrap())));
+        let mut nested = request("researcher", &["fs.read"]);
+        nested.parent_is_child = true;
+        let context = crate::child_execution_context::ChildExecutionContext::new(
+            "run-1:worker",
+            "run-1",
+            1,
+            true,
+        );
+        let error = crate::child_execution_context::scope(context, executor.run(&nested))
+            .await
+            .expect_err("configured depth must be enforced");
+        assert_eq!(error.code, "child_depth_exceeded");
+    }
+
     fn finished_run(successful_calls: u32) -> RoleRunOutput {
         RoleRunOutput {
             summary: "worker".into(),

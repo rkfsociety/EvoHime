@@ -92,8 +92,27 @@ impl TaskCheckpointRuntime {
         reason: CheckpointCaptureReason,
         ledger: Option<&ContextLedgerEntry>,
     ) -> Result<TaskCheckpointV1, evohime_local_storage::StorageError> {
-        self.capture_inner(task_id, workspace_root, status, reason, ledger, None)
+        self.capture_inner(task_id, workspace_root, status, reason, ledger, None, None)
             .await
+    }
+
+    /// Captures the original task objective when a run starts.
+    pub async fn capture_started(
+        &self,
+        task_id: &str,
+        workspace_root: &Path,
+        objective: &str,
+    ) -> Result<TaskCheckpointV1, evohime_local_storage::StorageError> {
+        self.capture_inner(
+            task_id,
+            workspace_root,
+            CheckpointStatus::InProgress,
+            CheckpointCaptureReason::RunStarted,
+            None,
+            None,
+            Some(objective),
+        )
+        .await
     }
 
     /// Captures a checkpoint with explicitly selected, immutable analysis
@@ -110,6 +129,7 @@ impl TaskCheckpointRuntime {
             input.reason,
             input.ledger,
             Some((input.session, input.objects)),
+            None,
         )
         .await
     }
@@ -125,6 +145,7 @@ impl TaskCheckpointRuntime {
             &crate::analysis_kernel::AnalysisKernelSessionV1,
             &[crate::analysis_kernel::KernelObjectRefV1],
         )>,
+        objective: Option<&str>,
     ) -> Result<TaskCheckpointV1, evohime_local_storage::StorageError> {
         let workspace_id = crate::task_memory::workspace_scope_id(workspace_root);
         let checkpoint = {
@@ -137,7 +158,7 @@ impl TaskCheckpointRuntime {
                 .map(|parent| parent.source_event_seq.saturating_add(1))
                 .unwrap_or_default()
                 .max(latest_event_sequence);
-            let checkpoint = build_checkpoint(
+            let mut checkpoint = build_checkpoint(
                 task_id,
                 &workspace_id,
                 source_event_seq,
@@ -146,6 +167,26 @@ impl TaskCheckpointRuntime {
                 reason,
                 ledger,
             )?;
+            // Preserve the original objective across compaction and later captures.
+            // The checkpoint contract rejects sensitive text. Keep the safe
+            // placeholder if the supplied objective cannot be stored.
+            let candidate = objective
+                .map(|text| text.trim().chars().take(4_096).collect::<String>())
+                .filter(|text| !text.is_empty())
+                .or_else(|| {
+                    parent
+                        .as_ref()
+                        .map(|checkpoint| checkpoint.objective.clone())
+                });
+            if let Some(candidate) = candidate {
+                let fallback = checkpoint.clone();
+                checkpoint.objective = candidate;
+                checkpoint = match checkpoint.seal() {
+                    Ok(checkpoint) => checkpoint,
+                    Err(TaskCheckpointError::SensitiveText { .. }) => fallback,
+                    Err(error) => return Err(error.into()),
+                };
+            }
             match kernel {
                 Some((session, objects)) => {
                     crate::analysis_kernel::attach_checkpoint_refs(checkpoint, session, objects)
@@ -421,13 +462,7 @@ mod tests {
         let runtime = TaskCheckpointRuntime::new(journal.clone());
         let workspace = Path::new("C:/workspace/evohime");
         runtime
-            .capture(
-                "task-1",
-                workspace,
-                CheckpointStatus::InProgress,
-                CheckpointCaptureReason::RunStarted,
-                None,
-            )
+            .capture_started("task-1", workspace, "Implement the requested change")
             .await
             .expect("initial checkpoint persists");
         journal
@@ -446,6 +481,7 @@ mod tests {
             )
             .await
             .expect("second checkpoint persists");
+        assert_eq!(latest.objective, "Implement the requested change");
         journal
             .database()
             .lock()

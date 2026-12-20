@@ -558,16 +558,26 @@ fn parse_result(payload: &Value) -> ChatResult {
 
 fn parse_usage(value: &Value) -> LlmUsage {
     let usage = value.get("usage").unwrap_or(value);
-    LlmUsage::from_parts(
-        usage
-            .get("input_tokens")
+    let count = |value: Option<&Value>| {
+        value
             .and_then(Value::as_u64)
-            .unwrap_or(0) as u32,
+            .map(|n| n.min(u32::MAX as u64) as u32)
+    };
+    let mut result = LlmUsage::from_parts(
+        count(usage.get("input_tokens")).unwrap_or(0),
+        count(usage.get("output_tokens")).unwrap_or(0),
+    );
+    result.cache_read_input_tokens = count(
         usage
-            .get("output_tokens")
-            .and_then(Value::as_u64)
-            .unwrap_or(0) as u32,
-    )
+            .get("input_tokens_details")
+            .and_then(|v| v.get("cached_tokens")),
+    );
+    result.thinking_tokens = count(
+        usage
+            .get("output_tokens_details")
+            .and_then(|v| v.get("reasoning_tokens")),
+    );
+    result
 }
 
 fn take_sse_line(buffer: &mut String) -> Option<String> {
@@ -580,6 +590,18 @@ fn take_sse_line(buffer: &mut String) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn responses_usage_preserves_cached_and_reasoning_tokens() {
+        let usage = parse_usage(&serde_json::json!({"usage": {
+            "input_tokens": 100, "output_tokens": 20,
+            "input_tokens_details": {"cached_tokens": 65},
+            "output_tokens_details": {"reasoning_tokens": 8}
+        }}));
+        assert_eq!(usage.total_tokens, 120);
+        assert_eq!(usage.cache_read_input_tokens, Some(65));
+        assert_eq!(usage.thinking_tokens, Some(8));
+    }
 
     #[test]
     fn parses_responses_text_delta() {

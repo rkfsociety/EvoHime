@@ -60,6 +60,18 @@ describe('recovery contract', () => {
     expect(latestRecoveryNotice(events)).toBeNull()
   })
 
+  it('shows a new approval after a resumed task and ignores older recovery after cancellation', () => {
+    expect(latestRecoveryNotice([
+      event('approval.required', { approval_id: 'new' }, 5),
+      event('task.stopped', {}, 4)
+    ])).toMatchObject({ state: 'WAITING_APPROVAL', correlationId: 'new' })
+    expect(latestRecoveryNotice([
+      event('task.cancelled', {}, 5),
+      event('run.recovery.blocked', {}, 4),
+      event('approval.required', {}, 3)
+    ])).toBeNull()
+  })
+
   it('reads externally tagged Core approval payloads', () => {
     const tagged = event('approval.required', {}, 4)
     tagged.payload = JSON.stringify({

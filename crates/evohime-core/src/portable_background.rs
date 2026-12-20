@@ -341,6 +341,24 @@ pub async fn finish(
     run_id: &str,
     result: Result<&str, &str>,
 ) -> Result<(), String> {
+    finish_with_partial(journal, run_id, result, false).await
+}
+
+/// Records an incomplete result without claiming that the scheduled task succeeded.
+pub async fn finish_partial(
+    journal: &EventJournal,
+    run_id: &str,
+    text: &str,
+) -> Result<(), String> {
+    finish_with_partial(journal, run_id, Ok(text), true).await
+}
+
+async fn finish_with_partial(
+    journal: &EventJournal,
+    run_id: &str,
+    result: Result<&str, &str>,
+    partial: bool,
+) -> Result<(), String> {
     let mut db = journal.database.lock().await;
     let run = runs::get_run(db.connection(), run_id)
         .map_err(failure)?
@@ -349,6 +367,11 @@ pub async fn finish(
         return Err("Задача остановлена".into());
     }
     let (state, next, payload) = match result {
+        Ok(text) if partial => (
+            "blocked",
+            contract::RunState::Blocked,
+            json!({"result":text.chars().take(8000).collect::<String>(), "error":"partial_result"}),
+        ),
         Ok(text) => (
             "completed",
             contract::RunState::Completed,
@@ -487,6 +510,20 @@ mod tests {
         assert_eq!(view["runs"][0]["outcome"]["result"], "result");
         assert_eq!(view["schedules"][0]["enabled"], false);
     }
+    #[tokio::test]
+    async fn partial_background_result_is_not_completed() {
+        let dir = tempfile::tempdir().unwrap();
+        let journal = EventJournal::open(dir.path().join("db")).unwrap();
+        create(&journal, definition()).await.unwrap();
+        let due_runs = due(&journal).await.unwrap();
+        let run = &due_runs[0];
+        claim(&journal, run).await.unwrap();
+        finish_partial(&journal, run, "evidence").await.unwrap();
+        let view = list(&journal).await.unwrap();
+        assert_eq!(view["runs"][0]["state"], "blocked");
+        assert_eq!(view["runs"][0]["outcome"]["result"], "evidence");
+    }
+
     #[tokio::test]
     async fn publication_requires_a_live_explicit_grant() {
         let dir = tempfile::tempdir().unwrap();

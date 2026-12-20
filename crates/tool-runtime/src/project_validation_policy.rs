@@ -1,0 +1,295 @@
+use serde_json::Value;
+use std::path::Path;
+
+/// Applies explicit local validation restrictions in the workspace and working directory.
+/// Other free-form instructions remain guidance until a structured policy exists.
+pub(crate) fn denial(context: &crate::ToolContext, name: &str, input: &Value) -> Option<String> {
+    let root = if name.starts_with("eva_workspace_") {
+        context
+            .eva_workspace_root
+            .as_deref()
+            .unwrap_or(&context.workspace_root)
+    } else {
+        &context.workspace_root
+    };
+    if let Some(reason) = denial_for_root(root, name, input) {
+        return Some(reason);
+    }
+    // Resolve only the requested working directory inside the workspace.
+    // The sandbox independently rejects paths outside it.
+    let cwd = input.get("cwd").and_then(Value::as_str)?;
+    let base = root.canonicalize().ok()?;
+    let target = base.join(cwd).canonicalize().ok()?;
+    if !target.starts_with(&base) {
+        return None;
+    }
+    for ancestor in target.ancestors().take_while(|path| *path != base) {
+        if let Some(reason) = denial_for_root(ancestor, name, input) {
+            return Some(reason);
+        }
+    }
+    None
+}
+
+fn denial_for_root(root: &Path, name: &str, input: &Value) -> Option<String> {
+    let instructions = std::fs::read_to_string(root.join("AGENTS.md")).ok()?;
+    let lower = instructions.to_lowercase();
+    let forbidden = lower.contains("локально ничего не собираем и не тестируем")
+        || lower.contains("do not build or test locally")
+        || lower.contains("do not run builds or tests locally");
+    if !forbidden {
+        return None;
+    }
+    let denied = match name {
+        "cargo_build" | "cargo_test" | "cargo_check" | "cargo_clippy" => true,
+        "shell" | "eva_workspace_run_command" => input
+            .get("command")
+            .and_then(Value::as_str)
+            .map(|command| !allowed_project_command(command))
+            .unwrap_or(true),
+        "bash" => {
+            if let Some(program) = input.get("program").and_then(Value::as_str) {
+                let args = input.get("args").and_then(Value::as_array);
+                let words = args
+                    .map(|args| args.iter().map(Value::as_str).collect::<Option<Vec<_>>>())
+                    .unwrap_or_else(|| Some(Vec::new()));
+                match words {
+                    Some(words)
+                        if words.iter().all(|word| argument_word(word)) && safe_word(program) =>
+                    {
+                        allowed_project_command(&format!("{program} {}", words.join(" "))) == false
+                    }
+                    _ => true,
+                }
+            } else {
+                input
+                    .get("command")
+                    .and_then(Value::as_str)
+                    .map(|command| !allowed_project_command(command))
+                    .unwrap_or(true)
+            }
+        }
+        "run_script" => {
+            let script = input
+                .get("script")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let interpreter = input
+                .get("interpreter")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let no_args = input
+                .get("args")
+                .map(|a| a.as_array().map(Vec::is_empty).unwrap_or(false))
+                .unwrap_or(true);
+            !(script.replace('\\', "/").trim_start_matches("./") == "scripts/pre-push-check.ps1"
+                && interpreter.eq_ignore_ascii_case("powershell")
+                && no_args)
+        }
+        _ => false,
+    };
+    denied.then(|| "project_rule_denied: AGENTS.md prohibits local builds and tests; use authorized CI. Use supported Git and GitHub commands or the documented pre-push script under this restriction".to_owned())
+}
+
+fn safe_word(word: &str) -> bool {
+    !word.is_empty()
+        && word
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "._/-".contains(c))
+}
+
+fn argument_word(word: &str) -> bool {
+    !word.is_empty()
+        && word
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "._/-,{}".contains(c))
+}
+
+fn read_only_git_api(endpoint: &str) -> bool {
+    let parts: Vec<_> = endpoint.split('/').collect();
+    if parts.len() < 6
+        || parts[0] != "repos"
+        || parts
+            .iter()
+            .any(|part| part.is_empty() || *part == "." || *part == "..")
+    {
+        return false;
+    }
+    let repo_part = |part: &str| safe_word(part) || matches!(part, "{owner}" | "{repo}");
+    if !repo_part(parts[1]) || !repo_part(parts[2]) || parts[3] != "git" {
+        return false;
+    }
+    match parts[4] {
+        "ref" => parts.len() >= 7 && parts[5] == "tags" && parts[6..].iter().all(|p| safe_word(p)),
+        "tags" => parts.len() == 6 && parts[5].chars().all(|c| c.is_ascii_hexdigit()),
+        _ => false,
+    }
+}
+
+fn gh_read_command(words: &[&str]) -> bool {
+    match words {
+        ["gh", "api", endpoint] => read_only_git_api(endpoint),
+        ["gh", "run", "list" | "view", rest @ ..] | ["gh", "release", "view", rest @ ..] => {
+            let mut args = rest.iter();
+            while let Some(arg) = args.next() {
+                if arg.starts_with("--") {
+                    if !matches!(
+                        *arg,
+                        "--json" | "--limit" | "--branch" | "--workflow" | "--repo" | "--commit"
+                    ) {
+                        return false;
+                    }
+                    let Some(value) = args.next() else {
+                        return false;
+                    };
+                    if value.starts_with('-')
+                        || !argument_word(value)
+                        || value.contains('{')
+                        || value.contains('}')
+                    {
+                        return false;
+                    }
+                } else if !safe_word(arg) || arg.starts_with('-') {
+                    return false;
+                }
+            }
+            true
+        }
+        _ => false,
+    }
+}
+
+// Arbitrary shell text, interpreters, redirection and command composition cannot
+// be reliably classified without executing them. Keep this allowlist narrow.
+fn allowed_project_command(command: &str) -> bool {
+    let words: Vec<_> = command.split_whitespace().collect();
+    if words.first() == Some(&"gh") {
+        return gh_read_command(&words);
+    }
+    if !words.iter().all(|word| safe_word(word)) {
+        return false;
+    }
+    match words.as_slice() {
+        ["git", "add", ..]
+        | ["git", "commit", ..]
+        | ["git", "status", ..]
+        | ["git", "diff", ..]
+        | ["git", "log", ..]
+        | ["git", "rev-parse", ..]
+        | ["git", "ls-files", ..]
+        | ["git", "show", ..] => !words.iter().any(|word| {
+            word.starts_with("--ext-diff")
+                || word.starts_with("--textconv")
+                || word.starts_with("--output")
+                || word.starts_with("--exec")
+                || word.starts_with("--config")
+        }),
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn explicit_workspace_rule_blocks_builds_and_ambiguous_execution() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(
+            root.path().join("AGENTS.md"),
+            "ЛОКАЛЬНО НИЧЕГО НЕ СОБИРАЕМ И НЕ ТЕСТИРУЕМ",
+        )
+        .unwrap();
+        for (tool, input) in [
+            ("cargo_test", serde_json::json!({})),
+            (
+                "shell",
+                serde_json::json!({"command":"git status; cargo test"}),
+            ),
+            (
+                "bash",
+                serde_json::json!({"program":"cargo","args":["build"]}),
+            ),
+            (
+                "bash",
+                serde_json::json!({"program":"python","args":["-c","run()"]}),
+            ),
+            (
+                "run_script",
+                serde_json::json!({"interpreter":"powershell","script":"scripts/test.ps1"}),
+            ),
+            (
+                "eva_workspace_run_command",
+                serde_json::json!({"command":"npm run build"}),
+            ),
+        ] {
+            assert!(
+                denial_for_root(root.path(), tool, &input).is_some(),
+                "{tool}"
+            );
+        }
+        for command in [
+            "git diff --check",
+            "git add src/lib.rs",
+            "git commit -m fix",
+            "gh run view 123",
+            "gh run list",
+            "gh release view",
+        ] {
+            assert!(
+                denial_for_root(
+                    root.path(),
+                    "shell",
+                    &serde_json::json!({"command":command})
+                )
+                .is_none(),
+                "{command}"
+            );
+        }
+        assert!(denial_for_root(
+            root.path(),
+            "run_script",
+            &serde_json::json!({"interpreter":"powershell","script":"scripts/pre-push-check.ps1"})
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn permits_only_read_only_github_evidence_requests() {
+        for command in [
+            "gh run list --json databaseId,status,conclusion --limit 10",
+            "gh run view 123 --json status,conclusion",
+            "gh api repos/{owner}/{repo}/git/ref/tags/module-core-v1",
+            "gh api repos/example/project/git/tags/0123456789abcdef",
+        ] {
+            assert!(allowed_project_command(command), "{command}");
+        }
+        for command in [
+            "gh api repos/example/project/git/ref/tags/v1 --method POST",
+            "gh api repos/example/project/git/refs",
+            "gh api repos/example/project/git/tags/../refs",
+            "gh run view 123 --log > output",
+            "gh run list --template arbitrary",
+            "gh release create v1",
+            "gh api repos/example/project/git/tags/abc -f body=bad",
+        ] {
+            assert!(!allowed_project_command(command), "{command}");
+        }
+    }
+
+    #[test]
+    fn nested_working_directory_rules_do_not_apply_to_siblings() {
+        let root = tempfile::tempdir().unwrap();
+        let nested = root.path().join("nested");
+        std::fs::create_dir(&nested).unwrap();
+        std::fs::write(nested.join("AGENTS.md"), "Do not build or test locally").unwrap();
+        assert!(denial_for_root(&nested, "cargo_test", &serde_json::json!({})).is_some());
+        assert!(denial_for_root(root.path(), "cargo_test", &serde_json::json!({})).is_none());
+    }
+
+    #[test]
+    fn restriction_is_scoped_to_workspace() {
+        let root = tempfile::tempdir().unwrap();
+        assert!(denial_for_root(root.path(), "cargo_test", &serde_json::json!({})).is_none());
+    }
+}

@@ -1763,6 +1763,9 @@ impl ToolRegistry {
         cancellation: CancellationToken,
     ) -> Result<ToolResult, ToolError> {
         let name = self.resolve_tool_id(name).unwrap_or(name);
+        if let Some(reason) = crate::project_validation_policy::denial(ctx, name, &input) {
+            return Err(ToolError::Execution(reason));
+        }
         if name.starts_with(tools::self_development::TOOL_PREFIX)
             && !tools::self_development::profile_permitted(
                 ctx.self_development_profile.as_deref().unwrap_or_default(),
@@ -2066,6 +2069,9 @@ impl ToolRegistry {
         cancellation: CancellationToken,
     ) -> Result<ToolResult, ToolError> {
         let name = self.resolve_tool_id(name).unwrap_or(name);
+        if let Some(reason) = crate::project_validation_policy::denial(ctx, name, &input) {
+            return Err(ToolError::Execution(reason));
+        }
         if dry_run_requested(&input) && DRY_RUN_TOOLS.contains(&name) {
             let mut preview = dry_run_preview(name, &input);
             if name == tools::archive::EXTRACT_NAME {
@@ -2159,6 +2165,9 @@ impl ToolRegistry {
         cancellation: CancellationToken,
     ) -> Result<ToolResult, ToolError> {
         let name = self.resolve_tool_id(name).unwrap_or(name);
+        if let Some(reason) = crate::project_validation_policy::denial(ctx, name, &input) {
+            return Err(ToolError::Execution(reason));
+        }
         let definition = self
             .tools
             .get(name)

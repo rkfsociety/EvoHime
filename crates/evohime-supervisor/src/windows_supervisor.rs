@@ -69,6 +69,58 @@ struct SupervisorLogState {
     day: String,
     segment_bytes: u64,
     writer: Option<std::io::BufWriter<fs::File>>,
+    routine_events: RoutineEvents,
+}
+
+#[derive(Default)]
+struct RoutineEvents {
+    heartbeats: u64,
+    renewals: u64,
+    last_sequence: Option<u64>,
+}
+
+impl RoutineEvents {
+    /// Coalesce healthy ticks while retaining the first tick and periodic counts.
+    fn observe(&mut self, events: &[TickEvent]) -> Vec<(&'static str, serde_json::Value)> {
+        let mut records = Vec::new();
+        for event in events {
+            match event {
+                TickEvent::HeartbeatRecorded { sequence } if *sequence != 1 => {
+                    self.heartbeats += 1;
+                    self.last_sequence = Some(*sequence);
+                }
+                TickEvent::LeaseRenewed if self.last_sequence.is_some() => self.renewals += 1,
+                _ => {
+                    if matches!(
+                        event,
+                        TickEvent::LifecycleTransition { .. }
+                            | TickEvent::HeartbeatRecorded { sequence: 1 }
+                    ) {
+                        self.flush(&mut records);
+                    }
+                    records.push(tick_event_log(event));
+                }
+            }
+        }
+        if self.heartbeats >= 60 {
+            self.flush(&mut records);
+        }
+        records
+    }
+
+    fn flush(&mut self, records: &mut Vec<(&'static str, serde_json::Value)>) {
+        if self.heartbeats > 0 || self.renewals > 0 {
+            records.push((
+                "runtime.healthy_ticks",
+                json!({
+                    "heartbeats": self.heartbeats,
+                    "lease_renewals": self.renewals,
+                    "last_sequence": self.last_sequence,
+                }),
+            ));
+            *self = Self::default();
+        }
+    }
 }
 
 /// Количество дней с Unix-epoch в гражданской дате UTC
@@ -118,29 +170,43 @@ fn open_rotated_append_limited(
         }
     };
     let mut target = segment(None);
+    let mut recycle = false;
     if existing_size(&target).is_some_and(|size| size >= segment_max_bytes) {
-        let mut fallback = segment(None);
+        let mut oldest = fs::metadata(&target)?.modified().ok();
+        let mut fallback = target.clone();
+        let mut available = false;
         for index in 1..=segment_max_files {
             let candidate = segment(Some(index));
             match existing_size(&candidate) {
                 None => {
                     target = candidate;
+                    available = true;
                     break;
                 }
                 Some(size) if size < segment_max_bytes => {
                     target = candidate;
+                    available = true;
                     break;
                 }
-                Some(_) => fallback = candidate,
+                Some(_) => {
+                    let modified = fs::metadata(&candidate)?.modified().ok();
+                    if modified < oldest {
+                        oldest = modified;
+                        fallback = candidate;
+                    }
+                }
             }
         }
-        if target == segment(None) {
+        if !available {
             target = fallback;
+            recycle = true;
         }
     }
     let file = fs::OpenOptions::new()
         .create(true)
-        .append(true)
+        .write(true)
+        .truncate(recycle)
+        .append(!recycle)
         .open(&target)?;
     Ok((target, file))
 }
@@ -283,9 +349,22 @@ fn tick_event_log(event: &TickEvent) -> (&'static str, serde_json::Value) {
 }
 
 fn log_runtime_events(logger: &SupervisorLogger, events: &[TickEvent]) {
-    for event in events {
-        let (name, fields) = tick_event_log(event);
+    let records = match logger.0.lock() {
+        Ok(mut state) => state.routine_events.observe(events),
+        Err(_) => return,
+    };
+    for (name, fields) in records {
         let _ = logger.write(name, fields);
+    }
+}
+
+fn supervisor_log_level(event: &str) -> &'static str {
+    match event {
+        "runtime.lease_lost" | "runtime.retry_exhausted" | "runtime.schedule_dead_letter" => {
+            "error"
+        }
+        "runtime.schedule_failed" | "runtime.service_hot_restart" => "warn",
+        _ => "info",
     }
 }
 
@@ -299,6 +378,7 @@ impl SupervisorLogger {
             day: String::new(),
             segment_bytes: 0,
             writer: None,
+            routine_events: RoutineEvents::default(),
         })))
     }
 
@@ -315,7 +395,7 @@ impl SupervisorLogger {
             &json!({
                 "timestamp_ms": timestamp_ms,
                 "device_id": device_id,
-                "level": "info",
+                "level": supervisor_log_level(event),
                 "event": event,
                 "fields": fields,
             }),
@@ -330,7 +410,7 @@ impl SupervisorLogger {
             state.writer.take();
             let (_, file) = open_rotated_append(&state.logs_dir.join(today.clone()), "supervisor")?;
             state.day = today;
-            state.segment_bytes = 0;
+            state.segment_bytes = file.metadata()?.len();
             state.writer = Some(std::io::BufWriter::new(file));
         }
         if let Some(writer) = state.writer.as_mut() {
@@ -1887,6 +1967,7 @@ async fn wait_for_core(
 ) -> io::Result<std::process::ExitStatus> {
     let mut heartbeat_seen = false;
     let started = tokio::time::Instant::now();
+    let mut stale_since: Option<tokio::time::Instant> = None;
     let generation_started_at = SystemTime::now();
     let mut tick: u32 = 0;
     loop {
@@ -1900,6 +1981,12 @@ async fn wait_for_core(
         );
         let first_heartbeat = heartbeat_fresh && !heartbeat_seen;
         heartbeat_seen |= heartbeat_fresh;
+        update_stale_since(
+            &mut stale_since,
+            heartbeat_seen,
+            heartbeat_fresh,
+            tokio::time::Instant::now(),
+        );
         if first_heartbeat {
             readiness_publisher.mark_ready();
         }
@@ -1910,12 +1997,14 @@ async fn wait_for_core(
             }
         }
         let elapsed = started.elapsed();
-        if core_health_timeout_elapsed(elapsed, heartbeat_seen, heartbeat_fresh) {
+        let health_elapsed = stale_since.map_or(elapsed, |since| since.elapsed());
+        if core_health_timeout_elapsed(health_elapsed, heartbeat_seen, heartbeat_fresh) {
             let _ = logger.write(
                 "core.health_timeout",
                 json!({
                     "heartbeat": heartbeat_path.display().to_string(),
                     "elapsed_ms": elapsed.as_millis(),
+                    "health_elapsed_ms": health_elapsed.as_millis(),
                     "startup_grace_elapsed": !heartbeat_seen,
                     "generation_started_at_ms": generation_started_at
                         .duration_since(UNIX_EPOCH)
@@ -1948,6 +2037,19 @@ const CORE_STARTUP_GRACE: StdDuration = StdDuration::from_secs(60);
 const CORE_STARTUP_LEASE_TTL: StdDuration = StdDuration::from_secs(65);
 const CORE_HEALTH_TIMEOUT: StdDuration = StdDuration::from_secs(10);
 
+fn update_stale_since(
+    stale_since: &mut Option<tokio::time::Instant>,
+    heartbeat_seen: bool,
+    heartbeat_fresh: bool,
+    now: tokio::time::Instant,
+) {
+    if heartbeat_fresh {
+        *stale_since = None;
+    } else if heartbeat_seen && stale_since.is_none() {
+        *stale_since = Some(now);
+    }
+}
+
 fn core_health_timeout_elapsed(
     elapsed: StdDuration,
     heartbeat_seen: bool,
@@ -1978,6 +2080,34 @@ mod tests {
     use std::time::{Duration as StdDuration, SystemTime, UNIX_EPOCH};
     use std::{fs, path::PathBuf};
     use tokio::process::Command;
+
+    #[test]
+    fn healthy_ticks_are_summarized_but_failures_are_preserved() {
+        let mut routine = super::RoutineEvents::default();
+        let first = routine.observe(&[
+            TickEvent::HeartbeatRecorded { sequence: 1 },
+            TickEvent::LeaseRenewed,
+        ]);
+        assert_eq!(first.len(), 2);
+        for sequence in 2..61 {
+            assert!(routine
+                .observe(&[
+                    TickEvent::HeartbeatRecorded { sequence },
+                    TickEvent::LeaseRenewed,
+                ])
+                .is_empty());
+        }
+        let failure = routine.observe(&[TickEvent::LeaseLost]);
+        assert_eq!(failure[0].0, "runtime.lease_lost");
+        assert_eq!(super::supervisor_log_level(failure[0].0), "error");
+        let summary = routine.observe(&[
+            TickEvent::HeartbeatRecorded { sequence: 61 },
+            TickEvent::LeaseRenewed,
+        ]);
+        assert_eq!(summary[0].0, "runtime.healthy_ticks");
+        assert_eq!(summary[0].1["heartbeats"], 60);
+        assert_eq!(summary[0].1["lease_renewals"], 60);
+    }
 
     /// Proves the Job Object cleanup path actually works end to end: a real
     /// child process assigned to a `JobObject` must be killed by Windows when
@@ -2083,6 +2213,22 @@ mod tests {
             false,
             true,
         ));
+    }
+
+    #[test]
+    fn watchdog_only_counts_continuous_staleness() {
+        let start = tokio::time::Instant::now();
+        let mut stale = None;
+        super::update_stale_since(&mut stale, false, false, start);
+        assert!(stale.is_none());
+        super::update_stale_since(&mut stale, true, false, start);
+        super::update_stale_since(&mut stale, true, false, start + StdDuration::from_secs(3));
+        assert_eq!(stale, Some(start));
+        super::update_stale_since(&mut stale, true, true, start + StdDuration::from_secs(4));
+        assert!(stale.is_none());
+        let next = start + StdDuration::from_secs(20);
+        super::update_stale_since(&mut stale, true, false, next);
+        assert_eq!(stale, Some(next));
     }
 
     #[test]
@@ -2301,9 +2447,16 @@ mod tests {
         assert_eq!(target.file_name().expect("filename"), "supervisor.2.jsonl");
         drop(file);
         fs::write(&target, "z".repeat(16)).expect("fill third segment");
-        let (target, _) =
-            open_rotated_append_limited(&day_dir, "supervisor", 16, 3).expect("fallback segment");
+        // Fill the final allowed suffix as well, then recycle the oldest file.
+        let (target, file) =
+            open_rotated_append_limited(&day_dir, "supervisor", 16, 3).expect("final segment");
         assert_eq!(target.file_name().expect("filename"), "supervisor.3.jsonl");
+        drop(file);
+        fs::write(&target, "w".repeat(16)).expect("fill final segment");
+        let (recycled, file) =
+            open_rotated_append_limited(&day_dir, "supervisor", 16, 3).expect("recycled segment");
+        assert!(recycled.exists());
+        assert_eq!(file.metadata().expect("metadata").len(), 0);
     }
 
     #[test]

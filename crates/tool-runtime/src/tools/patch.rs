@@ -369,7 +369,7 @@ fn apply_exact_replace(
 /// mismatched revisions, malformed hunks, or write failures.
 pub async fn execute(ctx: &ToolContext, value: Value) -> Result<ToolResult, ToolError> {
     let (input, mode) = parse_input(value)?;
-    let (_, original) = crate::revision_safe_workspace_files::read(ctx, &input.path)
+    let (observed, original) = crate::revision_safe_workspace_files::read(ctx, &input.path)
         .await
         .map_err(|error| {
             if matches!(error, crate::revision_safe_workspace_files::RevisionError::Io(ref io) if io.kind() == std::io::ErrorKind::NotFound) {
@@ -394,6 +394,15 @@ pub async fn execute(ctx: &ToolContext, value: Value) -> Result<ToolResult, Tool
                 Permission::FilesystemWrite,
             )
         })?;
+
+    // Report a stale revision before attempting to interpret a patch against
+    // different content. The write boundary checks again to catch races.
+    if observed.content_hash != input.expected_hash {
+        return Err(ToolError::Execution(format!(
+            "stale file revision: expected {}, observed {}; read the file again and use its returned expected_hash with an exact current fragment",
+            input.expected_hash, observed.content_hash
+        )));
+    }
 
     let line_ending = if original.contains("\r\n") {
         "\r\n"
@@ -572,13 +581,37 @@ mod tests {
         std_fs::write(dir.path().join("dup.txt"), "dup\nmid\ndup\n").expect("write");
 
         let ctx = test_ctx(dir.path());
+        let (reference, _) = crate::revision_safe_workspace_files::read(&ctx, "dup.txt")
+            .await
+            .expect("read");
         let err = execute(
             &ctx,
-            json!({"path": "dup.txt", "old_text": "dup", "new_text": "one", "expected_hash": "hash"}),
+            json!({"path": "dup.txt", "old_text": "dup", "new_text": "one", "expected_hash": reference.content_hash}),
         )
         .await
         .expect_err("ambiguous snippet must fail");
         assert!(err.to_string().contains("matched 2 places"));
+    }
+
+    #[tokio::test]
+    async fn stale_edit_reports_revision_then_recovers_after_read() {
+        let dir = tempdir().expect("tempdir");
+        std_fs::write(dir.path().join("a.txt"), "before").expect("write");
+        let ctx = test_ctx(dir.path());
+        let (old, _) = crate::revision_safe_workspace_files::read(&ctx, "a.txt")
+            .await
+            .expect("read");
+        std_fs::write(dir.path().join("a.txt"), "concurrent").expect("write");
+        let error = execute(&ctx, json!({"path":"a.txt", "old_text":"before", "new_text":"after", "expected_hash":old.content_hash})).await.expect_err("stale edit");
+        assert!(error.to_string().contains("stale file revision"));
+        let (current, _) = crate::revision_safe_workspace_files::read(&ctx, "a.txt")
+            .await
+            .expect("read");
+        execute(&ctx, json!({"path":"a.txt", "old_text":"concurrent", "new_text":"after", "expected_hash":current.content_hash})).await.expect("recover");
+        assert_eq!(
+            std_fs::read_to_string(dir.path().join("a.txt")).expect("read"),
+            "after"
+        );
     }
 
     #[tokio::test]

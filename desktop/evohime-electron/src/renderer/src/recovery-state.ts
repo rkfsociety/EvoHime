@@ -27,11 +27,11 @@ export interface RecoveryNotice {
 export function latestRecoveryNotice(events: readonly CoreEvent[]): RecoveryNotice | null {
   const terminalTasks = new Set<string>()
   for (const event of events) {
-    if (event.eventType === 'task.completed' || event.eventType === 'task.failed' || event.eventType === 'task.stopped') {
+    // Events are newest first. Only a terminal event newer than an approval
+    // supersedes it; a later approval may belong to a resumed task.
+    if (event.eventType === 'task.completed' || event.eventType === 'task.failed' || event.eventType === 'task.stopped' || event.eventType === 'task.cancelled') {
       terminalTasks.add(event.taskId)
     }
-  }
-  for (const event of events) {
     const payload = parsePayload(event.payload)
     const common = {
       taskId: event.taskId,
@@ -64,6 +64,7 @@ export function latestRecoveryNotice(events: readonly CoreEvent[]): RecoveryNoti
         correlationId: stringField(payload, 'approval_id') ?? event.taskId
       }
     }
+    if (terminalTasks.has(event.taskId) && event.eventType.startsWith('run.')) continue
     if (event.eventType === 'run.recovery.blocked') {
       return {
         ...common,
