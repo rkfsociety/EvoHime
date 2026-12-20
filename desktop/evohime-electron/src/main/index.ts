@@ -11,6 +11,7 @@ import { JsonlLogger } from './diagnostics/logger'
 import { diagnosticDeviceId } from './diagnostics/device-id'
 import { buildSupportBundleFiles, claimAutomaticSupportReport, serializeSupportBundle } from './diagnostics/support-bundle'
 import { hasLiveSupervisorAsync, isSupervisorImageName, readLaunchContext } from './ipc/launch-context'
+import { confirmCoreRestart, missingSupervisorContext, SupervisorRecovery } from './ipc/supervisor-recovery'
 import { CorePipeClient } from './ipc/pipe-client'
 import { CoreTaskActivity } from './task-activity'
 import { createHiveDaemonClient } from './hive-daemon-client'
@@ -74,6 +75,7 @@ let client: CorePipeClient | null = null
 let shellChats: ChatStore | null = null
 let supervisorProcess: ChildProcess | null = null
 let supervisorLivenessTimer: NodeJS.Timeout | null = null
+const supervisorRecovery = new SupervisorRecovery()
 let recoveryMode = false
 let updates: UpdateController | null = null
 let listenerRuntime: ListenerRuntimeService | null = null
@@ -446,7 +448,9 @@ if (process.argv.includes('--evohime-browser-backend')) {
     const supervisorStarted = performance.now()
     const launch = await ensureSupervisorSession()
     log('info', 'shell.startup_supervisor', { elapsedMs: Math.round(performance.now() - supervisorStarted) })
-    supervisorLivenessTimer = monitorSupervisorLiveness()
+    supervisorLivenessTimer = monitorSupervisorLiveness(
+      !launch.developerLaunch || supervisorProcess !== null || process.env['EVOHIME_DEV_MODE'] !== '1'
+    )
 
     log('info', 'shell.started', {
       developerLaunch: launch.developerLaunch,
@@ -486,6 +490,7 @@ if (process.argv.includes('--evohime-browser-backend')) {
     event.preventDefault()
     if (shutdownStarted) return
     shutdownStarted = true
+    supervisorRecovery.stop()
     client?.stop()
     codex?.dispose()
     updates?.stop()
@@ -863,7 +868,12 @@ function quitForUpdate(): void {
  * environment at startup, so the supervisor that owns it is restarted and the
  * pipe client reconnects to the fresh session.
  */
-async function restartCore(): Promise<boolean> {
+async function restartCore(explicit = true): Promise<boolean> {
+  return (await supervisorRecovery.attempt(performCoreRestart, explicit)) ?? false
+}
+
+async function performCoreRestart(): Promise<boolean> {
+  if (supervisorRecovery.isStopped) return false
   log('info', 'shell.core_restart_requested', {})
   const activeClient = client
   activeClient?.beginPlannedRestart()
@@ -876,8 +886,10 @@ async function restartCore(): Promise<boolean> {
     log('warn', 'shell.core_restart_no_supervisor', {})
     return false
   }
-  await ready
-  return true
+  return confirmCoreRestart(ready, () => {
+    activeClient?.endPlannedRestart()
+    log('warn', 'shell.core_restart_not_connected', {})
+  })
 }
 
 /** Kills the supervisor we own; its Job Object takes Core down with it. */
@@ -888,7 +900,7 @@ function stopSupervisor(): void {
     child.kill()
   }
   const pid = readLaunchContext().supervisorPid
-  if (pid && processIsSupervisor(pid)) {
+  if (pid && pid !== child?.pid && processIsSupervisor(pid)) {
     try {
       process.kill(pid)
     } catch (error) {
@@ -901,6 +913,7 @@ async function ensureSupervisorSession(
   force = false
 ): Promise<ReturnType<typeof readLaunchContext>> {
   const current = readLaunchContext()
+  if (supervisorRecovery.isStopped) return current
   if (!force && await hasLiveSupervisorAsync(current, processIsSupervisorAsync)) {
     return current
   }
@@ -909,6 +922,7 @@ async function ensureSupervisorSession(
   }
 
   const supervisorPath = supervisorExecutablePath()
+  if (supervisorRecovery.isStopped) return current
   if (!supervisorPath || !existsSync(supervisorPath)) {
     log('warn', 'shell.supervisor_missing', {})
     return current
@@ -950,6 +964,10 @@ async function ensureSupervisorSession(
   const deadline = Date.now() + 45_000
   while (Date.now() < deadline) {
     await new Promise((resolve) => setTimeout(resolve, 100))
+    if (supervisorRecovery.isStopped) {
+      if (!child.killed) child.kill()
+      return readLaunchContext()
+    }
     const next = readLaunchContext()
     // The context file may still contain the previous supervisor session for
     // a short time after spawn. Returning it immediately makes the liveness
@@ -1066,20 +1084,28 @@ function handleRendererFailure(reason: string): void {
   log('error', 'shell.recovery_mode', { failures: reloadLimiter.recentFailures })
 }
 
-function monitorSupervisorLiveness(): NodeJS.Timeout {
+function monitorSupervisorLiveness(supervisorExpected: boolean): NodeJS.Timeout {
   let verifiedPid: number | null = null
   let ticksSinceVerify = 0
   let verifying = false
 
   const handleLost = (pid: number): void => {
+    if (!supervisorRecovery.canAttempt) return
     log('error', 'shell.supervisor_owner_lost', { pid })
-    client?.stop()
-    clearInterval(timer)
+    verifiedPid = null
+    void restartCore(false).catch((error: unknown) => {
+      log('error', 'shell.supervisor_recovery_failed', { error })
+    })
   }
 
   const timer = setInterval(() => {
+    if (supervisorRecovery.isStopped) return
     const launch = readLaunchContext()
     const pid = launch.supervisorPid
+    if (missingSupervisorContext(supervisorExpected, launch)) {
+      handleLost(pid ?? 0)
+      return
+    }
     if (launch.developerLaunch || !pid) return
     if (!processIsAlive(pid)) {
       handleLost(pid)
@@ -1094,8 +1120,10 @@ function monitorSupervisorLiveness(): NodeJS.Timeout {
         if (ok) {
           verifiedPid = pid
           ticksSinceVerify = 0
-        } else {
+        } else if (!processIsAlive(pid)) {
           handleLost(pid)
+        } else {
+          log('warn', 'shell.supervisor_identity_unverified', { pid })
         }
       })
       .finally(() => {

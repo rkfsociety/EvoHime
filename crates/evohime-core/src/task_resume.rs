@@ -381,7 +381,7 @@ mod tests {
                 "Inspect project",
             )],
             status: crate::goal::GoalStatus::Active,
-            progress_summary: String::new(),
+            progress_summary: "Inspection pending".into(),
             completed_criteria: Vec::new(),
             remaining_criteria: Vec::new(),
             blockers: Vec::new(),

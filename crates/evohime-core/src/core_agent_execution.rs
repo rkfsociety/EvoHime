@@ -909,13 +909,39 @@ fn tool_call_is_git_push(tool_name: &str, input: &serde_json::Value) -> bool {
     command.contains("git push") || command.contains("git.exe push")
 }
 
-fn advance_tool_recovery_cooldowns(escalations: &mut std::collections::HashMap<String, u32>) {
+fn advance_tool_recovery_cooldowns(
+    escalations: &mut std::collections::HashMap<String, u32>,
+    failed_paths: &std::collections::HashMap<String, std::collections::HashSet<String>>,
+) {
     escalations.retain(|name, remaining| {
-        if !matches!(name.as_str(), TOOL_EDIT | TOOL_WRITE) {
+        if !failed_paths
+            .get(name)
+            .is_some_and(|paths| !paths.is_empty())
+        {
             *remaining = remaining.saturating_sub(1);
         }
         *remaining > 0
     });
+}
+
+fn recover_file_tool_for_read(
+    path: &str,
+    failed_paths: &mut std::collections::HashMap<String, std::collections::HashSet<String>>,
+    escalations: &mut std::collections::HashMap<String, u32>,
+    failures: &mut std::collections::HashMap<String, u32>,
+) {
+    let Some(key) = workspace_file_revision_key(path) else {
+        return;
+    };
+    for name in [TOOL_EDIT, TOOL_WRITE] {
+        if let Some(paths) = failed_paths.get_mut(name) {
+            if paths.remove(&key) && paths.is_empty() {
+                failed_paths.remove(name);
+                escalations.remove(name);
+                failures.remove(name);
+            }
+        }
+    }
 }
 
 fn update_observed_file_revision(
@@ -3495,6 +3521,8 @@ impl ToolAgent {
         let mut discovered_tool_ids = std::collections::BTreeSet::<String>::new();
         let mut consecutive_failures = HashMap::<String, u32>::new();
         let mut escalation_remaining = HashMap::<String, u32>::new();
+        let mut failed_file_paths =
+            std::collections::HashMap::<String, std::collections::HashSet<String>>::new();
         let mut failures_without_success = 0u32;
         let mut consecutive_hive_path_misses = 0u32;
         let mut mutation_done = false;
@@ -3611,7 +3639,7 @@ impl ToolAgent {
         loop {
             // Non-file tools cool down for a bounded number of model turns.
             // File mutations remain unavailable until a successful read.
-            advance_tool_recovery_cooldowns(&mut escalation_remaining);
+            advance_tool_recovery_cooldowns(&mut escalation_remaining, &failed_file_paths);
             let iteration = next_iteration;
             next_iteration = next_iteration.saturating_add(1);
             if !unbounded_steps
@@ -6551,14 +6579,41 @@ impl ToolAgent {
                 if outcome.ok {
                     consecutive_failures.remove(&call.name);
                     failures_without_success = 0;
-                    if call.name == TOOL_READ {
-                        escalation_remaining.remove(TOOL_EDIT);
-                        escalation_remaining.remove(TOOL_WRITE);
-                        consecutive_failures.remove(TOOL_EDIT);
-                        consecutive_failures.remove(TOOL_WRITE);
+                    if call.name == TOOL_READ
+                        && outcome
+                            .structured
+                            .get("content_hash")
+                            .and_then(serde_json::Value::as_str)
+                            .is_some_and(|hash| {
+                                hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit())
+                            })
+                    {
+                        if let Some(path) = file_gate_path.as_deref() {
+                            recover_file_tool_for_read(
+                                path,
+                                &mut failed_file_paths,
+                                &mut escalation_remaining,
+                                &mut consecutive_failures,
+                            );
+                        }
+                    } else if matches!(call.name.as_str(), TOOL_EDIT | TOOL_WRITE) {
+                        failed_file_paths.remove(&call.name);
                     }
                 } else {
                     if matches!(call.name.as_str(), TOOL_EDIT | TOOL_WRITE) {
+                        if outcome.output.contains("stale file revision")
+                            || outcome.output.contains("patch context mismatch")
+                        {
+                            if let Some(key) = file_gate_path
+                                .as_deref()
+                                .and_then(workspace_file_revision_key)
+                            {
+                                failed_file_paths
+                                    .entry(call.name.clone())
+                                    .or_default()
+                                    .insert(key);
+                            }
+                        }
                         // A failed edit may have raced another writer. Permit a
                         // fresh read even if the same read was recently seen.
                         recent_tool_calls.forget_reads();
@@ -7647,11 +7702,41 @@ mod tests {
             ("grep".to_owned(), 2),
             (super::TOOL_EDIT.to_owned(), 2),
         ]);
-        super::advance_tool_recovery_cooldowns(&mut escalations);
+        let mut failed_paths = std::collections::HashMap::from([(
+            super::TOOL_EDIT.to_owned(),
+            std::collections::HashSet::from([
+                super::workspace_file_revision_key("a.txt").expect("path"),
+                super::workspace_file_revision_key("b.txt").expect("path"),
+            ]),
+        )]);
+        let mut failures = std::collections::HashMap::from([(super::TOOL_EDIT.to_owned(), 3)]);
+        super::advance_tool_recovery_cooldowns(&mut escalations, &failed_paths);
         assert_eq!(escalations.get("grep"), Some(&1));
-        super::advance_tool_recovery_cooldowns(&mut escalations);
+        super::advance_tool_recovery_cooldowns(&mut escalations, &failed_paths);
         assert!(!escalations.contains_key("grep"));
         assert!(escalations.contains_key(super::TOOL_EDIT));
+        super::recover_file_tool_for_read(
+            "other.txt",
+            &mut failed_paths,
+            &mut escalations,
+            &mut failures,
+        );
+        assert!(escalations.contains_key(super::TOOL_EDIT));
+        super::recover_file_tool_for_read(
+            "a.txt",
+            &mut failed_paths,
+            &mut escalations,
+            &mut failures,
+        );
+        assert!(escalations.contains_key(super::TOOL_EDIT));
+        super::recover_file_tool_for_read(
+            "b.txt",
+            &mut failed_paths,
+            &mut escalations,
+            &mut failures,
+        );
+        assert!(!escalations.contains_key(super::TOOL_EDIT));
+        assert!(!failures.contains_key(super::TOOL_EDIT));
     }
 
     #[test]

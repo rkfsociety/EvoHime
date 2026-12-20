@@ -538,6 +538,13 @@ mod usage_aggregation_tests {
     use super::*;
 
     #[test]
+    fn history_summary_respects_provenance_and_byte_threshold() {
+        assert!(!should_request_history_summary(true, usize::MAX, 100));
+        assert!(!should_request_history_summary(false, 300, 100));
+        assert!(should_request_history_summary(false, 301, 100));
+    }
+
+    #[test]
     fn incomplete_cache_reporting_does_not_become_a_complete_total() {
         let reported = evohime_model_gateway::LlmUsage {
             cache_read_input_tokens: Some(12),
@@ -1275,7 +1282,13 @@ impl ToolAgent {
             .filter(|message| matches!(message.role, ChatRole::Assistant | ChatRole::Tool))
             .map(|message| message.content.len())
             .sum();
-        let model_summary = if history_bytes > summarizer_config.input_limit_tokens as usize {
+        // Journal-backed runs require source-preserving deterministic compression.
+        // Do not enter the model summarizer on every assembly only to reject it.
+        let model_summary = if should_request_history_summary(
+            self.journal.is_some(),
+            history_bytes,
+            summarizer_config.input_limit_tokens,
+        ) {
             self.summarize_history_with_model(messages, &summarizer_config)
                 .await
         } else {
@@ -2015,6 +2028,14 @@ impl ToolAgent {
             }
         }
     }
+}
+
+fn should_request_history_summary(
+    has_journal: bool,
+    history_bytes: usize,
+    input_tokens: u32,
+) -> bool {
+    !has_journal && history_bytes > (input_tokens as usize).saturating_mul(3)
 }
 
 async fn await_with_optional_timeout<F>(

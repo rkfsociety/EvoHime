@@ -395,6 +395,7 @@ impl SupervisorLogger {
             &json!({
                 "timestamp_ms": timestamp_ms,
                 "device_id": device_id,
+                "supervisor_pid": std::process::id(),
                 "level": supervisor_log_level(event),
                 "event": event,
                 "fields": fields,
@@ -1583,7 +1584,10 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
             generation: core_generation,
             ready: false,
         });
-        let _ = logger.write("core.spawn", json!({"restart": restarts}));
+        let _ = logger.write(
+            "core.spawn",
+            json!({"restart": restarts, "generation": core_generation}),
+        );
         let generation_started = SystemTime::now();
         match runtime.start_generation(now_ms()) {
             Ok(events) => log_runtime_events(&logger, &events),
@@ -1603,6 +1607,10 @@ pub async fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         let mut child = command.spawn()?;
         job.assign(&child)?;
+        let _ = logger.write(
+            "core.spawned",
+            json!({"generation": core_generation, "pid": child.id()}),
+        );
         let readiness_publisher = CoreReadinessPublisher {
             generation: core_generation,
             sender: &core_readiness_tx,
