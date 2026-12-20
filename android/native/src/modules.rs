@@ -37,7 +37,7 @@ impl Action {
     }
 }
 
-fn valid_project_id(id: &str) -> bool {
+pub(super) fn valid_project_id(id: &str) -> bool {
     id == "local" || (id.len() == 36 && uuid::Uuid::parse_str(id).is_ok()
         && id.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-'))
 }
@@ -160,7 +160,7 @@ async fn snapshot(journal: &EventJournal, hive: &HoneycombEngine, registry:&evoh
     let memory_ready = journal.count_memory_by_state(MemoryScope::Workspace, SCOPE_ID).await.is_ok();
     json!({"city_count": world.cities.len(), "agent_count": agent_count, "busy_count": busy_count,
         "revision": world.revision, "paused": world.paused, "queen_working": world.queen_working,
-        "dispatch_enabled": false, "cities": cities, "agents": agents, "memory_ready": memory_ready,"linked_modules":linked})
+        "dispatch_enabled": !world.paused && world.queen_working, "team_available": true, "cities": cities, "agents": agents, "memory_ready": memory_ready,"linked_modules":linked})
 }
 
 pub(super) async fn handle(journal: &EventJournal, hive: &mut HoneycombEngine, registry:&evohime_core::module_registry::ModuleRegistry, action: Action) -> Result<String, String> {

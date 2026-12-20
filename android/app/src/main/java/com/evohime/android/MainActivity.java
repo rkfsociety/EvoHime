@@ -151,6 +151,7 @@ public final class MainActivity extends Activity {
         DiagnosticLog.initialize(getApplicationContext());
         DiagnosticLog.record(DiagnosticLog.Event.APP_OPEN,android.os.Build.VERSION.SDK_INT);
         catalog=new ChatCatalog(getPreferences(0));
+        if(getPreferences(0).getBoolean("hive_wakeups",false))HiveJobService.schedule(this,false);
         expandedProjects.addAll(getPreferences(0).getStringSet("home_expanded_projects",Collections.singleton(catalog.activeProject().id)));
         expandedArchives.addAll(getPreferences(0).getStringSet("home_expanded_archives",Collections.emptySet()));
         android.content.SharedPreferences draftPrefs=getSharedPreferences("chat_drafts",MODE_PRIVATE);
@@ -189,7 +190,7 @@ public final class MainActivity extends Activity {
         layout.addView(subtitle);appSubtitle=subtitle; subtitle.setPadding(0,dp(2),0,dp(8));
         pages=new LinearLayout(this); pages.setOrientation(LinearLayout.VERTICAL); layout.addView(pages,new LinearLayout.LayoutParams(-1,0,1));
         homeState=evaScreen();
-        hiveState=screen("Улей","Мир Улья","Автономная диспетчеризация пока отключена.");
+        hiveState=screen("Улей","Мир Улья","Для команды специалистов начните сообщение в чате с /team и опишите задачу.");
         agentsState=screen("Агенты","Улей","Состояние агентов из локального движка.");
         // Keep legacy page ID 3 reserved so saved state and settings intents remain compatible.
         screens.add(new View(this));
@@ -2110,6 +2111,12 @@ public final class MainActivity extends Activity {
         addScreenHeading(content,title.equals("Улей")?"МИР ЕВЫ":"КОМАНДА",title);
         TextView state=label("Подключение…",14,0xffa9b9cd);state.setPadding(dp(2),dp(4),dp(2),dp(10));content.addView(state);
         if(title.equals("Улей")){
+            LinearLayout automation=section(content,"Автономные задачи",2);
+            Button create=action("Создать задачу");Button manage=action("Расписание и результаты");
+            automation.addView(create);automation.addView(manage);
+            create.setOnClickListener(v->createHiveSchedule());
+            manage.setOnClickListener(v->showHiveSchedules());
+            styleSection(automation);stylePrimaryButton(create);styleChatButton(manage);
             hiveRows=vertical();content.addView(hiveRows);
             addGroupHeading(content,"Рабочие пространства");
             LinearLayout projects=section(content,"Проекты",5);hiveProjects=label("Локальные проекты: "+catalog.projects().size(),14,0xffdbeafe);projects.addView(hiveProjects);
@@ -2117,6 +2124,124 @@ public final class MainActivity extends Activity {
         }
         if(title.equals("Агенты")){agentRows=vertical();content.addView(agentRows);}
         return state;
+    }
+    private void createHiveSchedule(){
+        ChatCatalog.Item project=catalog.activeProject();
+        RouterProvider provider=providerSelection.chat();
+        String model=getPreferences(0).getString(provider.modelPref(),"");
+        if(project==null||model.trim().isEmpty()||!ProviderSecret.isSaved(this,provider)){
+            Toast.makeText(this,"Выберите проект и настройте модель чата",Toast.LENGTH_LONG).show();return;
+        }
+        LinearLayout form=vertical();form.setPadding(dp(20),dp(8),dp(20),dp(8));
+        form.addView(label(project.name+" · "+provider.title+" · "+model,13,0xffa9b9cd));
+        EditText task=new EditText(this);task.setHint("Что проверять регулярно?");task.setMinLines(3);
+        task.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE);form.addView(task);
+        Spinner interval=new Spinner(this);interval.setAdapter(pickerAdapter(java.util.Arrays.asList("Каждые 15 минут","Каждый час","Каждые 6 часов","Каждые 24 часа")));form.addView(interval);
+        CheckBox network=new CheckBox(this);network.setText("Разрешить публичный поиск");form.addView(network);
+        CheckBox github=new CheckBox(this);github.setText("Читать привязанный репозиторий GitHub");
+        boolean canGithub=!githubSession.isEmpty()&&!project.repository.isEmpty()&&!project.branch.isEmpty()
+            &&getPreferences(0).getBoolean("use_github_account",false);
+        github.setEnabled(canGithub);form.addView(github);
+        CheckBox publish=new CheckBox(this);publish.setText("Разрешить автоматическую публикацию в эту ветку");
+        publish.setEnabled(false);form.addView(publish);
+        github.setOnCheckedChangeListener((v,checked)->{
+            if(checked)network.setChecked(false);
+            network.setEnabled(!checked);publish.setEnabled(checked);
+            if(!checked)publish.setChecked(false);
+        });
+        form.addView(label("Ева запускает модель в фоне и может делегировать работу специалистам. Запросы могут оплачиваться провайдеру. Публикация требует отдельного разрешения. Android может задерживать запуск.",12,0xffa9b9cd));
+        final String session=githubSession;
+        android.app.AlertDialog dialog=new android.app.AlertDialog.Builder(this).setTitle("Новая задача Улья")
+            .setView(form).setNegativeButton("Отмена",null).setPositiveButton("Создать и запустить",null).create();
+        dialog.show();
+        dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+            String text=task.getText().toString().trim();
+            if(text.isEmpty()||text.getBytes(StandardCharsets.UTF_8).length>8000){task.setError("От 1 до 8000 байт");return;}
+            long[] intervals={900000L,3600000L,21600000L,86400000L};
+            try{
+                JSONObject def=new JSONObject().put("project",project.id).put("provider",provider.id).put("model",model)
+                    .put("task",text).put("network",network.isChecked()).put("publish",publish.isChecked())
+                    .put("github_session",github.isChecked()?session:"")
+                    .put("repository",github.isChecked()?project.repository:"").put("branch",github.isChecked()?project.branch:"")
+                    .put("interval_ms",intervals[interval.getSelectedItemPosition()]);
+                Runnable save=()->{
+                    dialog.dismiss();hiveRequest("create",def,result->{
+                        getPreferences(0).edit().putBoolean("hive_wakeups",true).apply();
+                        boolean scheduled=HiveJobService.schedule(this,true);
+                        Toast.makeText(this,scheduled?"Задача создана":"Задача сохранена, Android не разрешил запуск",Toast.LENGTH_LONG).show();
+                    });
+                };
+                if(publish.isChecked()){
+                    new android.app.AlertDialog.Builder(this).setTitle("Разрешить публикацию?")
+                        .setMessage("Ева сможет без повторного запроса изменять "+project.repository+" · "+project.branch+
+                            " при каждом запуске. Изменения будут отправлены в GitHub. Остановить доступ можно в расписании.")
+                        .setNegativeButton("Отмена",null).setPositiveButton("Разрешить", (d,w)->save.run()).show();
+                }else save.run();
+            }catch(JSONException|RuntimeException e){task.setError("Не удалось создать задачу");}
+        });
+    }
+    private void hiveRequest(String action,JSONObject payload,java.util.function.Consumer<JSONObject> done){
+        new Thread(()->{
+            try{
+                JSONObject result=HiveJobService.request(this,action,payload);
+                runOnUiThread(()->{if(!isDestroyed()&&!isFinishing())done.accept(result);});
+            }catch(Exception|LinkageError e){
+                runOnUiThread(()->{if(!isDestroyed())Toast.makeText(this,"Улей недоступен: "+e.getMessage(),Toast.LENGTH_LONG).show();});
+            }
+        },"eva-hive-management").start();
+    }
+    private void showHiveSchedules(){
+        hiveRequest("list",new JSONObject(),data->{
+            JSONArray schedules=data.optJSONArray("schedules"),runs=data.optJSONArray("runs");
+            if(schedules==null||runs==null)return;
+            boolean enabled=false;
+            ArrayList<String> labels=new ArrayList<>();ArrayList<JSONObject> entries=new ArrayList<>();
+            for(int i=0;i<schedules.length();i++){
+                JSONObject row=schedules.optJSONObject(i);if(row==null)continue;
+                JSONObject def=row.optJSONObject("definition");if(def==null)continue;
+                boolean on=row.optBoolean("enabled");enabled|=on;
+                labels.add((on?"● ":"○ ")+def.optString("task")+" · "+def.optString("model"));entries.add(row);
+            }
+            getPreferences(0).edit().putBoolean("hive_wakeups",enabled).apply();
+            if(enabled)HiveJobService.schedule(this,false);else HiveJobService.cancelWakeups(this);
+            labels.add("Последние результаты ("+runs.length()+")");
+            new android.app.AlertDialog.Builder(this).setTitle("Расписание Улья")
+                .setItems(labels.toArray(new String[0]),(d,index)->{
+                    if(index==entries.size()){showHiveResults(runs);return;}
+                    JSONObject row=entries.get(index);boolean on=row.optBoolean("enabled");
+                    android.app.AlertDialog.Builder choices=new android.app.AlertDialog.Builder(this)
+                        .setTitle("Расписание").setNegativeButton("Отмена",null);
+                    String[] actions=on?new String[]{"Остановить"}:new String[]{"Включить","Удалить расписание"};
+                    choices.setItems(actions,(a,b)->{
+                        String id=row.optString("id");
+                        if(!on&&b==1){
+                            try{hiveRequest("delete",new JSONObject().put("id",id),ignored->showHiveSchedules());}
+                            catch(JSONException ignored){}
+                            return;
+                        }
+                        try{
+                            JSONObject change=new JSONObject().put("id",id).put("enabled",!on);
+                            hiveRequest("enable",change,ignored->{
+                                if(on)HiveJobService.stopSchedule(id);
+                                if(!on)HiveJobService.schedule(this,true);
+                                showHiveSchedules();
+                            });
+                        }catch(JSONException ignored){}
+                    }).show();
+                }).setNegativeButton("Закрыть",null).show();
+        });
+    }
+    private void showHiveResults(JSONArray runs){
+        ArrayList<JSONObject> entries=new ArrayList<>();ArrayList<String> labels=new ArrayList<>();
+        for(int i=0;i<runs.length();i++){
+            JSONObject row=runs.optJSONObject(i);if(row==null)continue;
+            entries.add(row);labels.add(row.optString("state")+" · "+row.optString("id"));
+        }
+        new android.app.AlertDialog.Builder(this).setTitle("Результаты Улья").setItems(labels.toArray(new String[0]),(d,i)->{
+            JSONObject outcome=entries.get(i).optJSONObject("outcome");
+            String text=outcome==null?"Результат ещё недоступен":outcome.optString("result",outcome.optString("error","Результат ещё недоступен"));
+            new android.app.AlertDialog.Builder(this).setTitle("Результат задачи").setMessage(text).setPositiveButton("Закрыть",null).show();
+        }).setNegativeButton("Назад",(d,w)->showHiveSchedules()).show();
     }
     private void addScreenHeading(LinearLayout parent,String eyebrow,String title){
         TextView overline=label(eyebrow,11,0xff64c8ff);overline.setLetterSpacing(.14f);overline.setPadding(dp(2),dp(4),0,dp(3));parent.addView(overline);
@@ -2439,7 +2564,7 @@ public final class MainActivity extends Activity {
             int cityCount=data.getInt("city_count"),agentCount=data.getInt("agent_count"),busyCount=data.getInt("busy_count");
             hiveState.setText(SettingsPresentation.cityCount(cityCount)+(data.optBoolean("dispatch_enabled")?(data.optBoolean("paused")?" · Пауза":""):""));
             agentsState.setText(agentCount==0?"":"Всего: "+agentCount+" · В работе: "+busyCount);agentsState.setVisibility(agentCount==0?View.GONE:View.VISIBLE);
-            moduleCard("Улей","Мир доступен · диспетчеризация отключена",true);
+            moduleCard("Улей",data.optBoolean("team_available")?"Команда доступна через /team":"Команда недоступна",data.optBoolean("team_available"));
             moduleCard("Память",data.optBoolean("memory_ready")?"Хранилище доступно":"Недоступна",data.optBoolean("memory_ready"));
             for(int i=0;i<cities.length();i++){
                 JSONObject city=cities.getJSONObject(i);
@@ -2453,6 +2578,7 @@ public final class MainActivity extends Activity {
                     TextView caption=label("Ева · центр Улья",14,0xffb0d7e5);
                     caption.setGravity(Gravity.CENTER);card.addView(caption);
                 }
+                if(city.optBoolean("queen_working")&&data.optBoolean("dispatch_enabled"))card.addView(label("Королева распределяет задачи",13,0xff80dfb4));
                 if(city.optBoolean("foreground_working"))card.addView(label(SettingsPresentation.foregroundHiveLabel(),13,0xff80dfb4));
                 LinearLayout metrics=new LinearLayout(this);
                 if(city.getInt("agents")>0){addHiveMetric(metrics,"Агенты",city.getInt("agents"));card.addView(metrics);}
@@ -2465,7 +2591,7 @@ public final class MainActivity extends Activity {
                 ImageView symbol=new ImageView(this);symbol.setImageDrawable(new NavIcon(2));symbol.setBackground(compactGlass());symbol.setPadding(dp(14),dp(14),dp(14),dp(14));symbol.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
                 empty.addView(symbol,new LinearLayout.LayoutParams(dp(60),dp(60)));
                 TextView emptyTitle=heading("Команда ещё не сформирована",17);emptyTitle.setGravity(Gravity.CENTER);emptyTitle.setPadding(0,dp(12),0,0);empty.addView(emptyTitle);
-                TextView hint=label(SettingsPresentation.emptyAgentsHint(data.optBoolean("dispatch_enabled")),14,0xffa9b9cd);hint.setGravity(Gravity.CENTER);hint.setPadding(0,dp(12),0,0);empty.addView(hint);agentRows.addView(empty);
+                TextView hint=label(SettingsPresentation.emptyAgentsHint(data.optBoolean("team_available")),14,0xffa9b9cd);hint.setGravity(Gravity.CENTER);hint.setPadding(0,dp(12),0,0);empty.addView(hint);agentRows.addView(empty);
             }
             for(int i=0;i<agents.length();i++){
                 JSONObject agent=agents.getJSONObject(i);boolean active=agent.optBoolean("busy");

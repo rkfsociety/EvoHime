@@ -220,6 +220,8 @@ struct AndroidToolHost<'a>{
     write_failed:bool,
     stage_revision:u64,
     detailed:bool,
+    team: Option<super::mobile_team::Context>,
+    options: ChatRequestOptions,
 }
 impl AndroidToolHost<'_>{
     fn record_metrics(&self,call:&NativeToolCall,call_number:u64,started:std::time::Instant,result:&Result<String,&'static str>){
@@ -315,6 +317,8 @@ impl PortableToolHost for AndroidToolHost<'_>{
                 }
                 result
             }else{Err("github_account_disabled")}
+        }else if call.name=="hive_delegate"{
+            match self.team.as_mut() { Some(team) => team.execute(self.root, &call.arguments, self.options, self.account, self.network).await, None => Err("team_disabled") }
         }else if call.name=="memory_recall"{
             self.private_recall.recall(&call.arguments)
         }else if super::mobile_network::is_network_tool(&call.name){
@@ -344,13 +348,19 @@ impl PortableToolHost for AndroidToolHost<'_>{
 
 pub(super) async fn complete(
     provider: &mut PortableModelSession, provider_id: &str, model: &str, mut messages: Vec<ChatMessage>,
-    options: ChatRequestOptions, root: &Path, chat:&str, turn:&str, prompt:&str, enabled: bool, network: bool, private_memory: Option<String>, account: Option<&super::mobile_github::Account>, automatic_publish: bool,budget:TaskBudget,detailed:bool,
+    options: ChatRequestOptions, root: &Path, chat:&str, turn:&str, prompt:&str, enabled: bool, network: bool, private_memory: Option<String>, account: Option<&super::mobile_github::Account>, automatic_publish: bool, team_route:evohime_model_gateway::ModelRouteConfig, journal:evohime_core::EventJournal, project:&str, budget:TaskBudget,detailed:bool,
     progress: &mut impl FnMut(&str, &str),
 ) -> Result<(ChatResult, Option<Value>), String> {
     let modules=super::linked_registry()?;
     // Authenticated turns never advertise public network tools.
     let network=network&&account.is_none();
-    let mut host=AndroidToolHost{root,chat,turn,checkpoint_prompt:String::new(),registry:enabled.then(ToolRegistry::bootstrap),ctx:context(root),network,private_recall:PrivateRecall::new(private_memory),account,proposal:None,write_failed:false,stage_revision:0,detailed};
+    let team_requested = prompt.trim_start().strip_prefix("/team ").is_some_and(|s| !s.trim().is_empty());
+    if team_requested && (!enabled || !super::modules::valid_project_id(project)) {
+        return Err("Для команды Улья нужен доступный проект и инструменты".into());
+    }
+    let team_enabled = team_requested;
+    let team = team_enabled.then(|| super::mobile_team::Context { route:team_route, provider:provider_id.to_owned(), journal, project:project.to_owned(), batches:0 });
+    let mut host=AndroidToolHost{team,options,root,chat,turn,checkpoint_prompt:String::new(),registry:enabled.then(ToolRegistry::bootstrap),ctx:context(root),network,private_recall:PrivateRecall::new(private_memory),account,proposal:None,write_failed:false,stage_revision:0,detailed};
     let resume=prompt.trim()=="/continue";
     let saved=if resume{
         Some(super::mobile_history::load_plan(root,chat)?.ok_or("Нет сохранённого незавершённого плана в этом чате.")?)
@@ -393,6 +403,11 @@ pub(super) async fn complete(
     }
     let mut specs = if enabled { specs() } else { Vec::new() };
     if enabled { specs.extend(super::mobile_evals::specs()); }
+    if team_enabled {
+        specs.push(super::mobile_team::spec());
+        messages.insert(0, ChatMessage::text(evohime_model_gateway::providers::ChatRole::System,
+            "The user explicitly enabled a specialist team with /team. When useful, delegate independent, self-contained text analysis using hive_delegate. Specialists receive their assigned text and can use authorized read-only tools. They cannot publish or delegate further. Review their results yourself, report failures accurately, and keep all writes and approvals in the parent task. Do not send secrets to specialists."));
+    }
     if network {
         specs.extend(super::mobile_network::specs());
         messages.insert(0, ChatMessage::text(evohime_model_gateway::providers::ChatRole::System,
@@ -527,4 +542,73 @@ mod tests {
             assert!(execute(&registry, &ctx, &call(u::HASH_SHA256, "{}")).await.is_err());
         });
     }
+}
+
+/// Shared read-only tool boundary for delegated and scheduled specialists.
+/// It deliberately excludes proposal, publication, device actions and memory.
+pub(super) struct ReadOnlyHost<'a> {
+    root: &'a Path,
+    account: Option<&'a super::mobile_github::Account>,
+    network: bool,
+    registry: ToolRegistry,
+    ctx: ToolContext,
+}
+
+fn specialist_github_tool(name: &str) -> bool {
+    matches!(name, "github_account_read" | "github_find_files" | "github_search_file"
+        | "github_read_file_range" | "github_inspect" | "github_actions"
+        )
+}
+
+impl<'a> ReadOnlyHost<'a> {
+    pub(super) fn new(root: &'a Path, account: Option<&'a super::mobile_github::Account>, network: bool) -> Self {
+        Self { root, account, network: network && account.is_none(),
+            registry: ToolRegistry::bootstrap(), ctx: context(root) }
+    }
+    pub(super) fn specs(&self) -> Vec<ToolSpec> {
+        let mut result = specs();
+        result.extend(super::mobile_evals::specs());
+        if self.account.is_some() {
+            result.extend(super::mobile_github::specs().into_iter()
+                .filter(|spec| specialist_github_tool(&spec.function.name)));
+        } else if self.network {
+            result.extend(super::mobile_network::specs());
+        }
+        result
+    }
+}
+impl PortableToolHost for ReadOnlyHost<'_> {
+    fn repeatable_read(&self, name: &str) -> bool {
+        specialist_github_tool(name) || super::mobile_network::is_network_tool(name)
+    }
+    async fn execute(&mut self, call: &NativeToolCall, _: u64) -> Result<String, &'static str> {
+        if specialist_github_tool(&call.name) {
+            let account = self.account.ok_or("github_account_disabled")?;
+            if call.arguments.len() > 16384 { return Err("tool_input_too_large"); }
+            let mut input: Value = serde_json::from_str(&call.arguments).map_err(|_| "tool_invalid_json")?;
+            let fields = input.as_object_mut().ok_or("tool_invalid_json")?;
+            if fields.get("repository").is_some_and(|v| v.as_str() != Some(account.repository.as_str()))
+                || fields.get("branch").is_some_and(|v| v.as_str() != Some(account.branch.as_str())) {
+                return Err("github_scope_mismatch");
+            }
+            fields.insert("repository".into(), json!(account.repository));
+            if !matches!(call.name.as_str(), "github_inspect") {
+                fields.insert("branch".into(), json!(account.branch));
+            }
+            let scoped = NativeToolCall { id:call.id.clone(), name:call.name.clone(), arguments:input.to_string() };
+            let mut no_proposal = None;
+            return super::mobile_github::execute(account, &scoped, &mut no_proposal).await;
+        }
+        if super::mobile_network::is_network_tool(&call.name) {
+            if !self.network { return Err("network_disabled"); }
+            return super::mobile_network::execute(call).await;
+        }
+        if super::mobile_evals::is_tool(&call.name) {
+            return super::mobile_evals::execute(call).await;
+        }
+        if allowed(&call.name) { return execute(&self.registry, &self.ctx, call).await; }
+        diagnostic(self.root, "specialist_tool_denied", 0);
+        Err("tool_not_allowed")
+    }
+    fn diagnostic(&self, event: &'static str, number: u64) { diagnostic(self.root, event, number); }
 }

@@ -37,8 +37,8 @@ public class SettingsPresentationTest {
         assertEquals("Ева временно недоступна",SettingsPresentation.coreUserIssue(-1));
     }
     @Test public void emptyAgentsDoesNotMisrepresentDispatch(){
-        assertEquals("Сейчас в локальном Улье нет агентов.",SettingsPresentation.emptyAgentsHint(true));
-        assertEquals("Автономная работа на Android пока недоступна.",SettingsPresentation.emptyAgentsHint(false));
+        assertEquals("Начните сообщение с /team, чтобы подключить специалистов.",SettingsPresentation.emptyAgentsHint(true));
+        assertEquals("Команда временно недоступна.",SettingsPresentation.emptyAgentsHint(false));
     }
     @Test public void tilesRespectScreenWidthAndLargeText(){
         assertEquals(1,SettingsPresentation.moduleColumns(320,1f));

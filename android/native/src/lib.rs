@@ -4,6 +4,8 @@ use jni::{objects::{JClass, JObject, JString, JValue}, sys::jstring, JNIEnv};
 use std::path::{Path, PathBuf};
 mod modules;
 mod mobile_tools;
+mod mobile_team;
+mod mobile_background;
 mod mobile_trace;
 mod mobile_evals;
 mod mobile_network;
@@ -56,6 +58,7 @@ struct Worker {
     root: PathBuf,
     stop: tokio::sync::oneshot::Sender<()>,
     requests: tokio::sync::mpsc::Sender<modules::Request>,
+    teams: tokio::sync::mpsc::UnboundedSender<mobile_team::Command>,
     thread: std::thread::JoinHandle<()>,
 }
 static WORKER: Mutex<Option<Worker>> = Mutex::new(None);
@@ -80,6 +83,7 @@ fn probe(root: &Path) -> Result<String, Box<dyn std::error::Error>> {
     let hive_path = root.join("hive.db");
     let (stop, mut shutdown) = tokio::sync::oneshot::channel();
     let (requests, mut commands) = tokio::sync::mpsc::channel::<modules::Request>(16);
+    let (teams, mut team_commands) = tokio::sync::mpsc::unbounded_channel::<mobile_team::Command>();
     let registry=linked_registry()?;
     let (ready, result) = std::sync::mpsc::sync_channel(1);
     let thread = std::thread::Builder::new().stack_size(8 * 1024 * 1024).spawn(move || {
@@ -96,25 +100,38 @@ fn probe(root: &Path) -> Result<String, Box<dyn std::error::Error>> {
                 journal.recover_retained_children().await.map_err(|e| e.to_string())?;
                 journal.recover_analysis_kernels().await.map_err(|e| e.to_string())?;
                 journal.recover_durable_background_execution(evohime_core::task_memory::now_millis() as i64).await.map_err(|e| e.to_string())?;
+                evohime_core::portable_background::recover(&journal).await?;
                 let retention = evohime_core::spawn_model_provenance_retention(journal.clone());
                 let ambient = evohime_core::spawn_ambient_retention(journal.clone());
                 let mut hive = HoneycombEngine::open_logical_world(HiveDatabase::open(&hive_path).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+                hive.set_active_mode(false, false, false).map_err(|e| e.to_string())?;
                 let world = hive.world();
                 let agents: usize = world.cities.iter().flat_map(|city| &city.sectors).map(|sector| sector.agents.len()).sum();
-                let report = format!("Rust / SQLite: OK\nSchema: {version}\nCore {}: running\nHive: storage ready (schema {HIVE_DB_SCHEMA_VERSION})\nHive city agents: {agents}\nHive dispatch: disabled", CoreVersion::current());
+                let report = format!("Rust / SQLite: OK\nSchema: {version}\nCore {}: running\nHive: storage ready (schema {HIVE_DB_SCHEMA_VERSION})\nHive city agents: {agents}\nHive dispatch: on demand", CoreVersion::current());
                 *REPORT.lock().map_err(|_| "Report lock poisoned")? = Some(report.clone());
                 let _ = ready.send(Ok(report));
+                let mut team_owner = mobile_team::Owner::default();
                 loop {
                     tokio::select! {
                         biased;
                         _ = &mut shutdown => break,
+                        command = team_commands.recv() => {
+                            if let Some(command) = command { team_owner.handle(&mut hive, command); }
+                        }
                         request = commands.recv() => {
                             let Some(request) = request else { break; };
+                            if let modules::Action::SyncProjects(ref projects) = request.action {
+                                if !team_owner.allows_projects(projects) {
+                                    let _ = request.reply.send(Err("Проект занят командой Улья".into()));
+                                    continue;
+                                }
+                            }
                             let result = modules::handle(&journal, &mut hive, &registry, request.action).await;
                             let _ = request.reply.send(result);
                         }
                     }
                 }
+                let _ = hive.set_active_mode(false, false, false);
                 drop((retention, ambient, journal, hive));
                 if let Ok(mut report) = REPORT.lock() { *report = None; }
                 Ok(())
@@ -123,7 +140,7 @@ fn probe(root: &Path) -> Result<String, Box<dyn std::error::Error>> {
         if let Err(error) = run() { let _ = ready.send(Err(error)); }
     })?;
     match result.recv() {
-        Ok(Ok(report)) => { *worker = Some(Worker { root: root.to_path_buf(), stop, requests, thread }); Ok(report) }
+        Ok(Ok(report)) => { *worker = Some(Worker { root: root.to_path_buf(), stop, requests, teams, thread }); Ok(report) }
         Ok(Err(error)) => { let _ = thread.join(); Err(error.into()) }
         Err(error) => { let _ = thread.join(); Err(error.into()) }
     }
@@ -159,6 +176,12 @@ fn stop_worker() -> Result<(), String> {
         active.thread.join().map_err(|_| "Core thread failed")?;
     }
     Ok(())
+}
+
+fn team_sender(root: &Path) -> Result<tokio::sync::mpsc::UnboundedSender<mobile_team::Command>, String> {
+    let worker = WORKER.lock().map_err(|_| "Ядро недоступно")?;
+    let active = worker.as_ref().filter(|w| w.root == root && !w.thread.is_finished()).ok_or("Ядро недоступно")?;
+    Ok(active.teams.clone())
 }
 
 fn module_request(root: &Path, action: modules::Action) -> Result<String, String> {
@@ -591,6 +614,7 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_chat(
         runtime.block_on(async {
             let route=android_provider_route(&provider_id,key,model.clone()).await?;
             let journal = EventJournal::open(Path::new(&root).join("evohime.db")).map_err(|_| "Хранилище недоступно")?;
+            let team_route = route.clone();
             let mut provider=evohime_core::portable_model_session::PortableModelSession::new(
                 &provider_id,route,journal.clone(),turn.clone(),chat_id.clone(),
             ).map_err(|_|"Provider configuration error")?;
@@ -683,7 +707,7 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_chat(
                 use futures_util::future::{select,Either};
                 let work = tokio::time::timeout(
                 std::time::Duration::from_secs(timeout_seconds),
-                mobile_tools::complete(&mut provider, &provider_id, &model, messages, options, Path::new(&root), &chat_id, &turn, &prompt, use_tools != jni::sys::JNI_FALSE, network, private_memory, account.as_ref(), automatic_publish!=jni::sys::JNI_FALSE, budget, detailed, &mut report),
+                mobile_tools::complete(&mut provider, &provider_id, &model, messages, options, Path::new(&root), &chat_id, &turn, &prompt, use_tools != jni::sys::JNI_FALSE, network, private_memory, account.as_ref(), automatic_publish!=jni::sys::JNI_FALSE, team_route, journal.clone(), &project_id, budget, detailed, &mut report),
                 );
                 futures_util::pin_mut!(work);
                 let outcome=match select(cancel,work).await{

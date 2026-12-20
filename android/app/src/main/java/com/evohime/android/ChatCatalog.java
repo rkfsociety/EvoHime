@@ -88,6 +88,7 @@ final class ChatCatalog {
     void selectProject(String id){if(find(projects,id)==null)return;projectId=id;chatId=chooseActiveId(chats,id,chatId);persist();}
     void selectChat(String id){Item item=find(chats,id);if(item!=null&&!item.archived&&item.project.equals(projectId)){chatId=id;persist();}}
     Item activeProject(){return find(projects,projectId);}
+    Item project(String id){return find(projects,id);}
     void addProject(String name){addProject(name,"","",0);}
     void addProject(String name,String repository,String branch,long accountId){
         String id=UUID.randomUUID().toString();projects.add(new Item(id,name,"",false,repository,branch,accountId));projectId=id;addChat(id);

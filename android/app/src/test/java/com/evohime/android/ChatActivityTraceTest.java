@@ -4,6 +4,10 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class ChatActivityTraceTest {
+    @Test public void teamDelegationHasReadableActivityLabel(){
+        assertEquals("Делегирование агентам Улья",ChatActivityTrace.toolLabel("hive_delegate"));
+    }
+
     @Test public void responseAndPreparedPlanAreNotTaskCompletion(){
         ChatActivityTrace trace=new ChatActivityTrace();trace.finish(true);
         assertEquals("Ответ получен",trace.current());

@@ -39,8 +39,8 @@ final class SettingsPresentation {
     static String coreUserIssue(int state){
         return state==1?"":"Ева временно недоступна";
     }
-    static String emptyAgentsHint(boolean dispatchEnabled){
-        return dispatchEnabled?"Сейчас в локальном Улье нет агентов.":"Автономная работа на Android пока недоступна.";
+    static String emptyAgentsHint(boolean teamAvailable){
+        return teamAvailable?"Начните сообщение с /team, чтобы подключить специалистов.":"Команда временно недоступна.";
     }
     static int moduleColumns(int screenWidthDp,float fontScale){
         return screenWidthDp>=360&&fontScale<=1.15f?2:1;
