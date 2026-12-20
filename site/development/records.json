@@ -1,5 +1,5 @@
 {
-  "updated": "2026-12-20",
+  "updated": "2026-12-21",
   "items": [
     {
       "id": "autonomy-audit-2026-12-20",
@@ -238,6 +238,20 @@
         "en": "Plan for Android, LAN, USB and Bluetooth connectivity. The plan index reports implementation has not started."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/plans/210-0-android-device-hub.md"
+    },
+    {
+      "id": "211",
+      "kind": "roadmap",
+      "status": "planned",
+      "title": {
+        "ru": "EvoHime Local Intelligence",
+        "en": "EvoHime Local Intelligence"
+      },
+      "summary": {
+        "ru": "14 этапов для автономной работы Android и Windows, общего доступа агентов к моделям и передачи сложных задач в облако. Реализация не начата.",
+        "en": "14 stages for offline Android and Windows use, shared models for Hive agents and cloud handoff for complex tasks. Implementation has not started."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/plans/211-0-evohime-local-intelligence.md"
     },
     {
       "id": "audit-2026-12-20",
