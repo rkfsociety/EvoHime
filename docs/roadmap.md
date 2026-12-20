@@ -18,6 +18,9 @@ EvoHime — один локальный Windows-клиент Ева, распр�
 
 ## Направления
 
+Проверки автономного выполнения на ПК и Android и их ограничения описаны в
+[аудите Евы](audit-eva-self-work.md).
+
 ### 1. Reliability и security hardening
 - улучшать отображение approval, recovery и bounded rollback evidence;
 - развивать credential, backup/restore и diagnostic UX внутри текущих границ;

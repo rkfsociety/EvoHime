@@ -21,6 +21,10 @@ pub const TIMEOUT: Duration = Duration::from_secs(15);
 pub const CREATE_TIMEOUT: Duration = Duration::from_secs(15);
 /// Default criterion statement used when `goal_create` omits `success_criteria`.
 pub const DEFAULT_CRITERION_STATEMENT: &str = "Цель полностью выполнена и проверена.";
+/// Maximum number of criteria accepted by the goal tool.
+pub const MAX_SUCCESS_CRITERIA: usize = 64;
+/// Maximum length of an objective or criterion in Unicode scalar values.
+pub const MAX_GOAL_TEXT_CHARS: usize = 4096;
 
 /// Validated input for `goal_create`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -71,7 +75,7 @@ pub async fn execute_create(_ctx: &ToolContext, _input: Value) -> Result<ToolRes
 /// # Errors
 ///
 /// Returns [`ToolError::InvalidInput`] when `objective` is missing or blank,
-/// when `success_criteria` is not an array of non-empty strings (or exceeds 16 items),
+/// when `success_criteria` is not an array of non-empty strings (or exceeds the limit),
 /// or when `continuation_budget` is outside `1..=50`.
 pub fn parse_create_input(input: &Value) -> Result<GoalCreateInput, ToolError> {
     let objective = input
@@ -84,14 +88,22 @@ pub fn parse_create_input(input: &Value) -> Result<GoalCreateInput, ToolError> {
             tool: CREATE_NAME.to_string(),
             message: "objective is required".into(),
         })?;
+    if objective.chars().count() > MAX_GOAL_TEXT_CHARS {
+        return Err(ToolError::InvalidInput {
+            tool: CREATE_NAME.into(),
+            message: format!("objective must contain at most {MAX_GOAL_TEXT_CHARS} characters"),
+        });
+    }
 
     let mut success_criteria = match input.get("success_criteria") {
         None | Some(Value::Null) => Vec::new(),
         Some(Value::Array(items)) => {
-            if items.len() > 16 {
+            if items.len() > MAX_SUCCESS_CRITERIA {
                 return Err(ToolError::InvalidInput {
                     tool: CREATE_NAME.to_string(),
-                    message: "success_criteria must contain at most 16 items".into(),
+                    message: format!(
+                        "success_criteria must contain at most {MAX_SUCCESS_CRITERIA} items"
+                    ),
                 });
             }
             let mut parsed = Vec::with_capacity(items.len());
@@ -104,6 +116,14 @@ pub fn parse_create_input(input: &Value) -> Result<GoalCreateInput, ToolError> {
                         tool: CREATE_NAME.to_string(),
                         message: "each success_criteria entry must be a non-empty string".into(),
                     })?;
+                if text.chars().count() > MAX_GOAL_TEXT_CHARS {
+                    return Err(ToolError::InvalidInput {
+                        tool: CREATE_NAME.into(),
+                        message: format!(
+                            "each criterion must contain at most {MAX_GOAL_TEXT_CHARS} characters"
+                        ),
+                    });
+                }
                 parsed.push(text.to_owned());
             }
             parsed
@@ -318,6 +338,27 @@ mod tests {
         assert!(parse_create_input(&json!({
             "objective": "Ship",
             "continuation_budget": 99
+        }))
+        .is_err());
+    }
+
+    #[test]
+    fn create_criteria_limit_matches_advertised_schema() {
+        let criteria = vec!["Verify result"; MAX_SUCCESS_CRITERIA];
+        assert!(parse_create_input(&json!({
+            "objective": "Verify delivery",
+            "success_criteria": criteria
+        }))
+        .is_ok());
+        let too_many = vec!["Verify result"; MAX_SUCCESS_CRITERIA + 1];
+        assert!(parse_create_input(&json!({
+            "objective": "Verify delivery",
+            "success_criteria": too_many
+        }))
+        .is_err());
+        assert!(parse_create_input(&json!({
+            "objective": "Verify delivery",
+            "success_criteria": ["я".repeat(MAX_GOAL_TEXT_CHARS + 1)]
         }))
         .is_err());
     }

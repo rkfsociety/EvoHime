@@ -1029,6 +1029,21 @@ fn worker_history(history: &[ChatMessage], name: &str) -> Vec<ChatMessage> {
         .collect()
 }
 
+fn required_worker_history<E: std::fmt::Display>(
+    history: Result<Vec<ChatMessage>, E>,
+    name: &str,
+    session_id: &str,
+) -> Result<Vec<ChatMessage>, ToolError> {
+    history
+        .map(|history| worker_history(&history, name))
+        .map_err(|error| {
+            tracing::warn!(error = %error, agent_session_id = session_id, "Hive agent history could not be loaded");
+            ToolError::Execution(
+                "hive_child_history_unavailable: cannot safely continue the existing agent session; retry after journal access is restored".into(),
+            )
+        })
+}
+
 /// Scoped to one Queen run. Only successful tool outcomes supply evidence.
 #[derive(Debug, Default)]
 pub(super) struct HiveDelivery {
@@ -1332,17 +1347,11 @@ impl ToolAgent {
             }),
         );
         let agent_history = match self.journal.as_ref() {
-            Some(journal) => match journal.hive_agent_history(&agent_session_id).await {
-                Ok(history) => worker_history(&history, &display_name),
-                Err(error) => {
-                    tracing::warn!(
-                        error = %error,
-                        agent_session_id = %agent_session_id,
-                        "Hive agent history could not be loaded; starting with an empty session"
-                    );
-                    Vec::new()
-                }
-            },
+            Some(journal) => required_worker_history(
+                journal.hive_agent_history(&agent_session_id).await,
+                &display_name,
+                &agent_session_id,
+            )?,
             None => Vec::new(),
         };
         let child_started_at = std::time::Instant::now();
@@ -2218,6 +2227,18 @@ mod tests {
         assert!(selected[1].content.starts_with('A'));
         assert!(selected[3].content.len() < 4000);
         assert!(worker_history(&history, "C").is_empty());
+    }
+
+    #[test]
+    fn unavailable_worker_history_does_not_start_a_fresh_session() {
+        let result = required_worker_history(Err("journal unavailable"), "A", "session");
+        assert!(
+            matches!(result, Err(ToolError::Execution(message)) if message.contains("hive_child_history_unavailable"))
+        );
+        assert!(
+            required_worker_history(Ok::<_, &str>(Vec::new()), "A", "session")
+                .is_ok_and(|history| history.is_empty())
+        );
     }
 
     #[test]

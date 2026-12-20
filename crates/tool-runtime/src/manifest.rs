@@ -365,11 +365,21 @@ pub fn builtin_input_schema(tool_id: &str) -> Value {
         ),
         "goal_create" => object(
             serde_json::json!({
-                "objective": string("Clear, measurable goal objective"),
+                "objective": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": crate::tools::goal::MAX_GOAL_TEXT_CHARS,
+                    "description": "Clear, measurable goal objective"
+                },
                 "success_criteria": {
                     "type": "array",
-                    "maxItems": 16,
-                    "items": string("Group related requirements by section. Include checks and report fields.")
+                    "maxItems": crate::tools::goal::MAX_SUCCESS_CRITERIA,
+                    "items": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": crate::tools::goal::MAX_GOAL_TEXT_CHARS,
+                        "description": "Group related requirements by section. Include checks and report fields."
+                    }
                 },
                 "continuation_budget": {"type":"integer","minimum":1,"maximum":50}
             }),
@@ -1497,7 +1507,10 @@ mod tests {
     fn goal_creation_advertises_the_executor_budget_limits() {
         let schema = builtin_input_schema("goal_create");
         let criteria = &schema["properties"]["success_criteria"];
-        assert_eq!(criteria["maxItems"], 16);
+        assert_eq!(
+            criteria["maxItems"],
+            crate::tools::goal::MAX_SUCCESS_CRITERIA
+        );
         let budget = &schema["properties"]["continuation_budget"];
         assert_eq!(budget["minimum"], 1);
         assert_eq!(budget["maximum"], 50);

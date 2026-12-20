@@ -135,4 +135,6 @@ pub use tools::{patch, search, shell, write};
 pub use tools::browser_session::RETIRED_NAMES as RETIRED_TOOL_IDS;
 
 /// Classifies direct publication calls for Core authorization checks.
-pub use project_validation_policy::is_publication_call;
+pub use project_validation_policy::{
+    is_git_push_call, is_publication_call, is_release_publication_call,
+};

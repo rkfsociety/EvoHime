@@ -140,7 +140,7 @@ fn publication_policy_denial(root: &Path, name: &str, input: &Value) -> Option<R
     if !forbidden {
         return None;
     }
-    (!matches!(name, "git_push" | "eva_workspace_git_push") && is_publication_call(name, input))
+    (is_publication_call_with_push(name, input, false))
         .then(|| {
             publication_denial(
                 "project_rule_denied: AGENTS.md explicitly prohibits publication; this command publishes a release or package".into(),
@@ -151,8 +151,84 @@ fn publication_policy_denial(root: &Path, name: &str, input: &Value) -> Option<R
 /// Identifies direct release and package publication calls in shell tools.
 /// Script contents and arbitrary indirect commands cannot be classified here.
 pub fn is_publication_call(name: &str, input: &Value) -> bool {
+    is_publication_call_with_push(name, input, true)
+}
+
+/// Detects release and package publication independently of Git pushes.
+pub fn is_release_publication_call(name: &str, input: &Value) -> bool {
+    is_publication_call_with_push(name, input, false)
+}
+
+/// Detects direct Git pushes across the registered tool interfaces.
+pub fn is_git_push_call(name: &str, input: &Value) -> bool {
     if matches!(name, "git_push" | "eva_workspace_git_push") {
         return true;
+    }
+    any_shell_command(name, input, is_git_push_words)
+}
+
+fn is_git_push_words(words: &[&str]) -> bool {
+    let Some(program) = words.first() else {
+        return false;
+    };
+    let program = program.rsplit(['/', '\\']).next().unwrap_or(program);
+    if !program.eq_ignore_ascii_case("git") && !program.eq_ignore_ascii_case("git.exe") {
+        return false;
+    }
+    let mut args = words.iter().skip(1);
+    while let Some(arg) = args.next() {
+        match *arg {
+            "-C" | "-c" | "--git-dir" | "--work-tree" | "--namespace" => {
+                if args.next().is_none() {
+                    return false;
+                }
+            }
+            flag if flag.starts_with("--git-dir=")
+                || flag.starts_with("--work-tree=")
+                || flag.starts_with("--namespace=") => {}
+            command => return command.eq_ignore_ascii_case("push"),
+        }
+    }
+    false
+}
+
+fn any_shell_command(name: &str, input: &Value, matches: impl Fn(&[&str]) -> bool) -> bool {
+    if !matches!(name, "shell" | "bash" | "eva_workspace_run_command") {
+        return false;
+    }
+    if name == "bash" && input.get("program").is_some() {
+        let Some(program) = input.get("program").and_then(Value::as_str) else {
+            return false;
+        };
+        let mut words = vec![program];
+        words.extend(
+            input
+                .get("args")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str),
+        );
+        return matches(&words);
+    }
+    let Some(command) = input.get("command").and_then(Value::as_str) else {
+        return false;
+    };
+    shell_command::parse_command_line(command)
+        .iter()
+        .any(|command| {
+            let words: Vec<_> = command
+                .words
+                .iter()
+                .map(|word| word.text.as_str())
+                .collect();
+            matches(&words)
+        })
+}
+
+fn is_publication_call_with_push(name: &str, input: &Value, include_push: bool) -> bool {
+    if matches!(name, "git_push" | "eva_workspace_git_push") {
+        return include_push;
     }
     if !matches!(name, "shell" | "bash" | "eva_workspace_run_command") {
         return false;
@@ -170,7 +246,7 @@ pub fn is_publication_call(name: &str, input: &Value) -> bool {
                 .flatten()
                 .filter_map(Value::as_str),
         );
-        return is_release_publication(&words);
+        return is_release_publication(&words, include_push);
     }
     let Some(command) = input.get("command").and_then(Value::as_str) else {
         return false;
@@ -183,11 +259,14 @@ pub fn is_publication_call(name: &str, input: &Value) -> bool {
             };
             let mut words = vec![program.as_str()];
             words.extend(args.iter().map(String::as_str));
-            is_release_publication(&words)
+            is_release_publication(&words, include_push)
         })
 }
 
-fn is_release_publication(command: &[&str]) -> bool {
+fn is_release_publication(command: &[&str], include_push: bool) -> bool {
+    if is_git_push_words(command) {
+        return include_push;
+    }
     let words: Vec<_> = command
         .iter()
         .map(|word| word.to_ascii_lowercase())
@@ -535,6 +614,22 @@ mod tests {
 
     #[test]
     fn publication_classifier_covers_typed_and_shell_calls() {
+        assert!(is_release_publication_call(
+            "shell",
+            &serde_json::json!({"command":"git push origin main && npm publish"})
+        ));
+        assert!(!is_release_publication_call(
+            "shell",
+            &serde_json::json!({"command":"git push origin main"})
+        ));
+        assert!(is_publication_call(
+            "shell",
+            &serde_json::json!({"command":"git status && git push origin main"})
+        ));
+        assert!(is_publication_call(
+            "bash",
+            &serde_json::json!({"program":"git","args":["push","origin","main"]})
+        ));
         assert!(is_publication_call("git_push", &serde_json::json!({})));
         assert!(is_publication_call(
             "eva_workspace_git_push",

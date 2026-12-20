@@ -385,6 +385,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn goal_tool_and_storage_accept_the_same_criteria_count() {
+        assert_eq!(
+            evohime_tool_runtime::goal::MAX_SUCCESS_CRITERIA,
+            GOAL_MAX_CRITERIA
+        );
+    }
+
+    #[test]
     fn workspace_scope_is_stable_without_exposing_the_path() {
         let first = workspace_id_from_path(r"C:\Repo\EvoHime");
         assert_eq!(first, workspace_id_from_path("c:/repo/evohime"));

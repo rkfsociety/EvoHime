@@ -860,53 +860,7 @@ fn publication_evidence(value: &serde_json::Value, sha: &str) -> (bool, bool) {
 }
 
 fn tool_call_is_git_push(tool_name: &str, input: &serde_json::Value) -> bool {
-    if matches!(tool_name, "git_push" | "eva_workspace_git_push") {
-        return true;
-    }
-    // The platform shell accepts a whole PowerShell or POSIX line, so `git`
-    // and `push` may be split by a line break or padded with spaces.
-    if tool_name == TOOL_SHELL {
-        let command = input
-            .get("command")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or_default()
-            .to_ascii_lowercase();
-        let normalized = command.split_whitespace().collect::<Vec<_>>().join(" ");
-        return normalized.contains("git push") || normalized.contains("git.exe push");
-    }
-    if tool_name != TOOL_BASH {
-        return false;
-    }
-    let program = input
-        .get("program")
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or_default()
-        .rsplit(['/', '\\'])
-        .next()
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    let args = input
-        .get("args")
-        .and_then(serde_json::Value::as_array)
-        .map(|args| {
-            args.iter()
-                .filter_map(serde_json::Value::as_str)
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
-    if matches!(program.as_str(), "git" | "git.exe")
-        && args
-            .first()
-            .is_some_and(|arg| arg.eq_ignore_ascii_case("push"))
-    {
-        return true;
-    }
-    let command = input
-        .get("command")
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    command.contains("git push") || command.contains("git.exe push")
+    evohime_tool_runtime::is_git_push_call(tool_name, input)
 }
 
 fn advance_tool_recovery_cooldowns(
@@ -1259,13 +1213,16 @@ fn goal_checklist_sections(request: &str) -> Option<Vec<String>> {
         {
             continue;
         }
-        if block.len() > 1_200 || sections.len() == 16 {
+        if block.len() > 1_200 || sections.len() == evohime_tool_runtime::goal::MAX_SUCCESS_CRITERIA
+        {
             return None;
         }
         sections.push(block.to_owned());
     }
     (sections.len() >= 2).then_some(sections)
 }
+
+const MAX_GOAL_REVIEW_REQUEST_BYTES: usize = 128 * 1024;
 
 fn goal_criteria_review_messages(
     user_request: &str,
@@ -1282,11 +1239,9 @@ fn goal_criteria_review_messages(
         ChatMessage::text(
             ChatRole::User,
             serde_json::json!({
-                "original_request": bounded_tool_output(user_request, 24 * 1024),
-                "objective": bounded_tool_output(objective, 2_000),
-                "success_criteria": criteria.iter().map(|criterion| {
-                    bounded_tool_output(criterion, 1_200)
-                }).collect::<Vec<_>>(),
+                "original_request": user_request,
+                "objective": objective,
+                "success_criteria": criteria,
             })
             .to_string(),
         ),
@@ -5080,14 +5035,14 @@ impl ToolAgent {
                             push_workspace,
                             explicit_user_push_request,
                         ));
-                let publication_blocked = !git_push_attempt
-                    && evohime_tool_runtime::is_publication_call(&call.name, &input)
-                    && (!prompt_explicitly_requests_publication(&user_prompt)
-                        || prompt_explicitly_forbids_publication(&user_prompt)
-                        || crate::project_instruction_stack::project_publication_denied(
-                            push_workspace,
-                            prompt_explicitly_requests_publication(&user_prompt),
-                        ));
+                let publication_blocked =
+                    evohime_tool_runtime::is_release_publication_call(&call.name, &input)
+                        && (!prompt_explicitly_requests_publication(&user_prompt)
+                            || prompt_explicitly_forbids_publication(&user_prompt)
+                            || crate::project_instruction_stack::project_publication_denied(
+                                push_workspace,
+                                prompt_explicitly_requests_publication(&user_prompt),
+                            ));
                 let auto_git_push_due = automatic_git_push_enabled
                     && hive_auto_push_due(
                         hive_git_push_policy,
@@ -5898,6 +5853,12 @@ impl ToolAgent {
                             })?;
                             let mut parsed =
                                 evohime_tool_runtime::goal::parse_create_input(&input)?;
+                            if user_prompt.len() > MAX_GOAL_REVIEW_REQUEST_BYTES {
+                                return Err(evohime_tool_runtime::ToolError::InvalidInput {
+                                    tool: "goal_create".into(),
+                                    message: "Original request exceeds the goal review limit; split the request into independently verifiable goals without omitting requirements".into(),
+                                });
+                            }
                             let review_contract = delivery_review_contract().map_err(|error| {
                                 evohime_tool_runtime::ToolError::Execution(error)
                             })?;
@@ -5965,7 +5926,8 @@ impl ToolAgent {
                                 return Err(evohime_tool_runtime::ToolError::InvalidInput {
                                     tool: "goal_create".into(),
                                     message: format!(
-                                        "success_criteria do not cover the original request: {message}. Retry goal_create with at most 16 criteria. Group related items by section, retaining every requirement and report field."
+                                        "success_criteria do not cover the original request: {message}. Retry goal_create with at most {} criteria. Group related items by section, retaining every requirement and report field.",
+                                        evohime_tool_runtime::goal::MAX_SUCCESS_CRITERIA
                                     ),
                                 });
                             }
@@ -8170,6 +8132,18 @@ mod tests {
     #[test]
     fn git_push_policy_detects_direct_shell_bypasses() {
         assert!(tool_call_is_git_push(
+            "eva_workspace_run_command",
+            &serde_json::json!({"command": "git -C repo push origin main"})
+        ));
+        assert!(tool_call_is_git_push(
+            "bash",
+            &serde_json::json!({"program": "git.exe", "args": ["-C", "repo", "push"]})
+        ));
+        assert!(!tool_call_is_git_push(
+            "shell",
+            &serde_json::json!({"command": "echo 'git push origin main'"})
+        ));
+        assert!(tool_call_is_git_push(
             "bash",
             &serde_json::json!({"program": "git.exe", "args": ["push", "origin"]})
         ));
@@ -9159,7 +9133,11 @@ mod tests {
         let sections = super::goal_checklist_sections(request).expect("two sections");
         assert_eq!(sections, ["Audit\n- a\n- b", "Report\n- tests"]);
         assert!(super::goal_checklist_sections("one\n- a").is_none());
-        assert!(super::goal_checklist_sections(&"A\n- a\n\n".repeat(17)).is_none());
+        assert!(super::goal_checklist_sections(&"A\n- a\n\n".repeat(17)).is_some());
+        assert!(super::goal_checklist_sections(
+            &"A\n- a\n\n".repeat(evohime_tool_runtime::goal::MAX_SUCCESS_CRITERIA + 1)
+        )
+        .is_none());
         let long = format!("A\n- a\n\nB\n- {}", "x".repeat(1_200));
         assert!(super::goal_checklist_sections(&long).is_none());
     }
@@ -9174,6 +9152,13 @@ mod tests {
         assert!(messages[0].content.contains("число/состав пунктов"));
         assert!(messages[1].content.contains("top ten improvements"));
         assert!(messages[1].content.contains("Check all tools"));
+        let long_criterion = format!("{} final requirement", "проверка ".repeat(250));
+        let messages = goal_criteria_review_messages(
+            "Request",
+            "Objective",
+            std::slice::from_ref(&long_criterion),
+        );
+        assert!(messages[1].content.contains("final requirement"));
     }
 
     #[test]
