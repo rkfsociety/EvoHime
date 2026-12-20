@@ -76,6 +76,15 @@ pub struct TaskCheckpointRuntime {
     journal: crate::EventJournal,
 }
 
+#[derive(Default)]
+struct CheckpointCaptureDetails<'a> {
+    kernel: Option<(
+        &'a crate::analysis_kernel::AnalysisKernelSessionV1,
+        &'a [crate::analysis_kernel::KernelObjectRefV1],
+    )>,
+    objective: Option<&'a str>,
+}
+
 impl TaskCheckpointRuntime {
     pub fn new(journal: crate::EventJournal) -> Self {
         Self { journal }
@@ -92,8 +101,15 @@ impl TaskCheckpointRuntime {
         reason: CheckpointCaptureReason,
         ledger: Option<&ContextLedgerEntry>,
     ) -> Result<TaskCheckpointV1, evohime_local_storage::StorageError> {
-        self.capture_inner(task_id, workspace_root, status, reason, ledger, None, None)
-            .await
+        self.capture_inner(
+            task_id,
+            workspace_root,
+            status,
+            reason,
+            ledger,
+            CheckpointCaptureDetails::default(),
+        )
+        .await
     }
 
     /// Captures the original task objective when a run starts.
@@ -109,8 +125,10 @@ impl TaskCheckpointRuntime {
             CheckpointStatus::InProgress,
             CheckpointCaptureReason::RunStarted,
             None,
-            None,
-            Some(objective),
+            CheckpointCaptureDetails {
+                objective: Some(objective),
+                ..Default::default()
+            },
         )
         .await
     }
@@ -128,8 +146,10 @@ impl TaskCheckpointRuntime {
             input.status,
             input.reason,
             input.ledger,
-            Some((input.session, input.objects)),
-            None,
+            CheckpointCaptureDetails {
+                kernel: Some((input.session, input.objects)),
+                ..Default::default()
+            },
         )
         .await
     }
@@ -141,11 +161,7 @@ impl TaskCheckpointRuntime {
         status: CheckpointStatus,
         reason: CheckpointCaptureReason,
         ledger: Option<&ContextLedgerEntry>,
-        kernel: Option<(
-            &crate::analysis_kernel::AnalysisKernelSessionV1,
-            &[crate::analysis_kernel::KernelObjectRefV1],
-        )>,
-        objective: Option<&str>,
+        details: CheckpointCaptureDetails<'_>,
     ) -> Result<TaskCheckpointV1, evohime_local_storage::StorageError> {
         let workspace_id = crate::task_memory::workspace_scope_id(workspace_root);
         let checkpoint = {
@@ -170,7 +186,8 @@ impl TaskCheckpointRuntime {
             // Preserve the original objective across compaction and later captures.
             // The checkpoint contract rejects sensitive text. Keep the safe
             // placeholder if the supplied objective cannot be stored.
-            let candidate = objective
+            let candidate = details
+                .objective
                 .map(|text| text.trim().chars().take(4_096).collect::<String>())
                 .filter(|text| !text.is_empty())
                 .or_else(|| {
@@ -187,7 +204,7 @@ impl TaskCheckpointRuntime {
                     Err(error) => return Err(error.into()),
                 };
             }
-            match kernel {
+            match details.kernel {
                 Some((session, objects)) => {
                     crate::analysis_kernel::attach_checkpoint_refs(checkpoint, session, objects)
                         .map_err(evohime_local_storage::StorageError::TaskCheckpoint)
