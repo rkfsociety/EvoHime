@@ -51,6 +51,25 @@ jobs:
                       assert item[field][lang].strip(), item["id"]
           PY
 
+      - name: Version published assets by content
+        run: |
+          python3 - <<'PY'
+          from hashlib import sha256
+          from pathlib import Path
+
+          for page, assets in [
+              (Path("site/index.html"), ["home.js"]),
+              (Path("site/development/index.html"), ["dashboard.js", "dashboard.css"]),
+          ]:
+              html = page.read_text()
+              for name in assets:
+                  asset = page.parent / name
+                  digest = sha256(asset.read_bytes()).hexdigest()[:16]
+                  assert f'"{name}"' in html
+                  html = html.replace(f'"{name}"', f'"{name}?v={digest}"')
+              page.write_text(html)
+          PY
+
       - name: Setup Pages
         uses: actions/configure-pages@v5
 
