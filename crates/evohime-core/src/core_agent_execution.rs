@@ -1108,7 +1108,10 @@ fn goal_checklist_sections(request: &str) -> Option<Vec<String>> {
     let normalized = request.replace("\r\n", "\n");
     let mut sections = Vec::new();
     for block in normalized.split("\n\n").map(str::trim) {
-        if !block.lines().any(|line| line.trim_start().starts_with("- ")) {
+        if !block
+            .lines()
+            .any(|line| line.trim_start().starts_with("- "))
+        {
             continue;
         }
         if block.len() > 1_200 || sections.len() == 16 {
