@@ -151,6 +151,7 @@ export class CorePipeClient extends EventEmitter<PipeClientEvents> {
   private availability: CoreAvailabilityCode | null = null
   private limits: EffectiveLimits | null = null
   private reconnectAttempts = 0
+  private authenticated = false
   private initialCoreRetryDeadline = 0
   private coreInstanceId = ''
   private sessionEpoch = 0
@@ -329,6 +330,14 @@ export class CorePipeClient extends EventEmitter<PipeClientEvents> {
         maxFrameBytes: this.limits.maxFrameBytes
       })
       return 'queue-full'
+    }
+    // The handshake must precede commands queued while Core was offline.
+    // Ordinary commands remain queued until Core accepts this connection.
+    if (command.handshake) {
+      const socket = this.socket
+      if (!socket || socket.destroyed || !socket.writable) return 'queue-full'
+      this.writable = socket.write(frame)
+      return 'queued'
     }
     const result = this.queue.enqueue({ requestId: envelope.requestId ?? '', frame })
     if (result === 'queued') {
@@ -636,6 +645,7 @@ export class CorePipeClient extends EventEmitter<PipeClientEvents> {
   }
 
   private onReady(event: evohime.desktop.v1.EventEnvelope): void {
+    this.authenticated = true
     this.clearTaskActivity()
     if (this.handshakeTimer) {
       clearTimeout(this.handshakeTimer)
@@ -817,7 +827,7 @@ export class CorePipeClient extends EventEmitter<PipeClientEvents> {
 
   private flushQueue(): void {
     const socket = this.socket
-    if (!socket || socket.destroyed || !socket.writable) {
+    if (!this.authenticated || !socket || socket.destroyed || !socket.writable) {
       return
     }
     while (this.writable) {
@@ -867,6 +877,7 @@ export class CorePipeClient extends EventEmitter<PipeClientEvents> {
   }
 
   private destroySocket(): void {
+    this.authenticated = false
     const socket = this.socket
     this.socket = null
     // A pending flag from the dead connection must never block catch-up on

@@ -401,8 +401,8 @@ impl<'a> ContextLedgerStore<'a> {
         self.connection.execute(
             "INSERT INTO context_ledger_usage (
                 ledger_id, actual_prompt_tokens, actual_completion_tokens,
-                cache_read_input_tokens, estimator_drift, recorded_at, route_scope
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                cache_read_input_tokens, estimator_drift, recorded_at, route_scope, billed_cost_nano_usd
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             rusqlite::params![
                 usage.ledger_id,
                 usage.actual_prompt_tokens,
@@ -411,6 +411,7 @@ impl<'a> ContextLedgerStore<'a> {
                 usage.estimator_drift,
                 usage.recorded_at,
                 usage.route_scope,
+                usage.billed_cost_nano_usd.and_then(|cost| i64::try_from(cost).ok()),
             ],
         )?;
         Ok(())

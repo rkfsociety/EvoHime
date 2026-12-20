@@ -621,6 +621,11 @@ async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         .attach_routing_approvals(routing_approvals)
         .await;
     coordinator.attach_kernel_host(kernel_host).await;
+    match coordinator.resume_reconciled_tasks(&journal).await {
+        Ok(resumed) if resumed > 0 => tracing::info!(resumed, "resumed reconciled tasks"),
+        Ok(_) => {}
+        Err(error) => tracing::warn!(%error, "task recovery failed"),
+    }
     proactivity.attach_coordinator(coordinator.clone()).await;
     let workspace_index_maintenance_task =
         evohime_core::spawn_workspace_index_maintenance(journal.clone(), coordinator.clone());

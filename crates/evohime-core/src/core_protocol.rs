@@ -11,7 +11,7 @@ pub struct ConversationTaskContext {
 }
 
 /// Режим файловой изоляции для запускаемой задачи чата.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum IsolationMode {
     /// Задача выполняется напрямую в общем рабочем каталоге (`workspace_root`).
     #[default]
@@ -21,7 +21,7 @@ pub enum IsolationMode {
 }
 
 /// Неизменяемая привязка провайдера, модели и режима прав для одного запуска задачи.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SessionBinding {
     /// Запрошенный провайдер/транспорт (например, `"literouter"`, `"openai_compatible"`, `"ollama"`).
     pub provider: Option<String>,

@@ -3977,6 +3977,7 @@ impl ToolAgent {
                     usage.prompt_tokens,
                     usage.completion_tokens,
                     usage.cache_read_input_tokens,
+                    usage.billed_cost_nano_usd,
                     &selected_route,
                 )
                 .await;
@@ -4840,6 +4841,18 @@ impl ToolAgent {
             // Only prefetch complete independent delegation turns. A mixed
             // turn must preserve ordering around writes, role registration
             // and pending pushes.
+            // Persist the entire batch before any parallel or sequential
+            // dispatch. A crash in a delegated call must leave an unknown
+            // effect that prevents automatic file-only recovery.
+            if let Some(journal) = &self.journal {
+                for call in &tool_calls {
+                    crate::file_effect_recovery::record_intent_if_tracked(
+                        journal, &task_id, &call.id, &call.name,
+                    )
+                    .await
+                    .map_err(|error| AgentRunError::Internal(error.to_string()))?;
+                }
+            }
             let mut prefetched_hive_delegations: std::collections::HashMap<
                 usize,
                 Result<evohime_tool_runtime::ToolResult, evohime_tool_runtime::ToolError>,
@@ -4982,6 +4995,20 @@ impl ToolAgent {
                 };
                 let git_push_attempt =
                     !guardrail_blocked && tool_call_is_git_push(&call.name, &input);
+                let push_workspace = if call.name == "eva_workspace_git_push" {
+                    context
+                        .eva_workspace_root
+                        .as_deref()
+                        .unwrap_or(&context.workspace_root)
+                } else {
+                    &context.workspace_root
+                };
+                let project_push_blocked = git_push_attempt
+                    && (explicit_user_forbids_push
+                        || crate::project_instruction_stack::project_push_denied(
+                            push_workspace,
+                            explicit_user_push_request,
+                        ));
                 let auto_git_push_due = automatic_git_push_enabled
                     && hive_auto_push_due(
                         hive_git_push_policy,
@@ -5292,6 +5319,16 @@ impl ToolAgent {
                         )),
                         output: "Hive Git integration requires an isolated worktree".into(),
                         structured: serde_json::json!({}),
+                    }
+                } else if project_push_blocked {
+                    recovery::ToolOutcome {
+                        ok: false,
+                        kind: Some(recovery::ToolFailureKind::Denied(
+                            recovery::DenialSource::Policy,
+                        )),
+                        output: "Git push is prohibited by the user or workspace instructions"
+                            .into(),
+                        structured: serde_json::json!({"error_code":"project_push_denied"}),
                     }
                 } else if untyped_git_push_blocked {
                     recovery::ToolOutcome {
@@ -6192,6 +6229,15 @@ impl ToolAgent {
                                                         }
                                                     }
                                                 }
+                                            }
+                                            if let Some(journal) = &self.journal {
+                                                crate::file_effect_recovery::record_file_proof(
+                                                    journal, &context, &call.id, &tool, &input,
+                                                )
+                                                .await
+                                                .map_err(|error| {
+                                                    AgentRunError::Internal(error.to_string())
+                                                })?;
                                             }
                                             let outcome = match self
                                                 .execute_tool_after_approval(

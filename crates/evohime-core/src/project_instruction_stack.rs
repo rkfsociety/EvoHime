@@ -104,6 +104,49 @@ pub struct ProjectInstructionStackPolicy {
     pub max_total_tokens: usize,
 }
 
+/// Returns whether the workspace explicitly forbids this Git push.
+/// Conditional prohibitions allow a direct user request. Absolute prohibitions
+/// remain in effect even when the user has requested publication.
+pub fn project_push_denied(workspace_root: &Path, explicitly_requested: bool) -> bool {
+    let Ok(bytes) = read_bounded_rule(&workspace_root.join("AGENTS.md")) else {
+        return false;
+    };
+    let Ok(text) = std::str::from_utf8(&bytes) else {
+        return false;
+    };
+    push_denied_by_instruction(text, explicitly_requested)
+}
+
+fn push_denied_by_instruction(text: &str, explicitly_requested: bool) -> bool {
+    text.lines().any(|line| {
+        let line = line
+            .trim()
+            .trim_start_matches("- ")
+            .trim_start_matches("* ")
+            .trim()
+            .trim_end_matches(['.', '!'])
+            .to_lowercase();
+        let absolute = matches!(
+            line.as_str(),
+            "не выполняй push"
+                | "не делай push"
+                | "не пушь"
+                | "do not push"
+                | "never push"
+                | "do not run git push"
+        );
+        let conditional = matches!(
+            line.as_str(),
+            "не выполняй push без прямого запроса"
+                | "не делай push без прямого запроса"
+                | "не пушь без прямого запроса"
+                | "do not push without an explicit user request"
+                | "do not push without explicit user authorization"
+        );
+        absolute || (conditional && !explicitly_requested)
+    })
+}
+
 /// Returns the standard bounded instruction discovery and compilation policy.
 pub fn default_policy() -> ProjectInstructionStackPolicy {
     ProjectInstructionStackPolicy {
@@ -729,6 +772,20 @@ pub fn discover_guidance(
 mod tests {
     use super::*;
     use tempfile::tempdir;
+    #[test]
+    fn push_restrictions_distinguish_direct_requests_from_absolute_bans() {
+        assert!(push_denied_by_instruction(
+            "- Не выполняй push без прямого запроса.",
+            false
+        ));
+        assert!(!push_denied_by_instruction(
+            "- Не выполняй push без прямого запроса.",
+            true
+        ));
+        assert!(push_denied_by_instruction("Do not push.", true));
+        assert!(!push_denied_by_instruction("Explain when to push.", false));
+    }
+
     #[test]
     fn path_activation_is_canonical_and_excludes_nested_match() {
         let rule = ProjectRule {

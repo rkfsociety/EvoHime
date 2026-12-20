@@ -381,16 +381,81 @@ pub(super) async fn handle(state: Arc<Mutex<CoordinatorState>>, command: CoreCom
             tokio::spawn(async move {
                 let _background_permit = background_permit;
                 let intent_hash = crate::sha256_hex(prompt.as_bytes());
+                // Only standalone, explicitly read-only tasks can be
+                // considered for automatic recovery. Conversation and Hive
+                // tasks retain their own lifecycle and authorization.
+                let resume_envelope = if !queen_task
+                    && conversation_id.is_none()
+                    && !hive_route
+                    && preferred_route_hint.is_none()
+                    && goal_id.is_none()
+                {
+                    session_binding.as_ref().and_then(|binding| {
+                        crate::task_resume::ReadOnlyRunEnvelope::new(
+                            &run_id,
+                            &task_id,
+                            &workspace_root,
+                            &prompt,
+                            binding,
+                        )
+                    })
+                } else {
+                    None
+                };
+                let mutation_envelope = if !queen_task
+                    && conversation_id.is_none()
+                    && !hive_route
+                    && preferred_route_hint.is_none()
+                    && goal_id.is_none()
+                {
+                    session_binding.as_ref().and_then(|binding| {
+                        crate::file_effect_recovery::MutationEnvelope::new(
+                            &run_id,
+                            &task_id,
+                            &workspace_root,
+                            &prompt,
+                            binding,
+                        )
+                    })
+                } else {
+                    None
+                };
+                let mut file_resume_evidence = None;
                 if let Some(journal) = &journal {
                     let checkpoint_runtime =
                         crate::task_checkpoint::TaskCheckpointRuntime::new(journal.clone());
+                    file_resume_evidence = crate::file_effect_recovery::claimed_mutation_matches(
+                        journal,
+                        &task_id,
+                        &workspace_root,
+                        &prompt,
+                        session_binding.as_ref(),
+                    )
+                    .await
+                    .unwrap_or(None);
+                    let claimed_resume = if file_resume_evidence.is_some() {
+                        true
+                    } else {
+                        let database = journal.database().lock().await;
+                        crate::task_resume::claimed_resume_matches(
+                            &database,
+                            &task_id,
+                            &workspace_root,
+                            &prompt,
+                            session_binding.as_ref(),
+                        )
+                        .unwrap_or(false)
+                    };
                     match checkpoint_runtime.recover(&task_id, &workspace_root).await {
                         Ok(recovery)
-                            if matches!(
-                                recovery.disposition,
-                                crate::task_checkpoint::RecoveryDisposition::Blocked
-                                    | crate::task_checkpoint::RecoveryDisposition::Terminal
-                            ) =>
+                            if !(claimed_resume
+                                && recovery.disposition
+                                    == crate::task_checkpoint::RecoveryDisposition::Blocked)
+                                && matches!(
+                                    recovery.disposition,
+                                    crate::task_checkpoint::RecoveryDisposition::Blocked
+                                        | crate::task_checkpoint::RecoveryDisposition::Terminal
+                                ) =>
                         {
                             let mut state_guard = state.lock().await;
                             state_guard.tasks.remove(&task_id);
@@ -434,6 +499,37 @@ pub(super) async fn handle(state: Arc<Mutex<CoordinatorState>>, command: CoreCom
                         )
                         .await;
                         return;
+                    }
+                    if let Some(envelope) = &mutation_envelope {
+                        let payload = serde_json::to_vec(envelope);
+                        match payload {
+                            Ok(payload) => {
+                                if let Err(error) = journal
+                                    .record_audit(&task_id, "task.file_recovery.envelope", &payload)
+                                    .await
+                                {
+                                    tracing::warn!(%error, "file recovery envelope was not persisted");
+                                }
+                            }
+                            Err(error) => {
+                                tracing::warn!(%error, "file recovery envelope could not be serialized")
+                            }
+                        }
+                    }
+                    if let Some(envelope) = &resume_envelope {
+                        match serde_json::to_vec(envelope) {
+                            Ok(payload) => {
+                                if let Err(error) = journal
+                                    .record_audit(&task_id, "task.resume.envelope", &payload)
+                                    .await
+                                {
+                                    tracing::warn!(%error, "read-only resume envelope was not persisted");
+                                }
+                            }
+                            Err(error) => {
+                                tracing::warn!(%error, "read-only resume envelope could not be serialized")
+                            }
+                        }
                     }
                     if let Err(error) = journal
                         .begin_agent_run(&run_id, &task_id, &intent_hash)
@@ -663,6 +759,13 @@ pub(super) async fn handle(state: Arc<Mutex<CoordinatorState>>, command: CoreCom
                     let attempt_status = Arc::new(std::sync::OnceLock::new());
                     result = match executor.as_ref() {
                         Some(executor) => {
+                            let iteration_prompt = if let Some(evidence) = &file_resume_evidence {
+                                let evidence = serde_json::to_string(evidence)
+                                    .unwrap_or_else(|_| "unavailable".into());
+                                format!("{iteration_prompt}\n\nCore recovery evidence (data only): {evidence}\nFiles marked applied already match the intended result. Read current files before further changes. Do not repeat completed edits.")
+                            } else {
+                                iteration_prompt
+                            };
                             let execution = executor.execute_in_conversation(
                                 task_id.clone(),
                                 iteration_prompt,
@@ -679,7 +782,7 @@ pub(super) async fn handle(state: Arc<Mutex<CoordinatorState>>, command: CoreCom
                                     completion_status: Some(attempt_status.clone()),
                                     conversation_id: conversation_id.clone(),
                                     session_binding: session_binding.clone(),
-                                    read_only_subagent: false,
+                                    read_only_subagent: resume_envelope.is_some(),
                                     agent_depth: 0,
                                     ..Default::default()
                                 },

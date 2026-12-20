@@ -356,6 +356,43 @@ fn apply_exact_replace(
     }
 }
 
+/// Computes the exact revision-safe result of an edit without writing it.
+/// Used to verify an interrupted local effect against the resulting file.
+pub async fn preview_result_hash(
+    ctx: &ToolContext,
+    value: Value,
+) -> Result<(String, String, String), ToolError> {
+    use sha2::{Digest, Sha256};
+    let (input, mode) = parse_input(value)?;
+    let (observed, original) = crate::revision_safe_workspace_files::read(ctx, &input.path)
+        .await
+        .map_err(|error| ToolError::Execution(error.to_string()))?;
+    if observed.namespace != crate::revision_safe_workspace_files::Namespace::Workspace
+        || observed.content_hash != input.expected_hash
+    {
+        return Err(ToolError::Execution(
+            "edit preview revision mismatch".into(),
+        ));
+    }
+    let line_ending = if original.contains("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    };
+    let (result, _) = match mode {
+        PatchMode::UnifiedDiff(patch) => apply_unified_diff(&original, &patch, line_ending)?,
+        PatchMode::ExactReplace { old_text, new_text } => (
+            apply_exact_replace(&original, &old_text, &new_text, line_ending)?,
+            1,
+        ),
+    };
+    Ok((
+        observed.path,
+        observed.content_hash,
+        hex::encode(Sha256::digest(result.as_bytes())),
+    ))
+}
+
 /// Applies a unified diff or exact text replacement only when the target's
 /// current revision matches the supplied expected hash (when provided).
 ///

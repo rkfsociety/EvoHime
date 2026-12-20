@@ -80,6 +80,9 @@ pub struct LlmUsage {
     #[serde(skip_serializing_if = "Option::is_none")]
     /// Tokens attributed to extended-thinking output.
     pub thinking_tokens: Option<u32>,
+    /// Actual provider-reported charge in nano-USD, when available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub billed_cost_nano_usd: Option<u64>,
 }
 
 impl LlmUsage {
@@ -92,6 +95,7 @@ impl LlmUsage {
             cache_creation_input_tokens: None,
             cache_read_input_tokens: None,
             thinking_tokens: None,
+            billed_cost_nano_usd: None,
         }
     }
 

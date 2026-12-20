@@ -12,6 +12,39 @@ pub(crate) fn denial(context: &crate::ToolContext, name: &str, input: &Value) ->
     } else {
         &context.workspace_root
     };
+    if let Some(reason) = file_policy_denial(root, name, input) {
+        return Some(reason);
+    }
+    if file_edit_tool(name) {
+        if forbids_file_edits(root) {
+            return Some("project_rule_denied: AGENTS.md explicitly prohibits file changes".into());
+        }
+        for key in ["path", "from", "to", "source", "destination"] {
+            let Some(path) = input.get(key).and_then(Value::as_str) else {
+                continue;
+            };
+            let Ok(base) = root.canonicalize() else {
+                continue;
+            };
+            let mut target = base.join(path);
+            // New files may not exist yet. Resolve their nearest existing parent.
+            while !target.exists() && target.pop() {}
+            let Ok(target) = target.canonicalize() else {
+                continue;
+            };
+            if !target.starts_with(&base) {
+                continue;
+            }
+            for ancestor in target.ancestors().take_while(|path| *path != base) {
+                if ancestor.is_dir() && forbids_file_edits(ancestor) {
+                    return Some(
+                        "project_rule_denied: nested AGENTS.md explicitly prohibits file changes"
+                            .into(),
+                    );
+                }
+            }
+        }
+    }
     if let Some(reason) = denial_for_root(root, name, input) {
         return Some(reason);
     }
@@ -24,11 +57,105 @@ pub(crate) fn denial(context: &crate::ToolContext, name: &str, input: &Value) ->
         return None;
     }
     for ancestor in target.ancestors().take_while(|path| *path != base) {
+        if let Some(reason) = file_policy_denial(ancestor, name, input) {
+            return Some(reason);
+        }
         if let Some(reason) = denial_for_root(ancestor, name, input) {
             return Some(reason);
         }
     }
     None
+}
+
+fn file_policy_denial(root: &Path, name: &str, input: &Value) -> Option<String> {
+    if !forbids_file_edits(root) {
+        return None;
+    }
+    let blocked = if file_edit_tool(name) {
+        true
+    } else if matches!(
+        name,
+        "shell" | "bash" | "run_script" | "eva_workspace_run_command"
+    ) {
+        let command = input.get("command").and_then(Value::as_str);
+        let direct = input
+            .get("program")
+            .and_then(Value::as_str)
+            .and_then(|program| {
+                let args = input.get("args").and_then(Value::as_array)?;
+                let words: Option<Vec<_>> = args.iter().map(Value::as_str).collect();
+                let words = words?;
+                if !safe_word(program) || words.iter().any(|word| !argument_word(word)) {
+                    return None;
+                }
+                Some(format!("{program} {}", words.join(" ")))
+            });
+        let resolved = if name == "bash" && input.get("program").is_some() {
+            direct.as_deref()
+        } else {
+            command
+        };
+        !resolved.map(read_only_command).unwrap_or(false)
+    } else {
+        false
+    };
+    blocked.then(|| "project_rule_denied: AGENTS.md explicitly prohibits file changes".into())
+}
+
+fn read_only_command(command: &str) -> bool {
+    let words: Vec<_> = command.split_whitespace().collect();
+    if words.first() == Some(&"gh") {
+        return gh_read_command(&words);
+    }
+    matches!(
+        words.as_slice(),
+        [
+            "git",
+            "status" | "diff" | "log" | "rev-parse" | "ls-files" | "show",
+            ..
+        ]
+    ) && allowed_project_command(command)
+}
+
+fn file_edit_tool(name: &str) -> bool {
+    matches!(
+        name,
+        "write"
+            | "edit"
+            | "file_delete"
+            | "file_move"
+            | "file_copy"
+            | "mkdir"
+            | "archive_create"
+            | "archive_extract"
+            | "eva_workspace_write_file"
+            | "git_reset"
+            | "git_merge"
+            | "git_cherry_pick"
+            | "git_stash_apply"
+    )
+}
+
+fn forbids_file_edits(root: &Path) -> bool {
+    let Ok(instructions) = std::fs::read_to_string(root.join("AGENTS.md")) else {
+        return false;
+    };
+    instructions.lines().any(|line| {
+        let line = line
+            .trim()
+            .trim_start_matches("- ")
+            .trim_start_matches("* ")
+            .trim()
+            .trim_end_matches(['.', '!'])
+            .to_lowercase();
+        matches!(
+            line.as_str(),
+            "не изменяй файлы"
+                | "не редактируй файлы"
+                | "do not modify files"
+                | "do not edit files"
+        )
+    })
 }
 
 fn denial_for_root(root: &Path, name: &str, input: &Value) -> Option<String> {
@@ -275,6 +402,18 @@ mod tests {
         ] {
             assert!(!allowed_project_command(command), "{command}");
         }
+    }
+
+    #[test]
+    fn explicit_file_edit_prohibition_is_scoped_to_directory() {
+        let root = tempfile::tempdir().unwrap();
+        let nested = root.path().join("nested");
+        std::fs::create_dir(&nested).unwrap();
+        std::fs::write(nested.join("AGENTS.md"), "Do not edit files.").unwrap();
+        assert!(forbids_file_edits(&nested));
+        assert!(!forbids_file_edits(root.path()));
+        assert!(file_edit_tool("edit"));
+        assert!(!file_edit_tool("read"));
     }
 
     #[test]

@@ -85,6 +85,7 @@ fn usage_is_recorded_without_touching_the_immutable_entry() {
     store.append(&written).expect("append succeeds");
     store
         .record_usage(&ContextLedgerUsage {
+            billed_cost_nano_usd: Some(3300),
             ledger_id: "ledger-1".to_string(),
             actual_prompt_tokens: 290,
             actual_completion_tokens: 50,
@@ -112,6 +113,15 @@ fn usage_is_recorded_without_touching_the_immutable_entry() {
         )
         .expect("cache-hit count");
     assert_eq!(recorded_cache_hit, Some(120));
+    let cost: Option<u64> = database
+        .connection()
+        .query_row(
+            "SELECT billed_cost_nano_usd FROM context_ledger_usage",
+            [],
+            |row| row.get(0),
+        )
+        .expect("recorded charge");
+    assert_eq!(cost, Some(3300));
 }
 
 #[test]
@@ -126,6 +136,7 @@ fn deepseek_daily_usage_projection_includes_actual_cache_hits_and_model() {
     store.append(&written).expect("append succeeds");
     store
         .record_usage(&ContextLedgerUsage {
+            billed_cost_nano_usd: None,
             ledger_id: written.id,
             actual_prompt_tokens: 100,
             actual_completion_tokens: 20,
@@ -173,6 +184,7 @@ fn deepseek_daily_usage_excludes_other_routes_and_pre_midnight_requests() {
     for ledger_id in [before_midnight.id, other_route.id, current.id] {
         store
             .record_usage(&ContextLedgerUsage {
+                billed_cost_nano_usd: None,
                 ledger_id,
                 actual_prompt_tokens: 10,
                 actual_completion_tokens: 1,
@@ -209,6 +221,7 @@ fn route_token_totals_only_count_matching_route_scope() {
         store.append(&written).expect("append succeeds");
         store
             .record_usage(&ContextLedgerUsage {
+                billed_cost_nano_usd: None,
                 ledger_id: id.to_string(),
                 actual_prompt_tokens: prompt,
                 actual_completion_tokens: completion,
@@ -247,6 +260,7 @@ fn route_model_tokens_since_groups_by_model_and_clamps_cache_tokens() {
         store.append(&record).expect("append succeeds");
         store
             .record_usage(&ContextLedgerUsage {
+                billed_cost_nano_usd: None,
                 ledger_id: id.to_string(),
                 actual_prompt_tokens: prompt,
                 actual_completion_tokens: completion,
@@ -349,6 +363,7 @@ fn rotation_removes_old_entries_together_with_their_usage_rows() {
     store.append(&stale).expect("append succeeds");
     store
         .record_usage(&ContextLedgerUsage {
+            billed_cost_nano_usd: None,
             ledger_id: "stale".to_string(),
             actual_prompt_tokens: 1,
             actual_completion_tokens: 1,

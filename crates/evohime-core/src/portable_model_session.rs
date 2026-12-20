@@ -149,6 +149,7 @@ impl PortableModelSession {
                 EstimatorDrift::measure(ledger.estimated_prompt_tokens, usage.prompt_tokens);
             self.journal
                 .record_context_usage(&ContextLedgerUsage {
+                    billed_cost_nano_usd: usage.billed_cost_nano_usd,
                     ledger_id: ledger.id,
                     actual_prompt_tokens: usage.prompt_tokens,
                     actual_completion_tokens: usage.completion_tokens,

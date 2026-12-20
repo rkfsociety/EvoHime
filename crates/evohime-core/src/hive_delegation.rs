@@ -573,6 +573,16 @@ pub(super) async fn run_read_batch<F: std::future::Future>(
         .await
 }
 
+/// Distinguishes a completed assignment from an incomplete child report.
+fn hive_report_state(status: Option<Option<&str>>, had_answer: bool) -> &'static str {
+    match status {
+        None => "failed",
+        Some(Some(_)) => "revise_plan",
+        Some(None) if !had_answer => "revise_plan",
+        Some(None) => "accepted",
+    }
+}
+
 /// Checks the actual execution root without changing or widening the workspace.
 async fn validate_hive_workspace(root: &std::path::Path) -> Result<(), ToolError> {
     if tokio::fs::metadata(root)
@@ -1533,14 +1543,17 @@ impl ToolAgent {
                         ));
                     }
                 }
-                // Persist and accept the report before notifying presentation.
+                // An execution may return a useful summary without completing
+                // its assignment. Preserve that distinction in the Hive state.
+                let terminal_status = completion_status.get().copied().flatten();
+                let report_state = hive_report_state(completion_status.get().copied(), had_answer);
                 self.record_child_workflow_projection(
                     parent_task_id,
                     &child_task_id,
                     project_id,
                     &role,
                     &display_name,
-                    ("accepted", child_started_at),
+                    (report_state, child_started_at),
                 )
                 .await;
                 notify_hive_visual_pulse(HiveVisualPulse::Return {
@@ -1569,19 +1582,22 @@ impl ToolAgent {
                     .as_deref()
                     .filter(|_| committed)
                     .unwrap_or("-");
-                let terminal_status = completion_status.get().copied().flatten();
-                let delivery_status = terminal_status.unwrap_or("completed");
+                let delivery_status = terminal_status.unwrap_or(if report_state == "accepted" {
+                    "completed"
+                } else {
+                    "unknown"
+                });
                 let evidence = format!("Core: mutated={mutated}, verified={verified}, diff_checked={diff_checked}, commit={commit}, terminal_status={delivery_status}");
                 Ok(ToolResult {
                     output: format!(
-                        "hive_delegate_agent ({display_name}, role={role}, status=accepted):\n{evidence}\n{bounded}"
+                        "hive_delegate_agent ({display_name}, role={role}, status={report_state}):\n{evidence}\n{bounded}"
                     ),
                     structured: serde_json::json!({
                         "role": role,
                         "display_name": display_name,
                         "agent_session_id": agent_session_id,
                         "child_task_id": child_task_id,
-                        "status": "accepted",
+                        "status": report_state,
                         "terminal_status": terminal_status,
                         "summary": bounded,
                         "read_only": read_only,
@@ -1797,6 +1813,17 @@ fn build_registered_role_agent(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn incomplete_child_report_is_never_projected_as_accepted() {
+        assert_eq!(hive_report_state(None, true), "failed");
+        assert_eq!(
+            hive_report_state(Some(Some("partial")), true),
+            "revise_plan"
+        );
+        assert_eq!(hive_report_state(Some(None), false), "revise_plan");
+        assert_eq!(hive_report_state(Some(None), true), "accepted");
+    }
 
     #[test]
     fn stalled_visual_consumer_cannot_block_or_grow_the_queue() {

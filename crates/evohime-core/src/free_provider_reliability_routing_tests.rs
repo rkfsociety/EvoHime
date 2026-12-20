@@ -129,6 +129,7 @@ async fn record_route_usage(
 ) {
     journal
         .record_context_usage(&evohime_context_budget::ledger::ContextLedgerUsage {
+            billed_cost_nano_usd: None,
             ledger_id: format!("ledger-{scope}-{recorded_at}-{prompt}"),
             actual_prompt_tokens: prompt,
             actual_completion_tokens: completion,

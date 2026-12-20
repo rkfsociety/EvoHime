@@ -529,6 +529,7 @@ fn aggregate_sample_usage(
         cache_creation_input_tokens: sum_optional(|usage| usage.cache_creation_input_tokens),
         cache_read_input_tokens: sum_optional(|usage| usage.cache_read_input_tokens),
         thinking_tokens: sum_optional(|usage| usage.thinking_tokens),
+        billed_cost_nano_usd: sum_billed_cost(&usages),
     })
 }
 
@@ -593,7 +594,19 @@ fn aggregate_strategy_usages(
         cache_creation_input_tokens: sum_optional(|usage| usage.cache_creation_input_tokens),
         cache_read_input_tokens: sum_optional(|usage| usage.cache_read_input_tokens),
         thinking_tokens: sum_optional(|usage| usage.thinking_tokens),
+        billed_cost_nano_usd: sum_billed_cost(usages),
     }
+}
+
+fn sum_billed_cost(usages: &[evohime_model_gateway::LlmUsage]) -> Option<u64> {
+    if usages.is_empty() {
+        return None;
+    }
+    usages.iter().try_fold(0_u64, |total, usage| {
+        usage
+            .billed_cost_nano_usd
+            .map(|cost| total.saturating_add(cost))
+    })
 }
 
 fn estimate_strategy_message_tokens(messages: &[ChatMessage]) -> u32 {
@@ -1496,6 +1509,7 @@ impl ToolAgent {
         actual_prompt_tokens: u32,
         actual_completion_tokens: u32,
         cache_read_input_tokens: Option<u32>,
+        billed_cost_nano_usd: Option<u64>,
         route_scope: &str,
     ) {
         let Some(journal) = &self.journal else {
@@ -1507,6 +1521,7 @@ impl ToolAgent {
         );
         let _ = journal
             .record_context_usage(&evohime_context_budget::ledger::ContextLedgerUsage {
+                billed_cost_nano_usd,
                 ledger_id: ledger.id.clone(),
                 actual_prompt_tokens,
                 actual_completion_tokens,
@@ -1525,7 +1540,9 @@ impl ToolAgent {
                     "source": ledger.profile_version,
                     "purpose": model_purpose_routing::purpose_for_task_class(None).as_str(),
                     "input_tokens": actual_prompt_tokens,
-                    "output_tokens": actual_completion_tokens
+                    "output_tokens": actual_completion_tokens,
+                    "cached_input_tokens": cache_read_input_tokens,
+                    "billed_cost_nano_usd": billed_cost_nano_usd
                 }),
             )
             .await;

@@ -288,6 +288,9 @@ pub struct ContextLedgerUsage {
     pub actual_completion_tokens: u32,
     /// Input tokens served from the provider cache, when reported by the provider.
     pub cache_read_input_tokens: Option<u32>,
+    /// Actual provider-reported charge in nano-USD, absent when unavailable.
+    #[serde(default)]
+    pub billed_cost_nano_usd: Option<u64>,
     /// Относительная погрешность оценки.
     pub estimator_drift: f64,
     /// unix ms.

@@ -165,6 +165,7 @@ pub(crate) fn run(
     migrations::v186::apply(&transaction, current)?;
     migrations::v187::apply(&transaction, current)?;
     migrations::v188::apply(&transaction, current)?;
+    migrations::v189::apply(&transaction, current)?;
     transaction.commit()?;
     Ok(())
 }

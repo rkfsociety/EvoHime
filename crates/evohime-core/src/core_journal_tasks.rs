@@ -343,9 +343,27 @@ impl EventJournal {
     pub async fn recover_and_reconcile_after_restart(
         &self,
     ) -> Result<Vec<evohime_local_storage::RunReconciliationRecord>, StorageError> {
+        let recovered = {
+            let database = self.database.lock().await;
+            database.recover_unknown_effects()?;
+            database.pending_recovery_effects()?
+        };
+        // Workspace reads run outside the database lock.
+        let mut file_resumes = std::collections::HashMap::new();
+        for record in &recovered {
+            if record.kind == "agent_task" {
+                if let Some((_, _, evidence)) = crate::file_effect_recovery::verified_mutation(
+                    self,
+                    &record.work_item_id,
+                    &record.run_id,
+                )
+                .await?
+                {
+                    file_resumes.insert(record.run_id.clone(), evidence);
+                }
+            }
+        }
         let database = self.database.lock().await;
-        database.recover_unknown_effects()?;
-        let recovered = database.pending_recovery_effects()?;
         let mut reconciliations = Vec::with_capacity(recovered.len());
         for record in recovered {
             // Durable recovery state machine: RECOVERING -> RECONCILING -> terminal.
@@ -434,12 +452,28 @@ impl EventJournal {
 
             let (outcome, verifier, idempotency_key, evidence) = if record.kind == "agent_task" {
                 let terminal_event = find_terminal_task_event(&database, &record)?;
+                // A fenced read-only run has no external mutation to replay.
+                // Persist its interruption as a failed effect so a new,
+                // independently fenced attempt can be scheduled on startup.
+                let read_only_resume = terminal_event.is_none()
+                    && crate::task_resume::verified_envelope(
+                        &database,
+                        &record.work_item_id,
+                        &record.run_id,
+                    )?
+                    .is_some();
+                let file_resume = if terminal_event.is_none() && !read_only_resume {
+                    file_resumes.remove(&record.run_id)
+                } else {
+                    None
+                };
                 let outcome = match terminal_event
                     .as_ref()
                     .map(|event| event.event_type.as_str())
                 {
                     Some("task.completed") => AgentOutcome::Completed,
                     Some("task.failed" | "task.stopped" | "task.cancelled") => AgentOutcome::Failed,
+                    _ if read_only_resume || file_resume.is_some() => AgentOutcome::Failed,
                     _ => AgentOutcome::Unknown,
                 };
                 let decision = match outcome {
@@ -447,13 +481,20 @@ impl EventJournal {
                     AgentOutcome::Failed => "failed",
                     AgentOutcome::Unknown => "blocked",
                 };
-                let verifier = "task_event_journal";
+                let verifier = if read_only_resume {
+                    "read_only_resume_v1"
+                } else if file_resume.is_some() {
+                    "file_effects_resume_v1"
+                } else {
+                    "task_event_journal"
+                };
                 let idempotency_key = format!("{}:agent-task", record.run_id);
                 let evidence = serde_json::json!({
                     "run_id": record.run_id,
                     "effect_id": record.effect_id,
                     "idempotency_key": idempotency_key,
                     "verifier": verifier,
+                    "file_evidence": file_resume,
                     "terminal_event": terminal_event.as_ref().map(|event| serde_json::json!({
                         "event_type": event.event_type,
                         "sequence_id": event.sequence_id,

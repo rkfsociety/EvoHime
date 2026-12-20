@@ -57,6 +57,49 @@ pub struct LiteRouterProvider {
 }
 
 impl LiteRouterProvider {
+    // Billing lookup is read-only and restricted to the official API origin.
+    // A separate client disables redirects so credentials cannot cross origins.
+    async fn billed_cost(&self, id: Option<&str>) -> Option<u64> {
+        if self.config.api_key.is_empty()
+            || self.config.base_url.trim_end_matches('/') != "https://api.literouter.com/v1"
+        {
+            return None;
+        }
+        let id = id.filter(|id| {
+            !id.is_empty()
+                && id.len() <= 200
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        })?;
+        let client = Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(3))
+            .build()
+            .ok()?;
+        let response = client
+            .get("https://api.literouter.com/v1/generation")
+            .query(&[("id", id)])
+            .bearer_auth(&self.config.api_key)
+            .send()
+            .await
+            .ok()?;
+        if !response.status().is_success() {
+            return None;
+        }
+        let mut body = Vec::new();
+        let mut stream = response.bytes_stream();
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.ok()?;
+            if body.len().saturating_add(chunk.len()) > 64 * 1024 {
+                return None;
+            }
+            body.extend_from_slice(&chunk);
+        }
+        let value: Value = serde_json::from_slice(&body).ok()?;
+        billed_cost_from_generation(&value)
+    }
+
     /// Extra room added to a pacing hint reported by the provider.
     const RATE_LIMIT_INTERVAL_MARGIN: Duration = Duration::from_millis(250);
     /// Delay for a rate-limit reply that carries no hint and no `Retry-After`.
@@ -799,6 +842,8 @@ impl ModelProvider for LiteRouterProvider {
             };
 
             let mut buffer = String::new();
+            let mut generation_id = None;
+            let mut generation_cost = None;
             let mut byte_stream = response.bytes_stream();
 
             while let Some(chunk) = byte_stream.next().await {
@@ -814,8 +859,18 @@ impl ModelProvider for LiteRouterProvider {
 
                 let mut consumed = 0usize;
                 while let Some((next, parsed)) = take_sse_line(&buffer, consumed) {
+                    if let Some(id) = stream_generation_id(&buffer[consumed..next]) {
+                        generation_id = Some(id);
+                    }
                     consumed = next;
                     if let Some(result) = parsed {
+                        let mut result = result;
+                        if let Ok(ChatStreamItem::Usage(usage)) = &mut result {
+                            if generation_cost.is_none() {
+                                generation_cost = Some(provider.billed_cost(generation_id.as_deref()).await);
+                            }
+                            usage.billed_cost_nano_usd = generation_cost.flatten();
+                        }
                         yield result;
                     }
                 }
@@ -825,7 +880,13 @@ impl ModelProvider for LiteRouterProvider {
             }
 
             if !buffer.trim().is_empty() {
-                if let Some(result) = parse_sse_line(buffer.trim()) {
+                if let Some(mut result) = parse_sse_line(buffer.trim()) {
+                    if let Ok(ChatStreamItem::Usage(usage)) = &mut result {
+                        if generation_cost.is_none() {
+                            generation_cost = Some(provider.billed_cost(generation_id.as_deref()).await);
+                        }
+                        usage.billed_cost_nano_usd = generation_cost.flatten();
+                    }
                     yield result;
                 }
             }
@@ -865,6 +926,8 @@ impl ModelProvider for LiteRouterProvider {
             };
 
             let mut buffer = String::new();
+            let mut generation_id = None;
+            let mut generation_cost = None;
             let mut byte_stream = response.bytes_stream();
 
             while let Some(chunk) = byte_stream.next().await {
@@ -880,8 +943,18 @@ impl ModelProvider for LiteRouterProvider {
 
                 let mut consumed = 0usize;
                 while let Some((next, parsed)) = take_sse_line(&buffer, consumed) {
+                    if let Some(id) = stream_generation_id(&buffer[consumed..next]) {
+                        generation_id = Some(id);
+                    }
                     consumed = next;
                     if let Some(result) = parsed {
+                        let mut result = result;
+                        if let Ok(ChatStreamItem::Usage(usage)) = &mut result {
+                            if generation_cost.is_none() {
+                                generation_cost = Some(provider.billed_cost(generation_id.as_deref()).await);
+                            }
+                            usage.billed_cost_nano_usd = generation_cost.flatten();
+                        }
                         yield result;
                     }
                 }
@@ -891,7 +964,13 @@ impl ModelProvider for LiteRouterProvider {
             }
 
             if !buffer.trim().is_empty() {
-                if let Some(result) = parse_sse_line(buffer.trim()) {
+                if let Some(mut result) = parse_sse_line(buffer.trim()) {
+                    if let Ok(ChatStreamItem::Usage(usage)) = &mut result {
+                        if generation_cost.is_none() {
+                            generation_cost = Some(provider.billed_cost(generation_id.as_deref()).await);
+                        }
+                        usage.billed_cost_nano_usd = generation_cost.flatten();
+                    }
                     yield result;
                 }
             }
@@ -925,7 +1004,14 @@ impl ModelProvider for LiteRouterProvider {
                     .send_chat_request(&model, &request_messages, Some(&tools), false)
                     .await?;
                 match response.json::<CompletionResponse>().await {
-                    Ok(payload) => return Ok(payload.into_chat_result()),
+                    Ok(payload) => {
+                        let cost = provider.billed_cost(payload.id.as_deref()).await;
+                        let mut result = payload.into_chat_result();
+                        if let Some(usage) = result.usage.as_mut() {
+                            usage.billed_cost_nano_usd = cost;
+                        }
+                        return Ok(result);
+                    }
                     Err(error) if attempt < provider.retry.max_retries => {
                         let delay = compute_backoff(attempt, &provider.retry, None);
                         tokio::time::sleep(delay).await;
@@ -963,11 +1049,16 @@ impl ModelProvider for LiteRouterProvider {
             let response = provider
                 .send_chat_request_with_options(&model, &request_messages, Some(&tools), options)
                 .await?;
-            response
+            let payload = response
                 .json::<CompletionResponse>()
                 .await
-                .map(CompletionResponse::into_chat_result)
-                .map_err(|_| ProviderError::Api("provider response is invalid".into()))
+                .map_err(|_| ProviderError::Api("provider response is invalid".into()))?;
+            let cost = provider.billed_cost(payload.id.as_deref()).await;
+            let mut result = payload.into_chat_result();
+            if let Some(usage) = result.usage.as_mut() {
+                usage.billed_cost_nano_usd = cost;
+            }
+            Ok(result)
         })
     }
 }
@@ -1084,9 +1175,18 @@ struct StreamDelta {
 #[derive(Debug, Deserialize)]
 struct CompletionResponse {
     #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
     choices: Vec<CompletionChoice>,
     #[serde(default)]
     usage: Option<ApiUsage>,
+}
+
+fn billed_cost_from_generation(value: &Value) -> Option<u64> {
+    let data = value.get("data").unwrap_or(value);
+    let usd = data.get("total_cost")?.as_f64()?;
+    let nano = usd * 1_000_000_000.0;
+    (nano.is_finite() && nano >= 0.0 && nano < u64::MAX as f64).then_some(nano.round() as u64)
 }
 
 #[derive(Debug, Deserialize)]
@@ -1173,6 +1273,7 @@ impl ApiUsage {
             thinking_tokens: self
                 .completion_tokens_details
                 .and_then(|details| details.reasoning_tokens),
+            billed_cost_nano_usd: None,
         };
         if usage.total_tokens == 0 {
             usage.total_tokens = usage.prompt_tokens.saturating_add(usage.completion_tokens);
@@ -1232,6 +1333,12 @@ fn take_sse_line(
     Some((next, parse_sse_line(line)))
 }
 
+fn stream_generation_id(line: &str) -> Option<String> {
+    let data = line.trim().strip_prefix("data:")?.trim();
+    let value: Value = serde_json::from_str(data).ok()?;
+    value.get("id")?.as_str().map(str::to_owned)
+}
+
 fn parse_sse_line(line: &str) -> Option<Result<ChatStreamItem, ProviderError>> {
     let line = line.trim();
     if line.is_empty() {
@@ -1282,6 +1389,27 @@ fn parse_sse_line(line: &str) -> Option<Result<ChatStreamItem, ProviderError>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn generation_cost_is_optional_and_validated() {
+        assert_eq!(
+            billed_cost_from_generation(&serde_json::json!({"data":{"total_cost":0.0000033}})),
+            Some(3300)
+        );
+        assert_eq!(
+            billed_cost_from_generation(&serde_json::json!({"data":{"total_cost":-1}})),
+            None
+        );
+        assert_eq!(
+            billed_cost_from_generation(&serde_json::json!({"error":"unavailable"})),
+            None
+        );
+        assert_eq!(
+            stream_generation_id("data: {\"id\":\"gen-123\"}"),
+            Some("gen-123".into())
+        );
+        assert_eq!(stream_generation_id("data: [DONE]"), None);
+    }
     use crate::providers::ChatMessage;
     use crate::tools::{NativeToolCall, ToolSpec};
     use serde_json::json;
@@ -1713,6 +1841,7 @@ mod tests {
     #[test]
     fn completion_response_extracts_tool_calls_and_usage() {
         let payload = CompletionResponse {
+            id: None,
             choices: vec![CompletionChoice {
                 message: CompletionMessage {
                     content: Some(String::new()),

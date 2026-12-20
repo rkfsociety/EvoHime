@@ -442,6 +442,35 @@ function waitForEvent(
 }
 
 describe.runIf(process.platform === 'win32')('core pipe client', () => {
+  it('sends the handshake before commands queued while disconnected', async () => {
+    const pipeName = uniquePipeName()
+    const order: string[] = []
+    let received!: () => void
+    const resynced = new Promise<void>((resolve) => { received = resolve })
+    server = await startStubCore(pipeName, {
+      onCommand: (command) => {
+        if (command.handshake) {
+          order.push('handshake')
+          return [readyFrame()]
+        }
+        if (command.resyncRequest) {
+          order.push('resync')
+          received()
+          return [resyncEndFrame(0, false)]
+        }
+        return []
+      }
+    })
+    const target = createClient(pipeName)
+    target.requestResync()
+    const connected = waitForState(target, (state) => state.connection === 'connected')
+    target.start()
+    await connected
+    await resynced
+    expect(order[0]).toBe('handshake')
+    expect(order).toContain('resync')
+  })
+
   it('handshakes and reports the negotiated protocol', async () => {
     const pipeName = uniquePipeName()
     let requestedResync = false

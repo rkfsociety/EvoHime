@@ -491,6 +491,19 @@ impl ToolAgent {
                     };
                     self.record_benchmark_tool_call(context, request).await?;
                 }
+                if let Some(journal) = &self.journal {
+                    crate::file_effect_recovery::record_file_proof(
+                        journal,
+                        context,
+                        tool_call_id,
+                        name,
+                        &input,
+                    )
+                    .await
+                    .map_err(|error| {
+                        evohime_tool_runtime::ToolError::Execution(error.to_string())
+                    })?;
+                }
                 let result = if matches!(name, "app_control" | "app_snapshot") {
                     let id = request
                         .as_ref()
