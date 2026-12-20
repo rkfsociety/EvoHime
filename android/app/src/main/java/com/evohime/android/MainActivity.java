@@ -2577,14 +2577,23 @@ public final class MainActivity extends Activity {
                 String name=city.optString("name");if(name.isEmpty())name=city.optBoolean("primary")?"Главный город":"Город";
                 TextView cityDetails=label(name+" · Секторы: "+city.getInt("sectors")+" · Модули: "+city.getInt("modules")+" · Агенты: "+city.getInt("agents"),12,0xffa9b9cd);moduleRows.addView(cityDetails);
                 LinearLayout card=section(hiveRows,name,1);
-                if(city.optBoolean("primary")){
-                    HiveCityDiagram diagram=new HiveCityDiagram(this,city.getInt("agents"),city.getInt("sectors"),city.getInt("modules"),city.optBoolean("foreground_working")||(data.optBoolean("dispatch_enabled")&&!data.optBoolean("paused")&&city.optBoolean("queen_working")));
+                boolean dispatch=data.optBoolean("dispatch_enabled")&&!data.optBoolean("paused");
+                int total=city.getInt("agents");
+                if(city.optBoolean("primary")||total>0||city.optBoolean("foreground_working")){
+                    HiveDiagramModel model=new HiveDiagramModel(city.optString("city_id"),total);
+                    for(int j=0;j<agents.length();j++){
+                        JSONObject member=agents.getJSONObject(j);
+                        model.add(member.optString("city_id"),HiveDiagramModel.agentColor(
+                            member.optString("city"),member.optString("sector"),member.getString("name")),member.optBoolean("busy"));
+                    }
+                    HiveCityDiagram diagram=new HiveCityDiagram(this,model,city.getInt("sectors"),city.getInt("modules"),city.optBoolean("foreground_working")||(dispatch&&city.optBoolean("queen_working")));
                     card.setBackground(glass());
                     card.addView(diagram,new LinearLayout.LayoutParams(-1,dp(200)));
-                    TextView caption=label("Ева · центр Улья",14,0xffb0d7e5);
+                    TextView caption=label(total==0?"Ева · центр Улья":model.caption(total),14,0xffb0d7e5);
                     caption.setGravity(Gravity.CENTER);card.addView(caption);
                 }
-                if(city.optBoolean("queen_working")&&data.optBoolean("dispatch_enabled"))card.addView(label("Королева распределяет задачи",13,0xff80dfb4));
+                if(total>0)card.addView(label("Круги — агенты, зелёный ободок — занят. Шестиугольники — секторы, квадраты — модули.",12,0xffa9b9cd));
+                if(city.optBoolean("queen_working")&&dispatch)card.addView(label("Королева распределяет задачи",13,0xff80dfb4));
                 if(city.optBoolean("foreground_working"))card.addView(label(SettingsPresentation.foregroundHiveLabel(),13,0xff80dfb4));
                 LinearLayout metrics=new LinearLayout(this);
                 if(city.getInt("agents")>0){addHiveMetric(metrics,"Агенты",city.getInt("agents"));card.addView(metrics);}

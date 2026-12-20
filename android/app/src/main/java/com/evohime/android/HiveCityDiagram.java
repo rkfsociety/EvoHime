@@ -10,9 +10,10 @@ import android.view.View;
 final class HiveCityDiagram extends View {
     private final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path path=new Path();
-    private final int agents,sectors,modules;
+    private final HiveDiagramModel agents;
+    private final int sectors,modules;
     private final boolean queenWorking;
-    HiveCityDiagram(Context context,int agents,int sectors,int modules,boolean queenWorking){
+    HiveCityDiagram(Context context,HiveDiagramModel agents,int sectors,int modules,boolean queenWorking){
         super(context);
         this.agents=agents;this.sectors=sectors;this.modules=modules;this.queenWorking=queenWorking;
         // Exact counts and the diagram caption are accessible in adjacent native text views.
@@ -33,7 +34,7 @@ final class HiveCityDiagram extends View {
         hex(canvas,cx,cy,unit,0xbf64c8ff);
         hex(canvas,cx,cy,unit*.78f,0x8064c8ff);
         hex(canvas,cx,cy,unit*.50f,0x9064c8ff);
-        ring(canvas,cx,cy,unit*.36f,unit*.045f,agents,0xff91d8ee,0);
+        ring(canvas,cx,cy,unit*.37f,unit*.036f,agents.colors.length,0xff91d8ee,0);
         ring(canvas,cx,cy,unit*.62f,unit*.047f,sectors,0xffb7aaff,1);
         ring(canvas,cx,cy,unit*.88f,unit*.04f,modules,0xff80dfb4,2);
         paint.setStyle(Paint.Style.FILL);
@@ -56,7 +57,17 @@ final class HiveCityDiagram extends View {
             float x=cx+radius*(float)Math.cos(angle),y=cy+radius*(float)Math.sin(angle);
             if(kind==1)hex(canvas,x,y,size*1.35f,color);
             else if(kind==2)canvas.drawRoundRect(x-size,y-size,x+size,y+size,size*.3f,size*.3f,paint);
-            else canvas.drawCircle(x,y,size,paint);
+            else {
+                if(i<agents.busy){
+                    paint.setColor(0xff80dfb4);
+                    paint.setStyle(Paint.Style.STROKE);
+                    paint.setStrokeWidth(size*.32f);
+                    canvas.drawCircle(x,y,size*1.52f,paint);
+                    paint.setStyle(Paint.Style.FILL);
+                }
+                paint.setColor(agents.colors[i]);
+                canvas.drawCircle(x,y,size,paint);
+            }
         }
     }
     private void hex(Canvas canvas,float cx,float cy,float radius,int color){

@@ -136,7 +136,7 @@ async fn snapshot(journal: &EventJournal, hive: &HoneycombEngine, registry:&evoh
     for city in &world.cities {
         let count = city.sectors.iter().map(|s| s.agents.len()).sum::<usize>();
         if cities.len() < 100 {
-            cities.push(json!({"name": city.project_name, "primary": city.is_primary,
+            cities.push(json!({"city_id": city.id, "name": city.project_name, "primary": city.is_primary,
                 "sectors": city.sectors.len(), "modules": city.modules.len(), "agents": count,
                 "queen_working": city.queen_working,
                 "foreground_working": foreground.as_deref() == Some(city.id.as_str())}));
@@ -147,7 +147,7 @@ async fn snapshot(journal: &EventJournal, hive: &HoneycombEngine, registry:&evoh
                 if agent.busy { busy_count += 1; }
                 if agents.len() < 200 {
                     agents.push(json!({"name": agent.name, "role": agent.role,
-                        "city": city.project_name, "sector": sector.label, "busy": agent.busy}));
+                        "city_id": city.id, "city": city.project_name, "sector": sector.label, "busy": agent.busy}));
                 }
             }
         }
