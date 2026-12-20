@@ -766,25 +766,31 @@ pub async fn run(
                 json!({"ok": false, "error": "tool_not_allowed"}).to_string()
             } else if state.guard.repeated(&signature) {
                 state.skipped += 1;
-                host.diagnostic("tool_repeat_no_progress", state.skipped as u64);
-                progress("tool_skipped", &detail);
                 let cached = signature
                     .as_ref()
                     .and_then(|key| state.guard.completed.get(key));
-                if let Some(value) = cached.filter(|value| {
+                let restorable = cached.filter(|value| {
                     !messages
                         .iter()
                         .any(|m| m.role == ChatRole::Tool && m.content.as_str() == value.as_str())
-                }) {
-                    if value.len() > limits.remaining_output(&state) {
-                        state.output_full = true;
-                        json!({"ok":false,"error":"tool_result_budget_exhausted"}).to_string()
-                    } else {
-                        compactable.insert((call.id.clone(), observation_hash(value)));
-                        host.diagnostic("tool_cache_hit", state.skipped as u64);
-                        value.clone()
-                    }
+                });
+                if let Some(value) = restorable.filter(|value| value.len() <= limits.remaining_output(&state)) {
+                    // The observation left the context through compaction; the
+                    // identical read restores it from the attempt cache without
+                    // a new remote request. This is real progress for the model,
+                    // so the UI is told about a restore rather than a plain skip.
+                    compactable.insert((call.id.clone(), observation_hash(value)));
+                    host.diagnostic("tool_cache_hit", state.skipped as u64);
+                    progress("tool_restored", &detail);
+                    value.clone()
+                } else if let Some(value) = restorable {
+                    host.diagnostic("tool_repeat_no_progress", state.skipped as u64);
+                    progress("tool_skipped", &detail);
+                    state.output_full = true;
+                    json!({"ok":false,"error":"tool_result_budget_exhausted"}).to_string()
                 } else {
+                    host.diagnostic("tool_repeat_no_progress", state.skipped as u64);
+                    progress("tool_skipped", &detail);
                     json!({
                         "ok": true, "reused": true,
                         "message": "The identical successful read is already in this context. No fresh remote read was performed."
@@ -1053,6 +1059,63 @@ mod tests {
         assert_eq!(host.executed, ["finalize"]);
         assert_eq!(provider.tool_counts, [2]);
         assert!(result.tool_calls.is_empty());
+    }
+
+    #[tokio::test]
+    async fn parallel_batch_keeps_individual_errors_in_order() {
+        let registry = ModuleRegistry::linked_portable().expect("modules");
+        let mut host = Host::default();
+        let mut provider = Model {
+            responses: VecDeque::from([
+                ChatResult {
+                    tool_calls: vec![
+                        call("1", "read", r#"{"page":1}"#),
+                        call("2", "read", r#"{"fail":true}"#),
+                        call("3", "read", r#"{"page":3}"#),
+                    ],
+                    ..Default::default()
+                },
+                ChatResult {
+                    content: "done".into(),
+                    ..Default::default()
+                },
+            ]),
+            tool_counts: Vec::new(),
+        };
+        let specs = [ToolSpec::function("read", "Read", json!({"type":"object"}))];
+        let mut errors = 0;
+        run(
+            &mut provider,
+            "test-model",
+            Vec::new(),
+            ChatRequestOptions::default(),
+            &specs,
+            &registry,
+            &mut host,
+            TaskBudget::adaptive(),
+            &mut |kind, _| errors += usize::from(kind == "tool_error"),
+        )
+        .await
+        .expect("answer");
+        assert_eq!(host.batches, [3]);
+        assert_eq!(host.executed, ["read", "read", "read"]);
+        assert_eq!(errors, 1);
+    }
+
+    #[test]
+    fn compacted_marker_keeps_restorable_original_in_guard() {
+        let mut guard = ReadGuard::default();
+        let signature = Some(("read".to_owned(), "p1".to_owned()));
+        let full = json!({"ok":true,"output":{"path":"a.rs","text":"x".repeat(20000)}}).to_string();
+        assert!(guard.record(signature.clone(), &full));
+        let mut messages = vec![ChatMessage::tool_observation("1", full.clone())];
+        let mut ids = HashSet::new();
+        ids.insert(("1".to_owned(), observation_hash(&full)));
+        assert!(compact_reads(&mut messages, &ids) > 0);
+        let compacted: Value = serde_json::from_str(&messages[0].content).expect("marker");
+        assert_eq!(compacted["compacted"], true);
+        assert!(guard.repeated(&signature));
+        assert_eq!(guard.completed.get(signature.as_ref().unwrap()), Some(&full));
     }
 
     #[test]

@@ -663,7 +663,7 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_chat(
                 }
                 // Retain the latest bounded activity, not just the first steps.
                 // Tool detail is selected display metadata, not raw arguments or output.
-                if matches!(kind,"model"|"pacing"|"tool_start"|"tool_ok"|"tool_error"|"tool_skipped"|"tool_limited"|"budget"|"budget_expanded"|"reads_restored"|"partial"){
+                if matches!(kind,"model"|"pacing"|"tool_start"|"tool_ok"|"tool_error"|"tool_skipped"|"tool_restored"|"tool_limited"|"budget"|"budget_expanded"|"reads_restored"|"partial"){
                     let safe_detail=if matches!(kind,"model"|"pacing"){""}else{detail};
                     if steps.len()>=mobile_history::MAX_ACTIVITY_STEPS{steps.remove(0);}
                     let finished=if matches!(kind,"tool_ok"|"tool_error"|"tool_limited"){tool_starts.pop_front()}else{None};
@@ -806,7 +806,7 @@ fn export_activity(data:&serde_json::Value)->String{
             let kind=event["kind"].as_str().unwrap_or("");
             let label=match kind{
                 "model"=>"Запрос к модели","pacing"=>"Возможное ожидание лимита запросов (старый журнал)","tool_start"=>"Начало инструмента",
-                "tool_ok"=>"Инструмент выполнен","tool_error"=>"Ошибка инструмента","tool_skipped"=>"Повтор пропущен",
+                "tool_ok"=>"Инструмент выполнен","tool_error"=>"Ошибка инструмента","tool_skipped"=>"Повтор пропущен","tool_restored"=>"Результат восстановлен из кеша",
                 "tool_limited"=>"Инструмент ограничен бюджетом","budget"=>"Достигнут лимит","budget_expanded"=>"Бюджет расширен","partial"=>"Неполный результат",
                 "tool_result"=>"Результат инструмента","model_result"=>"Ответ модели","reads_restored"=>"Восстановлены результаты чтения","attempt_resumed"=>"Задача возобновлена","diagnostic"=>"Диагностика",_=>continue,
             };

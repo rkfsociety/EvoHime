@@ -39,6 +39,8 @@ final class ChatActivityTrace {
                 running=-1;current="Обработка результата";break;
             case "tool_skipped":
                 current="Повторный запрос пропущен";append(current+" · "+toolLabel(detail));break;
+            case "tool_restored":
+                current="Результат восстановлен из кеша";append(current+" · "+toolLabel(detail));break;
             case "tool_limited":
                 current="Инструмент пропущен из-за лимита";append(current+" · "+toolLabel(detail));break;
             case "budget_expanded":

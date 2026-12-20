@@ -107,4 +107,15 @@ public class ChatActivityTraceTest {
         assertTrue(trace.rows().get(1).contains("пропущен"));
         assertTrue(trace.rows().get(2).contains("лимита"));
     }
+    @Test public void restoredReadIsShownSeparatelyFromSkippedRepeat(){
+        ChatActivityTrace trace=new ChatActivityTrace();
+        trace.accept("tool_start","github_read_file_range");trace.accept("tool_ok","github_read_file_range");
+        trace.accept("tool_restored","github_read_file_range");
+        trace.accept("tool_skipped","github_read_file_range");
+        assertEquals(1,trace.calls());
+        assertFalse(trace.limited());assertFalse(trace.failed());
+        assertTrue(trace.rows().get(1).contains("восстановлен из кеша"));
+        assertTrue(trace.rows().get(2).contains("пропущен"));
+        assertFalse(trace.rows().get(1).contains("пропущен"));
+    }
 }
