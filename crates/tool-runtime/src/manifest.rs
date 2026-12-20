@@ -1528,8 +1528,12 @@ mod tests {
             assert!(crate::tools::goal::parse_create_input(&input).is_ok());
         }
         assert!(validator.validate(&serde_json::json!({})).is_err());
-        assert!(validator.validate(&serde_json::json!({"objective": "Ship", "progress_summary": "Done"})).is_err());
-        assert!(validator.validate(&serde_json::json!({"objective": "Ship", "continuation_budget": 51})).is_err());
+        assert!(validator
+            .validate(&serde_json::json!({"objective": "Ship", "progress_summary": "Done"}))
+            .is_err());
+        assert!(validator
+            .validate(&serde_json::json!({"objective": "Ship", "continuation_budget": 51}))
+            .is_err());
     }
 
     #[test]

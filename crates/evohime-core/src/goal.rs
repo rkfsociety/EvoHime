@@ -398,7 +398,8 @@ mod tests {
     #[tokio::test]
     async fn agent_creation_summary_is_valid_and_replay_does_not_duplicate() {
         let directory = tempfile::tempdir().expect("tempdir");
-        let journal = crate::EventJournal::open(directory.path().join("goals.db")).expect("journal");
+        let journal =
+            crate::EventJournal::open(directory.path().join("goals.db")).expect("journal");
         let runtime = GoalRuntime::new(journal);
         let now = now_ms();
         let goal = GoalV1 {
@@ -407,7 +408,11 @@ mod tests {
             workspace_id: "ws-1".into(),
             chat_id: Some("chat-1".into()),
             objective: "Ship".into(),
-            success_criteria: vec![GoalCriterionV1::new("criterion-1", GoalCriterionKind::Manual, "Done")],
+            success_criteria: vec![GoalCriterionV1::new(
+                "criterion-1",
+                GoalCriterionKind::Manual,
+                "Done",
+            )],
             status: GoalStatus::Active,
             progress_summary: INITIAL_GOAL_PROGRESS.into(),
             completed_criteria: Vec::new(),
@@ -426,8 +431,20 @@ mod tests {
             updated_by: "agent".into(),
             content_hash: String::new(),
         };
-        let first = runtime.create(&goal, GoalCommand::new("agent", "create-retry", &"a".repeat(64))).await.expect("creates");
-        let retry = runtime.create(&goal, GoalCommand::new("agent", "create-retry", &"a".repeat(64))).await.expect("replays");
+        let first = runtime
+            .create(
+                &goal,
+                GoalCommand::new("agent", "create-retry", &"a".repeat(64)),
+            )
+            .await
+            .expect("creates");
+        let retry = runtime
+            .create(
+                &goal,
+                GoalCommand::new("agent", "create-retry", &"a".repeat(64)),
+            )
+            .await
+            .expect("replays");
         assert_eq!(first.goal.id, retry.goal.id);
         assert!(retry.deduplicated);
         assert_eq!(runtime.list("ws-1", 10).await.expect("list").len(), 1);
