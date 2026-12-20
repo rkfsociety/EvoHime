@@ -1,3 +1,4 @@
+import { UiIcon } from './UiIcon'
 import { translate } from './i18n'
 import { useEffect, useRef, useState } from 'react'
 
@@ -128,7 +129,7 @@ export function TracePanel({ chatId, chatRevision = 0, events, shellDiagnostics 
           </div>
           <div className="trace-panel__actions">
             <button type="button" onClick={() => void save()}>{translate("Сохранить .md")}</button>
-            <button type="button" className="trace-panel__close" aria-label={translate("Закрыть трейс")} onClick={onClose}>×</button>
+            <button type="button" className="trace-panel__close" aria-label={translate("Закрыть трейс")} onClick={onClose}><UiIcon name="x" size={18} /></button>
           </div>
         </header>
         <dl className="trace-panel__summary">

@@ -1,3 +1,4 @@
+import { UiIcon } from './UiIcon'
 import { translate } from './i18n'
 import { useState } from 'react'
 
@@ -158,7 +159,7 @@ export function RecoveryBanner({
             aria-label={translate("Скрыть уведомление")}
             onClick={() => setDismissedId(notice.correlationId)}
           >
-            ✕
+            <UiIcon name="x" size={16} />
           </button>
         ) : null}
       </div>

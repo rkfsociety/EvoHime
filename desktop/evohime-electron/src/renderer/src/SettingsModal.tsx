@@ -87,7 +87,7 @@ export function SettingsModal({ workspace, connection, events, appearance, onApp
             <h2 id="settings-title">{t('Настройки')}</h2>
           </div>
           <button type="button" className="settings-modal__close" aria-label={t('Закрыть настройки')} onClick={onClose}>
-            ×
+            <UiIcon name="x" size={18} />
           </button>
         </header>
 

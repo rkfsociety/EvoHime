@@ -1368,7 +1368,7 @@ export function TaskTimeline({
                     aria-label={`Удалить файл ${attachment.name}`}
                     onClick={() => setAttachments((current) => current.filter((item) => item.relativePath !== attachment.relativePath))}
                   >
-                    ×
+                    <UiIcon name="x" size={14} />
                   </button>
                 </span>
               ))}

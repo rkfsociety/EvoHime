@@ -547,8 +547,6 @@ body {
   border-radius: var(--radius-sm);
   background: transparent;
   color: var(--fg-muted);
-  font-size: 24px;
-  line-height: 1;
 }
 
 .settings-modal__close:hover {
@@ -1239,8 +1237,6 @@ body {
   border: 0;
   background: transparent;
   color: var(--fg-muted);
-  font-size: 22px;
-  line-height: 1;
 }
 
 .trace-panel__close:hover:not(:disabled) {
@@ -2910,6 +2906,27 @@ button {
 
 :root[data-density] :where(button, input, select, textarea) {
   padding-block: var(--control-padding-block);
+}
+
+/* Fixed-size icon controls keep their full content box at either density. */
+:root[data-density] :is(
+  .sidebar__brand-toggle,
+  .chat-rail__chevron,
+  .chat-rail__project-action,
+  .summary-widget__action,
+  .settings-modal__close,
+  .trace-panel__close,
+  .composer__attachment button,
+  .hive-chat-drawer__close
+) {
+  padding: 0;
+}
+
+.settings-modal__close,
+.trace-panel__close {
+  display: grid;
+  place-items: center;
+  flex: none;
 }
 
 @media (prefers-reduced-motion: reduce) {

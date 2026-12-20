@@ -5296,7 +5296,7 @@ export function HiveDashboard({
                   aria-label={translate('Закрыть настройки')}
                   onClick={() => setHiveSettingsOpen(false)}
                 >
-                  ×
+                  <UiIcon name="x" size={18} />
                 </button>
               </div>
             </header>

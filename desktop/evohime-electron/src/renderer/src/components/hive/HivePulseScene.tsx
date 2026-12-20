@@ -1,3 +1,4 @@
+import { UiIcon } from '../../UiIcon'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import type { CityIsland, CityIslandUnavailableReason, HoneycombAgent, HoneycombModuleNode, HoneycombWorldState } from '@shared/hive-city-map'
@@ -1906,7 +1907,7 @@ export function HivePulseScene({
               setMapSelection(null)
               if (selected?.kind === 'agent') onAgentSelectionChange?.(null)
             }}>
-              ×
+              <UiIcon name="x" size={16} />
             </button>
           </header>
           <p className="hive-city-scene__details-subtitle">{selectedDetails.subtitle}</p>
