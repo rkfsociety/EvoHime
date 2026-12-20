@@ -58,14 +58,14 @@ final class AssistantPrompt {
         text = text.replaceAll("(?s)```[a-zA-Z0-9_-]*\\s*\\n?", "").replace("```", "");
         text = text.replace("`", "");
         // Images are dropped, links keep their visible label.
-        text = text.replaceAll("!\\[([^\\]]*)\\]\\([^)]*\\)", "$1");
+        text = text.replaceAll("!\\[([^\\]]*)\\]\\([^)]*\\)", "");
         text = text.replaceAll("\\[([^\\]]*)\\]\\([^)]*\\)", "$1");
         // Headings, blockquotes, list markers and horizontal rules are not spoken.
-        text = text.replaceAll("(?m)^\\s{0,3}#{1,6}\\s*", "");
-        text = text.replaceAll("(?m)^\\s{0,3}>\\s?", "");
-        text = text.replaceAll("(?m)^\\s*[-*+]\\s+", "");
-        text = text.replaceAll("(?m)^\\s*\\d+\\.\\s+", "");
-        text = text.replaceAll("(?m)^\\s*(-{3,}|(?:\\*\\s*){3,}|(?:_\\s*){3,})\\s*$", "");
+        text = text.replaceAll("(?m)^[ \\t]{0,3}#{1,6}[ \\t]*", "");
+        text = text.replaceAll("(?m)^[ \\t]{0,3}>[ \\t]?", "");
+        text = text.replaceAll("(?m)^[ \\t]*[-*+][ \\t]+", "");
+        text = text.replaceAll("(?m)^[ \\t]*\\d+\\.[ \\t]+", "");
+        text = text.replaceAll("(?m)^[ \\t]*(-{3,}|(?:\\*[ \\t]*){3,}|(?:_[ \\t]*){3,})[ \\t]*$", "");
         // Emphasis markers around words; a lone asterisk between words (2*2) is kept.
         text = text.replaceAll("(?<![\\p{L}\\p{N}])\\*{1,3}(?=\\S)", "");
         text = text.replaceAll("(?<=\\S)\\*{1,3}(?![\\p{L}\\p{N}])", "");

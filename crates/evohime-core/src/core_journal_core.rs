@@ -1,5 +1,41 @@
 use super::*;
 
+// Unknown or inaccessible owners are treated as alive. PID reuse can delay
+// cleanup, but cannot cause a live worker to be fenced.
+fn child_owner_alive(owner: &str) -> bool {
+    let Ok(pid) = owner.parse::<u32>() else {
+        return true;
+    };
+    if pid == 0 || pid == std::process::id() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::{CloseHandle, ERROR_INVALID_PARAMETER};
+        use windows_sys::Win32::System::Threading::{
+            OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+        };
+        let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if handle.is_null() {
+            return std::io::Error::last_os_error().raw_os_error()
+                != Some(ERROR_INVALID_PARAMETER as i32);
+        }
+        unsafe { CloseHandle(handle) };
+        true
+    }
+    #[cfg(target_os = "linux")]
+    {
+        match std::fs::metadata(format!("/proc/{pid}")) {
+            Ok(_) => true,
+            Err(error) => error.kind() != std::io::ErrorKind::NotFound,
+        }
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        true
+    }
+}
+
 fn record_workspace_index_usage(
     database: &evohime_local_storage::LocalDatabase,
     workspace_root: &std::path::Path,
@@ -199,15 +235,23 @@ impl EventJournal {
         Ok(recovered)
     }
 
-    /// Fences interrupted child checkpoints and marks dispatched retained-child
-    /// messages unknown after restart. Neither is replayed blindly.
+    /// Fences interrupted child checkpoints when the server starts.
+    pub async fn fence_interrupted_children(&self) -> Result<usize, StorageError> {
+        let database = self.database.lock().await;
+        let count =
+            evohime_local_storage::domains::agents::ChildStoreSql::fence_interrupted_children(
+                database.connection(),
+                task_memory::now_millis() as i64,
+                child_owner_alive,
+            )
+            .map_err(|error| StorageError::InvalidInput(error.to_string()))?;
+        Ok(count)
+    }
+
+    /// A dispatched retained-child message has an uncertain external outcome
+    /// after restart. Mark it unknown and never retry it blindly.
     pub async fn recover_retained_children(&self) -> Result<(u32, u32), StorageError> {
         let database = self.database.lock().await;
-        evohime_local_storage::domains::agents::ChildStoreSql::fence_interrupted_children(
-            database.connection(),
-            task_memory::now_millis() as i64,
-        )
-        .map_err(|error| StorageError::InvalidInput(error.to_string()))?;
         let unknown =
             evohime_local_storage::domains::agents::RetainedChildStore::reconcile_all_unknown(
                 database.connection(),

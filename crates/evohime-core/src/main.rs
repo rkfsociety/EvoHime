@@ -214,6 +214,14 @@ async fn run() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
         .await
         .map_err(|e| format!("continuation recovery failed: {e}"))?;
     record_phase("continuations", phase_started.elapsed());
+    // Console commands may run alongside the server using the same journal.
+    // They must never fence the server's active child checkpoints.
+    if !std::env::args().any(|arg| arg == "--console" || arg == "--list-models") {
+        journal
+            .fence_interrupted_children()
+            .await
+            .map_err(|e| format!("child checkpoint recovery failed: {e}"))?;
+    }
     let phase_started = std::time::Instant::now();
     journal
         .recover_retained_children()

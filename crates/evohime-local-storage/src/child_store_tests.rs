@@ -244,6 +244,9 @@ fn restart_fences_only_latest_unfinished_child_revisions() {
         created_at_ms: 1,
     };
     ChildStoreSql::upsert_coordinator_checkpoint(&connection, &record).expect("insert");
+    record.child_task_id = "live".into();
+    record.lease_holder_process_id = Some("live-process".into());
+    ChildStoreSql::upsert_coordinator_checkpoint(&connection, &record).expect("insert");
     record.child_task_id = "finished".into();
     record.state = "accepted".into();
     record.report_json = Some("report".into());
@@ -256,7 +259,8 @@ fn restart_fences_only_latest_unfinished_child_revisions() {
     ChildStoreSql::upsert_coordinator_checkpoint(&connection, &record).expect("insert");
 
     assert_eq!(
-        ChildStoreSql::fence_interrupted_children(&connection, 10).expect("fence"),
+        ChildStoreSql::fence_interrupted_children(&connection, 10, |owner| owner == "live-process")
+            .expect("fence"),
         1
     );
     let fenced = ChildStoreSql::latest_coordinator_checkpoint(&connection, "child")
@@ -268,6 +272,13 @@ fn restart_fences_only_latest_unfinished_child_revisions() {
         Some("core_restart_requires_redelegation")
     );
     assert!(fenced.lease_holder_process_id.is_none());
+    assert_eq!(
+        ChildStoreSql::latest_coordinator_checkpoint(&connection, "live")
+            .expect("read")
+            .expect("live child")
+            .state,
+        "running"
+    );
     for child in ["finished", "superseded"] {
         let checkpoint = ChildStoreSql::latest_coordinator_checkpoint(&connection, child)
             .expect("read")
@@ -276,7 +287,8 @@ fn restart_fences_only_latest_unfinished_child_revisions() {
         assert_eq!(checkpoint.report_json.as_deref(), Some("report"));
     }
     assert_eq!(
-        ChildStoreSql::fence_interrupted_children(&connection, 20).expect("repeat"),
+        ChildStoreSql::fence_interrupted_children(&connection, 20, |owner| owner == "live-process")
+            .expect("repeat"),
         0
     );
 }

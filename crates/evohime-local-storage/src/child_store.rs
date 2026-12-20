@@ -556,20 +556,37 @@ impl ChildStoreSql {
     pub fn fence_interrupted_children(
         connection: &Connection,
         now_ms: i64,
+        owner_alive: impl Fn(&str) -> bool,
     ) -> Result<usize, ChildStoreError> {
-        Ok(connection.execute(
-            "UPDATE coordinator_child_checkpoint AS target
+        let transaction = connection.unchecked_transaction()?;
+        let owners = {
+            let mut statement = transaction.prepare(
+                "SELECT DISTINCT lease_holder_process_id FROM coordinator_child_checkpoint
+                 WHERE state IN ('created','queued','running','validating','waiting_parent_acceptance')
+                   AND lease_holder_process_id IS NOT NULL",
+            )?;
+            let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+        let mut fenced = 0;
+        for owner in owners.iter().filter(|owner| !owner_alive(owner)) {
+            fenced += transaction.execute(
+                "UPDATE coordinator_child_checkpoint AS target
              SET state = 'aborted', failure_reason = 'core_restart_requires_redelegation',
                  last_transition_event = 'core_restart_requires_redelegation',
                  last_transition_at_ms = ?1, lease_deadline_monotonic_ms = NULL,
                  lease_created_monotonic_ms = NULL, lease_clock_boot_id = NULL,
                  lease_holder_process_id = NULL
              WHERE state IN ('created','queued','running','validating','waiting_parent_acceptance')
+               AND lease_holder_process_id = ?2
                AND revision = (SELECT MAX(newer.revision)
                    FROM coordinator_child_checkpoint AS newer
                    WHERE newer.child_task_id = target.child_task_id)",
-            [now_ms],
-        )?)
+                params![now_ms, owner],
+            )?;
+        }
+        transaction.commit()?;
+        Ok(fenced)
     }
 
     /// Lists recent dead-letter checkpoints for a parent, capped at 500 rows.
