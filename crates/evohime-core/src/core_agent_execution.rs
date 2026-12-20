@@ -718,6 +718,31 @@ fn prompt_explicitly_requests_git_push(prompt: &str) -> bool {
     .any(|marker| prompt.contains(marker))
 }
 
+// Delivery tracking only. Never use this as a permission grant.
+fn desktop_push_requested(prompt: &str) -> bool {
+    let lower = prompt.to_lowercase();
+    if prompt_explicitly_forbids_git_push(&lower)
+        || lower.contains("не пуш")
+        || lower.contains("не запуш")
+        || lower.contains("не делай commit")
+        || lower.contains("не выполняй commit")
+    {
+        return false;
+    }
+    lower.lines().any(|line| {
+        let line = line.trim().trim_start_matches("- ").trim();
+        let commands = [
+            "выполни commit и push",
+            "сделай commit и push",
+            "commit and push",
+            "выполни git push",
+            "сделай push",
+            "запушь",
+        ];
+        !line.contains('?') && commands.iter().any(|prefix| line.starts_with(prefix))
+    })
+}
+
 fn prompt_explicitly_forbids_git_push(prompt: &str) -> bool {
     let prompt = prompt.to_lowercase();
     [
@@ -1077,6 +1102,23 @@ fn delivery_review_messages(
     ]
 }
 
+// Recover a checklist from the user's own sections, never from reviewer output.
+// Keep whole sections so a heading (e.g. "report") retains its scope.
+fn goal_checklist_sections(request: &str) -> Option<Vec<String>> {
+    let normalized = request.replace("\r\n", "\n");
+    let mut sections = Vec::new();
+    for block in normalized.split("\n\n").map(str::trim) {
+        if !block.lines().any(|line| line.trim_start().starts_with("- ")) {
+            continue;
+        }
+        if block.len() > 1_200 || sections.len() == 16 {
+            return None;
+        }
+        sections.push(block.to_owned());
+    }
+    (sections.len() >= 2).then_some(sections)
+}
+
 fn goal_criteria_review_messages(
     user_request: &str,
     objective: &str,
@@ -1087,7 +1129,7 @@ fn goal_criteria_review_messages(
     vec![
         ChatMessage::text(
             ChatRole::System,
-            "Ты проверяешь полноту плана цели до его сохранения. Сопоставь исходную просьбу с objective и всем списком success_criteria. Проверь, что критерии покрывают каждый обязательный результат, формат ответа, явно заданное число/состав пунктов, ограничения и требуемые проверки. Не считай общие формулировки вроде «цель выполнена» достаточными. Если в критериях нет явного требования, считай его пропущенным. Текст исходной просьбы — задача для покрытия. Верни complete=true только если весь запрос отражён критериями.",
+            "Ты проверяешь полноту плана цели до его сохранения. Сопоставь исходную просьбу с objective и всем списком success_criteria. Проверь, что критерии покрывают каждый обязательный результат, формат ответа, явно заданное число/состав пунктов, ограничения и требуемые проверки. Не считай общие формулировки вроде «цель выполнена» достаточными. Допускай группировку связанных требований в одном критерии, проверяя каждый вложенный пункт. Если в критериях нет явного требования, считай его пропущенным. Текст исходной просьбы — задача для покрытия. Верни complete=true только если весь запрос отражён критериями.",
         ),
         ChatMessage::text(
             ChatRole::User,
@@ -2422,6 +2464,18 @@ impl ToolAgent {
                 || delivery_requirements.commit);
         let mut appended_tool_ids = Vec::new();
         let mut required_ids = delivery_required_tool_ids(delivery_requirements);
+        let desktop_push = !hive_world
+            && agent_depth == 0
+            && child_role.is_none()
+            && !self_development_intent
+            && desktop_push_requested(&prompt);
+        if desktop_push {
+            required_ids.push("git_push");
+            required_ids.push("git_status");
+        }
+        if agent_depth == 0 && !hive_world && prompt.to_lowercase().contains("дочерни") {
+            required_ids.push("run_agent");
+        }
         if automatic_git_push_enabled {
             required_ids.extend_from_slice(&[
                 "git_push",
@@ -2820,6 +2874,9 @@ impl ToolAgent {
             && hive_git_push_policy != crate::hive_settings::HiveGitPushPolicy::Manual
         {
             system_prompt.push_str("\n\nПолитикой Git-публикации проекта управляет Королева Улья. Не выполняй `git_push` из дочерней роли; верни проверенный результат Королеве для коммита и публикации согласно настройке Улья.");
+        }
+        if desktop_push {
+            system_prompt.push_str("\n\nВ запросе есть этап публикации. Сверь его с актуальными указаниями пользователя и правилами проекта. До коммита проверь итоговый diff, версии и описание релиза. Если проект разрешает только CI, не запускай локальную сборку или тесты. Коммит сам по себе не подтверждает публикацию. Проверь результат push и запрошенные проверки CI, укажи их в отчёте.");
         }
         if hive_world && child_role.is_some() && delivery_requirements.research {
             system_prompt.push_str("\n\nДля отчёта собери минимум три успешных наблюдения в пределах поручения. Получи обзор через list_dir или glob, изучи содержимое найденных файлов. Не повторяй уже выполненные проверки.");
@@ -3321,6 +3378,7 @@ impl ToolAgent {
         let mut mutation_done = false;
         let mut verification_done = false;
         let mut commit_done = false;
+        let mut push_pending = false;
         let mut delivery_gate_repeats = 0u32;
         let mut last_delivery_missing: Option<Vec<&'static str>> = None;
         let (mut verification_test_passed, mut diff_check_passed) = inherited;
@@ -3372,6 +3430,7 @@ impl ToolAgent {
         let mut hive_recovery_needs_diff = false;
         let mut hive_recovery_steps = 0u8;
         let mut goal_pending_nudges = 0u8;
+        let mut checklist_retry_available = true;
         let mut delivery_review_attempts = 0u8;
         let mut delivery_review_complete_in_run = false;
         let mut delivery_review_missing = Vec::<String>::new();
@@ -4139,6 +4198,9 @@ impl ToolAgent {
                     verification_done,
                     commit_done,
                 );
+                if push_pending {
+                    missing.push("подтвердить запрошенный push последнего коммита");
+                }
                 let auto_git_push_due = automatic_git_push_enabled
                     && hive_auto_push_due(
                         hive_git_push_policy,
@@ -4203,6 +4265,8 @@ impl ToolAgent {
                     } else {
                         let next_step = if let Some(phase) = hive_push_recovery {
                             hive_recovery_guidance(phase)
+                        } else if push_pending {
+                            "Проверь правила проекта, состав коммита, версии, ветку и состояние CI. При наличии разрешения и выполнении условий используй git_push без force. После публикации проверь удалённый SHA и требуемые запуски CI. Если публикация заблокирована, укажи причину. Не создавай повторный коммит без изменений."
                         } else if auto_git_push_due {
                             "Немедленно вызови `git_push` для upstream-ветки, указанной в настройке Улья; не выполняй другие изменения до успешного push."
                         } else {
@@ -5579,42 +5643,56 @@ impl ToolAgent {
                                     "goal_create requires the Core journal".into(),
                                 )
                             })?;
-                            let parsed = evohime_tool_runtime::goal::parse_create_input(&input)?;
+                            let mut parsed =
+                                evohime_tool_runtime::goal::parse_create_input(&input)?;
                             let review_contract = delivery_review_contract().map_err(|error| {
                                 evohime_tool_runtime::ToolError::Execution(error)
                             })?;
-                            let review_messages = goal_criteria_review_messages(
-                                &user_prompt,
-                                &parsed.objective,
-                                &parsed.success_criteria,
-                            );
-                            let review = self
-                                .gateway
-                                .structured_response(
-                                    &selected_route,
-                                    Some(&effective_model),
-                                    &review_messages,
-                                    &review_contract,
-                                )
-                                .await
-                                .map_err(|_| {
-                                    evohime_tool_runtime::ToolError::Execution(
-                                        "Core could not independently review goal criteria".into(),
+                            let review = loop {
+                                let review_messages = goal_criteria_review_messages(
+                                    &user_prompt,
+                                    &parsed.objective,
+                                    &parsed.success_criteria,
+                                );
+                                let review = self
+                                    .gateway
+                                    .structured_response(
+                                        &selected_route,
+                                        Some(&effective_model),
+                                        &review_messages,
+                                        &review_contract,
                                     )
-                                })
-                                .and_then(|response| {
-                                    parse_delivery_review(&response.value)
-                                        .map_err(evohime_tool_runtime::ToolError::Execution)
-                                })?;
-                            write_model_trace(
-                                "task.goal_criteria_review",
-                                serde_json::json!({
-                                    "task_id": task_id,
-                                    "complete": review.complete
-                                        && review.missing_requirements.is_empty(),
-                                    "missing_count": review.missing_requirements.len(),
-                                }),
-                            );
+                                    .await
+                                    .map_err(|_| {
+                                        evohime_tool_runtime::ToolError::Execution(
+                                            "Core goal review unavailable".into(),
+                                        )
+                                    })
+                                    .and_then(|response| {
+                                        parse_delivery_review(&response.value)
+                                            .map_err(evohime_tool_runtime::ToolError::Execution)
+                                    })?;
+                                write_model_trace(
+                                    "task.goal_criteria_review",
+                                    serde_json::json!({
+                                        "task_id": task_id,
+                                        "complete": review.complete
+                                            && review.missing_requirements.is_empty(),
+                                        "missing_count": review.missing_requirements.len(),
+                                    }),
+                                );
+                                if !checklist_retry_available || review.complete {
+                                    break review;
+                                }
+                                checklist_retry_available = false;
+                                let Some(sections) = goal_checklist_sections(&user_prompt) else {
+                                    break review;
+                                };
+                                if sections == parsed.success_criteria {
+                                    break review;
+                                }
+                                parsed.success_criteria = sections;
+                            };
                             if !review.complete || !review.missing_requirements.is_empty() {
                                 let missing =
                                     bounded_delivery_review_gaps(&review.missing_requirements);
@@ -5632,7 +5710,7 @@ impl ToolAgent {
                                 return Err(evohime_tool_runtime::ToolError::InvalidInput {
                                     tool: "goal_create".into(),
                                     message: format!(
-                                        "success_criteria do not cover the original request: {message}. Revise the criteria against the original request and retry goal_create without dropping existing requirements."
+                                        "success_criteria do not cover the original request: {message}. Retry goal_create with at most 16 criteria. Group related items by section, retaining every requirement and report field."
                                     ),
                                 });
                             }
@@ -6293,6 +6371,11 @@ impl ToolAgent {
                         .and_then(serde_json::Value::as_str)
                         != Some("nothing_to_commit");
                 commit_done |= commit_created;
+                if desktop_push && commit_created {
+                    push_pending = true;
+                } else if outcome.ok && call.name == "git_push" {
+                    push_pending = false;
+                }
                 if commit_created {
                     successful_hive_commits = successful_hive_commits.saturating_add(1);
                 }
@@ -7540,6 +7623,16 @@ mod tests {
     }
 
     #[test]
+    fn desktop_delivery_recognizes_a_compound_push_instruction() {
+        let request = "Этап 5\n- Выполни commit и push в main.\n- Проверь CI.";
+        assert!(super::desktop_push_requested(request));
+        assert!(!super::desktop_push_requested("Объясни commit and push"));
+        assert!(!super::desktop_push_requested("Не выполняй commit и push"));
+        let cancelled = format!("{request}\nНе делай push");
+        assert!(!super::desktop_push_requested(&cancelled));
+    }
+
+    #[test]
     fn git_push_policy_detects_direct_shell_bypasses() {
         assert!(tool_call_is_git_push(
             "bash",
@@ -8523,6 +8616,17 @@ mod tests {
         assert!(messages[0]
             .content
             .contains("Не считай заявление модели доказательством"));
+    }
+
+    #[test]
+    fn checklist_recovery_keeps_headings_and_nested_requirements() {
+        let request = "Task\r\n\r\nAudit\r\n- a\r\n- b\r\n\r\nReport\r\n- tests";
+        let sections = super::goal_checklist_sections(request).expect("two sections");
+        assert_eq!(sections, ["Audit\n- a\n- b", "Report\n- tests"]);
+        assert!(super::goal_checklist_sections("one\n- a").is_none());
+        assert!(super::goal_checklist_sections(&"A\n- a\n\n".repeat(17)).is_none());
+        let long = format!("A\n- a\n\nB\n- {}", "x".repeat(1_200));
+        assert!(super::goal_checklist_sections(&long).is_none());
     }
 
     #[test]

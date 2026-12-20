@@ -368,7 +368,8 @@ pub fn builtin_input_schema(tool_id: &str) -> Value {
                 "objective": string("Clear, measurable goal objective"),
                 "success_criteria": {
                     "type": "array",
-                    "items": string("Concrete verifiable criterion statement")
+                    "maxItems": 16,
+                    "items": string("Group related requirements by section. Include checks and report fields.")
                 },
                 "continuation_budget": {"type":"integer","minimum":1,"maximum":50}
             }),
@@ -1495,6 +1496,8 @@ mod tests {
     #[test]
     fn goal_creation_advertises_the_executor_budget_limits() {
         let schema = builtin_input_schema("goal_create");
+        let criteria = &schema["properties"]["success_criteria"];
+        assert_eq!(criteria["maxItems"], 16);
         let budget = &schema["properties"]["continuation_budget"];
         assert_eq!(budget["minimum"], 1);
         assert_eq!(budget["maximum"], 50);
