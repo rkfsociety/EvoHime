@@ -550,6 +550,28 @@ impl ChildStoreSql {
             .map_err(Into::into)
     }
 
+    /// Fences unfinished child executions left by a previous Core process.
+    /// A crashed process cannot prove the outcome of an in-flight action.
+    /// Only the newest revision is changed and terminal reports are preserved.
+    pub fn fence_interrupted_children(
+        connection: &Connection,
+        now_ms: i64,
+    ) -> Result<usize, ChildStoreError> {
+        Ok(connection.execute(
+            "UPDATE coordinator_child_checkpoint AS target
+             SET state = 'aborted', failure_reason = 'core_restart_requires_redelegation',
+                 last_transition_event = 'core_restart_requires_redelegation',
+                 last_transition_at_ms = ?1, lease_deadline_monotonic_ms = NULL,
+                 lease_created_monotonic_ms = NULL, lease_clock_boot_id = NULL,
+                 lease_holder_process_id = NULL
+             WHERE state IN ('created','queued','running','validating','waiting_parent_acceptance')
+               AND revision = (SELECT MAX(newer.revision)
+                   FROM coordinator_child_checkpoint AS newer
+                   WHERE newer.child_task_id = target.child_task_id)",
+            [now_ms],
+        )?)
+    }
+
     /// Lists recent dead-letter checkpoints for a parent, capped at 500 rows.
     pub fn list_dead_letter_checkpoints(
         connection: &Connection,

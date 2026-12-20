@@ -199,10 +199,15 @@ impl EventJournal {
         Ok(recovered)
     }
 
-    /// A dispatched retained-child message has an uncertain external outcome
-    /// after restart. Mark it unknown and never retry it blindly.
+    /// Fences interrupted child checkpoints and marks dispatched retained-child
+    /// messages unknown after restart. Neither is replayed blindly.
     pub async fn recover_retained_children(&self) -> Result<(u32, u32), StorageError> {
         let database = self.database.lock().await;
+        evohime_local_storage::domains::agents::ChildStoreSql::fence_interrupted_children(
+            database.connection(),
+            task_memory::now_millis() as i64,
+        )
+        .map_err(|error| StorageError::InvalidInput(error.to_string()))?;
         let unknown =
             evohime_local_storage::domains::agents::RetainedChildStore::reconcile_all_unknown(
                 database.connection(),

@@ -218,3 +218,65 @@ fn sequences_are_atomic_and_checkpoint_round_trips() {
         Some(record)
     );
 }
+
+#[test]
+fn restart_fences_only_latest_unfinished_child_revisions() {
+    let connection = Connection::open_in_memory().expect("sqlite opens");
+    schema(&connection);
+    let mut record = CoordinatorCheckpointRecord {
+        schema_version: 1,
+        child_task_id: "child".into(),
+        parent_task_id: "parent".into(),
+        revision: 0,
+        state: "running".into(),
+        failure_reason: None,
+        dead_letter: false,
+        report_json: None,
+        evidence_locators_json: None,
+        provenance_hashes_json: None,
+        parent_sequence: 1,
+        lease_deadline_monotonic_ms: Some(100),
+        lease_created_monotonic_ms: Some(1),
+        lease_clock_boot_id: Some("old-boot".into()),
+        lease_holder_process_id: Some("old-process".into()),
+        last_transition_event: "running".into(),
+        last_transition_at_ms: 2,
+        created_at_ms: 1,
+    };
+    ChildStoreSql::upsert_coordinator_checkpoint(&connection, &record).expect("insert");
+    record.child_task_id = "finished".into();
+    record.state = "accepted".into();
+    record.report_json = Some("report".into());
+    ChildStoreSql::upsert_coordinator_checkpoint(&connection, &record).expect("insert");
+    record.child_task_id = "superseded".into();
+    record.state = "running".into();
+    ChildStoreSql::upsert_coordinator_checkpoint(&connection, &record).expect("insert");
+    record.revision = 1;
+    record.state = "accepted".into();
+    ChildStoreSql::upsert_coordinator_checkpoint(&connection, &record).expect("insert");
+
+    assert_eq!(
+        ChildStoreSql::fence_interrupted_children(&connection, 10).expect("fence"),
+        1
+    );
+    let fenced = ChildStoreSql::latest_coordinator_checkpoint(&connection, "child")
+        .expect("read")
+        .expect("child");
+    assert_eq!(fenced.state, "aborted");
+    assert_eq!(
+        fenced.failure_reason.as_deref(),
+        Some("core_restart_requires_redelegation")
+    );
+    assert!(fenced.lease_holder_process_id.is_none());
+    for child in ["finished", "superseded"] {
+        let checkpoint = ChildStoreSql::latest_coordinator_checkpoint(&connection, child)
+            .expect("read")
+            .expect("checkpoint");
+        assert_eq!(checkpoint.state, "accepted");
+        assert_eq!(checkpoint.report_json.as_deref(), Some("report"));
+    }
+    assert_eq!(
+        ChildStoreSql::fence_interrupted_children(&connection, 20).expect("repeat"),
+        0
+    );
+}
