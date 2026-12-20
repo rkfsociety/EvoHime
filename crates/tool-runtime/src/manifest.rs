@@ -1517,6 +1517,22 @@ mod tests {
     }
 
     #[test]
+    fn goal_create_schema_matches_core_owned_progress() {
+        let schema = builtin_input_schema("goal_create");
+        let validator = jsonschema::validator_for(&schema).expect("goal schema compiles");
+        for input in [
+            serde_json::json!({"objective": "Ship"}),
+            serde_json::json!({"objective": "Ship", "success_criteria": ["Done"], "continuation_budget": 50}),
+        ] {
+            assert!(validator.validate(&input).is_ok());
+            assert!(crate::tools::goal::parse_create_input(&input).is_ok());
+        }
+        assert!(validator.validate(&serde_json::json!({})).is_err());
+        assert!(validator.validate(&serde_json::json!({"objective": "Ship", "progress_summary": "Done"})).is_err());
+        assert!(validator.validate(&serde_json::json!({"objective": "Ship", "continuation_budget": 51})).is_err());
+    }
+
+    #[test]
     fn goal_verify_schema_requires_core_evidence_reference() {
         let schema = builtin_input_schema("goal_verify");
         let validator = jsonschema::validator_for(&schema).expect("goal schema compiles");

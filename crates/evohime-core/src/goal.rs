@@ -14,6 +14,9 @@ pub use evohime_local_storage::goal::{
 use rusqlite::OptionalExtension;
 use sha2::{Digest, Sha256};
 
+/// Initial progress recorded by Core when an agent creates a goal.
+pub(crate) const INITIAL_GOAL_PROGRESS: &str = "Цель создана. Критерии ожидают проверки.";
+
 /// Core-authorized runtime operations for chat-scoped goals.
 #[derive(Clone)]
 pub struct GoalRuntime {
@@ -390,6 +393,44 @@ mod tests {
             evohime_tool_runtime::goal::MAX_SUCCESS_CRITERIA,
             GOAL_MAX_CRITERIA
         );
+    }
+
+    #[tokio::test]
+    async fn agent_creation_summary_is_valid_and_replay_does_not_duplicate() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let journal = crate::EventJournal::open(directory.path().join("goals.db")).expect("journal");
+        let runtime = GoalRuntime::new(journal);
+        let now = now_ms();
+        let goal = GoalV1 {
+            id: "goal-retry".into(),
+            version: 1,
+            workspace_id: "ws-1".into(),
+            chat_id: Some("chat-1".into()),
+            objective: "Ship".into(),
+            success_criteria: vec![GoalCriterionV1::new("criterion-1", GoalCriterionKind::Manual, "Done")],
+            status: GoalStatus::Active,
+            progress_summary: INITIAL_GOAL_PROGRESS.into(),
+            completed_criteria: Vec::new(),
+            remaining_criteria: Vec::new(),
+            blockers: Vec::new(),
+            next_action: None,
+            workflow_run_ids: Vec::new(),
+            child_run_ids: Vec::new(),
+            checkpoint_id: None,
+            token_budget: None,
+            cost_budget_micros: None,
+            continuation_budget: None,
+            created_at_ms: now,
+            updated_at_ms: now,
+            created_by: "agent".into(),
+            updated_by: "agent".into(),
+            content_hash: String::new(),
+        };
+        let first = runtime.create(&goal, GoalCommand::new("agent", "create-retry", &"a".repeat(64))).await.expect("creates");
+        let retry = runtime.create(&goal, GoalCommand::new("agent", "create-retry", &"a".repeat(64))).await.expect("replays");
+        assert_eq!(first.goal.id, retry.goal.id);
+        assert!(retry.deduplicated);
+        assert_eq!(runtime.list("ws-1", 10).await.expect("list").len(), 1);
     }
 
     #[test]

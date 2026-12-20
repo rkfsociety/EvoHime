@@ -1224,6 +1224,29 @@ fn goal_checklist_sections(request: &str) -> Option<Vec<String>> {
 
 const MAX_GOAL_REVIEW_REQUEST_BYTES: usize = 128 * 1024;
 
+// The same normalized request in one task must survive retries without creating
+// another goal. Include all input fields so distinct requests remain distinct.
+fn goal_create_identity(task_id: &str, input: &evohime_tool_runtime::goal::GoalCreateInput) -> String {
+    let payload = serde_json::json!({
+        "task": task_id,
+        "objective": input.objective,
+        "criteria": input.success_criteria,
+        "budget": input.continuation_budget,
+    });
+    format!("goal-{}", crate::sha256_hex(payload.to_string().as_bytes()))
+}
+
+async fn bounded_goal_create<F>(duration: std::time::Duration, future: F) -> Result<evohime_tool_runtime::ToolResult, evohime_tool_runtime::ToolError>
+where
+    F: std::future::Future<Output = Result<evohime_tool_runtime::ToolResult, evohime_tool_runtime::ToolError>>,
+{
+    tokio::time::timeout(duration, future)
+        .await
+        .map_err(|_| evohime_tool_runtime::ToolError::Execution(
+            "goal_create timed out; retry the same arguments to recover an existing goal".into()
+        ))?
+}
+
 fn goal_criteria_review_messages(
     user_request: &str,
     objective: &str,
@@ -5911,6 +5934,27 @@ impl ToolAgent {
                             })?;
                             let mut parsed =
                                 evohime_tool_runtime::goal::parse_create_input(&input)?;
+                            let goal_id = goal_create_identity(&task_id, &parsed);
+                            let runtime = crate::goal::GoalRuntime::new(journal.clone());
+                            // Recover a committed create after a lost response or timeout.
+                            if let Some(existing) = runtime.get(&goal_id).await.map_err(|error| {
+                                evohime_tool_runtime::ToolError::Execution(error.to_string())
+                            })? {
+                                if existing.chat_id.as_deref() != Some(chat_id) {
+                                    return Err(evohime_tool_runtime::ToolError::Execution(
+                                        "goal_create ownership mismatch".into()
+                                    ));
+                                }
+                                crate::core_coordinator::routing::ensure_goal_continuation_run(
+                                    journal, &task_id, &context.workspace_root, &existing.id
+                                ).await;
+                                let criteria = existing.success_criteria.iter().map(|criterion|
+                                    (criterion.id.clone(), criterion.statement.clone())
+                                ).collect::<Vec<_>>();
+                                return Ok(evohime_tool_runtime::goal::format_create_result(
+                                    &existing.id, &existing.objective, existing.status.as_str(), &criteria
+                                ));
+                            }
                             if user_prompt.len() > MAX_GOAL_REVIEW_REQUEST_BYTES {
                                 return Err(evohime_tool_runtime::ToolError::InvalidInput {
                                     tool: "goal_create".into(),
@@ -5935,9 +5979,9 @@ impl ToolAgent {
                                         &review_contract,
                                     )
                                     .await
-                                    .map_err(|_| {
+                                    .map_err(|error| {
                                         evohime_tool_runtime::ToolError::Execution(
-                                            "Core goal review unavailable".into(),
+                                            format!("Core goal review unavailable: {error}"),
                                         )
                                     })
                                     .and_then(|response| {
@@ -5989,7 +6033,6 @@ impl ToolAgent {
                                     ),
                                 });
                             }
-                            let goal_id = format!("goal-{}", uuid::Uuid::new_v4());
                             let criteria = parsed
                                 .success_criteria
                                 .iter()
@@ -6022,7 +6065,7 @@ impl ToolAgent {
                                 objective: parsed.objective.clone(),
                                 success_criteria: criteria,
                                 status: crate::goal::GoalStatus::Active,
-                                progress_summary: String::new(),
+                                progress_summary: crate::goal::INITIAL_GOAL_PROGRESS.into(),
                                 completed_criteria: Vec::new(),
                                 remaining_criteria: Vec::new(),
                                 blockers: Vec::new(),
@@ -6042,11 +6085,10 @@ impl ToolAgent {
                                 updated_by: "agent".into(),
                                 content_hash: String::new(),
                             };
-                            let idempotency_key = format!("agent-create:{task_id}:{goal_id}");
+                            let idempotency_key = format!("agent-create:{goal_id}");
                             let command_hash = crate::sha256_hex(
                                 format!("{task_id}:{goal_id}:{}", parsed.objective).as_bytes(),
                             );
-                            let runtime = crate::goal::GoalRuntime::new(journal.clone());
                             let mutation = runtime
                                 .create(
                                     &goal,
@@ -6076,7 +6118,7 @@ impl ToolAgent {
                         };
                         tokio::select! {
                             _ = cancellation.cancelled() => return Err(AgentRunError::Cancelled),
-                            result = result => result,
+                            result = bounded_goal_create(evohime_tool_runtime::goal::CREATE_TIMEOUT, result) => result,
                         }
                     } else if call.name == "goal_verify" {
                         let result = async {
@@ -9091,6 +9133,30 @@ mod tests {
         let mut complete_message = "Готово.".to_owned();
         append_incomplete_delivery_notice(&mut complete_message, &[]);
         assert_eq!(complete_message, "Готово.");
+    }
+
+    #[test]
+    fn goal_create_retries_share_identity_only_for_the_same_request_and_task() {
+        let parse = |value| evohime_tool_runtime::goal::parse_create_input(&value).expect("valid input");
+        let first = parse(serde_json::json!({"objective": " Ship ", "success_criteria": [" Done "]}));
+        let retry = parse(serde_json::json!({"objective": "Ship", "success_criteria": ["Done"]}));
+        let changed = parse(serde_json::json!({"objective": "Ship", "success_criteria": ["Reviewed"]}));
+        assert_eq!(super::goal_create_identity("task-1", &first), super::goal_create_identity("task-1", &retry));
+        assert_ne!(super::goal_create_identity("task-1", &first), super::goal_create_identity("task-2", &first));
+        assert_ne!(super::goal_create_identity("task-1", &first), super::goal_create_identity("task-1", &changed));
+    }
+
+    #[tokio::test]
+    async fn goal_create_timeout_returns_an_error_and_preserves_tool_errors() {
+        let timeout = super::bounded_goal_create(
+            std::time::Duration::from_millis(1),
+            std::future::pending(),
+        ).await;
+        assert!(matches!(timeout, Err(evohime_tool_runtime::ToolError::Execution(message)) if message.contains("timed out")));
+        let failure = super::bounded_goal_create(std::time::Duration::from_secs(1), async {
+            Err(evohime_tool_runtime::ToolError::Execution("review failed".into()))
+        }).await;
+        assert!(matches!(failure, Err(evohime_tool_runtime::ToolError::Execution(message)) if message == "review failed"));
     }
 
     #[test]
