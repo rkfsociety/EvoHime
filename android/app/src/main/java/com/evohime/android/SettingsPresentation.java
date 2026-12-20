@@ -3,6 +3,10 @@ package com.evohime.android;
 /** Layout and credential-status labels; never accepts or exposes secret values. */
 final class SettingsPresentation {
     private SettingsPresentation(){}
+    static String chatCount(int count){
+        int last=count%10, pair=count%100;
+        return count+" "+(pair>=11&&pair<=14?"чатов":last==1?"чат":last>=2&&last<=4?"чата":"чатов");
+    }
     static String cityCount(int count){
         int last=count%10, lastTwo=count%100;
         return count+" "+(lastTwo>=11&&lastTwo<=14?"городов":last==1?"город":last>=2&&last<=4?"города":"городов");

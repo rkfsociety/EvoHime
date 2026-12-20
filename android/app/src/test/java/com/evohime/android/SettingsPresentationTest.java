@@ -4,6 +4,12 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class SettingsPresentationTest {
+    @Test public void projectChatCounts(){
+        assertEquals("0 чатов",SettingsPresentation.chatCount(0));
+        assertEquals("12 чатов",SettingsPresentation.chatCount(12));
+        assertEquals("21 чат",SettingsPresentation.chatCount(21));
+        assertEquals("23 чата",SettingsPresentation.chatCount(23));
+    }
     @Test public void cityLabelsUseCorrectRussianPlural(){
         assertEquals("0 городов",SettingsPresentation.cityCount(0));
         assertEquals("1 город",SettingsPresentation.cityCount(1));
