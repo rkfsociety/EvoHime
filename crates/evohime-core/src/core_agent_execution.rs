@@ -9567,7 +9567,10 @@ mod tests {
                             .await;
                         let mut outputs = Vec::new();
                         while let Ok(event) = rx.try_recv() {
-                            if let crate::CoreEvent::ToolOutput { tool_name, output, .. } = event {
+                            if let crate::CoreEvent::ToolOutput {
+                                tool_name, output, ..
+                            } = event
+                            {
                                 outputs.push((tool_name, output));
                             }
                         }
