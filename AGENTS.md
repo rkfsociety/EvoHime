@@ -39,3 +39,11 @@ UI не обращается к workspace, SQLite или model provider напр
 18. `evohime-core` и `evohime-hive` разделены (`evohime-core` не зависит от `evohime-hive`, общий контракт — `evohime-hive-contract`).
 19. При локальной разработке перед `push` запускай `pwsh -NoProfile -File .\scripts\pre-push-check.ps1`: это локальный pre-push hook для проверки повышения версий затронутых модулей. При работе непосредственно через GitHub API без локального checkout проверь те же условия по исходникам, версиям, release notes и тегам до обновления `main`; отсутствие локального hook само по себе не блокирует push. При правке UI-текстов/сообщений обновляй тесты в том же коммите по чтению кода.
 20. Модули-сервисы общаются с `evohime-core` только через `evohime-service-contract` и не зависят от `evohime-core`. Реестр модулей — `modules.manifest.json` (`pwsh -NoProfile -File .\scripts\check-modules-manifest.ps1`).
+
+## Публичная панель развития
+
+При завершении значимого анализа или изменении статуса направления сверяй
+`site/development/records.json` с каноническими документами и кодом. Обновляй
+записи на русском и английском, дату снимка и ссылку на источник. Подробности
+остаются в `docs/`. Не публикуй сырые журналы, секреты и локальные пути.
+Порядок обновления описан в `site/development/README.md`.

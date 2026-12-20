@@ -1,0 +1,299 @@
+{
+  "updated": "2026-12-20",
+  "items": [
+    {
+      "id": "184",
+      "kind": "roadmap",
+      "status": "done",
+      "title": {
+        "ru": "Оценка трасс выполнения",
+        "en": "Execution trace evaluation"
+      },
+      "summary": {
+        "ru": "План закрыт, CI и публикация подтверждены в каталоге планов.",
+        "en": "Plan closed with CI and publication recorded in the plan index."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/plans/README.md"
+    },
+    {
+      "id": "132",
+      "kind": "roadmap",
+      "status": "done",
+      "title": {
+        "ru": "Фоновое выполнение",
+        "en": "Background execution"
+      },
+      "summary": {
+        "ru": "Реализован долговременный контур фоновых задач.",
+        "en": "Durable background execution was implemented."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/development-plan.md"
+    },
+    {
+      "id": "144",
+      "kind": "roadmap",
+      "status": "done",
+      "title": {
+        "ru": "Модульное обновление",
+        "en": "Modular updates"
+      },
+      "summary": {
+        "ru": "Реализованы манифест и выборочное обновление компонентов.",
+        "en": "Manifest and selective component updates were implemented."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/development-plan.md"
+    },
+    {
+      "id": "173",
+      "kind": "roadmap",
+      "status": "done",
+      "title": {
+        "ru": "Профили облачных моделей",
+        "en": "Cloud provider profiles"
+      },
+      "summary": {
+        "ru": "Направление закрыто 25 сентября 2026 года.",
+        "en": "Direction closed on September 25, 2026."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/development-plan.md"
+    },
+    {
+      "id": "185",
+      "kind": "roadmap",
+      "status": "progress",
+      "title": {
+        "ru": "Симуляция поведения агента",
+        "en": "Behavioral simulation"
+      },
+      "summary": {
+        "ru": "Проверка поведения на сценариях с использованием оценки трасс.",
+        "en": "Evaluate agent behavior with scenarios and trace evaluation."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/plans/185-0-core-behavioral-simulation-harness.md"
+    },
+    {
+      "id": "186",
+      "kind": "roadmap",
+      "status": "planned",
+      "title": {
+        "ru": "Локальные решения по схеме",
+        "en": "Local typed decisions"
+      },
+      "summary": {
+        "ru": "Нужен проверенный локальный запуск модели и контроль ресурсов.",
+        "en": "Requires verified local inference and resource controls."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/plans/186-0-core-local-typed-decision-fast-path.md"
+    },
+    {
+      "id": "187",
+      "kind": "roadmap",
+      "status": "progress",
+      "title": {
+        "ru": "Управление Windows-приложениями",
+        "en": "Windows computer use"
+      },
+      "summary": {
+        "ru": "Универсальное управление через API, CLI, UIA и визуальный интерфейс. Проверка зависит от плана 185.",
+        "en": "Universal app control through API, CLI, UIA and visual interfaces. Verification depends on plan 185."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/plans/187-0-core-windows-native-computer-use.md"
+    },
+    {
+      "id": "188",
+      "kind": "roadmap",
+      "status": "planned",
+      "title": {
+        "ru": "Дерево исследовательских экспериментов",
+        "en": "Research experiment tree"
+      },
+      "summary": {
+        "ru": "План развития управляемых исследовательских экспериментов.",
+        "en": "Plan for managed research experiments."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/plans/188-0-core-research-experiment-tree.md"
+    },
+    {
+      "id": "193",
+      "kind": "roadmap",
+      "status": "progress",
+      "title": {
+        "ru": "Координация агентов и память сессий",
+        "en": "Agent coordination and session recall"
+      },
+      "summary": {
+        "ru": "Контроль повторных чтений частично реализован. Нужны проверка счётчиков, интерфейс и повторный прогон.",
+        "en": "Repeated-read control is partially implemented. Counters, UI and another run need verification."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/plans/193-0-core-agent-coordination-loop-guards-and-session-recall.md"
+    },
+    {
+      "id": "194",
+      "kind": "roadmap",
+      "status": "progress",
+      "title": {
+        "ru": "Центр фоновых задач",
+        "en": "Background jobs control center"
+      },
+      "summary": {
+        "ru": "Интерфейс и IPC поверх существующего контура фонового выполнения.",
+        "en": "UI and IPC over the existing background execution plane."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/plans/194-0-core-background-jobs-control-center.md"
+    },
+    {
+      "id": "195",
+      "kind": "roadmap",
+      "status": "planned",
+      "title": {
+        "ru": "Расширения возможностей и композиция процессов",
+        "en": "Capability extensions and workflow composition"
+      },
+      "summary": {
+        "ru": "Декларативные расширения поверх существующих компонентов.",
+        "en": "Declarative extensions over existing capability owners."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/plans/195-0-core-capability-extension-and-workflow-composition.md"
+    },
+    {
+      "id": "203",
+      "kind": "roadmap",
+      "status": "progress",
+      "title": {
+        "ru": "Перенос сервисов из микроядра",
+        "en": "Core service migration"
+      },
+      "summary": {
+        "ru": "Волны 1–2 выполнены, этап 203.5 закрыт. Продолжаются волны 3–4 и очистка зависимостей.",
+        "en": "Waves 1–2 and stage 203.5 are complete. Waves 3–4 and dependency cleanup remain."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/plans/203-0-core-service-migration-and-cleanup.md"
+    },
+    {
+      "id": "205",
+      "kind": "roadmap",
+      "status": "progress",
+      "title": {
+        "ru": "Интерфейс запланированных задач",
+        "en": "Scheduled tasks interface"
+      },
+      "summary": {
+        "ru": "Создание из пресета, история запусков и чат автозадачи в боковой панели.",
+        "en": "Create from presets, view run history and access scheduled task chats."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/plans/205-0-core-scheduled-tasks-user-surface.md"
+    },
+    {
+      "id": "208",
+      "kind": "roadmap",
+      "status": "progress",
+      "title": {
+        "ru": "Автокалибровка лимитов моделей",
+        "en": "Adaptive model request limits"
+      },
+      "summary": {
+        "ru": "Ручные лимиты разделены по моделям и провайдерам. Далее нужны Auto и независимый учёт Chat и Hive.",
+        "en": "Manual limits are separated by model and provider. Automatic calibration and separate Chat and Hive accounting remain."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/plans/208-0-core-adaptive-model-request-limits.md"
+    },
+    {
+      "id": "209",
+      "kind": "roadmap",
+      "status": "planned",
+      "title": {
+        "ru": "Сессии Codex CLI для Улья",
+        "en": "Codex CLI sessions for Hive"
+      },
+      "summary": {
+        "ru": "План отдельных сессий и их жизненного цикла. Реализация в каталоге ещё не начата.",
+        "en": "Plan for separate sessions and their lifecycle. The plan index reports implementation has not started."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/plans/209-0-core-codex-cli-hive-agent-sessions.md"
+    },
+    {
+      "id": "210",
+      "kind": "roadmap",
+      "status": "planned",
+      "title": {
+        "ru": "Eva Device Hub",
+        "en": "Eva Device Hub"
+      },
+      "summary": {
+        "ru": "План подключения Android, LAN, USB и Bluetooth. Реализация в каталоге ещё не начата.",
+        "en": "Plan for Android, LAN, USB and Bluetooth connectivity. The plan index reports implementation has not started."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/plans/210-0-android-device-hub.md"
+    },
+    {
+      "id": "audit-2026-12-20",
+      "kind": "analysis",
+      "status": "partial",
+      "title": {
+        "ru": "Аудит собственной работы Евы",
+        "en": "Eva self-work audit"
+      },
+      "summary": {
+        "ru": "Аудит в работе. В документе отмечены проверка глубины делегирования и сверка локальной ветки. Остальные компоненты ещё не проверены.",
+        "en": "Audit in progress. The document covers delegation depth and local branch reconciliation. Other components remain unchecked."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-eva-self-work.md"
+    },
+    {
+      "id": "logs-2026-12-20",
+      "kind": "analysis",
+      "status": "partial",
+      "title": {
+        "ru": "Сводка журналов за 20 декабря",
+        "en": "December 20 log summary"
+      },
+      "summary": {
+        "ru": "В доступных журналах: audit — 252 события (3 failure), core — 228, model-trace — 2337, supervisor — 12516. Это подсчёт записей, причины сбоев не установлены. hive, shell-main и shell-updater по указанным путям отсутствовали.",
+        "en": "Available logs contain 252 audit events (3 failure), 228 core, 2337 model-trace and 12516 supervisor entries. These are record counts; failure causes remain unconfirmed. Hive, shell-main and shell-updater were absent at the supplied paths."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/site/development/log-summary.md"
+    },
+    {
+      "id": "D-IPC-01",
+      "kind": "decision",
+      "status": "accepted",
+      "title": {
+        "ru": "Владение состоянием Core",
+        "en": "Core owns state"
+      },
+      "summary": {
+        "ru": "Core владеет исполнением и SQLite. Интерфейс получает состояние через IPC.",
+        "en": "Core owns execution and SQLite. The UI receives state through IPC."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/decision-register.md"
+    },
+    {
+      "id": "D-SQL-01",
+      "kind": "decision",
+      "status": "accepted",
+      "title": {
+        "ru": "Миграции SQLite",
+        "en": "SQLite migrations"
+      },
+      "summary": {
+        "ru": "Миграции добавочные и транзакционные. Перед блокирующей миграцией создаётся резервная копия.",
+        "en": "Migrations are additive and transactional. A backup precedes blocking migrations."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/decision-register.md"
+    },
+    {
+      "id": "D-RES-01",
+      "kind": "decision",
+      "status": "accepted",
+      "title": {
+        "ru": "Локальная работа",
+        "en": "Local operation"
+      },
+      "summary": {
+        "ru": "Базовый пакет работает без облачного управления, публичного HTTP и внешней телеметрии.",
+        "en": "The base package has no cloud control plane, public HTTP or external telemetry."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/decision-register.md"
+    }
+  ]
+}

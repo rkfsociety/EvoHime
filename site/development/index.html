@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>EvoHime — Развитие проекта</title>
+  <link rel="stylesheet" href="dashboard.css">
+  <script src="dashboard.js" defer></script>
+</head>
+<body>
+  <header class="top">
+    <a class="brand" href="../"><span class="mark">E</span> EvoHime <span class="muted">/ Dev</span></a>
+    <div class="languages" aria-label="Language">
+      <button data-lang="ru" lang="ru">RU</button>
+      <button data-lang="en" lang="en">EN</button>
+    </div>
+  </header>
+  <main>
+    <section class="hero">
+      <p class="eyebrow" data-i18n="eyebrow"></p>
+      <h1 data-i18n="heading"></h1>
+      <p class="intro" data-i18n="intro"></p>
+      <p class="updated" id="updated"></p>
+    </section>
+    <section class="stats" id="stats" aria-label="Overview"></section>
+    <nav class="tabs" aria-label="Sections">
+      <button data-tab="all" data-i18n="all"></button>
+      <button data-tab="roadmap" data-i18n="roadmap"></button>
+      <button data-tab="analysis" data-i18n="analysis"></button>
+      <button data-tab="decision" data-i18n="decision"></button>
+    </nav>
+    <section class="workspace">
+      <div class="toolbar">
+        <label class="search"><span data-i18n="search"></span><input id="search" type="search"></label>
+        <label><span data-i18n="filter"></span><select id="status"></select></label>
+      </div>
+      <p id="message" role="status"></p>
+      <div id="cards" class="cards"></div>
+    </section>
+    <footer>
+      <p data-i18n="note"></p>
+      <a href="https://github.com/rkfsociety/EvoHime/edit/main/site/development/records.json" data-i18n="edit"></a>
+      <a href="https://github.com/rkfsociety/EvoHime/blob/main/docs/plans/README.md" data-i18n="plans"></a>
+    </footer>
+  </main>
+</body>
+</html>
