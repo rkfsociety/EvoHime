@@ -909,7 +909,9 @@ impl TypedChildTaskRequest {
             let Some(context) = crate::child_execution_context::current() else {
                 return Err(ContractError::ChildContextRequired);
             };
-            // TODO: заменить на чтение из HiveSettings::max_delegation_depth
+            // The user-facing ceiling comes from `HiveSettings::max_delegation_depth`
+            // and is enforced by the executor, which reads the settings. This
+            // synchronous check only bounds the depth by the contract limit.
             if context.depth() > MAX_CHILD_DEPTH {
                 return Err(ContractError::ChildDepthExceeded);
             }
