@@ -51,6 +51,12 @@ jobs:
                       assert item[field][lang].strip(), item["id"]
           PY
 
+      - name: Check responsive layouts and interactions in Chromium
+        run: |
+          npm install --prefix "$RUNNER_TEMP/site-browser" --no-save playwright@1.55.0
+          "$RUNNER_TEMP/site-browser/node_modules/.bin/playwright" install --with-deps chromium
+          NODE_PATH="$RUNNER_TEMP/site-browser/node_modules" node tests/site/browser-check.cjs
+
       - name: Version published assets by content
         run: |
           python3 - <<'PY'
