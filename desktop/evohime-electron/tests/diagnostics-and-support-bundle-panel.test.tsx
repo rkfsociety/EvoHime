@@ -13,6 +13,62 @@ afterEach(() => {
 })
 
 describe('diagnostics and support bundle panel', () => {
+  it('checks module compatibility and shows installed and available versions', async () => {
+    const invoke = vi.fn((command: string) => {
+      if (command === 'update.getStatus') {
+        return Promise.resolve({
+          ok: true,
+          value: {
+            phase: 'idle',
+            blocking: false,
+            message: '',
+            detail: '',
+            steps: [],
+            installedModules: { core: '0.0.000522', 'ui-bundle': '0.0.0225' },
+            remoteCommit: null,
+            branch: 'main',
+            error: null,
+            checkedAtMs: null,
+            downloadProgress: null,
+            restartRequired: false
+          }
+        })
+      }
+      if (command === 'update.check') {
+        return Promise.resolve({
+          ok: true,
+          value: {
+            phase: 'available',
+            blocking: false,
+            message: 'Доступны обновления модулей.',
+            detail: '',
+            steps: [],
+            installedModules: { core: '0.0.000522', 'ui-bundle': '0.0.0225' },
+            remoteCommit: 'abc1234',
+            branch: 'main',
+            error: null,
+            checkedAtMs: Date.now(),
+            downloadProgress: null,
+            availableModules: ['core'],
+            availableModuleVersions: { core: '0.0.000523' },
+            restartRequired: false
+          }
+        })
+      }
+      return Promise.resolve({ ok: true, value: {} })
+    })
+    const api = { apiVersion: 1, invoke, subscribe: () => () => {}, writeClipboardText: vi.fn(), openExternal: vi.fn(), pathForFile: () => '' } as unknown as EvoHimeApiV1
+    Object.defineProperty(window, 'evohime', { value: { v1: api }, configurable: true })
+
+    render(<DiagnosticsAndSupportBundlePanel connection="connected" events={[]} />)
+
+    await userEvent.click(await screen.findByRole('button', { name: 'Проверить совместимость' }))
+
+    expect(invoke).toHaveBeenCalledWith('update.check', {})
+    expect(await screen.findByText(/доступно обновлений модулей/i)).toBeTruthy()
+    expect(screen.getByText('0.0.000522 → 0.0.000523')).toBeTruthy()
+  })
+
   it('sends the redacted bundle only after explicit confirmation', async () => {
     const invoke = vi.fn().mockResolvedValue({ ok: true, value: { url: 'https://github.com/rkfsociety/EvoHime/issues/2' } })
     const openExternal = vi.fn().mockResolvedValue(true)

@@ -12,7 +12,7 @@ use std::sync::Mutex;
 pub const TRACE_CAPACITY: usize = 2_048;
 
 /// One diagnostic trace event recorded by a Hive agent.
-#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, serde::Deserialize, serde::Serialize)]
 pub struct TraceEvent {
     /// Monotonic sequence number assigned by the recorder.
     pub seq: u64,

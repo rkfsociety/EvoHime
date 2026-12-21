@@ -2,6 +2,7 @@ import { translate } from './i18n'
 import { useEffect, useMemo, useState } from 'react'
 
 import type { ConnectionState, CoreEvent } from '@shared/api'
+import type { UpdateStatus } from '@shared/update'
 
 import { useShellApi } from './shell-api'
 
@@ -11,6 +12,8 @@ export function DiagnosticsAndSupportBundlePanel({ connection, events }: Props):
   const api = useShellApi()
   const [notice, setNotice] = useState<string | null>(null)
   const [sending, setSending] = useState(false)
+  const [checkingModules, setCheckingModules] = useState(false)
+  const [updateStatus, setUpdateStatus] = useState<UpdateStatus | null>(null)
   const [conversationId, setConversationId] = useState('')
   const [runId, setRunId] = useState('')
   const event = events.find((item) => item.eventType === 'diagnostics.snapshot')
@@ -24,6 +27,16 @@ export function DiagnosticsAndSupportBundlePanel({ connection, events }: Props):
     if (!api || !connected) return
     void api.invoke('core.createDiagnosticsSnapshot', { maxEventCount: 200, maxLogBytes: 64 * 1024 })
   }, [api, connected])
+
+  useEffect(() => {
+    if (!api) return
+    void api.invoke('update.getStatus', {}).then((result) => {
+      if (result.ok) setUpdateStatus(result.value)
+      else setNotice(result.message)
+    }).catch(() => {
+      setNotice('Не удалось получить версии установленных модулей.')
+    })
+  }, [api])
 
   async function refresh(): Promise<void> {
     if (!api) return
@@ -58,12 +71,58 @@ export function DiagnosticsAndSupportBundlePanel({ connection, events }: Props):
     setNotice(opened ? `Issue создан и открыт: ${result.value.url}` : `Issue создан: ${result.value.url}`)
   }
 
+  async function checkModules(): Promise<void> {
+    if (!api || checkingModules) return
+    setCheckingModules(true)
+    setNotice('Проверяю совместимость установленных модулей…')
+    try {
+      const result = await api.invoke('update.check', {})
+      if (!result.ok) {
+        setNotice(result.message)
+        return
+      }
+      setUpdateStatus(result.value)
+      const availableCount = result.value.availableModules?.length ?? 0
+      setNotice(availableCount > 0
+        ? `${translate('Проверка завершена: доступны обновления модулей')} — ${availableCount}.`
+        : translate('Проверка завершена: установленные модули актуальны.'))
+    } catch {
+      setNotice('Не удалось проверить совместимость модулей. Повтори попытку.')
+    } finally {
+      setCheckingModules(false)
+    }
+  }
+
   const health = Array.isArray(snapshot?.['health']) ? snapshot['health'] as readonly Record<string, unknown>[] : []
   const redaction = snapshot?.['redaction'] as Record<string, unknown> | undefined
+  const installedModules = Object.entries(updateStatus?.installedModules ?? {})
+  const availableVersions = updateStatus?.availableModuleVersions ?? {}
   return (
     <section className="settings-info" aria-label={translate("Диагностика и support bundle")}>
       <h3>{translate("Диагностика и support bundle")}</h3>
       <p>{translate("Core собирает bounded health snapshot. Main делает финальный redaction scan. После живого падения задачи Ева автоматически отправляет redacted report при наличии авторизации GitHub; кнопку можно использовать для повторной ручной отправки.")}</p>
+      <div className="settings-info__heading">
+        <div>
+          <h3>{translate("Совместимость модулей")}</h3>
+          <p>{translate("Проверяет установленные версии и наличие совместимых обновлений.")}</p>
+        </div>
+        <button type="button" disabled={!api || checkingModules} onClick={() => void checkModules()}>
+          {translate(checkingModules ? "Проверяю…" : "Проверить совместимость")}
+        </button>
+      </div>
+      {installedModules.length > 0 ? (
+        <dl className="settings-info__details">
+          {installedModules.map(([module, version]) => {
+            const available = availableVersions[module]
+            return (
+              <div key={module}>
+                <dt>{translate(module)}</dt>
+                <dd>{translate(version)}{available && available !== version ? ` → ${translate(available)}` : ''}</dd>
+              </div>
+            )
+          })}
+        </dl>
+      ) : <p role="status">{translate("Установленные версии модулей ещё не получены.")}</p>}
       <div className="safety__actions">
         <input aria-label={translate("Идентификатор conversation")} placeholder={translate("conversation id (необязательно)")} value={conversationId} onChange={(event) => setConversationId(event.target.value)} />
         <input aria-label={translate("Идентификатор failed run")} placeholder={translate("failed run id (необязательно)")} value={runId} onChange={(event) => setRunId(event.target.value)} />
