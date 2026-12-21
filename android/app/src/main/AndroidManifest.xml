@@ -17,11 +17,9 @@
         <intent><action android:name="android.intent.action.TTS_SERVICE"/></intent>
         <intent><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent>
     </queries>
-    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
     <application android:label="EvoHime" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher" android:allowBackup="false" android:usesCleartextTraffic="false" android:theme="@style/EvaTheme">
         <provider android:name=".ChatExportProvider" android:authorities="${applicationId}.chat-export"
             android:exported="false" android:grantUriPermissions="true"/>
-        <receiver android:name=".InstallResultReceiver" android:exported="false"/>
         <service android:name=".HiveJobService" android:exported="true"
             android:permission="android.permission.BIND_JOB_SERVICE"/>
         <service android:name=".EvaBackgroundService" android:exported="false"

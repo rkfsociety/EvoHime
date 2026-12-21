@@ -16,23 +16,25 @@ jobs:
       signed: ${{ steps.signing.outputs.signed }}
     permissions:
       contents: read
-    env:
-      KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-      ANDROID_STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
-      ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-      ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-      EVA_GITHUB_OAUTH_CLIENT_ID: ${{ vars.EVA_GITHUB_OAUTH_CLIENT_ID }}
+      id-token: write
+      attestations: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
         with:
           distribution: temurin
           java-version: '17'
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a
         with:
           gradle-version: '8.9'
+          cache-disabled: true
       - name: Configure signing
         id: signing
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         shell: bash
         run: |
           set -euo pipefail
@@ -51,19 +53,20 @@ jobs:
       - name: Set up Rust Android target
         run: |
           set -euo pipefail
-          rustup update stable
-          rustup target add aarch64-linux-android --toolchain stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: android/native -> target
-          shared-key: android-aarch64
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup target add aarch64-linux-android --toolchain 1.100.1
       - name: Build shared Rust storage bridge
         run: |
           set -euo pipefail
-          cargo +stable install cargo-ndk --locked
-          cargo +stable ndk -t arm64-v8a --platform 29 -o android/app/src/main/jniLibs build --release --manifest-path android/native/Cargo.toml --locked
+          cargo +1.100.1 install cargo-ndk --version 4.1.2 --locked
+          cargo +1.100.1 ndk -t arm64-v8a --platform 29 -o android/app/src/main/jniLibs build --release --manifest-path android/native/Cargo.toml --locked
           test -s android/app/src/main/jniLibs/arm64-v8a/libevohime_android.so
       - name: Build APK
+        env:
+          ANDROID_STORE_PASSWORD: ${{ secrets.ANDROID_STORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          EVA_GITHUB_OAUTH_CLIENT_ID: ${{ vars.EVA_GITHUB_OAUTH_CLIENT_ID }}
         working-directory: android
         run: |
           set -euo pipefail
@@ -81,7 +84,22 @@ jobs:
             build_with_retry :app:assembleDebug :app:lintDebug
             cp app/build/outputs/apk/debug/app-debug.apk ../EvoHime-Android.apk
           fi
-      - uses: actions/upload-artifact@v4
+      - name: Check packaged permissions
+        shell: bash
+        run: |
+          set -euo pipefail
+          aapt=$(find "$ANDROID_HOME/build-tools" -name aapt2 | sort -V | tail -1)
+          "$aapt" dump permissions EvoHime-Android.apk > "$RUNNER_TEMP/apk-permissions.txt"
+          if grep -q 'android.permission.REQUEST_INSTALL_PACKAGES' "$RUNNER_TEMP/apk-permissions.txt"; then
+            echo "Unexpected APK installation permission" >&2
+            exit 1
+          fi
+      - name: Attest signed APK provenance
+        if: steps.signing.outputs.signed == 'true' && github.ref == 'refs/heads/main'
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        with:
+          subject-path: EvoHime-Android.apk
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: EvoHime-Android
           path: EvoHime-Android.apk
@@ -99,22 +117,22 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3
         with:
           distribution: temurin
           java-version: '17'
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a
         with:
           gradle-version: '8.9'
       - name: Set up Rust toolchain
-        run: rustup update stable
-      - uses: Swatinem/rust-cache@v2
+        run: rustup toolchain install 1.100.1 --profile minimal
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
         with:
           workspaces: android/native -> target
           shared-key: android-host-tests
       - name: Test native Android bridge
-        run: cargo +stable test --manifest-path android/native/Cargo.toml --locked
+        run: cargo +1.100.1 test --manifest-path android/native/Cargo.toml --locked
       - name: Test Android unit tests
         working-directory: android
         run: |
@@ -140,11 +158,12 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      attestations: read
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: EvoHime-Android
           path: .
@@ -157,6 +176,7 @@ jobs:
           sdk="${ANDROID_HOME:?}"
           signer=$(find "$sdk/build-tools" -name apksigner | sort -V | tail -1)
           test -x "$signer"
+          gh attestation verify EvoHime-Android.apk --repo "$GITHUB_REPOSITORY" --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/android.yml" --source-digest "$GITHUB_SHA"
           "$signer" verify --print-certs EvoHime-Android.apk
           previous=android-v0.0.4
           if gh release view "$tag" >/dev/null 2>&1; then previous="$tag"; fi
@@ -164,12 +184,15 @@ jobs:
           old_cert=$("$signer" verify --print-certs "$RUNNER_TEMP/previous-apk/EvoHime-Android.apk" | grep 'certificate SHA-256 digest:')
           new_cert=$("$signer" verify --print-certs EvoHime-Android.apk | grep 'certificate SHA-256 digest:')
           test "$old_cert" = "$new_cert"
-          python3 -c 'import hashlib,json,os,sys; p="EvoHime-Android.apk"; print(json.dumps({"version":sys.argv[1],"size":os.path.getsize(p),"digest":"sha256:"+hashlib.file_digest(open(p,"rb"),"sha256").hexdigest()}))' "$version" > latest.json
+          python3 -c 'import hashlib,json,os,sys; p="EvoHime-Android.apk"; print(json.dumps({"version":sys.argv[1],"source_commit":os.environ["GITHUB_SHA"],"size":os.path.getsize(p),"digest":"sha256:"+hashlib.file_digest(open(p,"rb"),"sha256").hexdigest()}))' "$version" > latest.json
           if gh release view "$tag" >/dev/null 2>&1; then
             gh release download "$tag" --pattern latest.json --dir "$RUNNER_TEMP/previous-apk"
             old_version=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$RUNNER_TEMP/previous-apk/latest.json")
             if [[ "$old_version" == "$version" ]]; then
               echo "Version already published; verifying existing files."
+              old_sha=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["source_commit"])' "$RUNNER_TEMP/previous-apk/latest.json")
+              [[ "$old_sha" =~ ^[0-9a-f]{40}$ ]]
+              gh attestation verify "$RUNNER_TEMP/previous-apk/EvoHime-Android.apk" --repo "$GITHUB_REPOSITORY" --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/android.yml" --source-digest "$old_sha"
               cp "$RUNNER_TEMP/previous-apk/"{EvoHime-Android.apk,latest.json} .
             else
               python3 -c 'import sys; assert tuple(map(int,sys.argv[1].split("."))) > tuple(map(int,sys.argv[2].split(".")))' "$version" "$old_version"

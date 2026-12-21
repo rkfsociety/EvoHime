@@ -2,6 +2,20 @@
   "updated": "2026-12-21",
   "items": [
     {
+      "id": "android-play-protect-audit-2026-12-21",
+      "kind": "analysis",
+      "status": "partial",
+      "title": {
+        "ru": "Аудит Android и Play Protect",
+        "en": "Android and Play Protect audit"
+      },
+      "summary": {
+        "ru": "Подписи 143 и 144 совпали. В следующей версии удалена встроенная установка APK и усилена проверка происхождения сборки. Причина блокировки Google не подтверждена.",
+        "en": "Versions 143 and 144 share a signing certificate. The next version removes in-app APK installation and strengthens build provenance. Google's reason for blocking remains unconfirmed."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-android-play-protect-2026-12-21.md"
+    },
+    {
       "id": "autonomy-audit-2026-12-20",
       "kind": "analysis",
       "status": "partial",

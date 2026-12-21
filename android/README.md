@@ -1,6 +1,12 @@
 # Android bootstrap
 
-Independent Android shell. Signed CI releases use android-latest with EvoHime-Android.apk and latest.json. The app reads metadata directly, with GitHub API fallback. CI compares the signing certificate with the previous published APK and verifies uploaded files before removing old Android releases and tags. Windows releases are untouched. Keep signing secrets unchanged. Increment versionCode and versionName together. Versions before 0.0.5 require manual migration to the stable release.
+From 0.0.145, update checks open the official GitHub release page for manual
+installation. The app no longer requests package-install permission or
+downloads APKs. GitHub API access is required for update discovery. Signed
+builds carry GitHub provenance attestations verified before publication.
+See the [Play Protect audit](../docs/audit-android-play-protect-2026-12-21.md).
+
+Independent Android shell. Signed CI releases use android-latest with EvoHime-Android.apk and latest.json. The app reads release metadata through the GitHub API. CI compares the signing certificate with the previous published APK and verifies uploaded files before removing old Android releases and tags. Windows releases are untouched. Keep signing secrets unchanged. Increment versionCode and versionName together. Versions before 0.0.5 require manual migration to the stable release.
 
 The Android chat uses the Android system trust store through rustls-platform-verifier. Its Gradle companion version must match `rustls-platform-verifier-android` in `native/Cargo.lock`; the native bridge initializes it from the application context before enabling chat. The AAR does not declare the Kotlin standard library transitively, so the app includes it explicitly.
 
