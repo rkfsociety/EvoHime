@@ -133,7 +133,7 @@ export function WorkbenchPanel({
             </button>
           ))}
         </div>
-        <div className="workbench__body">
+        <div className="workbench__body" key={presentation.activeTab}>
           {!projection ? <p className="workbench__muted">{translate('Ожидание Core')}</p> : selected?.availability === 'unavailable' ? (
             <p className="workbench__muted">{translate('Вкладка недоступна:')} {translate(selected.reason)}</p>
           ) : presentation.activeTab === 'usage' ? (

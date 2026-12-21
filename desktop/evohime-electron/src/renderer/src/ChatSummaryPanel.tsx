@@ -282,7 +282,7 @@ export function ChatSummaryPanel({
       {actionNotice ? <p className="summary-widget__notice" role="status">{actionNotice}</p> : null}
 
       {expandedSection !== null ? (
-        <div className="summary-widget__detail">
+        <div className="summary-widget__detail" key={expandedSection}>
           {expandedSection === 'review' ? (
             <div className="summary-panel__section">
               <div className="summary-block__header">
