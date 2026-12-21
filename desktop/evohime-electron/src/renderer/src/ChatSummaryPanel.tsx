@@ -183,7 +183,7 @@ export function ChatSummaryPanel({
         </div>
       </header>
 
-      <ControlMetrics summary={summary} />
+      <ControlMetrics summary={summary} showModel={false} />
       <div className="summary-widget__rows">
         <button
           type="button"
