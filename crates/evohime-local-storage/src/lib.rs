@@ -19,6 +19,7 @@ pub(crate) mod agent_middleware_pipeline_store;
 pub mod agent_program_optimizer_store;
 /// Persistence for reusable agent role profiles.
 pub mod agent_role_profiles_store;
+pub mod model_rate_limit_estimates_store;
 mod ambient_contract;
 pub mod ambient_store;
 mod ambient_store_cleanup;
