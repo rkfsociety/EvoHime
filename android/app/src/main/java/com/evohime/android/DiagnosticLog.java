@@ -7,7 +7,7 @@ import java.nio.charset.StandardCharsets;
 /** Private, bounded diagnostic events. Never accepts arbitrary log messages. */
 final class DiagnosticLog {
     static final int EXPORT_REQUEST=6041;
-    private static final long LIMIT=256*1024;
+    private static final long LIMIT=2*1024*1024;
     private static File root;
     enum Event {
         APP_OPEN, CORE_OK, CORE_ERROR, MODULE_OK, MODULE_ERROR, CHAT_START, CHAT_OK, CHAT_ERROR,
@@ -21,7 +21,7 @@ final class DiagnosticLog {
         root=context.getFilesDir();
         Thread.UncaughtExceptionHandler previous=Thread.getDefaultUncaughtExceptionHandler();
         Thread.setDefaultUncaughtExceptionHandler((thread,error)->{
-            try{record(Event.JAVA_CRASH,0);}finally{
+            try{record(Event.JAVA_CRASH,0); recordException(error);}finally{
                 if(previous!=null)previous.uncaughtException(thread,error);
             }
         });
@@ -44,17 +44,61 @@ final class DiagnosticLog {
         if(error instanceof java.net.SocketTimeoutException)return 5;
         return 0;
     }
-    static synchronized void export(File directory,OutputStream out) throws IOException {
-        String header="EvoHime Android "+BuildConfig.VERSION_NAME+"\nAndroid SDK "+android.os.Build.VERSION.SDK_INT+
+    // Exception messages and thread names can contain credentials. Retain only types and frames.
+    static String exceptionDetails(Throwable error){
+        StringBuilder text=new StringBuilder();
+        java.util.Set<Throwable> seen=java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+        for(Throwable current=error;current!=null&&seen.size()<8&&seen.add(current);current=current.getCause()){
+            text.append(current.getClass().getName()).append("\n");
+            StackTraceElement[] frames=current.getStackTrace();
+            for(int i=0;i<Math.min(frames.length,48);i++){
+                StackTraceElement f=frames[i];
+                text.append("  at ").append(f.getClassName()).append(".").append(f.getMethodName())
+                    .append(" (line ").append(f.getLineNumber()).append(")\n");
+            }
+        }
+        // JVM-generated names may contain punctuation. Keep only identifier characters.
+        return text.toString().replaceAll("[^a-zA-Z0-9_.$() /\n-]","?");
+    }
+    static synchronized void recordException(Throwable error){
+        if(root==null||error==null)return;
+        File file=new File(root,"android-exceptions.log");
+        try(FileOutputStream output=new FileOutputStream(file,file.length()<LIMIT)){
+            String encoded=java.util.Base64.getEncoder().encodeToString(exceptionDetails(error).getBytes(StandardCharsets.UTF_8));
+            output.write((System.currentTimeMillis()+" "+encoded+"\n").getBytes(StandardCharsets.UTF_8));
+        }catch(IOException|RuntimeException ignored){}
+    }
+    static void export(File directory,OutputStream out) throws IOException {
+        export(directory,out,0);
+    }
+    static synchronized void export(File directory,OutputStream out,long since) throws IOException {
+        String header="# Системные журналы EvoHime\n\nEvoHime Android "+BuildConfig.VERSION_NAME+"\nAndroid SDK "+android.os.Build.VERSION.SDK_INT+
             "\nВремя экспорта (UTC): "+java.time.Instant.now()+
             "\nДиагностика: время UTC · источник · событие · значение. HTTP 0 означает неизвестный статус.\n"+
-            "Сохраняются только ограниченные технические события, без содержимого запросов и ключей API.\n";
+            "Журнал содержит сохранённые технические события. Тексты запросов, ответы и ключи API исключены.\n\n## Хронология UTC\n\n\n";
         out.write(header.getBytes(StandardCharsets.UTF_8));
         java.util.List<ExportEvent> events=new java.util.ArrayList<>();
-        readEvents(directory,"android-ui-diagnostics.log","UI",events);
-        readEvents(directory,"android-native-diagnostics.log","Core",events);
+        readEvents(directory,"android-ui-diagnostics.log","UI",events,since);
+        readEvents(directory,"android-native-diagnostics.log","Core",events,since);
         events.sort(java.util.Comparator.comparingLong(event->event.time));
         for(ExportEvent event:events)out.write(formatEvent(event).getBytes(StandardCharsets.UTF_8));
+        File exceptions=new File(directory,"android-exceptions.log");
+        if(exceptions.isFile()){
+            out.write("\n## Исключения Android\n\n".getBytes(StandardCharsets.UTF_8));
+            try(BufferedReader reader=new BufferedReader(new InputStreamReader(new FileInputStream(exceptions),StandardCharsets.UTF_8))){
+                String line;
+                while((line=reader.readLine())!=null){
+                    String[] fields=line.split(" ",2);
+                    if(fields.length!=2||line.length()>100000)continue;
+                    try{
+                        long time=Long.parseLong(fields[0]);
+                        if(time<since)continue;
+                        byte[] decoded=java.util.Base64.getDecoder().decode(fields[1]);
+                        out.write((java.time.Instant.ofEpochMilli(time)+"\n\n    "+new String(decoded,StandardCharsets.UTF_8).trim().replace("\n","\n    ")+"\n\n").getBytes(StandardCharsets.UTF_8));
+                    }catch(IllegalArgumentException ignored){}
+                }
+            }
+        }
         out.flush();
     }
     private static final class ExportEvent{
@@ -93,22 +137,29 @@ final class DiagnosticLog {
             case "APK_HTTP":return "Скачивание обновления · HTTP "+value;
             case "APK_VERIFIED":return "Проверка APK · результат "+value;
             case "APK_ERROR":return "Ошибка APK · "+(value==1?"размер":value==2?"SHA-256":value==3?"пакет/версия":value==4?"подпись":value==5?"тайм-аут":"прочее");
-            default:return "Техническое событие";
+            default:
+                if(code.startsWith("tool_start_"))return "Инструмент · вызов "+value;
+                if(code.startsWith("agent_tool_"))return "Инструмент агента · вызов "+value;
+                if(code.startsWith("agent_"))return "Событие агента · "+value;
+                if(code.startsWith("tool_error_"))return "Ошибка инструмента · вызов "+value;
+                if(code.equals("model_duration_ms")||code.equals("tool_completed_ms")||code.equals("tool_failed_ms"))return "Длительность · "+value+" мс";
+                if(code.startsWith("model_")&&code.endsWith("_tokens"))return "Токены модели · "+value;
+                return "Техническое событие";
         }
     }
     private static String formatEvent(ExportEvent event){
-        return java.time.Instant.ofEpochMilli(event.time)+" · "+event.source+" · "+describe(event.code,event.value)+" ["+event.code+" "+event.value+"]\n";
+        return "- "+java.time.Instant.ofEpochMilli(event.time)+" · "+event.source+" · "+describe(event.code,event.value)+" ["+event.code+" "+event.value+"]\n";
     }
-    private static void readEvents(File directory,String name,String source,java.util.List<ExportEvent> events) throws IOException {
+    private static void readEvents(File directory,String name,String source,java.util.List<ExportEvent> events,long since) throws IOException {
         File file=new File(directory,name);
         if(!file.isFile())return;
         try(InputStream in=new FileInputStream(file);ByteArrayOutputStream data=new ByteArrayOutputStream()){
             byte[] buffer=new byte[4096];int n;long remaining=LIMIT+512;
             while(remaining>0&&(n=in.read(buffer,0,(int)Math.min(buffer.length,remaining)))!=-1){data.write(buffer,0,n);remaining-=n;}
             for(String line:data.toString("UTF-8").split("\\n")){
-                if(line.matches("[0-9]{1,20} [a-zA-Z_]{1,80} -?[0-9]{1,20}")){
+                if(line.matches("[0-9]{1,20} [a-zA-Z0-9_]{1,80} -?[0-9]{1,20}")){
                     String[] fields=line.split(" ");
-                    try{events.add(new ExportEvent(Long.parseLong(fields[0]),source,fields[1],Long.parseLong(fields[2])));}
+                    try{long time=Long.parseLong(fields[0]);if(time>=since)events.add(new ExportEvent(time,source,fields[1],Long.parseLong(fields[2])));}
                     catch(NumberFormatException ignored){}
                 }
             }

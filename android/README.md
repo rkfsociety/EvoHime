@@ -1,5 +1,7 @@
 # Android bootstrap
 
+From 0.0.148, Settings → Diagnostics can share or save a single Markdown system log for the last hour, day, week, or all retained events. The export includes UI and Core events, HTTP failure codes, model usage and timing, agent and tool activity, and recorded Java exception types and stack frames. Credentials, exception messages, prompts, tool arguments and results are excluded. Logs are bounded and older events may have been discarded. Native crashes cannot be reconstructed from these logs.
+
 From 0.0.147, update checks download and verify the official GitHub APK
 on request, then offer Android's system document picker to save it.
 Open the saved file in Files to initiate system installation. The app does

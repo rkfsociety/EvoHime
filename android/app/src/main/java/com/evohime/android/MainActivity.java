@@ -145,6 +145,7 @@ public final class MainActivity extends Activity {
     private static final String RELEASE_API="https://api.github.com/repos/rkfsociety/EvoHime/releases/tags/android-latest";
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        if(state!=null)diagnosticSince=state.getLong("diagnosticSince",0);
         if(state!=null){
             String name=state.getString("verified_update_file","");
             if(name.matches("android-update-[0-9]+\\.apk")){
@@ -297,14 +298,10 @@ public final class MainActivity extends Activity {
         traceMetricsOption.setChecked(getPreferences(0).getBoolean("trace_metrics",true));
         traceMetricsOption.setOnCheckedChangeListener((v,on)->getPreferences(0).edit().putBoolean("trace_metrics",on).apply());
         diagnostics.addView(traceMetricsOption);
-        Button export=action("Выгрузить логи");diagnostics.addView(export);
-        export.setOnClickListener(v->{
-            Intent intent=new Intent(Intent.ACTION_CREATE_DOCUMENT);
-            intent.addCategory(Intent.CATEGORY_OPENABLE);intent.setType("text/plain");
-            intent.putExtra(Intent.EXTRA_TITLE,"EvoHime-"+BuildConfig.VERSION_NAME+"-logs-"+System.currentTimeMillis()+".txt");
-            try{startActivityForResult(intent,DiagnosticLog.EXPORT_REQUEST);}
-            catch(android.content.ActivityNotFoundException e){Toast.makeText(this,"Нет приложения для сохранения файла",Toast.LENGTH_LONG).show();}
-        });
+        Button export=action("Поделиться системными логами");diagnostics.addView(export);
+        export.setOnClickListener(v->chooseDiagnosticPeriod(false));
+        Button saveLogs=action("Сохранить системные логи");diagnostics.addView(saveLogs);
+        saveLogs.setOnClickListener(v->chooseDiagnosticPeriod(true));
         styleSection(diagnostics);stylePrimaryButton(export);
         addGroupHeading(advanced,"Подробные состояния компонентов");advanced.addView(moduleOverviewRows);
         styleSection(panel); styleSection(corePanel); styleSection(updatePanel);
@@ -584,7 +581,7 @@ public final class MainActivity extends Activity {
         if(currentPage!=0)selectPage(0);else if(chatPane.getVisibility()==View.VISIBLE)showHome();else if(EvaBackgroundService.hasWork())moveTaskToBack(true);else super.onBackPressed();
     }
     @Override protected void onSaveInstanceState(Bundle out){
-        rememberDraft();super.onSaveInstanceState(out);out.putInt("page",currentPage);
+        rememberDraft();super.onSaveInstanceState(out);out.putLong("diagnosticSince",diagnosticSince);out.putInt("page",currentPage);
         if(verifiedUpdateFile!=null){
             out.putString("verified_update_file",verifiedUpdateFile.getName());
             out.putString("verified_update_record",verifiedUpdateRecord);
@@ -3473,6 +3470,48 @@ public final class MainActivity extends Activity {
         clipboard.setPrimaryClip(clip);
         if(android.os.Build.VERSION.SDK_INT<33)Toast.makeText(this,"Сообщение скопировано",Toast.LENGTH_SHORT).show();
     }
+    private long diagnosticSince;
+    private void chooseDiagnosticPeriod(boolean save){
+        String[] periods={"Последний час","Последние 24 часа","Последние 7 дней","Весь доступный журнал"};
+        long[] durations={3600000L,86400000L,604800000L,0L};
+        final int[] selected={1};
+        new android.app.AlertDialog.Builder(this).setTitle("Период системных логов")
+            .setSingleChoiceItems(periods,1,(dialog,which)->selected[0]=which)
+            .setNegativeButton("Отмена",null)
+            .setPositiveButton(save?"Сохранить":"Поделиться",(dialog,which)->{
+                long duration=durations[selected[0]];
+                diagnosticSince=duration==0?0:Math.max(0,System.currentTimeMillis()-duration);
+                if(save){
+                    Intent intent=new Intent(Intent.ACTION_CREATE_DOCUMENT);
+                    intent.addCategory(Intent.CATEGORY_OPENABLE);intent.setType("text/markdown");
+                    intent.putExtra(Intent.EXTRA_TITLE,"EvoHime-diagnostics-"+System.currentTimeMillis()+".md");
+                    try{startActivityForResult(intent,DiagnosticLog.EXPORT_REQUEST);}
+                    catch(android.content.ActivityNotFoundException e){Toast.makeText(this,"Нет приложения для сохранения файла",Toast.LENGTH_LONG).show();}
+                }else shareSystemDiagnostics(diagnosticSince);
+            }).show();
+    }
+    private void shareSystemDiagnostics(long since){
+        new Thread(()->{
+            Uri shared=null;
+            try{
+                ByteArrayOutputStream output=new ByteArrayOutputStream();
+                DiagnosticLog.export(getFilesDir(),output,since);
+                shared=ChatExportProvider.write(getApplicationContext(),output.toString("UTF-8"),"diagnostics");
+            }catch(IOException|RuntimeException error){DiagnosticLog.recordException(error);}
+            final Uri file=shared;
+            runOnUiThread(()->{
+                if(isDestroyed()||isFinishing())return;
+                if(file==null){Toast.makeText(this,"Не удалось подготовить логи",Toast.LENGTH_LONG).show();return;}
+                Intent send=new Intent(Intent.ACTION_SEND);
+                send.setType(ChatExportProvider.MIME);
+                send.putExtra(Intent.EXTRA_STREAM,file);
+                send.setClipData(android.content.ClipData.newUri(getContentResolver(),"EvoHime diagnostics",file));
+                send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                try{startActivity(Intent.createChooser(send,"Поделиться системными логами"));}
+                catch(android.content.ActivityNotFoundException|SecurityException e){Toast.makeText(this,"Нет приложения для отправки файла",Toast.LENGTH_LONG).show();}
+            });
+        }).start();
+    }
     private void beginChatExport(){
         if(!historyReady||chatExportBusy)return;
         final String id=catalog.chatId(),title=catalog.chatName(),project=catalog.projectName();
@@ -3551,10 +3590,11 @@ public final class MainActivity extends Activity {
         }
         if(requestCode!=DiagnosticLog.EXPORT_REQUEST||resultCode!=RESULT_OK||data==null||data.getData()==null)return;
         final Uri target=data.getData();
+        final long since=diagnosticSince;
         new Thread(()->{
             boolean ok=false;
             try(OutputStream output=getContentResolver().openOutputStream(target,"w")){
-                if(output!=null){DiagnosticLog.export(getFilesDir(),output);ok=true;}
+                if(output!=null){DiagnosticLog.export(getFilesDir(),output,since);ok=true;}
             }catch(IOException|RuntimeException ignored){}
             final boolean saved=ok;
             runOnUiThread(()->{if(!isDestroyed())Toast.makeText(this,saved?"Логи сохранены":"Не удалось сохранить логи",Toast.LENGTH_LONG).show();});
@@ -3798,7 +3838,7 @@ public final class MainActivity extends Activity {
                 if(metadata.isNewerThan(BuildConfig.VERSION_NAME)){
                     candidate=metadata;message="Доступно обновление";changelog=readUpdateNotes(metadata);
                 }else message="Установлена последняя версия";
-            }catch(Exception e){DiagnosticLog.record(DiagnosticLog.Event.UPDATE_CHECK_ERROR,0);message="Не удалось проверить обновления. Повторите попытку.";}
+            }catch(Exception e){DiagnosticLog.recordException(e);DiagnosticLog.record(DiagnosticLog.Event.UPDATE_CHECK_ERROR,0);message="Не удалось проверить обновления. Повторите попытку.";}
             final AndroidUpdate result=candidate;final String text=message,details=changelog;final boolean checked=success;
             runOnUiThread(()->{
                 if(isFinishing()||isDestroyed())return;
@@ -3830,7 +3870,7 @@ public final class MainActivity extends Activity {
                         runOnUiThread(()->{if(!isDestroyed()){updateMessage="Загрузка APK… "+percent+"%";renderUpdate();}});
                     }
                 });
-            }catch(Exception failure){DiagnosticLog.record(DiagnosticLog.Event.APK_ERROR,0);}
+            }catch(Exception failure){DiagnosticLog.recordException(failure);DiagnosticLog.record(DiagnosticLog.Event.APK_ERROR,DiagnosticLog.apkError(failure));}
             final File result=file;
             if(result!=null)DiagnosticLog.record(DiagnosticLog.Event.APK_VERIFIED,1);
             final String source=commit;

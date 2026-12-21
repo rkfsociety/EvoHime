@@ -705,6 +705,16 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_chat(
                     if kind=="usage_start"{usage.start();model_start=Some(std::time::Instant::now());}
                     else if let Ok(value)=serde_json::from_str::<serde_json::Value>(detail){usage.response(&provider_id,&model,&value);}
                     let total=usage.value();
+                    if kind=="usage" {
+                        if let Ok(value)=serde_json::from_str::<serde_json::Value>(detail){
+                            for (code,key) in [("model_input_tokens","prompt_tokens"),("model_output_tokens","completion_tokens"),("model_cached_tokens","cache_read_input_tokens")] {
+                                if let Some(count)=value[key].as_u64(){mobile_tools::diagnostic(root_path,code,count);}
+                            }
+                        }
+                        if let Some(start)=model_start {
+                            mobile_tools::diagnostic(root_path,"model_duration_ms",start.elapsed().as_millis() as u64);
+                        }
+                    }
                     if detailed && kind=="usage"{
                         let v=serde_json::from_str::<serde_json::Value>(detail).unwrap_or_default();
                         let event=serde_json::json!({"kind":"model_result","request":total["requests"],"provider":provider_id.chars().filter(|c|c.is_ascii_alphanumeric()||matches!(*c,'-'|'_'|'.')).take(80).collect::<String>(),"model":model.chars().filter(|c|c.is_ascii_alphanumeric()||matches!(*c,'-'|'_'|'.'|'/'|':'|'@')).take(160).collect::<String>(),

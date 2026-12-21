@@ -23,6 +23,11 @@ public final class ChatExportProvider extends ContentProvider {
     private static final long RETENTION_MS=24L*60*60*1000;
 
     static Uri write(Context context,String markdown) throws IOException {
+        return write(context,markdown,"chat");
+    }
+
+    static Uri write(Context context,String markdown,String kind) throws IOException {
+        if(!"chat".equals(kind)&&!"diagnostics".equals(kind))throw new IOException("Invalid export kind");
         File directory=new File(context.getCacheDir(),DIRECTORY);
         if(!directory.isDirectory()&&!directory.mkdirs())throw new IOException("Export directory unavailable");
         File[] old=directory.listFiles();
@@ -35,7 +40,7 @@ public final class ChatExportProvider extends ContentProvider {
             java.nio.file.Files.write(file.toPath(),markdown.getBytes(StandardCharsets.UTF_8));
         }catch(IOException e){file.delete();throw e;}
         return new Uri.Builder().scheme("content").authority(context.getPackageName()+".chat-export")
-            .appendPath(token).appendPath("EvoHime-chat-"+System.currentTimeMillis()+".md").build();
+            .appendPath(token).appendPath("EvoHime-"+kind+"-"+System.currentTimeMillis()+".md").build();
     }
 
     @Override public boolean onCreate(){return true;}
@@ -47,7 +52,7 @@ public final class ChatExportProvider extends ContentProvider {
             ||uri.getPathSegments().size()!=2)throw new IllegalArgumentException("Invalid export URI");
         String token=uri.getPathSegments().get(0),name=uri.getPathSegments().get(1);
         if(!token.matches("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
-            ||!name.matches("EvoHime-chat-[0-9]+\\.md"))throw new IllegalArgumentException("Invalid export URI");
+            ||!name.matches("EvoHime-(chat|diagnostics)-[0-9]+\\.md"))throw new IllegalArgumentException("Invalid export URI");
         return new File(new File(context.getCacheDir(),DIRECTORY),token+".md");
     }
 

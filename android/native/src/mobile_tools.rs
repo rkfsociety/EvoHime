@@ -21,13 +21,13 @@ const ALLOWED: &[(&str, &str)] = &[
 ];
 const MAX_ARGUMENT_BYTES: usize = 16 * 1024;
 const MAX_RESULT_BYTES: usize = 32 * 1024;
-const MAX_LOG_BYTES: u64 = 256 * 1024;
+const MAX_LOG_BYTES: u64 = 2 * 1024 * 1024;
 static LOG_LOCK: Mutex<()> = Mutex::new(());
 
 // Only static event codes and numeric metadata. No provider text, paths,
 // arguments, credentials, tool output, prompts or reasoning are written.
-pub(super) fn diagnostic(root: &Path, event: &'static str, number: u64) {
-    if !event.bytes().all(|b| b.is_ascii_lowercase() || b == b'_') { return; }
+pub(super) fn diagnostic(root: &Path, event: &str, number: u64) {
+    if event.is_empty() || event.len()>80 || !event.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_') { return; }
     let Ok(_guard) = LOG_LOCK.lock() else { return; };
     let path = root.join("android-native-diagnostics.log");
     let reset = std::fs::metadata(&path).map(|m| m.len() >= MAX_LOG_BYTES).unwrap_or(false);
@@ -39,6 +39,17 @@ pub(super) fn diagnostic(root: &Path, event: &'static str, number: u64) {
     }
 }
 
+// Log names only after matching the same fixed allowlists used for dispatch.
+fn tool_event(root:&Path,call:&NativeToolCall,number:u64,specialist:bool){
+    let name=call.name.as_str();
+    if allowed(name) || super::mobile_github::is_tool(name) || super::mobile_network::is_network_tool(name)
+        || super::mobile_evals::is_tool(name) || matches!(name,"hive_delegate"|"memory_recall"){
+        let prefix=if specialist {"agent_tool"} else {"tool_start"};
+        diagnostic(root,&format!("{prefix}_{name}"),number);
+    }else{
+        diagnostic(root,"tool_unknown",number);
+    }
+}
 fn allowed(name: &str) -> bool { ALLOWED.iter().any(|(id, _)| *id == name) }
 fn specs() -> Vec<ToolSpec> {
     ALLOWED.iter().map(|(id, description)|
@@ -284,6 +295,7 @@ impl AndroidToolHost<'_>{
             }
             result
         }else{Err("github_account_disabled")};
+        diagnostic(self.root,if result.is_ok(){"tool_completed_ms"}else{"tool_failed_ms"},started.elapsed().as_millis() as u64);
         self.record_metrics(call,call_number,started,&result);
         result
     }
@@ -304,7 +316,10 @@ impl PortableToolHost for AndroidToolHost<'_>{
     }
     async fn execute_reads(&mut self,calls:&[NativeToolCall],first:u64)->Vec<Result<String,&'static str>>{
         let host:&AndroidToolHost<'_>=self;
-        futures_util::future::join_all(calls.iter().enumerate().map(|(index,call)|host.independent_read(call,first+index as u64))).await
+        futures_util::future::join_all(calls.iter().enumerate().map(|(index,call)|{
+            tool_event(host.root,call,first+index as u64,false);
+            host.independent_read(call,first+index as u64)
+        })).await
     }
     fn read_arguments(&self,call:&NativeToolCall)->String{
         github_read_identity(call,self.account,self.stage_revision)
@@ -320,6 +335,7 @@ impl PortableToolHost for AndroidToolHost<'_>{
     fn activity_detail(&self,call:&NativeToolCall)->String{tool_activity(call)}
     async fn execute(&mut self,call:&NativeToolCall,call_number:u64)->Result<String,&'static str>{
         let started=std::time::Instant::now();
+        tool_event(self.root,call,call_number,false);
         let result=async {
         if super::mobile_github::is_tool(&call.name){
             if let Some(account)=self.account{
@@ -365,6 +381,8 @@ impl PortableToolHost for AndroidToolHost<'_>{
             execute(registry,&self.ctx,call).await
         }else{Err("tool_not_allowed")}
         }.await;
+        diagnostic(self.root,if result.is_ok(){"tool_completed_ms"}else{"tool_failed_ms"},started.elapsed().as_millis() as u64);
+        if let Err(code)=&result{diagnostic(self.root,&format!("tool_error_{code}"),call_number);}
         self.record_metrics(call,call_number,started,&result);
         result
     }
@@ -660,11 +678,15 @@ impl PortableToolHost for ReadOnlyHost<'_> {
         if let Some(account)=self.account{super::mobile_github::validate_cached(account,output).await?;}
         Ok(())
     }
-    async fn execute_reads(&mut self,calls:&[NativeToolCall],_:u64)->Vec<Result<String,&'static str>>{
+    async fn execute_reads(&mut self,calls:&[NativeToolCall],first:u64)->Vec<Result<String,&'static str>>{
         let host:&ReadOnlyHost<'_>=self;
-        futures_util::future::join_all(calls.iter().map(|call|host.github_read(call))).await
+        futures_util::future::join_all(calls.iter().enumerate().map(|(index,call)|{
+            tool_event(host.root,call,first+index as u64,true);
+            host.github_read(call)
+        })).await
     }
-    async fn execute(&mut self, call: &NativeToolCall, _: u64) -> Result<String, &'static str> {
+    async fn execute(&mut self, call: &NativeToolCall, number: u64) -> Result<String, &'static str> {
+        tool_event(self.root,call,number,true);
         if specialist_github_tool(&call.name) {
             return self.github_read(call).await;
         }

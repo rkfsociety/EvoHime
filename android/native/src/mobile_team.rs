@@ -408,5 +408,6 @@ impl PortableToolHost for LeaderHost<'_> {
     }
     fn diagnostic(&self, event: &'static str, number: u64) {
         self.reads.diagnostic(event, number);
+        super::mobile_tools::diagnostic(self.root, &format!("agent_{event}"), number);
     }
 }
