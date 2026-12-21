@@ -1,6 +1,6 @@
 # Android bootstrap
 
-From 0.0.145, update checks open the official GitHub release page for manual
+From 0.0.146, update checks open the official GitHub release page for manual
 installation. The app no longer requests package-install permission or
 downloads APKs. GitHub API access is required for update discovery. Signed
 builds carry GitHub provenance attestations verified before publication.

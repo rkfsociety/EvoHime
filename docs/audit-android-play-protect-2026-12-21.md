@@ -66,7 +66,7 @@ Google Play Protect при обновлении. Категория и техн�
 Признаков добавленной библиотеки по составу ZIP не найдено. Полная проверка
 отсутствия вредоносного кода этим не обеспечивается.
 
-В 145 удалены разрешение установки, приёмник и встроенный установщик.
+В 146 удалены разрешение установки, приёмник и встроенный установщик.
 Кнопка обновления открывает официальный релиз GitHub для ручной установки.
 Проверка наличия обновлений требует доступа к GitHub API. CI проверяет
 отсутствие разрешения в готовом APK, фиксирует версии инструментов и SHA
@@ -89,11 +89,11 @@ from 0.0.143 to 0.0.144. The affected APK SHA-256 is
 `e9343dd27c18a2d519607dce3af1379f16a14de5e4467852cd7659e9d50e6f7d`.
 The signing certificate is unchanged. The app previously offered an
 in-app APK installer with user confirmation. We removed that capability in
-0.0.145 and open the official GitHub release page instead. Please advise
+0.0.146 and open the official GitHub release page instead. Please advise
 which behavior or policy triggered the classification and review the new
 release. Source and build evidence:
 https://github.com/rkfsociety/EvoHime/actions/runs/50787038660
 
-Перед отправкой дополнить ссылкой на успешную сборку 145, моделью устройства,
+Перед отправкой дополнить ссылкой на успешную сборку 146, моделью устройства,
 версией Android, временем и снимком предупреждения без личных данных.
 Обращение не отправлялось.

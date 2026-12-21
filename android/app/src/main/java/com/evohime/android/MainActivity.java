@@ -131,6 +131,7 @@ public final class MainActivity extends Activity {
     private Button updateBannerAction;
     private String updateMessage="Проверка ещё не выполнена",updateChangeLog="",dismissedUpdate="";
     private long updateCheckedAt;
+    private long nextUpdateCheck;
     private final android.os.Handler updateHandler=new android.os.Handler(android.os.Looper.getMainLooper());
     private final Runnable updateTick=this::pollUpdates;
     private static final long UPDATE_INTERVAL=15*60*1000L;
