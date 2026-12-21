@@ -13,6 +13,10 @@ use std::collections::{BTreeMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::time::Duration;
 
+#[path = "portable_read_coverage.rs"]
+mod read_coverage;
+use read_coverage::Coverage;
+
 const MAX_SIGNATURE_BYTES: usize = 16 * 1024;
 const MAX_RESULT_BYTES: usize = 32 * 1024;
 const ERROR_RESERVE: usize = 4096;
@@ -95,6 +99,11 @@ pub trait PortableToolHost {
         false
     }
 
+    /// Whether this task requires a staged change before it can finish.
+    fn expects_changes(&self) -> bool {
+        false
+    }
+
     /// Executes a group of independent reads in input order. Hosts may overlap
     /// the I/O, but must return one result per input and never perform writes.
     async fn execute_reads(
@@ -114,6 +123,15 @@ pub trait PortableToolHost {
     /// This value is never executed or exported.
     fn read_arguments(&self, call: &NativeToolCall) -> String {
         call.arguments.clone()
+    }
+
+    /// Revalidates mutable resources before a cached observation is reused.
+    async fn validate_cached_read(
+        &self,
+        _call: &NativeToolCall,
+        _output: &str,
+    ) -> Result<(), &'static str> {
+        Ok(())
     }
 
     /// Returns a truthful terminal report after a successful tool hands control
@@ -266,6 +284,18 @@ fn read_signature(call: &NativeToolCall, arguments: &str) -> Option<ReadSignatur
     ))
 }
 
+fn same_range_file(a: &str, b: &str) -> bool {
+    let (Ok(a), Ok(b)) = (
+        serde_json::from_str::<Value>(a),
+        serde_json::from_str::<Value>(b),
+    ) else {
+        return false;
+    };
+    ["repository", "branch", "base_sha", "path"]
+        .iter()
+        .all(|key| a[*key] == b[*key])
+}
+
 impl ReadGuard {
     fn repeated(&self, signature: &Option<ReadSignature>) -> bool {
         signature
@@ -292,6 +322,39 @@ fn observation_hash(content: &str) -> u64 {
     let mut hash = DefaultHasher::new();
     content.hash(&mut hash);
     hash.finish()
+}
+
+// Retain navigable evidence when a full tool result leaves the prompt. These
+// excerpts are data and never substitute for exact patch source text.
+fn compact_evidence(output: &Value) -> Value {
+    let mut excerpts = Vec::new();
+    if let Some(text) = output["text"].as_str() {
+        let start = output["start_line"].as_u64().unwrap_or(1);
+        for (index, line) in text.lines().enumerate() {
+            let trimmed = line.trim_start();
+            if [
+                "fn ",
+                "pub fn ",
+                "struct ",
+                "enum ",
+                "impl ",
+                "class ",
+                "function ",
+                "def ",
+                "export ",
+                "interface ",
+            ]
+            .iter()
+            .any(|prefix| trimmed.starts_with(prefix))
+            {
+                excerpts.push(json!({"line":start.saturating_add(index as u64),"text":line.chars().take(180).collect::<String>()}));
+                if excerpts.len() == 6 {
+                    break;
+                }
+            }
+        }
+    }
+    json!(excerpts)
 }
 
 fn compact_reads(
@@ -325,7 +388,7 @@ fn compact_reads(
         let output = &value["output"];
         let mut metadata = json!({
             "ok": true, "compacted": true,
-            "message": "Older observation omitted from context. Repeat the identical read to restore its cached full result; never use this marker as file content."
+            "message": "Earlier observation summarized. Use the recorded location and symbols to continue. Read the specific missing range when exact source text is required."
         });
         for key in [
             "repository",
@@ -341,6 +404,30 @@ fn compact_reads(
             if let Some(field) = output.get(key) {
                 metadata[key] = field.clone();
             }
+        }
+        metadata["symbols"] = compact_evidence(output);
+        if let Some(items) = output["items"].as_array() {
+            metadata["items"] = json!(items
+                .iter()
+                .take(12)
+                .map(|item| {
+                    if item.is_object() {
+                        let mut short = json!({});
+                        for key in ["path", "sha", "kind", "line", "name", "text"] {
+                            if let Some(value) = item.get(key) {
+                                short[key] = if let Some(text) = value.as_str() {
+                                    json!(text.chars().take(120).collect::<String>())
+                                } else {
+                                    value.clone()
+                                };
+                            }
+                        }
+                        short
+                    } else {
+                        Value::Null
+                    }
+                })
+                .collect::<Vec<_>>());
         }
         let replacement = metadata.to_string();
         if replacement.len() < message.content.len() {
@@ -358,6 +445,9 @@ fn permanent_read_error(code: &str) -> bool {
             | "github_invalid_path"
             | "github_invalid_input"
             | "github_non_text"
+            | "github_unsupported_file_type"
+            | "github_invalid_query"
+            | "github_invalid_kind"
             | "github_file_missing"
             | "github_review_too_large"
             | "github_response_too_large"
@@ -370,6 +460,17 @@ fn permanent_read_error(code: &str) -> bool {
             | "github_invalid_ref"
             | "github_permission_or_rate_limit"
     )
+}
+
+fn tool_error_hint(code: &str) -> Option<&'static str> {
+    match code {
+        "github_invalid_path" => Some("Use a repository-relative path returned by github_find_files. Do not use absolute paths or .. segments."),
+        "github_base_required" => Some("Read the repository or file first. Reuse its base_sha for subsequent pages and changes."),
+        "github_head_changed" => Some("The branch changed. Read the new HEAD and re-evaluate the proposed edits before staging."),
+        "github_unsupported_file_type" | "github_non_text" => Some("This entry is not an editable regular UTF-8 file. Inspect its type in github_find_files and choose a regular file."),
+        "github_network_error" => Some("The read could not reach GitHub after bounded retries. Preserve the plan and retry later. Never repeat an uncertain publication."),
+        _ => None,
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -403,27 +504,64 @@ impl BudgetStop {
 #[derive(Default)]
 struct TaskState {
     guard: ReadGuard,
+    coverage: Coverage,
     calls: usize,
     attempts: usize,
     skipped: usize,
     output_bytes: usize,
     output_full: bool,
     observed: HashSet<u64>,
+    progress_units: usize,
     last_progress_round: usize,
+    strategy_changed: bool,
 }
 
 impl TaskState {
     fn observe(&mut self, call: &NativeToolCall, output: &str, round: usize) {
-        let mut hash = DefaultHasher::new();
-        call.name.hash(&mut hash);
-        if let Ok(value) = serde_json::from_str::<Value>(&call.arguments) {
-            canonical_json(&value).to_string().hash(&mut hash);
-        } else {
-            call.arguments.hash(&mut hash);
+        let Ok(value) = serde_json::from_str::<Value>(output) else {
+            return;
+        };
+        if value["ok"] != true || value["reused"] == true || value["compacted"] == true {
+            return;
         }
-        output.hash(&mut hash);
-        if self.observed.insert(hash.finish()) {
+        let data = &value["output"];
+        let mut novel = self.coverage.record(data);
+        // Search pages and tree listings can overlap even when their arguments differ.
+        // Credit individual evidence items, excluding pagination metadata.
+        if let Some(items) = data["items"].as_array() {
+            for item in items {
+                let evidence = json!([
+                    call.name,
+                    data["repository"],
+                    data["base_sha"],
+                    data["path"],
+                    item
+                ])
+                .to_string();
+                novel |= self.observed.insert(observation_hash(&evidence));
+            }
+        } else if call.name == "github_read_file_range" {
+            // Coverage already accounts for individual characters.
+        } else {
+            let mut hash = DefaultHasher::new();
+            call.name.hash(&mut hash);
+            if matches!(
+                call.name.as_str(),
+                "github_propose_patch" | "github_propose_commit" | "github_finalize_changes"
+            ) {
+                // A staged batch is progress only once, even if its status text is unchanged.
+                if let Ok(args) = serde_json::from_str::<Value>(&call.arguments) {
+                    canonical_json(&args).to_string().hash(&mut hash);
+                }
+            } else {
+                canonical_json(&value).to_string().hash(&mut hash);
+            }
+            novel |= self.observed.insert(hash.finish());
+        }
+        if novel {
+            self.progress_units = self.progress_units.saturating_add(1);
             self.last_progress_round = round + 1;
+            self.strategy_changed = false;
         }
     }
 
@@ -484,13 +622,13 @@ impl AdaptiveBudget {
 
     fn expand(&mut self, state: &TaskState, round: usize) -> bool {
         if self.tier >= 3
-            || state.observed.len().saturating_sub(self.credited) < 2
+            || state.progress_units.saturating_sub(self.credited) < 2
             || round.saturating_sub(state.last_progress_round) > 2
         {
             return false;
         }
         self.tier += 1;
-        self.credited = state.observed.len();
+        self.credited = state.progress_units;
         self.active = TaskBudget::from_profile(self.tier);
         true
     }
@@ -519,8 +657,7 @@ async fn finish_at_budget(
 ) -> ChatResult {
     progress("budget", stop.code());
     host.diagnostic("tool_budget_exhausted", state.calls as u64);
-    messages.insert(
-        0,
+    messages.push(
         ChatMessage::text(
             ChatRole::System,
             "The tool budget is exhausted. No more tools are available. Give a concise final report based only on the evidence already collected. Clearly distinguish verified work, partial findings and unfinished work. Never claim an unexecuted action succeeded. If a GitHub proposal was prepared, publication is handled separately by the application; report it as prepared, not published.",
@@ -577,13 +714,15 @@ pub async fn run(
     let mut last_batch_failed = false;
     let mut window = read_window(0);
     let mut patch_failures = 0usize;
+    let mut staged = false;
+    let mut implementation_reminder = false;
     let mut limits = AdaptiveBudget::new(budget);
     for round in 0..=budget.rounds {
         if budget.adaptive && limits.near(&state, round) && limits.expand(&state, round) {
             host.diagnostic("task_budget_expanded", limits.active.rounds as u64);
             progress("budget_expanded", "");
         }
-        let stop = if patch_failures >= 3 || (budget.adaptive && state.stalled(round)) {
+        let stop = if state.stalled(round) {
             Some(BudgetStop::Stalled)
         } else {
             state.stop(limits.active, round)
@@ -599,12 +738,24 @@ pub async fn run(
             .await;
             return Ok(response);
         }
+        if round.saturating_sub(state.last_progress_round) >= 3 && !state.strategy_changed {
+            state.strategy_changed = true;
+            host.diagnostic("task_strategy_changed", round as u64);
+            messages.push(ChatMessage::text(ChatRole::System,
+                "Recent tool calls produced no new evidence. Stop repeating the same investigation. Use the evidence already collected to implement the requested change, or identify the specific missing evidence and request it once. If blocked, report the blocker accurately."));
+        }
+        if host.expects_changes() && round >= 8 && !staged && !implementation_reminder {
+            implementation_reminder = true;
+            host.diagnostic("task_implementation_reminder", round as u64);
+            messages.push(ChatMessage::text(ChatRole::System,
+                "Review the evidence collected so far. If it is sufficient, start staging the requested changes now. Otherwise identify the specific missing evidence needed for the next edit."));
+        }
         // One budget warning, rather than a changing prefix on every request.
         // Never instruct the model to finalize an incomplete write plan.
         let near_ceiling = limits.tier == 3 && limits.near(&state, round);
         if !warned && !specs.is_empty() && near_ceiling {
             warned = true;
-            messages.insert(0, ChatMessage::text(ChatRole::System,
+            messages.push(ChatMessage::text(ChatRole::System,
                 format!("Remaining task budget: {} model steps, {} tool calls, {} bytes of tool observations. Batch related operations where supported; avoid re-reading. Verify and finalize only a fully completed plan. If work is incomplete, report what remains; do not mark it ready.",
                     limits.active.rounds.saturating_sub(round),
                     limits.active.calls.saturating_sub(state.attempts),
@@ -692,13 +843,23 @@ pub async fn run(
                 .with_reasoning_content(response.thinking),
         );
         last_batch_failed = false;
-        let mut pending = std::collections::VecDeque::from(response.tool_calls);
+        let mut pending: std::collections::VecDeque<_> = response
+            .tool_calls
+            .into_iter()
+            .map(|mut call| {
+                call.arguments = state.coverage.prepare(
+                    &call.name,
+                    &call.arguments,
+                    &host.read_arguments(&call),
+                );
+                call
+            })
+            .collect();
         let mut prefetched = std::collections::VecDeque::new();
         while let Some(call) = pending.pop_front() {
             // Only dispatch consecutive independent, unique, advertised reads.
             // Reserve worst-case result space before starting concurrent I/O.
-            if patch_failures < 3
-                && prefetched.is_empty()
+            if prefetched.is_empty()
                 && host.parallel_read(&call.name)
                 && limits.remaining_output(&state) >= MAX_PARALLEL_READS * MAX_RESULT_BYTES
             {
@@ -708,8 +869,21 @@ pub async fn run(
                         .any(|spec| spec.function.name == candidate.name)
                         && host.parallel_read(&candidate.name)
                         && host.repeatable_read(&candidate.name)
+                        && (candidate.name != "github_read_file_range" || {
+                            let args = host.read_arguments(candidate);
+                            state.coverage.lookup(&args).is_none()
+                                && state.coverage.missing(&args).is_none()
+                        })
                         && read_signature(candidate, &host.read_arguments(candidate)).is_some_and(
                             |sig| {
+                                if candidate.name == "github_read_file_range"
+                                    && seen.iter().any(|(name, args): &ReadSignature| {
+                                        name == "github_read_file_range"
+                                            && same_range_file(args, &sig.1)
+                                    })
+                                {
+                                    return false;
+                                }
                                 !state.guard.completed.contains_key(&sig)
                                     && !state.guard.failures.get(&sig).is_some_and(
                                         |(code, count)| permanent_read_error(code) || *count >= 2,
@@ -774,7 +948,36 @@ pub async fn run(
             } else {
                 None
             };
-            let output = if patch_failures >= 3 || state.output_full {
+            let covered = if call.name == "github_read_file_range" {
+                let args = host.read_arguments(&call);
+                Coverage::reference(&args, &messages).or_else(|| state.coverage.lookup(&args))
+            } else {
+                None
+            };
+            let cached_for_validation = covered.as_deref().or_else(|| {
+                signature
+                    .as_ref()
+                    .and_then(|s| state.guard.completed.get(s))
+                    .map(String::as_str)
+            });
+            let validation = if advertised {
+                if let Some(value) = cached_for_validation {
+                    host.validate_cached_read(&call, value).await
+                } else {
+                    Ok(())
+                }
+            } else {
+                Ok(())
+            };
+            let output = if let Err(code) = validation {
+                if code == "github_head_changed" {
+                    state.coverage = Coverage::default();
+                    state.guard.completed.clear();
+                }
+                last_batch_failed = true;
+                progress("tool_error", &detail);
+                json!({"ok":false,"error":code,"message":"Cached evidence could not be revalidated. Read the current branch revision before continuing."}).to_string()
+            } else if state.output_full {
                 progress("tool_limited", &detail);
                 json!({"ok": false, "error": "tool_budget_exhausted"}).to_string()
             } else if !advertised {
@@ -782,6 +985,11 @@ pub async fn run(
                 progress("tool_error", &detail);
                 host.diagnostic("tool_not_allowed", state.calls as u64);
                 json!({"ok": false, "error": "tool_not_allowed"}).to_string()
+            } else if let Some(value) = covered.filter(|_| advertised) {
+                state.skipped += 1;
+                progress("tool_restored", &detail);
+                host.diagnostic("tool_range_cache_hit", state.skipped as u64);
+                value
             } else if state.guard.repeated(&signature) {
                 state.skipped += 1;
                 let cached = signature
@@ -832,7 +1040,38 @@ pub async fn run(
                     Some(result) => result,
                     None => {
                         progress("tool_start", &detail);
-                        host.execute(&call, state.calls as u64).await
+                        let mut request = call.clone();
+                        if call.name == "github_read_file_range" {
+                            if let Some(args) = state.coverage.missing(&host.read_arguments(&call))
+                            {
+                                // Keep adapter-only identity fields out of the actual request.
+                                if let (Ok(mut original), Ok(trimmed)) = (
+                                    serde_json::from_str::<Value>(&call.arguments),
+                                    serde_json::from_str::<Value>(&args),
+                                ) {
+                                    original["offset"] = trimmed["offset"].clone();
+                                    original["length"] = trimmed["length"].clone();
+                                    request.arguments = original.to_string();
+                                }
+                            }
+                        }
+                        let result = host.execute(&request, state.calls as u64).await;
+                        if request.arguments != call.arguments {
+                            // The omitted prefix is already cached. Preserve the actual
+                            // returned offsets so subsequent overlap accounting stays exact.
+                            result.map(|raw| {
+                                let Ok(mut value) = serde_json::from_str::<Value>(&raw) else {
+                                    return raw;
+                                };
+                                let original: Value =
+                                    serde_json::from_str(&call.arguments).unwrap_or(Value::Null);
+                                value["output"]["requested_offset"] = original["offset"].clone();
+                                value["output"]["covered_prefix"] = json!(true);
+                                value.to_string()
+                            })
+                        } else {
+                            result
+                        }
                     }
                 };
                 // Expand before accounting for a large result, but only
@@ -847,9 +1086,18 @@ pub async fn run(
                 }
                 let remaining = limits.remaining_output(&state);
                 match result {
+                    Ok(value)
+                        if serde_json::from_str::<Value>(&value)
+                            .is_ok_and(|v| v["ok"] == false) =>
+                    {
+                        last_batch_failed = true;
+                        progress("tool_error", &detail);
+                        value
+                    }
                     Ok(value) if value.len() <= MAX_RESULT_BYTES && value.len() <= remaining => {
                         if matches!(name, "github_propose_patch" | "github_propose_commit") {
                             patch_failures = 0;
+                            staged = true;
                         }
                         progress("tool_ok", &detail);
                         host.diagnostic("tool_success", state.calls as u64);
@@ -864,9 +1112,7 @@ pub async fn run(
                             compactable.insert((call.id.clone(), observation_hash(&value)));
                         }
                         if state.guard.record(signature, &value) {
-                            if budget.adaptive {
-                                state.observe(&call, &value, round);
-                            }
+                            state.observe(&call, &value, round);
                             value
                         } else {
                             host.diagnostic("tool_observation_reused", state.calls as u64);
@@ -917,7 +1163,8 @@ pub async fn run(
                                 "hint": "Use one small unique edit. Required strings: base_sha, message, files[].path, files[].edits[].old and .new. Inspect github_staged before correcting. After two failures switch to a complete github_propose_commit only with verified full content, otherwise report partial work."
                             }).to_string()
                         } else {
-                            json!({"ok": false, "error": code}).to_string()
+                            json!({"ok": false, "error": code, "hint":tool_error_hint(code)})
+                                .to_string()
                         }
                     }
                 }
@@ -986,6 +1233,9 @@ mod tests {
             if call.arguments.contains(r#""fail":true"#) {
                 return Err("github_invalid_range");
             }
+            if call.arguments.contains(r#""same":true"#) {
+                return Ok(json!({"ok":true,"output":"unchanged"}).to_string());
+            }
             Ok(json!({"ok": true, "arguments": call.arguments}).to_string())
         }
 
@@ -999,6 +1249,73 @@ mod tests {
     struct Model {
         responses: VecDeque<ChatResult>,
         tool_counts: Vec<usize>,
+    }
+
+    // A deterministic model that responds to the coordinator's strategy change.
+    struct LoopScenario {
+        rounds: usize,
+        phase: u8,
+    }
+    impl PortableModelRound for LoopScenario {
+        async fn chat(
+            &mut self,
+            messages: &[ChatMessage],
+            _tools: &[ToolSpec],
+            _options: ChatRequestOptions,
+        ) -> Result<(ChatResult, bool), ProviderError> {
+            self.rounds += 1;
+            let redirected = messages.iter().any(|m| {
+                m.content
+                    .contains("Recent tool calls produced no new evidence")
+            });
+            let name = if redirected {
+                self.phase += 1;
+                if self.phase == 1 {
+                    "write"
+                } else {
+                    "finalize"
+                }
+            } else {
+                "read"
+            };
+            Ok((
+                ChatResult {
+                    tool_calls: vec![call(&self.rounds.to_string(), name, "{}")],
+                    ..Default::default()
+                },
+                true,
+            ))
+        }
+    }
+
+    #[tokio::test]
+    async fn repeated_research_redirects_to_implementation_and_handoff() {
+        let registry = ModuleRegistry::linked_portable().expect("modules");
+        let mut host = Host::default();
+        let mut model = LoopScenario {
+            rounds: 0,
+            phase: 0,
+        };
+        let specs: Vec<_> = ["read", "write", "finalize"]
+            .iter()
+            .map(|name| ToolSpec::function(*name, "test", json!({"type":"object"})))
+            .collect();
+        let result = run(
+            &mut model,
+            "test",
+            Vec::new(),
+            ChatRequestOptions::default(),
+            &specs,
+            &registry,
+            &mut host,
+            TaskBudget::adaptive(),
+            &mut |_, _| {},
+        )
+        .await
+        .expect("handoff");
+        assert_eq!(result.content, "Prepared, not published");
+        assert_eq!(host.executed, ["read", "write", "finalize"]);
+        assert!(model.rounds <= 6);
     }
 
     impl PortableModelRound for Model {
@@ -1419,7 +1736,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn invalid_patches_stop_before_fourth_round() {
+    async fn invalid_patches_change_strategy_and_stop_without_progress() {
         let registry = ModuleRegistry::linked_portable().expect("modules");
         let mut host = Host::default();
         let mut provider = Model {
@@ -1459,7 +1776,7 @@ mod tests {
         .await
         .expect("summary");
         assert_eq!(stop, "stalled");
-        assert_eq!(host.executed.len(), 3);
+        assert_eq!(host.executed.len(), 6);
         assert!(result.tool_calls.is_empty());
     }
 
@@ -1509,12 +1826,12 @@ mod tests {
         for tier in 1..=3 {
             state.observe(
                 &call("1", "read", &json!({"tier":tier,"n":1}).to_string()),
-                "ok",
+                &json!({"ok":true,"output":{"items":[{"tier":tier,"n":1}]}}).to_string(),
                 1,
             );
             state.observe(
                 &call("2", "read", &json!({"tier":tier,"n":2}).to_string()),
-                "ok",
+                &json!({"ok":true,"output":{"items":[{"tier":tier,"n":2}]}}).to_string(),
                 1,
             );
             assert!(limits.expand(&state, 2));
@@ -1559,5 +1876,43 @@ mod tests {
         assert!(preview.ends_with('…'));
         assert!(read_signature(&call("1", "read", "[]"), "[]").is_none());
         assert!(!Host::default().repeatable_read("write"));
+    }
+
+    #[tokio::test]
+    async fn changing_arguments_without_new_evidence_does_not_expand() {
+        let registry = ModuleRegistry::linked_portable().expect("modules");
+        let mut host = Host::default();
+        let mut provider = Model {
+            responses: (0..10)
+                .map(|i| ChatResult {
+                    tool_calls: vec![call(
+                        &i.to_string(),
+                        "read",
+                        &json!({"same":true,"offset":i}).to_string(),
+                    )],
+                    ..Default::default()
+                })
+                .collect(),
+            tool_counts: Vec::new(),
+        };
+        let mut events = Vec::new();
+        run(
+            &mut provider,
+            "test",
+            Vec::new(),
+            ChatRequestOptions::default(),
+            &[ToolSpec::function("read", "Read", json!({"type":"object"}))],
+            &registry,
+            &mut host,
+            TaskBudget::adaptive(),
+            &mut |kind, detail| events.push((kind.to_owned(), detail.to_owned())),
+        )
+        .await
+        .expect("partial summary");
+        assert_eq!(host.executed.len(), 7);
+        assert!(events
+            .iter()
+            .any(|(kind, detail)| kind == "budget" && detail == "stalled"));
+        assert!(!events.iter().any(|(kind, _)| kind == "budget_expanded"));
     }
 }

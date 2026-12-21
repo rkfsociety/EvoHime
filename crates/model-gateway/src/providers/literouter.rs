@@ -714,8 +714,8 @@ fn cloudflare_typed_error_code(base_url: &str, body: &str) -> Option<u64> {
     }
 }
 
-// A routing hint, not a cache lookup. Only hash the stable beginning of the
-// system policy: later Hive instructions and the current turn can change.
+// A routing hint, not a cache lookup. Hash the stable leading system messages
+// with boundaries so different policies do not share a routing hint.
 fn prompt_cache_key(model: &str, messages: &[ChatMessage]) -> Option<String> {
     use sha2::{Digest, Sha256};
     let id = model.strip_prefix("openai/").unwrap_or(model);
@@ -729,8 +729,20 @@ fn prompt_cache_key(model: &str, messages: &[ChatMessage]) -> Option<String> {
     let mut hash = Sha256::new();
     hash.update(model.as_bytes());
     hash.update([0]);
-    let bytes = system.content.as_bytes();
-    hash.update(&bytes[..bytes.len().min(4096)]);
+    let mut remaining = 16 * 1024usize;
+    for message in messages
+        .iter()
+        .take_while(|m| m.role == crate::providers::ChatRole::System)
+    {
+        let bytes = message.content.as_bytes();
+        let count = bytes.len().min(remaining);
+        hash.update((count as u64).to_le_bytes());
+        hash.update(&bytes[..count]);
+        remaining -= count;
+        if remaining == 0 {
+            break;
+        }
+    }
     Some(hex::encode(hash.finalize()))
 }
 

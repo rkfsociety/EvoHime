@@ -50,9 +50,16 @@ pub(super) struct Account {
     login: String,
     id: u64,
     read_cache:Arc<Mutex<ReadCache>>,
+    tree_cache:Arc<tokio::sync::Mutex<VecDeque<(String,String,String,Vec<Value>)>>>,
 }
 
 fn sha(s: &str) -> bool { s.len()==40 && s.bytes().all(|b| b.is_ascii_hexdigit()) }
+// Accept the common ./ prefix while preserving traversal and absolute paths
+// for the strict repository-relative validator to reject.
+pub(super) fn relative_path(mut path:&str)->&str{
+    while let Some(rest)=path.strip_prefix("./"){path=rest;}
+    path
+}
 fn segment(s: &str, max: usize) -> bool {
     !s.is_empty() && s.len()<=max && !matches!(s,"."|"..")
         && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b,b'-'|b'_'|b'.'))
@@ -84,11 +91,11 @@ impl Account {
         let id=v["id"].as_u64().ok_or("github_invalid_account")?;
         if !repository.is_empty(){target(&repository,&branch)?;}else if !branch.is_empty(){return Err("github_invalid_scope".into());}
         if !token_valid(&token)||!segment(&login,39)||id==0{return Err("github_invalid_account".into());}
-        Ok(Self{token,repository,branch,login,id,read_cache:Arc::new(Mutex::new(ReadCache::default()))})
+        Ok(Self{token,repository,branch,login,id,read_cache:Arc::new(Mutex::new(ReadCache::default())),tree_cache:Arc::new(tokio::sync::Mutex::new(VecDeque::new()))})
     }
     fn with_target(&self, repository:&str, branch:&str)->Result<Self,&'static str>{
         target(repository,branch)?;
-        Ok(Self{token:self.token.clone(),repository:repository.to_owned(),branch:branch.to_owned(),login:self.login.clone(),id:self.id,read_cache:Arc::clone(&self.read_cache)})
+        Ok(Self{token:self.token.clone(),repository:repository.to_owned(),branch:branch.to_owned(),login:self.login.clone(),id:self.id,read_cache:Arc::clone(&self.read_cache),tree_cache:Arc::clone(&self.tree_cache)})
     }
 }
 async fn select_target(account:&Account,input:&Value)->Result<Account,&'static str>{
@@ -111,6 +118,20 @@ fn repo_route(account:&Account, suffix:&[&str])->Result<Url,&'static str>{
     let mut parts=vec!["repos",owner,repo];parts.extend_from_slice(suffix);route(&parts)
 }
 async fn request(token:&str, method:Method, url:Url, body:Option<Value>, raw:bool)->Result<String,&'static str>{
+    // Only reads are retried. A mutation may already have reached GitHub.
+    let attempts=if method==Method::GET{3}else{1};
+    for attempt in 0..attempts {
+        let result=request_once(token,method.clone(),url.clone(),body.clone(),raw).await;
+        if attempt+1<attempts && result.as_ref().is_err_and(|code|retryable_read_error(code)) {
+            tokio::time::sleep(std::time::Duration::from_millis(250 << attempt)).await;
+        } else { return result; }
+    }
+    Err("github_network_error")
+}
+fn retryable_read_error(code:&str)->bool{
+    matches!(code,"github_network_error"|"network_dns_timeout"|"network_dns_failed")
+}
+async fn request_once(token:&str, method:Method, url:Url, body:Option<Value>, raw:bool)->Result<String,&'static str>{
     if url.host_str()!=Some("api.github.com")||!token_valid(token){return Err("github_invalid_account");}
     let client=net::pinned_client(&url).await?;
     let mut req=client.request(method,url).bearer_auth(token)
@@ -120,6 +141,7 @@ async fn request(token:&str, method:Method, url:Url, body:Option<Value>, raw:boo
     let res=req.send().await.map_err(|_| "github_network_error")?;
     if !res.remote_addr().is_some_and(|a|matches!(a.ip(),IpAddr::V4(ip) if net::public_ipv4(ip))){return Err("github_peer_denied");}
     let status=res.status().as_u16();
+    if matches!(status,502|503|504){return Err("github_network_error");}
     let rate_limited=res.headers().get("x-ratelimit-remaining").is_some_and(|v|v.as_bytes()==b"0")
         ||res.headers().contains_key("retry-after");
     if status==401{return Err("github_auth_failed");}
@@ -172,6 +194,16 @@ async fn head(account:&Account)->Result<String,&'static str>{
     let value=string(&v["object"],"sha")?;
     if !sha(value)||v["ref"]!=format!("refs/heads/{}",account.branch){return Err("github_invalid_response");}
     Ok(value.to_owned())
+}
+pub(super) async fn validate_cached(account:&Account,raw:&str)->Result<(),&'static str>{
+    let value:Value=serde_json::from_str(raw).map_err(|_|"github_invalid_response")?;
+    let output=if value["output"].is_object(){&value["output"]}else{&value};
+    let Some(base)=output["base_sha"].as_str() else{return Ok(());};
+    let repository=string(output,"repository")?;
+    let branch=string(output,"branch")?;
+    let selected=account.with_target(repository,branch)?;
+    if head(&selected).await?!=base{return Err("github_head_changed");}
+    Ok(())
 }
 // Recovery is permitted only with a fresh authenticated identity and branch read.
 pub(super) async fn recovery_scope(account:&Account)->Result<Value,&'static str>{
@@ -438,8 +470,22 @@ pub(super) async fn execute(account:&Account,call:&NativeToolCall,proposal:&mut 
         if let Some(plan)=proposal.as_mut(){plan["ready"]=json!(false);}
     }
     if call.arguments.len()>MAX_CONTENT+8192{return Err("github_plan_too_large");}
-    let input:Value=serde_json::from_str(&call.arguments).map_err(|_|"github_invalid_input")?;
+    let mut input:Value=serde_json::from_str(&call.arguments).map_err(|_|"github_invalid_input")?;
     if !input.is_object(){return Err("github_invalid_input");}
+    if matches!(call.name.as_str(),"github_propose_commit"|"github_propose_patch"|"github_finalize_changes")
+        &&input.get("base_sha").is_none(){
+        if let Some(base)=proposal.as_ref().and_then(|plan|plan.get("base_sha")).and_then(Value::as_str){
+            input["base_sha"]=json!(base);
+        }
+    }
+    if matches!(call.name.as_str(),"github_account_read"|"github_read_file_range"|"github_search_file"|"github_find_files") {
+        for key in ["path","prefix"] {
+            if let Some(path)=input.get(key).and_then(Value::as_str) {
+                let normalized=relative_path(path).to_owned();
+                input[key]=json!(normalized);
+            }
+        }
+    }
     let output=match call.name.as_str(){
         "github_list_repositories"=>serde_json::from_str(&repositories(&account.token,input["page"].as_u64().unwrap_or(1)).await.map_err(|_|"github_list_failed")?).map_err(|_|"github_invalid_response")?,
         "github_list_branches"=>serde_json::from_str(&branches(account,input["repository"].as_str().unwrap_or(&account.repository),input["page"].as_u64().unwrap_or(1)).await.map_err(|_|"github_branch_list_failed")?).map_err(|_|"github_invalid_response")?,
@@ -598,6 +644,18 @@ async fn checked_tree(account:&Account,plan:&Value)->Result<(String,Vec<Value>),
     let old=existing["tree"].as_array().ok_or("github_invalid_response")?.clone();
     Ok((base_tree,old))
 }
+// The caller has already checked the current HEAD. Git trees are immutable
+// at a commit SHA. Serialize cache misses so parallel reads share one tree.
+async fn read_tree(account:&Account,base:&str)->Result<(String,Vec<Value>),&'static str>{
+    let mut cache=account.tree_cache.lock().await;
+    if let Some((_,_,tree,entries))=cache.iter().find(|(repo,sha,_,_)|repo==&account.repository&&sha==base){
+        return Ok((tree.clone(),entries.clone()));
+    }
+    let (tree,entries)=checked_tree(account,&json!({"base_sha":base})).await?;
+    if cache.len()>=4{cache.pop_front();}
+    cache.push_back((account.repository.clone(),base.to_owned(),tree.clone(),entries.clone()));
+    Ok((tree,entries))
+}
 const MAX_REVIEW_OLD:usize=96*1024;
 async fn original_text(account:&Account,base:&str,path:&str)->Result<String,&'static str>{
     let value=fetch_text(account,base,path).await?;
@@ -609,7 +667,7 @@ async fn original_text(account:&Account,base:&str,path:&str)->Result<String,&'st
 async fn readable_text(account:&Account,base:&str,path:&str)->Result<Arc<str>,&'static str>{
     let key=(account.repository.clone(),base.to_owned(),path.to_owned());
     if let Some(text)=account.read_cache.lock().ok().and_then(|cache|cache.get(&key)){return Ok(text);}
-    let (_,tree)=checked_tree(account,&json!({"base_sha":base})).await?;
+    let (_,tree)=read_tree(account,base).await?;
     if previous_file(&tree,path)?.is_none(){return Err("github_file_missing");}
     let text:Arc<str>=Arc::from(fetch_text(account,base,path).await?);
     if let Ok(mut cache)=account.read_cache.lock(){cache.insert(key,Arc::clone(&text));}
@@ -677,7 +735,7 @@ async fn find_files(account:&Account,input:&Value)->Result<Value,&'static str>{
     let offset=usize::try_from(optional_uint(input,"offset",0)?).map_err(|_|"github_invalid_range")?;
     let base=head(account).await?;
     validate_pinned_base(input,&base,offset)?;
-    let (_,tree)=checked_tree(account,&json!({"base_sha":base})).await?;
+    let (_,tree)=read_tree(account,&base).await?;
     let mut output=tree_page(&tree,input,offset)?;
     output["base_sha"]=json!(base);output["repository"]=json!(account.repository);output["branch"]=json!(account.branch);
     Ok(output)
@@ -745,7 +803,6 @@ async fn read_range(account:&Account,input:&Value)->Result<Value,&'static str>{
     let base=head(account).await?;
     validate_pinned_base(input,&base,offset)?;
     let content=readable_text(account,&base,path).await?;
-    let length=if input.get("length").is_none()&&offset==0&&content.len()>MAX_REVIEW_OLD{2000}else{length};
     let mut output=text_range(&content,offset,length)?;
     output["base_sha"]=json!(base);output["repository"]=json!(account.repository);
     output["branch"]=json!(account.branch);output["path"]=json!(path);
@@ -864,6 +921,16 @@ pub(super) async fn publish(account:&Account,raw:&str)->Result<String,String>{
 #[cfg(test)]
 mod tests{
     use super::*;
+
+    #[test]fn safe_read_recovery_and_paths(){
+        assert!(retryable_read_error("github_network_error"));
+        assert!(retryable_read_error("network_dns_timeout"));
+        assert!(!retryable_read_error("github_auth_failed"));
+        assert!(!retryable_read_error("github_head_changed"));
+        assert_eq!(relative_path("././src/lib.rs"),"src/lib.rs");
+        assert!(!valid_path(relative_path("./../secret")));
+        assert!(!valid_path(relative_path("/absolute")));
+    }
     #[test]fn recovery_observations_only_include_bound_immutable_reads(){
         let account=Account::parse("gho_abcdefghijklmnopqrstuvwxyz123456".to_owned(),r#"{"login":"owner","id":123,"repository":"owner/repo","branch":"main"}"#).unwrap();
         let call=|name:&str,args:&str|NativeToolCall{id:"1".into(),name:name.into(),arguments:args.into()};

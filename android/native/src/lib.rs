@@ -299,6 +299,18 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_githubAccountReques
             if mobile_history::github(Path::new(&root),&chat_id,&turn,state,&proposal,&data).is_err(){
                 return Err("github_outcome_storage_failed_check_remote".into());
             }
+            if state=="published" {
+                // The remote receipt is durable before the task is marked complete.
+                let confirmed=EventJournal::open(Path::new(&root).join("evohime.db"))
+                    .map_err(|_|"storage_unavailable".to_owned())
+                    .and_then(|journal| linked_registry().map(|registry|(journal,registry)));
+                if let Ok((journal,registry))=confirmed {
+                    let task=evohime_core::portable_task::PortableTask{chat:&chat_id,workspace:"android-local",turn:&turn};
+                    if runtime.block_on(task.confirm_publication(&journal,&registry)).is_err(){
+                        mobile_tools::diagnostic(Path::new(&root),"publication_lifecycle_save_failed",0);
+                    }
+                }
+            }
         }
         if action=="preview"&&!turn.is_empty(){
             if let Err(error)=&result{
@@ -754,7 +766,11 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_chat(
                 mobile_history::activity(root_path,&chat_id,&turn,"failed",previous_seconds.saturating_add(started.elapsed().as_secs()),calls,&steps)?;
                 return Err("Модель вернула пустой ответ".into());
             }
-            task.complete(&journal,&registry,&text).await?;
+            if partial || proposal.is_some() {
+                task.report_blocked(&journal,&registry,&text).await?;
+            } else {
+                task.complete(&journal,&registry,&text).await?;
+            }
             if use_memory!=jni::sys::JNI_FALSE && !partial && proposal.is_none(){
                 // Only explicit, bounded user preference statements; never model output or tool data.
                 let _=modules::capture_preference(&journal,&prompt).await;

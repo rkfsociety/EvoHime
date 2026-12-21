@@ -255,6 +255,30 @@ impl EventJournal {
         turn_id: &str,
         content: &str,
     ) -> Result<(), StorageError> {
+        self.append_hive_agent_message(conversation_id, workspace_id, turn_id, content, true)
+            .await
+    }
+
+    /// Saves a partial answer without emitting a successful task event.
+    pub async fn append_hive_agent_partial(
+        &self,
+        conversation_id: &str,
+        workspace_id: &str,
+        turn_id: &str,
+        content: &str,
+    ) -> Result<(), StorageError> {
+        self.append_hive_agent_message(conversation_id, workspace_id, turn_id, content, false)
+            .await
+    }
+
+    async fn append_hive_agent_message(
+        &self,
+        conversation_id: &str,
+        workspace_id: &str,
+        turn_id: &str,
+        content: &str,
+        completed: bool,
+    ) -> Result<(), StorageError> {
         if content.trim().is_empty() {
             return Ok(());
         }
@@ -262,7 +286,10 @@ impl EventJournal {
         let drafts = crate::conversation_event_log::project_core_event("task.completed", &payload)
             .map_err(|error| StorageError::InvalidInput(error.to_string()))?;
         let database = self.database.lock().await;
-        for draft in drafts {
+        for draft in drafts
+            .into_iter()
+            .filter(|draft| completed || draft.kind == "assistant_message_finalized")
+        {
             evohime_local_storage::domains::audit::append_event(
                 database.connection(),
                 evohime_local_storage::domains::audit::NewConversationEvent {

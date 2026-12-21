@@ -210,13 +210,22 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_backgroundRun(
                                 background::publication_intent(&journal, &run, plan).await?;
                                 let receipt = super::mobile_github::publish(account, &raw).await
                                     .map_err(|_| "publication_uncertain_check_github")?;
-                                return Ok((format!("{}\n\nПубликация подтверждена GitHub. {}",
-                                    result.content, receipt), false));
+                                let published: Value=serde_json::from_str(&receipt).map_err(|_|"publication_receipt_invalid")?;
+                                let sha=published["sha"].as_str().ok_or("publication_receipt_invalid")?;
+                                background::publication_receipt(&journal,&run,&published).await?;
+                                let ci=match super::mobile_github::commit_status(account,sha).await {
+                                    Ok(raw)=>serde_json::from_str::<Value>(&raw).ok()
+                                        .map(|report|super::mobile_history::ci_state(&report)).unwrap_or("pending"),
+                                    Err(_)=>"pending",
+                                };
+                                return Ok((format!("{}\n\nПубликация подтверждена GitHub. {}\nCI: {}",
+                                    result.content, receipt, ci), ci!="success"));
                             }
                         }
                     }
                     if host.write_failed { return Err("publication_tool_failed".into()); }
                     if host.proposal.is_some() { return Err("unpublished_incomplete_plan".into()); }
+                    if def.publish { return Err("publication_not_performed".into()); }
                     if result.content.trim().is_empty() { return Err("empty_result".into()); }
                     Ok((result.content, partial))
                 };

@@ -213,13 +213,23 @@ pub(super) async fn execute(account:&Account,input:&Value)->Result<Value,&'stati
 // A single page is not evidence that every workflow passed.
 pub(crate) async fn commit_status(account:&Account,hash:&str)->Result<String,String>{
     if !sha(hash)||account.repository.is_empty(){return Err("github_invalid_ref".into());}
-    let mut url=repo_route(account,&["actions","runs"])?;
-    url.query_pairs_mut().append_pair("head_sha",hash).append_pair("branch",&account.branch).append_pair("per_page","30");
-    let value=get(account,url).await?;
-    let rows=value["workflow_runs"].as_array().ok_or("github_invalid_response")?;
-    let total=value["total_count"].as_u64().ok_or("github_invalid_response")?;
-    if rows.iter().any(|r|r["head_sha"]!=hash){return Err("github_invalid_response".into());}
-    let items:Vec<_>=rows.iter().take(30).map(run).collect();
+    let mut items=Vec::new();
+    let mut total=0;
+    let mut seen=std::collections::HashSet::new();
+    for page in 1..=10 {
+        let mut url=repo_route(account,&["actions","runs"])?;
+        url.query_pairs_mut().append_pair("head_sha",hash).append_pair("branch",&account.branch)
+            .append_pair("per_page","100").append_pair("page",&page.to_string());
+        let value=get(account,url).await?;
+        let rows=value["workflow_runs"].as_array().ok_or("github_invalid_response")?;
+        total=value["total_count"].as_u64().ok_or("github_invalid_response")?;
+        for row in rows {
+            if row["head_sha"]!=hash { return Err("github_invalid_response".into()); }
+            let id=row["id"].as_u64().ok_or("github_invalid_response")?;
+            if seen.insert(id) { items.push(run(row)); }
+        }
+        if rows.len()<100||items.len() as u64>=total { break; }
+    }
     let result=json!({"sha":hash,"total_count":total,"items":items,"truncated":total>items.len() as u64});
     if result.to_string().len()>LIMIT{return Err("github_actions_output_too_large".into());}
     Ok(redact(&result.to_string(),&account.token))

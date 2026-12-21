@@ -252,7 +252,7 @@ fn append_export_event(entry:&mut Value,value:&Value){
     entry["timeline_omitted"]=json!(omitted);
 }
 
-fn ci_state(report:&Value)->&'static str{
+pub(super) fn ci_state(report:&Value)->&'static str{
     let Some(items)=report["items"].as_array() else{return "pending";};
     if items.iter().any(|r|matches!(r["conclusion"].as_str(),Some("failure"|"startup_failure"|"timed_out"|"action_required"|"cancelled"))){return "failed";}
     if !items.is_empty()&&report["truncated"]==false&&report["total_count"].as_u64()==Some(items.len() as u64)

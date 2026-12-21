@@ -175,11 +175,87 @@ impl PortableTask<'_> {
         self.transition(journal, registry, &[RunState::Running, RunState::Completed])
             .await
     }
+
+    /// Saves a useful partial or prepared answer while keeping the task blocked.
+    pub async fn report_blocked(
+        &self,
+        journal: &EventJournal,
+        registry: &ModuleRegistry,
+        text: &str,
+    ) -> Result<(), String> {
+        if text.trim().is_empty() || self.state(journal).await? != RunState::Running {
+            return Err("Некорректное завершение задачи".into());
+        }
+        self.block(journal, registry).await?;
+        journal
+            .append_hive_agent_partial(self.chat, self.workspace, self.turn, text)
+            .await
+            .map_err(|_| "Не удалось сохранить ответ")?;
+        Ok(())
+    }
+
+    /// Confirms a previously prepared task after the host verifies publication.
+    pub async fn confirm_publication(
+        &self,
+        journal: &EventJournal,
+        registry: &ModuleRegistry,
+    ) -> Result<(), String> {
+        use RunState::*;
+        match self.state(journal).await? {
+            Completed => Ok(()),
+            Blocked => {
+                self.transition(
+                    journal,
+                    registry,
+                    &[Blocked, Queued, Dispatching, Running, Completed],
+                )
+                .await
+            }
+            _ => Err("Задача не ожидает публикации".into()),
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn prepared_answer_stays_blocked_until_publication_is_confirmed() {
+        let root = tempfile::tempdir().expect("root");
+        let journal = EventJournal::open(root.path().join("evohime.db")).expect("journal");
+        let registry = ModuleRegistry::linked_portable().expect("modules");
+        let task = PortableTask {
+            chat: "portable-chat",
+            workspace: "workspace-a",
+            turn: "turn-publish",
+        };
+        task.begin(&journal, &registry, "prepare")
+            .await
+            .expect("begin");
+        task.report_blocked(&journal, &registry, "Prepared")
+            .await
+            .expect("report");
+        assert_eq!(
+            task.state(&journal).await.expect("state"),
+            RunState::Blocked
+        );
+        assert!(journal
+            .portable_turn_payload(task.chat, task.workspace, task.turn, "task_completed")
+            .await
+            .expect("lookup")
+            .is_none());
+        task.confirm_publication(&journal, &registry)
+            .await
+            .expect("confirm");
+        assert_eq!(
+            task.state(&journal).await.expect("state"),
+            RunState::Completed
+        );
+        task.confirm_publication(&journal, &registry)
+            .await
+            .expect("idempotent");
+    }
 
     #[tokio::test]
     async fn repeated_admission_returns_saved_answer_without_replaying() {

@@ -132,12 +132,18 @@ fn github_read_identity(call:&NativeToolCall,account:Option<&super::mobile_githu
     let Some(fields)=input.as_object_mut()else{return call.arguments.clone();};
     let name=call.name.as_str();
     if let Some(account)=account{
-        if matches!(name,"github_account_read"|"github_find_files"|"github_read_file_range"|"github_search_file"|"github_inspect"|"github_list_branches"|"git_cli"|"gh_cli"){
+        if matches!(name,"github_account_read"|"github_find_files"|"github_read_file_range"|"github_search_file"|"github_inspect"|"github_list_branches"|"git_cli"|"gh_cli"|"github_propose_patch"|"github_propose_commit"|"github_finalize_changes"){
             fields.entry("repository".to_owned()).or_insert_with(||json!(account.repository));
-            if matches!(name,"github_account_read"|"github_find_files"|"github_read_file_range"|"github_search_file"|"git_cli"|"gh_cli")
+            if matches!(name,"github_account_read"|"github_find_files"|"github_read_file_range"|"github_search_file"|"git_cli"|"gh_cli"|"github_propose_patch"|"github_propose_commit"|"github_finalize_changes")
                 &&fields.get("repository").and_then(Value::as_str)==Some(account.repository.as_str()){
                 fields.entry("branch".to_owned()).or_insert_with(||json!(account.branch));
             }
+        }
+    }
+    for key in ["path", "prefix"] {
+        if let Some(path)=fields.get(key).and_then(Value::as_str) {
+            let normalized=super::mobile_github::relative_path(path).to_owned();
+            fields.insert(key.to_owned(),json!(normalized));
         }
     }
     if matches!(name,"github_find_files"|"github_read_file_range"|"github_search_file"|"github_staged"){
@@ -177,6 +183,15 @@ fn prepared_report(plan:&Value)->Option<String>{
     }
     report.push_str("\n\nВыполнение тестов и результат CI не подтверждены. Фактический результат публикации будет показан в карточке изменений.");
     Some(report)
+}
+
+// Explicit change requests require a staged, finalized plan. This check is
+// deliberately conservative and does not infer write permission from text.
+fn requires_github_changes(prompt:&str)->bool{
+    let text=prompt.to_lowercase();
+    text.split(|c:char| !c.is_alphanumeric()).any(|word| matches!(word,
+        "исправь"|"исправить"|"реализуй"|"реализовать"|"внеси"|"добавь"|"опубликуй"|"запушь"|
+        "implement"|"fix"|"publish"|"push"))
 }
 
 // Turn-local private memory. A successful recall is a one-way egress barrier:
@@ -266,6 +281,7 @@ impl AndroidToolHost<'_>{
     }
 }
 impl PortableToolHost for AndroidToolHost<'_>{
+    fn expects_changes(&self)->bool{self.account.is_some()&&requires_github_changes(&self.checkpoint_prompt)}
     fn repeatable_read(&self,name:&str)->bool{
         matches!(name,"github_account_read"|"github_find_files"|"github_read_file_range"|
             "github_search_file"|"github_inspect"|"github_list_repositories"|"github_list_branches"|
@@ -280,6 +296,10 @@ impl PortableToolHost for AndroidToolHost<'_>{
     }
     fn read_arguments(&self,call:&NativeToolCall)->String{
         github_read_identity(call,self.account,self.stage_revision)
+    }
+    async fn validate_cached_read(&self,_call:&NativeToolCall,output:&str)->Result<(),&'static str>{
+        if let Some(account)=self.account{super::mobile_github::validate_cached(account,output).await?;}
+        Ok(())
     }
     fn completion_after_tool(&self,call:&NativeToolCall)->Option<String>{
         if call.name!="github_finalize_changes"||self.write_failed{return None;}
@@ -451,6 +471,10 @@ pub(super) async fn complete(
         }
         Err(error)=>return Err(error),
     };
+    if account.is_some() && requires_github_changes(&original_prompt) && host.proposal.is_none() {
+        limited=true;
+        result.content.push_str("\n\nИзменения не подготовлены и не опубликованы. Для завершения требуется проверенный план изменений.");
+    }
     if host.proposal.as_ref().is_some_and(|p|p["ready"]!=true)||limited||host.write_failed{
         if let Some(mut plan)=host.proposal.take(){
             plan["ready"]=json!(false);
@@ -576,28 +600,38 @@ impl<'a> ReadOnlyHost<'a> {
         }
         result
     }
+    async fn github_read(&self,call:&NativeToolCall)->Result<String,&'static str>{
+        let account=self.account.ok_or("github_account_disabled")?;
+        if !specialist_github_tool(&call.name)||call.arguments.len()>16384{return Err("tool_not_allowed");}
+        let mut input:Value=serde_json::from_str(&call.arguments).map_err(|_|"tool_invalid_json")?;
+        let fields=input.as_object_mut().ok_or("tool_invalid_json")?;
+        if fields.get("repository").is_some_and(|v|v.as_str()!=Some(account.repository.as_str()))
+            ||fields.get("branch").is_some_and(|v|v.as_str()!=Some(account.branch.as_str())){return Err("github_scope_mismatch");}
+        fields.insert("repository".into(),json!(account.repository));
+        if call.name!="github_inspect"{fields.insert("branch".into(),json!(account.branch));}
+        let scoped=NativeToolCall{id:call.id.clone(),name:call.name.clone(),arguments:input.to_string()};
+        super::mobile_github::execute(account,&scoped,&mut None).await
+    }
 }
 impl PortableToolHost for ReadOnlyHost<'_> {
     fn repeatable_read(&self, name: &str) -> bool {
         specialist_github_tool(name) || super::mobile_network::is_network_tool(name)
     }
+    fn parallel_read(&self,name:&str)->bool{
+        self.account.is_some()&&matches!(name,"github_find_files"|"github_read_file_range"|"github_search_file")
+    }
+    fn read_arguments(&self,call:&NativeToolCall)->String{github_read_identity(call,self.account,0)}
+    async fn validate_cached_read(&self,_call:&NativeToolCall,output:&str)->Result<(),&'static str>{
+        if let Some(account)=self.account{super::mobile_github::validate_cached(account,output).await?;}
+        Ok(())
+    }
+    async fn execute_reads(&mut self,calls:&[NativeToolCall],_:u64)->Vec<Result<String,&'static str>>{
+        let host:&ReadOnlyHost<'_>=self;
+        futures_util::future::join_all(calls.iter().map(|call|host.github_read(call))).await
+    }
     async fn execute(&mut self, call: &NativeToolCall, _: u64) -> Result<String, &'static str> {
         if specialist_github_tool(&call.name) {
-            let account = self.account.ok_or("github_account_disabled")?;
-            if call.arguments.len() > 16384 { return Err("tool_input_too_large"); }
-            let mut input: Value = serde_json::from_str(&call.arguments).map_err(|_| "tool_invalid_json")?;
-            let fields = input.as_object_mut().ok_or("tool_invalid_json")?;
-            if fields.get("repository").is_some_and(|v| v.as_str() != Some(account.repository.as_str()))
-                || fields.get("branch").is_some_and(|v| v.as_str() != Some(account.branch.as_str())) {
-                return Err("github_scope_mismatch");
-            }
-            fields.insert("repository".into(), json!(account.repository));
-            if !matches!(call.name.as_str(), "github_inspect") {
-                fields.insert("branch".into(), json!(account.branch));
-            }
-            let scoped = NativeToolCall { id:call.id.clone(), name:call.name.clone(), arguments:input.to_string() };
-            let mut no_proposal = None;
-            return super::mobile_github::execute(account, &scoped, &mut no_proposal).await;
+            return self.github_read(call).await;
         }
         if super::mobile_network::is_network_tool(&call.name) {
             if !self.network { return Err("network_disabled"); }

@@ -335,6 +335,53 @@ pub async fn publication_intent(
     Ok(())
 }
 
+/// Persists a verified remote receipt before waiting for CI.
+pub async fn publication_receipt(
+    journal: &EventJournal,
+    run_id: &str,
+    receipt: &Value,
+) -> Result<(), String> {
+    let sha = receipt["sha"]
+        .as_str()
+        .filter(|s| s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+        .ok_or("Некорректный результат публикации")?;
+    let mut db = journal.database.lock().await;
+    let run = runs::get_run(db.connection(), run_id)
+        .map_err(failure)?
+        .ok_or("Задача не найдена")?;
+    if run.owner_scope != SCOPE || run.state != "running" {
+        return Err("Задача остановлена".into());
+    }
+    let events = runs::list_run_events(db.connection(), run_id, -1, 256).map_err(failure)?;
+    if !events
+        .iter()
+        .any(|e| e.event_type == "android_hive.publish_intent")
+        || events
+            .iter()
+            .any(|e| e.event_type == "android_hive.publish_receipt")
+    {
+        return Err("Некорректное состояние публикации".into());
+    }
+    let payload = json!({"sha":sha,"branch":receipt["branch"],"url":receipt["url"]}).to_string();
+    if !runs::transition_run(
+        db.connection_mut(),
+        runs::RunTransition {
+            run_id,
+            from_state: "running",
+            to_state: "running",
+            generation: run.generation,
+            event_type: "android_hive.publish_receipt",
+            payload_json: &payload,
+            now_ms: now(),
+        },
+    )
+    .map_err(failure)?
+    {
+        return Err("Задача остановлена".into());
+    }
+    Ok(())
+}
+
 /// Records a bounded result or a stable failure without replaying a model request.
 pub async fn finish(
     journal: &EventJournal,
@@ -463,8 +510,17 @@ pub async fn list(journal: &EventJournal) -> Result<Value, String> {
         let intent = events
             .iter()
             .any(|e| e.event_type == "android_hive.publish_intent");
+        let receipt = events
+            .iter()
+            .find(|e| e.event_type == "android_hive.publish_receipt")
+            .and_then(|e| serde_json::from_str::<Value>(&e.payload_json).ok());
         let payload = if intent && run.state != "completed" {
-            Some(json!({"error":"publication_uncertain_check_github"}))
+            Some(match receipt {
+                Some(receipt) => {
+                    json!({"error":"publication_confirmed_ci_pending","publication":receipt})
+                }
+                None => json!({"error":"publication_uncertain_check_github"}),
+            })
         } else {
             events
                 .last()

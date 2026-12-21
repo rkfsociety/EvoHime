@@ -1,0 +1,335 @@
+//! Turn-local coverage of immutable GitHub file ranges.
+
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+
+type Key = (String, String, String, String);
+
+#[derive(Default)]
+pub(super) struct Coverage {
+    pins: BTreeMap<(String, String), String>,
+    ranges: BTreeMap<Key, Range>,
+    chars: usize,
+}
+
+#[derive(Default)]
+struct Range {
+    chars: BTreeMap<usize, char>,
+    lines: BTreeMap<usize, usize>,
+    intervals: Vec<(usize, usize)>,
+    total: usize,
+}
+
+fn field<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
+    v.get(key)?.as_str()
+}
+
+fn valid_sha(s: &str) -> bool {
+    s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+impl Coverage {
+    // Pin implicit reads and writes to the observed branch revision. The host
+    // still checks HEAD before remote operations and before publication.
+    pub(super) fn prepare(&self, name: &str, args: &str, identity: &str) -> String {
+        if !matches!(
+            name,
+            "github_find_files"
+                | "github_read_file_range"
+                | "github_search_file"
+                | "github_propose_patch"
+                | "github_propose_commit"
+                | "github_finalize_changes"
+        ) {
+            return args.to_owned();
+        }
+        let Ok(mut value) = serde_json::from_str::<Value>(args) else {
+            return args.to_owned();
+        };
+        let Ok(scope) = serde_json::from_str::<Value>(identity) else {
+            return args.to_owned();
+        };
+        let (Some(repo), Some(branch)) = (field(&scope, "repository"), field(&scope, "branch"))
+        else {
+            return args.to_owned();
+        };
+        if value.get("base_sha").is_none() {
+            if let Some(base) = self.pins.get(&(repo.to_owned(), branch.to_owned())) {
+                value["base_sha"] = json!(base);
+                return value.to_string();
+            }
+        }
+        args.to_owned()
+    }
+
+    // Returns true only for newly covered characters or a new revision.
+    pub(super) fn record(&mut self, output: &Value) -> bool {
+        let (Some(repo), Some(branch), Some(base)) = (
+            field(output, "repository"),
+            field(output, "branch"),
+            field(output, "base_sha"),
+        ) else {
+            return false;
+        };
+        if !valid_sha(base) {
+            return false;
+        }
+        let scope = (repo.to_owned(), branch.to_owned());
+        let changed = self.pins.get(&scope).is_some_and(|old| old != base);
+        if changed {
+            self.ranges
+                .retain(|(r, b, _, _), _| r != repo || b != branch);
+            self.chars = self.ranges.values().map(|r| r.chars.len()).sum();
+        }
+        self.pins.insert(scope, base.to_owned());
+        let (Some(path), Some(text), Some(start)) = (
+            field(output, "path"),
+            field(output, "text"),
+            output["offset"]
+                .as_u64()
+                .and_then(|n| usize::try_from(n).ok()),
+        ) else {
+            return changed;
+        };
+        if start > 4 * 1024 * 1024 || text.chars().count() > 4000 {
+            return false;
+        }
+        let key = (
+            repo.to_owned(),
+            branch.to_owned(),
+            base.to_owned(),
+            path.to_owned(),
+        );
+        // Bound memory independently of the model's requested offsets.
+        if !self.ranges.contains_key(&key) && self.ranges.len() >= 4096 {
+            return false;
+        }
+        let Some(total) = output["total_chars"]
+            .as_u64()
+            .and_then(|n| usize::try_from(n).ok())
+        else {
+            return false;
+        };
+        let Some(line) = output["start_line"]
+            .as_u64()
+            .and_then(|n| usize::try_from(n).ok())
+        else {
+            return false;
+        };
+        let new_file = !self.ranges.contains_key(&key);
+        let range = self.ranges.entry(key).or_default();
+        range.total = total;
+        range.lines.insert(start, line);
+        let end = start.saturating_add(text.chars().count());
+        let mut novel = end > start;
+        if novel {
+            novel = !range.intervals.iter().any(|&(a, b)| a <= start && b >= end);
+            range.intervals.push((start, end));
+            range.intervals.sort_unstable();
+            let mut merged: Vec<(usize, usize)> = Vec::new();
+            for &(a, b) in &range.intervals {
+                if let Some(last) = merged.last_mut().filter(|last| a <= last.1) {
+                    last.1 = last.1.max(b);
+                } else {
+                    merged.push((a, b));
+                }
+            }
+            range.intervals = merged;
+        }
+        for (index, ch) in text.chars().enumerate() {
+            if self.chars >= 256 * 1024 {
+                break;
+            }
+            if let std::collections::btree_map::Entry::Vacant(entry) =
+                range.chars.entry(start + index)
+            {
+                entry.insert(ch);
+                self.chars += 1;
+            }
+        }
+        novel || changed || new_file
+    }
+
+    // Reconstruct only fully covered requests at the same immutable revision.
+    pub(super) fn lookup(&self, args: &str) -> Option<String> {
+        let v: Value = serde_json::from_str(args).ok()?;
+        let (repo, branch, base, path) = (
+            field(&v, "repository")?,
+            field(&v, "branch")?,
+            field(&v, "base_sha")?,
+            field(&v, "path")?,
+        );
+        let start = usize::try_from(v["offset"].as_u64().unwrap_or(0)).ok()?;
+        let length = usize::try_from(v["length"].as_u64().unwrap_or(4000)).ok()?;
+        if !(1..=4000).contains(&length) {
+            return None;
+        }
+        let range = self.ranges.get(&(
+            repo.to_owned(),
+            branch.to_owned(),
+            base.to_owned(),
+            path.to_owned(),
+        ))?;
+        if start > range.total {
+            return None;
+        }
+        let end = start.checked_add(length)?.min(range.total);
+        let text: String = (start..end)
+            .map(|i| range.chars.get(&i).copied())
+            .collect::<Option<String>>()?;
+        let (&anchor, &line) = range.lines.range(..=start).next_back()?;
+        let preceding: String = (anchor..start)
+            .map(|i| range.chars.get(&i).copied())
+            .collect::<Option<String>>()?;
+        let line = line + preceding.chars().filter(|c| *c == '\n').count();
+        Some(json!({"ok":true,"output":{"text":text,"offset":start,"end_offset":end,
+            "total_chars":range.total,"start_line":line,"next_offset":if end < range.total { Some(end) } else { None },
+            "truncated":end < range.total,"repository":repo,"branch":branch,"base_sha":base,"path":path}}).to_string())
+    }
+
+    // Trim an already covered leading portion before the remote read.
+    pub(super) fn missing(&self, args: &str) -> Option<String> {
+        let v: Value = serde_json::from_str(args).ok()?;
+        let key = (
+            field(&v, "repository")?.to_owned(),
+            field(&v, "branch")?.to_owned(),
+            field(&v, "base_sha")?.to_owned(),
+            field(&v, "path")?.to_owned(),
+        );
+        let range = self.ranges.get(&key)?;
+        let start = usize::try_from(v["offset"].as_u64().unwrap_or(0)).ok()?;
+        let length = usize::try_from(v["length"].as_u64().unwrap_or(4000)).ok()?;
+        if !(1..=4000).contains(&length) || start >= range.total {
+            return None;
+        }
+        let end = start.checked_add(length)?.min(range.total);
+        let mut next = start;
+        while next < end && range.chars.contains_key(&next) {
+            next += 1;
+        }
+        if next == start || next == end {
+            return None;
+        }
+        let mut request = v;
+        request["offset"] = json!(next);
+        request["length"] = json!(end - next);
+        Some(request.to_string())
+    }
+
+    // A reference is sufficient when the requested text is still in the prompt.
+    pub(super) fn reference(
+        args: &str,
+        messages: &[evohime_model_gateway::providers::ChatMessage],
+    ) -> Option<String> {
+        use evohime_model_gateway::providers::ChatRole;
+        let v: Value = serde_json::from_str(args).ok()?;
+        let (repo, branch, base, path) = (
+            field(&v, "repository")?,
+            field(&v, "branch")?,
+            field(&v, "base_sha")?,
+            field(&v, "path")?,
+        );
+        let start = usize::try_from(v["offset"].as_u64().unwrap_or(0)).ok()?;
+        let length = usize::try_from(v["length"].as_u64().unwrap_or(4000)).ok()?;
+        if !(1..=4000).contains(&length) {
+            return None;
+        }
+        let mut spans = Vec::new();
+        let mut total = None;
+        for message in messages.iter().filter(|m| m.role == ChatRole::Tool) {
+            let Ok(value) = serde_json::from_str::<Value>(&message.content) else {
+                continue;
+            };
+            let out = &value["output"];
+            if field(out, "repository") != Some(repo)
+                || field(out, "branch") != Some(branch)
+                || field(out, "base_sha") != Some(base)
+                || field(out, "path") != Some(path)
+            {
+                continue;
+            }
+            if let (Some(text), Some(offset), Some(size)) = (
+                field(out, "text"),
+                out["offset"].as_u64(),
+                out["total_chars"].as_u64(),
+            ) {
+                let offset = usize::try_from(offset).ok()?;
+                spans.push((offset, offset.checked_add(text.chars().count())?));
+                total = usize::try_from(size).ok();
+            }
+        }
+        let end = start.checked_add(length)?.min(total?);
+        if start > end {
+            return None;
+        }
+        spans.sort_unstable();
+        let mut cursor = start;
+        for (a, b) in spans {
+            if a <= cursor && b > cursor {
+                cursor = b;
+            }
+            if cursor >= end {
+                return Some(
+                    json!({"ok":true,"reused":true,"repository":repo,"branch":branch,
+                    "base_sha":base,"path":path,"offset":start,"end_offset":end,
+                    "message":"This range is already present in earlier tool results."})
+                    .to_string(),
+                );
+            }
+        }
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn overlapping_unicode_and_revision_invalidation() {
+        let mut coverage = Coverage::default();
+        let a = "a".repeat(40);
+        let b = "b".repeat(40);
+        assert!(coverage.record(&json!({"repository":"o/r","branch":"main","base_sha":a,"path":"x","offset":0,"start_line":1,"total_chars":5,"text":"a猫bc"})));
+        assert!(!coverage.record(&json!({"repository":"o/r","branch":"main","base_sha":a,"path":"x","offset":1,"start_line":1,"total_chars":5,"text":"猫b"})));
+        assert!(coverage.record(&json!({"repository":"o/r","branch":"main","base_sha":a,"path":"x","offset":3,"start_line":1,"total_chars":5,"text":"cd"})));
+        let raw = r#"{"repository":"o/r","branch":"main","path":"x"}"#;
+        let prepared = coverage.prepare("github_read_file_range", raw, raw);
+        assert_eq!(
+            serde_json::from_str::<Value>(&prepared).unwrap()["base_sha"],
+            a
+        );
+        assert!(coverage.record(&json!({"repository":"o/r","branch":"main","base_sha":b})));
+        assert!(coverage.ranges.is_empty());
+    }
+
+    #[test]
+    fn overlapping_requests_reuse_text_and_trim_the_remote_prefix() {
+        use evohime_model_gateway::providers::ChatMessage;
+        let mut coverage = Coverage::default();
+        let base = "a".repeat(40);
+        let output = json!({"repository":"o/r","branch":"main","base_sha":base,"path":"x",
+            "offset":0,"start_line":1,"total_chars":6,"text":"a猫\nb"});
+        assert!(coverage.record(&output));
+        let request = json!({"repository":"o/r","branch":"main","base_sha":base,"path":"x","offset":2,"length":4}).to_string();
+        let missing: Value = serde_json::from_str(&coverage.missing(&request).unwrap()).unwrap();
+        assert_eq!(missing["offset"], 4);
+        assert_eq!(missing["length"], 2);
+        assert!(coverage.lookup(&request).is_none());
+        assert!(coverage.record(
+            &json!({"repository":"o/r","branch":"main","base_sha":base,"path":"x",
+            "offset":4,"start_line":2,"total_chars":6,"text":"cd"})
+        ));
+        let full: Value = serde_json::from_str(&coverage.lookup(&request).unwrap()).unwrap();
+        assert_eq!(full["output"]["text"], "\nbcd");
+        assert_eq!(full["output"]["start_line"], 1);
+        let messages = vec![
+            ChatMessage::tool_observation("1", json!({"ok":true,"output":output}).to_string()),
+            ChatMessage::tool_observation("2", full.to_string()),
+        ];
+        let reference: Value =
+            serde_json::from_str(&Coverage::reference(&request, &messages).unwrap()).unwrap();
+        assert_eq!(reference["reused"], true);
+        assert!(reference.get("output").is_none());
+    }
+}

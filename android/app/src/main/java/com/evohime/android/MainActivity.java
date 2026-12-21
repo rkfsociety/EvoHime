@@ -1822,7 +1822,7 @@ public final class MainActivity extends Activity {
             addGithubRetry(card,catalog.chatId(),turn);
         }
         String url=data.optString("url");if(state.equals("published")&&!url.isEmpty()){TextView link=label(url,13,0xff80dfb4);link.setTextIsSelectable(true);card.addView(link);}
-        if(state.equals("published"))addGithubCi(card,catalog.chatId(),data.optString("repository"),data.optString("branch"),data.optString("sha"),turn,false);
+        if(state.equals("published"))addGithubCi(card,catalog.chatId(),data.optString("repository"),data.optString("branch"),data.optString("sha"),turn,true);
         LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.topMargin=dp(8);messages.addView(card,lp);
     }
     private void addGithubCi(LinearLayout card,String chat,String repository,String branch,String sha,String turn,boolean initial){
@@ -1879,9 +1879,12 @@ public final class MainActivity extends Activity {
                         status.setText("CI · "+sha.substring(0,7)+" · "+total+" запуск(ов)\nУспех: "+passed+" · Ошибки: "+failed+" · Активные: "+active+" · Другие: "+other
                             +(truncated?"\nПоказана только часть запусков; общий успех не подтверждён.":"")
                             +(rows.length()>10?"\nПоказаны первые 10 названий.":"")+detail);
-                        if(GithubPicker.pollCi(total,active,retries[0])){retries[0]--;check.postDelayed(retry,30000);}
+                        if(GithubPicker.pollCi(total,active,retries[0])||((truncated||other>0)&&retries[0]>0)){retries[0]--;check.postDelayed(retry,30000);}
                         diagnose.setVisibility(failed>0?View.VISIBLE:View.GONE);
-                    }catch(Exception e){status.setText("CI: "+GithubPicker.error(result,"результат не удалось проверить."));}
+                    }catch(Exception e){
+                        status.setText("CI: "+GithubPicker.error(result,"результат не удалось проверить."));
+                        if(retries[0]>0){retries[0]--;check.postDelayed(retry,30000);}
+                    }
                 });
             }).start();
         };

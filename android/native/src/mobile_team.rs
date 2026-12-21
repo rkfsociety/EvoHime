@@ -348,8 +348,17 @@ pub(super) struct LeaderHost<'a> {
     pub(super) write_failed: bool,
 }
 impl PortableToolHost for LeaderHost<'_> {
+    fn expects_changes(&self)->bool{self.publish}
     fn repeatable_read(&self, name: &str) -> bool {
         self.reads.repeatable_read(name)
+    }
+    fn parallel_read(&self,name:&str)->bool{self.reads.parallel_read(name)}
+    fn read_arguments(&self,call:&NativeToolCall)->String{self.reads.read_arguments(call)}
+    async fn validate_cached_read(&self,call:&NativeToolCall,output:&str)->Result<(),&'static str>{
+        self.reads.validate_cached_read(call,output).await
+    }
+    async fn execute_reads(&mut self,calls:&[NativeToolCall],first:u64)->Vec<Result<String,&'static str>>{
+        self.reads.execute_reads(calls,first).await
     }
     async fn execute(
         &mut self,

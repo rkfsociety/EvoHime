@@ -10,8 +10,8 @@
         "en": "Autonomy and recovery audit"
       },
       "summary": {
-        "ru": "Исправлены восстановление редактирования, проверка целей и ряд ошибок IPC. Проверка длинных задач и внешних эффектов продолжается.",
-        "en": "File-edit recovery, goal checks and several IPC issues were corrected. Long-running tasks and external effects still need verification."
+        "ru": "Обновлён контроль повторных чтений и публикации GitHub на Android. Замеры расхода на устройстве ещё нужны.",
+        "en": "Android now tracks repeated reads and GitHub publication evidence. Device measurements are still needed."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-eva-self-work.md"
     },
