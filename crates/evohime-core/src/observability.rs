@@ -244,7 +244,8 @@ pub fn redact_text(input: &str) -> String {
             credential_next = lower == "bearer";
             let email =
                 trimmed.contains('@') && trimmed.split('@').next().is_some_and(|p| !p.is_empty());
-            let secret = redact_credential || lower.starts_with("bearer ")
+            let secret = redact_credential
+                || lower.starts_with("bearer ")
                 || lower.starts_with("sk-")
                 || lower.starts_with("ghp_")
                 || lower.starts_with("github_pat_")
@@ -265,7 +266,10 @@ mod tests {
 
     #[test]
     fn bearer_credentials_are_redacted_even_without_known_prefixes() {
-        assert_eq!(redact_text("Authorization: Bearer opaque-token"), "Authorization: Bearer [REDACTED]");
+        assert_eq!(
+            redact_text("Authorization: Bearer opaque-token"),
+            "Authorization: Bearer [REDACTED]"
+        );
     }
 
     fn context() -> ContextOrder {

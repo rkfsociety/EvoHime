@@ -101,11 +101,32 @@ fn redact_value(value: Value) -> Value {
         Value::Object(map) => Value::Object(
             map.into_iter()
                 .map(|(key, value)| {
-                    let normalized: String = key.chars().filter(|c| c.is_ascii_alphanumeric()).flat_map(char::to_lowercase).collect();
-                    let sensitive = matches!(normalized.as_str(),
-                        "authorization" | "proxyauthorization" | "apikey" | "xapikey" | "password" |
-                        "accesstoken" | "refreshtoken" | "clientsecret" | "cookie" | "setcookie");
-                    (key, if sensitive { Value::String("[REDACTED]".into()) } else { redact_value(value) })
+                    let normalized: String = key
+                        .chars()
+                        .filter(|c| c.is_ascii_alphanumeric())
+                        .flat_map(char::to_lowercase)
+                        .collect();
+                    let sensitive = matches!(
+                        normalized.as_str(),
+                        "authorization"
+                            | "proxyauthorization"
+                            | "apikey"
+                            | "xapikey"
+                            | "password"
+                            | "accesstoken"
+                            | "refreshtoken"
+                            | "clientsecret"
+                            | "cookie"
+                            | "setcookie"
+                    );
+                    (
+                        key,
+                        if sensitive {
+                            Value::String("[REDACTED]".into())
+                        } else {
+                            redact_value(value)
+                        },
+                    )
                 })
                 .collect(),
         ),
