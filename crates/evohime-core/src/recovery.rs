@@ -473,14 +473,34 @@ impl ReadCoverage {
     }
 
     /// Stores a bounded, already observed read for restoration after projection.
-    pub fn cache_read(&mut self, path: &str, revision: &str, offset: u64, limit: u64, outcome: &ToolOutcome) {
-        if !outcome.ok || outcome.output.len() > 32 * 1024 || outcome.structured.to_string().len() > 32 * 1024 {
+    pub fn cache_read(
+        &mut self,
+        path: &str,
+        revision: &str,
+        offset: u64,
+        limit: u64,
+        outcome: &ToolOutcome,
+    ) {
+        if !outcome.ok
+            || outcome.output.len() > 32 * 1024
+            || outcome.structured.to_string().len() > 32 * 1024
+        {
             return;
         }
-        if self.entries.values().map(|entry| entry.cached.len()).sum::<usize>() >= 128 {
+        if self
+            .entries
+            .values()
+            .map(|entry| entry.cached.len())
+            .sum::<usize>()
+            >= 128
+        {
             return;
         }
-        if let Some(entry) = self.entries.get_mut(path).filter(|entry| entry.revision == revision) {
+        if let Some(entry) = self
+            .entries
+            .get_mut(path)
+            .filter(|entry| entry.revision == revision)
+        {
             if entry.cached.len() < 64 {
                 entry.cached.insert((offset, limit), outcome.clone());
             }
@@ -488,8 +508,17 @@ impl ReadCoverage {
     }
 
     /// Returns an exact previous read at the requested revision and window.
-    pub fn cached_read(&self, path: &str, revision: &str, offset: u64, limit: u64) -> Option<&ToolOutcome> {
-        let entry = self.entries.get(path).filter(|entry| entry.revision == revision)?;
+    pub fn cached_read(
+        &self,
+        path: &str,
+        revision: &str,
+        offset: u64,
+        limit: u64,
+    ) -> Option<&ToolOutcome> {
+        let entry = self
+            .entries
+            .get(path)
+            .filter(|entry| entry.revision == revision)?;
         entry.cached.get(&(offset, limit))
     }
 
@@ -901,7 +930,12 @@ mod tests {
     fn cached_read_is_bound_to_revision_and_window() {
         let mut coverage = ReadCoverage::new();
         coverage.observe("a.rs", "old", 1, 5);
-        let outcome = ToolOutcome { ok: true, kind: None, output: "source".into(), structured: Value::Null };
+        let outcome = ToolOutcome {
+            ok: true,
+            kind: None,
+            output: "source".into(),
+            structured: Value::Null,
+        };
         coverage.cache_read("a.rs", "old", 1, 5, &outcome);
         assert!(coverage.cached_read("a.rs", "old", 1, 5).is_some());
         assert!(coverage.cached_read("a.rs", "old", 2, 5).is_none());

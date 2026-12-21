@@ -306,7 +306,8 @@ mod tests {
     fn range_defaults_and_oversized_lengths_are_normalized() {
         let coverage = Coverage::default();
         let raw = r#"{"repository":"o/r","branch":"main","path":"x","base_sha":null,"offset":null,"length":9000}"#;
-        let prepared: Value = serde_json::from_str(&coverage.prepare("github_read_file_range", raw, raw)).unwrap();
+        let prepared: Value =
+            serde_json::from_str(&coverage.prepare("github_read_file_range", raw, raw)).unwrap();
         assert_eq!(prepared["length"], 4000);
         assert!(prepared.get("offset").is_none());
         assert!(prepared.get("base_sha").is_none());

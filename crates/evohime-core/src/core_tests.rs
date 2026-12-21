@@ -3103,7 +3103,9 @@ mod tests {
             EventSink::new(tx.clone()),
         );
         let (res_hive, res_chat) = tokio::join!(fut_hive, fut_chat);
-        assert_eq!(res_hive.expect("hive task succeeds"), "done");
+        let hive_result = res_hive.expect("hive task succeeds");
+        assert!(hive_result.starts_with("done"));
+        assert!(hive_result.contains("Метрики Core"));
         assert_eq!(res_chat.expect("chat task succeeds"), "done");
         // The Hive dispatch must not carry the chat selection: `None` means
         // the provider keeps its own isolated route model. The chat dispatch

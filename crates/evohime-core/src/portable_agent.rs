@@ -364,22 +364,35 @@ fn compact_evidence(output: &Value) -> Value {
 
 // Preserve plan headings and unfinished criteria when a large read is compacted.
 fn compact_plan_evidence(output: &Value) -> Value {
-    let Some(text) = output["text"].as_str() else { return json!([]); };
+    let Some(text) = output["text"].as_str() else {
+        return json!([]);
+    };
     let start = output["start_line"].as_u64().unwrap_or(1);
-    let mut lines: Vec<_> = text.lines().enumerate().filter_map(|(index, line)| {
-        let trimmed = line.trim_start();
-        let kind = if trimmed.starts_with("- [ ]") || trimmed.starts_with("* [ ]") {
-            "pending"
-        } else if trimmed.starts_with('#') {
-            "heading"
-        } else {
-            return None;
-        };
-        Some((kind, start.saturating_add(index as u64), line.chars().take(240).collect::<String>()))
-    }).collect();
+    let mut lines: Vec<_> = text
+        .lines()
+        .enumerate()
+        .filter_map(|(index, line)| {
+            let trimmed = line.trim_start();
+            let kind = if trimmed.starts_with("- [ ]") || trimmed.starts_with("* [ ]") {
+                "pending"
+            } else if trimmed.starts_with('#') {
+                "heading"
+            } else {
+                return None;
+            };
+            Some((
+                kind,
+                start.saturating_add(index as u64),
+                line.chars().take(240).collect::<String>(),
+            ))
+        })
+        .collect();
     lines.sort_by_key(|(kind, line, _)| (if *kind == "pending" { 0 } else { 1 }, *line));
-    json!(lines.into_iter().take(12).map(|(kind, line, text)|
-        json!({"kind":kind,"line":line,"text":text})).collect::<Vec<_>>())
+    json!(lines
+        .into_iter()
+        .take(12)
+        .map(|(kind, line, text)| json!({"kind":kind,"line":line,"text":text}))
+        .collect::<Vec<_>>())
 }
 
 fn compact_reads(
@@ -739,15 +752,22 @@ impl EfficiencyMetrics {
         let usage = if self.reported_usage == 0 {
             "токены: нет данных".to_owned()
         } else {
-            format!("токены: {} (вход {}, выход {}, отчёты {}/{})",
-                self.input_tokens.saturating_add(self.output_tokens), self.input_tokens,
-                self.output_tokens, self.reported_usage, self.model_requests)
+            format!(
+                "токены: {} (вход {}, выход {}, отчёты {}/{})",
+                self.input_tokens.saturating_add(self.output_tokens),
+                self.input_tokens,
+                self.output_tokens,
+                self.reported_usage,
+                self.model_requests
+            )
         };
         let cache = if self.cache_reported == 0 {
             "токены из кеша: нет данных".to_owned()
         } else {
-            format!("токены из кеша: {} (отчёты {}/{})",
-                self.cached_tokens, self.cache_reported, self.model_requests)
+            format!(
+                "токены из кеша: {} (отчёты {}/{})",
+                self.cached_tokens, self.cache_reported, self.model_requests
+            )
         };
         format!("Метрики Core · {} мс · запросы модели: {} · вызовы инструментов: {} · попадания в кеш чтения: {} · {} · {}",
             self.elapsed_ms, self.model_requests, self.tool_calls, self.read_cache_hits, usage, cache)

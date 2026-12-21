@@ -349,7 +349,9 @@ pub struct AnalysisKernelCheckpointInput<'a> {
 }
 
 // Only workspace-relative, revision-bound reads belong in the durable projection.
-pub(crate) fn workspace_read_refs(revisions: &std::collections::HashMap<String, String>) -> Vec<FileReadRef> {
+pub(crate) fn workspace_read_refs(
+    revisions: &std::collections::HashMap<String, String>,
+) -> Vec<FileReadRef> {
     let mut refs: Vec<_> = revisions
         .iter()
         .filter_map(|(key, revision)| {
@@ -527,9 +529,14 @@ mod tests {
     fn continuity_keeps_plan_criteria_and_next_step() {
         let files = vec![FileReadRef::core("src/lib.rs", "a".repeat(64))];
         let value = continuity_projection(ContinuityInput {
-            task_id: "task", objective: "Fix range", plan: Some("Verify Unicode"),
-            files: &files, mutation_done: false, verification_done: false,
-            commit_done: false, next: "Edit src/lib.rs",
+            task_id: "task",
+            objective: "Fix range",
+            plan: Some("Verify Unicode"),
+            files: &files,
+            mutation_done: false,
+            verification_done: false,
+            commit_done: false,
+            next: "Edit src/lib.rs",
         });
         assert_eq!(value["selected_plan"], "Verify Unicode");
         assert_eq!(value["read_files"][0]["path"], "src/lib.rs");
