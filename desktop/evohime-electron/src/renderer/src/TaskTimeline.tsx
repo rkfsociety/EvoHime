@@ -1186,6 +1186,12 @@ export function TaskTimeline({
         connection={connection}
         events={taskEvents}
         onOpenTask={() => {}}
+        onPrepareContinuation={(previousTaskId) => {
+          setPrompt(previous => (previous ? previous + '\n\n' : '') + `Продолжи задачу ${previousTaskId} с места остановки. Проверь уже выполненные действия и текущее состояние файлов. Не повторяй выполненные внешние действия. Используй выбранный режим доступа и запроси необходимые разрешения.
+`)
+          setComposerNotice('Проверь режим доступа и текст продолжения перед отправкой.')
+          promptRef.current?.focus()
+        }}
         showOpenTask={false}
       />
       <RoutingStatus events={taskEvents} connection={connection} everConnected={everConnected} />

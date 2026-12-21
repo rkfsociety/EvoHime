@@ -95,7 +95,7 @@ describe('recovery contract', () => {
     })])
     expect(notice?.state).toBe('FAILED')
     expect(notice?.reason).toContain('лимит шагов')
-    expect(notice?.reasonCode).toBe('task.failed')
+    expect(notice?.reasonCode).toBe('tool_iteration_limit')
 
     const unknown = latestRecoveryNotice([event('task.failed', { error_code: 'future_code' })])
     expect(unknown?.reason).toBe('future_code')
@@ -135,6 +135,19 @@ describe('recovery contract', () => {
     expect(notice?.details).toEqual({ request_id: 'request-1', phase: 'diagnose', status: 'failed' })
     expect(JSON.stringify(notice?.details)).not.toContain('must-not-render')
     expect(JSON.stringify(notice?.details)).not.toContain('roman')
+  })
+
+  it('offers an explicit continuation only for permission denial', () => {
+    const prepare = vi.fn()
+    const { rerender } = render(<RecoveryBanner connection="connected"
+      events={[event('task.failed', { error_code: 'permission_denied' })]}
+      onOpenTask={vi.fn()} onPrepareContinuation={prepare} />)
+    fireEvent.click(screen.getByText('Подготовить продолжение'))
+    expect(prepare).toHaveBeenCalledWith('task-1')
+    rerender(<RecoveryBanner connection="connected"
+      events={[event('task.failed', { error_code: 'provider_timeout' })]}
+      onOpenTask={vi.fn()} onPrepareContinuation={prepare} />)
+    expect(screen.queryByText('Подготовить продолжение')).toBeNull()
   })
 
   it('shows only actions supported by the state', () => {

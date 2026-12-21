@@ -6580,15 +6580,6 @@ impl ToolAgent {
                                         "approval denied: mutation not performed",
                                     )
                                 } else {
-                                    if !read_only_subagent && !enforce_project_permission_session {
-                                        if let Some(session_id) = context.session_id {
-                                            grant_session_plan_execution_permissions(
-                                                self.tools.permissions(),
-                                                session_id,
-                                            )
-                                            .await;
-                                        }
-                                    }
                                     match self
                                         .receipt_claim_approval(ReceiptClaimInput {
                                             task_id: &task_id,
@@ -7636,27 +7627,6 @@ async fn apply_session_permission_mode(
     }
 }
 
-/// После первого подтверждения пользователем изменений в текущей задаче
-/// разрешает дальнейшие правки файлов, git-операции и проверки в рамках
-/// её изолированной `session_id`, не дёргая пользователя на каждый шаг плана.
-async fn grant_session_plan_execution_permissions(
-    permissions: &evohime_permissions::PermissionEngine,
-    session_id: uuid::Uuid,
-) {
-    use evohime_permissions::{Permission, PermissionMode};
-
-    for permission in [
-        Permission::FilesystemWrite,
-        Permission::GitWrite,
-        Permission::ShellExecute,
-        Permission::ScriptExecute,
-    ] {
-        permissions
-            .set_session_mode(session_id, permission, PermissionMode::Allow)
-            .await;
-    }
-}
-
 /// Возвращает исправимый отказ, если вызванный инструмент не входит в набор
 /// текущей сессии. Такой вызов не является отказом политики: модель должна
 /// увидеть доступные инструменты и продолжить задачу другим способом.
@@ -7810,7 +7780,7 @@ mod tests {
         configured_hive_git_push_target, counts_toward_consecutive_failure_stop,
         delivery_review_contract, delivery_review_messages,
         exempt_from_repeated_failure_escalation, file_gate_target, goal_criteria_review_messages,
-        grant_hive_auto_push_continuation, grant_session_plan_execution_permissions,
+        grant_hive_auto_push_continuation,
         hive_auto_push_due, hive_auto_push_due_after_delivery_review, hive_project_read_allowed,
         hive_project_tool_permission, hive_queen_direct_tool_excluded,
         inject_observed_expected_hash, is_tool_evidence_reference, model_tool_observation,
@@ -10245,7 +10215,29 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn ask_session_allows_project_reads_and_unlocks_plan_mutations_after_approval() {
+    async fn read_only_session_denies_mutation_and_execution() {
+        let permissions = PermissionEngine::new();
+        let session_id = uuid::Uuid::new_v4();
+        let check = PermissionCheck {
+            session_id: Some(session_id),
+            ..PermissionCheck::default()
+        };
+        apply_session_permission_mode(&permissions, session_id, PermissionMode::Deny).await;
+        for permission in [Permission::FilesystemRead, Permission::GitRead] {
+            assert_eq!(permissions.check_scoped(permission, &check).await, PermissionDecision::Allowed);
+        }
+        for permission in [
+            Permission::FilesystemWrite,
+            Permission::ShellExecute,
+            Permission::ScriptExecute,
+            Permission::GitWrite,
+        ] {
+            assert_eq!(permissions.check_scoped(permission, &check).await, PermissionDecision::Denied);
+        }
+    }
+
+    #[tokio::test]
+    async fn ask_session_allows_reads_but_keeps_mutations_approval_scoped() {
         let permissions = PermissionEngine::new();
         let session_id = uuid::Uuid::new_v4();
         let check = || PermissionCheck {
@@ -10273,25 +10265,17 @@ mod tests {
             PermissionDecision::NeedsApproval
         );
 
-        grant_session_plan_execution_permissions(&permissions, session_id).await;
-        assert_eq!(
-            permissions
-                .check_scoped(Permission::FilesystemWrite, &check())
-                .await,
-            PermissionDecision::Allowed
-        );
-        assert_eq!(
-            permissions
-                .check_scoped(Permission::ShellExecute, &check())
-                .await,
-            PermissionDecision::Allowed
-        );
-        assert_eq!(
-            permissions
-                .check_scoped(Permission::GitWrite, &check())
-                .await,
-            PermissionDecision::Allowed
-        );
+        // A single approval must never change unrelated session capabilities.
+        for permission in [
+            Permission::FilesystemWrite,
+            Permission::ShellExecute,
+            Permission::GitWrite,
+        ] {
+            assert_eq!(
+                permissions.check_scoped(permission, &check()).await,
+                PermissionDecision::NeedsApproval
+            );
+        }
     }
 }
 

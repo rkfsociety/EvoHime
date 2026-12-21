@@ -12,6 +12,7 @@ interface RecoveryBannerProps {
   readonly connection: ConnectionState
   readonly events: readonly CoreEvent[]
   readonly onOpenTask: () => void
+  readonly onPrepareContinuation?: (taskId: string) => void
   readonly showOpenTask?: boolean
   /** The shell-wide banner must not surface task history on the home screen. */
   readonly taskScoped?: boolean
@@ -23,6 +24,7 @@ export function RecoveryBanner({
   connection,
   events,
   onOpenTask,
+  onPrepareContinuation,
   showOpenTask = true,
   taskScoped = true
 }: RecoveryBannerProps): React.JSX.Element | null {
@@ -134,6 +136,11 @@ export function RecoveryBanner({
         ) : null}
       </div>
       <div className="recovery-banner__actions">
+        {notice.state === 'FAILED' && notice.reasonCode === 'permission_denied' && notice.taskId && onPrepareContinuation ? (
+          <button type="button" onClick={() => onPrepareContinuation(notice.taskId)}>
+            {translate('Подготовить продолжение')}
+          </button>
+        ) : null}
         {notice.state === 'WAITING_APPROVAL' && showOpenTask ? (
           <button type="button" onClick={onOpenTask}>{translate("Открыть подтверждение")}</button>
         ) : null}

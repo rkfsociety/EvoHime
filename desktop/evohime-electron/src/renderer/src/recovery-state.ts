@@ -36,7 +36,7 @@ export function latestRecoveryNotice(events: readonly CoreEvent[]): RecoveryNoti
     const common = {
       taskId: event.taskId,
       canCancel: payloadBoolean(payload, 'can_cancel'),
-      reasonCode: stringField(payload, 'reason_code') ?? event.eventType,
+      reasonCode: stringField(payload, 'reason_code') ?? stringField(payload, 'error_code') ?? event.eventType,
       eventType: event.eventType,
       sequenceId: event.sequenceId,
       details: projectDetails(payload)
@@ -111,6 +111,7 @@ const MAX_DETAIL_CHARS = 512
  * is still visible instead of being hidden behind a generic message.
  */
 const FAILURE_REASON_TEXT: Readonly<Record<string, string>> = {
+  permission_denied: 'Действие остановлено из-за ограничения доступа. Проверь режим доступа и правила проекта.',
   task_failed: 'Операция завершилась ошибкой.',
   tool_iteration_limit: 'Задача исчерпала лимит шагов: модель не смогла продвинуть выполнение.',
   provider_auth_rejected:
