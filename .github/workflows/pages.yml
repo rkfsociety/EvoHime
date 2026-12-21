@@ -58,8 +58,8 @@ jobs:
           from pathlib import Path
 
           for page, assets in [
-              (Path("site/index.html"), ["home.js"]),
-              (Path("site/development/index.html"), ["dashboard.js", "dashboard.css"]),
+              (Path("site/index.html"), ["home.js", "design.css"]),
+              (Path("site/development/index.html"), ["dashboard.js", "dashboard.css", "../design.css"]),
           ]:
               html = page.read_text()
               for name in assets:

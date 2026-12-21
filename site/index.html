@@ -46,417 +46,82 @@
   }
   </script>
 
-  <style>
-    :root {
-      --bg: #0a0d12;
-      --bg-elevated: #11161f;
-      --bg-card: #151b26;
-      --border: #232c3d;
-      --border-accent: #33425c;
-      --text: #e6edf7;
-      --text-muted: #9aa7bd;
-      --accent: #60a5fa;
-      --accent-strong: #3b82f6;
-      --accent-glow: rgba(59, 130, 246, 0.22);
-      --emerald: #34d399;
-      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
-      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, Helvetica, Arial, sans-serif;
-    }
-
-    * {
-      box-sizing: border-box;
-      margin: 0;
-      padding: 0;
-    }
-
-    html {
-      scroll-behavior: smooth;
-    }
-
-    body {
-      font-family: var(--sans);
-      background:
-        radial-gradient(900px 480px at 50% -120px, var(--accent-glow), transparent 70%),
-        var(--bg);
-      color: var(--text);
-      line-height: 1.65;
-      -webkit-font-smoothing: antialiased;
-    }
-
-    a {
-      color: inherit;
-      text-decoration: none;
-    }
-
-    .container {
-      width: 100%;
-      max-width: 1080px;
-      margin: 0 auto;
-      padding: 0 24px;
-    }
-
-    /* Header */
-    header {
-      position: sticky;
-      top: 0;
-      z-index: 20;
-      background: rgba(10, 13, 18, 0.82);
-      backdrop-filter: blur(12px);
-      border-bottom: 1px solid var(--border);
-    }
-
-    .nav {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      height: 64px;
-      gap: 16px;
-    }
-
-    .brand {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      font-weight: 700;
-      font-size: 1.05rem;
-      letter-spacing: -0.02em;
-    }
-
-    .brand-dot {
-      width: 10px;
-      height: 10px;
-      border-radius: 50%;
-      background: linear-gradient(135deg, var(--accent), var(--emerald));
-      box-shadow: 0 0 12px var(--accent);
-    }
-
-    .nav-links {
-      display: flex;
-      align-items: center;
-      gap: 24px;
-      font-size: 0.92rem;
-      color: var(--text-muted);
-    }
-
-    .nav-links a:hover {
-      color: var(--text);
-    }
-
-    /* Hero */
-    .hero {
-      padding: 88px 0 68px;
-      text-align: center;
-    }
-
-    .badge {
-      display: inline-flex;
-      align-items: center;
-      gap: 8px;
-      padding: 6px 14px;
-      border-radius: 999px;
-      background: var(--bg-elevated);
-      border: 1px solid var(--border-accent);
-      color: var(--accent);
-      font-family: var(--mono);
-      font-size: 0.8rem;
-      margin-bottom: 24px;
-    }
-
-    .hero h1 {
-      font-size: clamp(2.1rem, 5vw, 3.4rem);
-      line-height: 1.12;
-      letter-spacing: -0.03em;
-      max-width: 820px;
-      margin: 0 auto 20px;
-    }
-
-    .hero h1 span {
-      background: linear-gradient(120deg, #93c5fd, #60a5fa, #34d399);
-      -webkit-background-clip: text;
-      -webkit-text-fill-color: transparent;
-    }
-
-    .hero p {
-      font-size: 1.12rem;
-      color: var(--text-muted);
-      max-width: 680px;
-      margin: 0 auto 36px;
-    }
-
-    .cta-group {
-      display: flex;
-      flex-wrap: wrap;
-      justify-content: center;
-      gap: 14px;
-      margin-bottom: 48px;
-    }
-
-    .btn {
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      gap: 10px;
-      padding: 13px 24px;
-      border-radius: 10px;
-      font-weight: 600;
-      font-size: 0.96rem;
-      transition: transform 0.15s ease, background 0.15s ease, border-color 0.15s ease;
-    }
-
-    .btn:hover {
-      transform: translateY(-1px);
-    }
-
-    .btn-primary {
-      background: var(--accent-strong);
-      color: #ffffff;
-      box-shadow: 0 8px 24px rgba(59, 130, 246, 0.32);
-    }
-
-    .btn-primary:hover {
-      background: #2563eb;
-    }
-
-    .btn-secondary {
-      background: var(--bg-card);
-      color: var(--text);
-      border: 1px solid var(--border-accent);
-    }
-
-    .btn-secondary:hover {
-      border-color: var(--accent);
-      background: #1a2230;
-    }
-
-    /* Architecture Preview */
-    .arch-box {
-      max-width: 780px;
-      margin: 0 auto;
-      text-align: left;
-      background: var(--bg-elevated);
-      border: 1px solid var(--border);
-      border-radius: 14px;
-      padding: 20px 24px;
-      font-family: var(--mono);
-      font-size: 0.85rem;
-      color: #c9d6ea;
-      overflow-x: auto;
-    }
-
-    .arch-title {
-      font-size: 0.75rem;
-      text-transform: uppercase;
-      letter-spacing: 0.08em;
-      color: var(--text-muted);
-      margin-bottom: 10px;
-    }
-
-    .arch-box pre {
-      line-height: 1.55;
-      white-space: pre;
-    }
-
-    /* Sections */
-    section {
-      padding: 56px 0;
-    }
-
-    .section-header {
-      margin-bottom: 32px;
-    }
-
-    .section-header h2 {
-      font-size: clamp(1.5rem, 3vw, 2.05rem);
-      letter-spacing: -0.02em;
-      margin-bottom: 8px;
-    }
-
-    .section-header p {
-      color: var(--text-muted);
-      max-width: 640px;
-    }
-
-    .grid {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
-      gap: 18px;
-    }
-
-    .card {
-      background: var(--bg-card);
-      border: 1px solid var(--border);
-      border-radius: 14px;
-      padding: 24px;
-      transition: border-color 0.2s ease;
-    }
-
-    .card:hover {
-      border-color: var(--border-accent);
-    }
-
-    .card-tag {
-      display: inline-block;
-      font-family: var(--mono);
-      font-size: 0.74rem;
-      color: var(--emerald);
-      margin-bottom: 10px;
-    }
-
-    .card h3 {
-      font-size: 1.1rem;
-      margin-bottom: 10px;
-    }
-
-    .card p {
-      font-size: 0.94rem;
-      color: var(--text-muted);
-    }
-
-    /* Requirements & Security */
-    .split {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
-      gap: 20px;
-    }
-
-    .list {
-      list-style: none;
-      margin-top: 14px;
-      display: grid;
-      gap: 10px;
-    }
-
-    .list li {
-      position: relative;
-      padding-left: 20px;
-      color: var(--text-muted);
-      font-size: 0.95rem;
-    }
-
-    .list li::before {
-      content: "→";
-      position: absolute;
-      left: 0;
-      color: var(--accent);
-      font-family: var(--mono);
-    }
-
-    /* Footer */
-    footer {
-      border-top: 1px solid var(--border);
-      padding: 36px 0;
-      margin-top: 32px;
-      color: var(--text-muted);
-      font-size: 0.9rem;
-    }
-
-    .footer-inner {
-      display: flex;
-      flex-wrap: wrap;
-      align-items: center;
-      justify-content: space-between;
-      gap: 16px;
-    }
-
-    .footer-links {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 20px;
-    }
-
-    .footer-links a:hover {
-      color: var(--text);
-    }
-
-    @media (max-width: 640px) {
-      .nav-links {
-        display: none;
-      }
-      .hero {
-        padding: 56px 0 44px;
-      }
-      .btn {
-        width: 100%;
-      }
-    }
-    html[lang="ru"] bdi[lang="en"], html[lang="en"] bdi[lang="ru"] { display: none; }
-    .languages { display: flex; padding: 3px; border: 1px solid var(--border); border-radius: 24px; }
-    .languages button { color: inherit; background: transparent; border: 0; border-radius: 20px; cursor: pointer; min-width: 44px; height: 38px; font-weight: 600; }
-    .languages [aria-pressed="true"] { background: #99d9ff; color: #0b182c; }
-    .activity { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px 24px; margin: 0 auto 32px; font-size: .9rem; color: #abd6ff; }
-    .activity a:hover { text-decoration: underline; }
-    @media (max-width: 940px) { .nav-links { display: none; } }
-  </style>
+  <link rel="icon" href="assets/mark.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="design.css">
   <script defer src="home.js"></script>
 </head>
 <body>
-  <header>
-    <div class="container nav">
-      <a class="brand" href="https://rkfsociety.github.io/EvoHime/">
-        <span class="brand-dot" aria-hidden="true"></span>
-        <span>EvoHime</span>
-      </a>
-      <nav class="nav-links" aria-label="Навигация">
+<header class="site-header">
+  <div class="shell header-inner">
+    <a class="brand" href="./" aria-label="EvoHime"><img src="assets/mark.svg" alt="" width="36" height="36"><span>EvoHime</span></a>
+    <nav class="desktop-nav" aria-label="Разделы">
+      <a href="#features"><bdi lang="ru">Возможности</bdi><bdi lang="en">Features</bdi></a>
+      <a href="#architecture"><bdi lang="ru">Архитектура</bdi><bdi lang="en">Architecture</bdi></a>
+      <a href="#requirements"><bdi lang="ru">Требования</bdi><bdi lang="en">Requirements</bdi></a>
+      <a href="development/" ><bdi lang="ru">Развитие</bdi><bdi lang="en">Development</bdi></a>
+    </nav>
+    <div class="header-actions">
+      <a class="repo-link" href="https://github.com/rkfsociety/EvoHime">GitHub <span aria-hidden="true">↗</span></a>
+      <div class="languages" aria-label="Language"><button type="button" lang="ru" data-lang="ru" aria-pressed="true">RU</button><button type="button" lang="en" data-lang="en" aria-pressed="false">EN</button></div>
+      <details class="mobile-nav"><summary aria-label="Menu">☰</summary><nav aria-label="Menu">
         <a href="#features"><bdi lang="ru">Возможности</bdi><bdi lang="en">Features</bdi></a>
         <a href="#architecture"><bdi lang="ru">Архитектура</bdi><bdi lang="en">Architecture</bdi></a>
-        <a href="#requirements"><bdi lang="ru">Требования</bdi><bdi lang="en">Requirements</bdi></a>
+      <a href="#requirements"><bdi lang="ru">Требования</bdi><bdi lang="en">Requirements</bdi></a>
         <a href="development/"><bdi lang="ru">Развитие</bdi><bdi lang="en">Development</bdi></a>
-        <a href="https://github.com/rkfsociety/EvoHime">GitHub</a>
-      </nav>
-      <div class="languages">
-        <button type="button" lang="ru" data-lang="ru" aria-pressed="true">RU</button>
-        <button type="button" lang="en" data-lang="en" aria-pressed="false">EN</button>
-      </div>
+        <a href="#requirements"><bdi lang="ru">Требования</bdi><bdi lang="en">Requirements</bdi></a>
+        <a href="https://github.com/rkfsociety/EvoHime">GitHub ↗</a>
+      </nav></details>
     </div>
-  </header>
-
-  <main>
-    <section class="hero">
-      <div class="container">
-        <div class="badge"><bdi lang="ru">Windows x64 • Android ARM64 • Лицензия MIT</bdi><bdi lang="en">Windows x64 • Android ARM64 • MIT License</bdi></div>
-        <h1><bdi lang="ru">Ева — <span>ИИ-помощник</span> для Windows и Android</bdi><bdi lang="en">Eva — your <span>AI assistant</span> for Windows and Android</bdi></h1>
-        <p><bdi lang="ru">На компьютере Ева изучает код, меняет файлы и запускает команды с вашего разрешения. На телефоне можно вести чаты проектов, работать с GitHub и следить за агентами в Улье.</bdi><bdi lang="en">On your PC, Eva explores code, edits files and runs commands within your permissions. On Android, chat about projects, work with GitHub and see which agents are busy in the Hive.</bdi></p>
-
-        <div class="cta-group">
-          <a class="btn btn-primary" href="https://github.com/rkfsociety/EvoHime/releases/download/installer/EvoHime-Setup.exe"><bdi lang="ru">Скачать для Windows</bdi><bdi lang="en">Download for Windows</bdi></a>
-          <a class="btn btn-primary" href="https://github.com/rkfsociety/EvoHime/releases/tag/android-latest"><bdi lang="ru">Релиз Android</bdi><bdi lang="en">Android release</bdi></a>
-          <a class="btn btn-secondary" href="development/"><bdi lang="ru">Развитие проекта</bdi><bdi lang="en">Development dashboard</bdi></a>
+  </div>
+</header>
+<main>
+  <section class="hero">
+    <div class="shell hero-layout">
+      <div class="hero-copy">
+        <p class="eyebrow"><span class="signal"></span><bdi lang="ru">Локальный ИИ · Windows и Android</bdi><bdi lang="en">Local AI · Windows and Android</bdi></p>
+        <h1><bdi lang="ru">Ева помогает<br>работать с кодом</bdi><bdi lang="en">Eva helps you<br>work with code</bdi></h1>
+        <p class="hero-description"><bdi lang="ru">Рабочее пространство для задач, проектов и команд. Ева координирует агентов и выполняет действия в пределах ваших разрешений.</bdi><bdi lang="en">A workspace for tasks, projects and commands. Eva coordinates agents and acts within your permissions.</bdi></p>
+        <div class="actions">
+          <a class="button primary" href="https://github.com/rkfsociety/EvoHime/releases/download/installer/EvoHime-Setup.exe"><span aria-hidden="true">↓</span> <bdi lang="ru">Скачать для Windows</bdi><bdi lang="en">Download for Windows</bdi></a>
+          <a class="button secondary" href="https://github.com/rkfsociety/EvoHime/releases/tag/android-latest"><bdi lang="ru">Релиз Android</bdi><bdi lang="en">Android release</bdi> <span aria-hidden="true">↗</span></a>
         </div>
-
-        <div class="activity">
-          <a href="https://github.com/rkfsociety/EvoHime/releases/tag/installer"><bdi lang="ru">Windows EXE</bdi><bdi lang="en">Windows EXE</bdi><time id="installer"></time></a>
-          <a href="https://github.com/rkfsociety/EvoHime/releases/tag/android-latest">Android <span id="apk-version">APK</span><time id="apk"></time></a>
-          <a href="development/"><bdi lang="ru">Планы и отчёты</bdi><bdi lang="en">Plans and reports</bdi><time id="snapshot"></time></a>
-          <a href="https://github.com/rkfsociety/EvoHime/commits/main/"><bdi lang="ru">Изменения в main</bdi><bdi lang="en">Changes on main</bdi><time id="main"></time></a>
-        </div>
-
-        <div class="arch-box" id="architecture">
-          <div class="arch-title"><bdi lang="ru">Как устроена Ева в Windows</bdi><bdi lang="en">Windows architecture</bdi></div>
-<pre><bdi lang="ru">EvoHime.exe               Интерфейс на Electron
-        │ защищённый канал связи (desktop-ipc-v1)
-evohime-core.exe          Ядро на Rust, разрешения и SQLite
-        ├──► Модули          Инструменты, модели, поиск, память и улей
-        ├──► core-assets     Инструкции, сценарии и правила
-        ▲
-evohime-supervisor.exe    Контроль процессов и восстановление после сбоев</bdi><bdi lang="en">EvoHime.exe               Electron desktop UI (IPC projection only)
-        │ named pipe (authenticated desktop-ipc-v1)
-evohime-core.exe          Rust microkernel: orchestration, approvals, SQLite
-        ├──► service modules  tools, model-adapters, research, rag-memory, workflow, hive, listener
-        ├──► core-assets      declarative prompts, recipes &amp; policies (no-rebuild updates)
-        ▲
-evohime-supervisor.exe    Windows Job Object, targeted service restarts &amp; crash recovery</bdi></pre>
-        </div>
+        <div class="hero-meta"><span>Windows x64</span><i></i><span>Android ARM64</span><i></i><span>MIT</span></div>
       </div>
-    </section>
-
+      <figure class="product-figure">
+        <div class="app-window" aria-label="EvoHime desktop interface preview">
+          <div class="window-bar"><span class="window-dots"><i></i><i></i><i></i></span><span>EvoHime</span><span class="window-bar-end">▢</span></div>
+          <div class="app-body">
+            <div class="app-rail"><img src="assets/mark.svg" alt="" width="27" height="27"><span class="rail-active">▤</span><span>◷</span><span>⬡</span><span>⌘</span></div>
+            <div class="app-projects"><strong><bdi lang="ru">Проекты</bdi><bdi lang="en">Projects</bdi></strong><div class="app-project">⌄ &nbsp; EvoHime</div><div class="app-chat"><bdi lang="ru">Проверка проекта</bdi><bdi lang="en">Project review</bdi></div><div class="app-chat subdued"><bdi lang="ru">История задач</bdi><bdi lang="en">Task history</bdi></div><div class="app-project subdued">› &nbsp; Workspace</div></div>
+            <div class="app-content"><div class="app-title"><bdi lang="ru">Проверка проекта</bdi><bdi lang="en">Project review</bdi> <span>⌘</span></div>
+              <div class="app-message"><bdi lang="ru">Проверь структуру проекта</bdi><bdi lang="en">Review the project structure</bdi></div>
+              <div class="app-answer"><span class="answer-icon">✦</span><div><strong>Eva</strong><p><bdi lang="ru">Изучаю файлы и зависимости проекта.</bdi><bdi lang="en">Reviewing project files and dependencies.</bdi></p></div></div>
+              <div class="app-tool"><span>⌘</span> <bdi lang="ru">Чтение файлов</bdi><bdi lang="en">Reading files</bdi> <b>✓</b></div>
+              <div class="app-composer"><bdi lang="ru">Написать Еве…</bdi><bdi lang="en">Message Eva…</bdi> <span>↑</span></div>
+            </div>
+          </div>
+        </div>
+        <figcaption><span class="signal"></span><bdi lang="ru">Предпросмотр интерфейса Windows</bdi><bdi lang="en">Windows interface preview</bdi></figcaption>
+      </figure>
+    </div>
+  </section>
+  <div class="shell release-strip">
+    <span class="strip-label"><bdi lang="ru">Обновления проекта</bdi><bdi lang="en">Project updates</bdi></span>
+    <div class="activity">
+      <a href="https://github.com/rkfsociety/EvoHime/releases/tag/installer">Windows EXE<time id="installer"></time></a>
+      <a href="https://github.com/rkfsociety/EvoHime/releases/tag/android-latest">Android <span id="apk-version">APK</span><time id="apk"></time></a>
+      <a href="development/"><bdi lang="ru">Планы и отчёты</bdi><bdi lang="en">Plans and reports</bdi><time id="snapshot"></time></a>
+      <a href="https://github.com/rkfsociety/EvoHime/commits/main/"><bdi lang="ru">Изменения в main</bdi><bdi lang="en">Changes on main</bdi><time id="main"></time></a>
+    </div>
+  </div>
     <section id="features">
-      <div class="container">
-        <div class="section-header">
+      <div class="shell">
+        <div class="section-header"><p class="eyebrow">01 / <bdi lang="ru">Возможности</bdi><bdi lang="en">Capabilities</bdi></p>
           <h2><bdi lang="ru">Как Ева работает с проектом</bdi><bdi lang="en">Built for Real Local Engineering Work</bdi></h2>
           <p><bdi lang="ru">Интерфейс показывает ход работы. Доступом к файлам, командам и базе данных управляет ядро.</bdi><bdi lang="en">The core controls access to files, commands and storage. The interface displays progress.</bdi></p>
         </div>
 
-        <div class="grid">
+        <div class="feature-grid">
           <article class="card">
             <span class="card-tag"><bdi lang="ru">01 / WINDOWS · ЯДРО</bdi><bdi lang="en">01 / WINDOWS CORE</bdi></span>
             <h3><bdi lang="ru">Независимые обновления</bdi><bdi lang="en">Rust Microkernel &amp; Services</bdi></h3>
@@ -497,8 +162,27 @@ evohime-supervisor.exe    Windows Job Object, targeted service restarts &amp; cr
       </div>
     </section>
 
+  <section id="architecture" class="architecture">
+    <div class="shell">
+      <div class="section-header"><p class="eyebrow">02 / <bdi lang="ru">Архитектура</bdi><bdi lang="en">Architecture</bdi></p>
+      <h2><bdi lang="ru">Устройство Евы</bdi><bdi lang="en">Inside Eva</bdi></h2><p><bdi lang="ru">Ядро управляет состоянием и разрешениями. Интерфейс и сервисы связаны с ним через контракты.</bdi><bdi lang="en">The core owns state and permissions. The interface and services communicate with it through contracts.</bdi></p></div>
+      <div class="architecture-grid">
+        <div class="system-map">
+          <div class="map-node"><span class="node-icon">▤</span><div><strong>EvoHime.exe</strong><small><bdi lang="ru">Интерфейс Electron</bdi><bdi lang="en">Electron interface</bdi></small></div></div>
+          <div class="map-connector"><span>desktop-ipc-v1</span></div>
+          <div class="map-node core"><img src="assets/mark.svg" alt="" width="36" height="36"><div><strong>evohime-core.exe</strong><small><bdi lang="ru">Rust · разрешения · SQLite</bdi><bdi lang="en">Rust · permissions · SQLite</bdi></small></div></div>
+          <div class="map-connector"><span><bdi lang="ru">Контракты сервисов</bdi><bdi lang="en">Service contracts</bdi></span></div>
+          <div class="map-node"><span class="node-icon">⌘</span><div><strong><bdi lang="ru">Модули и службы</bdi><bdi lang="en">Modules and services</bdi></strong><small><bdi lang="ru">Инструменты · модели · память · улей</bdi><bdi lang="en">Tools · models · memory · hive</bdi></small></div></div>
+          <p class="map-note"><bdi lang="ru">Supervisor контролирует процессы Windows и восстановление.</bdi><bdi lang="en">Supervisor monitors Windows processes and recovery.</bdi></p>
+        </div>
+        <figure class="hive-figure"><img src="assets/hive-city.webp" alt="" loading="lazy" width="1080" height="540">
+          <figcaption><span class="eyebrow"><bdi lang="ru">Улей / визуализация</bdi><bdi lang="en">Hive / visualization</bdi></span><strong><bdi lang="ru">Королева и агенты</bdi><bdi lang="en">Queen and agents</bdi></strong><p><bdi lang="ru">В Улье видно, как агенты распределены по секторам и над чем работают.</bdi><bdi lang="en">The Hive shows agents by sector and their current activity.</bdi></p></figcaption>
+        </figure>
+      </div>
+    </div>
+  </section>
     <section id="requirements">
-      <div class="container">
+      <div class="shell"><div class="section-header"><p class="eyebrow">03 / <bdi lang="ru">Платформы</bdi><bdi lang="en">Platforms</bdi></p><h2><bdi lang="ru">Требования и безопасность</bdi><bdi lang="en">Requirements and security</bdi></h2></div>
         <div class="split">
           <div class="card">
             <h3><bdi lang="ru">Android · требования</bdi><bdi lang="en">Android requirements</bdi></h3>
@@ -532,18 +216,18 @@ evohime-supervisor.exe    Windows Job Object, targeted service restarts &amp; cr
       </div>
     </section>
     <section id="roadmap" hidden>
-      <div class="container">
-        <div class="section-header">
+      <div class="shell">
+        <div class="section-header"><p class="eyebrow">04 / <bdi lang="ru">Развитие</bdi><bdi lang="en">Development</bdi></p>
           <h2><bdi lang="ru">Что дальше</bdi><bdi lang="en">What’s next</bdi></h2>
           <a href="development/"><bdi lang="ru">Все планы и отчёты →</bdi><bdi lang="en">All plans and reports →</bdi></a>
         </div>
-        <div class="grid" id="directions"></div>
+        <div class="feature-grid" id="directions"></div>
       </div>
     </section>
-  </main>
 
+</main>
   <footer>
-    <div class="container footer-inner">
+    <div class="shell footer-inner">
       <div><bdi lang="ru">© EvoHime — открытый проект под лицензией MIT</bdi><bdi lang="en">© EvoHime — Open-source under the MIT License.</bdi></div>
       <div class="footer-links">
         <a href="https://github.com/rkfsociety/EvoHime"><bdi lang="ru">Репозиторий</bdi><bdi lang="en">Repository</bdi></a>

@@ -2,96 +2,131 @@
   "use strict";
   const words = {
     ru: {
-      eyebrow: "EVOHIME / РАЗВИТИЕ", heading: "Развитие проекта",
-      intro: "Дорожная карта, результаты анализов и состояние направлений разработки Евы.",
-      updated: "Снимок данных", all: "Все записи", roadmap: "Дорожная карта", analysis: "Анализы", decision: "Решения", accepted: "Принято",
-      search: "Поиск по записям", placeholder: "Название, номер или описание", filter: "Статус",
-      any: "Все статусы", done: "Завершено", progress: "В работе", planned: "Запланировано",
-      partial: "Частичный анализ", total: "Направлений", reports: "Анализов",
+      heading: "Развитие проекта", intro: "Дорожная карта Евы, результаты анализов и решения команды.",
+      updated: "Снимок данных", overview: "Состояние разработки", snapshotLabel: "По опубликованным записям",
+      catalog: "Каталог развития", all: "Все записи", roadmap: "Дорожная карта", analysis: "Анализы",
+      decision: "Решения", accepted: "Принято", search: "Поиск", placeholder: "Название, номер или описание",
+      filter: "Статус", sort: "Порядок", reset: "Сбросить", original: "По порядку", alphabetical: "По названию",
+      any: "Все статусы", done: "Завершено", progress: "В работе", planned: "В планах",
+      partial: "Частично готово", total: "Направлений", reports: "Анализов",
       source: "Исходный документ ↗", empty: "По заданным условиям записей нет.",
-      error: "Не удалось загрузить данные. Обновите страницу позже.",
-      note: "Статусы отражают снимок документов проекта. Записи обновляются через GitHub и публикуются автоматически. Сырые журналы здесь не хранятся.",
-      edit: "Обновить записи на GitHub ↗", plans: "Каталог планов ↗", id: "Запись"
+      error: "Не удалось загрузить данные. Обновите страницу позже.", loading: "Загрузка записей…",
+      count: "Найдено записей", note: "Статусы отражают опубликованный снимок документов проекта. Сырые журналы здесь не хранятся.",
+      edit: "Обновить записи ↗", plans: "Каталог планов ↗", home: "На главную"
     },
     en: {
-      eyebrow: "EVOHIME / DEVELOPMENT", heading: "Project development",
-      intro: "EvoHime's roadmap, analysis results and development status.",
-      updated: "Data snapshot", all: "All entries", roadmap: "Roadmap", analysis: "Analyses", decision: "Decisions", accepted: "Accepted",
-      search: "Search entries", placeholder: "Title, number or description", filter: "Status",
+      heading: "Project development", intro: "Eva’s roadmap, analysis results and project decisions.",
+      updated: "Data snapshot", overview: "Development status", snapshotLabel: "From published records",
+      catalog: "Development catalog", all: "All entries", roadmap: "Roadmap", analysis: "Analyses",
+      decision: "Decisions", accepted: "Accepted", search: "Search", placeholder: "Title, number or description",
+      filter: "Status", sort: "Order", reset: "Reset", original: "Original order", alphabetical: "By title",
       any: "All statuses", done: "Completed", progress: "In progress", planned: "Planned",
-      partial: "Partial analysis", total: "Directions", reports: "Analyses",
+      partial: "Partially complete", total: "Directions", reports: "Analyses",
       source: "Source document ↗", empty: "No entries match these filters.",
-      error: "Could not load data. Please refresh later.",
-      note: "Statuses reflect a snapshot of project documents. Entries are updated on GitHub and published automatically. Raw logs are not stored here.",
-      edit: "Update entries on GitHub ↗", plans: "Plan catalog ↗", id: "Entry"
+      error: "Could not load data. Please refresh later.", loading: "Loading entries…",
+      count: "Entries found", note: "Statuses reflect the published snapshot of project documents. Raw logs are not stored here.",
+      edit: "Update entries ↗", plans: "Plan catalog ↗", home: "Back to home"
     }
   };
   const byId = id => document.getElementById(id);
-  let lang = "ru", tab = "all", records = [], updated = "", failed = false;
-  try { if (localStorage.getItem("evohime-dev-language") === "en") lang = "en"; } catch (_) {}
+  const languageKey = "evohime-dev-language";
+  let lang = "ru", tab = "all", records = [], updated = "", state = "loading";
+  try { if (localStorage.getItem(languageKey) === "en") lang = "en"; } catch {}
   const el = (tag, className, value) => {
     const node = document.createElement(tag);
     if (className) node.className = className;
     if (value !== undefined) node.textContent = value;
     return node;
   };
+  function options(id, keys, selected) {
+    const node = byId(id);
+    node.replaceChildren(...keys.map(key => {
+      const option = el("option", "", words[lang][key]);
+      option.value = key;
+      return option;
+    }));
+    node.value = selected;
+  }
   function render() {
     const t = words[lang];
     document.documentElement.lang = lang;
-    const en = lang === "en";
-    document.querySelector(".languages").setAttribute("aria-label", en ? "Language" : "Язык");
-    byId("stats").setAttribute("aria-label", en ? "Overview" : "Обзор");
-    document.querySelector(".tabs").setAttribute("aria-label", en ? "Sections" : "Разделы");
     document.title = "EvoHime — " + t.heading;
     document.querySelectorAll("[data-i18n]").forEach(node => { node.textContent = t[node.dataset.i18n]; });
     document.querySelectorAll("[data-lang]").forEach(node => node.setAttribute("aria-pressed", String(node.dataset.lang === lang)));
     document.querySelectorAll("[data-tab]").forEach(node => node.setAttribute("aria-pressed", String(node.dataset.tab === tab)));
+    document.querySelector(".desktop-nav").setAttribute("aria-label", lang === "ru" ? "Разделы" : "Sections");
+    document.querySelector(".tabs").setAttribute("aria-label", lang === "ru" ? "Разделы" : "Sections");
+    document.querySelector(".overview").setAttribute("aria-label", t.overview);
+    document.querySelector(".languages").setAttribute("aria-label", lang === "ru" ? "Язык" : "Language");
     byId("search").placeholder = t.placeholder;
-    byId("updated").textContent = updated ? t.updated + " · " + updated : "";
-    const status = byId("status"), selected = status.value || "any";
-    status.replaceChildren();
-    ["any", "done", "progress", "planned", "partial", "accepted"].forEach(key => {
-      const option = el("option", "", t[key]);
-      option.value = key;
-      status.append(option);
-    });
-    status.value = selected;
-    const roadmap = records.filter(r => r.kind === "roadmap");
-    const metrics = [
-      [roadmap.length, t.total],
-      [roadmap.filter(r => r.status === "done").length, t.done],
-      [roadmap.filter(r => r.status === "progress").length, t.progress],
-      [roadmap.filter(r => r.status === "planned").length, t.planned],
-      [records.filter(r => r.kind === "analysis").length, t.reports]
-    ];
-    byId("stats").replaceChildren(...metrics.map(([count, label]) => {
-      const stat = el("div", "stat");
-      stat.append(el("strong", "", count), el("span", "", label));
-      return stat;
-    }));
+    const date = /^\d{4}-\d{2}-\d{2}$/.test(updated) ? new Intl.DateTimeFormat(lang, { dateStyle: "long", timeZone: "UTC" }).format(new Date(updated + "T12:00:00Z")) : "";
+    byId("updated").textContent = date ? t.updated + " · " + date : "";
+    options("status", ["any", "done", "progress", "planned", "partial", "accepted"], byId("status").value || "any");
+    options("sort", ["original", "alphabetical"], byId("sort").value || "original");
+    renderStats();
     renderCards();
   }
-  function renderCards() {
-    const t = words[lang], query = byId("search").value.trim().toLocaleLowerCase();
-    const status = byId("status").value;
-    const filtered = records.filter(r =>
-      (tab === "all" || r.kind === tab) && (status === "any" || r.status === status) &&
-      [r.id, r.title[lang], r.summary[lang]].join(" ").toLocaleLowerCase().includes(query)
-    );
-    byId("message").textContent = failed ? t.error : filtered.length ? "" : t.empty;
-    byId("cards").replaceChildren(...filtered.map(r => {
-      const card = el("article", "card"), meta = el("div", "card-meta");
-      meta.append(el("span", "", t[r.kind]), el("span", "badge " + r.status, t[r.status]));
-      if (r.kind === "roadmap") meta.append(el("span", "", "#" + r.id));
-      const link = el("a", "", t.source);
-      link.href = r.source;
-      card.append(meta, el("h2", "", r.title[lang]), el("p", "", r.summary[lang]), link);
-      return card;
+  function renderStats() {
+    const t = words[lang], roadmap = records.filter(r => r.kind === "roadmap");
+    const counts = Object.fromEntries(["done", "progress", "planned", "partial"].map(key => [key, roadmap.filter(r => r.status === key).length]));
+    const metrics = [
+      [roadmap.length, "total", "any"], [counts.done, "done", "done"],
+      [counts.progress + counts.partial, "progress", "progress"], [counts.planned, "planned", "planned"],
+      [records.filter(r => r.kind === "analysis").length, "reports", "analysis"]
+    ];
+    byId("stats").replaceChildren(...metrics.map(([count, label, target]) => {
+      const button = el("button", "stat");
+      button.type = "button";
+      button.dataset.tone = label;
+      button.setAttribute("aria-pressed", String(tab === "roadmap" && byId("status").value === target && target !== "any" || tab === "analysis" && target === "analysis"));
+      button.append(el("strong", "", count), el("span", "", label === "progress" ? t.progress + " / " + t.partial.toLowerCase() : t[label]));
+      button.addEventListener("click", () => {
+        tab = target === "analysis" ? "analysis" : "roadmap";
+        byId("status").value = target === "analysis" ? "any" : target;
+        byId("search").value = "";
+        render();
+        document.querySelector(".workspace").scrollIntoView({ block: "start" });
+      });
+      return button;
     }));
+    byId("distribution").replaceChildren(...Object.entries(counts).filter(([, n]) => n > 0).map(([key, n]) => {
+      const segment = el("span", key);
+      segment.style.flex = String(n);
+      return segment;
+    }));
+  }
+  function renderCards() {
+    const t = words[lang], query = byId("search").value.trim().toLocaleLowerCase(lang);
+    const status = byId("status").value, sort = byId("sort").value;
+    const filtered = records.filter(r =>
+      (tab === "all" || r.kind === tab) &&
+      (status === "any" || r.status === status || (status === "progress" && r.status === "partial")) &&
+      [r.id, r.title[lang], r.summary[lang]].join(" ").toLocaleLowerCase(lang).includes(query)
+    );
+    if (sort === "alphabetical") filtered.sort((a, b) => a.title[lang].localeCompare(b.title[lang], lang));
+    byId("message").textContent = state === "error" ? t.error : state === "loading" ? t.loading : filtered.length ? t.count + " · " + filtered.length : t.empty;
+    const nodes = [];
+    const groups = tab === "roadmap" && status === "any" && sort === "original"
+      ? ["progress", "partial", "planned", "done", "accepted"] : [null];
+    for (const group of groups) {
+      const entries = group ? filtered.filter(r => r.status === group) : filtered;
+      if (group && entries.length) nodes.push(el("h3", "group-title", t[group] + " · " + entries.length));
+      for (const r of entries) {
+        const card = el("article", "card"), meta = el("div", "card-meta");
+        meta.append(el("span", "", t[r.kind]), el("span", "badge " + r.status, t[r.status]));
+        if (r.kind === "roadmap") meta.append(el("span", "", "#" + r.id));
+        const link = el("a", "", t.source);
+        link.href = r.source;
+        card.append(meta, el("h3", "", r.title[lang]), el("p", "", r.summary[lang]), link);
+        nodes.push(card);
+      }
+    }
+    byId("cards").replaceChildren(...nodes);
+    renderStats();
   }
   document.querySelectorAll("[data-lang]").forEach(node => node.addEventListener("click", () => {
     lang = node.dataset.lang;
-    try { localStorage.setItem("evohime-dev-language", lang); } catch (_) {}
+    try { localStorage.setItem(languageKey, lang); } catch {}
     render();
   }));
   document.querySelectorAll("[data-tab]").forEach(node => node.addEventListener("click", () => {
@@ -100,13 +135,29 @@
     render();
   }));
   byId("search").addEventListener("input", renderCards);
-  byId("status").addEventListener("change", renderCards);
-  render();
-  window.addEventListener("pageshow", event => {
-    if (!event.persisted) return;
-    try { lang = localStorage.getItem("evohime-dev-language") === "en" ? "en" : "ru"; } catch {}
+  for (const id of ["status", "sort"]) byId(id).addEventListener("change", renderCards);
+  byId("reset").addEventListener("click", () => {
+    tab = "all";
+    byId("search").value = "";
+    byId("status").value = "any";
+    byId("sort").value = "original";
     render();
   });
+  window.addEventListener("pageshow", event => {
+    if (!event.persisted) return;
+    try { lang = localStorage.getItem(languageKey) === "en" ? "en" : "ru"; } catch {}
+    render();
+  });
+  document.querySelectorAll(".mobile-nav").forEach(menu => {
+    menu.querySelectorAll("a").forEach(link => link.addEventListener("click", () => { menu.open = false; }));
+    menu.addEventListener("keydown", event => {
+      if (event.key === "Escape") {
+        menu.open = false;
+        menu.querySelector("summary").focus();
+      }
+    });
+  });
+  render();
   fetch("records.json", { cache: "no-cache" }).then(response => {
     if (!response.ok) throw new Error("Data unavailable");
     return response.json();
@@ -119,6 +170,7 @@
     )) throw new Error("Invalid data");
     records = data.items;
     updated = data.updated;
+    state = "ready";
     render();
-  }).catch(() => { failed = true; render(); });
+  }).catch(() => { state = "error"; render(); });
 })();
