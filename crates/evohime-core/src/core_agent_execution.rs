@@ -3654,16 +3654,6 @@ impl ToolAgent {
         let mut desktop_unknown = false;
         let mut desktop_listed = false;
         let mut desktop_followup = false;
-        if let Some(journal) = self
-            .journal
-            .as_ref()
-            .filter(|_| continuation_attempt.is_none())
-        {
-            crate::task_checkpoint::TaskCheckpointRuntime::new(journal.clone())
-                .capture_started(&task_id, &context.workspace_root, &user_prompt)
-                .await
-                .map_err(|error| AgentRunError::Internal(error.to_string()))?;
-        }
         loop {
             // Non-file tools cool down for a bounded number of model turns.
             // File mutations remain unavailable until a successful read.

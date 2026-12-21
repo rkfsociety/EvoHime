@@ -1628,9 +1628,11 @@ mod tests {
 
     #[test]
     fn metrics_report_distinguishes_missing_usage_from_zero() {
-        let mut metrics = EfficiencyMetrics::default();
-        metrics.model_requests = 2;
-        metrics.read_cache_hits = 3;
+        let mut metrics = EfficiencyMetrics {
+            model_requests: 2,
+            read_cache_hits: 3,
+            ..Default::default()
+        };
         assert!(metrics.report().contains("токены: нет данных"));
         metrics.usage(LlmUsage::from_parts(100, 10));
         assert!(metrics.report().contains("токены: 110"));
