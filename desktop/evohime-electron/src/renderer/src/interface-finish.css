@@ -1,0 +1,97 @@
+/* Shared surfaces and reading widths for the main application window. */
+:root {
+  --chat-column-max: clamp(38rem, 68vw, 58rem);
+  --chat-gutter: clamp(12px, 2.4vw, 36px);
+}
+:root[data-theme='dark'] {
+  --fg: #eeeaf5;
+  --fg-muted: #b6aec5;
+  --fg-faint: #92899f;
+  --border: rgb(211 193 255 / 10%);
+  --border-strong: rgb(211 193 255 / 20%);
+}
+.shell {
+  background: radial-gradient(ellipse at 75% 0%, var(--accent-soft), transparent 58%);
+}
+.sidebar {
+  border-right-color: transparent;
+  box-shadow: inset -1px 0 0 var(--border);
+}
+.topbar {
+  border-bottom-color: transparent;
+  background: color-mix(in srgb, var(--bg-raised) 78%, transparent);
+  backdrop-filter: blur(16px) saturate(1.15);
+}
+.topbar__title {
+  font-weight: 650;
+  letter-spacing: -.025em;
+}
+.chat__scroll {
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+.chat__scroll pre {
+  overflow-wrap: normal;
+}
+.conversation-chat-column {
+  justify-content: center;
+}
+.conversation-chat-column > .chat {
+  width: 100%;
+}
+.nav-item {
+  border-color: transparent;
+  border-radius: 10px;
+}
+.nav-item:hover {
+  background: var(--bg-hover);
+}
+.chat__composer {
+  background: color-mix(in srgb, var(--bg-raised) 90%, transparent);
+  border-color: var(--border-strong);
+  box-shadow: 0 8px 26px rgb(12 7 24 / 14%), inset 0 1px 0 rgb(220 200 255 / 8%);
+  backdrop-filter: blur(18px) saturate(1.15);
+}
+@media (min-width: 1800px) {
+  .conversation-layout--chat-only .conversation-chat-column {
+    width: 100%;
+    max-width: 76rem;
+    margin-inline: auto;
+  }
+}
+@media (max-width: 760px) {
+  .topbar {
+    flex-wrap: wrap;
+    height: auto;
+    min-height: var(--header-height);
+    padding-block: 6px;
+    row-gap: 4px;
+  }
+  .topbar__path {
+    max-width: 35vw;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .chat__composer {
+    min-width: 0;
+    max-width: 100%;
+  }
+}
+@media (max-width: 480px) {
+  .topbar__path { display: none; }
+  .topbar__spacer { flex: 1 1 0; }
+  .topbar { gap: 4px; }
+}
+@media (orientation: portrait) and (max-width: 1000px) {
+  .conversation-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .conversation-side-panels {
+    position: absolute;
+    inset: 8px 8px 8px auto;
+    width: min(440px, calc(100% - 16px));
+    max-height: calc(100% - 16px);
+    overflow: auto;
+    z-index: 22;
+  }
+}

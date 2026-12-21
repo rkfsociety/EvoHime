@@ -9,6 +9,7 @@ import './window-theme.css'
 import './workspace-theme.css'
 import './scheduled-observation.css'
 import './hive-catalog.css'
+import './interface-finish.css'
 
 const appearance = loadAppearance()
 applyAppearance(appearance)
