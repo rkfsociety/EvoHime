@@ -256,6 +256,7 @@ pub use provider_resilience::{
     ProviderResilienceConfig,
 };
 pub(crate) mod receipt_trace;
+mod agent_evidence;
 pub(crate) mod recovery;
 pub mod run_policy;
 /// Replay-safe termination condition algebra re-exported from `evohime-hive-contract`.

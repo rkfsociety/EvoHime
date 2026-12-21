@@ -479,6 +479,9 @@ fn compact_reads(
             "next_offset",
             "total_chars",
             "total",
+            "next_page",
+            "has_more",
+            "truncated",
         ] {
             if let Some(field) = output.get(key) {
                 metadata[key] = field.clone();
@@ -519,6 +522,17 @@ fn compact_reads(
     removed
 }
 
+// Reject a cursor that would send the model back to the same page.
+fn invalid_next_offset(call: &NativeToolCall, result: &str) -> bool {
+    if !matches!(call.name.as_str(), "github_find_files" | "github_search_file" | "github_read_file_range") {
+        return false;
+    }
+    let Ok(args) = serde_json::from_str::<Value>(&call.arguments) else { return false; };
+    let Ok(value) = serde_json::from_str::<Value>(result) else { return false; };
+    let offset = args["offset"].as_u64().unwrap_or(0);
+    value["output"]["next_offset"].as_u64().is_some_and(|next| next <= offset)
+}
+
 fn permanent_read_error(code: &str) -> bool {
     matches!(
         code,
@@ -545,6 +559,7 @@ fn permanent_read_error(code: &str) -> bool {
 
 fn tool_error_hint(code: &str) -> Option<&'static str> {
     match code {
+        "github_non_advancing_cursor" => Some("Stop paging. The returned cursor did not advance; use the evidence already collected or choose another file."),
         "github_invalid_range" => Some("Use a nonnegative Unicode character offset and length 1-4000. Continue with the returned next_offset and base_sha; stop when next_offset is null."),
         "github_invalid_path" => Some("Use a repository-relative path returned by github_find_files. Do not use absolute paths or .. segments."),
         "github_base_required" => Some("Read the repository or file first. Reuse its base_sha for subsequent pages and changes."),
@@ -592,7 +607,7 @@ struct TaskState {
     skipped: usize,
     output_bytes: usize,
     output_full: bool,
-    observed: HashSet<u64>,
+    evidence: crate::agent_evidence::EvidenceLedger,
     progress_units: usize,
     last_progress_round: usize,
     strategy_changed: bool,
@@ -607,40 +622,15 @@ impl TaskState {
             return;
         }
         let data = &value["output"];
-        let mut novel = self.coverage.record(data);
-        // Search pages and tree listings can overlap even when their arguments differ.
-        // Credit individual evidence items, excluding pagination metadata.
-        if let Some(items) = data["items"].as_array() {
-            for item in items {
-                // Search ranking and pagination can change while the underlying
-                // evidence is identical. Preserve location and content in the key.
-                let mut item = item.clone();
-                if let Some(fields) = item.as_object_mut() {
-                    for key in ["score", "rank", "request_id"] {
-                        fields.remove(key);
-                    }
-                }
-                let evidence = json!([data["repository"], data["base_sha"], item]).to_string();
-                novel |= self.observed.insert(observation_hash(&evidence));
-            }
-        } else if call.name == "github_read_file_range" {
-            // Coverage already accounts for individual characters.
+        let novel = if call.name == "github_read_file_range" {
+            self.coverage.record(data)
+        } else if matches!(call.name.as_str(), "github_propose_patch" | "github_propose_commit" | "github_finalize_changes") {
+            // Different successful staged edits can have the same status response.
+            let args = serde_json::from_str::<Value>(&call.arguments).unwrap_or(Value::Null);
+            self.evidence.observe(&call.name, &json!({"staged_arguments": canonical_json(&args)}))
         } else {
-            let mut hash = DefaultHasher::new();
-            call.name.hash(&mut hash);
-            if matches!(
-                call.name.as_str(),
-                "github_propose_patch" | "github_propose_commit" | "github_finalize_changes"
-            ) {
-                // A staged batch is progress only once, even if its status text is unchanged.
-                if let Ok(args) = serde_json::from_str::<Value>(&call.arguments) {
-                    canonical_json(&args).to_string().hash(&mut hash);
-                }
-            } else {
-                canonical_json(&value).to_string().hash(&mut hash);
-            }
-            novel |= self.observed.insert(hash.finish());
-        }
+            self.evidence.observe(&call.name, data)
+        };
         if novel {
             self.progress_units = self.progress_units.saturating_add(1);
             self.last_progress_round = round + 1;
@@ -974,7 +964,7 @@ async fn run_inner(
             state.strategy_changed = true;
             host.diagnostic("task_strategy_changed", round as u64);
             messages.push(ChatMessage::text(ChatRole::System,
-                "Recent tool calls produced no new evidence. Stop repeating the same investigation. Use the evidence already collected to implement the requested change, or identify the specific missing evidence and request it once. If blocked, report the blocker accurately."));
+                "Recent tool calls produced no new evidence. Search is temporarily unavailable. Use the collected evidence to implement the requested change, or read a specific known file. Follow next_offset/next_page only when present and advancing; stop at null. If blocked, report the blocker accurately."));
         }
         if host.expects_changes() && round >= 6 && !staged && !implementation_reminder {
             implementation_reminder = true;
@@ -997,6 +987,11 @@ async fn run_inner(
         if removed > 0 {
             host.diagnostic("context_compacted_bytes", removed as u64);
         }
+        // A forced strategy change removes search from the advertised and accepted tools.
+        let available: Vec<ToolSpec> = specs.iter().filter(|spec|
+            !state.strategy_changed || !crate::agent_evidence::is_search(&spec.function.name)
+        ).cloned().collect();
+        let specs = available.as_slice();
         progress("model", "");
         host.diagnostic("provider_request", round as u64);
         progress("usage_start", "");
@@ -1313,6 +1308,13 @@ async fn run_inner(
                         }
                     }
                 };
+                let result = result.and_then(|value| {
+                    if invalid_next_offset(&call, &value) {
+                        Err("github_non_advancing_cursor")
+                    } else {
+                        Ok(value)
+                    }
+                });
                 // Expand before accounting for a large result, but only
                 // using progress that has already been accepted into context.
                 let needs_expansion = result.as_ref().is_ok_and(|value| {
@@ -1479,7 +1481,7 @@ mod tests {
             if call.arguments.contains(r#""same":true"#) {
                 return Ok(json!({"ok":true,"output":"unchanged"}).to_string());
             }
-            Ok(json!({"ok": true, "arguments": call.arguments}).to_string())
+            Ok(json!({"ok": true, "output": {"arguments": call.arguments}}).to_string())
         }
 
         fn completion_after_tool(&self, call: &NativeToolCall) -> Option<String> {
@@ -1706,6 +1708,15 @@ mod tests {
         assert_eq!(evidence[0]["kind"], "pending");
         assert_eq!(evidence[0]["line"], 22);
         assert_eq!(evidence[1]["text"], "- [ ] Verify revision");
+    }
+
+    #[test]
+    fn pagination_must_advance_and_null_ends_the_file() {
+        let request = call("1", "github_search_file", r#"{"offset":10}"#);
+        assert!(invalid_next_offset(&request, &json!({"output":{"next_offset":10}}).to_string()));
+        assert!(invalid_next_offset(&request, &json!({"output":{"next_offset":5}}).to_string()));
+        assert!(!invalid_next_offset(&request, &json!({"output":{"next_offset":20}}).to_string()));
+        assert!(!invalid_next_offset(&request, &json!({"output":{"next_offset":null}}).to_string()));
     }
 
     #[test]

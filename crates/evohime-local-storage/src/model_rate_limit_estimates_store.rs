@@ -34,13 +34,21 @@ pub fn install_schema(connection: &Connection) -> Result<(), rusqlite::Error> {
 /// A single learned limit estimate for one window of one route/scope.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LimitEstimate {
+    /// Provider profile that owns the estimate.
     pub provider_profile_id: String,
+    /// Model identifier.
     pub model: String,
+    /// Traffic category used for the estimate.
     pub traffic_scope: String,
+    /// Rate-limit window category.
     pub window_kind: String,
+    /// Estimated limit in units of the window.
     pub limit_value: i64,
+    /// Confidence assigned to the estimate.
     pub confidence: f64,
+    /// Origin of the estimate.
     pub source: String,
+    /// Last observation time in Unix milliseconds.
     pub updated_at_ms: i64,
 }
 

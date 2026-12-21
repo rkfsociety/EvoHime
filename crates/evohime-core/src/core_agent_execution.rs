@@ -3572,6 +3572,9 @@ impl ToolAgent {
         // covered range at the same revision is a no-progress step.
         let mut read_coverage = recovery::ReadCoverage::new();
         let mut progress_cost = recovery::ProgressCost::default();
+        let mut evidence_ledger = crate::agent_evidence::EvidenceLedger::default();
+        let mut round_productive = false;
+        let mut evidence_redirect_sent = false;
         let mut cost_guidance_sent = false;
         // Coverage can outlive a compacted message. Track the corresponding
         // tool ids so a pointer is offered only while its evidence is visible.
@@ -3714,6 +3717,18 @@ impl ToolAgent {
             }
             let iteration = next_iteration;
             next_iteration = next_iteration.saturating_add(1);
+            if iteration > 0 {
+                evidence_ledger.finish_round(round_productive);
+                round_productive = false;
+            }
+            if evidence_ledger.redirect() && !evidence_redirect_sent {
+                evidence_redirect_sent = true;
+                messages.push(ChatMessage::text(ChatRole::User,
+                    "Повторный поиск не даёт новых данных. Поиск временно отключён. Используй известный файл для реализации или прочитай конкретный недостающий участок. Продолжай пагинацию только по следующему указателю. Если работа заблокирована, сообщи причину."));
+            }
+            if evidence_ledger.stalled() {
+                force_final_answer_next = true;
+            }
             if !unbounded_steps
                 && iteration > self.max_iterations
                 && hive_auto_push_extension_until.is_none_or(|until| iteration > until)
@@ -4013,9 +4028,15 @@ impl ToolAgent {
             // Keep blocked tools out of the model's catalog during recovery.
             // Read remains available to clear a file mutation escalation.
             specs.retain(|spec| {
+                if evidence_ledger.redirect() && crate::agent_evidence::is_search(&spec.function.name) {
+                    return false;
+                }
                 let name = spec.function.name.as_str();
                 escalation_remaining.get(name).copied().unwrap_or(0) == 0
             });
+            if final_iteration {
+                specs.clear();
+            }
             tool_names = specs
                 .iter()
                 .map(|spec| spec.function.name.clone())
@@ -7040,7 +7061,24 @@ impl ToolAgent {
                         .get("status")
                         .and_then(serde_json::Value::as_str)
                         != Some("nothing_to_commit");
+                if outcome.ok && !mutated && !committed
+                    && (recovery::is_observation_tool(&call.name)
+                        || crate::agent_evidence::is_search(&call.name))
+                {
+                    let data = if outcome.structured.is_null() {
+                        serde_json::Value::String(guarded_output.clone())
+                    } else {
+                        outcome.structured.clone()
+                    };
+                    round_productive |= evidence_ledger.observe(&call.name, &data);
+                    if round_productive {
+                        evidence_redirect_sent = false;
+                    }
+                }
                 if mutated || committed {
+                    evidence_ledger.invalidate();
+                    round_productive = true;
+                    evidence_redirect_sent = false;
                     progress_cost.invalidate_reads();
                     progress_cost.progress();
                     cost_guidance_sent = false;
