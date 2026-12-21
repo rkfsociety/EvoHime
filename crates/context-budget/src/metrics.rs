@@ -97,8 +97,13 @@ impl ContextMetrics {
             .push(f64::from(used) / f64::from(budget));
     }
 
-    /// Records relative estimator drift and counts any under-estimate.
+    /// Records finite relative estimator drift and counts any under-estimate.
+    /// Non-finite values are ignored because they cannot represent a meaningful
+    /// relative error and are not portable in serialized metrics.
     pub fn record_estimator_drift(&mut self, relative: f64) {
+        if !relative.is_finite() {
+            return;
+        }
         self.estimator_drift.push(relative);
         if relative < 0.0 {
             self.estimator_under_estimate_total += 1;
@@ -115,12 +120,16 @@ impl ContextMetrics {
         self.fallback_estimator_total += 1;
     }
 
-    /// p95 наблюдений. Возвращает `None` для пустого набора.
+    /// p95 конечных наблюдений. Возвращает `None`, если конечных значений нет.
     pub fn p95(values: &[f64]) -> Option<f64> {
-        if values.is_empty() {
+        let mut sorted: Vec<f64> = values
+            .iter()
+            .copied()
+            .filter(|value| value.is_finite())
+            .collect();
+        if sorted.is_empty() {
             return None;
         }
-        let mut sorted = values.to_vec();
         sorted.sort_by(|left, right| left.partial_cmp(right).unwrap_or(std::cmp::Ordering::Equal));
         let index = ((sorted.len() as f64) * 0.95).ceil() as usize;
         sorted.get(index.saturating_sub(1)).copied()
@@ -186,6 +195,18 @@ mod tests {
     fn p95_of_a_uniform_window_is_the_top_observation() {
         let values: Vec<f64> = (1..=100).map(f64::from).collect();
         assert_eq!(ContextMetrics::p95(&values), Some(95.0));
+    }
+
+    #[test]
+    fn non_finite_drift_is_ignored_and_does_not_poison_p95() {
+        let mut metrics = ContextMetrics::default();
+        metrics.record_estimator_drift(f64::NAN);
+        metrics.record_estimator_drift(f64::INFINITY);
+        metrics.record_estimator_drift(f64::NEG_INFINITY);
+        assert!(metrics.estimator_drift.is_empty());
+        assert_eq!(ContextMetrics::p95(&[f64::NAN, f64::INFINITY]), None);
+        assert_eq!(ContextMetrics::p95(&[f64::NAN, 0.02, 0.04]), Some(0.04));
+        assert!(metrics.alerts().is_empty());
     }
 
     #[test]
