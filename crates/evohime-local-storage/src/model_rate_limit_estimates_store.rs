@@ -32,7 +32,7 @@ pub fn install_schema(connection: &Connection) -> Result<(), rusqlite::Error> {
 }
 
 /// A single learned limit estimate for one window of one route/scope.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct LimitEstimate {
     pub provider_profile_id: String,
     pub model: String,
@@ -58,7 +58,7 @@ pub fn save_estimate(
         return Ok(false);
     }
     let tx = connection.unchecked_transaction()?;
-    let current: Option<(i64,)> = tx
+    let current: Option<i64> = tx
         .query_row(
             "SELECT updated_at_ms FROM model_rate_limit_estimates
              WHERE provider_profile_id = ?1 AND model = ?2 AND traffic_scope = ?3 AND window_kind = ?4",
@@ -68,10 +68,10 @@ pub fn save_estimate(
                 estimate.traffic_scope,
                 estimate.window_kind
             ],
-            |row| row.get(0),
+            |row| row.get::<_, i64>(0),
         )
         .optional()?;
-    if current.is_some_and(|(updated_at_ms,)| updated_at_ms > estimate.updated_at_ms) {
+    if current.is_some_and(|updated_at_ms| updated_at_ms > estimate.updated_at_ms) {
         return Ok(false);
     }
     tx.execute(
