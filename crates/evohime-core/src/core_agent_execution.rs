@@ -3026,9 +3026,9 @@ impl ToolAgent {
             system_prompt.push_str("\n\nВ запросе есть этап публикации. Сверь его с актуальными указаниями пользователя и правилами проекта. До коммита проверь итоговый diff, версии и описание релиза. Если проект разрешает только CI, не запускай локальную сборку или тесты. Коммит сам по себе не подтверждает публикацию. Проверь результат push и запрошенные проверки CI, укажи их в отчёте.");
         }
         if hive_world && child_role.is_some() && delivery_requirements.research {
-            system_prompt.push_str("\n\nДля отчёта собери минимум три успешных наблюдения в пределах поручения. Получи обзор через list_dir или glob, изучи содержимое найденных файлов. Не повторяй уже выполненные проверки.");
+            system_prompt.push_str("\n\nДля отчёта изучи содержимое нужных файлов и найди их через поиск или обзор. Используй уже полученные результаты, повторяй чтение только при нехватке данных.");
             if tool_names.iter().any(|name| name == TOOL_GREP) {
-                system_prompt.push_str(" Включи в эти наблюдения grep по значимому для поручения имени или фразе из проекта. Поиск также подтверждает содержимое.");
+                system_prompt.push_str(" При необходимости используй grep по значимому имени или фразе. Поиск также подтверждает содержимое.");
             }
         }
         if inherited.0 || inherited.1 {
@@ -3513,7 +3513,12 @@ impl ToolAgent {
             recovery::LifetimeToolCallBudget::new(MAX_IDENTICAL_CALL_EXECUTIONS);
         // Plan 193.2: per-task read coverage — a re-read of an already
         // covered range at the same revision is a no-progress step.
+        let task_metrics_started = Instant::now();
+        let mut task_metrics = crate::portable_agent::EfficiencyMetrics::default();
         let mut read_coverage = recovery::ReadCoverage::new();
+        // Coverage can outlive a compacted message. Track the corresponding
+        // tool ids so a pointer is offered only while its evidence is visible.
+        let mut read_observation_ids = HashMap::<u64, Vec<String>>::new();
         let mut duplicate_guidance_cycles = 0_u32;
         let mut force_final_answer_next = false;
         let mut observed_file_revisions = std::collections::HashMap::<String, String>::new();
@@ -3793,12 +3798,10 @@ impl ToolAgent {
             if should_capture_before_compaction {
                 if let Some(journal) = &self.journal {
                     crate::task_checkpoint::TaskCheckpointRuntime::new(journal.clone())
-                        .capture(
+                        .capture_before_compaction(
                             &task_id,
                             &context.workspace_root,
-                            crate::task_checkpoint::CheckpointStatus::InProgress,
-                            crate::task_checkpoint::CheckpointCaptureReason::BeforeCompaction,
-                            None,
+                            &observed_file_revisions,
                         )
                         .await
                         .map_err(|error| AgentRunError::Internal(error.to_string()))?;
@@ -3913,7 +3916,26 @@ impl ToolAgent {
                 .iter()
                 .map(|spec| spec.function.name.clone())
                 .collect::<Vec<_>>();
+            let original_tool_content: HashMap<&str, &str> = messages
+                .iter()
+                .filter_map(|message| {
+                    message
+                        .tool_call_id
+                        .as_deref()
+                        .map(|id| (id, message.content.as_str()))
+                })
+                .collect();
+            let visible_tool_ids: std::collections::HashSet<&str> = request_messages
+                .iter()
+                .filter_map(|message| {
+                    let id = message.tool_call_id.as_deref()?;
+                    (original_tool_content.get(id).copied() == Some(message.content.as_str()))
+                        .then_some(id)
+                })
+                .collect();
+            drop(original_tool_content);
             let step_loadout = assembled.loadout.clone();
+            task_metrics.model_requests = task_metrics.model_requests.saturating_add(1);
             let model_call_started_at = Instant::now();
             let _ = events
                 .send(CoreEvent::ModelTrace {
@@ -4057,6 +4079,7 @@ impl ToolAgent {
             let selected_route = provenance_result.result.selected_route.clone();
             let result = provenance_result.result.result;
             if let Some(usage) = result.usage.as_ref() {
+                task_metrics.usage(*usage);
                 // Фактический usage провайдера обновляет диагностику оценки и
                 // пишется отдельно от immutable записи ledger.
                 context_runtime.record_actual_usage(&assembled.plan, usage.prompt_tokens);
@@ -4373,11 +4396,18 @@ impl ToolAgent {
                 }
                 let has_grep_tool = tool_names.iter().any(|name| name == TOOL_GREP);
                 let research_done = !delivery_requirements.research
-                    || (research_observations >= 3
-                        && research_has_overview
-                        && research_has_content
-                        && (research_has_search || !has_grep_tool)
-                        && !model_is_waiting_instead_of_reporting(&result.content));
+                    || ((if hive_world {
+                        super::hive_delegation::HiveEvidence::research_satisfied(
+                            research_has_content,
+                            research_has_overview,
+                            research_has_search,
+                        )
+                    } else {
+                        research_observations >= 3
+                            && research_has_overview
+                            && research_has_content
+                            && (research_has_search || !has_grep_tool)
+                    }) && !model_is_waiting_instead_of_reporting(&result.content));
                 let mut missing = delivery_requirements.missing(
                     research_done,
                     mutation_done,
@@ -4387,10 +4417,13 @@ impl ToolAgent {
                 if push_pending {
                     missing.push("подтвердить запрошенный push последнего коммита");
                 }
-                if desktop_push && ci_required && !ci_confirmed {
+                if (desktop_push || successful_hive_pushes > 0) && ci_required && !ci_confirmed {
                     missing.push("подтвердить успешный CI отправленного коммита");
                 }
-                if desktop_push && release_required && !release_confirmed {
+                if (desktop_push || successful_hive_pushes > 0)
+                    && release_required
+                    && !release_confirmed
+                {
                     missing.push("подтвердить публикацию релиза отправленного коммита");
                 }
                 let auto_git_push_due = automatic_git_push_enabled
@@ -4896,6 +4929,39 @@ impl ToolAgent {
                         .is_some_and(|remaining| !remaining.is_empty());
                 let terminal_status =
                     task_delivery_terminal_status(final_iteration, unmet_delivery, review_gap);
+                task_metrics.elapsed_ms = task_metrics_started
+                    .elapsed()
+                    .as_millis()
+                    .min(u128::from(u64::MAX)) as u64;
+                if let Some(journal) = &self.journal {
+                    let _ = journal
+                        .record_audit(
+                            &task_id,
+                            "task.efficiency",
+                            serde_json::to_string(&task_metrics)
+                                .unwrap_or_default()
+                                .as_bytes(),
+                        )
+                        .await;
+                    let delivery = serde_json::json!({
+                        "terminal_status": terminal_status.unwrap_or("completed"),
+                        "commit_created": commit_done,
+                        "pushed_revision": pushed_revision,
+                        "ci_required": ci_required,
+                        "ci_confirmed": ci_confirmed,
+                        "release_required": release_required,
+                        "release_confirmed": release_confirmed,
+                    });
+                    let _ = journal
+                        .record_audit(
+                            &task_id,
+                            "task.delivery_result",
+                            serde_json::to_string(&delivery)
+                                .unwrap_or_default()
+                                .as_bytes(),
+                        )
+                        .await;
+                }
                 if let Some(status) = completion_status.as_ref() {
                     let _ = status.set(terminal_status);
                 }
@@ -5064,6 +5130,7 @@ impl ToolAgent {
             // текущего шага.
             let mut deferred_guidance: Vec<String> = Vec::new();
             for (call_idx, call) in tool_calls.into_iter().enumerate() {
+                task_metrics.tool_calls = task_metrics.tool_calls.saturating_add(1);
                 // Parallel delegations have already executed; their child
                 // lifecycle records carry independent monotonic durations.
                 let tool_started_at =
@@ -5321,7 +5388,7 @@ impl ToolAgent {
                 // the loop stays consistent. A partial overlap, an unavailable
                 // (clipped) previous result or an unknown revision is not
                 // rejected: those fall through to a normal read.
-                let read_coverage_reject = if guardrail_blocked
+                let read_coverage_candidate = if guardrail_blocked
                     || loadout_miss.is_some()
                     || session_miss.is_some()
                     || child_scope_error.is_some()
@@ -5333,8 +5400,35 @@ impl ToolAgent {
                         let revision = observed_file_revision_for(&path, &observed_file_revisions)?;
                         read_coverage
                             .lookup(&path, &revision, offset, end)
+                            .filter(|hit| {
+                                (hit.first_step..=hit.last_step).all(|step| {
+                                    read_observation_ids.get(&step).is_some_and(|ids| {
+                                        ids.iter().all(|id| visible_tool_ids.contains(id.as_str()))
+                                    })
+                                })
+                            })
                             .map(|hit| (path, hit))
                     })
+                };
+                // Revalidate the observed digest before referring to an earlier
+                // result. External edits can occur between model turns.
+                let read_coverage_reject = match read_coverage_candidate {
+                    Some((path, hit)) => {
+                        if evohime_tool_runtime::revision_safe_workspace_files::assert_precondition(
+                            &context,
+                            &path,
+                            &hit.revision,
+                        )
+                        .await
+                        .is_ok()
+                        {
+                            Some((path, hit))
+                        } else {
+                            read_coverage.forget_path(&path);
+                            None
+                        }
+                    }
+                    None => None,
                 };
                 let recovery_verified = hive_recovery_verification_ready(
                     verification_test_passed,
@@ -5558,6 +5652,7 @@ impl ToolAgent {
                         structured: serde_json::json!({"error_code":"tool_temporarily_blocked", "tool_name":call.name}),
                     }
                 } else if let Some((path, hit)) = read_coverage_reject {
+                    task_metrics.read_cache_hits = task_metrics.read_cache_hits.saturating_add(1);
                     let hint = recovery::read_coverage_pointer_hint(&path, &hit);
                     write_model_trace(
                         "tool.read_coverage_no_progress",
@@ -6502,6 +6597,10 @@ impl ToolAgent {
                     guarded_output.len(),
                     iteration.saturating_add(1),
                 ) {
+                    read_observation_ids
+                        .entry(observation.step)
+                        .or_default()
+                        .push(call.id.clone());
                     read_coverage.observe_read(&path, &revision, observation);
                 }
                 let _ = events
@@ -6565,6 +6664,7 @@ impl ToolAgent {
                     research_has_content |= matches!(
                         call.name.as_str(),
                         TOOL_READ
+                            | "read_many"
                             | TOOL_GREP
                             | "sqlite_inspect"
                             | "sqlite_schema"
@@ -6763,7 +6863,7 @@ impl ToolAgent {
                     push_pending = true;
                 } else if outcome.ok && call.name == "git_push" {
                     push_pending = false;
-                    if desktop_push {
+                    if desktop_push || automatic_git_push_enabled {
                         ci_confirmed = false;
                         release_confirmed = false;
                         published_tag = None;
@@ -6779,7 +6879,10 @@ impl ToolAgent {
                             .map(|sha| sha.trim().to_owned());
                     }
                 }
-                if desktop_push && call.name == TOOL_BASH && outcome.ok {
+                if (desktop_push || automatic_git_push_enabled)
+                    && call.name == TOOL_BASH
+                    && outcome.ok
+                {
                     if let Some(sha) = pushed_revision.as_deref() {
                         if outcome
                             .structured
@@ -6906,7 +7009,7 @@ impl ToolAgent {
                 if outcome.ok && call.name == "git_push" && auto_git_push_due {
                     successful_hive_pushes = successful_hive_pushes.saturating_add(1);
                     auto_git_push_due_logged = false;
-                    force_final_answer_next = true;
+                    force_final_answer_next = !ci_required && !release_required;
                 }
                 if call.name == TOOL_BASH {
                     let arguments = call.arguments.to_lowercase();

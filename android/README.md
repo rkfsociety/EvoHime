@@ -280,3 +280,9 @@ URI с разрешением на чтение. Файлы экспорта х�
 ### Обложки проектов на Android
 
 На вкладке «Чаты» откройте меню проекта и выберите «Обложка проекта». В режиме «Автоматически» приложение сначала проверяет имя репозитория без владельца, затем название проекта. Для неизвестной темы иллюстрация выбирается по постоянному идентификатору проекта. Закреплённая вручную обложка сохраняется на устройстве до возврата в автоматический режим. Подбор работает локально без отправки названий, чтения переписки и запросов к модели.
+
+0.0.142 restores the latest saved plan on an explicit request to continue
+project development in the same chat. The original turn's observations are
+revalidated against the bound account and HEAD before reuse. Numeric task
+metrics distinguish missing provider usage from reported zero. Publication
+and CI status remain separate from plan preparation.

@@ -38,3 +38,8 @@
   `evohime-update-agent` в `assets/core-assets` (отдельно от
   `UpdateTransaction::SELECTABLE_COMPONENTS`), а сервисы с
   `restart = "service:<id>"` обновляются без закрытия окна приложения.
+
+- Для анализа автономности сопоставляй `task.efficiency`,
+  `task.delivery_result` и Android-диагностику `task_metric_*`.
+  Реальная экономия требует повторного замера по одинаковому поручению и
+  провайдеру. Контракт описан в [аудите](../docs/audit-eva-self-work.md).

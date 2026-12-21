@@ -128,7 +128,10 @@ mod tests {
     #[test]
     fn adapter_gate_is_fail_closed_without_overwriting_desired_status() {
         let mut contract = valid_contract();
-        assert_eq!(contract.admission_status(false), SchedulerStatus::Unavailable);
+        assert_eq!(
+            contract.admission_status(false),
+            SchedulerStatus::Unavailable
+        );
         assert_eq!(contract.status, SchedulerStatus::Active);
         assert_eq!(contract.admission_status(true), SchedulerStatus::Active);
 
@@ -140,6 +143,9 @@ mod tests {
     fn serialized_status_uses_stable_snake_case_values() {
         let encoded = serde_json::to_string(&SchedulerStatus::Unavailable).unwrap();
         assert_eq!(encoded, "\"unavailable\"");
-        assert_eq!(serde_json::from_str::<SchedulerStatus>(&encoded).unwrap(), SchedulerStatus::Unavailable);
+        assert_eq!(
+            serde_json::from_str::<SchedulerStatus>(&encoded).unwrap(),
+            SchedulerStatus::Unavailable
+        );
     }
 }

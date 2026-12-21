@@ -692,12 +692,99 @@ async fn finish_at_budget(
     result
 }
 
+// Shared counters contain only numeric metadata. Unknown provider usage stays
+// distinguishable from a reported zero.
+#[derive(Default, serde::Serialize)]
+pub(crate) struct EfficiencyMetrics {
+    pub(crate) model_requests: u64,
+    pub(crate) tool_calls: u64,
+    pub(crate) read_cache_hits: u64,
+    pub(crate) reported_usage: u64,
+    pub(crate) input_tokens: u64,
+    pub(crate) output_tokens: u64,
+    pub(crate) cache_reported: u64,
+    pub(crate) cached_tokens: u64,
+    pub(crate) elapsed_ms: u64,
+}
+
+impl EfficiencyMetrics {
+    pub(crate) fn usage(&mut self, usage: LlmUsage) {
+        self.reported_usage = self.reported_usage.saturating_add(1);
+        self.input_tokens = self
+            .input_tokens
+            .saturating_add(u64::from(usage.prompt_tokens));
+        self.output_tokens = self
+            .output_tokens
+            .saturating_add(u64::from(usage.completion_tokens));
+        if let Some(cached) = usage
+            .cache_read_input_tokens
+            .filter(|n| *n <= usage.prompt_tokens)
+        {
+            self.cache_reported = self.cache_reported.saturating_add(1);
+            self.cached_tokens = self.cached_tokens.saturating_add(u64::from(cached));
+        }
+    }
+}
+
 /// Runs the bounded model/tool loop on an explicit model session.
 ///
 /// Tool availability is frozen from the supplied allowlist. The host can
 /// narrow permissions further but cannot dispatch an unadvertised tool.
 #[allow(clippy::too_many_arguments)]
 pub async fn run(
+    provider: &mut impl PortableModelRound,
+    model: &str,
+    messages: Vec<ChatMessage>,
+    options: ChatRequestOptions,
+    specs: &[ToolSpec],
+    registry: &ModuleRegistry,
+    host: &mut impl PortableToolHost,
+    budget: TaskBudget,
+    progress: &mut impl FnMut(&str, &str),
+) -> Result<ChatResult, String> {
+    let started = std::time::Instant::now();
+    let mut metrics = EfficiencyMetrics::default();
+    let mut observe = |kind: &str, detail: &str| {
+        match kind {
+            "usage_start" => metrics.model_requests = metrics.model_requests.saturating_add(1),
+            "tool_start" => metrics.tool_calls = metrics.tool_calls.saturating_add(1),
+            "tool_restored" => metrics.read_cache_hits = metrics.read_cache_hits.saturating_add(1),
+            "usage" => {
+                if let Ok(Some(usage)) = serde_json::from_str::<Option<LlmUsage>>(detail) {
+                    metrics.usage(usage);
+                }
+            }
+            _ => {}
+        }
+        progress(kind, detail);
+    };
+    let result = run_inner(
+        provider,
+        model,
+        messages,
+        options,
+        specs,
+        registry,
+        host,
+        budget,
+        &mut observe,
+    )
+    .await;
+    metrics.elapsed_ms = started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
+    host.diagnostic("task_metric_model_requests", metrics.model_requests);
+    host.diagnostic("task_metric_tool_calls", metrics.tool_calls);
+    host.diagnostic("task_metric_read_cache_hits", metrics.read_cache_hits);
+    host.diagnostic("task_metric_input_tokens", metrics.input_tokens);
+    host.diagnostic("task_metric_output_tokens", metrics.output_tokens);
+    host.diagnostic("task_metric_cached_tokens", metrics.cached_tokens);
+    host.diagnostic("task_metric_usage_reports", metrics.reported_usage);
+    host.diagnostic("task_metric_cache_reports", metrics.cache_reported);
+    host.diagnostic("task_metric_elapsed_ms", metrics.elapsed_ms);
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_inner(
     provider: &mut impl PortableModelRound,
     _model: &str,
     mut messages: Vec<ChatMessage>,
@@ -1452,6 +1539,22 @@ mod tests {
         assert_eq!(host.batches, [3]);
         assert_eq!(host.executed, ["read", "read", "read"]);
         assert_eq!(errors, 1);
+    }
+
+    #[test]
+    fn efficiency_metrics_preserve_missing_cache_reporting() {
+        let mut metrics = EfficiencyMetrics::default();
+        metrics.usage(LlmUsage::from_parts(100, 10));
+        let mut usage = LlmUsage::from_parts(50, 5);
+        usage.cache_read_input_tokens = Some(40);
+        metrics.usage(usage);
+        usage.cache_read_input_tokens = Some(51);
+        metrics.usage(usage);
+        assert_eq!(metrics.input_tokens, 200);
+        assert_eq!(metrics.output_tokens, 20);
+        assert_eq!(metrics.reported_usage, 3);
+        assert_eq!(metrics.cache_reported, 1);
+        assert_eq!(metrics.cached_tokens, 40);
     }
 
     #[test]

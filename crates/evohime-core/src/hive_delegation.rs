@@ -1064,6 +1064,12 @@ pub(super) struct HiveEvidence {
 }
 
 impl HiveEvidence {
+    // A targeted search already supplies matching content. Require actual
+    // content and a locator, regardless of how many calls produced them.
+    pub(super) fn research_satisfied(content: bool, overview: bool, search: bool) -> bool {
+        content && (overview || search)
+    }
+
     pub(super) fn observe(&mut self, tool: &str) {
         match tool {
             "list_dir" | "glob" => self.overview = true,
@@ -1571,7 +1577,7 @@ impl ToolAgent {
                 });
                 let researched = {
                     let state = delivery.state.lock().await;
-                    state.observations >= 3 && state.overview && state.content
+                    HiveEvidence::research_satisfied(state.content, state.overview, state.search)
                 };
                 let mutated = delivery.state.lock().await.mutated_by.as_deref()
                     == Some(child_task_id.as_str());
@@ -1822,6 +1828,14 @@ fn build_registered_role_agent(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn targeted_research_requires_content_and_a_locator() {
+        assert!(HiveEvidence::research_satisfied(true, false, true));
+        assert!(HiveEvidence::research_satisfied(true, true, false));
+        assert!(!HiveEvidence::research_satisfied(false, true, true));
+        assert!(!HiveEvidence::research_satisfied(true, false, false));
+    }
 
     #[test]
     fn incomplete_child_report_is_never_projected_as_accepted() {

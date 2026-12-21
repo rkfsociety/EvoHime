@@ -42,6 +42,7 @@ const MAX_REPORTED_FAILURES: usize = 8;
 const MAX_SEEN_FAILURES: usize = 512;
 /// Maximum number of uncompleted roadmap items passed to the Queen in one cycle.
 const MAX_ROADMAP_ITEMS: usize = 30;
+const MAX_DISPATCH_CANDIDATES: usize = 3;
 /// Maximum number of prose characters kept from a durable project survey summary.
 ///
 /// The `<hive_city_blueprint>` block is always preserved in full: it is the only
@@ -1420,6 +1421,7 @@ pub(crate) struct JournalObservationProbe {
     pending_recoveries: std::sync::Mutex<Vec<PendingRecovery>>,
     pending_evolutions: std::sync::Mutex<Vec<PendingEvolution>>,
     handled_evolutions: std::sync::Mutex<HashSet<String>>,
+    deferred_evolutions: std::sync::Mutex<HashMap<String, i64>>,
     first_scan: AtomicBool,
     observation_cursor: std::sync::atomic::AtomicUsize,
     project_backoffs: std::sync::Mutex<HashMap<String, (u32, i64)>>,
@@ -1456,6 +1458,7 @@ impl JournalObservationProbe {
             pending_recoveries: std::sync::Mutex::new(Vec::new()),
             pending_evolutions: std::sync::Mutex::new(Vec::new()),
             handled_evolutions: std::sync::Mutex::new(HashSet::new()),
+            deferred_evolutions: std::sync::Mutex::new(HashMap::new()),
             first_scan: AtomicBool::new(true),
             observation_cursor: std::sync::atomic::AtomicUsize::new(0),
             project_backoffs: std::sync::Mutex::new(HashMap::new()),
@@ -1498,6 +1501,20 @@ impl JournalObservationProbe {
                 "survey retries exhausted for current revision"
             );
         }
+    }
+
+    fn defer_evolution(&self, item_key: &str, now_ms: i64) {
+        let mut deferred = self
+            .deferred_evolutions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if deferred.len() >= MAX_SEEN_FAILURES {
+            deferred.retain(|_, until| *until > now_ms);
+            if deferred.len() >= MAX_SEEN_FAILURES {
+                return;
+            }
+        }
+        deferred.insert(item_key.to_owned(), now_ms.saturating_add(5 * 60 * 1000));
     }
 
     fn reconcile_pending_evolutions(
@@ -1563,8 +1580,13 @@ impl JournalObservationProbe {
                             }
                         }
                     }
-                    // A completed work task usually marks its roadmap item as `[x]`;
-                    // remaining candidates stay eligible for future cycles.
+                    // Unchecked items remain eligible after a short cooldown.
+                    // A successful answer alone does not establish a plan update.
+                    if entry.kind == PendingEvolutionKind::Work {
+                        for item in &entry.items {
+                            self.defer_evolution(&item.item_key, now_ms);
+                        }
+                    }
                 }
                 Some(EvolutionOutcome::Skipped) => {
                     if entry.kind == PendingEvolutionKind::Work {
@@ -1589,7 +1611,7 @@ impl JournalObservationProbe {
                             .collect();
                         if !matched_by_text.is_empty() {
                             for item in matched_by_text {
-                                self.record_handled_evolution(&item.item_key);
+                                self.defer_evolution(&item.item_key, now_ms);
                             }
                         } else {
                             let matched_by_file: Vec<&PendingEvolutionItem> = entry
@@ -1601,11 +1623,11 @@ impl JournalObservationProbe {
                                 .collect();
                             if !matched_by_file.is_empty() {
                                 for item in matched_by_file {
-                                    self.record_handled_evolution(&item.item_key);
+                                    self.defer_evolution(&item.item_key, now_ms);
                                 }
                             } else {
                                 for item in &entry.items {
-                                    self.record_handled_evolution(&item.item_key);
+                                    self.defer_evolution(&item.item_key, now_ms);
                                 }
                             }
                         }
@@ -1716,6 +1738,12 @@ impl JournalObservationProbe {
             .handled_evolutions
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut deferred = self
+            .deferred_evolutions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let now = now_millis();
+        deferred.retain(|_, until| *until > now);
         let mut items = Vec::new();
         let workspace_path = project.path.as_str();
         let Ok(workspace) =
@@ -1734,7 +1762,7 @@ impl JournalObservationProbe {
                 .replace('\\', "/");
             for (line, text) in extract_uncompleted_roadmap_items(&content) {
                 let key = evolution_item_key(Some(workspace_path), Some(&relative), &text);
-                if !handled.contains(&key) {
+                if !handled.contains(&key) && !deferred.contains_key(&key) {
                     items.push(RoadmapItem {
                         file_path: relative.clone(),
                         line,
@@ -1862,6 +1890,7 @@ impl ObservationProbe for JournalObservationProbe {
         }
         let pending_items = items
             .iter()
+            .take(MAX_DISPATCH_CANDIDATES)
             .map(|item| PendingEvolutionItem {
                 item_key: evolution_item_key(project_root, Some(&item.file_path), &item.text),
                 file_path: item.file_path.clone(),
@@ -2580,10 +2609,11 @@ impl ObservationTaskSink for CoordinatorObservationTaskSink {
 
     fn dispatch_evolution(
         &self,
-        _items: &[RoadmapItem],
+        items: &[RoadmapItem],
         project_root: Option<&str>,
         survey_summary: Option<&str>,
     ) -> ObservationFuture<'_, Result<String, String>> {
+        let candidates = roadmap_dispatch_context(items);
         let project_root_owned = project_root.map(str::to_owned);
         let survey_summary_owned = survey_summary.map(str::to_owned);
         Box::pin(async move {
@@ -2593,10 +2623,10 @@ impl ObservationTaskSink for CoordinatorObservationTaskSink {
                 }
                 None => None,
             };
-            let prompt = proactive_evolution_prompt_with_pending(
-                survey_summary_owned.as_deref(),
-                pending_work.as_deref(),
-            );
+            let survey = compact_work_survey(survey_summary_owned.as_deref());
+            let prompt =
+                proactive_evolution_prompt_with_pending(survey.as_deref(), pending_work.as_deref());
+            let prompt = format!("{prompt}\n\n{candidates}");
             self.dispatch_primary_task(
                 prompt,
                 EvaPulseSignalKind::EvolutionReview,
@@ -2786,6 +2816,37 @@ fn initial_survey_prompt(previous_summary: Option<&str>) -> String {
     )
 }
 
+// Roadmap order reflects project priority and excludes handled items.
+fn roadmap_dispatch_context(items: &[RoadmapItem]) -> String {
+    if items.is_empty() {
+        return "Пункты плана не найдены. Проверь сохранённую незавершённую работу и ищи улучшение только при её отсутствии.".into();
+    }
+    let mut text = String::from("Core уже нашёл незавершённые пункты. Начни с первого подходящего; проверь актуальность только выбранного пункта и связанных файлов. При наличии незавершённой работы сначала продолжи её.\n");
+    for item in items.iter().take(MAX_DISPATCH_CANDIDATES) {
+        let description: String = item.text.chars().take(400).collect();
+        text.push_str(&format!(
+            "- {}:{} — {}\n",
+            item.file_path, item.line, description
+        ));
+    }
+    text
+}
+
+// Work needs role routing; visual sectors and edges remain in the Survey store.
+fn compact_work_survey(summary: Option<&str>) -> Option<String> {
+    let summary = summary?.trim();
+    let Some(blueprint) = crate::city_map::parse_hive_city_blueprint(summary) else {
+        return Some(summary.chars().take(3000).collect());
+    };
+    let roles = serde_json::to_string(&blueprint.worker_groups).ok()?;
+    let prose = summary
+        .split("<hive_city_blueprint>")
+        .next()
+        .unwrap_or_default();
+    let prose: String = prose.chars().take(3000).collect();
+    Some(format!("{prose}\nРабочие группы проекта: {roles}"))
+}
+
 #[cfg_attr(not(test), allow(dead_code))]
 fn proactive_evolution_prompt(survey_summary: Option<&str>) -> String {
     proactive_evolution_prompt_with_pending(survey_summary, None)
@@ -2822,7 +2883,7 @@ fn proactive_evolution_prompt_with_pending(
          - Задача выполняется в выделенном Git worktree Улья (на временной ветке `hive/...`).\n\
          - Если правила проекта требуют коммитить в `main`, в рамках этого worktree `releaser` должен создать task-only коммит прямо в текущую ветку worktree (не отказывайся из-за имени ветки и не переключайся на `main`).\n\
          - После завершения задачи Улей сам перенесёт готовый коммит в `main` и удалит worktree; не выполняй `git push` вручную из worktree.\n\n\
-         Правила делегирования: сама ничего не читай, не редактируй и не запускай — все исследования, планирование, изменения, тесты и коммит выполняй через специализированные роли `hive_delegate_agent`. В `agent_name` передавай короткое русское имя из 2–4 слов и не длиннее 28 символов, которое называет роль и конкретную область ответственности, например `Исследователь зависимостей`, `Разработчик панели Hive`, `Тестировщик IPC`. Не используй личные имена и общие названия вроде `Агент 1`. Параллельным агентам одной роли давай разные имена по их отдельным областям работы, а для одного агента сохраняй одно имя во всех его поручениях. Ты сама решаешь, сколько агентов нужно под задачу; независимые подзадачи делегируй нескольким агентам параллельно в одном шаге, а для связанных шагов переиспользуй уже созданных агентов по их `agent_name`:\n\
+         Правила делегирования: используй сохранённое изучение и передавай исполнителю выбранный пункт и известные пути. Для небольшой задачи достаточно одного исполнителя; точечное чтение и координация доступны тебе. Изменения, проверки и коммит можно поручить `hive_delegate_agent`. В `agent_name` передавай короткое русское имя из 2–4 слов и не длиннее 28 символов, которое называет роль и конкретную область ответственности, например `Исследователь зависимостей`, `Разработчик панели Hive`, `Тестировщик IPC`. Не используй личные имена и общие названия вроде `Агент 1`. Параллельным агентам одной роли давай разные имена по их отдельным областям работы, а для одного агента сохраняй одно имя во всех его поручениях. Ты сама решаешь, сколько агентов нужно под задачу; независимые подзадачи делегируй нескольким агентам параллельно в одном шаге, а для связанных шагов переиспользуй уже созданных агентов по их `agent_name`:\n\
          Роли выбирай по необходимости. Для небольшой правки передай план, изменение и разрешённую проверку одному исполнителю. Отдельный планировщик нужен при сложных зависимостях. Не дублируй чат-цель через goal_create.\n\
          Сверяй результаты с полями Core. При verified=true используй уже выполненную проверку, если она покрывает задачу. Дополнительные тесты и повторное ревью назначай только для новых изменений, непокрытых требований или ошибок. При подтверждённом хеше коммита не отправляй агента повторно проверять тот же коммит. В отчёте укажи результат, проверки, хеш и оставшиеся ограничения.\n\
          - `researcher` — изучение проекта, планов, текущего состояния и истории;\n\
@@ -4159,7 +4220,7 @@ mod tests {
         assert!(!prompt.contains("Add proactive metrics endpoint"));
         assert!(!prompt.contains("docs/development-plan.md"));
         assert!(prompt.contains("hive_delegate_agent"));
-        assert!(prompt.contains("сама ничего не читай, не редактируй и не запускай"));
+        assert!(prompt.contains("точечное чтение и координация доступны тебе"));
         assert!(prompt.contains("нереализованные планы"));
         assert!(prompt.contains("улучшения или оптимизации"));
 
@@ -4169,6 +4230,42 @@ mod tests {
         );
         assert!(prompt_with_pending.contains("Незавершённая работа и локальные изменения"));
         assert!(prompt_with_pending.contains("hive-eva-pulse-prev"));
+    }
+
+    #[test]
+    fn deferred_evolution_expires_without_marking_it_completed() {
+        let probe = JournalObservationProbe::new(
+            Arc::new(MockJournal::default()),
+            None,
+            Arc::new(MockWorkspaceProvider::default()),
+        );
+        probe.defer_evolution("item", 100);
+        let deferred = probe.deferred_evolutions.lock().unwrap();
+        assert_eq!(deferred.get("item"), Some(&(100 + 5 * 60 * 1000)));
+        assert!(probe.handled_evolutions.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn roadmap_dispatch_uses_bounded_existing_candidates() {
+        let items: Vec<_> = (0..5)
+            .map(|i| RoadmapItem {
+                file_path: "docs/plan.md".into(),
+                line: i + 1,
+                text: format!("task {i}"),
+            })
+            .collect();
+        let context = roadmap_dispatch_context(&items);
+        assert!(context.contains("docs/plan.md:1"));
+        assert!(context.contains("task 2"));
+        assert!(!context.contains("task 3"));
+        assert!(roadmap_dispatch_context(&[]).contains("не найдены"));
+    }
+
+    #[test]
+    fn work_survey_bounds_legacy_text() {
+        let summary = "я".repeat(5000);
+        let compact = compact_work_survey(Some(&summary)).unwrap();
+        assert_eq!(compact.chars().count(), 3000);
     }
 
     #[test]

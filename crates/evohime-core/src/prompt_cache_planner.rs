@@ -179,8 +179,11 @@ pub fn build_plan(
         return Err(PromptCacheError::SensitiveCache);
     };
     segments.sort_by(|a, b| a.stable.cmp(&b.stable).reverse().then(a.id.cmp(&b.id)));
+    // The routing key identifies the reusable prefix. Transient segments and
+    // context revisions remain in the plan without invalidating that prefix.
+    let stable: Vec<_> = segments.iter().filter(|segment| segment.stable).collect();
     let key = hash(
-        &serde_json::to_vec(&(segments.clone(), profile, context_revision, policy_version))
+        &serde_json::to_vec(&(stable, profile, policy_version))
             .map_err(|_| PromptCacheError::Invalid("serialization"))?,
     );
     Ok(PromptCachePlan {
@@ -218,6 +221,25 @@ mod tests {
         assert_eq!(x.cache_key, y.cache_key);
         assert!(x.segments[0].stable)
     }
+    #[test]
+    fn transient_context_changes_preserve_only_the_stable_prefix_key() {
+        let profile = ProviderCacheProfile {
+            profile_id: "p".into(),
+            cache_supported: true,
+            min_prefix_tokens: 1,
+            max_keepalive_ms: 1000,
+        };
+        let stable = segment("policy", "a", true, 1, "v", "public").unwrap();
+        let first = segment("history", "old", false, 1, "v", "public").unwrap();
+        let next = segment("history", "new", false, 2, "v", "public").unwrap();
+        let a = build_plan(vec![stable.clone(), first], &profile, "r1", "v", 0).unwrap();
+        let b = build_plan(vec![stable, next], &profile, "r2", "v", 0).unwrap();
+        assert_eq!(a.cache_key, b.cache_key);
+        let changed = segment("policy", "b", true, 1, "v", "public").unwrap();
+        let c = build_plan(vec![changed], &profile, "r2", "v", 0).unwrap();
+        assert_ne!(b.cache_key, c.cache_key);
+    }
+
     #[test]
     fn invalidation_and_keepalive_fail_closed() {
         let p = ProviderCacheProfile {

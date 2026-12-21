@@ -10,8 +10,8 @@
         "en": "Autonomy and recovery audit"
       },
       "summary": {
-        "ru": "Обновлён контроль повторных чтений и публикации GitHub на Android. Замеры расхода на устройстве ещё нужны.",
-        "en": "Android now tracks repeated reads and GitHub publication evidence. Device measurements are still needed."
+        "ru": "Улучшены выбор задач Hive, восстановление Android-планов и учёт расхода. Целевое сокращение требует замеров на устройствах.",
+        "en": "Hive task selection, Android plan recovery and efficiency metrics are improved. Device measurements are needed to verify the target reduction."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-eva-self-work.md"
     },

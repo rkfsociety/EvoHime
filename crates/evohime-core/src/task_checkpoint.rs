@@ -83,6 +83,7 @@ struct CheckpointCaptureDetails<'a> {
         &'a [crate::analysis_kernel::KernelObjectRefV1],
     )>,
     objective: Option<&'a str>,
+    observed_revisions: Option<&'a std::collections::HashMap<String, String>>,
 }
 
 impl TaskCheckpointRuntime {
@@ -127,6 +128,27 @@ impl TaskCheckpointRuntime {
             None,
             CheckpointCaptureDetails {
                 objective: Some(objective),
+                ..Default::default()
+            },
+        )
+        .await
+    }
+
+    /// Captures the task objective and observed workspace revisions before context reduction.
+    pub(crate) async fn capture_before_compaction(
+        &self,
+        task_id: &str,
+        workspace_root: &Path,
+        observed_revisions: &std::collections::HashMap<String, String>,
+    ) -> Result<TaskCheckpointV1, evohime_local_storage::StorageError> {
+        self.capture_inner(
+            task_id,
+            workspace_root,
+            CheckpointStatus::InProgress,
+            CheckpointCaptureReason::BeforeCompaction,
+            None,
+            CheckpointCaptureDetails {
+                observed_revisions: Some(observed_revisions),
                 ..Default::default()
             },
         )
@@ -183,6 +205,14 @@ impl TaskCheckpointRuntime {
                 reason,
                 ledger,
             )?;
+            if status == CheckpointStatus::InProgress {
+                if let Some(parent) = parent.as_ref() {
+                    checkpoint.files_read = parent.files_read.clone();
+                }
+                if let Some(revisions) = details.observed_revisions {
+                    checkpoint.files_read = workspace_read_refs(revisions);
+                }
+            }
             // Preserve the original objective across compaction and later captures.
             // The checkpoint contract rejects sensitive text. Keep the safe
             // placeholder if the supplied objective cannot be stored.
@@ -209,7 +239,9 @@ impl TaskCheckpointRuntime {
                     crate::analysis_kernel::attach_checkpoint_refs(checkpoint, session, objects)
                         .map_err(evohime_local_storage::StorageError::TaskCheckpoint)
                 }
-                None => Ok(checkpoint),
+                None => checkpoint
+                    .seal()
+                    .map_err(evohime_local_storage::StorageError::TaskCheckpoint),
             }?
         };
 
@@ -314,6 +346,30 @@ pub struct AnalysisKernelCheckpointInput<'a> {
     pub ledger: Option<&'a ContextLedgerEntry>,
     pub session: &'a crate::analysis_kernel::AnalysisKernelSessionV1,
     pub objects: &'a [crate::analysis_kernel::KernelObjectRefV1],
+}
+
+// Only workspace-relative, revision-bound reads belong in the durable projection.
+fn workspace_read_refs(revisions: &std::collections::HashMap<String, String>) -> Vec<FileReadRef> {
+    let mut refs: Vec<_> = revisions
+        .iter()
+        .filter_map(|(key, revision)| {
+            let path = key.strip_prefix("workspace:")?;
+            if path.is_empty()
+                || path.starts_with('/')
+                || path.contains(':')
+                || path.split('/').any(|part| part == ".." || part.is_empty())
+                || path.chars().count() > 512
+                || revision.len() != 64
+                || !revision.bytes().all(|byte| byte.is_ascii_hexdigit())
+            {
+                return None;
+            }
+            Some(FileReadRef::core(path, revision.as_str()))
+        })
+        .collect();
+    refs.sort_by(|a, b| a.path.cmp(&b.path));
+    refs.truncate(TASK_CHECKPOINT_MAX_ITEMS);
+    refs
 }
 
 fn build_checkpoint(
@@ -438,6 +494,20 @@ mod tests {
             "evohime-task-checkpoint-{label}-{}.db",
             std::process::id()
         ))
+    }
+
+    #[test]
+    fn checkpoint_read_refs_exclude_other_namespaces_and_invalid_paths() {
+        let hash = "a".repeat(64);
+        let revisions = std::collections::HashMap::from([
+            ("workspace:src/lib.rs".into(), hash.clone()),
+            ("uploads:file".into(), hash.clone()),
+            ("workspace:../secret".into(), hash.clone()),
+            ("workspace:bad.rs".into(), "invalid".into()),
+        ]);
+        let refs = workspace_read_refs(&revisions);
+        assert_eq!(refs.len(), 1);
+        assert_eq!(refs[0].path, "src/lib.rs");
     }
 
     #[test]

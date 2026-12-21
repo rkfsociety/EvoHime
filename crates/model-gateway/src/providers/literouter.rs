@@ -729,20 +729,13 @@ fn prompt_cache_key(model: &str, messages: &[ChatMessage]) -> Option<String> {
     let mut hash = Sha256::new();
     hash.update(model.as_bytes());
     hash.update([0]);
-    let mut remaining = 16 * 1024usize;
-    for message in messages
-        .iter()
-        .take_while(|m| m.role == crate::providers::ChatRole::System)
-    {
-        let bytes = message.content.as_bytes();
-        let count = bytes.len().min(remaining);
-        hash.update((count as u64).to_le_bytes());
-        hash.update(&bytes[..count]);
-        remaining -= count;
-        if remaining == 0 {
-            break;
-        }
-    }
+    // Route by the stable leading policy. Later system messages can contain
+    // transient budget reminders and recovered context. The provider still
+    // checks the actual token prefix before reusing cached input.
+    let bytes = system.content.as_bytes();
+    let count = bytes.len().min(16 * 1024);
+    hash.update((count as u64).to_le_bytes());
+    hash.update(&bytes[..count]);
     Some(hex::encode(hash.finalize()))
 }
 
@@ -1746,6 +1739,7 @@ mod tests {
         ];
         let key = prompt_cache_key("openai/gpt-6-luna@0512", &messages).expect("GPT key");
         messages[1].content = "next".into();
+        messages.insert(1, ChatMessage::text(ChatRole::System, "transient reminder"));
         assert_eq!(
             prompt_cache_key("openai/gpt-6-luna@0512", &messages),
             Some(key.clone())

@@ -1,4 +1,4 @@
-﻿#Requires -Version 7.0
+#Requires -Version 7.0
 param(
   # Итоговая точка сравнения. По умолчанию origin/main; конкретный коммит или
   # HEAD~1 удобны для локальной проверки отдельных уходящих коммитов.
@@ -98,9 +98,12 @@ try {
   $touchedModules = [System.Collections.Generic.HashSet[string]]::new()
   $touchedShared = [System.Collections.Generic.List[string]]::new()
   foreach ($file in $changedFiles) {
-    # This wrapper only re-exports the contract in production. Its final
-    # module contains tests, which do not require a Hive release.
-    if ($file -eq 'crates/evohime-hive/src/settings.rs') {
+    # These files end with a test module. Changes confined to that module
+    # do not change the published production code.
+    if ($file -in @(
+      'crates/evohime-hive/src/settings.rs',
+      'crates/evohime-model-router/src/local_inference_scheduler.rs'
+    )) {
       $before = @(git show "${baseRef}:${file}" 2>$null) -join "`n"
       $beforeOk = $LASTEXITCODE -eq 0
       $after = @(git show "HEAD:${file}" 2>$null) -join "`n"

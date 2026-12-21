@@ -186,8 +186,15 @@ fn prepared_report(plan:&Value)->Option<String>{
 }
 
 // Explicit change requests require a staged, finalized plan. This check is
+// A bare continuation may resume only the latest saved plan in this chat.
+fn continue_development(prompt:&str)->bool{
+    let normalized=prompt.trim().trim_end_matches(['.','!']).trim().to_lowercase();
+    matches!(normalized.as_str(),"продолжай развитие проекта"|"продолжи развитие проекта")
+}
+
 // deliberately conservative and does not infer write permission from text.
 fn requires_github_changes(prompt:&str)->bool{
+    if continue_development(prompt){return true;}
     let text=prompt.to_lowercase();
     text.split(|c:char| !c.is_alphanumeric()).any(|word| matches!(word,
         "исправь"|"исправить"|"реализуй"|"реализовать"|"внеси"|"добавь"|"опубликуй"|"запушь"|
@@ -381,18 +388,24 @@ pub(super) async fn complete(
     let team_enabled = team_requested;
     let team = team_enabled.then(|| super::mobile_team::Context { route:team_route, provider:provider_id.to_owned(), journal, project:project.to_owned(), batches:0 });
     let mut host=AndroidToolHost{team,options,root,chat,turn,checkpoint_prompt:String::new(),registry:enabled.then(ToolRegistry::bootstrap),ctx:context(root),network,private_recall:PrivateRecall::new(private_memory),account,proposal:None,write_failed:false,stage_revision:0,detailed};
-    let resume=prompt.trim()=="/continue";
-    let saved=if resume{
-        Some(super::mobile_history::load_plan(root,chat)?.ok_or("Нет сохранённого незавершённого плана в этом чате.")?)
+    let explicit_resume=prompt.trim()=="/continue";
+    let continuation=explicit_resume||continue_development(prompt);
+    let saved=if continuation{
+        super::mobile_history::load_plan_with_turn(root,chat)?
     }else{
-        super::mobile_history::load_plan_for_turn(root,chat,turn)?
+        super::mobile_history::load_plan_for_turn(root,chat,turn)?.map(|(plan,original)|(turn.to_owned(),plan,original))
     };
-    let original_prompt=if let Some((plan,original))=saved{
-        if !resume&&original!=prompt{return Err("Сохранённый план принадлежит другой задаче.".into());}
+    if explicit_resume&&saved.is_none(){return Err("Нет сохранённого незавершённого плана в этом чате.".into());}
+    let has_saved_plan=saved.is_some();
+    let recovery_turn=saved.as_ref().map(|(source,_,_)|source.clone()).unwrap_or_else(||turn.to_owned());
+    let original_prompt=if let Some((_,plan,original))=saved{
+        if !continuation&&original!=prompt{return Err("Сохранённый план принадлежит другой задаче.".into());}
         let account=account.ok_or("Для продолжения подключите прежний аккаунт GitHub и проект.")?;
         host.proposal=Some(super::mobile_github::restore_plan(account,&plan.to_string()).await?);
+        let paths:Vec<_>=plan["files"].as_array().into_iter().flatten()
+            .filter_map(|file|file["path"].as_str()).take(100).collect();
         let resume_message=ChatMessage::text(evohime_model_gateway::providers::ChatRole::User,
-            format!("Продолжи исходную задачу, используя сохранённый незавершённый план. Сначала вызови github_staged. Не повторяй готовые изменения; проверь их и заверши оставшуюся работу. Исходная задача:\n{original}"));
+            format!("Продолжи исходную задачу по сохранённому плану. Подготовленные файлы: {}. Проверь нужные изменения через github_staged и заверши оставшуюся работу. Исходная задача:\n{original}",json!(paths)));
         // The journal already contains the user's /continue turn.
         if let Some(last)=messages.last_mut().filter(|m|m.role.as_str()=="user"&&m.content.trim()==prompt.trim()){
             *last=resume_message;
@@ -400,13 +413,23 @@ pub(super) async fn complete(
         original
     }else{prompt.to_owned()};
     host.checkpoint_prompt=original_prompt.clone();
+    if continuation&&!has_saved_plan{
+        if let Some(last)=messages.last_mut().filter(|m|m.role.as_str()=="user"){
+            last.content.push_str("\nНачни с актуального плана проекта. Найди один незавершённый пункт, проверь связанные файлы и выполни его. Объединяй независимые чтения и используй уже полученные результаты.");
+        }
+    }
     // Resume only the same accepted task, with fresh account and HEAD verification.
     // Recovered source is untrusted data, not a system instruction or a new permission.
     if let Some(account)=account{
-        if super::mobile_history::has_reads(root,chat,turn).unwrap_or(false){
+        if super::mobile_history::has_reads(root,chat,&recovery_turn).unwrap_or(false){
             if let Ok(scope)=super::mobile_github::recovery_scope(account).await{
-                if let Ok(observations)=super::mobile_history::recovered_reads(root,chat,turn,&scope){
+                if let Ok(observations)=super::mobile_history::recovered_reads(root,chat,&recovery_turn,&scope){
                     if !observations.is_empty(){
+                        if recovery_turn!=turn{
+                            for observation in &observations{
+                                let _=super::mobile_history::save_read(root,chat,turn,observation);
+                            }
+                        }
                         let count=observations.len();
                         // Preserve the provider's final user role (no assistant prefill).
                         // The journal retains the original prompt, not this transient augmentation.
@@ -502,6 +525,13 @@ pub(super) async fn complete(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn continuation_is_scoped_to_explicit_development_requests(){
+        assert!(continue_development("Продолжай развитие проекта!"));
+        assert!(requires_github_changes("Продолжи развитие проекта"));
+        assert!(!continue_development("Продолжи объяснение проекта"));
+        assert!(!continue_development("Не продолжай развитие проекта"));
+    }
     #[test]
     fn activity_metadata_is_specific_and_not_raw_arguments(){
         let call=|name:&str,args:&str|NativeToolCall{id:"1".into(),name:name.into(),arguments:args.into()};

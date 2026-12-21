@@ -152,6 +152,23 @@ pub(super) fn clear_plan(root:&Path,chat:&str,turn:&str)->Result<(),String>{
 pub(super) fn load_plan(root:&Path,chat:&str)->Result<Option<(Value,String)>,String>{
     load_checkpoint(root,chat,PLAN_CHECKPOINT,None)
 }
+// Resolve the journal turn as well as the plan so a continuation can restore
+// its verified observations from the original turn.
+pub(super) fn load_plan_with_turn(root:&Path,chat:&str)->Result<Option<(String,Value,String)>,String>{
+    if !super::valid_chat_id(chat){return Err("Invalid chat ID".into());}
+    let db=LocalDatabase::open(root.join("evohime.db")).map_err(|_|"Storage unavailable")?;
+    let turn:Option<String>={
+        let mut stmt=db.connection().prepare("SELECT e.turn_id FROM conversation_log_events e JOIN conversation_log_metadata m ON m.conversation_id=e.conversation_id WHERE e.conversation_id=?1 AND m.workspace_id='android-local' AND e.kind=?2 ORDER BY e.sequence DESC LIMIT 1").map_err(|_|"Checkpoint lookup failed")?;
+        let mut rows=stmt.query((chat,PLAN_CHECKPOINT)).map_err(|_|"Checkpoint lookup failed")?;
+        match rows.next().map_err(|_|"Checkpoint lookup failed")?{
+            Some(row)=>row.get(0).map_err(|_|"Invalid checkpoint turn")?,
+            None=>None,
+        }
+    };
+    drop(db);
+    let Some(turn)=turn else{return Ok(None);};
+    Ok(load_checkpoint(root,chat,PLAN_CHECKPOINT,Some(&turn))?.map(|(plan,original)|(turn,plan,original)))
+}
 // A same-turn retry must not pick up a checkpoint belonging to another task.
 pub(super) fn load_plan_for_turn(root:&Path,chat:&str,turn:&str)->Result<Option<(Value,String)>,String>{
     if !super::valid_chat_id(chat)||turn.is_empty(){return Err("Invalid checkpoint turn".into());}
