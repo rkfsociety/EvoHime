@@ -293,3 +293,5 @@ and CI status remain separate from plan preparation.
 После проверки аккаунта и HEAD сохранённые диапазоны доступны общему кешу Core.
 Метрики итогового ответа рассчитывает общий цикл выполнения. Диапазоны
 используют смещения Unicode и возвращённый base_sha.
+
+0.0.144 reports available task metrics after the foreground execution deadline. Shared context compaction retains bounded source excerpts and avoids resending visible file ranges.

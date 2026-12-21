@@ -186,6 +186,89 @@ const READ_ONLY_SIGNATURE_PREFIXES: &[&str] = &[
     "git_list_changed_files:",
 ];
 
+// Tracks the cost of requests since the last new observation. Missing provider
+// usage never becomes a synthetic token count.
+#[derive(Default)]
+pub(crate) struct ProgressCost {
+    last_request: Option<u32>,
+    productive_request: Option<u32>,
+    unproductive_tokens: u64,
+    observations: std::collections::HashSet<(String, String)>,
+}
+
+impl ProgressCost {
+    pub(crate) fn request(&mut self, tokens: Option<u32>) {
+        self.last_request = tokens;
+        if let Some(tokens) = tokens {
+            self.unproductive_tokens = self.unproductive_tokens.saturating_add(u64::from(tokens));
+        }
+    }
+
+    pub(crate) fn progress(&mut self) {
+        self.productive_request = self.last_request.filter(|tokens| *tokens > 0);
+        self.unproductive_tokens = 0;
+    }
+
+    // Compare repeated input cost with the cost of a productive request.
+    pub(crate) fn pressured(&self) -> bool {
+        self.productive_request.is_some_and(|baseline| {
+            self.unproductive_tokens >= u64::from(baseline).saturating_mul(2)
+        })
+    }
+
+    // Only use for successful read-only observations, never to authorize effects.
+    pub(crate) fn observe_read(&mut self, tool: &str, content: &str) -> bool {
+        let digest = crate::sha256_hex(content.trim().as_bytes());
+        let novel = self.observations.insert((tool.to_owned(), digest));
+        if novel {
+            self.progress();
+        }
+        novel
+    }
+
+    pub(crate) fn invalidate_reads(&mut self) {
+        self.observations.clear();
+    }
+}
+
+pub(crate) fn is_observation_tool(name: &str) -> bool {
+    READ_ONLY_SIGNATURE_PREFIXES
+        .iter()
+        .any(|prefix| prefix.strip_suffix(':') == Some(name))
+}
+
+#[cfg(test)]
+mod progress_cost_tests {
+    use super::ProgressCost;
+
+    #[test]
+    fn repeated_evidence_spends_tokens_without_earning_progress() {
+        let mut cost = ProgressCost::default();
+        cost.request(Some(100));
+        assert!(cost.observe_read("grep", "same result"));
+        cost.request(Some(100));
+        assert!(!cost.observe_read("grep", "same result"));
+        assert!(!cost.pressured());
+        cost.request(Some(120));
+        assert!(!cost.observe_read("grep", "same result"));
+        assert!(cost.pressured());
+        assert!(cost.observe_read("grep", "new result"));
+        assert!(!cost.pressured());
+        cost.invalidate_reads();
+        assert!(cost.observe_read("grep", "same result"));
+    }
+
+    #[test]
+    fn missing_usage_does_not_invent_token_pressure() {
+        let mut cost = ProgressCost::default();
+        cost.request(None);
+        assert!(cost.observe_read("read", "a"));
+        cost.request(Some(1000));
+        cost.request(None);
+        assert!(!cost.pressured());
+    }
+}
+
 /// Bounded window of recent tool-call signatures used to suppress duplicate work.
 pub struct RecentToolCalls {
     capacity: usize,

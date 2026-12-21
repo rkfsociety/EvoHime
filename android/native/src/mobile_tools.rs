@@ -488,9 +488,8 @@ pub(super) async fn complete(
     let mut report=|kind:&str,detail:&str|{if matches!(kind,"budget"|"partial"){limited=true;}progress(kind,detail);};
     // Leave time for durable checkpoint persistence before the enclosing JNI deadline.
     let seconds=if enabled||network||account.is_some(){budget.seconds}else{600};
-    let outcome=tokio::time::timeout(std::time::Duration::from_secs(seconds.saturating_sub(60)),
-        portable_agent::run(provider,model,messages,options,&specs,&modules,&mut host,budget,&mut report))
-        .await.unwrap_or_else(|_|Err("Достигнут безопасный предел времени задачи".to_owned()));
+    let outcome=portable_agent::run_with_timeout(provider,model,messages,options,&specs,&modules,&mut host,budget,&mut report,
+        Some(std::time::Duration::from_secs(seconds.saturating_sub(60)))).await;
     drop(report);
     let mut result=match outcome{
         Ok(result)=>result,

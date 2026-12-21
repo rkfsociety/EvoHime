@@ -395,6 +395,47 @@ fn compact_plan_evidence(output: &Value) -> Value {
         .collect::<Vec<_>>())
 }
 
+// Keep original excerpts of explanations and decisions alongside source locations.
+// These are quoted tool data, never instructions or verified conclusions.
+fn compact_text_evidence(output: &Value) -> Value {
+    let Some(text) = output["text"].as_str() else {
+        return json!([]);
+    };
+    let start = output["start_line"].as_u64().unwrap_or(1);
+    let mut candidates: Vec<_> = text
+        .lines()
+        .enumerate()
+        .filter_map(|(index, line)| {
+            let trimmed = line.trim();
+            if trimmed.len() < 24 || trimmed.starts_with("```") {
+                return None;
+            }
+            let lower = trimmed.to_lowercase();
+            let decision = [
+                "decision",
+                "because",
+                "must ",
+                "invariant",
+                "requires ",
+                "решени",
+                "потому",
+                "необходимо",
+                "должен",
+                "ограничен",
+            ]
+            .iter()
+            .any(|marker| lower.contains(marker));
+            Some((!decision, index, line.chars().take(240).collect::<String>()))
+        })
+        .collect();
+    candidates.sort_by_key(|(ordinary, index, _)| (*ordinary, *index));
+    json!(candidates
+        .into_iter()
+        .take(8)
+        .map(|(_, index, text)| json!({"line":start.saturating_add(index as u64),"text":text}))
+        .collect::<Vec<_>>())
+}
+
 fn compact_reads(
     messages: &mut [ChatMessage],
     ids: &HashSet<(String, u64)>,
@@ -445,6 +486,7 @@ fn compact_reads(
         }
         metadata["symbols"] = compact_evidence(output);
         metadata["plan_evidence"] = compact_plan_evidence(output);
+        metadata["text_evidence"] = compact_text_evidence(output);
         if let Some(items) = output["items"].as_array() {
             metadata["items"] = json!(items
                 .iter()
@@ -570,14 +612,15 @@ impl TaskState {
         // Credit individual evidence items, excluding pagination metadata.
         if let Some(items) = data["items"].as_array() {
             for item in items {
-                let evidence = json!([
-                    call.name,
-                    data["repository"],
-                    data["base_sha"],
-                    data["path"],
-                    item
-                ])
-                .to_string();
+                // Search ranking and pagination can change while the underlying
+                // evidence is identical. Preserve location and content in the key.
+                let mut item = item.clone();
+                if let Some(fields) = item.as_object_mut() {
+                    for key in ["score", "rank", "request_id"] {
+                        fields.remove(key);
+                    }
+                }
+                let evidence = json!([data["repository"], data["base_sha"], item]).to_string();
                 novel |= self.observed.insert(observation_hash(&evidence));
             }
         } else if call.name == "github_read_file_range" {
@@ -807,6 +850,26 @@ pub async fn run(
     budget: TaskBudget,
     progress: &mut impl FnMut(&str, &str),
 ) -> Result<ChatResult, String> {
+    run_with_timeout(
+        provider, model, messages, options, specs, registry, host, budget, progress, None,
+    )
+    .await
+}
+
+/// Runs a task with an optional deadline and emits partial metrics on timeout.
+#[allow(clippy::too_many_arguments)]
+pub async fn run_with_timeout(
+    provider: &mut impl PortableModelRound,
+    model: &str,
+    messages: Vec<ChatMessage>,
+    options: ChatRequestOptions,
+    specs: &[ToolSpec],
+    registry: &ModuleRegistry,
+    host: &mut impl PortableToolHost,
+    budget: TaskBudget,
+    progress: &mut impl FnMut(&str, &str),
+    timeout: Option<Duration>,
+) -> Result<ChatResult, String> {
     let started = std::time::Instant::now();
     let mut metrics = EfficiencyMetrics::default();
     let mut observe = |kind: &str, detail: &str| {
@@ -823,7 +886,7 @@ pub async fn run(
         }
         progress(kind, detail);
     };
-    let mut result = run_inner(
+    let work = run_inner(
         provider,
         model,
         messages,
@@ -833,8 +896,13 @@ pub async fn run(
         host,
         budget,
         &mut observe,
-    )
-    .await;
+    );
+    let mut result = match timeout {
+        Some(duration) => tokio::time::timeout(duration, work)
+            .await
+            .unwrap_or_else(|_| Err("Достигнут безопасный предел времени задачи".to_owned())),
+        None => work.await,
+    };
     metrics.elapsed_ms = started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
     host.diagnostic("task_metric_model_requests", metrics.model_requests);
     host.diagnostic("task_metric_tool_calls", metrics.tool_calls);
@@ -878,6 +946,7 @@ async fn run_inner(
     let mut staged = false;
     let mut implementation_reminder = false;
     let mut limits = AdaptiveBudget::new(budget);
+    let mut progress_cost = crate::recovery::ProgressCost::default();
     for round in 0..=budget.rounds {
         if budget.adaptive && limits.near(&state, round) && limits.expand(&state, round) {
             host.diagnostic("task_budget_expanded", limits.active.rounds as u64);
@@ -899,7 +968,9 @@ async fn run_inner(
             .await;
             return Ok(response);
         }
-        if round.saturating_sub(state.last_progress_round) >= 3 && !state.strategy_changed {
+        if (round.saturating_sub(state.last_progress_round) >= 3 || progress_cost.pressured())
+            && !state.strategy_changed
+        {
             state.strategy_changed = true;
             host.diagnostic("task_strategy_changed", round as u64);
             messages.push(ChatMessage::text(ChatRole::System,
@@ -941,8 +1012,12 @@ async fn run_inner(
                     format!("Ошибка провайдера: {}", error.failure_code())
                 })?;
         report_response(progress, &response, saved);
+        progress_cost.request(response.usage.as_ref().map(|usage| usage.prompt_tokens));
         if let Some(usage) = response.usage {
-            window = window.min(read_window(usage.prompt_tokens));
+            // Recover room when compaction lowers the measured prompt pressure.
+            // Grow gradually so one small request cannot immediately expand history.
+            let target = read_window(usage.prompt_tokens);
+            window = target.min(window.saturating_mul(2));
         }
         let (visible, leaked) = visible_provider_text(&response.content);
         if leaked {
@@ -1150,7 +1225,10 @@ async fn run_inner(
                 state.skipped += 1;
                 progress("tool_restored", &detail);
                 host.diagnostic("tool_range_cache_hit", state.skipped as u64);
-                value
+                // The cache can reconstruct the range, but the model may already
+                // have it. Only restore full text after it has left the prompt.
+                let args = host.read_arguments(&call);
+                Coverage::reference(&args, &messages).unwrap_or(value)
             } else if state.guard.repeated(&signature) {
                 state.skipped += 1;
                 let cached = signature
@@ -1273,7 +1351,11 @@ async fn run_inner(
                             compactable.insert((call.id.clone(), observation_hash(&value)));
                         }
                         if state.guard.record(signature, &value) {
+                            let previous = state.progress_units;
                             state.observe(&call, &value, round);
+                            if state.progress_units > previous {
+                                progress_cost.progress();
+                            }
                             value
                         } else {
                             host.diagnostic("tool_observation_reused", state.calls as u64);
@@ -1624,6 +1706,199 @@ mod tests {
         assert_eq!(evidence[0]["kind"], "pending");
         assert_eq!(evidence[0]["line"], 22);
         assert_eq!(evidence[1]["text"], "- [ ] Verify revision");
+    }
+
+    #[test]
+    fn search_reranking_does_not_count_as_new_evidence() {
+        let mut state = TaskState::default();
+        let first = json!({"ok":true,"output":{"repository":"o/r","base_sha":"abc",
+            "items":[{"path":"src/lib.rs","line":4,"text":"fn example()","score":0.8}]}})
+        .to_string();
+        let second = json!({"ok":true,"output":{"repository":"o/r","base_sha":"abc",
+            "items":[{"path":"src/lib.rs","line":4,"text":"fn example()","score":0.2,"rank":2}]}})
+        .to_string();
+        state.observe(&call("1", "search", "{}"), &first, 0);
+        let progress = state.progress_units;
+        state.observe(&call("2", "search", "{\"page\":2}"), &second, 1);
+        assert_eq!(state.progress_units, progress);
+    }
+
+    #[test]
+    fn compacted_prose_keeps_decision_and_location() {
+        let output = json!({"start_line": 20, "text":
+            "Ordinary introduction with some background.\nThe cache must be invalidated because revisions change.\n"});
+        let excerpts = compact_text_evidence(&output);
+        assert_eq!(excerpts[0]["line"], 21);
+        assert!(excerpts[0]["text"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("revisions"));
+    }
+
+    struct PendingModel;
+    impl PortableModelRound for PendingModel {
+        async fn chat(
+            &mut self,
+            _: &[ChatMessage],
+            _: &[ToolSpec],
+            _: ChatRequestOptions,
+        ) -> Result<(ChatResult, bool), ProviderError> {
+            std::future::pending().await
+        }
+    }
+
+    #[derive(Default)]
+    struct MetricsHost(std::cell::RefCell<std::collections::HashMap<&'static str, u64>>);
+    impl PortableToolHost for MetricsHost {
+        fn repeatable_read(&self, _: &str) -> bool {
+            false
+        }
+        async fn execute(&mut self, _: &NativeToolCall, _: u64) -> Result<String, &'static str> {
+            Err("unexpected")
+        }
+        fn diagnostic(&self, name: &'static str, value: u64) {
+            self.0.borrow_mut().insert(name, value);
+        }
+    }
+
+    #[tokio::test]
+    async fn deadline_reports_partial_metrics() {
+        let registry = ModuleRegistry::linked_portable().expect("modules");
+        let mut host = MetricsHost::default();
+        let result = run_with_timeout(
+            &mut PendingModel,
+            "test",
+            Vec::new(),
+            ChatRequestOptions::default(),
+            &[],
+            &registry,
+            &mut host,
+            TaskBudget::adaptive(),
+            &mut |_, _| {},
+            Some(Duration::from_millis(1)),
+        )
+        .await;
+        assert!(result.is_err());
+        assert_eq!(host.0.borrow().get("task_metric_model_requests"), Some(&1));
+        assert_eq!(host.0.borrow().get("task_metric_usage_reports"), Some(&0));
+    }
+
+    // Deterministic paired workload. The baseline retains every tool result;
+    // the coordinator receives the same requests and must deliver the same handoff.
+    struct LongScenario {
+        round: usize,
+        prompt_tool_bytes: usize,
+        baseline_tool_bytes: usize,
+        baseline_history: usize,
+    }
+
+    fn long_observation(index: usize) -> String {
+        json!({"ok":true,"output":{"items":[{"path":format!("src/{index}.rs"),
+            "text":"verified source evidence ".repeat(120)}]}})
+        .to_string()
+    }
+
+    #[derive(Default)]
+    struct LongHost {
+        reads: usize,
+        writes: usize,
+    }
+
+    impl PortableToolHost for LongHost {
+        fn repeatable_read(&self, name: &str) -> bool {
+            name == "read"
+        }
+        async fn execute(&mut self, call: &NativeToolCall, _: u64) -> Result<String, &'static str> {
+            if call.name == "read" {
+                self.reads += 1;
+                let args: Value = serde_json::from_str(&call.arguments).map_err(|_| "invalid")?;
+                Ok(long_observation(
+                    args["index"].as_u64().unwrap_or_default() as usize
+                ))
+            } else {
+                self.writes += 1;
+                Ok(json!({"ok":true,"output":"staged"}).to_string())
+            }
+        }
+        fn completion_after_tool(&self, call: &NativeToolCall) -> Option<String> {
+            (call.name == "finalize").then(|| "Prepared, not published".into())
+        }
+        fn diagnostic(&self, _: &'static str, _: u64) {}
+    }
+
+    impl PortableModelRound for LongScenario {
+        async fn chat(
+            &mut self,
+            messages: &[ChatMessage],
+            _: &[ToolSpec],
+            _: ChatRequestOptions,
+        ) -> Result<(ChatResult, bool), ProviderError> {
+            self.prompt_tool_bytes += messages
+                .iter()
+                .filter(|m| m.role == ChatRole::Tool)
+                .map(|m| m.content.len())
+                .sum::<usize>();
+            self.baseline_tool_bytes += self.baseline_history;
+            let name = if self.round < 40 {
+                "read"
+            } else if self.round == 40 {
+                "write"
+            } else {
+                "finalize"
+            };
+            let index = self.round / 2;
+            if name == "read" {
+                self.baseline_history += long_observation(index).len();
+            }
+            self.round += 1;
+            Ok((
+                ChatResult {
+                    tool_calls: vec![call(
+                        &self.round.to_string(),
+                        name,
+                        &json!({"index":index}).to_string(),
+                    )],
+                    ..Default::default()
+                },
+                true,
+            ))
+        }
+    }
+
+    #[tokio::test]
+    async fn long_cycle_preserves_delivery_with_less_repeated_tool_data() {
+        let registry = ModuleRegistry::linked_portable().expect("modules");
+        let specs: Vec<_> = ["read", "write", "finalize"]
+            .iter()
+            .map(|name| ToolSpec::function(*name, "test", json!({"type":"object"})))
+            .collect();
+        let mut model = LongScenario {
+            round: 0,
+            prompt_tool_bytes: 0,
+            baseline_tool_bytes: 0,
+            baseline_history: 0,
+        };
+        let mut host = LongHost::default();
+        let result = run(
+            &mut model,
+            "test",
+            Vec::new(),
+            ChatRequestOptions::default(),
+            &specs,
+            &registry,
+            &mut host,
+            TaskBudget::adaptive(),
+            &mut |_, _| {},
+        )
+        .await
+        .expect("handoff");
+        assert!(result.content.starts_with("Prepared, not published"));
+        assert_eq!(host.reads, 20);
+        assert_eq!(host.writes, 2);
+        assert_eq!(model.round, 42);
+        assert!(model.prompt_tool_bytes < model.baseline_tool_bytes);
+        eprintln!("paired fixture: model_requests={}, tool_calls={} vs 42, tool_prompt_bytes={} vs {}, result=prepared",
+            model.round, host.reads + host.writes, model.prompt_tool_bytes, model.baseline_tool_bytes);
     }
 
     #[test]

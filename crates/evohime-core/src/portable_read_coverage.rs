@@ -233,7 +233,6 @@ impl Coverage {
     }
 
     // A reference is sufficient when the requested text is still in the prompt.
-    #[cfg(test)]
     pub(super) fn reference(
         args: &str,
         messages: &[evohime_model_gateway::providers::ChatMessage],

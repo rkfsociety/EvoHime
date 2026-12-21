@@ -1907,6 +1907,9 @@ impl ToolAgent {
         cancellation: CancellationToken,
         execution_context: ConversationExecutionContext,
     ) -> Result<String, AgentRunError> {
+        let task_id = task_id.into();
+        let metrics_started = Instant::now();
+        let mut task_metrics = crate::portable_agent::EfficiencyMetrics::default();
         let benchmark_max_steps = execution_context.benchmark_max_steps;
         let hive_world = matches!(
             execution_context.preferred_route_hint.as_deref(),
@@ -2068,27 +2071,51 @@ impl ToolAgent {
             }
             scoped_agent
                 .run_once_inner(
-                    task_id,
+                    task_id.clone(),
                     prompt,
                     workspace_root,
                     events,
                     cancellation,
                     execution_context,
                     run_permission_session_id,
+                    &mut task_metrics,
+                    metrics_started,
                 )
                 .await
         } else {
             self.run_once_inner(
-                task_id,
+                task_id.clone(),
                 prompt,
                 workspace_root,
                 events,
                 cancellation,
                 execution_context,
                 run_permission_session_id,
+                &mut task_metrics,
+                metrics_started,
             )
             .await
         };
+        // Persist partial counters on every return, including cancellation and provider errors.
+        task_metrics.elapsed_ms = metrics_started
+            .elapsed()
+            .as_millis()
+            .min(u128::from(u64::MAX)) as u64;
+        if let Some(journal) = &self.journal {
+            let outcome = match &result {
+                Ok(_) => "returned",
+                Err(AgentRunError::Cancelled) => "cancelled",
+                Err(_) => "failed",
+            };
+            let payload = serde_json::json!({"outcome": outcome, "metrics": task_metrics});
+            let _ = journal
+                .record_audit(
+                    &task_id,
+                    "task.efficiency.final",
+                    payload.to_string().as_bytes(),
+                )
+                .await;
+        }
         if owns_permission_session {
             if let Some(session_id) = run_permission_session_id {
                 self.tools.permissions().clear_session(session_id).await;
@@ -2107,6 +2134,8 @@ impl ToolAgent {
         cancellation: CancellationToken,
         execution_context: ConversationExecutionContext,
         run_permission_session_id: Option<uuid::Uuid>,
+        task_metrics: &mut crate::portable_agent::EfficiencyMetrics,
+        metrics_started: Instant,
     ) -> Result<String, AgentRunError> {
         let ConversationExecutionContext {
             preferred_route_hint: preferred_route,
@@ -3525,9 +3554,9 @@ impl ToolAgent {
             recovery::LifetimeToolCallBudget::new(MAX_IDENTICAL_CALL_EXECUTIONS);
         // Plan 193.2: per-task read coverage — a re-read of an already
         // covered range at the same revision is a no-progress step.
-        let task_metrics_started = Instant::now();
-        let mut task_metrics = crate::portable_agent::EfficiencyMetrics::default();
         let mut read_coverage = recovery::ReadCoverage::new();
+        let mut progress_cost = recovery::ProgressCost::default();
+        let mut cost_guidance_sent = false;
         // Coverage can outlive a compacted message. Track the corresponding
         // tool ids so a pointer is offered only while its evidence is visible.
         let mut read_observation_ids = HashMap::<u64, Vec<String>>::new();
@@ -3658,6 +3687,15 @@ impl ToolAgent {
             // Non-file tools cool down for a bounded number of model turns.
             // File mutations remain unavailable until a successful read.
             advance_tool_recovery_cooldowns(&mut escalation_remaining, &failed_file_paths);
+            if progress_cost.pressured() && !cost_guidance_sent {
+                cost_guidance_sent = true;
+                messages.push(ChatMessage::text(ChatRole::User,
+                    "Повторное исследование расходует контекст без новых данных. Используй уже полученные факты для следующего шага. Если данных недостаточно, назови конкретный недостающий факт и проверь его адресно."));
+                write_model_trace(
+                    "task.research_cost_pressure",
+                    serde_json::json!({"task_id": task_id}),
+                );
+            }
             let iteration = next_iteration;
             next_iteration = next_iteration.saturating_add(1);
             if !unbounded_steps
@@ -4128,6 +4166,7 @@ impl ToolAgent {
                 .await;
             let selected_route = provenance_result.result.selected_route.clone();
             let result = provenance_result.result.result;
+            progress_cost.request(result.usage.as_ref().map(|usage| usage.prompt_tokens));
             if let Some(usage) = result.usage.as_ref() {
                 task_metrics.usage(*usage);
                 // Фактический usage провайдера обновляет диагностику оценки и
@@ -4979,7 +5018,7 @@ impl ToolAgent {
                         .is_some_and(|remaining| !remaining.is_empty());
                 let terminal_status =
                     task_delivery_terminal_status(final_iteration, unmet_delivery, review_gap);
-                task_metrics.elapsed_ms = task_metrics_started
+                task_metrics.elapsed_ms = metrics_started
                     .elapsed()
                     .as_millis()
                     .min(u128::from(u64::MAX)) as u64;
@@ -4992,7 +5031,7 @@ impl ToolAgent {
                         .record_audit(
                             &task_id,
                             "task.efficiency",
-                            serde_json::to_string(&task_metrics)
+                            serde_json::to_string(task_metrics)
                                 .unwrap_or_default()
                                 .as_bytes(),
                         )
@@ -6934,8 +6973,23 @@ impl ToolAgent {
                         bounded_tool_output(&guarded_output, 512)
                     ));
                 }
+                if outcome.ok
+                    && recovery::is_observation_tool(&call.name)
+                    && outcome
+                        .structured
+                        .get("reused")
+                        .and_then(serde_json::Value::as_bool)
+                        != Some(true)
+                    && outcome.structured.get("error_code").is_none()
+                    && progress_cost.observe_read(&call.name, &guarded_output)
+                {
+                    cost_guidance_sent = false;
+                }
                 let committed = outcome.ok && call.name == DELIVERY_COMMIT_TOOL;
                 if mutated || committed {
+                    progress_cost.invalidate_reads();
+                    progress_cost.progress();
+                    cost_guidance_sent = false;
                     // Re-reading the same path is how a model verifies its own
                     // edit. Drop earlier read-only signatures so the duplicate
                     // guard does not swallow that read.
