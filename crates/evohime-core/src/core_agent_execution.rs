@@ -669,6 +669,22 @@ fn hive_queen_direct_tool_excluded(
         || (pulse_queen && tool_name == "goal_create")
 }
 
+// A rejected shell push can only be redirected to an already authorized
+// dedicated tool. All normal gates still apply to the subsequent call.
+fn can_redirect_git_push(
+    dedicated_tool_available: bool,
+    project_blocked: bool,
+    publication_blocked: bool,
+    manual_blocked: bool,
+    premature: bool,
+) -> bool {
+    dedicated_tool_available
+        && !project_blocked
+        && !publication_blocked
+        && !manual_blocked
+        && !premature
+}
+
 fn policy_denial_should_stop_task(policy_denied: bool, push_order_blocked: bool) -> bool {
     policy_denied && !push_order_blocked
 }
@@ -2918,7 +2934,7 @@ impl ToolAgent {
                 "task.delivery_requirements_degraded",
                 serde_json::json!({
                     "task_id": task_id,
-                    "dropped": dropped_requirements,
+                    "dropped": &dropped_requirements,
                     "available_count": tool_names.len(),
                     "mutation_authorized": mutation_authorized
                 }),
@@ -4503,6 +4519,18 @@ impl ToolAgent {
                     verification_done,
                     commit_done,
                 );
+                if !is_hive_queen {
+                    for requirement in &dropped_requirements {
+                        match *requirement {
+                            "mutation" => missing.push("внести изменение (инструмент недоступен)"),
+                            "verification" => {
+                                missing.push("проверить результат (инструмент недоступен)")
+                            }
+                            "commit" => missing.push("создать commit (инструмент недоступен)"),
+                            _ => {}
+                        }
+                    }
+                }
                 if push_pending {
                     missing.push("подтвердить запрошенный push последнего коммита");
                 }
@@ -5565,6 +5593,14 @@ impl ToolAgent {
                     && !explicit_user_push_request;
                 let untyped_git_push_blocked = git_push_attempt
                     && !matches!(call.name.as_str(), "git_push" | "eva_workspace_git_push");
+                let redirect_git_push = untyped_git_push_blocked
+                    && can_redirect_git_push(
+                        tool_names.iter().any(|name| name == "git_push"),
+                        project_push_blocked,
+                        publication_blocked,
+                        manual_push_blocked,
+                        premature_auto_push,
+                    );
                 // Plan 193.2: the dispatch chain below hands the arguments over
                 // to individual tools, so the gate target is resolved once here.
                 let file_gate_path = file_gate_target(&call.name, &input).map(|(path, _)| path);
@@ -5594,6 +5630,17 @@ impl ToolAgent {
                         ));
                 let read_cache_input = (call.name == TOOL_READ).then(|| input.clone());
                 let ci_query_input = (call.name == TOOL_BASH).then(|| input.to_string());
+                if redirect_git_push {
+                    write_model_trace(
+                        "tool.redirect_required",
+                        serde_json::json!({
+                            "task_id": task_id,
+                            "tool": call.name,
+                            "suggested_tool": "git_push",
+                            "reason": "dedicated_tool_required"
+                        }),
+                    );
+                }
                 let outcome = if desktop_blocked {
                     recovery::ToolOutcome::from_error(evohime_tool_runtime::ToolError::Execution(
                         "desktop_requires_direct_named_window_task_or_fresh_turn".into(),
@@ -5626,6 +5673,13 @@ impl ToolAgent {
                         output: "Git push is prohibited by the user or workspace instructions"
                             .into(),
                         structured: serde_json::json!({"error_code":"project_push_denied"}),
+                    }
+                } else if redirect_git_push {
+                    recovery::ToolOutcome {
+                        ok: false,
+                        kind: Some(recovery::ToolFailureKind::InvalidInput),
+                        output: "Shell push was not executed. Use the authorized git_push tool with the requested remote and branch; its permission and publication checks still apply.".into(),
+                        structured: serde_json::json!({"error_code": "use_git_push"}),
                     }
                 } else if untyped_git_push_blocked {
                     recovery::ToolOutcome {
@@ -6953,6 +7007,9 @@ impl ToolAgent {
                                 "file_move" | "file_copy" | "file_delete"
                             )));
                 mutation_done |= mutated;
+                if mutated {
+                    commit_done = false;
+                }
                 if hive_world
                     && outcome.ok
                     && (mutated || matches!(call.name.as_str(), "git_commit" | "git_push"))
@@ -6976,7 +7033,13 @@ impl ToolAgent {
                 {
                     cost_guidance_sent = false;
                 }
-                let committed = outcome.ok && call.name == DELIVERY_COMMIT_TOOL;
+                let committed = outcome.ok
+                    && call.name == DELIVERY_COMMIT_TOOL
+                    && outcome
+                        .structured
+                        .get("status")
+                        .and_then(serde_json::Value::as_str)
+                        != Some("nothing_to_commit");
                 if mutated || committed {
                     progress_cost.invalidate_reads();
                     progress_cost.progress();
@@ -7255,7 +7318,7 @@ impl ToolAgent {
                         }
                     }
                 }
-                let lightweight_verification_passed = diff_check_passed || commit_done;
+                let lightweight_verification_passed = diff_check_passed;
                 verification_done = (!delivery_requirements.verification
                     || verification_test_passed
                     || (!delivery_requirements.verification_command
@@ -7457,7 +7520,9 @@ impl ToolAgent {
                         retry_examples
                             .push("grep={\"query\":\"нужный текст\",\"path\":\".\"}".into());
                     }
-                    let retry_hint = if push_order_blocked && recovery_phase.is_some() {
+                    let retry_hint = if redirect_git_push {
+                        "Вызови git_push с исходными remote и branch. Не повторяй shell push. Проверь результат публикации.".to_owned()
+                    } else if push_order_blocked && recovery_phase.is_some() {
                         recovery_phase
                             .map(hive_recovery_guidance)
                             .unwrap_or_default()
@@ -7776,9 +7841,9 @@ mod tests {
         active_goal_id_from_prompt, adaptive_catalog_query, append_incomplete_delivery_notice,
         append_incomplete_goal_notice, append_tool_evidence_reference,
         apply_read_only_subagent_modes, apply_session_permission_mode,
-        bounded_delivery_review_gaps, bounded_tool_output, check_cross_project_path_isolation,
-        configured_hive_git_push_target, counts_toward_consecutive_failure_stop,
-        delivery_review_contract, delivery_review_messages,
+        bounded_delivery_review_gaps, bounded_tool_output, can_redirect_git_push,
+        check_cross_project_path_isolation, configured_hive_git_push_target,
+        counts_toward_consecutive_failure_stop, delivery_review_contract, delivery_review_messages,
         exempt_from_repeated_failure_escalation, file_gate_target, goal_criteria_review_messages,
         grant_hive_auto_push_continuation, hive_auto_push_due,
         hive_auto_push_due_after_delivery_review, hive_project_read_allowed,
@@ -7800,6 +7865,16 @@ mod tests {
     };
     use evohime_tool_runtime::{ToolContext, ToolPreflightDecision, ToolRegistry};
     use std::sync::Arc;
+
+    #[test]
+    fn git_push_redirect_requires_every_policy_gate() {
+        assert!(can_redirect_git_push(true, false, false, false, false));
+        assert!(!can_redirect_git_push(false, false, false, false, false));
+        assert!(!can_redirect_git_push(true, true, false, false, false));
+        assert!(!can_redirect_git_push(true, false, true, false, false));
+        assert!(!can_redirect_git_push(true, false, false, true, false));
+        assert!(!can_redirect_git_push(true, false, false, false, true));
+    }
 
     #[test]
     fn grep_aliases_preserve_options_and_never_override_conflicts() {

@@ -410,7 +410,7 @@ pub fn builtin_input_schema(tool_id: &str) -> Value {
         // build a call the executor then rejected.
         "git_status" | "git_list_changed_files" => object(serde_json::json!({}), &[]),
         "git_diff" => object(
-            serde_json::json!({"path":string("Optional workspace path to limit the diff")}),
+            serde_json::json!({"path":string("Optional workspace path to limit the diff"), "staged":{"type":"boolean","description":"Show index changes instead of working-tree changes"}}),
             &[],
         ),
         "git_log" => object(

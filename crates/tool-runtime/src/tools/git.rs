@@ -20,7 +20,7 @@ pub const STATUS_TIMEOUT: Duration = Duration::from_secs(10);
 pub const DIFF_NAME: &str = "git_diff";
 /// User-facing description of the repository diff tool.
 pub const DIFF_DESCRIPTION: &str =
-    "Show uncommitted changes in the working tree or index. For a specific commit use git_show.";
+    "Show the working-tree patch. Set staged=true for the index; use git_show for a commit.";
 /// Permission required to inspect repository diffs.
 pub const DIFF_PERMISSIONS: &[Permission] = &[Permission::GitRead];
 /// Maximum runtime for a repository diff read.
@@ -60,7 +60,7 @@ pub const FETCH_TIMEOUT: Duration = Duration::from_secs(60);
 /// Stable registry identifier for publishing commits to a remote.
 pub const PUSH_NAME: &str = "git_push";
 /// User-facing description of the push tool.
-pub const PUSH_DESCRIPTION: &str = "Push commits to the configured remote";
+pub const PUSH_DESCRIPTION: &str = "Publish commits to a configured remote and branch. Use this tool for authorized pushes; shell push is blocked.";
 /// Permission required to publish repository changes.
 pub const PUSH_PERMISSIONS: &[Permission] = &[Permission::GitWrite];
 /// Maximum runtime for a repository push.
@@ -107,6 +107,8 @@ const MAX_GIT_OUTPUT_BYTES: usize = 256 * 1024;
 #[serde(deny_unknown_fields)]
 struct DiffInput {
     path: Option<String>,
+    #[serde(default)]
+    staged: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -164,6 +166,9 @@ pub async fn status(ctx: &ToolContext, input: Value) -> Result<ToolResult, ToolE
 pub async fn diff(ctx: &ToolContext, input: Value) -> Result<ToolResult, ToolError> {
     let input = parse_optional_input::<DiffInput>(&input, DIFF_NAME)?;
     let mut args = vec!["diff", "--no-ext-diff", "--unified=3"];
+    if input.staged {
+        args.push("--cached");
+    }
     if let Some(path) = input.path.as_deref() {
         if std::path::Path::new(path).is_absolute() {
             return Err(ToolError::InvalidInput {
@@ -995,6 +1000,19 @@ mod tests {
         .expect("diff succeeds");
 
         assert!(result.output.contains("world"));
+    }
+
+    #[tokio::test]
+    async fn diff_staged_returns_index_patch_not_worktree_patch() {
+        let (_dir, ctx, _) = init_repo();
+        std_fs::write(ctx.workspace_root.join("notes.txt"), "staged text\n").expect("write");
+        run(ctx.workspace_root.as_path(), &["git", "add", "notes.txt"]);
+        std_fs::write(ctx.workspace_root.join("notes.txt"), "worktree text\n").expect("write");
+        let result = diff(&ctx, json!({"path": "notes.txt", "staged": true}))
+            .await
+            .expect("staged diff");
+        assert!(result.output.contains("+staged text"));
+        assert!(!result.output.contains("worktree text"));
     }
 
     #[tokio::test]
