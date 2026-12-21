@@ -229,9 +229,10 @@ function dispatch(
       const content = asTraceContent(asRecord(payload)['content'])
       if (content === null) return failure('invalid-payload', 'Трейс пуст, слишком большой или содержит небезопасные данные.')
       const window = BrowserWindow.getFocusedWindow()
+      const jsonl = asRecord(payload)['kind'] === 'jsonl'
       const saveOptions: Electron.SaveDialogOptions = {
-        defaultPath: asRecord(payload)['kind'] === 'repair' ? 'evohime-repair-errors.md' : 'evohime-trace.md',
-        filters: [{ name: 'Markdown', extensions: ['md'] }]
+        defaultPath: jsonl ? 'evohime-trace.jsonl' : asRecord(payload)['kind'] === 'repair' ? 'evohime-repair-errors.md' : 'evohime-trace.md',
+        filters: jsonl ? [{ name: 'JSONL', extensions: ['jsonl'] }] : [{ name: 'Markdown', extensions: ['md'] }]
       }
       const save = window ? dialog.showSaveDialog(window, saveOptions) : dialog.showSaveDialog(saveOptions)
       return save.then(async (selected) => {
@@ -241,7 +242,7 @@ function dispatch(
           const version = options.diagnosticCoreVersion?.()
           const coreVersion = typeof version === 'string' && /^\d{1,8}\.\d{1,8}\.\d{1,8}$/.test(version) ? version : 'unknown'
           const metadata = `Device ID: ${deviceId}\nCore version (at export): ${coreVersion}\n\n`
-          await writeFile(selected.filePath, metadata + content, 'utf8')
+          await writeFile(selected.filePath, jsonl ? content : metadata + content, 'utf8')
           return { ok: true, value: { cancelled: false, path: selected.filePath } }
         } catch {
           return failure('protocol-error', 'Не удалось сохранить Markdown-файл трейса.')

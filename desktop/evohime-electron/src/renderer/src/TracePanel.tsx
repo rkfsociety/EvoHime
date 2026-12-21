@@ -120,6 +120,15 @@ export function TracePanel({ chatId, chatRevision = 0, events, shellDiagnostics 
     setSaveStatus(outcome.value.cancelled ? null : 'Трейс сохранён в Markdown-файл.')
   }
 
+  const saveJsonl = async () => {
+    if (!api) return
+    const outcome = await api.invoke('trace.export', {
+      kind: 'jsonl',
+      content: formatTraceJsonl(chatId, traceEvents, conversationEvents)
+    })
+    setSaveStatus(outcome.ok ? outcome.value.cancelled ? null : 'Трейс сохранён в JSONL-файл.' : outcome.message)
+  }
+
   return (
     <aside className="trace-panel" aria-label={translate("Трейс текущего чата")} aria-live="polite">
         <header className="trace-panel__header">
@@ -129,6 +138,7 @@ export function TracePanel({ chatId, chatRevision = 0, events, shellDiagnostics 
           </div>
           <div className="trace-panel__actions">
             <button type="button" onClick={() => void save()}>{translate("Сохранить .md")}</button>
+            <button type="button" onClick={() => void saveJsonl()}>{translate("Сохранить .jsonl")}</button>
             <button type="button" className="trace-panel__close" aria-label={translate("Закрыть трейс")} onClick={onClose}><UiIcon name="x" size={18} /></button>
           </div>
         </header>
@@ -165,6 +175,32 @@ export function TracePanel({ chatId, chatRevision = 0, events, shellDiagnostics 
         </div>
     </aside>
   )
+}
+
+/** Export the existing Core projections with a versioned header and redaction. */
+export function formatTraceJsonl(chatId: string | null, events: readonly CoreEvent[], conversation: readonly ConversationEventProjection[]): string {
+  const taskStates: Record<string, string> = {}
+  for (const event of conversation) {
+    if (!event.taskId) continue
+    if (event.kind === 'user_message_accepted') taskStates[event.taskId] = 'accepted'
+    if (event.kind === 'assistant_message_finalized') taskStates[event.taskId] = 'completed'
+    if (event.kind === 'assistant_message_failed') taskStates[event.taskId] = 'failed'
+  }
+  const lines: unknown[] = [{
+    schema: 1, kind: 'export_summary', chatId,
+    taskStates,
+    conversationEvents: conversation.length, runtimeEvents: events.length
+  }]
+  for (const event of conversation) {
+    lines.push({ schema: 1, source: 'conversation', ...event, payload: redactTraceValue(event.payload) })
+  }
+  for (const event of events) {
+    let payload: unknown = event.payload
+    try { payload = JSON.parse(event.payload) } catch { /* redact plain text below */ }
+    lines.push({ schema: 1, source: 'runtime', sequence: event.sequenceId, taskId: event.taskId,
+      kind: event.eventType, payload: redactTraceValue(payload) })
+  }
+  return lines.map(line => JSON.stringify(line)).join('\n') + '\n'
 }
 
 function TraceEventItem({ event }: { readonly event: CoreEvent }): React.JSX.Element {

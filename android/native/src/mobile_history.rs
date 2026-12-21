@@ -406,6 +406,11 @@ fn rows_with_missing_activity(root:&Path,chat:&str,all:bool,project_missing:bool
             let can_recover=!answered&&latest_user==Some(turn.as_str())&&!outcomes.contains_key(turn)&&retryable;
             // Admission may commit the prompt just before a crash, before the first activity event.
             let mut projected=activities.remove(turn);
+            let active=!answered && crate::mobile_trace::is_active(chat,turn);
+            if active {
+                let activity=projected.get_or_insert_with(||json!({}));
+                activity["state"]=json!("running");
+            }
             if project_missing&&projected.is_none()&&can_recover{
                 projected=Some(json!({"state":"interrupted","seconds":0,"calls":0,"steps":[]}));
             }
@@ -432,7 +437,7 @@ fn rows_with_missing_activity(root:&Path,chat:&str,all:bool,project_missing:bool
                         _=>{},
                     }
                 }
-                if can_recover&&matches!(activity["state"].as_str(),Some("interrupted"|"failed")){activity["recover_prompt"]=json!(content);}
+                if !active&&can_recover&&matches!(activity["state"].as_str(),Some("interrupted"|"failed")){activity["recover_prompt"]=json!(content);}
                 result.push(json!({"role":"activity","data":activity,"turn":turn}));
             }
         }

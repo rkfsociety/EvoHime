@@ -1853,6 +1853,8 @@ impl ToolAgent {
                 },
                 effective_route_pin,
             );
+            let request_started_ms = task_memory::now_millis() as i64;
+            let request_started = tokio::time::Instant::now();
             let result: Result<evohime_model_gateway::PolicyChatResult, ProviderError> =
                 match await_with_optional_timeout(
                     model_timeout_duration(config.model_timeout_secs),
@@ -1867,6 +1869,20 @@ impl ToolAgent {
                         config.model_timeout_secs
                     ))),
                 };
+            write_model_trace(
+                "model.request.finished",
+                serde_json::json!({
+                    "task_id": task_id,
+                    "request_id": request_id,
+                    "requested_model": selected_model,
+                    "selected_route": result.as_ref().ok().map(|r| &r.selected_route),
+                    "reasoning_effort": reasoning_effort,
+                    "duration_ms": request_started.elapsed().as_millis().min(u128::from(u64::MAX)) as u64,
+                    "usage": result.as_ref().ok().and_then(|r| r.result.usage),
+                    "error_code": result.as_ref().err().map(provider_error_code),
+                    "ttft_ms": null
+                }),
+            );
             if let Some(slot) = model_slot.as_mut() {
                 // Only an explicitly pinned, successfully resolved non-LiteRouter
                 // route uses start spacing. Unknown/fallback routes stay
@@ -1918,7 +1934,7 @@ impl ToolAgent {
                                 output: None,
                                 output_hash: None,
                                 finish_reason: Some(provider_error_code(&error).into()),
-                                started_at: task_memory::now_millis() as i64,
+                                started_at: request_started_ms,
                                 completed_at: Some(task_memory::now_millis() as i64),
                             };
                         let _ = journal
@@ -2003,8 +2019,8 @@ impl ToolAgent {
                                 status: "complete".into(),
                                 output: Some(result.result.content.clone()),
                                 output_hash: None,
-                                finish_reason: Some("stop".into()),
-                                started_at: task_memory::now_millis() as i64,
+                                finish_reason: None,
+                                started_at: request_started_ms,
                                 completed_at: Some(task_memory::now_millis() as i64),
                             };
                         journal

@@ -5,9 +5,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { CommandOutcome, ConversationEventProjection, CoreEvent, EvoHimeApiV1, RendererCommand } from '../src/shared/api'
 import { disabledUpdateStatus, type UpdateStatus } from '../src/shared/update'
-import { formatConversationTranscript, formatTrace, TracePanel } from '../src/renderer/src/TracePanel'
+import { formatConversationTranscript, formatTrace, formatTraceJsonl, TracePanel } from '../src/renderer/src/TracePanel'
 
 let taskIds = ['task-1']
+
+it('exports a versioned JSONL header and redacts credential fields', () => {
+  const events = [conversationEvent(1, 'user_message_accepted', { password: 'private-value' })]
+  const lines = formatTraceJsonl('chat-1', [], events).trim().split('\n').map(line => JSON.parse(line) as Record<string, unknown>)
+  expect(lines[0]).toMatchObject({ schema: 1, kind: 'export_summary', taskStates: { 'task-1': 'accepted' } })
+  expect(JSON.stringify(lines)).not.toContain('private-value')
+})
 
 function conversationEvent(
   sequence: number,

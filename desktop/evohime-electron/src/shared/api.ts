@@ -1958,7 +1958,7 @@ export interface CommandPayloads {
   'shell.requestResync': Record<string, never>
   'shell.exportDiagnostics': Record<string, never>
   'shell.submitDiagnostics': Record<string, never>
-  'trace.export': { content: string; kind?: 'repair' }
+  'trace.export': { content: string; kind?: 'repair' | 'jsonl' }
   'shell.pickHiveProjectFolder': Record<string, never>
   'workspace.list': Record<string, never>
   'workspace.pick': Record<string, never>

@@ -3,8 +3,14 @@ use serde_json::{json,Value};
 use std::sync::Mutex;
 use tokio::sync::oneshot;
 
-struct Active { chat:String, turn:String, signal:oneshot::Sender<()> }
+struct Active { chat:String, turn:String, signal:Option<oneshot::Sender<()>> }
 static ACTIVE:Mutex<Option<Active>>=Mutex::new(None);
+
+pub(super) fn is_active(chat: &str, turn: &str) -> bool {
+    ACTIVE.lock().is_ok_and(|slot| {
+        slot.as_ref().is_some_and(|active| active.chat == chat && active.turn == turn)
+    })
+}
 
 // CHAT_LOCK serializes registrations. The UI never waits on CHAT_LOCK.
 pub(super) struct Registration;
@@ -14,12 +20,12 @@ impl Drop for Registration {
 pub(super) fn register(chat:&str,turn:&str)->Result<(Registration,oneshot::Receiver<()>),String>{
     let (signal,rx)=oneshot::channel();
     let mut slot=ACTIVE.lock().map_err(|_|"Cancellation unavailable")?;
-    *slot=Some(Active{chat:chat.into(),turn:turn.into(),signal});
+    *slot=Some(Active{chat:chat.into(),turn:turn.into(),signal:Some(signal)});
     Ok((Registration,rx))
 }
 fn stop(slot:&mut Option<Active>,chat:&str,turn:&str)->bool{
     if !slot.as_ref().is_some_and(|a|a.chat==chat&&a.turn==turn){return false;}
-    slot.take().is_some_and(|a|a.signal.send(()).is_ok())
+    slot.as_mut().and_then(|a|a.signal.take()).is_some_and(|signal|signal.send(()).is_ok())
 }
 #[no_mangle]
 pub extern "system" fn Java_com_evohime_android_NativeBridge_stopTurn(
@@ -51,7 +57,7 @@ mod tests{
     #[test]
     fn stop_is_scoped_and_consumed_once(){
         let (signal,mut rx)=oneshot::channel();
-        let mut slot=Some(Active{chat:"a".into(),turn:"1".into(),signal});
+        let mut slot=Some(Active{chat:"a".into(),turn:"1".into(),signal:Some(signal)});
         assert!(!stop(&mut slot,"b","1"));
         assert!(!stop(&mut slot,"a","2"));
         assert!(stop(&mut slot,"a","1"));

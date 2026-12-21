@@ -518,6 +518,21 @@ mod tests {
         });
     }
     #[test]
+    fn export_distinguishes_active_turn_from_interrupted_turn() {
+        let rows=vec![
+            serde_json::json!({"role":"activity","turn":"a","data":{"state":"running"}}),
+            serde_json::json!({"role":"activity","turn":"b","data":{"state":"interrupted"}}),
+        ];
+        let markdown=export_metrics(&rows,"chat",false).unwrap();
+        assert!(markdown.starts_with("# Диагностическая сводка"));
+        assert!(markdown.contains("running: 1"));
+        assert!(markdown.contains("interrupted: 1"));
+        let jsonl=export_metrics(&rows,"chat",true).unwrap();
+        let header:serde_json::Value=serde_json::from_str(jsonl.lines().next().unwrap()).unwrap();
+        assert_eq!(header["task_states"]["running"],1);
+        assert_eq!(header["task_states"]["interrupted"],1);
+    }
+    #[test]
     fn exports_live_steps_and_turn_error_without_final_answer(){
         let root=tempfile::tempdir().unwrap();let chat="android-eva-chat";let turn="live";
         let journal=EventJournal::open(root.path().join("evohime.db")).unwrap();
@@ -838,7 +853,7 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_history(
 
 fn export_activity(data:&serde_json::Value)->String{
     let state=match data["state"].as_str().unwrap_or(""){
-        "completed"=>"Завершено","interrupted"=>"Нет сохранённого завершения (в работе или прервано)",
+        "completed"=>"Завершено","running"=>"Выполняется","blocked"=>"Ожидание продолжения","interrupted"=>"Аварийно прервано или завершение не сохранено",
         "failed"=>"Ошибка выполнения","partial"=>"Неполный результат","prepared"=>"Изменения подготовлены","cancelled"=>"Отменено",_=>"Неизвестно",
     };
     let mut out=format!("Статус: {state} · {} с · вызовов: {}\n{}",data["seconds"].as_u64().unwrap_or_default(),data["calls"].as_u64().unwrap_or_default(),mobile_usage::summary(&data["usage"]));
@@ -900,6 +915,21 @@ fn render_chat(rows:&[serde_json::Value])->Result<String,String>{
 fn export_metrics(rows:&[serde_json::Value],chat:&str,jsonl:bool)->Result<String,String>{
     use serde_json::json;
     let mut output=String::new();
+    let mut states=std::collections::BTreeMap::<String,usize>::new();
+    for row in rows.iter().filter(|row|row["role"]=="activity"){
+        let state=row["data"]["state"].as_str().unwrap_or("unknown");
+        *states.entry(state.to_owned()).or_default()+=1;
+    }
+    if jsonl{
+        output.push_str(&json!({"schema":1,"chat":chat,"kind":"export_summary","task_states":states}).to_string());
+        output.push('\n');
+    }else{
+        output.push_str("# Диагностическая сводка\n\n");
+        for (state,count) in &states{
+            output.push_str(&format!("- {state}: {count}\n"));
+        }
+        output.push('\n');
+    }
     for row in rows{
         if row["role"]!="activity"{continue;}
         let mut data=row["data"].clone();

@@ -93,15 +93,20 @@ pub fn scheduler_probe() -> crate::doctor::SchedulerProbe {
     }
 }
 
-/// Redacts every string leaf in a JSON value (recursively), regardless of
-/// key name. Object keys and array shape are preserved.
+/// Redacts string leaves and removes values of credential fields recursively.
 fn redact_value(value: Value) -> Value {
     match value {
         Value::String(text) => Value::String(redact_text(&text)),
         Value::Array(items) => Value::Array(items.into_iter().map(redact_value).collect()),
         Value::Object(map) => Value::Object(
             map.into_iter()
-                .map(|(key, value)| (key, redact_value(value)))
+                .map(|(key, value)| {
+                    let normalized: String = key.chars().filter(|c| c.is_ascii_alphanumeric()).flat_map(char::to_lowercase).collect();
+                    let sensitive = matches!(normalized.as_str(),
+                        "authorization" | "proxyauthorization" | "apikey" | "xapikey" | "password" |
+                        "accesstoken" | "refreshtoken" | "clientsecret" | "cookie" | "setcookie");
+                    (key, if sensitive { Value::String("[REDACTED]".into()) } else { redact_value(value) })
+                })
                 .collect(),
         ),
         other => other,
@@ -279,6 +284,18 @@ pub fn export_logs(destination: &Path) -> Result<ExportSummary, ExportError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nested_credentials_are_removed_from_export() {
+        let value = redact_value(json!({
+            "headers": {"Authorization": "Basic private", "X-Api-Key": "private"},
+            "items": [{"password": "private", "tokens": 42}]
+        }));
+        assert_eq!(value["headers"]["Authorization"], "[REDACTED]");
+        assert_eq!(value["headers"]["X-Api-Key"], "[REDACTED]");
+        assert_eq!(value["items"][0]["password"], "[REDACTED]");
+        assert_eq!(value["items"][0]["tokens"], 42);
+    }
     use std::sync::Mutex;
 
     // `EVOHIME_DATA_DIR` is process-global; serialize tests that set it so

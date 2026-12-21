@@ -233,15 +233,18 @@ fn is_sensitive_name(name: &str) -> bool {
 /// with other bounded contracts (e.g. `feedback_store`) that need the same
 /// redaction behavior at the domain layer.
 pub fn redact_text(input: &str) -> String {
+    let mut credential_next = false;
     input
         .split_inclusive(char::is_whitespace)
         .map(|token| {
             let trimmed = token.trim_end_matches(char::is_whitespace);
             let suffix = &token[trimmed.len()..];
             let lower = trimmed.to_ascii_lowercase();
+            let redact_credential = credential_next;
+            credential_next = lower == "bearer";
             let email =
                 trimmed.contains('@') && trimmed.split('@').next().is_some_and(|p| !p.is_empty());
-            let secret = lower.starts_with("bearer ")
+            let secret = redact_credential || lower.starts_with("bearer ")
                 || lower.starts_with("sk-")
                 || lower.starts_with("ghp_")
                 || lower.starts_with("github_pat_")
@@ -259,6 +262,11 @@ pub fn redact_text(input: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bearer_credentials_are_redacted_even_without_known_prefixes() {
+        assert_eq!(redact_text("Authorization: Bearer opaque-token"), "Authorization: Bearer [REDACTED]");
+    }
 
     fn context() -> ContextOrder {
         ContextOrder::capture([
