@@ -71,7 +71,7 @@ export function projectExecution(events: readonly CoreEvent[]): ExecutionDetails
       state = event.eventType === 'task.completed' ? 'completed' : event.eventType === 'task.failed' ? 'failed' : 'stopped'
       ended = time
       const label = state === 'completed' ? 'Задача завершена' : state === 'failed' ? 'Ошибка задачи' : 'Задача остановлена'
-      steps.push({ id: event.sequenceId, label, detail: stringField(data, 'error_code') || stringField(data, 'final_message'), started: time, ended: time })
+      steps.push({ id: event.sequenceId, label, detail: state === 'failed' ? stringField(data, 'error_code') : '', started: time, ended: time })
     }
   }
   return { state, started, ended, steps }
