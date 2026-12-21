@@ -83,3 +83,63 @@ impl SchedulerContract {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{SchedulerContract, SchedulerStatus, MAX_SCHEDULER_ID_BYTES, SCHEMA_VERSION};
+
+    fn valid_contract() -> SchedulerContract {
+        SchedulerContract {
+            schema_version: SCHEMA_VERSION,
+            scheduler_id: "local-default".into(),
+            revision: 1,
+            priority: 10,
+            status: SchedulerStatus::Active,
+            contract_hash: "sha256:contract".into(),
+        }
+    }
+
+    #[test]
+    fn rejects_unsupported_schema_and_invalid_identity_fields() {
+        let mut contract = valid_contract();
+        contract.schema_version += 1;
+        assert_eq!(contract.validate(), Err("unsupported_schema_version"));
+
+        let mut contract = valid_contract();
+        contract.scheduler_id.clear();
+        assert_eq!(contract.validate(), Err("invalid_scheduler_id"));
+
+        let mut contract = valid_contract();
+        contract.scheduler_id = "x".repeat(MAX_SCHEDULER_ID_BYTES + 1);
+        assert_eq!(contract.validate(), Err("invalid_scheduler_id"));
+    }
+
+    #[test]
+    fn rejects_zero_revision_and_missing_hash() {
+        let mut contract = valid_contract();
+        contract.revision = 0;
+        assert_eq!(contract.validate(), Err("invalid_revision_or_hash"));
+
+        let mut contract = valid_contract();
+        contract.contract_hash.clear();
+        assert_eq!(contract.validate(), Err("invalid_revision_or_hash"));
+    }
+
+    #[test]
+    fn adapter_gate_is_fail_closed_without_overwriting_desired_status() {
+        let mut contract = valid_contract();
+        assert_eq!(contract.admission_status(false), SchedulerStatus::Unavailable);
+        assert_eq!(contract.status, SchedulerStatus::Active);
+        assert_eq!(contract.admission_status(true), SchedulerStatus::Active);
+
+        contract.status = SchedulerStatus::Draft;
+        assert_eq!(contract.admission_status(true), SchedulerStatus::Draft);
+    }
+
+    #[test]
+    fn serialized_status_uses_stable_snake_case_values() {
+        let encoded = serde_json::to_string(&SchedulerStatus::Unavailable).unwrap();
+        assert_eq!(encoded, "\"unavailable\"");
+        assert_eq!(serde_json::from_str::<SchedulerStatus>(&encoded).unwrap(), SchedulerStatus::Unavailable);
+    }
+}
