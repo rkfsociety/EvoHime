@@ -1175,7 +1175,7 @@ export function TaskTimeline({
   )
 
   const connected = CONNECTED_STATES.includes(connection)
-  const canStart = connected && !busy && !stagingAttachments && (prompt.trim().length > 0 || attachments.length > 0 && !goalMode)
+  const canStart = connected && !running && !busy && !stagingAttachments && (prompt.trim().length > 0 || attachments.length > 0 && !goalMode)
   // Запрос разрешения может прийти раньше любой другой записи ленты.
   const empty =
     entries.length === 0 && sentPrompt === null && visibleApproval === null && conversation.length === 0
@@ -1306,7 +1306,7 @@ export function TaskTimeline({
                   selectFiles(files)
                 }}
                 onKeyDown={(event) => {
-                  if (event.key === 'Enter' && !event.shiftKey) {
+                  if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
                     event.preventDefault()
                     if (canStart) void start()
                   }
@@ -1339,23 +1339,31 @@ export function TaskTimeline({
               >
                 <ComposerIcon name="globe" />
               </button>
+              {running ? (
+                <button
+                  type="button"
+                  className="composer__stop"
+                  aria-label={translate("Остановить задачу")}
+                  title={translate("Остановить задачу")}
+                  disabled={stopRequested || !connected}
+                  onClick={() => void stop()}
+                >
+                  <UiIcon name="stop" size={15} />
+                  <span>{stopRequested ? translate("Остановка задачи") : translate("Остановить")}</span>
+                </button>
+              ) : null}
               <span
                 className="composer__send-wrap"
-                title={running
-                  ? (stopRequested ? translate("Остановка задачи") : translate("Остановить задачу"))
-                  : `Enter ${translate("— отправить ·")} Shift + Enter ${translate("— новая строка ·")} Ctrl + V ${translate("— вставить файлы")}`}
+                title={`Enter ${translate("— отправить ·")} Shift + Enter ${translate("— новая строка ·")} Ctrl + V ${translate("— вставить файлы")}`}
               >
                 <button
                   type="button"
-                  className={`composer__send${running ? ' composer__send--stop' : ''}`}
-                  aria-label={running ? (stopRequested ? translate("Остановка задачи") : translate("Остановить задачу")) : translate("Запустить задачу")}
-                  onClick={() => {
-                    if (running) void stop()
-                    else if (canStart) void start()
-                  }}
-                  disabled={running ? stopRequested || !connected : !canStart}
+                  className="composer__send"
+                  aria-label={translate("Запустить задачу")}
+                  onClick={() => { if (canStart) void start() }}
+                  disabled={!canStart}
                 >
-                  {running ? <UiIcon name="stop" size={15} className="composer__icon" /> : <ComposerIcon name="send" />}
+                  <ComposerIcon name="send" />
                 </button>
               </span>
             </div>
@@ -1384,9 +1392,9 @@ export function TaskTimeline({
 
 
           <div className="composer__footer">
-            <div className="composer__footer-start">
+            <div className="composer__footer-start" aria-label={translate("Настройки задачи")}>
               <div className="composer__control-group">
-                <ComposerIcon name="link" className="composer__control-icon" />
+                <span className="composer__control-label">{translate("Провайдер")}</span>
                 <ChatProviderPicker
                   perChat
                   connection={connection}
@@ -1397,7 +1405,7 @@ export function TaskTimeline({
                 />
               </div>
               <div className="composer__control-group composer__control-group--model">
-                <ComposerIcon name="box" className="composer__control-icon" />
+                <span className="composer__control-label">{translate("Модель")}</span>
                 <ModelPicker
                   connection={connection}
                   events={events}
@@ -1409,11 +1417,11 @@ export function TaskTimeline({
                 />
               </div>
               <div className="composer__control-group">
-                <ComposerIcon name="sparkles" className="composer__control-icon" />
+                <span className="composer__control-label">{translate("Рассуждения")}</span>
                 <ThinkingEffortPicker value={chatThinkingLevel} disabled={busy || !connected} onChange={handleChatThinkingChange} />
               </div>
               <div className="composer__control-group">
-                <ComposerIcon name="lock" className="composer__control-icon" />
+                <span className="composer__control-label">{translate("Доступ")}</span>
                 <PermissionModePicker
                   connection={connection}
                   workspace={workspace}
@@ -1423,6 +1431,7 @@ export function TaskTimeline({
               </div>
               {workspace !== null && chatId !== HIVE_SYSTEM_CHAT_ID ? (
                 <div className="composer__control-group">
+                  <span className="composer__control-label">{translate("Изоляция")}</span>
                   <IsolationModePicker
                     value={chatIsolationMode}
                     disabled={busy || !connected}
