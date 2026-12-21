@@ -90,8 +90,8 @@ jobs:
           set -euo pipefail
           aapt=$(find "$ANDROID_HOME/build-tools" -name aapt2 | sort -V | tail -1)
           "$aapt" dump permissions EvoHime-Android.apk > "$RUNNER_TEMP/apk-permissions.txt"
-          if grep -q 'android.permission.REQUEST_INSTALL_PACKAGES' "$RUNNER_TEMP/apk-permissions.txt"; then
-            echo "Unexpected APK installation permission" >&2
+          if ! grep -q 'android.permission.REQUEST_INSTALL_PACKAGES' "$RUNNER_TEMP/apk-permissions.txt"; then
+            echo "Missing APK installation permission" >&2
             exit 1
           fi
       - name: Attest signed APK provenance

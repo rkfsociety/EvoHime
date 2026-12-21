@@ -15,7 +15,7 @@ import java.util.Arrays;
 import java.util.Locale;
 import org.json.JSONObject;
 
-/** Downloads a release to private storage and verifies it before user export. */
+/** Downloads and verifies a release in private storage. */
 final class VerifiedAndroidUpdate {
     interface Progress { void transferred(long bytes); }
     private static final String RELEASE = "https://github.com/rkfsociety/EvoHime/releases/download/android-latest/EvoHime-Android.apk";
@@ -123,6 +123,22 @@ final class VerifiedAndroidUpdate {
     static void verifyDigest(AndroidUpdate update, long size, String hash) throws IOException {
         if (size != update.size || !update.digest.substring(7).equalsIgnoreCase(hash))
             throw new IOException("Размер или SHA-256 APK не совпадает");
+    }
+
+    static void verifyForInstall(Context context, File file, AndroidUpdate update) throws Exception {
+        if (!file.getCanonicalFile().getParentFile().equals(context.getCacheDir().getCanonicalFile())
+            || !file.getName().matches("android-update-[0-9]+\\.apk") || file.length()!=update.size)
+            throw new IOException("Недопустимый файл обновления");
+        MessageDigest digest=MessageDigest.getInstance("SHA-256");
+        try (InputStream in=new java.io.FileInputStream(file)) {
+            byte[] buffer=new byte[65536];
+            int n;
+            while((n=in.read(buffer))!=-1)digest.update(buffer,0,n);
+        }
+        StringBuilder hex=new StringBuilder();
+        for(byte b:digest.digest())hex.append(String.format(Locale.ROOT,"%02x",b & 255));
+        verifyDigest(update,file.length(),hex.toString());
+        verifyPackage(context,file,update.version);
     }
 
     private static void verifyPackage(Context context, File file, String version) throws Exception {
