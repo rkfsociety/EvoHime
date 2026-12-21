@@ -83,9 +83,13 @@ export function DiagnosticsAndSupportBundlePanel({ connection, events }: Props):
       }
       setUpdateStatus(result.value)
       const availableCount = result.value.availableModules?.length ?? 0
-      setNotice(availableCount > 0
-        ? `${translate('Проверка завершена: доступны обновления модулей')} — ${availableCount}.`
-        : translate('Проверка завершена: установленные модули актуальны.'))
+      if (availableCount > 0) {
+        setNotice(`${translate('Проверка завершена: доступны обновления модулей')} — ${availableCount}.`)
+      } else if (result.value.phase === 'up-to-date') {
+        setNotice(translate('Проверка завершена: установленные модули актуальны.'))
+      } else {
+        setNotice(result.value.error ?? result.value.message)
+      }
     } catch {
       setNotice('Не удалось проверить совместимость модулей. Повтори попытку.')
     } finally {
