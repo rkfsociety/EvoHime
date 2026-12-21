@@ -64,7 +64,6 @@ interface ComposerAttachment {
 }
 
 type TimelineItemDescriptor =
-  | { readonly key: string; readonly kind: 'execution'; readonly events: readonly CoreEvent[] }
   | { readonly key: string; readonly kind: 'user'; readonly message: ChatMessage; readonly delivery: OptimisticConversationMessage | null }
   | {
       readonly key: string
@@ -792,7 +791,6 @@ export function TaskTimeline({
         const isLastConversationTurn = messageIndex === conversation.length - 1
         return [
           { key: messageId, kind: 'user', message, delivery },
-          ...((taskEventsByTask.get(message.taskId)?.length ?? 0) > 0 ? [{ key: `execution-${message.taskId}`, kind: 'execution' as const, events: taskEventsByTask.get(message.taskId) ?? [] }] : []),
           ...transcript.entries.map((entry, index) => {
             const keySuffix = `${message.taskId}-${index}`
             const activeActivity =
@@ -840,9 +838,6 @@ export function TaskTimeline({
   const renderedTimelineDescriptors = timelineItems.slice(renderedTimelineStart, renderedTimelineStart + MAX_RENDERED_ITEMS)
   const renderedTimelineItems = useMemo(
     () => renderedTimelineDescriptors.map((item) => {
-      if (item.kind === 'execution') {
-        return <li key={item.key} className="message message--execution"><AgentExecutionDetails events={item.events} /></li>
-      }
       if (item.kind === 'transcript') {
         return renderTranscriptEntry(
           item.entry,
@@ -871,6 +866,9 @@ export function TaskTimeline({
               ) : null}
             </small>
           ) : null}
+          {(taskEventsByTask.get(message.taskId)?.length ?? 0) > 0 ? (
+            <AgentExecutionDetails events={taskEventsByTask.get(message.taskId) ?? []} />
+          ) : null}
           <MessageActions
             id={messageId}
             text={visiblePrompt}
@@ -881,7 +879,7 @@ export function TaskTimeline({
         </li>
       )
     }),
-    [copiedMessageId, entryTimes, previewRevision, renderedTimelineDescriptors, retryMessage, sentAttachments, sentPrompt]
+    [copiedMessageId, entryTimes, previewRevision, renderedTimelineDescriptors, retryMessage, sentAttachments, sentPrompt, taskEventsByTask]
   )
 
   const handleTimelineScroll = useCallback((event: React.UIEvent<HTMLDivElement>) => {
