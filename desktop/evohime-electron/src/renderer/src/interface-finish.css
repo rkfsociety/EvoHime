@@ -271,3 +271,40 @@
   .working-indicator span { animation: none; opacity: .75; }
 }
 :root[data-reduce-motion='true'] .working-indicator span { animation: none; opacity: .75; }
+
+/* Keep labels and controls inside their surfaces at every zoom level. */
+.composer__control-group {
+  height: auto;
+  min-height: 44px;
+  padding: 4px 8px;
+  gap: 2px;
+  justify-content: center;
+}
+.composer__control-label { padding: 0; font-size: 12px; line-height: 1.25; color: var(--fg-muted); }
+.composer__control-group .permission-picker,
+.composer__control-group .model-picker,
+.composer__control-group .thinking-effort-picker,
+.composer__control-group .composer__provider,
+.composer__control-group .composer__isolation { height: auto; min-width: 0; }
+.composer__control-group .composer__provider select,
+.composer__control-group .composer__isolation select { min-height: 22px; font-size: 12px; }
+.composer__footer-start { min-width: 0; }
+.composer__prompt-row textarea:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.topbar__path {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.settings-modal__body, .settings-modal__content,
+.workbench__body, .summary-widget__detail { min-width: 0; }
+.settings-modal__content { overflow: auto; }
+.summary-widget__detail, .workbench__body { overflow-wrap: anywhere; }
+.hive-work-panel .hive-activity-row { overflow-wrap: anywhere; }
+@media (max-width: 700px) {
+  .composer__control-group { max-width: 100%; }
+  .composer__control-label { font-size: 12px; }
+  .control-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
