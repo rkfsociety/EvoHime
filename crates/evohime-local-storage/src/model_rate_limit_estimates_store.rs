@@ -127,7 +127,12 @@ pub fn load_estimates(
     )?;
     let rows = statement
         .query_map(
-            params![provider_profile_id, model, traffic_scope, MAX_ROWS_PER_SCOPE as i64],
+            params![
+                provider_profile_id,
+                model,
+                traffic_scope,
+                MAX_ROWS_PER_SCOPE as i64
+            ],
             |row| {
                 Ok(LimitEstimate {
                     provider_profile_id: row.get(0)?,

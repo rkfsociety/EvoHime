@@ -137,7 +137,12 @@ mod tests {
     #[test]
     fn clear_empties_the_buffer() {
         let recorder = TraceRecorder::new();
-        recorder.record("queen", "info", "hive.evolution_dispatched", serde_json::json!({}));
+        recorder.record(
+            "queen",
+            "info",
+            "hive.evolution_dispatched",
+            serde_json::json!({}),
+        );
         assert!(!recorder.is_empty());
         recorder.clear();
         assert!(recorder.is_empty());
@@ -146,7 +151,12 @@ mod tests {
     #[test]
     fn export_json_is_valid_array() {
         let recorder = TraceRecorder::new();
-        recorder.record("queen", "info", "hive.observation_status", serde_json::json!({"status":"observing"}));
+        recorder.record(
+            "queen",
+            "info",
+            "hive.observation_status",
+            serde_json::json!({"status":"observing"}),
+        );
         let exported = recorder.export_json();
         let parsed: Vec<TraceEvent> = serde_json::from_str(&exported).expect("valid JSON");
         assert_eq!(parsed.len(), 1);

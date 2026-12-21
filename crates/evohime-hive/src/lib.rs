@@ -7,13 +7,13 @@
 //! Hive domain: autonomous Hive observation daemon, Hive settings, observation projections,
 //! worktree isolation, and dedicated Hive permission policy.
 
-pub mod trace_export;
 pub mod observation;
 pub mod permission_session;
 pub mod pulse;
 pub mod pulse_boundary;
 pub mod settings;
 pub mod state;
+pub mod trace_export;
 pub mod worktree;
 
 /// Read-only architecture scanner and versioned city-map contract
