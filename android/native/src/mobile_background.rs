@@ -93,6 +93,7 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_backgroundRequest(
             let journal = journal(&root)?;
             runtime()?.block_on(async {
                 match action.as_str() {
+                    "provider_limits" => Ok(json!(evohime_model_gateway::limit_windows::snapshot())),
                     "create" => {
                         let def: background::AgentDefinition =
                             serde_json::from_str(&payload).map_err(|_| "Неверные параметры")?;

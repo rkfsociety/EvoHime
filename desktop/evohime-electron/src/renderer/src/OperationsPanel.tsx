@@ -437,7 +437,7 @@ interface HiveStateView {
   readonly hiveFallbackProviderConfigs: Readonly<Record<string, HiveProviderRouteSettingsView>>
   readonly hiveLimitSettingsByModel: boolean
   readonly proactiveEvolutionEnabled: boolean
-  readonly hiveReasoningEffort: 'auto' | 'off' | 'low' | 'medium' | 'high'
+  readonly hiveReasoningEffort: 'auto' | 'off' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
   readonly hiveMaxContextTokens: number | null
   readonly hiveContextCompressionTokens: number | null
   readonly observationStatus: string
@@ -986,7 +986,7 @@ function parseHiveState(event: { readonly payload: string } | undefined): HiveSt
       root['hive_reasoning_effort'] === 'off' ||
       root['hive_reasoning_effort'] === 'low' ||
       root['hive_reasoning_effort'] === 'medium' ||
-      root['hive_reasoning_effort'] === 'high'
+      root['hive_reasoning_effort'] === 'high' || root['hive_reasoning_effort'] === 'xhigh' || root['hive_reasoning_effort'] === 'max'
         ? root['hive_reasoning_effort']
         : 'auto',
     hiveMaxContextTokens:
@@ -2567,7 +2567,7 @@ export function HiveDashboard({
   const [hiveParallelLimitError, setHiveParallelLimitError] = useState<string | null>(null)
   const [hiveParallelLimitSaved, setHiveParallelLimitSaved] = useState(false)
   const [proactiveEvolutionEnabled, setProactiveEvolutionEnabled] = useState(false)
-  const [hiveReasoningEffort, setHiveReasoningEffort] = useState<'auto' | 'off' | 'low' | 'medium' | 'high'>('auto')
+  const [hiveReasoningEffort, setHiveReasoningEffort] = useState<'auto' | 'off' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'>('auto')
   const [hiveReasoningBusy, setHiveReasoningBusy] = useState(false)
   const [proactiveEvolutionBusy, setProactiveEvolutionBusy] = useState(false)
   const [proactiveEvolutionError, setProactiveEvolutionError] = useState<string | null>(null)
@@ -2606,6 +2606,21 @@ export function HiveDashboard({
   }, [hiveParallelLimitFromSnapshot])
   const hasHiveSnapshot = hiveEventSource !== undefined
   const observationState = useMemo(() => parseHiveObservationState(observationEventSource), [observationEventSource])
+  const providerWindows = useMemo((): string[] => {
+    try {
+      const payload = JSON.parse(observationEventSource?.payload ?? '{}') as Record<string, unknown>
+      const models = payload['provider_limit_windows']
+      if (!Array.isArray(models)) return []
+      return models.flatMap((model: { model?: unknown; windows?: unknown }) => {
+        if (typeof model.model !== 'string' || !Array.isArray(model.windows)) return []
+        return model.windows.flatMap((window: { kind?: unknown; limit?: unknown; remaining?: unknown; reset_at_ms?: unknown; source?: unknown }) => {
+          if (typeof window.kind !== 'string' || typeof window.limit !== 'number' || typeof window.remaining !== 'number') return []
+          const reset = typeof window.reset_at_ms === 'number' ? new Date(window.reset_at_ms).toLocaleString() : '—'
+          return [`${model.model} · ${window.kind.toUpperCase()} · ${window.remaining}/${window.limit} · ${reset} · ${window.source === 'provider' ? 'API' : '≈'}`]
+        })
+      })
+    } catch { return [] }
+  }, [observationEventSource])
   const hiveChatTaskIds = useMemo(
     () => new Set([...hiveConversationLogEvents, ...localPrompts.map((prompt) => ({ taskId: prompt.taskId }))]
       .map((item) => item.taskId)
@@ -2985,7 +3000,7 @@ export function HiveDashboard({
       if (result.setting_key === 'hive_reasoning_effort') {
         const nextEffort = result.hive_reasoning_effort
         setHiveReasoningEffort(
-          nextEffort === 'off' || nextEffort === 'low' || nextEffort === 'medium' || nextEffort === 'high'
+          nextEffort === 'off' || nextEffort === 'low' || nextEffort === 'medium' || nextEffort === 'high' || nextEffort === 'xhigh' || nextEffort === 'max'
             ? nextEffort
             : 'auto'
         )
@@ -3751,7 +3766,7 @@ export function HiveDashboard({
     }
   }, [api, requestSnapshot])
 
-  const changeHiveReasoningEffort = useCallback(async (nextEffort: 'auto' | 'off' | 'low' | 'medium' | 'high'): Promise<void> => {
+  const changeHiveReasoningEffort = useCallback(async (nextEffort: 'auto' | 'off' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'): Promise<void> => {
     if (!api) return
     const previous = hiveReasoningEffort
     setHiveReasoningBusy(true)
@@ -4897,7 +4912,7 @@ export function HiveDashboard({
                   value={hiveReasoningEffort}
                   disabled={!connected || hiveReasoningBusy}
                   onChange={(changeEvent) =>
-                    void changeHiveReasoningEffort(changeEvent.target.value as 'auto' | 'off' | 'low' | 'medium' | 'high')
+                    void changeHiveReasoningEffort(changeEvent.target.value as 'auto' | 'off' | 'low' | 'medium' | 'high' | 'xhigh' | 'max')
                   }
                 >
                   <option value="auto">{translate('Авто')}</option>
@@ -4905,8 +4920,14 @@ export function HiveDashboard({
                   <option value="low">{translate('Низкий')}</option>
                   <option value="medium">{translate('Средний')}</option>
                   <option value="high">{translate('Высокий')}</option>
+                  <option value="max">{translate('Максимальный')}</option>
                 </select>
               </label>
+            </div>
+            <div className="hive-settings-quick-controls">
+              <strong>{translate('Лимиты провайдеров')}</strong>
+              {providerWindows.length ? providerWindows.map((line, index) => <div key={index}>{line}</div>) :
+                <span>{translate('Нет данных о лимитах')}</span>}
             </div>
             <button type="button" className="hive-link-button" onClick={() => setHiveSettingsOpen(true)}>{translate('Все настройки Улья')}</button>
           </div>

@@ -10,7 +10,8 @@ const OPTIONS: readonly { readonly value: ChatThinkingLevel; readonly label: str
   { value: 'off', label: 'Выкл' },
   { value: 'low', label: 'Низкий' },
   { value: 'medium', label: 'Средний' },
-  { value: 'high', label: 'Высокий' }
+  { value: 'high', label: 'Высокий' },
+  { value: 'max', label: 'Максимальный' }
 ]
 
 export interface ThinkingEffortPickerProps {

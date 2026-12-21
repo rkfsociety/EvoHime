@@ -22,6 +22,8 @@
 
 /// Gateway configuration and per-model route settings.
 pub mod config;
+/// Shared provider limit accounting.
+pub mod limit_windows;
 /// Static ranking and fallback selection for free LiteRouter models.
 pub mod model_ranker;
 /// Shared monetary estimates for verified provider tariffs.

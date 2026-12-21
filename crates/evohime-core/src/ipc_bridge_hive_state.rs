@@ -388,12 +388,14 @@ impl IpcBridge {
             "low" => Some("low".to_owned()),
             "medium" => Some("medium".to_owned()),
             "high" => Some("high".to_owned()),
+            "xhigh" => Some("xhigh".to_owned()),
+            "max" => Some("max".to_owned()),
             _ => {
                 return serde_json::to_vec(&serde_json::json!({
                     "accepted": false,
                     "setting_key": "hive_reasoning_effort",
                     "hive_reasoning_effort": settings.hive_reasoning_effort,
-                    "error_code": "hive_reasoning_effort must be auto, off, low, medium, or high",
+                    "error_code": "hive_reasoning_effort must be auto, off, low, medium, high, xhigh, or max",
                 }))
                 .map_err(|error| error.to_string());
             }
@@ -1291,6 +1293,7 @@ impl IpcBridge {
         if let Some(obj) = value.as_object_mut() {
             let rate_limits = evohime_model_gateway::rate_limit_signal::active_rate_limits();
             obj.insert("rate_limits".into(), serde_json::to_value(rate_limits)?);
+            obj.insert("provider_limit_windows".into(), serde_json::to_value(evohime_model_gateway::limit_windows::snapshot())?);
         }
         serde_json::to_vec(&value)
     }
@@ -2049,5 +2052,6 @@ fn unavailable_observation_status_payload() -> Result<Vec<u8>, serde_json::Error
         "enabled": false,
         "next_wake_at_ms": null,
         "rate_limits": evohime_model_gateway::rate_limit_signal::active_rate_limits(),
+        "provider_limit_windows": evohime_model_gateway::limit_windows::snapshot(),
     }))
 }

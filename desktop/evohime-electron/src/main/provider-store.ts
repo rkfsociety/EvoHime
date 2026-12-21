@@ -252,6 +252,7 @@ function normalizeModelRate(value: unknown): ModelRateLimitSettings | null {
     rpm: number
     rph: number
     rp4h?: number
+    tpm?: number
     rpd: number
   }
   for (const key of numbers) {
@@ -263,6 +264,11 @@ function normalizeModelRate(value: unknown): ModelRateLimitSettings | null {
   if (rp4h !== undefined) {
     if (typeof rp4h !== 'number' || !Number.isInteger(rp4h) || rp4h < 0 || rp4h > MAX_MODEL_RATE) return null
     result.rp4h = rp4h
+  }
+  const tpm = value['tpm']
+  if (tpm !== undefined) {
+    if (typeof tpm !== 'number' || !Number.isInteger(tpm) || tpm < 0 || tpm > MAX_MODEL_RATE) return null
+    result.tpm = tpm
   }
   const pricing = normalizeModelPricing(value['pricing'])
   if (pricing === null) return null

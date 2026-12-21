@@ -202,6 +202,9 @@ pub struct ModelRateLimitConfig {
     /// Maximum requests in a rolling day; zero means unlimited.
     #[serde(default)]
     pub rpd: u32,
+    /// Maximum estimated tokens per rolling minute. Zero disables the cap.
+    #[serde(default)]
+    pub tpm: u64,
     /// Optional daily token ceiling for this route (normally set on `"*"`).
     #[serde(
         default,

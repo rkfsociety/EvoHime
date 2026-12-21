@@ -218,6 +218,12 @@ impl OpenAIResponsesProvider {
             "stream": stream,
             "store": false,
         });
+        if let Some(effort) = options.reasoning_effort {
+            let effort = effort.for_model(model);
+            if effort != crate::providers::ReasoningEffort::Off {
+                body["reasoning"] = json!({"effort": effort.as_api_str()});
+            }
+        }
         if let Some(max_output_tokens) = options.max_output_tokens {
             body["max_output_tokens"] = json!(max_output_tokens);
         }
@@ -226,17 +232,29 @@ impl OpenAIResponsesProvider {
         loop {
             crate::rate_limit_signal::wait_for_any_request_cooldown().await;
             self.wait_for_request_slot(model).await;
-            match self
+            let reservation = crate::limit_windows::acquire_route(
+                &self.config.base_url, &self.config.api_key, model,
+                &self.model_rate_limits,
+                crate::limit_windows::estimate_tokens(messages, options.max_output_tokens),
+            ).await;
+            let response = self
                 .client
                 .post(self.responses_url())
                 .bearer_auth(&self.config.api_key)
                 .json(&body)
                 .send()
-                .await
-            {
-                Ok(response) if response.status().is_success() => return Ok(response),
+                .await;
+            if let Ok(response) = &response {
+                crate::limit_windows::observe_headers(reservation.model_key(), response.headers());
+            }
+            match response {
+                Ok(mut response) if response.status().is_success() => {
+                    response.extensions_mut().insert(reservation);
+                    return Ok(response);
+                }
                 Ok(response) => {
                     let status = response.status();
+                    let reported_recovery = crate::limit_windows::reported_recovery(response.headers());
                     let retry_after = parse_retry_after_seconds(response.headers());
                     let body = read_bounded_provider_error_body(response).await;
                     let mut diagnostics = body.diagnostics;
@@ -266,6 +284,13 @@ impl OpenAIResponsesProvider {
                         }
                         diagnostics.error_type = Some("rate_limit_error".into());
                         diagnostics.message = Some("provider quota exhausted".into());
+                    }
+                    if status.as_u16() == 429 && attempt < max_retries {
+                        if let Some(delay) = reported_recovery {
+                            tokio::time::sleep(delay).await;
+                            attempt = attempt.saturating_add(1);
+                            continue;
+                        }
                     }
                     if rate_limit.is_none() && is_retryable_status(status) && attempt < max_retries
                     {
@@ -361,6 +386,7 @@ impl ModelProvider for OpenAIResponsesProvider {
                 Err(error) => { yield Err(error); return; }
             };
             let mut buffer = String::new();
+            let reservation = crate::limit_windows::response_reservation(&response);
             let mut bytes = response.bytes_stream();
             while let Some(chunk) = bytes.next().await {
                 let chunk = match chunk {
@@ -369,7 +395,12 @@ impl ModelProvider for OpenAIResponsesProvider {
                 };
                 buffer.push_str(&String::from_utf8_lossy(&chunk));
                 while let Some(line) = take_sse_line(&mut buffer) {
-                    if let Some(item) = parse_stream_event(&line) { yield item; }
+                    if let Some(item) = parse_stream_event(&line) {
+                        if let (Some(reservation), Ok(ChatStreamItem::Usage(usage))) = (&reservation, &item) {
+                            reservation.record_usage(u64::from(usage.total_tokens));
+                        }
+                        yield item;
+                    }
                 }
             }
             if !buffer.trim().is_empty() {
@@ -408,11 +439,16 @@ impl ModelProvider for OpenAIResponsesProvider {
                     ChatRequestOptions::default(),
                 )
                 .await?;
+            let reservation = crate::limit_windows::response_reservation(&response);
             let payload: Value = response
                 .json()
                 .await
                 .map_err(|error| ProviderError::Api(error.to_string()))?;
-            Ok(parse_result(&payload))
+            let result = parse_result(&payload);
+            if let (Some(reservation), Some(usage)) = (&reservation, result.usage) {
+                reservation.record_usage(u64::from(usage.total_tokens));
+            }
+            Ok(result)
         })
     }
 
@@ -441,11 +477,16 @@ impl ModelProvider for OpenAIResponsesProvider {
             let response = provider
                 .request(&model, &messages, Some(&tools), false, options)
                 .await?;
+            let reservation = crate::limit_windows::response_reservation(&response);
             let payload: Value = response
                 .json()
                 .await
                 .map_err(|error| ProviderError::Api(error.to_string()))?;
-            Ok(parse_result(&payload))
+            let result = parse_result(&payload);
+            if let (Some(reservation), Some(usage)) = (&reservation, result.usage) {
+                reservation.record_usage(u64::from(usage.total_tokens));
+            }
+            Ok(result)
         })
     }
 }

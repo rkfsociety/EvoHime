@@ -309,13 +309,18 @@ impl LiteRouterProvider {
             .to_ascii_lowercase()
             .contains("deepseek")
             || current_model.to_ascii_lowercase().contains("deepseek");
-        let (effective_thinking, effective_reasoning_effort) = match options.reasoning_effort {
+        let (effective_thinking, effective_reasoning_effort) =
+            match options.reasoning_effort.map(|effort| effort.for_model(&current_model)) {
             Some(crate::providers::ReasoningEffort::Off) if is_deepseek => (
                 Some(ThinkingConfig {
                     kind: "disabled".into(),
                     budget_tokens: None,
                 }),
                 None,
+            ),
+            Some(crate::providers::ReasoningEffort::Max) if is_deepseek => (
+                Some(ThinkingConfig { kind: "enabled".into(), budget_tokens: None }),
+                Some("max"),
             ),
             Some(
                 crate::providers::ReasoningEffort::Low
@@ -363,6 +368,11 @@ impl LiteRouterProvider {
             // Count every provider attempt, including retries, against the
             // free-tier budget and spread requests across the hour.
             self.wait_for_request_slot(&current_model).await;
+            let reservation = crate::limit_windows::acquire_route(
+                &self.config.base_url, &self.config.api_key, &current_model,
+                &self.model_rate_limits,
+                crate::limit_windows::estimate_tokens(messages, options.max_output_tokens),
+            ).await;
             body.model = current_model.clone();
             body.prompt_cache_key = prompt_cache_key(&current_model, messages);
             if body.prompt_cache_key.is_some()
@@ -381,8 +391,12 @@ impl LiteRouterProvider {
             }
             let send_result = request.json(&body).send().await;
 
+            if let Ok(response) = &send_result {
+                crate::limit_windows::observe_headers(reservation.model_key(), response.headers());
+            }
             match send_result {
-                Ok(response) if response.status().is_success() => {
+                Ok(mut response) if response.status().is_success() => {
+                    response.extensions_mut().insert(reservation);
                     // A successful call clears any cooldown learned from an
                     // earlier reply, so the next background cycle can run.
                     clear_rate_limit(&current_model);
@@ -391,6 +405,7 @@ impl LiteRouterProvider {
                 }
                 Ok(response) => {
                     let status = response.status();
+                    let reported_recovery = crate::limit_windows::reported_recovery(response.headers());
                     let retry_after = parse_retry_after_seconds(response.headers());
                     let error_body = read_bounded_provider_error_body(response).await;
                     // This also covers compatibility retries and ranked free-model fallback.
@@ -496,6 +511,13 @@ impl LiteRouterProvider {
                             continue;
                         }
                         return Err(ProviderError::AllModelsExhausted);
+                    }
+                    if status.as_u16() == 429 && attempt < max_retries {
+                        if let Some(delay) = reported_recovery {
+                            tokio::time::sleep(delay).await;
+                            attempt = attempt.saturating_add(1);
+                            continue;
+                        }
                     }
                     if matches!(rate_limit, Some(RateLimitClass::Exhausted)) {
                         return Err(ProviderError::api_with_diagnostics(
@@ -849,6 +871,7 @@ impl ModelProvider for LiteRouterProvider {
             let mut buffer = String::new();
             let mut generation_id = None;
             let mut generation_cost = None;
+            let reservation = crate::limit_windows::response_reservation(&response);
             let mut byte_stream = response.bytes_stream();
 
             while let Some(chunk) = byte_stream.next().await {
@@ -875,6 +898,9 @@ impl ModelProvider for LiteRouterProvider {
                                 generation_cost = Some(provider.billed_cost(generation_id.as_deref()).await);
                             }
                             usage.billed_cost_nano_usd = generation_cost.flatten();
+                            if let Some(reservation) = &reservation {
+                                reservation.record_usage(u64::from(usage.total_tokens));
+                            }
                         }
                         yield result;
                     }
@@ -933,6 +959,7 @@ impl ModelProvider for LiteRouterProvider {
             let mut buffer = String::new();
             let mut generation_id = None;
             let mut generation_cost = None;
+            let reservation = crate::limit_windows::response_reservation(&response);
             let mut byte_stream = response.bytes_stream();
 
             while let Some(chunk) = byte_stream.next().await {
@@ -959,6 +986,9 @@ impl ModelProvider for LiteRouterProvider {
                                 generation_cost = Some(provider.billed_cost(generation_id.as_deref()).await);
                             }
                             usage.billed_cost_nano_usd = generation_cost.flatten();
+                            if let Some(reservation) = &reservation {
+                                reservation.record_usage(u64::from(usage.total_tokens));
+                            }
                         }
                         yield result;
                     }
@@ -1008,12 +1038,16 @@ impl ModelProvider for LiteRouterProvider {
                 let response = provider
                     .send_chat_request(&model, &request_messages, Some(&tools), false)
                     .await?;
+                let reservation = crate::limit_windows::response_reservation(&response);
                 match response.json::<CompletionResponse>().await {
                     Ok(payload) => {
                         let cost = provider.billed_cost(payload.id.as_deref()).await;
                         let mut result = payload.into_chat_result();
                         if let Some(usage) = result.usage.as_mut() {
                             usage.billed_cost_nano_usd = cost;
+                            if let Some(reservation) = &reservation {
+                                reservation.record_usage(u64::from(usage.total_tokens));
+                            }
                         }
                         return Ok(result);
                     }
@@ -1054,6 +1088,7 @@ impl ModelProvider for LiteRouterProvider {
             let response = provider
                 .send_chat_request_with_options(&model, &request_messages, Some(&tools), options)
                 .await?;
+            let reservation = crate::limit_windows::response_reservation(&response);
             let payload = response
                 .json::<CompletionResponse>()
                 .await
@@ -1062,6 +1097,9 @@ impl ModelProvider for LiteRouterProvider {
             let mut result = payload.into_chat_result();
             if let Some(usage) = result.usage.as_mut() {
                 usage.billed_cost_nano_usd = cost;
+                if let Some(reservation) = &reservation {
+                    reservation.record_usage(u64::from(usage.total_tokens));
+                }
             }
             Ok(result)
         })

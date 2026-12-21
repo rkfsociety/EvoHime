@@ -803,6 +803,7 @@ export interface ModelRateLimitSettings {
   readonly rpm: number
   readonly rph: number
   readonly rp4h?: number
+  readonly tpm?: number
   readonly rpd: number
   readonly concurrencyLimit?: number
   readonly contextLengthTokens?: number
@@ -960,7 +961,7 @@ export interface ChatMessage {
 export type ChatIsolationMode = 'shared_workspace' | 'isolated_worktree'
 
 /** Thinking / reasoning effort level selected in the composer. */
-export type ChatThinkingLevel = 'auto' | 'off' | 'low' | 'medium' | 'high'
+export type ChatThinkingLevel = 'auto' | 'off' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
 
 /** Per-chat session settings persisted additively in `chats.json`. */
 export interface ChatSessionSettings {

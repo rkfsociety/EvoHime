@@ -113,6 +113,7 @@ export interface ModelLimitDraft {
   readonly rpm: string
   readonly rph: string
   readonly rp4h: string
+  readonly tpm: string
   readonly rpd: string
   readonly concurrencyLimit: string
   readonly contextLengthTokens: string
@@ -291,6 +292,13 @@ export function ModelSettingsBlock({
                         onChange={(event) => onUpdateEntry(entry.key, { rp4h: event.target.value })}
                         disabled={busy || !entry.enabled}
                       />
+                    </label>
+                    <label>
+                      TPM
+                      <input type="number" min={0} max={4_294_967_295} step={1}
+                        value={entry.tpm}
+                        onChange={(event) => onUpdateEntry(entry.key, { tpm: event.target.value })}
+                        disabled={busy || !entry.enabled} />
                     </label>
                     <label htmlFor={rpdId}>
                       RPD

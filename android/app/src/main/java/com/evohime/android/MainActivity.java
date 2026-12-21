@@ -247,6 +247,31 @@ public final class MainActivity extends Activity {
             @Override public void afterTextChanged(Editable s){}
         });
         panel.addView(label("Здесь сохраняются ключи провайдеров. Модель и провайдер для разговора выбираются в чате.",13,0xffa9b9cd));
+        TextView limitSummary=label("Лимиты появятся после запроса к модели.",13,0xffa9b9cd);
+        panel.addView(limitSummary);
+        Button refreshLimits=new Button(this);refreshLimits.setText("Обновить лимиты");panel.addView(refreshLimits);
+        refreshLimits.setOnClickListener(v->new Thread(()->{
+            String raw=NativeBridge.backgroundRequest(getFilesDir().getAbsolutePath(),"provider_limits","{}");
+            StringBuilder result=new StringBuilder();
+            try {
+                if(raw==null||!raw.startsWith("OK\n"))throw new IllegalStateException();
+                org.json.JSONArray models=new org.json.JSONArray(raw.substring(3));
+                for(int i=0;i<models.length();i++){
+                    org.json.JSONObject model=models.getJSONObject(i);
+                    org.json.JSONArray windows=model.getJSONArray("windows");
+                    for(int j=0;j<windows.length();j++){
+                        org.json.JSONObject w=windows.getJSONObject(j);
+                        long reset=w.optLong("reset_at_ms",0);
+                        result.append(model.optString("model")).append(" · ").append(w.optString("kind").toUpperCase(java.util.Locale.ROOT))
+                            .append(" · ").append(w.optLong("remaining")).append("/").append(w.optLong("limit"))
+                            .append(" · ").append(reset>0?java.text.DateFormat.getDateTimeInstance().format(new java.util.Date(reset)):"—")
+                            .append(" · ").append("provider".equals(w.optString("source"))?"API":"≈").append("\n");
+                    }
+                }
+            }catch(Exception ignored){result.append("Не удалось получить лимиты.");}
+            String display=result.length()==0?"Лимиты появятся после запроса к модели.":result.toString();
+            runOnUiThread(()->limitSummary.setText(display));
+        }).start());
         saveKey=new Button(this);saveKey.setText("Сохранить ключ");panel.addView(saveKey);renderProviderKeyState();
         saveKey.setOnClickListener(v->{try{
             String enteredKey=apiKeyInput.getText().toString().trim();

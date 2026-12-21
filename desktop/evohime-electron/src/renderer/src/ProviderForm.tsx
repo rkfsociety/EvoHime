@@ -103,6 +103,7 @@ function createEmptyModelLimitDraft(modelId: string, nextKey: () => string): Mod
     rpm: '0',
     rph: '0',
     rp4h: '0',
+    tpm: '0',
     rpd: '0',
     concurrencyLimit: '0',
     contextLengthTokens: '0',
@@ -155,6 +156,7 @@ function buildModelLimitDrafts(
         rpm: String(settings.rpm ?? 0),
         rph: String(settings.rph ?? 0),
         rp4h: String(settings.rp4h ?? 0),
+        tpm: String(settings.tpm ?? 0),
         rpd: String(settings.rpd ?? 0),
         concurrencyLimit: String(settings.concurrencyLimit ?? 0),
         contextLengthTokens: String(settings.contextLengthTokens ?? 0),
@@ -505,8 +507,9 @@ export function ProviderForm({ connection = 'starting', events = [] }: ProviderF
         const rpm = schema.hideRateLimits ? 0 : parseModelCap(entry.rpm)
         const rph = schema.hideRateLimits ? 0 : parseModelCap(entry.rph)
         const rp4h = schema.hideRateLimits ? 0 : parseModelCap(entry.rp4h)
+        const tpm = schema.hideRateLimits ? 0 : parseModelCap(entry.tpm)
         const rpd = schema.hideRateLimits ? 0 : parseModelCap(entry.rpd)
-        if (rpm === null || rph === null || rp4h === null || rpd === null) {
+        if (rpm === null || rph === null || rp4h === null || rpd === null || tpm === null) {
           setStatus({ kind: 'failed', message: 'Лимиты RPM/RPH/RP4H/RPD должны быть целыми числами от 0 до 4294967295.' })
           return
         }
@@ -610,6 +613,7 @@ export function ProviderForm({ connection = 'starting', events = [] }: ProviderF
           rpm,
           rph,
           rp4h,
+          tpm,
           rpd,
           ...(concurrencyLimit !== undefined ? { concurrencyLimit } : {}),
           ...(contextLengthTokens !== undefined ? { contextLengthTokens } : {}),

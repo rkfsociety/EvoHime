@@ -345,7 +345,7 @@ function dispatch(
               value['reasoningEffort'] === 'off' ||
               value['reasoningEffort'] === 'low' ||
               value['reasoningEffort'] === 'medium' ||
-              value['reasoningEffort'] === 'high'
+              value['reasoningEffort'] === 'high' || value['reasoningEffort'] === 'xhigh' || value['reasoningEffort'] === 'max'
             ? value['reasoningEffort']
             : null
       if (
@@ -1964,7 +1964,7 @@ function dispatch(
               sessionRecord['reasoningEffort'] === 'off' ||
               sessionRecord['reasoningEffort'] === 'low' ||
               sessionRecord['reasoningEffort'] === 'medium' ||
-              sessionRecord['reasoningEffort'] === 'high'
+              sessionRecord['reasoningEffort'] === 'high' || sessionRecord['reasoningEffort'] === 'xhigh' || sessionRecord['reasoningEffort'] === 'max'
             ? sessionRecord['reasoningEffort']
             : null
       if (

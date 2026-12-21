@@ -566,7 +566,7 @@ function parseSessionSettings(value: unknown): ChatSessionSettings | undefined {
     record['reasoningEffort'] === 'off' ||
     record['reasoningEffort'] === 'low' ||
     record['reasoningEffort'] === 'medium' ||
-    record['reasoningEffort'] === 'high'
+    record['reasoningEffort'] === 'high' || record['reasoningEffort'] === 'xhigh' || record['reasoningEffort'] === 'max'
       ? record['reasoningEffort']
       : undefined
   if (!provider && !profileId && !model && !permissionMode && !isolationMode && !reasoningEffort) return undefined

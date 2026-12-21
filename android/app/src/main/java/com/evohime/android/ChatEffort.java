@@ -6,7 +6,8 @@ enum ChatEffort {
     OFF("off","Без размышлений"),
     LOW("low","Низкий"),
     MEDIUM("medium","Средний"),
-    HIGH("high","Высокий");
+    HIGH("high","Высокий"),
+    MAX("max","Максимальный");
     final String id,label;
     ChatEffort(String id,String label){this.id=id;this.label=label;}
     static ChatEffort fromId(String id){
