@@ -127,3 +127,15 @@
 .execution-details li { padding-block: 6px; }
 .execution-details__step { display: flex; flex-wrap: wrap; gap: 8px; }
 .execution-details pre { max-height: 240px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; }
+
+.chat-rail__activity { display: inline-flex; align-items: center; gap: 5px; flex: 0 0 auto; }
+.chat-rail__state, .chat-rail__unread { width: 7px; height: 7px; border-radius: 50%; }
+.chat-rail__state--running { background: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.chat-rail__state--queued { background: var(--warning); }
+.chat-rail__state--failed { background: var(--danger); }
+.chat-rail__state--completed { background: var(--success); }
+.chat-rail__unread { width: 8px; height: 8px; background: var(--fg); }
+.chat-rail__project-btn { font-weight: 650; letter-spacing: -.01em; }
+.chats__item { border-radius: 8px; }
+.chats__item[aria-current='true'] { background: var(--accent-soft); }
+.chat-rail__tree-group + .chat-rail__tree-group { margin-top: 8px; }

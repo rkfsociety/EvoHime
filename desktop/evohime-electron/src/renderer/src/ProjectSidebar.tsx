@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 
-import type { ChatSummary, ConnectionState, WorkspaceOption } from '@shared/api'
+import type { ChatSummary, ConnectionState, CoreEvent, ConversationEventProjection, WorkspaceOption } from '@shared/api'
 
+import { projectChatActivity } from './chat-activity'
 import { useShellApi } from './shell-api'
 import { useT } from './i18n'
 import { UiIcon } from './UiIcon'
@@ -25,6 +26,8 @@ interface FloatingMenuState<T extends string> {
 const CONNECTED_STATES: readonly ConnectionState[] = ['connected', 'replaying', 'resyncing']
 
 export interface ProjectSidebarProps {
+  readonly events?: readonly CoreEvent[]
+  readonly viewingChatId?: string | null
   readonly connection: ConnectionState
   /** True once Core has been connected at least once in this shell session. */
   readonly everConnected?: boolean
@@ -40,6 +43,8 @@ export interface ProjectSidebarProps {
 
 export function ProjectSidebar({
   connection,
+  events = [],
+  viewingChatId = null,
   everConnected = true,
   workspace,
   chatId,
@@ -59,6 +64,52 @@ export function ProjectSidebar({
   const [renameDraft, setRenameDraft] = useState('')
   /** Lowercase project paths (or '' for standalone chats) with visible chat lists. */
   const [search, setSearch] = useState('')
+  const [activityEvents, setActivityEvents] = useState<ReadonlyMap<string, readonly ConversationEventProjection[]>>(new Map())
+  const [readResults, setReadResults] = useState<Record<string, number>>(() => {
+    try {
+      const value: unknown = JSON.parse(localStorage.getItem('evohime.chat-read-results') ?? '{}')
+      return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, number> : {}
+    } catch { return {} }
+  })
+
+  // Core delivers history and live pages through the existing event stream.
+  useEffect(() => {
+    const pages = events.flatMap(event => event.conversationEventLog ? [event.conversationEventLog] : [])
+    if (!pages.length) return
+    setActivityEvents(previous => {
+      const next = new Map(previous)
+      for (const page of pages) {
+        const byId = new Map((next.get(page.conversationId) ?? []).map(event => [event.eventId, event]))
+        for (const event of page.events) byId.set(event.eventId, event)
+        next.set(page.conversationId, [...byId.values()].sort((a, b) => b.sequence - a.sequence).slice(0, 200))
+      }
+      return next
+    })
+  }, [events])
+
+  useEffect(() => {
+    if (!api || !CONNECTED_STATES.includes(connection)) return
+    for (const chat of chats) {
+      void api.invoke('core.getConversationEvents', {
+        conversationId: chat.id, limit: 200,
+        kindsFilter: ['task_queued', 'task_started', 'task_completed', 'task_failed', 'task_stopped']
+      })
+    }
+  }, [api, chats, connection])
+
+  const activity = useMemo(() => new Map(
+    [...activityEvents].map(([id, entries]) => [id, projectChatActivity(entries)])
+  ), [activityEvents])
+
+  useEffect(() => {
+    if (!viewingChatId) return
+    const latest = activity.get(viewingChatId)?.latestResult ?? 0
+    if (latest <= (readResults[viewingChatId] ?? 0)) return
+    const next = { ...readResults, [viewingChatId]: latest }
+    setReadResults(next)
+    try { localStorage.setItem('evohime.chat-read-results', JSON.stringify(next)) } catch { /* Storage unavailable. */ }
+  }, [activity, viewingChatId, readResults])
+
   const [collapsedResults, setCollapsedResults] = useState<ReadonlySet<string>>(new Set())
   const [expandedGroups, setExpandedGroups] = useState<ReadonlySet<string>>(new Set())
   const projectsRef = useRef<HTMLElement | null>(null)
@@ -393,6 +444,12 @@ export function ProjectSidebar({
                         <UiIcon name="folder" size={14} />
                       </span>
                       <span className="chat-rail__project-name">{name}</span>
+                      {group.chats.some(chat => (activity.get(chat.id)?.running ?? 0) > 0) && (
+                        <span role="img" className="chat-rail__state chat-rail__state--running" title={t('Агент работает')} aria-label={t('Агент работает')} />
+                      )}
+                      {group.chats.some(chat => (activity.get(chat.id)?.latestResult ?? 0) > (readResults[chat.id] ?? 0) && viewingChatId !== chat.id) && (
+                        <span role="img" className="chat-rail__unread" title={t('Непрочитанный результат')} aria-label={t('Непрочитанный результат')} />
+                      )}
                       {group.chats.length > 0 ? (
                         <span className="chat-rail__project-count" aria-hidden="true">{group.chats.length}</span>
                       ) : null}
@@ -478,6 +535,13 @@ export function ProjectSidebar({
                                   >
                                     <span className="chats__item-icon" aria-hidden="true"><UiIcon name="message" size={13} /></span>
                                     <span className="chats__item-title">{chat.title}</span>
+                                    <span className="chat-rail__activity">
+                                      {((activity.get(chat.id)?.running ?? 0) > 0) && <span role="img" className="chat-rail__state chat-rail__state--running" title={t('Агент работает')} aria-label={t('Агент работает')} />}
+                                      {((activity.get(chat.id)?.queued ?? 0) > 0) && <span role="img" className="chat-rail__state chat-rail__state--queued" title={t('В очереди')} aria-label={t('В очереди')} />}
+                                      {((activity.get(chat.id)?.failed ?? 0) > 0) && <span role="img" className="chat-rail__state chat-rail__state--failed" title={t('Ошибка')} aria-label={t('Ошибка')} />}
+                                      {((activity.get(chat.id)?.completed ?? 0) > 0) && <span role="img" className="chat-rail__state chat-rail__state--completed" title={t('Есть завершённые задачи')} aria-label={t('Есть завершённые задачи')} />}
+                                      {(activity.get(chat.id)?.latestResult ?? 0) > (readResults[chat.id] ?? 0) && viewingChatId !== chat.id && <span role="img" className="chat-rail__unread" title={t('Непрочитанный результат')} aria-label={t('Непрочитанный результат')} />}
+                                    </span>
                                   </button>
                                   <div className="chat-rail__project-actions chat-rail__chat-actions">
                                     <button

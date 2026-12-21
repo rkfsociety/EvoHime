@@ -367,6 +367,8 @@ function AppContent(): React.JSX.Element {
         <div className="sidebar__projects">
           <ProjectSidebar
             connection={connection}
+            events={events}
+            viewingChatId={view === 'chat' ? chatId : null}
             everConnected={everConnected}
             workspace={workspace}
             chatId={chatId}
