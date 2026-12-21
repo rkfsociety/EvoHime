@@ -7780,8 +7780,8 @@ mod tests {
         configured_hive_git_push_target, counts_toward_consecutive_failure_stop,
         delivery_review_contract, delivery_review_messages,
         exempt_from_repeated_failure_escalation, file_gate_target, goal_criteria_review_messages,
-        grant_hive_auto_push_continuation,
-        hive_auto_push_due, hive_auto_push_due_after_delivery_review, hive_project_read_allowed,
+        grant_hive_auto_push_continuation, hive_auto_push_due,
+        hive_auto_push_due_after_delivery_review, hive_project_read_allowed,
         hive_project_tool_permission, hive_queen_direct_tool_excluded,
         inject_observed_expected_hash, is_tool_evidence_reference, model_tool_observation,
         observed_file_revision_for, parse_delivery_review, pending_delivery_step,
@@ -10224,7 +10224,10 @@ mod tests {
         };
         apply_session_permission_mode(&permissions, session_id, PermissionMode::Deny).await;
         for permission in [Permission::FilesystemRead, Permission::GitRead] {
-            assert_eq!(permissions.check_scoped(permission, &check).await, PermissionDecision::Allowed);
+            assert_eq!(
+                permissions.check_scoped(permission, &check).await,
+                PermissionDecision::Allowed
+            );
         }
         for permission in [
             Permission::FilesystemWrite,
@@ -10232,7 +10235,10 @@ mod tests {
             Permission::ScriptExecute,
             Permission::GitWrite,
         ] {
-            assert_eq!(permissions.check_scoped(permission, &check).await, PermissionDecision::Denied);
+            assert_eq!(
+                permissions.check_scoped(permission, &check).await,
+                PermissionDecision::Denied
+            );
         }
     }
 
