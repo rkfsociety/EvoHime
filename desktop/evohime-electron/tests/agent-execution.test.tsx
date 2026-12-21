@@ -4,7 +4,7 @@ import { executionDuration, projectExecution } from '../src/renderer/src/agent-e
 
 function event(sequenceId: number, eventType: string, data: Record<string, unknown>, timestampMs?: number): CoreEvent {
   return {
-    sequenceId, eventType, taskId: 'task',
+    executionEvent: null, sequenceId, eventType, taskId: 'task',
     payload: JSON.stringify({ Event: { task_id: 'task', ...data } }),
     ...(timestampMs === undefined ? {} : { timestampMs })
   }
