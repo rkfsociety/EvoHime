@@ -75,6 +75,21 @@ Actions, ограничивает доступ к секретам, создаё
 публикаций содержат source_commit. Это подтверждает происхождение сборки
 в рамках доверия GitHub Actions, независимая воспроизводимость не доказана.
 
+## Проверка опубликованной 0.0.146
+
+[Успешный запуск Android APK](https://github.com/rkfsociety/EvoHime/actions/runs/50795147338)
+собрал и опубликовал APK коммита
+`a8b24ed1a07ade9b69722f36d4725c3ab705ec38`.
+SHA-256 опубликованного файла и артефакта запуска совпал
+`59378c80b3f1c83416a6e03c641a57c79b4c493e4d9212a3454a9e11a7b04724`.
+`apksigner` подтвердил v2 и прежний сертификат. В итоговом манифесте
+`REQUEST_INSTALL_PACKAGES` отсутствует. `gh attestation verify` подтвердил
+привязку к указанному коммиту и workflow Android. Rust и Android unit-тесты
+прошли в CI. Проверка классификации на устройстве и ответ Google ожидаются.
+
+Запрос OSV для трёх прямых Maven-зависимостей не вернул уведомлений.
+Транзитивный граф Maven этим запросом не охвачен.
+
 Не отключать Play Protect. Если блокировка сохраняется, запросить пересмотр
 через [форму Google](https://support.google.com/googleplay/android-developer/answer/2992033).
 До ответа Google не утверждать, что приложение безопасно или что это ложное
@@ -91,8 +106,11 @@ The signing certificate is unchanged. The app previously offered an
 in-app APK installer with user confirmation. We removed that capability in
 0.0.146 and open the official GitHub release page instead. Please advise
 which behavior or policy triggered the classification and review the new
-release. Source and build evidence:
+release. Source and build evidence for 0.0.144:
 https://github.com/rkfsociety/EvoHime/actions/runs/50787038660
+
+Updated release build:
+https://github.com/rkfsociety/EvoHime/actions/runs/50795147338
 
 Перед отправкой дополнить ссылкой на успешную сборку 146, моделью устройства,
 версией Android, временем и снимком предупреждения без личных данных.
