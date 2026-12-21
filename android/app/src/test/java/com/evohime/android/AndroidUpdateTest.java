@@ -23,4 +23,14 @@ public final class AndroidUpdateTest {
         assertEquals("https://example.test/x?evohime_refresh=1",AndroidUpdate.freshUrl("https://example.test/x",1));
         assertEquals("https://example.test/x?v=1&evohime_refresh=2",AndroidUpdate.freshUrl("https://example.test/x?v=1",2));
     }
+    @Test public void rejectsWrongDownloadAndUntrustedHosts() throws Exception {
+        AndroidUpdate update=new AndroidUpdate("0.0.147",2000,"sha256:"+HASH);
+        VerifiedAndroidUpdate.verifyDigest(update,2000,HASH);
+        try{VerifiedAndroidUpdate.verifyDigest(update,1999,HASH);fail("size");}catch(IOException expected){}
+        try{VerifiedAndroidUpdate.verifyDigest(update,2000,HASH.substring(1));fail("digest");}catch(IOException expected){}
+        assertTrue(VerifiedAndroidUpdate.allowed(new java.net.URL("https://release-assets.githubusercontent.com/file")));
+        assertFalse(VerifiedAndroidUpdate.allowed(new java.net.URL("http://github.com/file")));
+        assertFalse(VerifiedAndroidUpdate.allowed(new java.net.URL("https://github.com.example.org/file")));
+        assertFalse(VerifiedAndroidUpdate.allowed(new java.net.URL("https://user@github.com/file")));
+    }
 }

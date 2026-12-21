@@ -1,10 +1,12 @@
 # Android bootstrap
 
-From 0.0.146, update checks open the official GitHub release page for manual
-installation. The app no longer requests package-install permission or
-downloads APKs. GitHub API access is required for update discovery. Signed
-builds carry GitHub provenance attestations verified before publication.
-See the [Play Protect audit](../docs/audit-android-play-protect-2026-12-21.md).
+From 0.0.147, update checks download and verify the official GitHub APK
+on request, then offer Android's system document picker to save it.
+Open the saved file in Files to initiate system installation. The app does
+not request package-install permission. GitHub API access is required for
+discovery. CI verifies build attestations before publication. See the
+[update architecture](../docs/android-update-architecture.md) and
+[Play Protect audit](../docs/audit-android-play-protect-2026-12-21.md).
 
 Independent Android shell. Signed CI releases use android-latest with EvoHime-Android.apk and latest.json. The app reads release metadata through the GitHub API. CI compares the signing certificate with the previous published APK and verifies uploaded files before removing old Android releases and tags. Windows releases are untouched. Keep signing secrets unchanged. Increment versionCode and versionName together. Versions before 0.0.5 require manual migration to the stable release.
 

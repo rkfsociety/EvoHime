@@ -19,6 +19,7 @@
 | Проверить пользовательское self-repair/self-update | [`current-state.md`](current-state.md), [`architecture/shell-ui.md`](architecture/shell-ui.md), [`release-evidence.md`](release-evidence.md) | Ручной repair-run, обязательные provider/model, CI gates, health-check и rollback |
 | Разобрать установленную Еву и фоновые циклы Улья | [`runbook/installed-eva-hive-audit-2026-12-06.md`](runbook/installed-eva-hive-audit-2026-12-06.md) | Снимок логов, настроек и рабочих копий установленного клиента на 2026-12-06 |
 | Проверить границы безопасности | [`../SECURITY.md`](../SECURITY.md) | Угрозы, доверие, диагностика и релизные проверки |
+| Проверить обновления Android | [`android-update-architecture.md`](android-update-architecture.md) | Проверка APK, системное сохранение и ограничения Play Protect |
 | Документировать Rust API | [`../AGENTS.md`](../AGENTS.md), [`../.github/workflows/rustdoc.yml`](../.github/workflows/rustdoc.yml) | Предметные `///`-описания, проверка полноты library API и doc-tests workspace |
 | Вызывать инструменты без отказов Core | [`agent-tool-playbook.md`](agent-tool-playbook.md) | Канонические аргументы вызовов, причины отклонений, порядок правки файлов и локальные ограничения нагрузки |
 | Посмотреть все инструменты агента и их реальный код | [`tools-inventory.md`](tools-inventory.md) | Полная таблица 105 builtin-tools: схемы, валидация, исполнение, ошибки, таймауты, sandbox и ОС |

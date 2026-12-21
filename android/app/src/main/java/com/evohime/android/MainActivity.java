@@ -125,6 +125,9 @@ public final class MainActivity extends Activity {
     private boolean modelCatalogLoaded;
     private final ModelCatalogRequests catalogRequests=new ModelCatalogRequests();
     private AndroidUpdate asset;
+    private static final int UPDATE_EXPORT_REQUEST=7344;
+    private File verifiedUpdateFile;
+    private String verifiedUpdateRecord="";
     private boolean busy,updateForeground;
     private LinearLayout updateBanner,updateBody;
     private TextView updateTitle,updateBannerText,updateDetails,updateNotes,updateVersions;
@@ -142,6 +145,13 @@ public final class MainActivity extends Activity {
     private static final String RELEASE_API="https://api.github.com/repos/rkfsociety/EvoHime/releases/tags/android-latest";
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        if(state!=null){
+            String name=state.getString("verified_update_file","");
+            if(name.matches("android-update-[0-9]+\\.apk")){
+                File file=new File(getCacheDir(),name);
+                if(file.isFile()){verifiedUpdateFile=file;verifiedUpdateRecord=state.getString("verified_update_record","");}
+            }
+        }
         DiagnosticLog.initialize(getApplicationContext());
         DiagnosticLog.record(DiagnosticLog.Event.APP_OPEN,android.os.Build.VERSION.SDK_INT);
         catalog=new ChatCatalog(getPreferences(0));
@@ -277,7 +287,7 @@ public final class MainActivity extends Activity {
         download=action("Обновить Еву");updatePanel.addView(download);
         download.setOnClickListener(v->updatePrimaryAction());
         check=action("Проверить ещё раз");updatePanel.addView(check);check.setOnClickListener(v->checkUpdates());
-        updatePanel.addView(label("Чаты, настройки и ключи сохраняются. Обновление открывается на странице GitHub.",12,0xffa9b9cd));
+        updatePanel.addView(label("Ева проверяет APK и предлагает сохранить его через Android. Затем откройте файл в приложении «Файлы» для установки.",12,0xffa9b9cd));
         updatePanel.addView(label("Канал: стабильный",12,0xffa9b9cd));
         Button history=action("История обновлений");updatePanel.addView(history);
         history.setOnClickListener(v->showUpdateHistory());
@@ -575,6 +585,10 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onSaveInstanceState(Bundle out){
         rememberDraft();super.onSaveInstanceState(out);out.putInt("page",currentPage);
+        if(verifiedUpdateFile!=null){
+            out.putString("verified_update_file",verifiedUpdateFile.getName());
+            out.putString("verified_update_record",verifiedUpdateRecord);
+        }
         if(currentPage==0&&chatPane.getVisibility()==View.VISIBLE)out.putString("open_chat",catalog.chatId());
     }
     private int dp(int value){return Math.round(value*getResources().getDisplayMetrics().density);}
@@ -3500,6 +3514,41 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onActivityResult(int requestCode,int resultCode,Intent data){
         super.onActivityResult(requestCode,resultCode,data);
+        if(requestCode==UPDATE_EXPORT_REQUEST){
+            File file=verifiedUpdateFile;
+            String record=verifiedUpdateRecord;
+            verifiedUpdateFile=null;
+            verifiedUpdateRecord="";
+            if(file==null){
+                updateMessage="Не удалось восстановить загрузку. Повторите обновление.";renderUpdate();return;
+            }
+            if(resultCode!=RESULT_OK||data==null||data.getData()==null){
+                file.delete();updateMessage="Сохранение отменено";renderUpdate();return;
+            }
+            Uri target=data.getData();busy=true;updateMessage="Сохранение APK…";renderUpdate();
+            EvaBackgroundService.execute(getApplicationContext(),()->{
+                try(InputStream in=new FileInputStream(file);OutputStream out=getContentResolver().openOutputStream(target,"w")){
+                    if(out==null)throw new IOException("Файл недоступен");
+                    byte[] buffer=new byte[65536];int n;
+                    while((n=in.read(buffer))!=-1)out.write(buffer,0,n);
+                    out.flush();
+                }catch(IOException|RuntimeException ignored){
+                    file.delete();
+                    runOnUiThread(()->{if(!isDestroyed()){busy=false;updateMessage="Не удалось сохранить APK. Удалите неполный файл, если он остался.";renderUpdate();}});
+                    return;
+                }
+                if(!record.isEmpty()){
+                    updatePrefs().edit().putString("last_export",record).putLong("last_export_at",System.currentTimeMillis()).apply();
+                }
+                file.delete();
+                runOnUiThread(()->{
+                    if(isDestroyed())return;
+                    busy=false;updateMessage="APK сохранён. Откройте его в приложении «Файлы» для установки.";
+                    renderUpdate();
+                });
+            });
+            return;
+        }
         if(requestCode!=DiagnosticLog.EXPORT_REQUEST||resultCode!=RESULT_OK||data==null||data.getData()==null)return;
         final Uri target=data.getData();
         new Thread(()->{
@@ -3628,6 +3677,8 @@ public final class MainActivity extends Activity {
     private void showUpdateHistory(){
         LinearLayout rows=vertical();
         TextView hint=label("Версии, установленные на этом устройстве",12,0xffa9b9cd);rows.addView(hint);
+        String exported=updatePrefs().getString("last_export","");
+        if(!exported.isEmpty())rows.addView(label("Последний сохранённый APK · "+exported,12,0xffa9b9cd));
         String changelog="";
         try(java.io.InputStream in=getAssets().open("release-notes.md")){
             java.io.ByteArrayOutputStream bytes=new java.io.ByteArrayOutputStream();
@@ -3693,7 +3744,7 @@ public final class MainActivity extends Activity {
         updateDetails.setVisibility(updateDetails.length()==0?View.GONE:View.VISIBLE);
         updateNotes.setText(updateChangeLog.isEmpty()?"":"Что нового\n"+updateChangeLog);
         updateNotes.setVisibility(available&&!updateChangeLog.isEmpty()?View.VISIBLE:View.GONE);
-        download.setText("Открыть релиз на GitHub");
+        download.setText("Скачать и сохранить APK");
         download.setVisibility(available?View.VISIBLE:View.GONE);
         download.setEnabled(available&&!busy);
         check.setEnabled(!busy);
@@ -3701,7 +3752,7 @@ public final class MainActivity extends Activity {
             updateBanner.setVisibility(available&&!asset.version.equals(dismissedUpdate)?View.VISIBLE:View.GONE);
             if(available){
                 updateBannerText.setText("Доступно обновление\n"+asset.version);
-                updateBannerAction.setText("Открыть");
+                updateBannerAction.setText("Скачать");
                 updateBannerAction.setEnabled(true);
             }
         }
@@ -3764,13 +3815,42 @@ public final class MainActivity extends Activity {
     private void updatePrimaryAction(){
         if(busy)return;
         if(asset==null){checkUpdates();return;}
-        // Open the official release page in the user's browser. Android handles installation.
-        try{
-            startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse("https://github.com/rkfsociety/EvoHime/releases/tag/android-latest"))
-                .addCategory(Intent.CATEGORY_BROWSABLE));
-        }catch(android.content.ActivityNotFoundException unavailable){
-            updateMessage="Не удалось открыть страницу релиза.";renderUpdate();
-        }
+        final AndroidUpdate candidate=asset;
+        busy=true;updateMessage="Загрузка APK… 0%";renderUpdate();
+        EvaBackgroundService.execute(getApplicationContext(),()->{
+            File file=null;
+            String commit="";
+            try{
+                commit=VerifiedAndroidUpdate.readProvenance(candidate.version,candidate.size,candidate.digest);
+                final int[] last={0};
+                file=VerifiedAndroidUpdate.download(getApplicationContext(),candidate,bytes->{
+                    int percent=(int)(bytes*100/candidate.size);
+                    if(percent!=last[0]){
+                        last[0]=percent;
+                        runOnUiThread(()->{if(!isDestroyed()){updateMessage="Загрузка APK… "+percent+"%";renderUpdate();}});
+                    }
+                });
+            }catch(Exception failure){DiagnosticLog.record(DiagnosticLog.Event.APK_ERROR,0);}
+            final File result=file;
+            if(result!=null)DiagnosticLog.record(DiagnosticLog.Event.APK_VERIFIED,1);
+            final String source=commit;
+            runOnUiThread(()->{
+                if(isDestroyed()||isFinishing()){if(result!=null)result.delete();return;}
+                busy=false;
+                if(result==null){updateMessage="Не удалось загрузить или проверить APK. Повторите попытку.";renderUpdate();return;}
+                verifiedUpdateFile=result;
+                verifiedUpdateRecord=candidate.version+" · "+source+" · "+candidate.digest;
+                updateMessage="APK проверен. Выберите место сохранения.";renderUpdate();
+                try{
+                    Intent save=new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                        .setType("application/vnd.android.package-archive")
+                        .putExtra(Intent.EXTRA_TITLE,"EvoHime-"+candidate.version+".apk");
+                    startActivityForResult(save,UPDATE_EXPORT_REQUEST);
+                }catch(android.content.ActivityNotFoundException unavailable){
+                    result.delete();verifiedUpdateFile=null;updateMessage="Не удалось открыть системный диалог сохранения.";renderUpdate();
+                }
+            });
+        });
     }
     private HttpURLConnection updateConnection(String address,boolean api,boolean binary) throws IOException {
         HttpURLConnection conn=(HttpURLConnection)new URL(address).openConnection();

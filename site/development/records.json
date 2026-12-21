@@ -2,6 +2,20 @@
   "updated": "2026-12-21",
   "items": [
     {
+      "id": "android-update-architecture-2026-12-21",
+      "kind": "decision",
+      "status": "partial",
+      "title": {
+        "ru": "Безопасное обновление Android",
+        "en": "Safe Android updates"
+      },
+      "summary": {
+        "ru": "Добавлена загрузка и проверка APK с системным сохранением. Установка остаётся под контролем пользователя и Android. Приёмка на устройстве ожидается.",
+        "en": "APK download and verification use the system save dialog. Installation remains under user and Android control. Device acceptance is pending."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/android-update-architecture.md"
+    },
+    {
       "id": "android-play-protect-audit-2026-12-21",
       "kind": "analysis",
       "status": "partial",
