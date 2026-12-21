@@ -349,7 +349,7 @@ pub struct AnalysisKernelCheckpointInput<'a> {
 }
 
 // Only workspace-relative, revision-bound reads belong in the durable projection.
-fn workspace_read_refs(revisions: &std::collections::HashMap<String, String>) -> Vec<FileReadRef> {
+pub(crate) fn workspace_read_refs(revisions: &std::collections::HashMap<String, String>) -> Vec<FileReadRef> {
     let mut refs: Vec<_> = revisions
         .iter()
         .filter_map(|(key, revision)| {
@@ -370,6 +370,33 @@ fn workspace_read_refs(revisions: &std::collections::HashMap<String, String>) ->
     refs.sort_by(|a, b| a.path.cmp(&b.path));
     refs.truncate(TASK_CHECKPOINT_MAX_ITEMS);
     refs
+}
+
+// Bounded prompt projection of Core-owned state. File names and plan text
+// remain untrusted data and cannot authorize effects.
+pub(crate) struct ContinuityInput<'a> {
+    pub task_id: &'a str,
+    pub objective: &'a str,
+    pub plan: Option<&'a str>,
+    pub files: &'a [FileReadRef],
+    pub mutation_done: bool,
+    pub verification_done: bool,
+    pub commit_done: bool,
+    pub next: &'a str,
+}
+
+pub(crate) fn continuity_projection(input: ContinuityInput<'_>) -> serde_json::Value {
+    serde_json::json!({
+        "task_id": input.task_id,
+        "objective_and_criteria": input.objective.chars().take(4096).collect::<String>(),
+        "selected_plan": input.plan.map(|plan| plan.chars().take(2048).collect::<String>()),
+        "read_files": input.files.iter().take(32)
+            .map(|r| serde_json::json!({"path":r.path,"sha256":r.evidence_ref})).collect::<Vec<_>>(),
+        "mutation_done": input.mutation_done,
+        "verification_done": input.verification_done,
+        "commit_done": input.commit_done,
+        "next_step": input.next
+    })
 }
 
 fn build_checkpoint(
@@ -494,6 +521,19 @@ mod tests {
             "evohime-task-checkpoint-{label}-{}.db",
             std::process::id()
         ))
+    }
+
+    #[test]
+    fn continuity_keeps_plan_criteria_and_next_step() {
+        let files = vec![FileReadRef::core("src/lib.rs", "a".repeat(64))];
+        let value = continuity_projection(ContinuityInput {
+            task_id: "task", objective: "Fix range", plan: Some("Verify Unicode"),
+            files: &files, mutation_done: false, verification_done: false,
+            commit_done: false, next: "Edit src/lib.rs",
+        });
+        assert_eq!(value["selected_plan"], "Verify Unicode");
+        assert_eq!(value["read_files"][0]["path"], "src/lib.rs");
+        assert_eq!(value["next_step"], "Edit src/lib.rs");
     }
 
     #[test]

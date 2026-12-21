@@ -53,13 +53,29 @@ impl Coverage {
         else {
             return args.to_owned();
         };
+        // Some providers emit null for optional fields. Normalize only optional
+        // range fields; invalid offsets and explicit revisions remain errors.
+        if name == "github_read_file_range" {
+            if let Some(fields) = value.as_object_mut() {
+                for key in ["base_sha", "offset", "length"] {
+                    if fields.get(key).is_some_and(Value::is_null) {
+                        fields.remove(key);
+                    }
+                }
+                if let Some(length) = fields.get("length").and_then(Value::as_u64) {
+                    if length > 4000 {
+                        fields.insert("length".into(), json!(4000));
+                    }
+                }
+            }
+        }
         if value.get("base_sha").is_none() {
             if let Some(base) = self.pins.get(&(repo.to_owned(), branch.to_owned())) {
                 value["base_sha"] = json!(base);
                 return value.to_string();
             }
         }
-        args.to_owned()
+        value.to_string()
     }
 
     // Returns true only for newly covered characters or a new revision.
@@ -217,6 +233,7 @@ impl Coverage {
     }
 
     // A reference is sufficient when the requested text is still in the prompt.
+    #[cfg(test)]
     pub(super) fn reference(
         args: &str,
         messages: &[evohime_model_gateway::providers::ChatMessage],
@@ -284,6 +301,16 @@ impl Coverage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn range_defaults_and_oversized_lengths_are_normalized() {
+        let coverage = Coverage::default();
+        let raw = r#"{"repository":"o/r","branch":"main","path":"x","base_sha":null,"offset":null,"length":9000}"#;
+        let prepared: Value = serde_json::from_str(&coverage.prepare("github_read_file_range", raw, raw)).unwrap();
+        assert_eq!(prepared["length"], 4000);
+        assert!(prepared.get("offset").is_none());
+        assert!(prepared.get("base_sha").is_none());
+    }
 
     #[test]
     fn overlapping_unicode_and_revision_invalidation() {

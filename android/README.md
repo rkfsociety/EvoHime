@@ -286,3 +286,10 @@ project development in the same chat. The original turn's observations are
 revalidated against the bound account and HEAD before reuse. Numeric task
 metrics distinguish missing provider usage from reported zero. Publication
 and CI status remain separate from plan preparation.
+
+
+### Продолжение работы в 0.0.143
+
+После проверки аккаунта и HEAD сохранённые диапазоны доступны общему кешу Core.
+Метрики итогового ответа рассчитывает общий цикл выполнения. Диапазоны
+используют смещения Unicode и возвращённый base_sha.

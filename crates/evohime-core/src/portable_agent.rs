@@ -94,6 +94,11 @@ pub trait PortableToolHost {
     /// Whether a successful identical read may be suppressed in this turn.
     fn repeatable_read(&self, name: &str) -> bool;
 
+    /// Returns revision-validated observations recovered for this same task.
+    fn recovered_read_outputs(&self) -> Vec<Value> {
+        Vec::new()
+    }
+
     /// Whether a read has no dependency on another call in the same batch.
     fn parallel_read(&self, _name: &str) -> bool {
         false
@@ -357,6 +362,26 @@ fn compact_evidence(output: &Value) -> Value {
     json!(excerpts)
 }
 
+// Preserve plan headings and unfinished criteria when a large read is compacted.
+fn compact_plan_evidence(output: &Value) -> Value {
+    let Some(text) = output["text"].as_str() else { return json!([]); };
+    let start = output["start_line"].as_u64().unwrap_or(1);
+    let mut lines: Vec<_> = text.lines().enumerate().filter_map(|(index, line)| {
+        let trimmed = line.trim_start();
+        let kind = if trimmed.starts_with("- [ ]") || trimmed.starts_with("* [ ]") {
+            "pending"
+        } else if trimmed.starts_with('#') {
+            "heading"
+        } else {
+            return None;
+        };
+        Some((kind, start.saturating_add(index as u64), line.chars().take(240).collect::<String>()))
+    }).collect();
+    lines.sort_by_key(|(kind, line, _)| (if *kind == "pending" { 0 } else { 1 }, *line));
+    json!(lines.into_iter().take(12).map(|(kind, line, text)|
+        json!({"kind":kind,"line":line,"text":text})).collect::<Vec<_>>())
+}
+
 fn compact_reads(
     messages: &mut [ChatMessage],
     ids: &HashSet<(String, u64)>,
@@ -406,6 +431,7 @@ fn compact_reads(
             }
         }
         metadata["symbols"] = compact_evidence(output);
+        metadata["plan_evidence"] = compact_plan_evidence(output);
         if let Some(items) = output["items"].as_array() {
             metadata["items"] = json!(items
                 .iter()
@@ -464,6 +490,7 @@ fn permanent_read_error(code: &str) -> bool {
 
 fn tool_error_hint(code: &str) -> Option<&'static str> {
     match code {
+        "github_invalid_range" => Some("Use a nonnegative Unicode character offset and length 1-4000. Continue with the returned next_offset and base_sha; stop when next_offset is null."),
         "github_invalid_path" => Some("Use a repository-relative path returned by github_find_files. Do not use absolute paths or .. segments."),
         "github_base_required" => Some("Read the repository or file first. Reuse its base_sha for subsequent pages and changes."),
         "github_head_changed" => Some("The branch changed. Read the new HEAD and re-evaluate the proposed edits before staging."),
@@ -708,6 +735,24 @@ pub(crate) struct EfficiencyMetrics {
 }
 
 impl EfficiencyMetrics {
+    pub(crate) fn report(&self) -> String {
+        let usage = if self.reported_usage == 0 {
+            "токены: нет данных".to_owned()
+        } else {
+            format!("токены: {} (вход {}, выход {}, отчёты {}/{})",
+                self.input_tokens.saturating_add(self.output_tokens), self.input_tokens,
+                self.output_tokens, self.reported_usage, self.model_requests)
+        };
+        let cache = if self.cache_reported == 0 {
+            "токены из кеша: нет данных".to_owned()
+        } else {
+            format!("токены из кеша: {} (отчёты {}/{})",
+                self.cached_tokens, self.cache_reported, self.model_requests)
+        };
+        format!("Метрики Core · {} мс · запросы модели: {} · вызовы инструментов: {} · попадания в кеш чтения: {} · {} · {}",
+            self.elapsed_ms, self.model_requests, self.tool_calls, self.read_cache_hits, usage, cache)
+    }
+
     pub(crate) fn usage(&mut self, usage: LlmUsage) {
         self.reported_usage = self.reported_usage.saturating_add(1);
         self.input_tokens = self
@@ -758,7 +803,7 @@ pub async fn run(
         }
         progress(kind, detail);
     };
-    let result = run_inner(
+    let mut result = run_inner(
         provider,
         model,
         messages,
@@ -780,6 +825,12 @@ pub async fn run(
     host.diagnostic("task_metric_usage_reports", metrics.reported_usage);
     host.diagnostic("task_metric_cache_reports", metrics.cache_reported);
     host.diagnostic("task_metric_elapsed_ms", metrics.elapsed_ms);
+    if let Ok(response) = result.as_mut() {
+        if !response.content.trim().is_empty() {
+            response.content.push_str("\n\n");
+            response.content.push_str(&metrics.report());
+        }
+    }
     result
 }
 
@@ -796,6 +847,9 @@ async fn run_inner(
     progress: &mut impl FnMut(&str, &str),
 ) -> Result<ChatResult, String> {
     let mut state = TaskState::default();
+    for output in host.recovered_read_outputs() {
+        state.coverage.record(&output);
+    }
     let mut warned = false;
     let mut compactable = HashSet::new();
     let mut last_batch_failed = false;
@@ -831,11 +885,11 @@ async fn run_inner(
             messages.push(ChatMessage::text(ChatRole::System,
                 "Recent tool calls produced no new evidence. Stop repeating the same investigation. Use the evidence already collected to implement the requested change, or identify the specific missing evidence and request it once. If blocked, report the blocker accurately."));
         }
-        if host.expects_changes() && round >= 8 && !staged && !implementation_reminder {
+        if host.expects_changes() && round >= 6 && !staged && !implementation_reminder {
             implementation_reminder = true;
             host.diagnostic("task_implementation_reminder", round as u64);
             messages.push(ChatMessage::text(ChatRole::System,
-                "Review the evidence collected so far. If it is sufficient, start staging the requested changes now. Otherwise identify the specific missing evidence needed for the next edit."));
+                "Choose one task from the current plan and retain its acceptance criteria. Use the collected evidence to stage the next concrete change now. If evidence is insufficient, name the specific missing file or symbol and inspect only that location. Avoid repeating project rules or CI checks for an unchanged revision."));
         }
         // One budget warning, rather than a changing prefix on every request.
         // Never instruct the model to finalize an incomplete write plan.
@@ -1037,7 +1091,7 @@ async fn run_inner(
             };
             let covered = if call.name == "github_read_file_range" {
                 let args = host.read_arguments(&call);
-                Coverage::reference(&args, &messages).or_else(|| state.coverage.lookup(&args))
+                state.coverage.lookup(&args)
             } else {
                 None
             };
@@ -1400,7 +1454,8 @@ mod tests {
         )
         .await
         .expect("handoff");
-        assert_eq!(result.content, "Prepared, not published");
+        assert!(result.content.starts_with("Prepared, not published"));
+        assert!(result.content.contains("Метрики Core"));
         assert_eq!(host.executed, ["read", "write", "finalize"]);
         assert!(model.rounds <= 6);
     }
@@ -1494,7 +1549,8 @@ mod tests {
         )
         .await
         .expect("terminal report");
-        assert_eq!(result.content, "Prepared, not published");
+        assert!(result.content.starts_with("Prepared, not published"));
+        assert!(result.content.contains("Метрики Core"));
         assert_eq!(host.executed, ["finalize"]);
         assert_eq!(provider.tool_counts, [2]);
         assert!(result.tool_calls.is_empty());
@@ -1539,6 +1595,26 @@ mod tests {
         assert_eq!(host.batches, [3]);
         assert_eq!(host.executed, ["read", "read", "read"]);
         assert_eq!(errors, 1);
+    }
+
+    #[test]
+    fn compacted_plan_retains_pending_criteria_and_locations() {
+        let evidence = compact_plan_evidence(&json!({"start_line":20,
+            "text":"# Plan\n- [x] Done\n- [ ] Fix range\n## Checks\n- [ ] Verify revision"}));
+        assert_eq!(evidence[0]["kind"], "pending");
+        assert_eq!(evidence[0]["line"], 22);
+        assert_eq!(evidence[1]["text"], "- [ ] Verify revision");
+    }
+
+    #[test]
+    fn metrics_report_distinguishes_missing_usage_from_zero() {
+        let mut metrics = EfficiencyMetrics::default();
+        metrics.model_requests = 2;
+        metrics.read_cache_hits = 3;
+        assert!(metrics.report().contains("токены: нет данных"));
+        metrics.usage(LlmUsage::from_parts(100, 10));
+        assert!(metrics.report().contains("токены: 110"));
+        assert!(metrics.report().contains("попадания в кеш чтения: 3"));
     }
 
     #[test]
@@ -1833,7 +1909,8 @@ mod tests {
         )
         .await
         .expect("answer");
-        assert_eq!(result.content, "done");
+        assert!(result.content.starts_with("done"));
+        assert!(result.content.contains("Метрики Core"));
         assert_eq!(host.executed.len(), 20);
         assert_eq!(expanded, 1);
     }

@@ -233,6 +233,7 @@ struct AndroidToolHost<'a>{
     chat:&'a str,
     turn:&'a str,
     checkpoint_prompt:String,
+    recovered_reads:Vec<Value>,
     registry:Option<ToolRegistry>,
     ctx:ToolContext,
     network:bool,
@@ -288,6 +289,10 @@ impl AndroidToolHost<'_>{
     }
 }
 impl PortableToolHost for AndroidToolHost<'_>{
+    fn recovered_read_outputs(&self)->Vec<Value>{
+        self.recovered_reads.iter().filter(|r|r["operation"]=="range")
+            .map(|r|r["output"].clone()).collect()
+    }
     fn expects_changes(&self)->bool{self.account.is_some()&&requires_github_changes(&self.checkpoint_prompt)}
     fn repeatable_read(&self,name:&str)->bool{
         matches!(name,"github_account_read"|"github_find_files"|"github_read_file_range"|
@@ -387,7 +392,7 @@ pub(super) async fn complete(
     }
     let team_enabled = team_requested;
     let team = team_enabled.then(|| super::mobile_team::Context { route:team_route, provider:provider_id.to_owned(), journal, project:project.to_owned(), batches:0 });
-    let mut host=AndroidToolHost{team,options,root,chat,turn,checkpoint_prompt:String::new(),registry:enabled.then(ToolRegistry::bootstrap),ctx:context(root),network,private_recall:PrivateRecall::new(private_memory),account,proposal:None,write_failed:false,stage_revision:0,detailed};
+    let mut host=AndroidToolHost{team,options,root,chat,turn,checkpoint_prompt:String::new(),recovered_reads:Vec::new(),registry:enabled.then(ToolRegistry::bootstrap),ctx:context(root),network,private_recall:PrivateRecall::new(private_memory),account,proposal:None,write_failed:false,stage_revision:0,detailed};
     let explicit_resume=prompt.trim()=="/continue";
     let continuation=explicit_resume||continue_development(prompt);
     let saved=if continuation{
@@ -430,6 +435,7 @@ pub(super) async fn complete(
                                 let _=super::mobile_history::save_read(root,chat,turn,observation);
                             }
                         }
+                        host.recovered_reads=observations.clone();
                         let count=observations.len();
                         // Preserve the provider's final user role (no assistant prefill).
                         // The journal retains the original prompt, not this transient augmentation.

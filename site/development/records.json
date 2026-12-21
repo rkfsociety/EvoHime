@@ -10,8 +10,8 @@
         "en": "Autonomy and recovery audit"
       },
       "summary": {
-        "ru": "Улучшены выбор задач Hive, восстановление Android-планов и учёт расхода. Целевое сокращение требует замеров на устройствах.",
-        "en": "Hive task selection, Android plan recovery and efficiency metrics are improved. Device measurements are needed to verify the target reduction."
+        "ru": "Улучшены сохранение плана, повторное чтение и итоговые метрики Core и Android. Экономия требует повторного замера на устройстве.",
+        "en": "Plan continuity, read reuse and final metrics improved in Core and Android. Device measurements are needed to verify savings."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-eva-self-work.md"
     },
