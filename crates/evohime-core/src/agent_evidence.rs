@@ -17,9 +17,23 @@ fn stable(value: &Value) -> Value {
         Value::Object(fields) => {
             let mut out = serde_json::Map::new();
             for (key, value) in fields {
-                if !matches!(key.as_str(), "score" | "rank" | "request_id" | "elapsed_ms"
-                    | "duration_ms" | "timestamp" | "next_offset" | "next_page" | "page"
-                    | "cursor" | "query" | "total" | "total_count" | "truncated") {
+                if !matches!(
+                    key.as_str(),
+                    "score"
+                        | "rank"
+                        | "request_id"
+                        | "elapsed_ms"
+                        | "duration_ms"
+                        | "timestamp"
+                        | "next_offset"
+                        | "next_page"
+                        | "page"
+                        | "cursor"
+                        | "query"
+                        | "total"
+                        | "total_count"
+                        | "truncated"
+                ) {
                     out.insert(key.clone(), stable(value));
                 }
             }
@@ -32,8 +46,16 @@ fn stable(value: &Value) -> Value {
 
 /// Search tools can be withheld during a strategy change while other tools remain available.
 pub(crate) fn is_search(tool: &str) -> bool {
-    matches!(tool, "grep" | "glob" | "github_search_file" | "github_find_files"
-        | "search" | "workspace_search" | "search_files")
+    matches!(
+        tool,
+        "grep"
+            | "glob"
+            | "github_search_file"
+            | "github_find_files"
+            | "search"
+            | "workspace_search"
+            | "search_files"
+    )
 }
 
 impl EvidenceLedger {
@@ -47,7 +69,12 @@ impl EvidenceLedger {
 
     /// Records returned evidence. List entries are credited individually across pages.
     pub(crate) fn observe(&mut self, tool: &str, value: &Value) -> bool {
-        let scope = serde_json::json!([value["repository"], value["branch"], value["base_sha"], value["path"]]);
+        let scope = serde_json::json!([
+            value["repository"],
+            value["branch"],
+            value["base_sha"],
+            value["path"]
+        ]);
         for key in ["items", "matches", "results", "files", "entries", "hits"] {
             if let Some(items) = value.get(key).and_then(Value::as_array) {
                 let mut novel = false;
@@ -72,7 +99,11 @@ impl EvidenceLedger {
 
     /// Records one model round after all its tool results have been processed.
     pub(crate) fn finish_round(&mut self, productive: bool) {
-        self.idle = if productive { 0 } else { self.idle.saturating_add(1) };
+        self.idle = if productive {
+            0
+        } else {
+            self.idle.saturating_add(1)
+        };
     }
 
     /// Whether the next round must use a different approach.
@@ -107,7 +138,9 @@ mod tests {
             let novel = ledger.observe("github_search_file", &result);
             assert_eq!(novel, round == 0);
             ledger.finish_round(novel);
-            if round == 3 { assert!(ledger.redirect()); }
+            if round == 3 {
+                assert!(ledger.redirect());
+            }
             if ledger.stalled() {
                 assert_eq!(round, 7);
                 return;
@@ -136,8 +169,14 @@ mod tests {
         let first = json!({"base_sha":"a","items":[{"path":"lib.rs","line":1}]});
         assert!(ledger.observe("search", &first));
         assert!(!ledger.observe("search", &first));
-        assert!(ledger.observe("search", &json!({"base_sha":"a","items":[{"path":"lib.rs","line":2}]})));
-        assert!(ledger.observe("search", &json!({"base_sha":"b","items":[{"path":"lib.rs","line":1}]})));
+        assert!(ledger.observe(
+            "search",
+            &json!({"base_sha":"a","items":[{"path":"lib.rs","line":2}]})
+        ));
+        assert!(ledger.observe(
+            "search",
+            &json!({"base_sha":"b","items":[{"path":"lib.rs","line":1}]})
+        ));
         assert!(!ledger.observe("search", &json!({"items":[],"next_page":2})));
     }
 }

@@ -524,13 +524,22 @@ fn compact_reads(
 
 // Reject a cursor that would send the model back to the same page.
 fn invalid_next_offset(call: &NativeToolCall, result: &str) -> bool {
-    if !matches!(call.name.as_str(), "github_find_files" | "github_search_file" | "github_read_file_range") {
+    if !matches!(
+        call.name.as_str(),
+        "github_find_files" | "github_search_file" | "github_read_file_range"
+    ) {
         return false;
     }
-    let Ok(args) = serde_json::from_str::<Value>(&call.arguments) else { return false; };
-    let Ok(value) = serde_json::from_str::<Value>(result) else { return false; };
+    let Ok(args) = serde_json::from_str::<Value>(&call.arguments) else {
+        return false;
+    };
+    let Ok(value) = serde_json::from_str::<Value>(result) else {
+        return false;
+    };
     let offset = args["offset"].as_u64().unwrap_or(0);
-    value["output"]["next_offset"].as_u64().is_some_and(|next| next <= offset)
+    value["output"]["next_offset"]
+        .as_u64()
+        .is_some_and(|next| next <= offset)
 }
 
 fn permanent_read_error(code: &str) -> bool {
@@ -624,10 +633,16 @@ impl TaskState {
         let data = &value["output"];
         let novel = if call.name == "github_read_file_range" {
             self.coverage.record(data)
-        } else if matches!(call.name.as_str(), "github_propose_patch" | "github_propose_commit" | "github_finalize_changes") {
+        } else if matches!(
+            call.name.as_str(),
+            "github_propose_patch" | "github_propose_commit" | "github_finalize_changes"
+        ) {
             // Different successful staged edits can have the same status response.
             let args = serde_json::from_str::<Value>(&call.arguments).unwrap_or(Value::Null);
-            self.evidence.observe(&call.name, &json!({"staged_arguments": canonical_json(&args)}))
+            self.evidence.observe(
+                &call.name,
+                &json!({"staged_arguments": canonical_json(&args)}),
+            )
         } else {
             self.evidence.observe(&call.name, data)
         };
@@ -988,9 +1003,13 @@ async fn run_inner(
             host.diagnostic("context_compacted_bytes", removed as u64);
         }
         // A forced strategy change removes search from the advertised and accepted tools.
-        let available: Vec<ToolSpec> = specs.iter().filter(|spec|
-            !state.strategy_changed || !crate::agent_evidence::is_search(&spec.function.name)
-        ).cloned().collect();
+        let available: Vec<ToolSpec> = specs
+            .iter()
+            .filter(|spec| {
+                !state.strategy_changed || !crate::agent_evidence::is_search(&spec.function.name)
+            })
+            .cloned()
+            .collect();
         let specs = available.as_slice();
         progress("model", "");
         host.diagnostic("provider_request", round as u64);
@@ -1713,10 +1732,22 @@ mod tests {
     #[test]
     fn pagination_must_advance_and_null_ends_the_file() {
         let request = call("1", "github_search_file", r#"{"offset":10}"#);
-        assert!(invalid_next_offset(&request, &json!({"output":{"next_offset":10}}).to_string()));
-        assert!(invalid_next_offset(&request, &json!({"output":{"next_offset":5}}).to_string()));
-        assert!(!invalid_next_offset(&request, &json!({"output":{"next_offset":20}}).to_string()));
-        assert!(!invalid_next_offset(&request, &json!({"output":{"next_offset":null}}).to_string()));
+        assert!(invalid_next_offset(
+            &request,
+            &json!({"output":{"next_offset":10}}).to_string()
+        ));
+        assert!(invalid_next_offset(
+            &request,
+            &json!({"output":{"next_offset":5}}).to_string()
+        ));
+        assert!(!invalid_next_offset(
+            &request,
+            &json!({"output":{"next_offset":20}}).to_string()
+        ));
+        assert!(!invalid_next_offset(
+            &request,
+            &json!({"output":{"next_offset":null}}).to_string()
+        ));
     }
 
     #[test]

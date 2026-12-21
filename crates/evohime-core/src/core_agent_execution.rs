@@ -4028,7 +4028,9 @@ impl ToolAgent {
             // Keep blocked tools out of the model's catalog during recovery.
             // Read remains available to clear a file mutation escalation.
             specs.retain(|spec| {
-                if evidence_ledger.redirect() && crate::agent_evidence::is_search(&spec.function.name) {
+                if evidence_ledger.redirect()
+                    && crate::agent_evidence::is_search(&spec.function.name)
+                {
                     return false;
                 }
                 let name = spec.function.name.as_str();
@@ -7061,7 +7063,9 @@ impl ToolAgent {
                         .get("status")
                         .and_then(serde_json::Value::as_str)
                         != Some("nothing_to_commit");
-                if outcome.ok && !mutated && !committed
+                if outcome.ok
+                    && !mutated
+                    && !committed
                     && (recovery::is_observation_tool(&call.name)
                         || crate::agent_evidence::is_search(&call.name))
                 {
