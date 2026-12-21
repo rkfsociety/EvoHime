@@ -12,6 +12,7 @@ import {
 import { formatNumber, useT } from './i18n'
 import { useShellApi } from './shell-api'
 import { UiIcon } from './UiIcon'
+import { ControlMetrics } from './ControlMetrics'
 
 type SummarySection = 'review' | 'files' | 'terminal' | 'context' | 'background'
 
@@ -182,6 +183,7 @@ export function ChatSummaryPanel({
         </div>
       </header>
 
+      <ControlMetrics summary={summary} />
       <div className="summary-widget__rows">
         <button
           type="button"

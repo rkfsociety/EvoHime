@@ -1,9 +1,12 @@
 import { translate } from './i18n'
 import { useEffect, useMemo, useRef, useState } from 'react'
 
-import type { ConnectionState, CoreEvent, ConversationWorkbenchProjection, WorkbenchPresentation } from '@shared/api'
+import type { ChatRecord, ConnectionState, CoreEvent, ConversationWorkbenchProjection, WorkbenchPresentation } from '@shared/api'
 
 import { useShellApi } from './shell-api'
+import { buildChatSummary, parseBackgroundRunsEvent } from './chat-summary'
+import { ControlMetrics } from './ControlMetrics'
+import { formatNumber } from './i18n'
 
 const TAB_IDS = ['files', 'diff', 'tasks', 'terminal', 'browser', 'usage'] as const
 
@@ -26,6 +29,10 @@ export function WorkbenchPanel({
   readonly onClose: () => void
 }): React.JSX.Element {
   const api = useShellApi()
+  const [chat, setChat] = useState<ChatRecord | null>(null)
+  const [notice, setNotice] = useState<string | null>(null)
+  const backgroundRuns = useMemo(() => parseBackgroundRunsEvent(events), [events])
+  const summary = useMemo(() => buildChatSummary(events, chat?.id === chatId ? chat : null), [events, chat, chatId])
   const [projection, setProjection] = useState<ConversationWorkbenchProjection | null>(null)
   const [presentation, setPresentation] = useState<WorkbenchPresentation>({ activeTab: 'tasks', splitRatio: 0.5, collapsed: false })
   const refreshQueue = useRef<WorkbenchRefreshQueue>({ running: false, pending: null })
@@ -33,6 +40,16 @@ export function WorkbenchPanel({
     .map((event) => event.conversationEventLog)
     .filter((page) => page?.conversationId === chatId)
     .reduce((latest, page) => Math.max(latest, page?.newestSequence ?? 0), 0), [events, chatId])
+
+  useEffect(() => {
+    setChat(null)
+    if (!api || !chatId) return
+    let alive = true
+    void api.invoke('chat.open', { chatId }).then(result => {
+      if (alive && result.ok) setChat(result.value)
+    })
+    return () => { alive = false }
+  }, [api, chatId])
 
   useEffect(() => {
     setProjection(null)
@@ -70,16 +87,27 @@ export function WorkbenchPanel({
     if (incoming && incoming.conversationId === chatId) setProjection(incoming)
   }, [events, chatId])
 
+  useEffect(() => {
+    if (!api || !workspace || connection !== 'connected') return
+    void api.invoke('core.backgroundExecution', { operation: 'list_runs', ownerScope: workspace }).catch(() => undefined)
+  }, [api, workspace, connection])
+
   const savePresentation = (next: WorkbenchPresentation): void => {
     setPresentation(next)
     if (api && chatId) void api.invoke('chat.saveWorkbenchPresentation', { chatId, presentation: next })
+  }
+
+  const stopTask = async (taskId: string): Promise<void> => {
+    if (!api) return
+    const result = await api.invoke('core.stopTask', { taskId })
+    setNotice(result.ok ? translate('Запрос остановки отправлен') : result.message)
   }
 
   const selected = useMemo(() => projection?.tabs.find((tab) => tab.id === presentation.activeTab) ?? null, [projection, presentation.activeTab])
   if (!chatId) return (
     <section className="workbench workbench--empty" aria-label="Conversation Workbench">
       <header className="workbench__header">
-        <div><h3>Conversation Workbench</h3><span>{translate("Дополнительная панель")}</span></div>
+        <div><h3>{translate('Рабочая панель')}</h3><span>{translate("Дополнительная панель")}</span></div>
         <button type="button" onClick={onClose}>{translate("Скрыть")}</button>
       </header>
       <p>{translate("Откройте чат, чтобы привязать рабочую поверхность к conversation.")}</p>
@@ -89,13 +117,15 @@ export function WorkbenchPanel({
   return (
     <section className={`workbench${presentation.collapsed ? ' workbench--collapsed' : ''}`} aria-label="Conversation Workbench">
       <header className="workbench__header">
-        <div><h3>Conversation Workbench</h3><span>{translate(connection === 'connected' ? 'Core projection' : translate("Ожидание Core"))}</span></div>
+        <div><h3>{translate('Рабочая панель')}</h3><span>{translate(connection === 'connected' ? 'Текущий чат' : 'Ожидание Core')}</span></div>
         <div className="workbench__actions">
           <button type="button" onClick={() => savePresentation({ ...presentation, collapsed: !presentation.collapsed })}>{translate(presentation.collapsed ? translate("Развернуть") : translate("Свернуть"))}</button>
           <button type="button" onClick={onClose}>{translate("Скрыть")}</button>
         </div>
       </header>
       {!presentation.collapsed ? <>
+        <ControlMetrics summary={summary} />
+        {notice && <p role="status" className="workbench__muted">{notice}</p>}
         <div className="workbench__tabs" role="tablist" aria-label={translate("Вкладки conversation")}>
           {(projection?.tabs ?? TAB_IDS.map((id) => ({ id, label: id, availability: 'unavailable', reason: 'projection_pending', badgeSource: 'core', persistence: 'presentation_only' }))).map((tab) => (
             <button key={tab.id} type="button" role="tab" aria-selected={tab.id === presentation.activeTab} disabled={tab.availability !== 'available'} className={tab.id === presentation.activeTab ? 'workbench__tab workbench__tab--active' : 'workbench__tab'} onClick={() => savePresentation({ ...presentation, activeTab: tab.id })} title={tab.reason || undefined}>
@@ -104,7 +134,54 @@ export function WorkbenchPanel({
           ))}
         </div>
         <div className="workbench__body">
-          {!projection ? <p className="workbench__muted">{translate("Получаю bounded projection Core…")}</p> : selected?.availability === 'unavailable' ? <p className="workbench__muted">{translate("Вкладка недоступна:")}{translate(selected.reason)}.</p> : presentation.activeTab === 'usage' ? <p>{translate("Событий:")}{translate(projection.eventCount)} {translate("· задач:")}{translate(projection.taskCount)} · input tokens: {translate(projection.usageInputTokens)} · output tokens: {translate(projection.usageOutputTokens)}</p> : <p>{translate("Состояние привязано к conversation и cursor")}{translate(projection.eventCursor)}.</p>}
+          {!projection ? <p className="workbench__muted">{translate('Ожидание Core')}</p> : selected?.availability === 'unavailable' ? (
+            <p className="workbench__muted">{translate('Вкладка недоступна:')} {translate(selected.reason)}</p>
+          ) : presentation.activeTab === 'usage' ? (
+            <dl className="workbench__facts">
+              <div><dt>{translate('Входные токены')}</dt><dd>{formatNumber(summary.inputTokens)}</dd></div>
+              <div><dt>{translate('Выходные токены')}</dt><dd>{formatNumber(summary.outputTokens)}</dd></div>
+              <div><dt>{translate('Контекст')}</dt><dd>{summary.contextPercent === null ? '—' : summary.contextPercent + '%'}</dd></div>
+            </dl>
+          ) : (
+            <>
+              <h4>{translate('Задачи')}</h4>
+              {summary.tasks.length === 0 ? <p className="workbench__muted">{translate('Нет данных о задачах')}</p> : (
+                <ul className="workbench__items">
+                  {summary.tasks.map(task => (
+                    <li key={task.taskId}>
+                      <span className={'workbench__status workbench__status--' + task.status}>{translate(
+                        task.status === 'running' ? 'В работе' : task.status === 'completed' ? 'Завершено' :
+                          task.status === 'failed' ? 'Ошибка' : 'Остановлено'
+                      )}</span>
+                      <code title={task.taskId}>{task.taskId}</code>
+                      {task.status === 'running' && connection === 'connected' && (
+                        <button type="button" onClick={() => void stopTask(task.taskId)}>{translate('Остановить')}</button>
+                      )}
+                      {task.error && <small>{task.error}</small>}
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {summary.pendingApprovals.length > 0 && (
+                <p className="workbench__muted">{translate('Ожидают разрешения')}: {formatNumber(summary.pendingApprovals.length)}</p>
+              )}
+              <h4>{translate('Фоновые задачи')}</h4>
+              {backgroundRuns.length > 0 ? (
+                <ul className="workbench__items">
+                  {backgroundRuns.map(run => <li key={run.runId}><span className="workbench__status">{run.status}</span><code>{run.label}</code></li>)}
+                </ul>
+              ) : <p className="workbench__muted">{translate('Нет данных о фоновых задачах')}</p>}
+              <h4>{translate('Инструменты')}</h4>
+              {summary.shells.length === 0 && summary.touchedFiles.length === 0 ? (
+                <p className="workbench__muted">{translate('Нет данных об инструментах')}</p>
+              ) : (
+                <ul className="workbench__items">
+                  {summary.shells.map(shell => <li key={shell.id}><span>{translate(shell.status === 'running' ? 'В работе' : 'Завершено')}</span><code>{shell.command}</code></li>)}
+                  {summary.touchedFiles.map(file => <li key={file.path}><span>{translate(file.action === 'write' ? 'Правка' : 'Чтение')}</span><code>{file.path}</code></li>)}
+                </ul>
+              )}
+            </>
+          )}
         </div>
       </> : null}
     </section>

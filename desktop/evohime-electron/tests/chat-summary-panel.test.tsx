@@ -89,6 +89,16 @@ describe('chat summary', () => {
     expect(summary.touchedFiles).toEqual([{ path: 'src/App.tsx', action: 'write', count: 1 }])
   })
 
+  it('sums reported costs only for the selected chat', () => {
+    const events = [
+      makeEvent(3, 'model.usage', 'other', { cost_micros: 900 }),
+      makeEvent(2, 'model.usage', 'task-1', { cost_micros: 200 }),
+      makeEvent(1, 'model.usage', 'task-1', { cost_micros: 100 })
+    ]
+    expect(buildChatSummary(events, chat).costMicros).toBe(300)
+    expect(buildChatSummary([], chat).costMicros).toBeNull()
+  })
+
   it('tracks platform shell commands as shell activity', () => {
     const events: CoreEvent[] = [
       makeEvent(4, 'tool.output', 'task-1', { tool_name: 'shell', output: 'ok' }),

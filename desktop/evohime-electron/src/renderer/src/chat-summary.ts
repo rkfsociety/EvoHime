@@ -53,6 +53,7 @@ export interface ChatSummarySnapshot {
   readonly providerName: string | null
   readonly inputTokens: number
   readonly outputTokens: number
+  readonly costMicros: number | null
   readonly contextUsedTokens: number | null
   readonly contextLimitTokens: number | null
   readonly contextPercent: number | null
@@ -113,6 +114,7 @@ export function buildChatSummary(
   let providerName: string | null = null
   let inputTokens = 0
   let outputTokens = 0
+  let costMicros: number | null = null
   let contextUsedTokens: number | null = null
   let contextLimitTokens: number | null = null
   let goal = null as SummaryGoalItem | null
@@ -198,6 +200,8 @@ export function buildChatSummary(
       }
 
       case 'model.usage': {
+        const cost = readNumber(root, ['cost_micros'])
+        if (cost !== null && cost >= 0) costMicros = (costMicros ?? 0) + cost
         const inTok = readNumber(root, ['input_tokens', 'prompt_tokens'])
         const outTok = readNumber(root, ['output_tokens', 'completion_tokens'])
         if (inTok !== null) inputTokens += inTok
@@ -325,6 +329,7 @@ export function buildChatSummary(
     providerName,
     inputTokens,
     outputTokens,
+    costMicros,
     contextUsedTokens,
     contextLimitTokens,
     contextPercent,
