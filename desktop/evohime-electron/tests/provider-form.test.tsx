@@ -175,6 +175,7 @@ describe('provider form', () => {
           rpm: 0,
           rph: 0,
           rp4h: 0,
+          tpm: 0,
           rpd: 0,
           dailyTokenQuota: null,
           quotaResetUtcMidnight: false,
@@ -182,7 +183,7 @@ describe('provider form', () => {
           resetTimeMinutes: 0,
           resetUtcOffsetHours: 0
         },
-        'deepseek:free': { enabled: false, rpm: 0, rph: 0, rp4h: 0, rpd: 0 }
+        'deepseek:free': { enabled: false, rpm: 0, rph: 0, rp4h: 0, tpm: 0, rpd: 0 }
       },
       removedModelLimitCards: []
     })
@@ -209,10 +210,13 @@ describe('provider form', () => {
     const rpm = screen.getAllByLabelText('RPM')[perModelIndex] as HTMLInputElement
     await userEvent.clear(rpm)
     await userEvent.type(rpm, '12')
+    const tpm = screen.getAllByLabelText('TPM')[perModelIndex] as HTMLInputElement
+    await userEvent.clear(tpm)
+    await userEvent.type(tpm, '12000')
     await userEvent.click(screen.getByRole('button', { name: 'Сохранить ключ и применить' }))
     const save = calls.find((call) => call.command === 'provider.save')
     expect((save?.payload as { modelRateLimits: Record<string, unknown> }).modelRateLimits['deepseek:free']).toEqual({
-      enabled: true, rpm: 12, rph: 0, rp4h: 0, rpd: 0
+      enabled: true, rpm: 12, rph: 0, rp4h: 0, tpm: 12000, rpd: 0
     })
   })
 
@@ -723,6 +727,7 @@ describe('provider form', () => {
         rpm: 0,
         rph: 0,
         rp4h: 0,
+        tpm: 0,
         rpd: 0,
         dailyTokenQuota: null,
         quotaResetUtcMidnight: false,
@@ -730,8 +735,8 @@ describe('provider form', () => {
         resetTimeMinutes: 0,
         resetUtcOffsetHours: 0
       },
-      'deepseek:free': { enabled: true, rpm: 10, rph: 0, rp4h: 0, rpd: 0 },
-      'qwen:free': { enabled: true, rpm: 25, rph: 0, rp4h: 600, rpd: 500 }
+      'deepseek:free': { enabled: true, rpm: 10, rph: 0, rp4h: 0, tpm: 0, rpd: 0 },
+      'qwen:free': { enabled: true, rpm: 25, rph: 0, rp4h: 600, tpm: 0, rpd: 500 }
     })
   })
 })

@@ -309,8 +309,10 @@ impl LiteRouterProvider {
             .to_ascii_lowercase()
             .contains("deepseek")
             || current_model.to_ascii_lowercase().contains("deepseek");
-        let (effective_thinking, effective_reasoning_effort) =
-            match options.reasoning_effort.map(|effort| effort.for_model(&current_model)) {
+        let (effective_thinking, effective_reasoning_effort) = match options
+            .reasoning_effort
+            .map(|effort| effort.for_model(&current_model))
+        {
             Some(crate::providers::ReasoningEffort::Off) if is_deepseek => (
                 Some(ThinkingConfig {
                     kind: "disabled".into(),
@@ -319,7 +321,10 @@ impl LiteRouterProvider {
                 None,
             ),
             Some(crate::providers::ReasoningEffort::Max) if is_deepseek => (
-                Some(ThinkingConfig { kind: "enabled".into(), budget_tokens: None }),
+                Some(ThinkingConfig {
+                    kind: "enabled".into(),
+                    budget_tokens: None,
+                }),
                 Some("max"),
             ),
             Some(
@@ -369,10 +374,13 @@ impl LiteRouterProvider {
             // free-tier budget and spread requests across the hour.
             self.wait_for_request_slot(&current_model).await;
             let reservation = crate::limit_windows::acquire_route(
-                &self.config.base_url, &self.config.api_key, &current_model,
+                &self.config.base_url,
+                &self.config.api_key,
+                &current_model,
                 &self.model_rate_limits,
                 crate::limit_windows::estimate_tokens(messages, options.max_output_tokens),
-            ).await;
+            )
+            .await;
             body.model = current_model.clone();
             body.prompt_cache_key = prompt_cache_key(&current_model, messages);
             if body.prompt_cache_key.is_some()
@@ -405,7 +413,8 @@ impl LiteRouterProvider {
                 }
                 Ok(response) => {
                     let status = response.status();
-                    let reported_recovery = crate::limit_windows::reported_recovery(response.headers());
+                    let reported_recovery =
+                        crate::limit_windows::reported_recovery(response.headers());
                     let retry_after = parse_retry_after_seconds(response.headers());
                     let error_body = read_bounded_provider_error_body(response).await;
                     // This also covers compatibility retries and ranked free-model fallback.

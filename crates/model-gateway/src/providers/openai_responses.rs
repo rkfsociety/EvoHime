@@ -233,10 +233,13 @@ impl OpenAIResponsesProvider {
             crate::rate_limit_signal::wait_for_any_request_cooldown().await;
             self.wait_for_request_slot(model).await;
             let reservation = crate::limit_windows::acquire_route(
-                &self.config.base_url, &self.config.api_key, model,
+                &self.config.base_url,
+                &self.config.api_key,
+                model,
                 &self.model_rate_limits,
                 crate::limit_windows::estimate_tokens(messages, options.max_output_tokens),
-            ).await;
+            )
+            .await;
             let response = self
                 .client
                 .post(self.responses_url())
@@ -254,7 +257,8 @@ impl OpenAIResponsesProvider {
                 }
                 Ok(response) => {
                     let status = response.status();
-                    let reported_recovery = crate::limit_windows::reported_recovery(response.headers());
+                    let reported_recovery =
+                        crate::limit_windows::reported_recovery(response.headers());
                     let retry_after = parse_retry_after_seconds(response.headers());
                     let body = read_bounded_provider_error_body(response).await;
                     let mut diagnostics = body.diagnostics;

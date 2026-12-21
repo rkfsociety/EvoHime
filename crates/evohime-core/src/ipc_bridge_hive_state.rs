@@ -1293,7 +1293,10 @@ impl IpcBridge {
         if let Some(obj) = value.as_object_mut() {
             let rate_limits = evohime_model_gateway::rate_limit_signal::active_rate_limits();
             obj.insert("rate_limits".into(), serde_json::to_value(rate_limits)?);
-            obj.insert("provider_limit_windows".into(), serde_json::to_value(evohime_model_gateway::limit_windows::snapshot())?);
+            obj.insert(
+                "provider_limit_windows".into(),
+                serde_json::to_value(evohime_model_gateway::limit_windows::snapshot())?,
+            );
         }
         serde_json::to_vec(&value)
     }

@@ -9,6 +9,7 @@ use std::sync::{
 };
 use std::time::Duration;
 
+/// One configured or provider-reported rate-limit window.
 #[derive(Clone, Serialize)]
 pub struct LimitWindow {
     /// Window name, such as rpm or tpm.
@@ -76,11 +77,16 @@ fn windows(config: ModelRateLimitConfig) -> Vec<(String, u64, i64, bool)> {
 
 fn capacity(state: &State, now: i64, cap: u64, ms: i64, tokens: bool) -> (u64, Option<i64>) {
     let start = if state.schedule.enabled {
-        now.saturating_sub(ms).max(state.schedule.window_start_ms(now))
+        now.saturating_sub(ms)
+            .max(state.schedule.window_start_ms(now))
     } else {
         now.saturating_sub(ms)
     };
-    let events: Vec<_> = state.events.iter().filter(|(at, _, _)| *at > start).collect();
+    let events: Vec<_> = state
+        .events
+        .iter()
+        .filter(|(at, _, _)| *at > start)
+        .collect();
     let used = events.iter().fold(0u64, |sum, (_, count, _)| {
         sum.saturating_add(if tokens { *count } else { 1 })
     });
@@ -159,9 +165,23 @@ pub(crate) async fn acquire_route(
         let shared_key = route_key(base_url, api_key, "*");
         acquire(&shared_key, "*", *config, estimated_tokens, id).await;
         keys.push(shared_key);
-        acquire(&model_key, model, ModelRateLimitConfig::default(), estimated_tokens, id).await;
+        acquire(
+            &model_key,
+            model,
+            ModelRateLimitConfig::default(),
+            estimated_tokens,
+            id,
+        )
+        .await;
     } else {
-        acquire(&model_key, model, ModelRateLimitConfig::default(), estimated_tokens, id).await;
+        acquire(
+            &model_key,
+            model,
+            ModelRateLimitConfig::default(),
+            estimated_tokens,
+            id,
+        )
+        .await;
     }
     keys.push(model_key.clone());
     Reservation {
@@ -183,11 +203,16 @@ async fn acquire(
     loop {
         let delay = {
             let Ok(mut states) = states().lock() else {
-            return;
-        };
+                return;
+            };
             let now = now_ms();
             if states.len() >= 512 && !states.contains_key(route) {
-                states.retain(|_, state| state.events.back().is_some_and(|(at, _, _)| now.saturating_sub(*at) < 86_400_000));
+                states.retain(|_, state| {
+                    state
+                        .events
+                        .back()
+                        .is_some_and(|(at, _, _)| now.saturating_sub(*at) < 86_400_000)
+                });
             }
             if states.len() >= 512 && !states.contains_key(route) {
                 return;
@@ -196,7 +221,11 @@ async fn acquire(
             state.model = model.to_owned();
             state.configured = windows(config);
             state.schedule = config.reset_schedule();
-            while state.events.front().is_some_and(|(at, _, _)| now.saturating_sub(*at) >= 86_400_000) {
+            while state
+                .events
+                .front()
+                .is_some_and(|(at, _, _)| now.saturating_sub(*at) >= 86_400_000)
+            {
                 state.events.pop_front();
             }
             let mut wait_until = now;
@@ -206,27 +235,40 @@ async fn acquire(
                         reported.remaining = reported.limit;
                         reported.reset_at_ms = None;
                     } else {
-                        let needed = if reported.kind == "tokens" { estimated_tokens.min(reported.limit) } else { 1 };
-                        if reported.remaining < needed { wait_until = wait_until.max(reset); }
+                        let needed = if reported.kind == "tokens" {
+                            estimated_tokens.min(reported.limit)
+                        } else {
+                            1
+                        };
+                        if reported.remaining < needed {
+                            wait_until = wait_until.max(reset);
+                        }
                     }
                 }
             }
             for (_, cap, ms, tokens) in &state.configured {
                 let (remaining, _) = capacity(state, now, *cap, *ms, *tokens);
                 // A single oversized request must be allowed through an empty window.
-                let needed = if *tokens { estimated_tokens.min(*cap) } else { 1 };
+                let needed = if *tokens {
+                    estimated_tokens.min(*cap)
+                } else {
+                    1
+                };
                 if remaining < needed {
                     let mut released = 0u64;
                     for (at, count, _) in state.events.iter().filter(|(at, _, _)| {
-                        now.saturating_sub(*at) < *ms &&
-                            (!state.schedule.enabled || *at >= state.schedule.window_start_ms(now))
+                        now.saturating_sub(*at) < *ms
+                            && (!state.schedule.enabled
+                                || *at >= state.schedule.window_start_ms(now))
                     }) {
                         released = released.saturating_add(if *tokens { *count } else { 1 });
                         if remaining.saturating_add(released) >= needed {
                             let expiry = at.saturating_add(*ms);
                             let expiry = if state.schedule.enabled {
                                 expiry.min(state.schedule.next_reset_ms(now))
-                            } else { expiry };
+                            } else {
+                                expiry
+                            };
                             wait_until = wait_until.max(expiry);
                             break;
                         }
@@ -238,7 +280,11 @@ async fn acquire(
                     state.events.push_back((now, estimated_tokens, id));
                 }
                 for reported in &mut state.reported {
-                    let used = if reported.kind == "tokens" { estimated_tokens } else { 1 };
+                    let used = if reported.kind == "tokens" {
+                        estimated_tokens
+                    } else {
+                        1
+                    };
                     reported.remaining = reported.remaining.saturating_sub(used);
                 }
                 None
@@ -259,7 +305,11 @@ fn reset_duration(value: &str) -> Option<i64> {
         return (seconds.is_finite() && seconds >= 0.0).then_some((seconds * 1000.0) as i64);
     }
     if let Some(ms) = value.strip_suffix("ms") {
-        return ms.parse::<f64>().ok().filter(|n| n.is_finite() && *n >= 0.0).map(|n| n as i64);
+        return ms
+            .parse::<f64>()
+            .ok()
+            .filter(|n| n.is_finite() && *n >= 0.0)
+            .map(|n| n as i64);
     }
     let mut digits = String::new();
     let mut millis = 0i64;
@@ -284,11 +334,17 @@ fn reset_duration(value: &str) -> Option<i64> {
 pub(crate) fn reported_recovery(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
     let mut delay = None;
     for unit in ["requests", "tokens"] {
-        let remaining = headers.get(format!("x-ratelimit-remaining-{unit}").as_str())
-            .and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok());
+        let remaining = headers
+            .get(format!("x-ratelimit-remaining-{unit}").as_str())
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.parse::<u64>().ok());
         if remaining == Some(0) {
-            if let Some(ms) = headers.get(format!("x-ratelimit-reset-{unit}").as_str())
-                .and_then(|v| v.to_str().ok()).and_then(reset_duration).filter(|ms| *ms > 0) {
+            if let Some(ms) = headers
+                .get(format!("x-ratelimit-reset-{unit}").as_str())
+                .and_then(|v| v.to_str().ok())
+                .and_then(reset_duration)
+                .filter(|ms| *ms > 0)
+            {
                 let duration = Duration::from_millis(ms as u64);
                 delay = Some(delay.map_or(duration, |previous: Duration| previous.max(duration)));
             }
@@ -307,14 +363,22 @@ pub fn observe_headers(route: &str, headers: &reqwest::header::HeaderMap) {
     };
     let now = now_ms();
     for (kind, unit) in [("requests", "requests"), ("tokens", "tokens")] {
-        let read = |prefix: &str| headers.get(format!("x-ratelimit-{prefix}-{unit}").as_str())
-            .and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok());
+        let read = |prefix: &str| {
+            headers
+                .get(format!("x-ratelimit-{prefix}-{unit}").as_str())
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| v.parse::<u64>().ok())
+        };
         if let (Some(limit), Some(remaining)) = (read("limit"), read("remaining")) {
             state.reported.retain(|w| w.kind != kind);
             state.reported.push(LimitWindow {
-                kind: kind.into(), limit, remaining,
-                reset_at_ms: headers.get(format!("x-ratelimit-reset-{unit}").as_str())
-                    .and_then(|v| v.to_str().ok()).and_then(reset_duration)
+                kind: kind.into(),
+                limit,
+                remaining,
+                reset_at_ms: headers
+                    .get(format!("x-ratelimit-reset-{unit}").as_str())
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(reset_duration)
                     .map(|delay| now.saturating_add(delay)),
                 source: "provider".into(),
             });
@@ -333,8 +397,13 @@ pub fn snapshot() -> Vec<ModelWindows> {
         let mut rows = Vec::new();
         for (kind, cap, ms, tokens) in &state.configured {
             let (remaining, reset) = capacity(state, now, *cap, *ms, *tokens);
-            rows.push(LimitWindow { kind: kind.clone(), limit: *cap, remaining,
-                reset_at_ms: reset, source: "local_estimate".into() });
+            rows.push(LimitWindow {
+                kind: kind.clone(),
+                limit: *cap,
+                remaining,
+                reset_at_ms: reset,
+                source: "local_estimate".into(),
+            });
         }
         rows.extend(state.reported.iter().cloned().map(|mut window| {
             if window.reset_at_ms.is_some_and(|reset| reset <= now) {
@@ -371,7 +440,10 @@ mod tests {
             events: VecDeque::from([(1_000, 30, 1), (2_000, 40, 2)]),
             ..Default::default()
         };
-        assert_eq!(capacity(&state, 3_000, 100, 60_000, true), (30, Some(61_000)));
+        assert_eq!(
+            capacity(&state, 3_000, 100, 60_000, true),
+            (30, Some(61_000))
+        );
         assert_eq!(capacity(&state, 3_000, 5, 60_000, false), (3, Some(61_000)));
         assert_eq!(capacity(&state, 62_000, 100, 60_000, true), (100, None));
     }

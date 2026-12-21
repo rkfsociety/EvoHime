@@ -240,12 +240,45 @@ impl ReasoningEffort {
         }
         let model = model.to_ascii_lowercase();
         let id = model.rsplit('/').next().unwrap_or(&model);
-        let max_supported = ["deepseek-v4", "deepseek-flash", "deepseek-chat", "deepseek-reasoner", "gpt-6.3-astra"]
-            .iter().any(|prefix| id == *prefix || id.strip_prefix(prefix).is_some_and(|tail| tail.starts_with('-') || tail.starts_with(':')));
-        if self == Self::Max && max_supported { return Self::Max; }
-        let supports = ["gpt-6.3-astra", "gpt-6.2", "gpt-5.2", "gpt-5.3", "gpt-5.4", "gpt-5.5", "gpt-5.6", "gpt-5.1-codex-max"]
-            .iter().any(|prefix| id == *prefix || id.strip_prefix(prefix).is_some_and(|tail| tail.starts_with('-') || tail.starts_with(':')));
-        if supports { Self::XHigh } else { Self::High }
+        let max_supported = [
+            "deepseek-v4",
+            "deepseek-flash",
+            "deepseek-chat",
+            "deepseek-reasoner",
+            "gpt-6.3-astra",
+        ]
+        .iter()
+        .any(|prefix| {
+            id == *prefix
+                || id
+                    .strip_prefix(prefix)
+                    .is_some_and(|tail| tail.starts_with('-') || tail.starts_with(':'))
+        });
+        if self == Self::Max && max_supported {
+            return Self::Max;
+        }
+        let supports = [
+            "gpt-6.3-astra",
+            "gpt-6.2",
+            "gpt-5.2",
+            "gpt-5.3",
+            "gpt-5.4",
+            "gpt-5.5",
+            "gpt-5.6",
+            "gpt-5.1-codex-max",
+        ]
+        .iter()
+        .any(|prefix| {
+            id == *prefix
+                || id
+                    .strip_prefix(prefix)
+                    .is_some_and(|tail| tail.starts_with('-') || tail.starts_with(':'))
+        });
+        if supports {
+            Self::XHigh
+        } else {
+            Self::High
+        }
     }
 
     /// Returns the OpenAI-compatible `reasoning_effort` wire value.
@@ -951,10 +984,29 @@ mod maximum_effort_tests {
 
     #[test]
     fn maximum_uses_the_model_wire_level() {
-        assert_eq!(ReasoningEffort::from_str_opt("max"), Some(ReasoningEffort::Max));
-        assert_eq!(ReasoningEffort::Max.for_model("deepseek-v4-pro").as_api_str(), "max");
-        assert_eq!(ReasoningEffort::Max.for_model("gpt-6.3-astra").as_api_str(), "max");
-        assert_eq!(ReasoningEffort::Max.for_model("openai/gpt-5.2").as_api_str(), "xhigh");
-        assert_eq!(ReasoningEffort::Max.for_model("glm-5.3-flash"), ReasoningEffort::High);
+        assert_eq!(
+            ReasoningEffort::from_str_opt("max"),
+            Some(ReasoningEffort::Max)
+        );
+        assert_eq!(
+            ReasoningEffort::Max
+                .for_model("deepseek-v4-pro")
+                .as_api_str(),
+            "max"
+        );
+        assert_eq!(
+            ReasoningEffort::Max.for_model("gpt-6.3-astra").as_api_str(),
+            "max"
+        );
+        assert_eq!(
+            ReasoningEffort::Max
+                .for_model("openai/gpt-5.2")
+                .as_api_str(),
+            "xhigh"
+        );
+        assert_eq!(
+            ReasoningEffort::Max.for_model("glm-5.3-flash"),
+            ReasoningEffort::High
+        );
     }
 }
