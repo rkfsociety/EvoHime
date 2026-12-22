@@ -2,7 +2,7 @@
 
 | Provider | Status | Docs |
 | --- | --- | --- |
-| **LiteRouter** | ✅ Active (current default) | [literouter.md](literouter.md) |
+| **LiteRouter** | ✅ Active (current default) | [literouter.md](literouter.md), [аудит аккаунта и API](literouter-account-audit.md) |
 | OpenAI-compatible (`openai_compatible`) | ✅ Active | [OpenAI-compatible profiles](openai-compatible-profiles.md) |
 | OpenAI Responses (`openai_responses`) | ✅ Active | [openai-and-codex.md](openai-and-codex.md) |
 | Mock (`mock`) | ✅ Только для тестов | — |
