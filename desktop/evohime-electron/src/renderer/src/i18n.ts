@@ -376,6 +376,8 @@ const ENGLISH: Readonly<Record<string, string>> = {
   'Если нужно вернуться назад, выберите восстановление workspace, задачи или обоих состояний.': 'To roll back, choose whether to restore the workspace, the task, or both.',
   'Ещё': 'More',
   'За последний час': 'In the past hour',
+  'Бюджет исчерпан': 'Budget exhausted',
+  'Частичный результат': 'Partial result',
   'Завершённых ревью пока нет.': 'No reviews have been completed yet.',
   'Загрузить policy': 'Load policy',
   'Загрузить skill явно': 'Load skill explicitly',

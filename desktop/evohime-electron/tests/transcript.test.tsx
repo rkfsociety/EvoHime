@@ -317,4 +317,18 @@ describe('transcript turn order', () => {
     expect(entries[0]).toMatchObject({ kind: 'agent', text: 'Мысль.' })
     expect(entries[1]).toMatchObject({ kind: 'activity', running: true })
   })
+
+  it('preserves typed partial and budget-exhausted completion statuses', () => {
+    const partial = buildTranscript(stream(event('TaskCompleted', {
+      terminal_status: 'partial',
+      final_message: 'Часть работы выполнена.'
+    })))
+    const exhausted = buildTranscript(stream(event('TaskCompleted', {
+      terminal_status: 'budget_exhausted',
+      final_message: 'Лимит исчерпан.'
+    })))
+
+    expect(partial.entries.at(-1)).toMatchObject({ kind: 'result', terminalStatus: 'partial', failed: true })
+    expect(exhausted.entries.at(-1)).toMatchObject({ kind: 'result', terminalStatus: 'budget_exhausted', failed: true })
+  })
 })

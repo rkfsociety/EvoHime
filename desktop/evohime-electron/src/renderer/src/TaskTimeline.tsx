@@ -1605,6 +1605,7 @@ function renderTranscriptEntry(
       id={messageId}
       text={entry.text}
       failed={entry.kind === 'result' && entry.failed}
+      terminalStatus={entry.kind === 'result' ? entry.terminalStatus : undefined}
       entryTimes={entryTimes}
       copied={copiedMessageId === messageId}
       onCopy={onCopy}
@@ -1617,6 +1618,7 @@ interface TranscriptMessageProps {
   readonly id: string
   readonly text: string
   readonly failed: boolean
+  readonly terminalStatus?: 'success' | 'partial' | 'budget_exhausted'
   readonly entryTimes: React.MutableRefObject<Map<string, number>>
   readonly copied: boolean
   readonly onCopy: (id: string) => void
@@ -1627,6 +1629,7 @@ const TranscriptMessage = memo(function TranscriptMessage({
   id,
   text,
   failed,
+  terminalStatus,
   entryTimes,
   copied,
   onCopy
@@ -1636,7 +1639,11 @@ const TranscriptMessage = memo(function TranscriptMessage({
     <li
       className={`message message--agent${kind === 'result' && failed ? ' message--error' : ''}`}
     >
-      <div className="message__bubble"><MarkdownMessage text={text} /></div>
+      <div className="message__bubble">
+        {terminalStatus === 'partial' ? <strong className="message__note">{translate('Частичный результат')}</strong> : null}
+        {terminalStatus === 'budget_exhausted' ? <strong className="message__note">{translate('Бюджет исчерпан')}</strong> : null}
+        <MarkdownMessage text={text} />
+      </div>
       <MessageActions
         id={id}
         text={text}
@@ -1651,6 +1658,7 @@ const TranscriptMessage = memo(function TranscriptMessage({
   && previous.id === next.id
   && previous.text === next.text
   && previous.failed === next.failed
+  && previous.terminalStatus === next.terminalStatus
   && previous.entryTimes === next.entryTimes
   && previous.copied === next.copied
   && previous.onCopy === next.onCopy

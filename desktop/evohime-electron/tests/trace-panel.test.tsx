@@ -433,7 +433,7 @@ describe('trace panel', () => {
 
     expect(trace).toContain('summary:')
     expect(trace).toContain('sequence_range=10..13 unique=4 contiguous=yes')
-    expect(trace).toContain('task_outcome=completed:1 failed:0 stopped:0')
+    expect(trace).toContain('task_outcome=success:1 partial:0 budget_exhausted:0 failed:0 stopped:0')
     expect(trace).toContain('tool=grep started=1 outputs=1 telemetry=1 ok=1 failed=0 pending=0')
     expect(trace).toContain('tool.output=1')
     expect(trace).toContain('explicit_tool_unavailability=not_observed')
@@ -456,6 +456,15 @@ describe('trace panel', () => {
 
     expect(trace).toContain('tool_calls_allowed=no terminal_reason=iteration_limit_final_answer')
     expect(trace).toContain('model_text_claims_are_evidence=no')
+  })
+
+  it('separates partial and budget-exhausted task completions', () => {
+    const trace = formatTrace(null, null, [
+      { sequenceId: 1, taskId: 'partial', eventType: 'task.completed', payload: '{"terminal_status":"partial","final_message":"неполно"}' },
+      { sequenceId: 2, taskId: 'budget', eventType: 'task.completed', payload: '{"terminal_status":"budget_exhausted","final_message":"лимит"}' }
+    ])
+
+    expect(trace).toContain('task_outcome=success:0 partial:1 budget_exhausted:1 failed:0 stopped:0')
   })
 
   it('exports safe filesystem boundary diagnostics without the requested path', () => {

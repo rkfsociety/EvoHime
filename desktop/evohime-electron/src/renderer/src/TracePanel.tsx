@@ -594,13 +594,20 @@ function appendTraceSummary(lines: string[], events: readonly CoreEvent[]): void
   const modelContexts: string[] = []
   let explicitToolUnavailable = false
   const sequences = events.map((event) => event.sequenceId).filter(Number.isFinite)
-  let completed = 0
+  let successful = 0
+  let partial = 0
+  let budgetExhausted = 0
   let failed = 0
   let stopped = 0
 
   for (const event of events) {
     counts.set(event.eventType, (counts.get(event.eventType) ?? 0) + 1)
-    if (event.eventType === 'task.completed') completed += 1
+    if (event.eventType === 'task.completed') {
+      const terminalStatus = safeTraceToken(parseTraceObject(formatTraceEventPayload(event.eventType, event.payload))?.terminal_status)
+      if (terminalStatus === 'partial') partial += 1
+      else if (terminalStatus === 'budget_exhausted') budgetExhausted += 1
+      else successful += 1
+    }
     if (event.eventType === 'task.failed') failed += 1
     if (event.eventType === 'task.stopped') stopped += 1
 
@@ -660,7 +667,7 @@ function appendTraceSummary(lines: string[], events: readonly CoreEvent[]): void
 
   lines.push('summary:')
   lines.push(`- sequence_range=${firstSequence}..${lastSequence} unique=${uniqueSequences.size} contiguous=${contiguous ? 'yes' : 'no'}`)
-  lines.push(`- task_outcome=completed:${completed} failed:${failed} stopped:${stopped}`)
+  lines.push(`- task_outcome=success:${successful} partial:${partial} budget_exhausted:${budgetExhausted} failed:${failed} stopped:${stopped}`)
   lines.push('event_counts:')
   for (const [eventType, count] of [...counts.entries()].sort(([left], [right]) => left.localeCompare(right))) {
     lines.push(`- ${eventType}=${count}`)

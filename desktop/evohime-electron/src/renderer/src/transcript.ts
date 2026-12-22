@@ -35,7 +35,13 @@ export type TranscriptEntry =
       /** True while the last call of the stretch has no output yet. */
       readonly running: boolean
     }
-  | { readonly kind: 'result'; readonly id: string; readonly text: string; readonly failed: boolean }
+  | {
+      readonly kind: 'result'
+      readonly id: string
+      readonly text: string
+      readonly failed: boolean
+      readonly terminalStatus?: 'success' | 'partial' | 'budget_exhausted'
+    }
   | { readonly kind: 'stopped'; readonly id: string }
 
 export interface Approval {
@@ -170,11 +176,18 @@ export function buildTranscript(events: readonly CoreEvent[]): Transcript {
         finished = true
         finishActivities(entries)
         const text = clamp(text_(payload, 'final_message'))
+        const terminalStatus = terminalStatus_(payload)
         // Core emits the final answer as a streamed delta and repeats the same
         // text in TaskCompleted. Rendering both showed every answer twice.
         const alreadyStreamed = text.length > 0 && streamedAnswerMatches(entries, text)
-        if (text.length > 0 && !alreadyStreamed) {
-          entries.push({ kind: 'result', id, text, failed: false })
+        if (text.length > 0 && (!alreadyStreamed || terminalStatus !== 'success')) {
+          entries.push({
+            kind: 'result',
+            id,
+            text: alreadyStreamed ? '' : text,
+            failed: terminalStatus !== 'success',
+            terminalStatus
+          })
         }
         break
       }
@@ -228,6 +241,12 @@ function streamedAnswerMatches(entries: readonly TranscriptEntry[], text: string
     gathered = entry.text + gathered
   }
   return gathered === text
+}
+
+function terminalStatus_(payload: Record<string, unknown>): 'success' | 'partial' | 'budget_exhausted' {
+  const status = payload['terminal_status']
+  if (status === 'partial' || status === 'budget_exhausted') return status
+  return 'success'
 }
 
 function finishActivities(entries: TranscriptEntry[]): void {
