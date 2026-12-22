@@ -3771,7 +3771,6 @@ impl ToolAgent {
             if iteration > 0 && round_had_tools {
                 evidence_ledger.finish_round(round_productive);
                 round_productive = false;
-                round_had_tools = false;
             }
             let action_idle = iteration.saturating_sub(last_mutation_iteration);
             let action_stalled = delivery_requirements.mutation && !mutation_done;
