@@ -2,6 +2,24 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "android-update-155-ci",
+      "date": "2026-12-22",
+      "platform": "Android",
+      "version": "0.0.155",
+      "model": null,
+      "provider": null,
+      "component": null,
+      "phase": "after",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {},
+      "source": "docs/android-update-architecture.md",
+      "note": {
+        "ru": "Тесты, сборка и публикация APK в CI успешны. Частота отказов на устройстве ещё не измерена.",
+        "en": "CI tests, APK build and publication succeeded. Device failure rate has not yet been measured."
+      }
+    },
+    {
       "id": "android-update-checks-reported",
       "date": "2026-12-22",
       "platform": "Android",
