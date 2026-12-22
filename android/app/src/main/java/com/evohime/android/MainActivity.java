@@ -147,6 +147,8 @@ public final class MainActivity extends Activity {
     private static final String RELEASE_API="https://api.github.com/repos/rkfsociety/EvoHime/releases/tags/android-latest";
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        boolean liveNavigation=state!=null&&MobileNavigation.liveRecreation(
+            state.getString("navigation_session"),MobileNavigation.processSession());
         if(state!=null){diagnosticSince=state.getLong("diagnosticSince",0);updatePermissionPending=state.getBoolean("update_permission_pending",false);}
         if(state!=null){
             String name=state.getString("verified_update_file","");
@@ -367,11 +369,11 @@ public final class MainActivity extends Activity {
             tab.setContentDescription(MobileNavigation.label(index));tab.setOnClickListener(v->openTab(index));tabs.set(index,tab);
             nav.addView(tab,new LinearLayout.LayoutParams(0,-2,1f));
         }
-        LinearLayout.LayoutParams navParams=new LinearLayout.LayoutParams(-1,-2); navParams.topMargin=dp(8); layout.addView(nav,navParams); selectPage(state==null?0:state.getInt("page",0)); setContentView(layout);
+        LinearLayout.LayoutParams navParams=new LinearLayout.LayoutParams(-1,-2); navParams.topMargin=dp(8); layout.addView(nav,navParams); selectPage(MobileNavigation.initialPage(liveNavigation,state==null?0:state.getInt("page",0))); setContentView(layout);
         String launchAction=getIntent()==null?null:getIntent().getAction();
         boolean regularLaunch=!AssistantPrompt.OPEN_HISTORY.equals(launchAction)&&!AssistantPrompt.OPEN_SETTINGS.equals(launchAction)&&!EvaTaskNotice.ACTION.equals(launchAction);
-        String openChat=state==null?getPreferences(0).getString("last_open_chat",""):state.getString("open_chat","");
-        if(regularLaunch&&currentPage==0&&!catalog.chatId().isEmpty()&&catalog.chatId().equals(openChat)){
+        String openChat=liveNavigation?state.getString("open_chat",""):"";
+        if(MobileNavigation.restoreChat(liveNavigation,regularLaunch,currentPage,catalog.chatId(),openChat)){
             restoreDraft();showSelectedChat();
         }
         consumeAssistantIntent(getIntent());
@@ -613,7 +615,7 @@ public final class MainActivity extends Activity {
         if(currentPage!=0)selectPage(0);else if(chatPane.getVisibility()==View.VISIBLE)showHome();else if(EvaBackgroundService.hasWork())moveTaskToBack(true);else super.onBackPressed();
     }
     @Override protected void onSaveInstanceState(Bundle out){
-        rememberDraft();super.onSaveInstanceState(out);out.putLong("diagnosticSince",diagnosticSince);out.putInt("page",currentPage);
+        rememberDraft();super.onSaveInstanceState(out);out.putLong("diagnosticSince",diagnosticSince);out.putString("navigation_session",MobileNavigation.processSession());out.putInt("page",currentPage);
         if(verifiedUpdateFile!=null){
             out.putString("verified_update_file",verifiedUpdateFile.getName());
             if(verifiedMetadata!=null){
@@ -1604,11 +1606,9 @@ public final class MainActivity extends Activity {
             if(keyboard!=null)keyboard.hideSoftInputFromWindow(composer.getWindowToken(),0);
             composer.clearFocus();
         }
-        getPreferences(0).edit().remove("last_open_chat").apply();
         chatPane.setVisibility(View.GONE);homeScroll.setVisibility(View.VISIBLE);homeScroll.requestFocus();updateChatChrome();renderHome();
     }
     private void showSelectedChat(){
-        getPreferences(0).edit().putString("last_open_chat",catalog.chatId()).apply();
         expandedProjects.add(catalog.activeProject().id);persistHomeExpansion();recordHomeChat();
         closeHomeSearch();
         accessMode.reset();refreshComposerAccess();

@@ -314,3 +314,9 @@ from final answers. Device acceptance remains pending.
 
 0.0.152 corrects recovery after rejected tool calls and preserves streaming
 while filtering tool markup. Device acceptance remains pending.
+
+0.0.154 opens the chat list on a cold launch. Returning from the background
+keeps the current screen. Activity recreation in the same process restores
+the saved screen and matching chat; state from a previous process opens the
+list. Explicit notification and assistant destinations remain available.
+Background tasks and Hive lifecycle are unchanged.
