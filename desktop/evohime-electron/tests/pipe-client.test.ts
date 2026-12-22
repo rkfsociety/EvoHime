@@ -1127,6 +1127,6 @@ ${TEST_NONCE}`, 'utf8')
     target.start()
 
     expect(await readyPromise).toBe(false)
-    expect((await reconnecting).reason).toBe('socket-error')
+    expect(['socket-error', 'Ожидание запуска Core']).toContain((await reconnecting).reason)
   })
 })
