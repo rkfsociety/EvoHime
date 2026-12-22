@@ -552,12 +552,15 @@ fn bootstrap_failure_cleanup_removes_script_and_marker() {
     fs::create_dir_all(&root).expect("create bootstrap state directory");
     let script = root.join("updater-bootstrap.cmd");
     let marker = root.join("updater-relaunch.pending");
+    let source_guard = root.join("updater-bootstrap-source.exe");
     fs::write(&script, b"script").expect("write script");
     fs::write(&marker, b"pending").expect("write marker");
+    fs::write(&source_guard, b"source").expect("write source guard");
 
-    super::cleanup_bootstrap_files(&script, &marker);
+    super::cleanup_bootstrap_files(&script, &marker, &source_guard);
     assert!(!script.exists());
     assert!(!marker.exists());
+    assert!(!source_guard.exists());
     fs::remove_dir_all(root).expect("remove temporary bootstrap directory");
 }
 
