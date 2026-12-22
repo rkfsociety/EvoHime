@@ -22,7 +22,7 @@ if ($iss -notmatch 'updater\\EvoHimeUpdater\.exe') { throw 'Installer updater mi
 $latestScript = Join-Path $root 'scripts/mark-installer-release-latest.ps1'
 $latestSource = Get-Content -LiteralPath $latestScript -Raw
 $site = Get-Content -LiteralPath (Join-Path $root 'site/index.html') -Raw
-$home = Get-Content -LiteralPath (Join-Path $root 'site/home.js') -Raw
+$homeScript = Get-Content -LiteralPath (Join-Path $root 'site/home.js') -Raw
 foreach ($marker in @('Assert-InstallerRelease $primaryTag $true', 'Assert-InstallerRelease $Tag $false', 'Legacy installer compatibility alias', 'browser_download_url', 'sha256:$expectedHash', '--latest=false')) {
     if (-not $publisher.Contains($marker)) { throw "Installer metadata gate missing: $marker" }
 }
@@ -33,7 +33,7 @@ if ($verifyAlias -lt 0 -or $verifyLatest -le $verifyAlias -or $retireAt -le $ver
     throw 'Old installer tags must survive until the alias and Latest are verified.'
 }
 if (-not $latestSource.Contains('releases/latest') -or -not $site.Contains('/releases/latest/download/EvoHime-Setup.exe') -or
-    $site.Contains('/releases/download/installer/') -or -not $home.Contains('release.published_at')) {
+    $site.Contains('/releases/download/installer/') -or -not $homeScript.Contains('release.published_at')) {
     throw 'Public installer links/date must use the current versioned publication.'
 }
 # Exercise the Latest selector with a fake gh function; never contact GitHub.

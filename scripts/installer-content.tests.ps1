@@ -75,6 +75,11 @@ if ($InstallSmoke) {
     $legacy = '{"schema":1,"version":"0.0.000047","abi":{},"files":[],"models":[]}'
     Set-Content -LiteralPath $runtimePath -Value $legacy -Encoding utf8NoBOM
     Install-Setup
+    if (Test-Path -LiteralPath $runtimePath) { throw 'Repair left the legacy runtime metadata in place.' }
+    # The installer removes stale runtime state itself. Recreate the malformed
+    # legacy manifest after repair to test the native updater independently.
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $runtimePath) | Out-Null
+    Set-Content -LiteralPath $runtimePath -Value $legacy -Encoding utf8NoBOM
     $status = Invoke-Worker '--check'
     $compatible = Get-Content -LiteralPath (Join-Path $data 'update-state\compatible-manifest.json') -Raw | ConvertFrom-Json
     $updater = @($compatible.components | Where-Object { $_.id -eq 'updater' })[0]

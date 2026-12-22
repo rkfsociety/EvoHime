@@ -40,6 +40,28 @@ try {
     }
     $roots = Get-InstallRoots $install $local
     if (-not $roots.Owned) { throw 'Existing installation not recognized.' }
+    # A relative bootstrap basename is how the native worker actually invokes
+    # cmd.exe. It is recognized only with the matching owned script and marker.
+    $relativeBootstrap = [pscustomobject]@{
+        Name = 'cmd.exe'
+        ExecutablePath = "$env:SystemRoot\System32\cmd.exe"
+        CommandLine = '"cmd.exe" /D /C updater-bootstrap-123.cmd'
+    }
+    if (-not (Test-BootstrapProcess $relativeBootstrap $roots)) { throw 'Owned relative bootstrap was not detected.' }
+    $absoluteBootstrap = [pscustomobject]@{
+        Name = 'cmd.exe'
+        ExecutablePath = "$env:SystemRoot\System32\cmd.exe"
+        CommandLine = ('"cmd.exe" /D /C "' + (Join-Path $data 'update-state\updater-bootstrap-123.cmd') + '"')
+    }
+    if (-not (Test-BootstrapProcess $absoluteBootstrap $roots)) { throw 'Owned absolute bootstrap was not detected.' }
+    $relativeBootstrap.CommandLine = '"cmd.exe" /D /C updater-bootstrap-456.cmd'
+    if (Test-BootstrapProcess $relativeBootstrap $roots) { throw 'Unowned relative bootstrap was detected.' }
+    $relativeBootstrap.CommandLine = '"cmd.exe" /D /C updater-bootstrap-123.cmd'
+    Remove-Item -LiteralPath (Join-Path $data 'update-state\updater-relaunch.pending')
+    if (Test-BootstrapProcess $relativeBootstrap $roots) { throw 'Relative bootstrap without owned pending marker was detected.' }
+    New-Fixture (Join-Path $data 'update-state\updater-relaunch.pending')
+    $relativeBootstrap.ExecutablePath = Join-Path $foreign 'cmd.exe'
+    if (Test-BootstrapProcess $relativeBootstrap $roots) { throw 'Foreign command executable was detected.' }
     Assert-Throws { Get-InstallRoots $data $local }
     Assert-Throws { Get-InstallRoots $local $local }
     Assert-Throws { Get-InstallRoots $foreign $local }

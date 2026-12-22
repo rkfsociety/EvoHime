@@ -135,8 +135,19 @@ function Stop-OwnedRegistrations($Roots) {
 function Test-BootstrapProcess($Process, $Roots) {
     if ($Process.Name -ne 'cmd.exe' -or -not $Process.ExecutablePath -or -not $Process.CommandLine) { return $false }
     if ($Process.ExecutablePath -notin @("$env:SystemRoot\System32\cmd.exe", "$env:SystemRoot\SysWOW64\cmd.exe")) { return $false }
-    $prefix = [regex]::Escape((Join-Path $Roots.Data 'update-state') + '\')
-    return $Process.CommandLine -match ('(?i)' + $prefix + 'updater-bootstrap-\d+\.cmd(?=["\s]|$)')
+    $state = Join-Path $Roots.Data 'update-state'
+    $prefix = [regex]::Escape($state + '\')
+    if ($Process.CommandLine -match ('(?i)' + $prefix + 'updater-bootstrap-\d+\.cmd(?=["\s]|$)')) { return $true }
+    # The Rust worker launches cmd with update-state as its working directory
+    # and only the script basename in its command line. CIM does not expose
+    # that working directory. Require the exact relative basename plus both
+    # matching owned files instead of guessing process ownership by name.
+    if ($Process.CommandLine -match '(?i)(?:^|["\s])(updater-bootstrap-\d+\.cmd)(?=["\s]|$)') {
+        $scriptName = $Matches[1]
+        return (Test-Path -LiteralPath (Join-Path $state $scriptName) -PathType Leaf) -and
+            (Test-Path -LiteralPath (Join-Path $state 'updater-relaunch.pending') -PathType Leaf)
+    }
+    return $false
 }
 function Stop-OwnedProcesses($Roots) {
     $deadline = (Get-Date).AddSeconds(30)
