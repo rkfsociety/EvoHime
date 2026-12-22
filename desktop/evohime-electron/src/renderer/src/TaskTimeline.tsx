@@ -1289,16 +1289,6 @@ export function TaskTimeline({
                   event.target.value = ''
                 }}
               />
-              <button
-                type="button"
-                className="composer__action composer__action--icon"
-                aria-label={translate("Прикрепить файлы")}
-                disabled={!connected || busy || !workspace}
-                title={!workspace ? translate("Сначала выбери проект") : translate("Прикрепить любые файлы")}
-                onClick={() => fileInputRef.current?.click()}
-              >
-                <ComposerIcon name="plus" />
-              </button>
               <label htmlFor="task-prompt" className="visually-hidden">{translate("Задача")}</label>
               <textarea
                 id="task-prompt"
@@ -1323,28 +1313,6 @@ export function TaskTimeline({
                 disabled={!connected || busy}
                 rows={1}
               />
-              <button
-                type="button"
-                className={`composer__action composer__action--icon${goalMode ? ' composer__action--active' : ''}`}
-                disabled={!connected || busy || !workspace}
-                aria-label={translate("Режим цели")}
-                aria-pressed={goalMode}
-                title={!workspace ? translate("Сначала выбери проект") : translate("Поставить цель: закрепить в чате и выполнять до полного завершения")}
-                onClick={() => setGoalMode((value) => !value)}
-              >
-                <ComposerIcon name="target" />
-              </button>
-              <button
-                type="button"
-                className={`composer__action composer__action--icon${webSearchEnabled ? ' composer__action--active' : ''}`}
-                disabled={!connected || busy}
-                aria-label={translate("Веб-поиск")}
-                aria-pressed={webSearchEnabled}
-                title={translate("Попросить Core использовать веб-поиск для этого запроса")}
-                onClick={() => setWebSearchEnabled((value) => !value)}
-              >
-                <ComposerIcon name="globe" />
-              </button>
               {running ? (
                 <button
                   type="button"
@@ -1373,6 +1341,40 @@ export function TaskTimeline({
                 </button>
               </span>
             </div>
+          </div>
+          <div className="composer__tools" aria-label={translate("Инструменты")}>
+            <button
+              type="button"
+              className="composer__tool"
+              disabled={!connected || busy || !workspace}
+              title={!workspace ? translate("Сначала выбери проект") : translate("Прикрепить любые файлы")}
+              onClick={() => fileInputRef.current?.click()}
+            >
+              <ComposerIcon name="plus" />
+              <span>{translate("Прикрепить файлы")}</span>
+            </button>
+            <button
+              type="button"
+              className={`composer__tool${goalMode ? ' composer__tool--active' : ''}`}
+              disabled={!connected || busy || !workspace}
+              aria-pressed={goalMode}
+              title={!workspace ? translate("Сначала выбери проект") : translate("Поставить цель: закрепить в чате и выполнять до полного завершения")}
+              onClick={() => setGoalMode((value) => !value)}
+            >
+              <ComposerIcon name="target" />
+              <span>{translate("Режим цели")}</span>
+            </button>
+            <button
+              type="button"
+              className={`composer__tool${webSearchEnabled ? ' composer__tool--active' : ''}`}
+              disabled={!connected || busy}
+              aria-pressed={webSearchEnabled}
+              title={translate("Попросить Core использовать веб-поиск для этого запроса")}
+              onClick={() => setWebSearchEnabled((value) => !value)}
+            >
+              <ComposerIcon name="globe" />
+              <span>{translate("Веб-поиск")}</span>
+            </button>
           </div>
 
           {attachments.length > 0 ? (
@@ -1426,7 +1428,7 @@ export function TaskTimeline({
                 <span className="composer__control-label">{translate("Рассуждения")}</span>
                 <ThinkingEffortPicker value={chatThinkingLevel} disabled={busy || !connected} onChange={handleChatThinkingChange} />
               </div>
-              <div className="composer__control-group">
+              <div className="composer__control-group composer__control-group--security">
                 <span className="composer__control-label">{translate("Доступ")}</span>
                 <PermissionModePicker
                   connection={connection}
@@ -1436,7 +1438,7 @@ export function TaskTimeline({
                 />
               </div>
               {workspace !== null && chatId !== HIVE_SYSTEM_CHAT_ID ? (
-                <div className="composer__control-group">
+                <div className="composer__control-group composer__control-group--security">
                   <span className="composer__control-label">{translate("Изоляция")}</span>
                   <IsolationModePicker
                     value={chatIsolationMode}
@@ -1450,6 +1452,10 @@ export function TaskTimeline({
           </div>
 
           {commandError ? <p role="alert" className="shell__reason">{translate(commandError)}</p> : null}
+        </div>
+        <div className={`composer__status composer__status--${running ? 'working' : connected ? 'idle' : 'offline'}`} role="status" aria-live="polite">
+          <span className="composer__status-dot" aria-hidden="true" />
+          <span>{translate(running ? 'Ева работает' : connected ? 'Ева ожидает' : 'Core недоступен')}</span>
         </div>
       </div>
     </section>
