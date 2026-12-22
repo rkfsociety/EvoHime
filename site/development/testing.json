@@ -2,6 +2,24 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "android-150-glm-reported",
+      "date": "2026-12-22",
+      "platform": "Android",
+      "version": "0.0.150",
+      "model": "GLM 5.3 Flash",
+      "provider": null,
+      "component": "core",
+      "phase": "before",
+      "series": null,
+      "outcome": "no_changes",
+      "metrics": { "totalTokens": 1140876, "modelRequests": 43 },
+      "source": "docs/audit-eva-self-work.md",
+      "note": {
+        "ru": "Предоставленные агрегаты. Полная трасса и условия сравнения отсутствуют.",
+        "en": "Reported aggregates. Full trace and comparable conditions are unavailable."
+      }
+    },
+    {
       "id": "android-140-baseline",
       "date": "2026-12-21",
       "platform": "Android",

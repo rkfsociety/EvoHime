@@ -1,8 +1,8 @@
 //! Shared, bounded evidence accounting for agent loops.
 
 use serde_json::Value;
-use std::collections::HashSet;
 use std::collections::BTreeMap;
+use std::collections::HashSet;
 
 const MAX_EVIDENCE: usize = 8192;
 
@@ -69,25 +69,42 @@ pub(crate) fn is_search(tool: &str) -> bool {
 }
 
 impl EvidenceLedger {
+    /// Whether this task has any confirmed evidence to pass to a helper.
+    pub(crate) fn has_evidence(&self) -> bool {
+        !self.seen.is_empty() || !self.files.is_empty()
+    }
     /// Credits only previously unseen lines of a confirmed file revision.
-    pub(crate) fn observe_file(&mut self, path: &str, revision: &str, start: u64, end: u64) -> bool {
+    pub(crate) fn observe_file(
+        &mut self,
+        path: &str,
+        revision: &str,
+        start: u64,
+        end: u64,
+    ) -> bool {
         if start == 0 || end < start || path.is_empty() || revision.is_empty() {
             return false;
         }
         if !self.files.contains_key(path) && self.files.len() >= 2048 {
             return false;
         }
-        let entry = self.files.entry(path.to_owned()).or_insert_with(|| FileEvidence {
-            revision: revision.to_owned(),
-            ranges: Vec::new(),
-            excerpt: None,
-        });
+        let entry = self
+            .files
+            .entry(path.to_owned())
+            .or_insert_with(|| FileEvidence {
+                revision: revision.to_owned(),
+                ranges: Vec::new(),
+                excerpt: None,
+            });
         if entry.revision != revision {
             entry.revision = revision.to_owned();
             entry.ranges.clear();
             entry.excerpt = None;
         }
-        if entry.ranges.iter().any(|&(lo, hi)| lo <= start && hi >= end) {
+        if entry
+            .ranges
+            .iter()
+            .any(|&(lo, hi)| lo <= start && hi >= end)
+        {
             return false;
         }
         if entry.ranges.len() >= 256 {
@@ -132,7 +149,10 @@ impl EvidenceLedger {
     pub(crate) fn observe_reads(&mut self, tool: &str, value: &Value) -> bool {
         let mut novel = false;
         let items = if tool == "read_many" {
-            value["results"].as_array().map(Vec::as_slice).unwrap_or(&[])
+            value["results"]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or(&[])
         } else {
             std::slice::from_ref(value)
         };
@@ -140,10 +160,16 @@ impl EvidenceLedger {
             if item["truncated"].as_bool() == Some(true) && tool == "read_many" {
                 continue;
             }
-            let range = if tool == "read_many" { &item["range"] } else { item };
+            let range = if tool == "read_many" {
+                &item["range"]
+            } else {
+                item
+            };
             if let (Some(path), Some(revision), Some(start), Some(end)) = (
-                item["path"].as_str(), item["content_hash"].as_str(),
-                range["start_line"].as_u64(), range["end_line"].as_u64(),
+                item["path"].as_str(),
+                item["content_hash"].as_str(),
+                range["start_line"].as_u64(),
+                range["end_line"].as_u64(),
             ) {
                 if revision.len() == 64 && revision.bytes().all(|b| b.is_ascii_hexdigit()) {
                     let path = path.replace('\\', "/");
@@ -249,14 +275,19 @@ mod tests {
         let mut ledger = EvidenceLedger::default();
         let revision = "a".repeat(64);
         assert!(ledger.observe_file("src/lib.rs", &revision, 1, 20));
-        assert!(!ledger.observe_reads("read_many", &json!({"results":[{
-            "path":"./src/lib.rs", "content_hash":revision,
-            "range":{"start_line":5,"end_line":15},"truncated":false
-        }]})));
+        assert!(!ledger.observe_reads(
+            "read_many",
+            &json!({"results":[{
+                "path":"./src/lib.rs", "content_hash":revision,
+                "range":{"start_line":5,"end_line":15},"truncated":false
+            }]})
+        ));
         assert!(ledger.observe_file("src/lib.rs", &revision, 15, 25));
         assert!(!ledger.observe_file("src/lib.rs", &revision, 1, 25));
         assert!(ledger.observe_file("src/lib.rs", &"b".repeat(64), 1, 20));
-        for _ in 0..4 { ledger.finish_round(false); }
+        for _ in 0..4 {
+            ledger.finish_round(false);
+        }
         assert!(ledger.should_delegate());
         assert!(!ledger.should_delegate());
         assert!(!ledger.extend_window());

@@ -77,13 +77,30 @@ fn normalize_grep_query(raw: &mut String) {
 // the call was malformed. Never forward those blocks as a final answer.
 pub(super) fn clean_final_agent_text(content: &str) -> String {
     let cleaned = strip_legacy_function_blocks(content);
-    let cut = ["<tool_call", "<tool_code", "<tool_use", "<function_calls", "<invoke", "```tool", "<|tool_call"]
-        .iter().filter_map(|marker| cleaned.find(marker)).min().unwrap_or(cleaned.len());
+    let cut = [
+        "<tool_call",
+        "<tool_code",
+        "<tool_use",
+        "<function_calls",
+        "<invoke",
+        "```tool",
+        "<|tool_call",
+        "<｜｜DSML｜｜",
+        "</｜｜DSML｜｜",
+    ]
+    .iter()
+    .filter_map(|marker| cleaned.find(marker))
+    .min()
+    .unwrap_or(cleaned.len());
     let prefix = cleaned[..cut].trim();
-    let json_text = prefix.strip_prefix("```json").and_then(|s| s.trim().strip_suffix("```"))
-        .unwrap_or(prefix).trim();
+    let json_text = prefix
+        .strip_prefix("```json")
+        .and_then(|s| s.trim().strip_suffix("```"))
+        .unwrap_or(prefix)
+        .trim();
     if let Ok(value) = serde_json::from_str::<serde_json::Value>(json_text) {
-        if value.get("tool_call").is_some() || value.get("tool_calls").is_some()
+        if value.get("tool_call").is_some()
+            || value.get("tool_calls").is_some()
             || ((value.get("name").is_some() || value.get("tool").is_some())
                 && (value.get("arguments").is_some() || value.get("parameters").is_some()))
         {
@@ -3604,6 +3621,7 @@ impl ToolAgent {
         let mut progress_cost = recovery::ProgressCost::default();
         let mut evidence_ledger = crate::agent_evidence::EvidenceLedger::default();
         let mut round_productive = false;
+        let mut round_had_tools = false;
         let mut evidence_redirect_sent = false;
         let mut action_redirect_sent = false;
         let mut action_recovery_sent = false;
@@ -3750,9 +3768,10 @@ impl ToolAgent {
             }
             let iteration = next_iteration;
             next_iteration = next_iteration.saturating_add(1);
-            if iteration > 0 {
+            if iteration > 0 && round_had_tools {
                 evidence_ledger.finish_round(round_productive);
                 round_productive = false;
+                round_had_tools = false;
             }
             let action_idle = iteration.saturating_sub(last_mutation_iteration);
             let action_stalled = delivery_requirements.mutation && !mutation_done;
@@ -3772,14 +3791,27 @@ impl ToolAgent {
                 evohime_tool_runtime::agent::NAME
             };
             let action_recovery_due = action_stalled && action_idle >= 8 && !action_recovery_sent;
-            if agent_depth == 0 && authorized_manifests.iter().any(|m| m.tool_id == recovery_delegate)
-                && !force_final_answer_next && (unbounded_steps || iteration < self.max_iterations)
-                && { let evidence_due = evidence_ledger.should_delegate(); action_recovery_due || evidence_due }
-                && !evidence_ledger.stalled() {
+            if agent_depth == 0
+                && authorized_manifests
+                    .iter()
+                    .any(|m| m.tool_id == recovery_delegate)
+                && !force_final_answer_next
+                && evidence_ledger.has_evidence()
+                && failures_without_success == 0
+                && (unbounded_steps || iteration < self.max_iterations)
+                && {
+                    let evidence_due = evidence_ledger.should_delegate();
+                    action_recovery_due || evidence_due
+                }
+                && !evidence_ledger.stalled()
+            {
                 action_recovery_sent = true;
                 let memory = evidence_ledger.file_memory();
                 let prompt = format!("Определи конкретный следующий шаг для зависшей задачи. Не перечитывай известные участки без необходимости. Верни недостающий факт и рекомендуемое действие.\nЗадача: {}\nПодтверждённые чтения: {}", user_prompt.chars().take(4096).collect::<String>(), memory);
-                write_model_trace("task.stall_delegation", serde_json::json!({"task_id": task_id, "iteration": iteration}));
+                write_model_trace(
+                    "task.stall_delegation",
+                    serde_json::json!({"task_id": task_id, "iteration": iteration}),
+                );
                 let result = if is_hive_queen {
                     self.execute_hive_delegate_agent(super::hive_delegation::HiveDelegateRequest {
                         context: &context, delivery: &hive_delivery, parent_task_id: &task_id,
@@ -3789,12 +3821,23 @@ impl ToolAgent {
                         cancellation: &cancellation,
                     }).await
                 } else {
-                    self.execute_agent_run(&context, SubagentRunScope {
-                        parent_task_id: &task_id, parent_binding: session_binding.as_ref(), hive_world,
-                        hive_project_root: hive_project_root.as_deref(), hive_project_id: resolved_project_id.as_deref(),
-                    }, serde_json::json!({"prompt":prompt, "max_steps":6}), &cancellation).await
+                    self.execute_agent_run(
+                        &context,
+                        SubagentRunScope {
+                            parent_task_id: &task_id,
+                            parent_binding: session_binding.as_ref(),
+                            hive_world,
+                            hive_project_root: hive_project_root.as_deref(),
+                            hive_project_id: resolved_project_id.as_deref(),
+                        },
+                        serde_json::json!({"prompt":prompt, "max_steps":6}),
+                        &cancellation,
+                    )
+                    .await
                 };
-                if cancellation.is_cancelled() { return Err(AgentRunError::Cancelled); }
+                if cancellation.is_cancelled() {
+                    return Err(AgentRunError::Cancelled);
+                }
                 let guidance = match result {
                     Ok(result) => bounded_tool_output(&result.output, 2048),
                     Err(_) => "Передача исследователю не удалась. Используй сохранённые факты или сообщи блокер.".to_owned(),
@@ -3814,7 +3857,10 @@ impl ToolAgent {
                 unbounded_steps && iteration > 0 && iteration.is_multiple_of(self.max_iterations);
             if step_window_elapsed && !evidence_ledger.extend_window() {
                 force_final_answer_next = true;
-                write_model_trace("task.step_window_extension_denied", serde_json::json!({"task_id": task_id, "iteration": iteration}));
+                write_model_trace(
+                    "task.step_window_extension_denied",
+                    serde_json::json!({"task_id": task_id, "iteration": iteration}),
+                );
             }
             let check_delivery_window =
                 step_window_elapsed && !is_hive_queen && !force_final_answer_next;
@@ -4447,6 +4493,7 @@ impl ToolAgent {
                 );
                 tool_calls.clear();
             }
+            round_had_tools = !tool_calls.is_empty();
             // What the model said before calling a tool is the reasoning the
             // user watches. Without this the chat only ever showed tool lines.
             // The final answer is not emitted here: it arrives as TaskCompleted
@@ -5156,7 +5203,12 @@ impl ToolAgent {
                     final_message.push_str("\n\nCore остановил повторяющиеся шаги без подтверждённого прогресса. Результат может быть неполным.");
                 }
                 let terminal_status = task_delivery_terminal_status(
-                    final_iteration, unmet_delivery || evidence_ledger.stalled() || (action_stalled && action_idle >= 14), review_gap);
+                    final_iteration,
+                    unmet_delivery
+                        || evidence_ledger.stalled()
+                        || (action_stalled && action_idle >= 14),
+                    review_gap,
+                );
                 task_metrics.elapsed_ms = metrics_started
                     .elapsed()
                     .as_millis()
@@ -7157,7 +7209,8 @@ impl ToolAgent {
                 if outcome.ok
                     && !mutated
                     && !committed
-                    && (recovery::is_observation_tool(&call.name) || call.name == "read_many"
+                    && (recovery::is_observation_tool(&call.name)
+                        || call.name == "read_many"
                         || crate::agent_evidence::is_search(&call.name))
                 {
                     let data = if outcome.structured.is_null() {
@@ -7168,7 +7221,9 @@ impl ToolAgent {
                     if matches!(call.name.as_str(), "read" | "read_many") {
                         // A clipped single read cannot establish the entire
                         // returned range as model-visible evidence.
-                        if call.name != "read" || guarded_output.len() <= MAX_MODEL_TOOL_PREVIEW_BYTES {
+                        if call.name != "read"
+                            || guarded_output.len() <= MAX_MODEL_TOOL_PREVIEW_BYTES
+                        {
                             round_productive |= evidence_ledger.observe_reads(&call.name, &data);
                             let items = if call.name == "read_many" {
                                 data["results"].as_array().map(Vec::as_slice).unwrap_or(&[])
@@ -7176,10 +7231,20 @@ impl ToolAgent {
                                 std::slice::from_ref(&data)
                             };
                             for item in items {
-                                if item["truncated"].as_bool() == Some(true) && call.name == "read_many" { continue; }
+                                if item["truncated"].as_bool() == Some(true)
+                                    && call.name == "read_many"
+                                {
+                                    continue;
+                                }
                                 if let (Some(path), Some(revision), Some(text)) = (
-                                    item["path"].as_str(), item["content_hash"].as_str(),
-                                    item[if call.name == "read_many" { "content" } else { "preview" }].as_str(),
+                                    item["path"].as_str(),
+                                    item["content_hash"].as_str(),
+                                    item[if call.name == "read_many" {
+                                        "content"
+                                    } else {
+                                        "preview"
+                                    }]
+                                    .as_str(),
                                 ) {
                                     if let Ok(redacted) = redact_tool_output_text(text) {
                                         evidence_ledger.remember_excerpt(path, revision, &redacted);
@@ -10686,8 +10751,13 @@ mod conversation_history_tests {
         ] {
             assert_eq!(super::clean_final_agent_text(text), "Готово.");
         }
-        assert!(super::clean_final_agent_text(r#"{"name":"read","arguments":{"path":"a"}}"#).is_empty());
-        assert_eq!(super::clean_final_agent_text("Пример:\n```json\n{\"answer\":42}\n```"), "Пример:\n```json\n{\"answer\":42}\n```");
+        assert!(
+            super::clean_final_agent_text(r#"{"name":"read","arguments":{"path":"a"}}"#).is_empty()
+        );
+        assert_eq!(
+            super::clean_final_agent_text("Пример:\n```json\n{\"answer\":42}\n```"),
+            "Пример:\n```json\n{\"answer\":42}\n```"
+        );
     }
 
     #[test]

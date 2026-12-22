@@ -311,3 +311,6 @@ investigation. When a linked project is available, stalled work can request one
 bounded read-only Hive review. Budget expansion requires confirmed changes for
 change tasks. Incomplete work is reported explicitly, and tool markup is removed
 from final answers. Device acceptance remains pending.
+
+0.0.152 corrects recovery after rejected tool calls and preserves streaming
+while filtering tool markup. Device acceptance remains pending.

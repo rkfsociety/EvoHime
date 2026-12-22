@@ -451,6 +451,8 @@ impl ModelAgent {
             &provider_messages,
         )?;
         let mut final_message = String::new();
+        let mut emitted = String::new();
+        let mut pending_markup = false;
         let mut redactor = sensitive_data_guardrails::StreamingRedactor::new(
             sensitive_data_guardrails::default_policy("stream"),
         );
@@ -465,6 +467,22 @@ impl ModelAgent {
                         .map_err(|_| AgentRunError::Internal("sensitive_data_blocked".into()))?;
                     if !result.value.is_empty() {
                         final_message.push_str(&result.value);
+                        pending_markup |=
+                            result.value.chars().any(|c| matches!(c, '<' | '`' | '{'))
+                                || evohime_model_adapters::legacy_parser::parse_plain_tool_call(
+                                    &result.value,
+                                    0,
+                                )
+                                .is_some();
+                        if !pending_markup {
+                            emitted.push_str(&result.value);
+                            let _ = events
+                                .send(CoreEvent::AssistantDelta {
+                                    task_id: task_id.clone(),
+                                    content: result.value,
+                                })
+                                .await;
+                        }
                     }
                 }
                 evohime_model_gateway::ChatStreamItem::Thinking(_)
@@ -475,16 +493,24 @@ impl ModelAgent {
             .finish()
             .map_err(|_| AgentRunError::Internal("sensitive_data_blocked".into()))?;
         if !result.value.is_empty() {
+            pending_markup |= result.value.chars().any(|c| matches!(c, '<' | '`' | '{'));
             final_message.push_str(&result.value);
         }
-        // Buffer the redacted stream until legacy tool markup can be removed.
-        // A marker may span provider chunks.
-        let final_message = execution::clean_final_agent_text(&final_message);
-        if !final_message.is_empty() {
+        // Hold markup and its following chunks until the complete marker can
+        // be checked, including markers split across provider chunks.
+        let final_message = if pending_markup {
+            execution::clean_final_agent_text(&final_message)
+        } else {
+            final_message
+        };
+        if let Some(tail) = final_message
+            .strip_prefix(&emitted)
+            .filter(|tail| !tail.is_empty())
+        {
             let _ = events
                 .send(CoreEvent::AssistantDelta {
                     task_id: task_id.clone(),
-                    content: final_message.clone(),
+                    content: tail.to_owned(),
                 })
                 .await;
         }

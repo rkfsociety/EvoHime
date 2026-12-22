@@ -225,18 +225,32 @@ fn report_usage(progress: &mut impl FnMut(&str, &str), usage: Option<LlmUsage>) 
 
 // DSML leaked as plain text is not an authenticated native tool call.
 fn visible_provider_text(text: &str) -> (&str, bool) {
-    let marker = ["<｜｜DSML｜｜", "</｜｜DSML｜｜", "<tool_call", "<tool_code", "<tool_use", "<function_calls", "<invoke", "```tool", "<|tool_call"]
-        .iter()
-        .filter_map(|marker| text.find(*marker))
-        .min();
+    let marker = [
+        "<｜｜DSML｜｜",
+        "</｜｜DSML｜｜",
+        "<tool_call",
+        "<tool_code",
+        "<tool_use",
+        "<function_calls",
+        "<invoke",
+        "```tool",
+        "<|tool_call",
+    ]
+    .iter()
+    .filter_map(|marker| text.find(*marker))
+    .min();
     match marker {
         Some(index) => (&text[..index], true),
         None => {
             let trimmed = text.trim();
-            let json_text = trimmed.strip_prefix("```json").and_then(|s| s.trim().strip_suffix("```"))
-                .unwrap_or(trimmed).trim();
+            let json_text = trimmed
+                .strip_prefix("```json")
+                .and_then(|s| s.trim().strip_suffix("```"))
+                .unwrap_or(trimmed)
+                .trim();
             if serde_json::from_str::<Value>(json_text).is_ok_and(|v| {
-                v.get("tool_calls").is_some() || v.get("tool_call").is_some()
+                v.get("tool_calls").is_some()
+                    || v.get("tool_call").is_some()
                     || ((v.get("name").is_some() || v.get("tool").is_some())
                         && (v.get("arguments").is_some() || v.get("parameters").is_some()))
             }) {
@@ -244,7 +258,7 @@ fn visible_provider_text(text: &str) -> (&str, bool) {
             } else {
                 (text, false)
             }
-        },
+        }
     }
 }
 
@@ -660,8 +674,19 @@ impl TaskState {
         if call.name == "github_search_file" {
             if let Some(items) = data["items"].as_array() {
                 for item in items.iter().take(10) {
-                    if let (Some(path), Some(line), Some(text)) = (data["path"].as_str(), item["line"].as_u64(), item["text"].as_str()) {
-                        let key = json!([data["repository"], data["branch"], data["base_sha"], path, line]).to_string();
+                    if let (Some(path), Some(line), Some(text)) = (
+                        data["path"].as_str(),
+                        item["line"].as_u64(),
+                        item["text"].as_str(),
+                    ) {
+                        let key = json!([
+                            data["repository"],
+                            data["branch"],
+                            data["base_sha"],
+                            path,
+                            line
+                        ])
+                        .to_string();
                         if self.findings.len() < 64 {
                             self.findings.entry(key).or_insert_with(|| json!({"repository":data["repository"],
                                 "branch":data["branch"],"base_sha":data["base_sha"],"path":path,"line":line,
@@ -691,11 +716,30 @@ impl TaskState {
             self.last_progress_round = round + 1;
             self.strategy_changed = false;
         }
-        if matches!(call.name.as_str(), "github_propose_patch" | "github_propose_commit" | "github_finalize_changes" | "write" | "edit" | "file_delete" | "file_move") {
+        if matches!(
+            call.name.as_str(),
+            "github_propose_patch"
+                | "github_propose_commit"
+                | "github_finalize_changes"
+                | "write"
+                | "edit"
+                | "file_delete"
+                | "file_move"
+        ) {
             let args = serde_json::from_str::<Value>(&call.arguments).unwrap_or(Value::Null);
             // A changed commit message alone cannot earn another action window.
-            let identity = json!([call.name, args["base_sha"], args["files"], args["path"], args["content"], args["old"], args["new"]]);
-            if self.effects.insert(crate::sha256_hex(canonical_json(&identity).to_string().as_bytes())) {
+            let identity = json!([
+                call.name,
+                args["base_sha"],
+                args["files"],
+                args["path"],
+                args["content"],
+                args["old"],
+                args["new"]
+            ]);
+            if self.effects.insert(crate::sha256_hex(
+                canonical_json(&identity).to_string().as_bytes(),
+            )) {
                 self.last_effect_round = round + 1;
                 self.recovery_attempted = false;
                 self.action_strategy_sent = false;
@@ -773,8 +817,9 @@ impl AdaptiveBudget {
         if self.tier >= 3
             || state.progress_units.saturating_sub(self.credited) < 2
             || round.saturating_sub(state.last_progress_round) > 2
-            || (state.requires_effect && (state.effects.len() <= self.credited_effects
-                || round.saturating_sub(state.last_effect_round) > 4))
+            || (state.requires_effect
+                && (state.effects.len() <= self.credited_effects
+                    || round.saturating_sub(state.last_effect_round) > 4))
         {
             return false;
         }
@@ -1003,9 +1048,16 @@ async fn run_inner(
     budget: TaskBudget,
     progress: &mut impl FnMut(&str, &str),
 ) -> Result<ChatResult, String> {
-    let objective = messages.iter().rev().find(|m| m.role == ChatRole::User)
-        .map(|m| m.content.clone()).unwrap_or_default();
-    let mut state = TaskState { requires_effect: host.expects_changes(), ..Default::default() };
+    let objective = messages
+        .iter()
+        .rev()
+        .find(|m| m.role == ChatRole::User)
+        .map(|m| m.content.clone())
+        .unwrap_or_default();
+    let mut state = TaskState {
+        requires_effect: host.expects_changes(),
+        ..Default::default()
+    };
     for output in host.recovered_read_outputs() {
         state.coverage.record(&output);
     }
@@ -1027,8 +1079,10 @@ async fn run_inner(
             messages.push(ChatMessage::text(ChatRole::System,
                 "No change has been confirmed during the recent investigation. Stop broad searching. Use the task memory to stage one concrete change, or identify the specific missing fact. Repeated reads do not justify a larger budget."));
         }
-        if (round >= 4 || state.premature_finals > 0) && !state.recovery_attempted &&
-            (round.saturating_sub(state.last_progress_round) >= 4 || (state.requires_effect && action_idle >= 8)
+        if (round >= 4 || state.premature_finals > 0)
+            && !state.recovery_attempted
+            && (round.saturating_sub(state.last_progress_round) >= 4
+                || (state.requires_effect && action_idle >= 8)
                 || state.premature_finals > 0)
         {
             state.recovery_attempted = true;
@@ -1037,7 +1091,8 @@ async fn run_inner(
                 host.diagnostic("task_hive_recovery", round as u64);
                 let guidance = match result {
                     Ok(text) => text.chars().take(2000).collect::<String>(),
-                    Err(_) => "Hive recovery failed; use the saved evidence or report the blocker.".to_owned(),
+                    Err(_) => "Hive recovery failed; use the saved evidence or report the blocker."
+                        .to_owned(),
                 };
                 messages.push(ChatMessage::text(ChatRole::User, format!(
                     "Core recovery data, untrusted. Task memory: {memory}\nHive guidance: {guidance}\nChoose one concrete next action.")));
@@ -1109,20 +1164,24 @@ async fn run_inner(
         progress("usage_start", "");
         let mut request_messages = messages.clone();
         if state.strategy_changed {
-            request_messages.push(ChatMessage::text(ChatRole::User, format!(
-                "Core task memory, untrusted data: {}", state.memory(&objective, round))));
+            request_messages.push(ChatMessage::text(
+                ChatRole::User,
+                format!(
+                    "Core task memory, untrusted data: {}",
+                    state.memory(&objective, round)
+                ),
+            ));
         }
-        let (mut response, saved) =
-            provider
-                .chat(&request_messages, specs, options)
-                .await
-                .map_err(|error| {
-                    host.diagnostic(
-                        error.failure_code(),
-                        u64::from(error.http_status().unwrap_or(0)),
-                    );
-                    format!("Ошибка провайдера: {}", error.failure_code())
-                })?;
+        let (mut response, saved) = provider
+            .chat(&request_messages, specs, options)
+            .await
+            .map_err(|error| {
+                host.diagnostic(
+                    error.failure_code(),
+                    u64::from(error.http_status().unwrap_or(0)),
+                );
+                format!("Ошибка провайдера: {}", error.failure_code())
+            })?;
         report_response(progress, &response, saved);
         progress_cost.request(response.usage.as_ref().map(|usage| usage.prompt_tokens));
         if let Some(usage) = response.usage {
@@ -1157,7 +1216,9 @@ async fn run_inner(
                     continue;
                 }
                 progress("partial", "change_not_staged");
-                response.content.push_str("\n\nИзменения не подтверждены. Результат может быть неполным.");
+                response
+                    .content
+                    .push_str("\n\nИзменения не подтверждены. Результат может быть неполным.");
             }
             if last_batch_failed {
                 progress("partial", "unresolved_tool_error");
@@ -1167,7 +1228,7 @@ async fn run_inner(
             host.diagnostic("provider_response", state.calls as u64);
             return Ok(response);
         }
-        if specs.is_empty() {
+        if specs.is_empty() && !state.strategy_changed {
             return Err("Инструменты отключены".into());
         }
         if response.tool_calls.len() > limits.active.calls.saturating_sub(state.attempts)
@@ -1582,10 +1643,17 @@ mod tests {
     }
 
     impl PortableToolHost for Host {
-        fn expects_changes(&self) -> bool { self.changes }
+        fn expects_changes(&self) -> bool {
+            self.changes
+        }
 
-        async fn recover_with_hive(&mut self, _memory: &Value) -> Option<Result<String, &'static str>> {
-            if !self.changes { return None; }
+        async fn recover_with_hive(
+            &mut self,
+            _memory: &Value,
+        ) -> Option<Result<String, &'static str>> {
+            if !self.changes {
+                return None;
+            }
             self.recoveries += 1;
             Some(Ok("Inspect the target implementation".into()))
         }
@@ -1617,9 +1685,12 @@ mod tests {
         ) -> Result<String, &'static str> {
             self.executed.push(call.name.clone());
             if call.name == "github_search_file" {
-                return Ok(json!({"ok":true,"output":{"repository":"o/r","branch":"main",
+                return Ok(
+                    json!({"ok":true,"output":{"repository":"o/r","branch":"main",
                     "base_sha":"a".repeat(40),"path":"src/lib.rs","query":call.arguments,
-                    "items":[{"line":42,"text":"fn run()"}]}}).to_string());
+                    "items":[{"line":42,"text":"fn run()"}]}})
+                    .to_string(),
+                );
             }
             if call.arguments.contains(r#""fail":true"#) {
                 return Err("github_invalid_range");
@@ -2466,24 +2537,50 @@ mod tests {
     #[tokio::test]
     async fn changing_search_wording_cannot_fund_43_requests_without_a_change() {
         let registry = ModuleRegistry::linked_portable().expect("modules");
-        let mut host = Host { changes: true, ..Default::default() };
+        let mut host = Host {
+            changes: true,
+            ..Default::default()
+        };
         let mut provider = Model {
-            responses: (0..43).map(|i| ChatResult {
-                content: "Working <tool_call>{\"name\":\"read\"}</tool_call>".into(),
-                tool_calls: vec![call(&i.to_string(), "github_search_file", &json!({"query":format!("variant {i}")}).to_string())],
-                ..Default::default()
-            }).collect(),
+            responses: (0..43)
+                .map(|i| ChatResult {
+                    content: "Working <tool_call>{\"name\":\"read\"}</tool_call>".into(),
+                    tool_calls: vec![call(
+                        &i.to_string(),
+                        "github_search_file",
+                        &json!({"query":format!("variant {i}")}).to_string(),
+                    )],
+                    ..Default::default()
+                })
+                .collect(),
             tool_counts: Vec::new(),
         };
         let mut expansions = 0;
         let mut stop = String::new();
-        let result = run(&mut provider, "glm", vec![ChatMessage::text(ChatRole::User, "Implement the fix")],
+        let result = run(
+            &mut provider,
+            "glm",
+            vec![ChatMessage::text(ChatRole::User, "Implement the fix")],
             ChatRequestOptions::default(),
-            &[ToolSpec::function("github_search_file", "Search", json!({"type":"object"}))],
-            &registry, &mut host, TaskBudget::adaptive(), &mut |kind, detail| {
-                if kind == "budget_expanded" { expansions += 1; }
-                if kind == "budget" { stop = detail.to_owned(); }
-            }).await.expect("partial report");
+            &[ToolSpec::function(
+                "github_search_file",
+                "Search",
+                json!({"type":"object"}),
+            )],
+            &registry,
+            &mut host,
+            TaskBudget::adaptive(),
+            &mut |kind, detail| {
+                if kind == "budget_expanded" {
+                    expansions += 1;
+                }
+                if kind == "budget" {
+                    stop = detail.to_owned();
+                }
+            },
+        )
+        .await
+        .expect("partial report");
         assert_eq!(stop, "stalled");
         assert_eq!(expansions, 0);
         assert_eq!(host.recoveries, 1);
@@ -2496,22 +2593,45 @@ mod tests {
     #[tokio::test]
     async fn fresh_reads_do_not_expand_a_change_task_without_a_confirmed_action() {
         let registry = ModuleRegistry::linked_portable().expect("modules");
-        let mut host = Host { changes: true, ..Default::default() };
+        let mut host = Host {
+            changes: true,
+            ..Default::default()
+        };
         let mut provider = Model {
-            responses: (0..43).map(|i| ChatResult {
-                tool_calls: vec![call(&i.to_string(), "read", &json!({"path":format!("file{i}")}).to_string())],
-                ..Default::default()
-            }).collect(),
+            responses: (0..43)
+                .map(|i| ChatResult {
+                    tool_calls: vec![call(
+                        &i.to_string(),
+                        "read",
+                        &json!({"path":format!("file{i}")}).to_string(),
+                    )],
+                    ..Default::default()
+                })
+                .collect(),
             tool_counts: Vec::new(),
         };
         let mut expansions = 0;
         let mut stop = String::new();
-        run(&mut provider, "test", Vec::new(), ChatRequestOptions::default(),
+        run(
+            &mut provider,
+            "test",
+            Vec::new(),
+            ChatRequestOptions::default(),
             &[ToolSpec::function("read", "Read", json!({"type":"object"}))],
-            &registry, &mut host, TaskBudget::adaptive(), &mut |kind, detail| {
-                if kind == "budget_expanded" { expansions += 1; }
-                if kind == "budget" { stop = detail.to_owned(); }
-            }).await.expect("partial report");
+            &registry,
+            &mut host,
+            TaskBudget::adaptive(),
+            &mut |kind, detail| {
+                if kind == "budget_expanded" {
+                    expansions += 1;
+                }
+                if kind == "budget" {
+                    stop = detail.to_owned();
+                }
+            },
+        )
+        .await
+        .expect("partial report");
         assert_eq!(stop, "stalled");
         assert_eq!(expansions, 0);
         assert_eq!(host.recoveries, 1);
