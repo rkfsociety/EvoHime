@@ -1,0 +1,137 @@
+{
+  "schemaVersion": 1,
+  "runs": [
+    {
+      "id": "android-140-baseline",
+      "date": "2026-12-21",
+      "platform": "Android",
+      "version": "0.0.140",
+      "model": null,
+      "provider": null,
+      "component": null,
+      "phase": "before",
+      "series": null,
+      "outcome": "unknown",
+      "metrics": {
+        "inputTokens": 2009025,
+        "outputTokens": 10236,
+        "durationSeconds": 730,
+        "modelRequests": 82,
+        "toolCalls": 96
+      },
+      "source": "docs/audit-eva-self-work.md",
+      "note": {
+        "ru": "Исходные агрегаты. Полная трасса и исходное поручение отсутствуют.",
+        "en": "Baseline aggregates. The full trace and original task are unavailable."
+      }
+    },
+    {
+      "id": "development-aggregates",
+      "date": "2026-12-21",
+      "platform": null,
+      "version": null,
+      "model": null,
+      "provider": null,
+      "component": null,
+      "phase": "unknown",
+      "series": null,
+      "outcome": "unknown",
+      "metrics": {
+        "totalTokens": 448893,
+        "durationSeconds": 228,
+        "modelRequests": 22,
+        "toolCalls": 34
+      },
+      "source": "docs/audit-eva-self-work.md",
+      "note": {
+        "ru": "Предоставленные агрегаты на один файл. Полная трасса отсутствует.",
+        "en": "Provided aggregates for one file. The full trace is unavailable."
+      }
+    },
+    {
+      "id": "android-142-control",
+      "date": "2026-12-21",
+      "platform": "Android",
+      "version": "0.0.142",
+      "model": null,
+      "provider": null,
+      "component": null,
+      "phase": "after",
+      "series": null,
+      "outcome": "no_changes",
+      "metrics": {
+        "totalTokens": 279319,
+        "durationSeconds": 213,
+        "modelRequests": 15,
+        "toolCalls": 42
+      },
+      "source": "docs/audit-eva-self-work.md",
+      "note": {
+        "ru": "Контрольный прогон без изменений кода. Сопоставимость с исходным замером не подтверждена.",
+        "en": "Control run without code changes. Comparability with the baseline is unconfirmed."
+      }
+    }
+  ],
+  "issues": [
+    {
+      "id": "repeated-search",
+      "area": "agents",
+      "status": "partial",
+      "title": {
+        "ru": "Повторные чтения и потеря прогресса",
+        "en": "Repeated reads and lost progress"
+      },
+      "note": {
+        "ru": "Добавлены учёт покрытия и смена стратегии. Проверка на устройстве остаётся открытой.",
+        "en": "Coverage tracking and strategy changes were added. Device verification remains open."
+      },
+      "source": "docs/audit-eva-self-work.md",
+      "history": [
+        {
+          "date": "2026-12-21",
+          "status": "partial"
+        }
+      ]
+    },
+    {
+      "id": "context-duplicates",
+      "area": "core",
+      "status": "partial",
+      "title": {
+        "ru": "Рост контекста и дубли находок",
+        "en": "Context growth and duplicate findings"
+      },
+      "note": {
+        "ru": "Устранение повторов реализовано. Экономия требует сопоставимого прогона.",
+        "en": "Deduplication was implemented. Savings require a comparable run."
+      },
+      "source": "docs/audit-eva-self-work.md",
+      "history": [
+        {
+          "date": "2026-12-21",
+          "status": "partial"
+        }
+      ]
+    },
+    {
+      "id": "hive-recovery",
+      "area": "hive",
+      "status": "partial",
+      "title": {
+        "ru": "Восстановление незавершённых агентов",
+        "en": "Unfinished agent recovery"
+      },
+      "note": {
+        "ru": "Границы восстановления покрыты тестами. Проверка на устройстве остаётся открытой.",
+        "en": "Recovery boundaries have test coverage. Device verification remains open."
+      },
+      "source": "docs/audit-eva-self-work.md",
+      "history": [
+        {
+          "date": "2026-12-21",
+          "status": "partial"
+        }
+      ]
+    }
+  ]
+}

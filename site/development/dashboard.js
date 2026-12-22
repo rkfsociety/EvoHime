@@ -65,6 +65,7 @@
     options("sort", ["original", "alphabetical"], byId("sort").value || "original");
     renderStats();
     renderCards();
+    document.dispatchEvent(new CustomEvent("evohime-language", { detail: lang }));
   }
   function renderStats() {
     const t = words[lang], roadmap = records.filter(r => r.kind === "roadmap");

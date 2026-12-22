@@ -29,6 +29,8 @@ jobs:
         run: |
           node --check site/home.js
           node --check site/development/dashboard.js
+          node --check site/development/testing.js
+          python3 tests/site/testing-data.py
           python3 - <<'PY'
           import json, re
           from datetime import date
@@ -65,7 +67,7 @@ jobs:
 
           for page, assets in [
               (Path("site/index.html"), ["home.js", "design.css"]),
-              (Path("site/development/index.html"), ["dashboard.js", "dashboard.css", "../design.css"]),
+              (Path("site/development/index.html"), ["dashboard.js", "testing.js", "dashboard.css", "../design.css"]),
           ]:
               html = page.read_text()
               for name in assets:
