@@ -2,6 +2,42 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "core-872-kimi-recovery-audit-static-2026-12-22",
+      "date": "2026-12-22",
+      "platform": "Windows",
+      "version": null,
+      "model": "kimi-k2.7-code-cheap:free",
+      "provider": "LiteRouter",
+      "component": "core",
+      "phase": "after",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {},
+      "source": "docs/audit-kimi-desktop-872-2026-12-22.md",
+      "note": {
+        "ru": "Статическая регрессия исходников: восстановление временно скрытых инструментов, проверка фактического каталога и bounded повтор goal_create. CI и живой Kimi/Android Hive после правок не подтверждены.",
+        "en": "Source-only regression: rehydrate temporarily withheld tools, enforce the current catalog and bound goal_create retry. CI and live Kimi/Android Hive after this change remain unverified."
+      }
+    },
+    {
+      "id": "core-system-prompt-v2-static-2026-12-22",
+      "date": "2026-12-22",
+      "platform": null,
+      "version": null,
+      "model": null,
+      "provider": null,
+      "component": "core",
+      "phase": "after",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {},
+      "source": "docs/audit-system-prompt-v2-2026-12-22.md",
+      "note": {
+        "ru": "Статическая сверка: профиль без инструментов 4718 → 4359 байт UTF-8; identity + тексты таблицы 12856 → 8986 байт (не размер реального запроса). Токены, кеш и live качество не измерены.",
+        "en": "Static audit: no-tools profile 4718 → 4359 UTF-8 bytes; identity + table text 12856 → 8986 bytes (not a live request size). Tokens, caching and live quality were not measured."
+      }
+    },
+    {
       "id": "windows-872-kimi-code-cheap-2026-12-22",
       "date": "2026-12-22",
       "platform": "Windows",

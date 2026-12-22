@@ -1072,7 +1072,7 @@ artifact refs are revalidated when read. URLs are never fetched implicitly.
   `cache_hit` фиксируется в `adaptive_tool_catalog.selection` trace.
 - **Версионируемый системный промпт (`core_prelude`):**
   `build_agent_system_prompt_profile` собирает `SystemPromptProfile` с
-  идентификатором `agent-system-prompt/v1`, декларативной таблицей секций
+  идентификатором `agent-system-prompt/v2`, общей идентичностью персонального ассистента и декларативной таблицей секций
   `STATIC_PROMPT_SECTIONS`, согласованным правилом параллельного fan-out для
   независимых read-only вызовов и `sha256`-хешем, фиксируемым в
-  `task.system_prompt_profile` trace.
+  `task.system_prompt_profile` trace. Постоянный префикс также применяется в Android и простом чате без инструментов. Контекст среды, права, навыки и режимы добавляются отдельно. Список инструментов сортируется и дедуплицируется; схемы остаются источником истины. Статический аудит размера и ограничений см. [системный промпт v2](../audit-system-prompt-v2-2026-12-22.md).

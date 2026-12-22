@@ -2,6 +2,34 @@
   "updated": "2026-12-22",
   "items": [
     {
+      "id": "core-kimi-872-recovery-2026-12-22",
+      "kind": "analysis",
+      "status": "partial",
+      "title": {
+        "ru": "Восстановление агентного цикла (Kimi 872)",
+        "en": "Agent-loop recovery (Kimi 872)"
+      },
+      "summary": {
+        "ru": "В исходниках устранена потеря инструментов после временного ограничения и добавлен ограниченный повтор создания цели. Повторный Kimi и длительный Android Hive остаются открытой приёмкой.",
+        "en": "Source fixes restore tools after temporary restrictions and bound goal creation retries. Live Kimi replay and long Android Hive acceptance remain open."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-kimi-desktop-872-2026-12-22.md"
+    },
+    {
+      "id": "core-system-prompt-v2-2026-12-22",
+      "kind": "analysis",
+      "status": "partial",
+      "title": {
+        "ru": "Системный промпт Евы v2",
+        "en": "Eva system prompt v2"
+      },
+      "summary": {
+        "ru": "Универсальная идентичность, согласованные контракты и стабильный префикс. Статический профиль без инструментов: 4718 → 4359 байт. Реальное качество и кеширование ещё не измерены.",
+        "en": "Universal identity, consistent contracts and a stable prefix. Static no-tools profile: 4718 → 4359 bytes. Live quality and caching not yet measured."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-system-prompt-v2-2026-12-22.md"
+    },
+    {
       "id": "listener-runtime-manifest-recovery-2026-12-22",
       "kind": "analysis",
       "status": "done",

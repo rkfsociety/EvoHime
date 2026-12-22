@@ -283,8 +283,8 @@ mod tests {
         assert!(prompt.contains("list_dir"));
         assert!(prompt.contains("glob"));
         assert!(prompt.contains("не сформулировал конкретное поручение"));
-        assert!(prompt.contains("Не проси пользователя прислать структуру"));
-        assert!(prompt.contains("до успешного результата"));
+        assert!(prompt.contains("Не проси путь или структуру повторно"));
+        assert!(prompt.contains("не увеличивай бюджет без прогресса"));
     }
 
     #[test]
@@ -312,7 +312,7 @@ mod tests {
         assert!(!research.contains("сначала вызови list_dir"));
         assert!(research.contains("glob — {\"pattern\":\"**/*.rs\"}"));
         assert!(research.contains("grep — {\"query\":\"pattern\",\"path\":\".\"}"));
-        assert!(research.contains("не заменяй требуемый deliverable перечнем дальнейших проверок"));
+        assert!(research.contains("objective и success_criteria должны покрыть исходный результат"));
         assert!(research.contains("передай Core-confirmed evidence_ref из вывода инструмента"));
         assert!(
             research.contains("После подтверждения цели ответь по исходной просьбе и в её формате")
@@ -339,6 +339,33 @@ mod tests {
         let profile_b = super::build_agent_system_prompt_profile(&["read".into()], false);
         assert_eq!(profile_a.profile_id, super::SYSTEM_PROMPT_PROFILE_ID);
         assert_eq!(profile_a.profile_hash, profile_b.profile_hash);
+        let reordered = super::build_agent_system_prompt_profile(
+            &["git_status".into(), "read".into(), "git_status".into()],
+            false,
+        );
+        let ordered =
+            super::build_agent_system_prompt_profile(&["read".into(), "git_status".into()], false);
+        assert_eq!(ordered, reordered);
+        assert!(ordered.text.starts_with(super::AGENT_IDENTITY_PROMPT));
+        assert!(ordered.text.contains("Режим текущей сессии:"));
+        assert!(ordered.text.contains("Разрешения и ограничения:"));
+        assert!(ordered
+            .text
+            .contains("Контракты инструментов и рабочие правила:"));
+        let chat = super::build_agent_system_prompt_profile(&[], false);
+        assert!(chat.text.starts_with(super::AGENT_IDENTITY_PROMPT));
+        assert!(chat
+            .text
+            .contains("универсальный персональный AI-ассистент"));
+        assert!(!chat.text.contains("Корень workspace уже выбран"));
+        assert!(!chat
+            .text
+            .contains("не вызывай инструмент с пустым объектом"));
+        let edit = super::build_agent_system_prompt_profile(&["edit".into(), "read".into()], false);
+        assert!(edit
+            .text
+            .contains("либо patch (unified diff), либо old_text и new_text"));
+        assert!(!edit.text.contains("edit принимает только JSON"));
         assert!(profile_a.profile_hash.starts_with("sha256:"));
         assert!(
             !profile_a.text.contains("вызывай только один инструмент"),
@@ -418,6 +445,29 @@ mod tests {
         assert!(without_shell
             .text
             .contains("не выполняй git-команды через bash."));
+    }
+
+    #[test]
+    fn system_prompt_contract_examples_match_tool_schemas() {
+        for (tool, input) in [
+            ("git_status", serde_json::json!({})),
+            (
+                "edit",
+                serde_json::json!({"path":"x","expected_hash":"hash","old_text":"a","new_text":"b"}),
+            ),
+            (
+                "edit",
+                serde_json::json!({"path":"x","expected_hash":"hash","patch":"--- a/x"}),
+            ),
+            (
+                "grep",
+                serde_json::json!({"query":"a|b","path":".","regex":true}),
+            ),
+        ] {
+            let schema = evohime_tool_runtime::builtin_input_schema(tool);
+            let validator = jsonschema::validator_for(&schema).expect("tool schema compiles");
+            assert!(validator.validate(&input).is_ok(), "{tool}: {input}");
+        }
     }
 
     #[test]
