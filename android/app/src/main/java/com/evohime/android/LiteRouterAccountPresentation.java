@@ -181,12 +181,12 @@ final class LiteRouterAccountPresentation {
             out.append('\n');
             JSONObject total=rangeTotal(usage,window);
             out.append(usageLine("Итого",total,true)).append('\n');
-            JSONArray days=usage.optJSONArray("daily");
-            if(days!=null){
-                LocalDate reference=lastUsageDate(usage,days);
+            JSONArray dailyDays=usage.optJSONArray("daily");
+            if(dailyDays!=null){
+                LocalDate reference=lastUsageDate(usage,dailyDays);
                 LocalDate cutoff=reference==null?null:reference.minusDays(window-1L);
-                for(int i=0;i<days.length();i++){
-                    JSONObject day=days.optJSONObject(i);
+                for(int i=0;i<dailyDays.length();i++){
+                    JSONObject day=dailyDays.optJSONObject(i);
                     if(day==null)continue;
                     LocalDate dayDate=parseDate(day.optString("date",""));
                     if(cutoff!=null&&dayDate!=null&&dayDate.isBefore(cutoff))continue;

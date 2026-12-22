@@ -177,10 +177,10 @@ fn conversation_bound_trace_payload(event_type: &str, payload: &[u8]) -> Vec<u8>
                 "state",
                 "status",
                 "report_status",
-                "display_name",
             ] {
-                add_safe_token_from(&mut projection, key, source, key);
+                add_identifier_token_from(&mut projection, key, source, key);
             }
+            add_safe_token_from(&mut projection, "display_name", source, "display_name");
             for key in ["revision", "duration_ms", "depth", "spawned_subagents"] {
                 add_u64_from(&mut projection, key, source, key);
             }
@@ -314,6 +314,35 @@ fn add_safe_token_from(
                 && !value.to_ascii_lowercase().contains("password")
                 && !value.to_ascii_lowercase().contains("bearer")
                 && !value.to_ascii_lowercase().contains("sk-")
+        })
+    else {
+        return;
+    };
+    projection.insert(output_key.into(), Value::String(value.to_owned()));
+}
+
+fn add_identifier_token_from(
+    projection: &mut serde_json::Map<String, Value>,
+    output_key: &str,
+    object: Option<&serde_json::Map<String, Value>>,
+    input_key: &str,
+) {
+    let Some(value) = object
+        .and_then(|item| item.get(input_key))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|value| {
+            !value.is_empty()
+                && value.chars().count() <= 128
+                && value.chars().all(|character| {
+                    character.is_ascii_alphanumeric()
+                        || matches!(character, '_' | '-' | '.' | ':' | '/' | '@')
+                })
+                && !value.contains("://")
+                && !value.to_ascii_lowercase().starts_with("sk-")
+                && !value.to_ascii_lowercase().contains("secret")
+                && !value.to_ascii_lowercase().contains("password")
+                && !value.to_ascii_lowercase().contains("bearer")
         })
     else {
         return;

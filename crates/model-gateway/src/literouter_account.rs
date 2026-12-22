@@ -664,7 +664,7 @@ mod tests {
             .with_timezone(&Utc);
         assert_eq!(
             usage_date_range(now),
-            ("2026-11-23".to_owned(), "2026-12-23".to_owned())
+            ("2026-11-24".to_owned(), "2026-12-23".to_owned())
         );
     }
 

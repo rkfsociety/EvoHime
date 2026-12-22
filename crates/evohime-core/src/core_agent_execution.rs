@@ -6230,6 +6230,12 @@ impl ToolAgent {
                                 if discovered_specs.contains_key(id) {
                                     continue;
                                 }
+                                // Directory enumeration caused the no-progress
+                                // loop; tool search must not promote it back
+                                // into the recovery tool surface.
+                                if id == "list_dir" {
+                                    continue;
+                                }
                                 if is_scoped_implementer
                                     && !scoped_implementer_tool_ids.contains(id)
                                 {
@@ -10479,6 +10485,7 @@ mod tests {
         struct CapturedRequest {
             tool_names: Vec<String>,
             system_prompt: String,
+            is_delegation: bool,
         }
 
         #[derive(Default)]
@@ -10527,12 +10534,18 @@ mod tests {
                     .iter()
                     .map(|spec| spec.function.name.clone())
                     .collect();
+                let is_delegation = messages.iter().any(|message| {
+                    message
+                        .content
+                        .contains("Определи конкретный следующий шаг")
+                });
                 state.requests.push(CapturedRequest {
                     tool_names: tool_names.clone(),
                     system_prompt: messages
                         .first()
                         .map(|message| message.content.clone())
                         .unwrap_or_default(),
+                    is_delegation,
                 });
                 let has = |name: &str| tool_names.iter().any(|tool| tool == name);
                 let response = if tools.is_empty() {
@@ -10540,7 +10553,7 @@ mod tests {
                         content: "Не удалось внести изменение: цель не подтверждена.".into(),
                         ..ChatResult::default()
                     }
-                } else if !has("write") && !has("edit") {
+                } else if is_delegation {
                     // Bounded read-only recovery helper completed one step.
                     ChatResult {
                         content: "Нужно адресно проверить layout.txt.".into(),
@@ -10682,13 +10695,7 @@ mod tests {
                         };
                         let main_requests: Vec<&CapturedRequest> = requests
                             .iter()
-                            .filter(|request| {
-                                request.tool_names.is_empty()
-                                    || request
-                                        .tool_names
-                                        .iter()
-                                        .any(|name| name == "write" || name == "edit")
-                            })
+                            .filter(|request| !request.is_delegation)
                             .collect();
                         assert!(
                             main_requests.len() <= 8,
@@ -10715,7 +10722,11 @@ mod tests {
                         });
                         assert!(
                             discovered.is_some(),
-                            "glob discovered through tool_search must stay available during recovery"
+                            "glob discovered through tool_search must stay available during recovery; requests={:?}",
+                            main_requests
+                                .iter()
+                                .map(|request| &request.tool_names)
+                                .collect::<Vec<_>>()
                         );
                         assert!(
                             main_requests
