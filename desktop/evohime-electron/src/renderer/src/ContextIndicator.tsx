@@ -42,7 +42,7 @@ export function ContextIndicator({
     void api
       .invoke('chat.open', { chatId })
       .then((outcome) => {
-        if (active) setTaskIds(outcome.ok ? outcome.value.taskIds : [])
+        if (active) setTaskIds(outcome.ok && outcome.value ? outcome.value.taskIds : [])
       })
       .catch(() => {
         if (active) setTaskIds([])

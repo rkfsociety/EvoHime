@@ -128,7 +128,8 @@ export function LiteRouterAccount({ connection, events }: { connection: Connecti
   useEffect(() => {
     if (!accountEvent) return
     try {
-      setData(record(JSON.parse(accountEvent.payload)))
+      const parsed = record(JSON.parse(accountEvent.payload))
+      setData(parsed['snapshot'] !== undefined || parsed['error'] !== undefined ? parsed : { snapshot: parsed })
     } catch {
       setData({ error: 'invalid_response' })
     }
