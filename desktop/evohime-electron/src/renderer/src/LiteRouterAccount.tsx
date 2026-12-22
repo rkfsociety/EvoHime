@@ -77,10 +77,11 @@ export function accountUsageTotals(
 
 /** Maps a named key to the Core route override for its account snapshot. */
 export function accountRouteFor(
-  _summary: ProviderSummary | null,
+  summary: ProviderSummary | null,
   key: LiteRouterKeySummary
 ): string {
-  return key.selected ? '' : `literouter-key-${key.id}`
+  if (!key.selected) return `literouter-key-${key.id}`
+  return summary?.provider === 'literouter' ? '' : 'literouter'
 }
 
 function windowRow(

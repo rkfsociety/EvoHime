@@ -95,6 +95,7 @@ describe('LiteRouter account', () => {
     expect(accountUsageTotals(usage, 7)).toEqual({ requests: 4, input_tokens: 80, credits: 2 })
     expect(accountUsageTotals(usage, 30)).toEqual({ requests: 13, input_tokens: 980, credits: 2 })
     expect(accountRouteFor(summary, summary.liteRouterKeys![1]!)).toBe('')
+    expect(accountRouteFor({ ...summary, provider: 'ollama' }, summary.liteRouterKeys![1]!)).toBe('literouter')
     expect(accountRouteFor(summary, summary.liteRouterKeys![0]!)).toBe('literouter-key-first')
   })
 
