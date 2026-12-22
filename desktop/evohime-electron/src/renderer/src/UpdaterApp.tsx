@@ -318,7 +318,7 @@ export function UpdaterApp(): React.JSX.Element {
             </div>
 
             {failed && status.detail.length > 0 ? (
-              <>
+              <div className="updater-error-block">
                 <p className="updater-detail" role="status">{translate(status.detail)}</p>
                 {window.evohimeUpdater?.copyError ? (
                   <button
@@ -332,7 +332,7 @@ export function UpdaterApp(): React.JSX.Element {
                     {translate(errorCopied ? 'Текст ошибки скопирован' : 'Скопировать полный текст ошибки')}
                   </button>
                 ) : null}
-              </>
+              </div>
             ) : null}
 
             {failed && window.evohimeUpdater?.retry ? (

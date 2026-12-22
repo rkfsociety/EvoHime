@@ -605,14 +605,15 @@ fn read_compatible_manifest(
             Ok(manifest)
         }
         Err(remote_error) => {
-            let cache_path = data_dir.join("update-state").join(COMPATIBLE_MANIFEST_CACHE_FILE);
+            let cache_path = data_dir
+                .join("update-state")
+                .join(COMPATIBLE_MANIFEST_CACHE_FILE);
             match read_bounded_text(&cache_path)
                 .and_then(|text| parse_json_text::<CompatibleManifest>(&text))
                 .and_then(|manifest| {
                     validate_compatible_manifest(&manifest)?;
                     Ok(manifest)
-                })
-            {
+                }) {
                 Ok(manifest) => Ok(manifest),
                 Err(cache_error) => Err(format!(
                     "{remote_error}; резервный манифест недоступен: {cache_error}"
@@ -637,7 +638,9 @@ fn write_compatible_manifest_cache(
     })?;
     fs::write(&temporary, body)
         .and_then(|_| fs::rename(&temporary, &path))
-        .map_err(|error| format!("updater: не удалось сохранить кэш совместимого манифеста: {error}"))
+        .map_err(|error| {
+            format!("updater: не удалось сохранить кэш совместимого манифеста: {error}")
+        })
 }
 
 fn validate_compatible_manifest(manifest: &CompatibleManifest) -> Result<(), String> {
