@@ -2430,10 +2430,7 @@ fn schedule_updater_replacement(
     let script = state_dir.join(format!("updater-bootstrap-{}.cmd", std::process::id()));
     let marker = state_dir.join("updater-relaunch.pending");
     let updater = install_dir.join("evohime-updater.exe");
-    let source_guard = state_dir.join(format!(
-        "updater-replace-source-{}.exe",
-        std::process::id()
-    ));
+    let source_guard = state_dir.join(format!("updater-replace-source-{}.exe", std::process::id()));
     let updater_ui_dir = install_dir.join("updater");
     let legacy_updater_ui = install_dir.join("EvoHimeUpdater.exe");
     let staged = staging.join("evohime-updater.exe.next");

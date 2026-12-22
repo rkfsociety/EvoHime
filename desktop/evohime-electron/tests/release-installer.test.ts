@@ -103,6 +103,15 @@ describe('release installer', () => {
     }
   })
 
+  it('rejects malformed Latest responses without attempting the legacy alias', async () => {
+    for (const payload of [null, [], {}, { tag_name: 74 }]) {
+      const fetch = vi.fn(async () => new Response(JSON.stringify(payload), { status: 200 }))
+      await expect(readReleaseInstallerCommit('https://github.com/rkfsociety/EvoHime.git', 'main', null, { fetch }))
+        .rejects.toThrow('некорректный ответ Latest')
+      expect(fetch).toHaveBeenCalledTimes(1)
+    }
+  })
+
   it('fails closed when the current versioned release has no manifest', async () => {
     const fetch = vi.fn(async () => new Response(JSON.stringify({ tag_name: 'installer-v0.0.74', assets: [] }), { status: 200 }))
     await expect(readReleaseInstallerCommit('https://github.com/rkfsociety/EvoHime.git', 'main', null, { fetch }))

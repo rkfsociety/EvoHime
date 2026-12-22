@@ -100,10 +100,16 @@ async function getCanonicalInstallerRelease(
   const response = await request(`${apiBase}/releases/latest`, { headers, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) })
   if (response.status !== 404) {
     if (!response.ok) throw new Error(`GitHub installer: API ответил ${response.status}.`)
-    const release = await response.json()
-    if (typeof release?.tag_name === 'string' && /^installer-v\d+\.\d+\.\d+$/.test(release.tag_name)) {
-      if (release.draft || release.prerelease) throw new Error('GitHub installer: недопустимый статус релиза.')
-      return { release, version: release.tag_name.slice('installer-v'.length) }
+    const payload: unknown = await response.json()
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+      throw new Error('GitHub installer: некорректный ответ Latest.')
+    }
+    const release = payload as Record<string, unknown>
+    const tagName = release['tag_name']
+    if (typeof tagName !== 'string') throw new Error('GitHub installer: некорректный ответ Latest.')
+    if (/^installer-v\d+\.\d+\.\d+$/.test(tagName)) {
+      if (release['draft'] || release['prerelease']) throw new Error('GitHub installer: недопустимый статус релиза.')
+      return { release, version: tagName.slice('installer-v'.length) }
     }
   }
   const versioned = await getLatestVersionedRelease(apiBase, 'installer-v', request, headers)

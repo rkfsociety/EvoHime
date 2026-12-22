@@ -708,9 +708,7 @@ fn compatible_manifest_binds_components_to_exact_release_tags() {
     // running worker, even if the mutable inventory says an older version.
     assert!(super::enforce_running_updater_floor(&mut installed, &manifest, "9.0.0").is_err());
     // Fresh bootstraps must still materialize the complete same-version package.
-    let mut bootstrap = super::InstalledManifest {
-        components: vec![],
-    };
+    let mut bootstrap = super::InstalledManifest { components: vec![] };
     super::enforce_running_updater_floor(&mut bootstrap, &manifest, "1.1.0").unwrap();
     assert_eq!(
         super::compatible_update_modules(&bootstrap, &manifest).unwrap(),
@@ -1154,7 +1152,9 @@ fn updater_bootstrap_validates_new_worker_before_removing_backup() {
         Path::new(r"C:\Users\Roman\AppData\Local\EvoHime\update-state\updater-relaunch.pending");
     let paths = UpdaterBootstrapPaths {
         updater,
-        source_guard: Path::new(r"C:\Users\Roman\AppData\Local\EvoHime\update-state\updater-replace-source-42.exe"),
+        source_guard: Path::new(
+            r"C:\Users\Roman\AppData\Local\EvoHime\update-state\updater-replace-source-42.exe",
+        ),
         updater_ui_dir,
         legacy_updater_ui,
         staged,
