@@ -1,7 +1,10 @@
-use wiremock::matchers::{method, path};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use wiremock::matchers::{body_partial_json, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-use evohime_model_gateway::config::LiteRouterConfig;
+use evohime_model_gateway::config::{LiteRouterConfig, RequestPacingConfig};
 use evohime_model_gateway::providers::literouter::LiteRouterProvider;
 use evohime_model_gateway::providers::{ChatMessage, ChatRole, ModelProvider};
 use evohime_model_gateway::{ChatStreamItem, LlmUsage, RetryPolicy};
@@ -294,6 +297,148 @@ async fn literouter_rate_limit_error_keeps_rate_limit_classification() {
     assert!(message.contains("rate limit"), "{message}");
     assert!(!message.contains("quota exhausted"), "{message}");
     assert!(!message.contains("provider.test"), "{message}");
+}
+
+#[tokio::test]
+async fn literouter_403_concurrency_limit_retries_the_same_model() {
+    let server = MockServer::start().await;
+    let model = "test-concurrency-retry-model";
+    let sse_body = concat!(
+        "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\n",
+        "data: [DONE]\n\n",
+    );
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .and(body_partial_json(serde_json::json!({ "model": model })))
+        .respond_with(ResponseTemplate::new(403).set_body_string("Too many concurrent requests"))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .and(body_partial_json(serde_json::json!({ "model": model })))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_string(sse_body)
+                .insert_header("content-type", "text/event-stream"),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let provider = LiteRouterProvider::with_retry(
+        LiteRouterConfig {
+            api_key: "lr_test".to_string(),
+            base_url: format!("{}/v1", server.uri()),
+            model: model.to_string(),
+        },
+        RetryPolicy::for_tests(2),
+    )
+    .expect("provider");
+    let mut stream = provider.stream_chat(&[ChatMessage::text(ChatRole::User, "hi")]);
+    let mut output = String::new();
+    while let Some(chunk) = stream.next().await {
+        push_delta(&mut output, chunk.expect("chunk"));
+    }
+    assert_eq!(output, "ok");
+    evohime_model_gateway::clear_rate_limit(model);
+}
+
+#[tokio::test]
+async fn literouter_403_concurrency_error_reports_safe_rate_limit_diagnostics() {
+    let server = MockServer::start().await;
+    let model = "test-concurrency-diagnostics-model";
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(
+            ResponseTemplate::new(403)
+                .set_body_string("Too many concurrent requests from this API key"),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let provider = LiteRouterProvider::with_retry(
+        LiteRouterConfig {
+            api_key: "lr_test".to_string(),
+            base_url: format!("{}/v1", server.uri()),
+            model: model.to_string(),
+        },
+        RetryPolicy::none(),
+    )
+    .expect("provider");
+    let mut stream = provider.stream_chat(&[ChatMessage::text(ChatRole::User, "hi")]);
+    let error = stream
+        .next()
+        .await
+        .expect("error item")
+        .expect_err("concurrency limit should be returned as a rate limit");
+
+    assert_eq!(error.failure_code(), "provider_rate_limited");
+    assert_eq!(error.http_status(), Some(403));
+    let diagnostics = error.diagnostics().expect("structured diagnostics");
+    assert_eq!(diagnostics.error_type.as_deref(), Some("rate_limit_error"));
+    assert_eq!(diagnostics.code.as_deref(), Some("concurrency_limit"));
+    assert_eq!(diagnostics.message.as_deref(), Some("rate limit exceeded"));
+    assert_eq!(diagnostics.provider_attempts, 1);
+    assert!(!error.to_string().contains("auth"));
+    assert!(!error.to_string().contains("Too many concurrent"));
+    evohime_model_gateway::clear_rate_limit(model);
+}
+
+#[tokio::test]
+async fn literouter_shares_concurrency_queue_across_adapters() {
+    let server = MockServer::start().await;
+    let model = "test-shared-queue-model";
+    let arrivals = Arc::new(Mutex::new(Vec::<Instant>::new()));
+    let recorded = Arc::clone(&arrivals);
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(move |_req: &wiremock::Request| {
+            if let Ok(mut times) = recorded.lock() {
+                times.push(Instant::now());
+            }
+            ResponseTemplate::new(200)
+                .set_body_json(serde_json::json!({
+                    "choices": [{ "message": { "content": "ok" } }]
+                }))
+                .set_delay(Duration::from_millis(120))
+        })
+        .expect(2)
+        .mount(&server)
+        .await;
+
+    let config = LiteRouterConfig {
+        api_key: "shared-queue-key".to_string(),
+        base_url: format!("{}/v1", server.uri()),
+        model: model.to_string(),
+    };
+    let first_provider = LiteRouterProvider::with_pacing(
+        config.clone(),
+        RetryPolicy::default(),
+        RequestPacingConfig::disabled(),
+    )
+    .expect("provider");
+    let second_provider = LiteRouterProvider::with_pacing(
+        config,
+        RetryPolicy::default(),
+        RequestPacingConfig::disabled(),
+    )
+    .expect("provider");
+    let messages = [ChatMessage::text(ChatRole::User, "hi")];
+    let (first, second) = tokio::join!(
+        first_provider.chat_with_tools(Some(model), &messages, &[]),
+        second_provider.chat_with_tools(Some(model), &messages, &[])
+    );
+    assert_eq!(first.expect("first").content, "ok");
+    assert_eq!(second.expect("second").content, "ok");
+    let arrivals = arrivals.lock().expect("arrivals");
+    assert_eq!(arrivals.len(), 2);
+    let gap = arrivals[1].saturating_duration_since(arrivals[0]);
+    assert!(
+        gap >= Duration::from_millis(80),
+        "shared queue must keep only one in-flight request per credential, gap was {gap:?}"
+    );
 }
 
 #[tokio::test]

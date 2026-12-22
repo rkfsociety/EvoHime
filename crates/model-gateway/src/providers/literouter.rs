@@ -1,13 +1,13 @@
 use crate::config::{
     LiteRouterConfig, ModelRateLimitConfig, ProviderProfileId, RequestPacingConfig,
 };
-use crate::model_ranker::{get_ranked_models, next_available_model};
+use crate::model_ranker::get_ranked_models;
 use crate::providers::{
     ChatFuture, ChatMessage, ChatRequestOptions, ModelProvider, ProviderError, ProviderKind,
     ThinkingConfig, TokenStream,
 };
 use crate::rate_limit_signal::{
-    active_rate_limits, clear_rate_limit, record_known_quota_window_for, record_quota_window_for,
+    clear_rate_limit, record_known_quota_window_for, record_quota_window_for,
     record_request_cooldown_for, request_cooldown_until,
 };
 use crate::retry::{
@@ -53,6 +53,8 @@ pub struct LiteRouterProvider {
     request_gate: Arc<Mutex<RequestGate>>,
     pacing: RequestPacingConfig,
     model_rate_limits: HashMap<String, ModelRateLimitConfig>,
+    /// Safe default when no explicit per-model concurrency limit is set.
+    default_concurrency_limit: u32,
     hive_free_retry_gap: Option<Duration>,
 }
 
@@ -141,7 +143,7 @@ impl LiteRouterProvider {
             ));
         }
 
-        Self::build(config, retry, None, pacing, model_rate_limits)
+        Self::build(config, retry, None, pacing, model_rate_limits, 1)
     }
 
     pub(crate) fn with_model_limits_without_auth_with_reasoning_effort(
@@ -157,6 +159,7 @@ impl LiteRouterProvider {
             Some(reasoning_effort),
             pacing,
             model_rate_limits,
+            0,
         )
     }
 
@@ -172,7 +175,13 @@ impl LiteRouterProvider {
                 "unauthenticated local route must not contain a credential".into(),
             ));
         }
-        Self::build(config, retry, None, pacing, model_rate_limits)
+        Self::build(config, retry, None, pacing, model_rate_limits, 0)
+    }
+
+    /// Disables the implicit LiteRouter concurrency queue for a generic wrapper.
+    pub(crate) fn without_default_concurrency_limit(mut self) -> Self {
+        self.default_concurrency_limit = 0;
+        self
     }
 
     fn build(
@@ -181,6 +190,7 @@ impl LiteRouterProvider {
         reasoning_effort: Option<&'static str>,
         pacing: RequestPacingConfig,
         model_rate_limits: HashMap<String, ModelRateLimitConfig>,
+        default_concurrency_limit: u32,
     ) -> Result<Self, ProviderError> {
         // Core owns the request/task deadlines. Keep only a bounded connection
         // setup so a refused or unreachable endpoint fails promptly.
@@ -197,6 +207,7 @@ impl LiteRouterProvider {
             request_gate: Arc::new(Mutex::new(RequestGate::default())),
             pacing: pacing.normalized(),
             model_rate_limits,
+            default_concurrency_limit,
             hive_free_retry_gap: None,
         })
     }
@@ -230,6 +241,35 @@ impl LiteRouterProvider {
     /// Returns the chat-completions endpoint derived from the configured base URL.
     pub fn chat_completions_url(&self) -> String {
         self.config.chat_completions_url()
+    }
+
+    fn concurrency_limit_for(&self, model: &str) -> u32 {
+        self.model_limits_for(model)
+            .map(|limits| limits.concurrency_limit)
+            .filter(|limit| *limit > 0)
+            .unwrap_or(self.default_concurrency_limit)
+    }
+
+    /// Exponential delay for repeated provider limit replies without a hint.
+    ///
+    /// Production policies grow from 0.5 to 5 seconds (capped by the usual
+    /// 8-second fallback); short test policies keep their tiny delay so
+    /// regression tests stay deterministic and fast.
+    fn adaptive_limit_delay(&self, attempt: u32) -> Duration {
+        if self.retry.max_delay < Duration::from_millis(250) {
+            if self.retry.max_retries == 0 {
+                return Duration::from_secs(1);
+            }
+            return compute_backoff(attempt.saturating_add(1), &self.retry, None);
+        }
+        let factor = 2u32.saturating_pow(attempt.saturating_add(1).min(16));
+        let base = self.retry.base_delay.max(Duration::from_millis(250));
+        let scaled = base
+            .checked_mul(factor)
+            .unwrap_or(Self::RATE_LIMIT_FALLBACK_DELAY);
+        scaled
+            .min(self.retry.max_delay.max(Duration::from_secs(5)))
+            .min(Self::RATE_LIMIT_FALLBACK_DELAY)
     }
 
     fn resolve_initial_model(&self, explicit_model: Option<&str>) -> String {
@@ -299,8 +339,7 @@ impl LiteRouterProvider {
         thinking: Option<ThinkingConfig>,
         options: ChatRequestOptions,
     ) -> Result<reqwest::Response, ProviderError> {
-        let mut current_model = self.resolve_initial_model(Some(model));
-        let mut rate_limited_models = HashSet::new();
+        let current_model = self.resolve_initial_model(Some(model));
         let tools = tools.map(wire_tools);
         let has_tools = tools.as_ref().is_some_and(|specs| !specs.is_empty());
         let is_deepseek = self
@@ -385,6 +424,19 @@ impl LiteRouterProvider {
             crate::literouter_account::wait_for_credits(&self.config, &current_model).await;
             let free_slot =
                 crate::literouter_account::acquire_free(&self.config, &current_model).await;
+            let concurrency_limit = self.concurrency_limit_for(&current_model);
+            let concurrency_lease = if concurrency_limit > 0 {
+                Some(
+                    crate::limit_windows::acquire_concurrency(
+                        &self.config.base_url,
+                        &self.config.api_key,
+                        concurrency_limit,
+                    )
+                    .await,
+                )
+            } else {
+                None
+            };
             body.prompt_cache_key = prompt_cache_key(&current_model, messages);
             if body.prompt_cache_key.is_some()
                 && self
@@ -410,6 +462,13 @@ impl LiteRouterProvider {
                     if let Some(slot) = free_slot {
                         response.extensions_mut().insert(Arc::new(slot));
                     }
+                    if let Some(lease) = concurrency_lease {
+                        crate::limit_windows::record_concurrency_success(
+                            &self.config.base_url,
+                            &self.config.api_key,
+                        );
+                        response.extensions_mut().insert(Arc::new(lease));
+                    }
                     response.extensions_mut().insert(reservation);
                     // A successful call clears any cooldown learned from an
                     // earlier reply, so the next background cycle can run.
@@ -424,7 +483,7 @@ impl LiteRouterProvider {
                         crate::limit_windows::reported_recovery(response.headers());
                     let retry_after = parse_retry_after_seconds(response.headers());
                     let error_body = read_bounded_provider_error_body(response).await;
-                    // This also covers compatibility retries and ranked free-model fallback.
+                    // This also covers compatibility retries.
                     retry_not_before = self.hive_retry_deadline(&current_model);
                     let mut diagnostics = error_body.diagnostics;
                     diagnostics.provider_attempts = attempt.saturating_add(1);
@@ -460,12 +519,18 @@ impl LiteRouterProvider {
                     let quota_hint = text.to_ascii_lowercase().contains("quota");
                     let cloudflare_code = cloudflare_typed_error_code(&self.config.base_url, &text);
                     let rate_limit = rate_limit_hint;
-                    if rate_limit.is_some() {
+                    if let Some(class) = rate_limit {
                         diagnostics.error_type = Some("rate_limit_error".into());
                         diagnostics.message = Some("rate limit exceeded".into());
-                        if matches!(rate_limit, Some(RateLimitClass::Exhausted)) {
-                            diagnostics.code = Some("quota_exhausted".into());
-                        }
+                        diagnostics.code = Some(
+                            match class {
+                                RateLimitClass::Exhausted => "quota_exhausted",
+                                RateLimitClass::Concurrency => "concurrency_limit",
+                                RateLimitClass::Transient => "request_rate_limit",
+                                RateLimitClass::Unknown => "rate_limit_exceeded",
+                            }
+                            .into(),
+                        );
                     } else if status.as_u16() == 400 {
                         diagnostics.error_type = Some("invalid_request_error".into());
                     }
@@ -485,18 +550,19 @@ impl LiteRouterProvider {
                             &diagnostics,
                         ));
                     }
+                    let adaptive_delay = self.adaptive_limit_delay(attempt);
                     let mut model_cooldown = None;
                     if let Some(class) = rate_limit {
                         // Publish the cooldown before returning: background
                         // work must sleep instead of repeating the failed
                         // request. The signal is process-local and bounded.
-                        let mut cooldown =
-                            pacing_hint.into_iter().chain(retry_after).max().unwrap_or(
-                                match class {
-                                    RateLimitClass::Exhausted => Duration::from_secs(86_400),
-                                    _ => Self::RATE_LIMIT_FALLBACK_DELAY,
-                                },
-                            );
+                        let hinted_delay = pacing_hint.into_iter().chain(retry_after).max();
+                        let mut cooldown = hinted_delay.unwrap_or(match class {
+                            RateLimitClass::Exhausted => Duration::from_secs(86_400),
+                            RateLimitClass::Concurrency
+                            | RateLimitClass::Transient
+                            | RateLimitClass::Unknown => adaptive_delay,
+                        });
                         if matches!(class, RateLimitClass::Exhausted) {
                             if let Some(deadline) =
                                 crate::literouter_account::known_recovery_deadline(
@@ -513,35 +579,18 @@ impl LiteRouterProvider {
                                 record_quota_window_for(&current_model, cooldown);
                             }
                         } else {
+                            if matches!(class, RateLimitClass::Concurrency) {
+                                crate::limit_windows::record_concurrency_error(
+                                    &self.config.base_url,
+                                    &self.config.api_key,
+                                    cooldown,
+                                );
+                            }
                             record_request_cooldown_for(&current_model, cooldown);
                         }
                         model_cooldown = Some(cooldown);
                     }
-                    if status.as_u16() == 429
-                        && get_ranked_models().iter().any(|m| m == &current_model)
-                    {
-                        let fallback_cooldown =
-                            model_cooldown.unwrap_or(Self::RATE_LIMIT_FALLBACK_DELAY);
-                        rate_limited_models.insert(current_model.clone());
-                        let mut cooldowns = active_rate_limits();
-                        cooldowns.extend(rate_limited_models.iter().cloned().map(|model| {
-                            (
-                                model,
-                                super::current_unix_ms()
-                                    .saturating_add(fallback_cooldown.as_millis() as i64),
-                            )
-                        }));
-                        for exhausted in &rate_limited_models {
-                            cooldowns.insert(exhausted.clone(), i64::MAX);
-                        }
-                        if let Some(next_model) = next_available_model(&current_model, &cooldowns) {
-                            record_request_cooldown_for(&next_model, fallback_cooldown);
-                            current_model = next_model;
-                            attempt = 0;
-                            continue;
-                        }
-                        return Err(ProviderError::AllModelsExhausted);
-                    }
+                    drop(concurrency_lease);
                     if status.as_u16() == 429 && attempt < max_retries {
                         if let Some(delay) = reported_recovery {
                             tokio::time::sleep(delay).await;
@@ -560,7 +609,11 @@ impl LiteRouterProvider {
                     }
                     let rate_limit_retryable = matches!(
                         rate_limit,
-                        Some(RateLimitClass::Transient | RateLimitClass::Unknown)
+                        Some(
+                            RateLimitClass::Transient
+                                | RateLimitClass::Concurrency
+                                | RateLimitClass::Unknown
+                        )
                     );
                     let rate_limit_cap = if matches!(rate_limit, Some(RateLimitClass::Unknown)) {
                         max_retries.min(2)
@@ -571,14 +624,7 @@ impl LiteRouterProvider {
                         && attempt < rate_limit_cap
                     {
                         if rate_limit_retryable {
-                            tokio::time::sleep(model_cooldown.unwrap_or_else(|| {
-                                pacing_hint
-                                    .into_iter()
-                                    .chain(retry_after)
-                                    .max()
-                                    .unwrap_or(Self::RATE_LIMIT_FALLBACK_DELAY)
-                            }))
-                            .await;
+                            tokio::time::sleep(model_cooldown.unwrap_or(adaptive_delay)).await;
                             attempt = attempt.saturating_add(1);
                             continue;
                         }
@@ -588,12 +634,6 @@ impl LiteRouterProvider {
                         attempt = attempt.saturating_add(1);
                         continue;
                     }
-                    if rate_limit.is_some() {
-                        return Err(ProviderError::api_with_diagnostics(
-                            status.as_u16(),
-                            &diagnostics,
-                        ));
-                    }
                     return Err(ProviderError::api_with_diagnostics(
                         status.as_u16(),
                         &diagnostics,
@@ -601,6 +641,7 @@ impl LiteRouterProvider {
                 }
                 Err(error) => {
                     drop(free_slot);
+                    drop(concurrency_lease);
                     retry_not_before = self.hive_retry_deadline(&current_model);
                     if attempt < max_retries {
                         let delay = compute_backoff(attempt, &self.retry, None);
@@ -892,6 +933,7 @@ impl ModelProvider for LiteRouterProvider {
             model_rate_limits: self.model_rate_limits.clone(),
             request_gate: Arc::clone(&self.request_gate),
             pacing: self.pacing,
+            default_concurrency_limit: self.default_concurrency_limit,
             hive_free_retry_gap: self.hive_free_retry_gap,
         };
         let request_messages = messages.to_vec();
@@ -980,6 +1022,7 @@ impl ModelProvider for LiteRouterProvider {
             model_rate_limits: self.model_rate_limits.clone(),
             request_gate: Arc::clone(&self.request_gate),
             pacing: self.pacing,
+            default_concurrency_limit: self.default_concurrency_limit,
             hive_free_retry_gap: self.hive_free_retry_gap,
         };
         let model = self.resolve_initial_model(None);
@@ -1069,6 +1112,7 @@ impl ModelProvider for LiteRouterProvider {
             model_rate_limits: self.model_rate_limits.clone(),
             request_gate: Arc::clone(&self.request_gate),
             pacing: self.pacing,
+            default_concurrency_limit: self.default_concurrency_limit,
             hive_free_retry_gap: self.hive_free_retry_gap,
         };
         let model = self.resolve_initial_model(model);
@@ -1124,6 +1168,7 @@ impl ModelProvider for LiteRouterProvider {
             model_rate_limits: self.model_rate_limits.clone(),
             request_gate: Arc::clone(&self.request_gate),
             pacing: self.pacing,
+            default_concurrency_limit: self.default_concurrency_limit,
             hive_free_retry_gap: self.hive_free_retry_gap,
         };
         let model = self.resolve_initial_model(model);
@@ -2124,21 +2169,22 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn literouter_falls_back_on_429() {
+    async fn literouter_does_not_switch_model_after_429() {
         use crate::providers::ChatRole;
         use wiremock::matchers::{body_partial_json, method, path};
         use wiremock::{Mock, MockServer, ResponseTemplate};
 
-        for model in get_ranked_models() {
-            clear_rate_limit(&model);
+        let ranked = get_ranked_models();
+        for model in &ranked {
+            clear_rate_limit(model);
         }
+        let first = ranked.first().expect("ranked model").clone();
+        let second = ranked.get(1).expect("second ranked model").clone();
 
         let server = MockServer::start().await;
         Mock::given(method("POST"))
             .and(path("/chat/completions"))
-            .and(body_partial_json(json!({
-                "model": "llama-3.3-70b-instruct-turbo:free"
-            })))
+            .and(body_partial_json(json!({ "model": first })))
             .respond_with(
                 ResponseTemplate::new(429)
                     .set_body_json(json!({"error": {"message": "rate limit exceeded"}})),
@@ -2146,20 +2192,13 @@ mod tests {
             .expect(1)
             .mount(&server)
             .await;
-
         Mock::given(method("POST"))
             .and(path("/chat/completions"))
-            .and(body_partial_json(json!({
-                "model": "llama-3.1-8b-instruct:free"
-            })))
+            .and(body_partial_json(json!({ "model": second })))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({
-                "choices": [{
-                    "message": {
-                        "content": "ok-from-fallback"
-                    }
-                }]
+                "choices": [{ "message": { "content": "must-not-switch" } }]
             })))
-            .expect(1)
+            .expect(0)
             .mount(&server)
             .await;
 
@@ -2169,20 +2208,54 @@ mod tests {
                 base_url: server.uri(),
                 model: String::new(),
             },
-            RetryPolicy::default(),
+            RetryPolicy::none(),
             RequestPacingConfig::disabled(),
         )
         .expect("provider created");
 
-        let result = provider
+        let error = provider
             .chat_with_tools(None, &[ChatMessage::text(ChatRole::User, "hello")], &[])
             .await
-            .expect("fallback model succeeds");
+            .expect_err("rate limit is returned on the same model");
+        assert_eq!(error.failure_code(), "provider_rate_limited");
+        assert_eq!(error.http_status(), Some(429));
+        clear_rate_limit(&first);
+        assert!(crate::rate_limit_signal::request_cooldown_until(&first).is_none());
+    }
 
-        assert_eq!(result.content, "ok-from-fallback");
-        assert_eq!(
-            crate::rate_limit_signal::request_cooldown_until("llama-3.3-70b-instruct-turbo:free"),
-            None
-        );
+    #[test]
+    fn adaptive_concurrency_delay_grows_and_stays_bounded() {
+        let provider = LiteRouterProvider::with_pacing(
+            LiteRouterConfig {
+                api_key: "lr_test".into(),
+                base_url: "https://api.literouter.com/v1".into(),
+                model: "paid-model".into(),
+            },
+            RetryPolicy {
+                max_retries: 4,
+                base_delay: Duration::from_millis(250),
+                max_delay: Duration::from_secs(5),
+            },
+            RequestPacingConfig::disabled(),
+        )
+        .expect("provider");
+        let first = provider.adaptive_limit_delay(0);
+        let second = provider.adaptive_limit_delay(1);
+        let bounded = provider.adaptive_limit_delay(16);
+        assert_eq!(first, Duration::from_millis(500));
+        assert_eq!(second, Duration::from_millis(1000));
+        assert!(bounded <= Duration::from_secs(5));
+        assert!(second > first);
+        let no_retry = LiteRouterProvider::with_pacing(
+            LiteRouterConfig {
+                api_key: "lr_test".into(),
+                base_url: "https://api.literouter.com/v1".into(),
+                model: "paid-model".into(),
+            },
+            RetryPolicy::none(),
+            RequestPacingConfig::disabled(),
+        )
+        .expect("provider");
+        assert!(no_retry.adaptive_limit_delay(0) >= Duration::from_millis(1));
     }
 }

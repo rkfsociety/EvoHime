@@ -56,7 +56,8 @@ impl OpenAICompatibleProvider {
                 retry,
                 pacing,
                 model_rate_limits,
-            )?,
+            )?
+            .without_default_concurrency_limit(),
         })
     }
 

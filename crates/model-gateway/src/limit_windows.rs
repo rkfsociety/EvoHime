@@ -5,9 +5,10 @@ use serde::Serialize;
 use std::collections::{HashMap, VecDeque};
 use std::sync::{
     atomic::{AtomicU64, Ordering},
-    Mutex, OnceLock,
+    Arc, Mutex, OnceLock,
 };
-use std::time::Duration;
+use std::time::{Duration, Instant};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 /// One configured or provider-reported rate-limit window.
 #[derive(Clone, Serialize)]
@@ -295,6 +296,160 @@ async fn acquire(
         match delay {
             Some(delay) => tokio::time::sleep(delay).await,
             None => return,
+        }
+    }
+}
+
+/// Largest effective concurrency cap accepted for one credential queue.
+const MAX_CONCURRENCY_LIMIT: u32 = 256;
+/// Effective concurrency cap learned from a provider "too many concurrent" reply.
+#[derive(Default)]
+struct ConcurrencyFeedback {
+    learned_limit: Option<u32>,
+    next_start: Option<Instant>,
+    last_seen: Option<Instant>,
+}
+
+fn concurrency_feedback() -> &'static Mutex<HashMap<String, ConcurrencyFeedback>> {
+    static FEEDBACK: OnceLock<Mutex<HashMap<String, ConcurrencyFeedback>>> = OnceLock::new();
+    FEEDBACK.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn concurrency_semaphores() -> &'static Mutex<HashMap<String, Arc<Semaphore>>> {
+    static SEMAPHORES: OnceLock<Mutex<HashMap<String, Arc<Semaphore>>>> = OnceLock::new();
+    SEMAPHORES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn concurrency_scope(base_url: &str, api_key: &str) -> String {
+    route_key(base_url, api_key, "concurrency")
+}
+
+fn lock_or_recover<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    match mutex.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    }
+}
+
+fn concurrency_semaphore(scope: &str, limit: u32) -> Arc<Semaphore> {
+    let limit = limit.clamp(1, MAX_CONCURRENCY_LIMIT);
+    let key = format!("{scope}:{limit}");
+    let mut semaphores = lock_or_recover(concurrency_semaphores());
+    if let Some(semaphore) = semaphores.get(&key) {
+        return Arc::clone(semaphore);
+    }
+    if semaphores.len() >= 256 {
+        semaphores.retain(|_, semaphore| Arc::strong_count(semaphore) > 1);
+    }
+    if let Some(semaphore) = semaphores.get(&key) {
+        return Arc::clone(semaphore);
+    }
+    let semaphore = Arc::new(Semaphore::new(limit as usize));
+    if semaphores.len() < 256 {
+        semaphores.insert(key, Arc::clone(&semaphore));
+    }
+    semaphore
+}
+
+/// Holds one shared provider concurrency slot until the response is consumed.
+///
+/// The permit is attached to the provider response, so streaming and
+/// non-streaming calls release the queue only after their body is finished or
+/// the request is cancelled. A dropped future never leaves a stale slot.
+#[derive(Debug)]
+pub(crate) struct ConcurrencyLease {
+    _permit: OwnedSemaphorePermit,
+}
+
+/// Waits in the shared FIFO queue for one in-flight request slot.
+///
+/// The queue is keyed by provider endpoint and credential and shared across
+/// every adapter and route in the process. `requested_limit` is the configured
+/// per-model cap; the provider adapter supplies its safe default when the user
+/// did not set one. A concurrency rejection lowers the learned cap to one.
+pub(crate) async fn acquire_concurrency(
+    base_url: &str,
+    api_key: &str,
+    requested_limit: u32,
+) -> ConcurrencyLease {
+    let scope = concurrency_scope(base_url, api_key);
+    let requested_limit = requested_limit.max(1);
+    let effective_limit = {
+        let feedback = lock_or_recover(concurrency_feedback());
+        feedback
+            .get(&scope)
+            .and_then(|state| state.learned_limit)
+            .map_or(requested_limit, |learned| requested_limit.min(learned))
+            .clamp(1, MAX_CONCURRENCY_LIMIT)
+    };
+    let semaphore = concurrency_semaphore(&scope, effective_limit);
+    let permit = loop {
+        match Arc::clone(&semaphore).acquire_owned().await {
+            Ok(permit) => break permit,
+            Err(_) => tokio::time::sleep(Duration::from_millis(1)).await,
+        }
+    };
+    let lease = ConcurrencyLease { _permit: permit };
+    // Holding the permit while sleeping is cancellation-safe: dropping the
+    // future drops the lease and releases the slot.
+    loop {
+        let next_start = {
+            let feedback = lock_or_recover(concurrency_feedback());
+            feedback.get(&scope).and_then(|state| state.next_start)
+        };
+        let Some(deadline) = next_start else {
+            break;
+        };
+        let now = Instant::now();
+        if deadline <= now {
+            break;
+        }
+        tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)).await;
+    }
+    lease
+}
+
+/// Records a concurrency rejection and schedules an adaptive provider pause.
+pub(crate) fn record_concurrency_error(base_url: &str, api_key: &str, delay: Duration) {
+    let scope = concurrency_scope(base_url, api_key);
+    let mut feedback = lock_or_recover(concurrency_feedback());
+    let now = Instant::now();
+    if feedback.len() >= 256 && !feedback.contains_key(&scope) {
+        while feedback.len() >= 256 {
+            let Some(oldest) = feedback
+                .iter()
+                .min_by_key(|(_, state)| state.last_seen)
+                .map(|(key, _)| key.clone())
+            else {
+                break;
+            };
+            feedback.remove(&oldest);
+        }
+    }
+    let state = feedback.entry(scope).or_default();
+    state.last_seen = Some(now);
+    state.learned_limit = Some(1);
+    if !delay.is_zero() {
+        let deadline = now
+            .checked_add(delay)
+            .unwrap_or_else(|| now + Duration::from_secs(86_400));
+        state.next_start = Some(
+            state
+                .next_start
+                .map_or(deadline, |current| current.max(deadline)),
+        );
+    }
+}
+
+/// Clears an expired adaptive pause after a successful provider request.
+pub(crate) fn record_concurrency_success(base_url: &str, api_key: &str) {
+    let scope = concurrency_scope(base_url, api_key);
+    let mut feedback = lock_or_recover(concurrency_feedback());
+    let now = Instant::now();
+    if let Some(state) = feedback.get_mut(&scope) {
+        state.last_seen = Some(now);
+        if state.next_start.is_some_and(|deadline| deadline <= now) {
+            state.next_start = None;
         }
     }
 }

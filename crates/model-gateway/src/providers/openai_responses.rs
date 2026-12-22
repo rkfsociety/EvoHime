@@ -271,23 +271,31 @@ impl OpenAIResponsesProvider {
                             .max()
                             .unwrap_or_else(|| match class {
                                 RateLimitClass::Exhausted => Duration::from_secs(86_400),
-                                RateLimitClass::Transient | RateLimitClass::Unknown => {
-                                    Duration::from_secs(8)
-                                }
+                                RateLimitClass::Transient
+                                | RateLimitClass::Concurrency
+                                | RateLimitClass::Unknown => Duration::from_secs(8),
                             });
+                        diagnostics.error_type = Some("rate_limit_error".into());
+                        diagnostics.code = Some(
+                            match class {
+                                RateLimitClass::Exhausted => "quota_exhausted",
+                                RateLimitClass::Concurrency => "concurrency_limit",
+                                RateLimitClass::Transient => "request_rate_limit",
+                                RateLimitClass::Unknown => "rate_limit_exceeded",
+                            }
+                            .into(),
+                        );
                         if class == RateLimitClass::Exhausted {
                             record_quota_window_for(model, cooldown);
+                            diagnostics.message = Some("provider quota exhausted".into());
                         } else {
                             record_request_cooldown_for(model, cooldown);
-                            diagnostics.error_type = Some("rate_limit_error".into());
                             diagnostics.message = Some("rate limit exceeded".into());
                             return Err(ProviderError::api_with_diagnostics(
                                 status.as_u16(),
                                 &diagnostics,
                             ));
                         }
-                        diagnostics.error_type = Some("rate_limit_error".into());
-                        diagnostics.message = Some("provider quota exhausted".into());
                     }
                     if status.as_u16() == 429 && attempt < max_retries {
                         if let Some(delay) = reported_recovery {

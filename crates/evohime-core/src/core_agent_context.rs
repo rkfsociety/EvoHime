@@ -123,6 +123,9 @@ fn quota_error_can_wait(error_code: &str, recovery: evohime_model_gateway::Quota
 /// Bounds repeated automatic waits for server-confirmed quota resets.
 const MAX_QUOTA_RECOVERY_WAITS: u32 = 3;
 
+/// Bounds repeated cooldown waits for provider rate/concurrency limits.
+const MAX_RATE_LIMIT_WAITS: u32 = 3;
+
 /// Safe, bounded classification for a terminal configuration failure. The raw
 /// provider error can contain paths or credentials, so only stable reason codes
 /// are written to the trace.
@@ -351,6 +354,36 @@ mod provider_error_diagnostic_tests {
         assert!(!sanitized.contains("xyz"));
         let embedded_url = strip_provider_urls("provider returned (https://provider.test/path).");
         assert_eq!(embedded_url, "provider returned (<url>).");
+    }
+
+    #[test]
+    fn concurrency_limit_diagnostics_keep_safe_rate_limit_projection() {
+        let diagnostics = evohime_model_gateway::providers::ProviderErrorDiagnostic {
+            error_type: Some("rate_limit_error".into()),
+            code: Some("concurrency_limit".into()),
+            param: None,
+            message: Some("rate limit exceeded".into()),
+            request_id: Some("req_concurrency".into()),
+            response_body_bytes: 32,
+            response_body_truncated: false,
+            response_body_is_json: true,
+            provider_attempts: 2,
+        };
+        let error = ProviderError::api_with_diagnostics(403, &diagnostics);
+        assert_eq!(error.failure_code(), "provider_rate_limited");
+        assert_eq!(error.http_status(), Some(403));
+        let projection = provider_error_diagnostics_for_trace(&error);
+        assert_eq!(
+            projection.get("code").and_then(serde_json::Value::as_str),
+            Some("concurrency_limit")
+        );
+        assert_eq!(
+            projection
+                .get("provider_attempts")
+                .and_then(serde_json::Value::as_u64),
+            Some(2)
+        );
+        assert!(!projection.to_string().contains("Too many concurrent"));
     }
 
     #[test]
@@ -2056,13 +2089,45 @@ impl ToolAgent {
                     {
                         let cooldown = evohime_model_gateway::request_cooldown_wait_duration();
                         if !cooldown.is_zero() {
-                            tokio::time::sleep(cooldown).await;
-                            rate_limit_attempt = rate_limit_attempt.saturating_add(1);
-                            if rate_limit_attempt
-                                .is_multiple_of(config.retry_max.saturating_add(1).max(1))
-                            {
-                                attempt = 0;
+                            if rate_limit_attempt >= MAX_RATE_LIMIT_WAITS {
+                                write_model_trace(
+                                    "provider.rate_limit_exhausted",
+                                    serde_json::json!({
+                                        "task_id": task_id,
+                                        "attempt": attempt + 1,
+                                        "model_attempt_id": logical_request_id,
+                                        "model": provider_model_for_trace(
+                                            selected_model.map(str::to_owned),
+                                        ),
+                                        "error_code": error_code,
+                                        "http_status": error.http_status(),
+                                        "waits": rate_limit_attempt,
+                                        "provider_diagnostics":
+                                            provider_error_diagnostics_for_trace(&error),
+                                    }),
+                                );
+                                return Err(AgentRunError::Provider(error));
                             }
+                            rate_limit_attempt = rate_limit_attempt.saturating_add(1);
+                            write_model_trace(
+                                "provider.rate_limit_wait",
+                                serde_json::json!({
+                                    "task_id": task_id,
+                                    "attempt": attempt + 1,
+                                    "model_attempt_id": logical_request_id,
+                                    "model": provider_model_for_trace(
+                                        selected_model.map(str::to_owned),
+                                    ),
+                                    "error_code": error_code,
+                                    "http_status": error.http_status(),
+                                    "wait_ms": cooldown.as_millis(),
+                                    "wait_number": rate_limit_attempt,
+                                    "max_waits": MAX_RATE_LIMIT_WAITS,
+                                    "provider_diagnostics":
+                                        provider_error_diagnostics_for_trace(&error),
+                                }),
+                            );
+                            tokio::time::sleep(cooldown).await;
                             continue;
                         }
                     }

@@ -421,17 +421,22 @@ impl ProviderError {
                 .unwrap_or_default()
                 .to_ascii_lowercase()
         );
+        let rate_limit_content = crate::retry::is_rate_limit_response_body(&provider_markers)
+            || structured_markers.contains("rate_limit")
+            || structured_markers.contains("rate limit")
+            || structured_markers.contains("concurrency");
+        let quota_content = crate::retry::is_quota_response_body(&provider_markers)
+            || structured_markers.contains("quota");
         let code = match status {
             401 => "provider_auth_rejected",
-            403 if provider_markers.contains("rate limit")
-                || structured_markers.contains("rate_limit") =>
-            {
-                "provider_rate_limited"
-            }
+            403 if quota_content => "provider_quota_exhausted",
+            403 if rate_limit_content => "provider_rate_limited",
             403 => "provider_auth_rejected",
             402 => "provider_quota_exhausted",
             408 => "provider_timeout",
-            429 if provider_markers.contains("quota") => "provider_quota_exhausted",
+            429 if quota_content || provider_markers.contains("quota") => {
+                "provider_quota_exhausted"
+            }
             429 => "provider_rate_limited",
             500..=599 => "provider_unavailable",
             404 => "provider_model_not_found",
@@ -573,7 +578,7 @@ fn classify_failure_message(error: &ProviderError, message: &str) -> &'static st
         || status == Some(402)
     {
         "provider_quota_exhausted"
-    } else if lower.contains("rate limit") || status == Some(429) {
+    } else if crate::retry::is_rate_limit_response_body(&lower) || status == Some(429) {
         "provider_rate_limited"
     } else if lower.contains("model not exist")
         || lower.contains("model_not_found")
@@ -792,6 +797,69 @@ mod failure_code_tests {
         assert_eq!(
             ProviderError::Config("provider_route_not_configured".into()).http_status(),
             None
+        );
+    }
+
+    #[test]
+    fn classifies_403_by_provider_body_instead_of_status_only() {
+        let diagnostics_for = |message: &str| ProviderErrorDiagnostic {
+            error_type: Some("rate_limit_error".into()),
+            code: Some("concurrency_limit".into()),
+            param: None,
+            message: Some(message.into()),
+            request_id: None,
+            response_body_bytes: 64,
+            response_body_truncated: false,
+            response_body_is_json: false,
+            provider_attempts: 1,
+        };
+        let concurrency = ProviderError::api_with_diagnostics(
+            403,
+            &diagnostics_for("Too many concurrent requests"),
+        );
+        assert_eq!(concurrency.failure_code(), "provider_rate_limited");
+        assert_eq!(concurrency.http_status(), Some(403));
+        assert!(matches!(
+            crate::provider_contract::classify_provider_error(&concurrency),
+            crate::provider_contract::FailureCategory::RateLimited
+        ));
+
+        let raw_diagnostics = ProviderErrorDiagnostic {
+            error_type: None,
+            code: None,
+            param: None,
+            message: Some("Too many concurrent requests".into()),
+            request_id: None,
+            response_body_bytes: 64,
+            response_body_truncated: false,
+            response_body_is_json: false,
+            provider_attempts: 1,
+        };
+        assert_eq!(
+            ProviderError::api_with_diagnostics(403, &raw_diagnostics).failure_code(),
+            "provider_rate_limited"
+        );
+        let quota = ProviderErrorDiagnostic {
+            message: Some("quota exhausted for this key".into()),
+            code: None,
+            error_type: None,
+            ..raw_diagnostics.clone()
+        };
+        assert_eq!(
+            ProviderError::api_with_diagnostics(403, &quota).failure_code(),
+            "provider_quota_exhausted"
+        );
+        let auth = ProviderErrorDiagnostic {
+            message: Some("invalid API key".into()),
+            ..raw_diagnostics
+        };
+        assert_eq!(
+            ProviderError::api_with_diagnostics(403, &auth).failure_code(),
+            "provider_auth_rejected"
+        );
+        assert_eq!(
+            ProviderError::Api("403: Too many concurrent requests".into()).failure_code(),
+            "provider_rate_limited"
         );
     }
 

@@ -32,6 +32,8 @@ pub struct RetryPolicy {
 pub enum RateLimitClass {
     /// A temporary rate limit for which retry may succeed.
     Transient,
+    /// Provider rejected the request because too many requests were in flight.
+    Concurrency,
     /// Provider quota or billing limit is exhausted.
     Exhausted,
     /// Response does not establish whether the limit is temporary or exhausted.
@@ -56,7 +58,27 @@ const QUOTA_MARKERS: &[&str] = &[
     "exhausted",
 ];
 
-/// Markers that identify a temporary pacing limit which retry may clear.
+/// Markers that identify a concurrency / in-flight request limit.
+///
+/// LiteRouter answers an over-eager client with HTTP `403` and
+/// `"Too many concurrent requests"` instead of `429`. The status alone looks
+/// like an authorization rejection, so the provider body must decide.
+const CONCURRENCY_MARKERS: &[&str] = &[
+    "too many concurrent",
+    "too many simultaneous",
+    "too many parallel",
+    "concurrent request",
+    "concurrent limit",
+    "concurrency limit",
+    "max concurrency",
+    "maximum concurrency",
+    "simultaneous request",
+    "parallel request limit",
+    "in-flight request",
+    "inflight request",
+];
+
+/// Markers that identify a temporary pacing or request-frequency limit.
 const TRANSIENT_MARKERS: &[&str] = &[
     "retry",
     "temporar",
@@ -67,23 +89,60 @@ const TRANSIENT_MARKERS: &[&str] = &[
     "slow down",
 ];
 
+/// Markers that identify a request-frequency limit in a provider response.
+const RATE_LIMIT_BODY_MARKERS: &[&str] = &[
+    "rate limit",
+    "rate_limit",
+    "too many requests",
+    "request rate",
+    "requests per",
+    "request(s) every",
+    "between messages",
+    "retry in",
+    "retry after",
+    "slow down",
+    "cooldown",
+    "temporarily limited",
+];
+
 /// Upper bound applied to a provider-supplied pacing hint.
 const MAX_RATE_LIMIT_DELAY_SECS: u64 = 86_400;
+
+fn contains_any(lower: &str, markers: &[&str]) -> bool {
+    markers.iter().any(|marker| lower.contains(marker))
+}
+
+/// Reports whether a response body explicitly describes a concurrency limit.
+pub fn is_concurrency_limit_response_body(body: &str) -> bool {
+    contains_any(&body.to_ascii_lowercase(), CONCURRENCY_MARKERS)
+}
+
+/// Reports whether a response body explicitly describes a request-rate limit.
+pub fn is_rate_limit_response_body(body: &str) -> bool {
+    let lower = body.to_ascii_lowercase();
+    contains_any(&lower, RATE_LIMIT_BODY_MARKERS) || contains_any(&lower, CONCURRENCY_MARKERS)
+}
+
+pub(crate) fn is_quota_response_body(body: &str) -> bool {
+    contains_any(&body.to_ascii_lowercase(), QUOTA_MARKERS)
+}
 
 /// Classifies a provider status/body as a known rate limit, when applicable.
 pub fn classify_rate_limit(status: StatusCode, body: &str) -> Option<RateLimitClass> {
     let lower = body.to_ascii_lowercase();
+    let concurrency = contains_any(&lower, CONCURRENCY_MARKERS);
+    let rate_body = contains_any(&lower, RATE_LIMIT_BODY_MARKERS) || concurrency;
+    let quota_body = contains_any(&lower, QUOTA_MARKERS);
     let rate_limited = status == StatusCode::TOO_MANY_REQUESTS
-        || (status == StatusCode::FORBIDDEN && lower.contains("rate limit"));
+        || (status == StatusCode::FORBIDDEN && (rate_body || quota_body));
     if !rate_limited {
         return None;
     }
-    if QUOTA_MARKERS.iter().any(|marker| lower.contains(marker)) {
+    if quota_body {
         Some(RateLimitClass::Exhausted)
-    } else if TRANSIENT_MARKERS
-        .iter()
-        .any(|marker| lower.contains(marker))
-    {
+    } else if concurrency {
+        Some(RateLimitClass::Concurrency)
+    } else if contains_any(&lower, TRANSIENT_MARKERS) {
         Some(RateLimitClass::Transient)
     } else {
         Some(RateLimitClass::Unknown)
@@ -440,6 +499,41 @@ mod tests {
             classify_rate_limit(StatusCode::TOO_MANY_REQUESTS, "rate limit"),
             Some(RateLimitClass::Unknown)
         );
+    }
+
+    #[test]
+    fn classifies_403_concurrency_body_before_auth() {
+        assert_eq!(
+            classify_rate_limit(StatusCode::FORBIDDEN, "Too many concurrent requests"),
+            Some(RateLimitClass::Concurrency)
+        );
+        assert_eq!(
+            classify_rate_limit(
+                StatusCode::FORBIDDEN,
+                r#"{"error":{"message":"Too many concurrent requests. Retry in 3 seconds."}}"#
+            ),
+            Some(RateLimitClass::Concurrency)
+        );
+        assert_eq!(
+            classify_rate_limit(
+                StatusCode::TOO_MANY_REQUESTS,
+                "Too many concurrent requests"
+            ),
+            Some(RateLimitClass::Concurrency)
+        );
+        assert_eq!(
+            classify_rate_limit(StatusCode::FORBIDDEN, "Invalid API key"),
+            None
+        );
+        assert_eq!(
+            classify_rate_limit(StatusCode::FORBIDDEN, "quota exhausted for this key"),
+            Some(RateLimitClass::Exhausted)
+        );
+        assert!(is_concurrency_limit_response_body(
+            "too many concurrent requests"
+        ));
+        assert!(is_rate_limit_response_body("Too many concurrent requests"));
+        assert!(!is_rate_limit_response_body("invalid api key"));
     }
 
     #[test]

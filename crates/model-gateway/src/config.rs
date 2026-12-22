@@ -202,6 +202,10 @@ pub struct ModelRateLimitConfig {
     /// Maximum requests in a rolling day; zero means unlimited.
     #[serde(default)]
     pub rpd: u32,
+    /// Maximum simultaneous in-flight requests for this model; zero uses the
+    /// provider adapter's safe default.
+    #[serde(default, alias = "concurrencyLimit")]
+    pub concurrency_limit: u32,
     /// Maximum estimated tokens per rolling minute. Zero disables the cap.
     #[serde(default)]
     pub tpm: u64,
@@ -2252,6 +2256,16 @@ mod tests {
         );
         assert_eq!(route.provider_account_id.as_deref(), Some(account_id));
         assert!(route.validate_provider_profile().is_ok());
+    }
+
+    #[test]
+    fn model_rate_limits_accept_concurrency_limit_alias() {
+        let limits: HashMap<String, ModelRateLimitConfig> = serde_json::from_str(
+            r#"{"model-a":{"enabled":true,"rpm":0,"rph":0,"rpd":0,"concurrencyLimit":2}}"#,
+        )
+        .expect("limits parse");
+        assert_eq!(limits["model-a"].concurrency_limit, 2);
+        assert!(validate_model_rate_limits(&limits).is_ok());
     }
 
     #[test]

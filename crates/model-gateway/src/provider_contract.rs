@@ -375,7 +375,7 @@ pub fn classify_provider_error(error: &crate::providers::ProviderError) -> Failu
     };
     let lower = message.to_ascii_lowercase();
     let status = error.http_status();
-    if status == Some(429) || lower.contains("rate limit") {
+    if status == Some(429) || crate::retry::is_rate_limit_response_body(&lower) {
         FailureCategory::RateLimited
     } else if status == Some(408) || lower.contains("timeout") || lower.contains("timed out") {
         FailureCategory::Timeout

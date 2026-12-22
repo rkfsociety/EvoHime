@@ -2,6 +2,20 @@
   "updated": "2026-12-22",
   "items": [
     {
+      "id": "literouter-concurrency-limits-2026-12-22",
+      "kind": "analysis",
+      "status": "progress",
+      "title": {
+        "ru": "Ограничения LiteRouter",
+        "en": "LiteRouter limits"
+      },
+      "summary": {
+        "ru": "Ограничение параллельных запросов больше не считается ошибкой ключа: работает общая очередь, адаптивная задержка и ограниченные повторы без смены модели.",
+        "en": "Concurrent request limits are no longer treated as key errors: a shared queue, adaptive delay and bounded retries keep the selected model."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/providers/literouter.md"
+    },
+    {
       "id": "literouter-account-integration-2026-12-22",
       "kind": "analysis",
       "status": "done",

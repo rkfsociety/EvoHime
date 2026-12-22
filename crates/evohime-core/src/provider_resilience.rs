@@ -43,11 +43,12 @@ pub fn is_retriable_error(error: &ProviderError) -> bool {
                 || msg.contains("temporarily unavailable")
         }
         ProviderError::Api(msg) => {
-            // Rate limit (429), overload (503), etc.
+            // Rate limit (429/403 concurrency), overload (503), etc.
+            let lower = msg.to_ascii_lowercase();
             msg.contains("429")
                 || msg.contains("503")
-                || msg.contains("rate limit")
-                || msg.contains("overload")
+                || evohime_model_gateway::retry::is_rate_limit_response_body(&lower)
+                || lower.contains("overload")
         }
         ProviderError::ApiWithDiagnostics { .. } => {
             matches!(
@@ -186,6 +187,32 @@ fn env_u64(name: &str, default: u64) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn classifies_literouter_concurrency_limit_as_retriable_rate_limit() {
+        let error = ProviderError::api_with_diagnostics(
+            403,
+            &evohime_model_gateway::providers::ProviderErrorDiagnostic {
+                error_type: Some("rate_limit_error".into()),
+                code: Some("concurrency_limit".into()),
+                param: None,
+                message: Some("rate limit exceeded".into()),
+                request_id: None,
+                response_body_bytes: 32,
+                response_body_truncated: false,
+                response_body_is_json: false,
+                provider_attempts: 1,
+            },
+        );
+        assert_eq!(error.failure_code(), "provider_rate_limited");
+        assert!(is_retriable_error(&error));
+        assert!(is_retriable_error(&ProviderError::Api(
+            "403: Too many concurrent requests".into()
+        )));
+        assert!(!is_retriable_error(&ProviderError::Api(
+            "403: provider request failed".into()
+        )));
+    }
 
     #[test]
     fn classifies_retriable_errors() {

@@ -40,6 +40,29 @@ fn provider_details_are_normalized_and_unknown_is_fail_closed() {
         normalize_provider_error(&ProviderError::Api("503: provider request failed".into())),
         evohime_model_gateway::FailureCategory::ServerError
     );
+    assert_eq!(
+        normalize_provider_error(&ProviderError::Api(
+            "403: Too many concurrent requests".into()
+        )),
+        evohime_model_gateway::FailureCategory::RateLimited
+    );
+    assert_eq!(
+        normalize_provider_error(&ProviderError::api_with_diagnostics(
+            403,
+            &evohime_model_gateway::providers::ProviderErrorDiagnostic {
+                error_type: Some("rate_limit_error".into()),
+                code: Some("concurrency_limit".into()),
+                param: None,
+                message: Some("rate limit exceeded".into()),
+                request_id: None,
+                response_body_bytes: 32,
+                response_body_truncated: false,
+                response_body_is_json: false,
+                provider_attempts: 1,
+            }
+        )),
+        evohime_model_gateway::FailureCategory::RateLimited
+    );
     assert!(!evohime_model_gateway::FailureCategory::InvalidRequest.opens_circuit());
     let outcome = builtin_policy()
         .next_attempt(

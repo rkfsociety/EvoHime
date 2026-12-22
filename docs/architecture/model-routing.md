@@ -1,6 +1,6 @@
 # EvoHime — доменный контракт: Model Gateway, профили и маршрутизация
 
-Канонический контракт домена провайдеров, ключей, маршрутизации моделей, каскадов и стратегий промптов. Обновлено: 2026-11-18.
+Канонический контракт домена провайдеров, ключей, маршрутизации моделей, каскадов и стратегий промптов. Обновлено: 2026-12-22.
 Остов архитектуры: [../architecture.md](../architecture.md).
 См. также: [../providers/](../providers/), [../features/extended-reasoning.md](../features/extended-reasoning.md).
 
@@ -18,11 +18,22 @@ IPC 188/event 43 отдаёт только bounded metadata; renderer не по�
 output или provider payload.
 
 Классификация provider-отказов учитывает HTTP status, встроенный adapter-ом в
-текст ошибки (`"<status>: message"`). Отказ ключа (`401`/`403`), исчерпанный
-баланс (`402`) и неизвестная модель (`404`) — клиентские ошибки: Core не
-тратит retry budget и не открывает circuit, потому что повтор не может
-завершиться успехом. Повторяемыми остаются `429`, timeout, сетевой сбой и
-`5xx`; `403` с явным rate-limit маркером классифицируется как cooldown. Тот же
+текст ошибки (`"<status>: message"`) и содержимое тела ответа. Отказ ключа
+(`401` и `403` без признаков лимита/квоты), исчерпанный баланс (`402`) и
+неизвестная модель (`404`) — клиентские ошибки: Core не тратит retry budget и
+не открывает circuit, потому что повтор не может завершиться успехом.
+Повторяемыми остаются `429`, timeout, сетевой сбой и `5xx`; `403` с маркером
+rate-limit или concurrency (`Too many concurrent requests`) классифицируется
+как временный cooldown, а `403` с явным quota/billing маркером — как
+`provider_quota_exhausted`. Диагностика различает `concurrency_limit`,
+`request_rate_limit` и `quota_exhausted` безопасными кодами без сырого тела.
+Общая process-local очередь `limit_windows` ключуется endpoint и credential,
+ограничивает одновременные запросы LiteRouter (по умолчанию один, с явным
+`concurrencyLimit` и адаптивным снижением после ответа о параллельности) и
+использует тот же `rate_limit_signal`, что и остальные лимиты. Rate/concurrency
+ожидания и повторы ограничены, сохраняют выбранный route, model и credential:
+gateway не переключает их автоматически на другой маршрут или ключ; Core
+продолжает тот же логический запрос с прежним контекстом после cooldown. Тот же
 контракт использует и gateway fallback loop, и Core resilience policy, поэтому
 обе стадии принимают одинаковое решение. В trace и в `task.failed` передаётся
 bounded `error_code` (`provider_auth_rejected`, `provider_quota_exhausted`,
@@ -30,6 +41,12 @@ bounded `error_code` (`provider_auth_rejected`, `provider_quota_exhausted`,
 `provider_unreachable`, `provider_unavailable`, `provider_request_rejected`,
 `provider_configuration`), а renderer показывает по нему понятную причину:
 provider text, URL и ключ в projection не попадают.
+
+В `model-trace.jsonl` ожидание и исчерпание лимита пишутся событиями
+`provider.retry`, `provider.rate_limit_wait`, `provider.rate_limit_exhausted`
+и `provider.error_retriable`/`provider.error_terminal` с `provider_diagnostics`;
+число provider attempts и безопасные diagnostic-коды сохраняются для каждого
+запроса.
 
 Core является владельцем model gateway и принимает routing-решения после
 проверки privacy, offline, approval/tool policy, capability, health, evaluation

@@ -242,6 +242,13 @@ fn classify_failure(error: &ProviderError) -> FailureCategory {
     provider_contract::classify_provider_error(error)
 }
 
+fn route_failure_stops_fallback(category: FailureCategory) -> bool {
+    matches!(
+        category,
+        FailureCategory::InvalidRequest | FailureCategory::RateLimited
+    )
+}
+
 /// Stable lookup key for resolving a configured provider route in [`ModelGateway`].
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ProviderRouteKey {
@@ -1730,7 +1737,12 @@ impl ModelGateway {
                             );
                             last_error = Some(error);
                             attempt_id = attempt_id.saturating_add(1);
-                            if category == FailureCategory::InvalidRequest {
+                            // A rejected request or a provider rate/concurrency
+                            // limit must keep the selected route, model and
+                            // credential: Core waits for the cooldown and
+                            // retries the same logical request instead of
+                            // silently switching model or key.
+                            if route_failure_stops_fallback(category) {
                                 break 'routes;
                             }
                             if attempt_id > retry.max_attempts {
@@ -2171,6 +2183,16 @@ fn build_provider(
 mod tests {
     use super::*;
     use futures_util::StreamExt;
+
+    #[test]
+    fn rate_limit_keeps_the_selected_route_and_credential() {
+        assert!(route_failure_stops_fallback(FailureCategory::RateLimited));
+        assert!(route_failure_stops_fallback(
+            FailureCategory::InvalidRequest
+        ));
+        assert!(!route_failure_stops_fallback(FailureCategory::ServerError));
+        assert!(!route_failure_stops_fallback(FailureCategory::Timeout));
+    }
 
     #[test]
     fn shared_catalog_preserves_rout_availability_and_tier_hints() {

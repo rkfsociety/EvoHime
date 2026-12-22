@@ -4025,7 +4025,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn eva_pulse_retries_incident_after_recovery_429_cooldown() {
+    async fn eva_pulse_retries_incident_after_recovery_concurrency_limit_cooldown() {
         let journal = Arc::new(MockJournal::default());
         let model = "pulse-429-test-model";
         evohime_model_gateway::clear_rate_limit(model);
@@ -4058,7 +4058,8 @@ mod tests {
         assert_eq!(report_1.failed_workers, vec!["worker-429-1".to_owned()]);
         probe.mark_recovery_dispatched("recovery-1", &report_1.failed_workers);
 
-        // Background recovery-1 hits 429 and fails, recording rate-limit cooldown.
+        // Background recovery-1 hits LiteRouter's HTTP 403 "Too many concurrent
+        // requests" limit and fails; Core publishes the temporary cooldown.
         let wake_at = now_millis() + 60_000;
         evohime_model_gateway::record_rate_limit(model, wake_at);
         journal.record_event(
@@ -4066,7 +4067,9 @@ mod tests {
             "recovery-1",
             serde_json::json!({
                 "task_id": "recovery-1",
-                "error": "429 Too Many Requests: provider_rate_limited",
+                "error": "403 Too Many Concurrent Requests: provider_rate_limited",
+                "error_code": "provider_rate_limited",
+                "http_status": 403,
             }),
         );
 
