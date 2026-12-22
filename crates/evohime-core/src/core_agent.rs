@@ -465,12 +465,6 @@ impl ModelAgent {
                         .map_err(|_| AgentRunError::Internal("sensitive_data_blocked".into()))?;
                     if !result.value.is_empty() {
                         final_message.push_str(&result.value);
-                        let _ = events
-                            .send(CoreEvent::AssistantDelta {
-                                task_id: task_id.clone(),
-                                content: result.value,
-                            })
-                            .await;
                     }
                 }
                 evohime_model_gateway::ChatStreamItem::Thinking(_)
@@ -482,10 +476,15 @@ impl ModelAgent {
             .map_err(|_| AgentRunError::Internal("sensitive_data_blocked".into()))?;
         if !result.value.is_empty() {
             final_message.push_str(&result.value);
+        }
+        // Buffer the redacted stream until legacy tool markup can be removed.
+        // A marker may span provider chunks.
+        let final_message = execution::clean_final_agent_text(&final_message);
+        if !final_message.is_empty() {
             let _ = events
                 .send(CoreEvent::AssistantDelta {
                     task_id: task_id.clone(),
-                    content: result.value,
+                    content: final_message.clone(),
                 })
                 .await;
         }
@@ -773,7 +772,7 @@ pub(crate) async fn emit_codex_event(line: &str, events: &EventSink, task_id: &s
                 let _ = events
                     .send(CoreEvent::AssistantDelta {
                         task_id: task_id.to_string(),
-                        content: text.to_string(),
+                        content: execution::clean_final_agent_text(text),
                     })
                     .await;
             }

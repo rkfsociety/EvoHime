@@ -29,6 +29,18 @@ fn valid_sha(s: &str) -> bool {
 }
 
 impl Coverage {
+    // Bounded, revision-pinned excerpts for recovery and strategy changes.
+    pub(super) fn memory(&self) -> Value {
+        let files: Vec<_> = self.ranges.iter().take(16).map(|((repo, branch, sha, path), range)| {
+            let excerpts: Vec<_> = range.intervals.iter().take(4).map(|&(start, end)| {
+                let text: String = (start..end.min(start.saturating_add(400)))
+                    .filter_map(|i| range.chars.get(&i).copied()).collect();
+                json!({"offset":start,"end":end,"text":text})
+            }).collect();
+            json!({"repository":repo,"branch":branch,"base_sha":sha,"path":path,"ranges":excerpts})
+        }).collect();
+        json!(files)
+    }
     // Pin implicit reads and writes to the observed branch revision. The host
     // still checks HEAD before remote operations and before publication.
     pub(super) fn prepare(&self, name: &str, args: &str, identity: &str) -> String {

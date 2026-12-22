@@ -305,3 +305,9 @@ and CI status remain separate from plan preparation.
 используют смещения Unicode и возвращённый base_sha.
 
 0.0.144 reports available task metrics after the foreground execution deadline. Shared context compaction retains bounded source excerpts and avoids resending visible file ranges.
+
+0.0.151 uses Core task memory and action-based progress checks to stop repeated
+investigation. When a linked project is available, stalled work can request one
+bounded read-only Hive review. Budget expansion requires confirmed changes for
+change tasks. Incomplete work is reported explicitly, and tool markup is removed
+from final answers. Device acceptance remains pending.

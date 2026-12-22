@@ -2,6 +2,7 @@
 
 use serde_json::Value;
 use std::collections::HashSet;
+use std::collections::BTreeMap;
 
 const MAX_EVIDENCE: usize = 8192;
 
@@ -10,6 +11,15 @@ const MAX_EVIDENCE: usize = 8192;
 pub(crate) struct EvidenceLedger {
     seen: HashSet<String>,
     idle: usize,
+    files: BTreeMap<String, FileEvidence>,
+    delegation_attempted: bool,
+    window_progress: bool,
+}
+
+struct FileEvidence {
+    revision: String,
+    ranges: Vec<(u64, u64)>,
+    excerpt: Option<String>,
 }
 
 fn stable(value: &Value) -> Value {
@@ -59,6 +69,101 @@ pub(crate) fn is_search(tool: &str) -> bool {
 }
 
 impl EvidenceLedger {
+    /// Credits only previously unseen lines of a confirmed file revision.
+    pub(crate) fn observe_file(&mut self, path: &str, revision: &str, start: u64, end: u64) -> bool {
+        if start == 0 || end < start || path.is_empty() || revision.is_empty() {
+            return false;
+        }
+        if !self.files.contains_key(path) && self.files.len() >= 2048 {
+            return false;
+        }
+        let entry = self.files.entry(path.to_owned()).or_insert_with(|| FileEvidence {
+            revision: revision.to_owned(),
+            ranges: Vec::new(),
+            excerpt: None,
+        });
+        if entry.revision != revision {
+            entry.revision = revision.to_owned();
+            entry.ranges.clear();
+            entry.excerpt = None;
+        }
+        if entry.ranges.iter().any(|&(lo, hi)| lo <= start && hi >= end) {
+            return false;
+        }
+        if entry.ranges.len() >= 256 {
+            return false;
+        }
+        entry.ranges.push((start, end));
+        entry.ranges.sort_unstable();
+        let mut merged: Vec<(u64, u64)> = Vec::new();
+        for (lo, hi) in entry.ranges.drain(..) {
+            if let Some(last) = merged.last_mut() {
+                if lo <= last.1.saturating_add(1) {
+                    last.1 = last.1.max(hi);
+                    continue;
+                }
+            }
+            merged.push((lo, hi));
+        }
+        // Forget excess disjoint ranges conservatively by refusing new evidence
+        // once the per-file accounting capacity is reached.
+        entry.ranges = merged;
+        true
+    }
+
+    /// Returns bounded task evidence for context projection and delegation.
+    pub(crate) fn file_memory(&self) -> Value {
+        Value::Array(self.files.iter().take(24).map(|(path, file)| {
+            serde_json::json!({"path": path, "revision": file.revision, "lines": file.ranges.iter().take(8).collect::<Vec<_>>(), "excerpt": file.excerpt})
+        }).collect())
+    }
+
+    /// Stores a bounded, already redacted excerpt for recovery after compaction.
+    pub(crate) fn remember_excerpt(&mut self, path: &str, revision: &str, text: &str) {
+        let path = path.replace('\\', "/");
+        if let Some(file) = self.files.get_mut(path.trim_start_matches("./")) {
+            if file.revision == revision {
+                file.excerpt = Some(text.chars().take(512).collect());
+            }
+        }
+    }
+
+    /// Records file windows from either the single or batch workspace reader.
+    pub(crate) fn observe_reads(&mut self, tool: &str, value: &Value) -> bool {
+        let mut novel = false;
+        let items = if tool == "read_many" {
+            value["results"].as_array().map(Vec::as_slice).unwrap_or(&[])
+        } else {
+            std::slice::from_ref(value)
+        };
+        for item in items {
+            if item["truncated"].as_bool() == Some(true) && tool == "read_many" {
+                continue;
+            }
+            let range = if tool == "read_many" { &item["range"] } else { item };
+            if let (Some(path), Some(revision), Some(start), Some(end)) = (
+                item["path"].as_str(), item["content_hash"].as_str(),
+                range["start_line"].as_u64(), range["end_line"].as_u64(),
+            ) {
+                if revision.len() == 64 && revision.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    let path = path.replace('\\', "/");
+                    let path = path.trim_start_matches("./");
+                    novel |= self.observe_file(path, revision, start, end);
+                }
+            }
+        }
+        novel
+    }
+
+    /// A single delegated recovery is permitted per period without progress.
+    pub(crate) fn should_delegate(&mut self) -> bool {
+        if self.idle >= 4 && !self.delegation_attempted {
+            self.delegation_attempted = true;
+            true
+        } else {
+            false
+        }
+    }
     fn insert(&mut self, value: &Value) -> bool {
         let digest = crate::sha256_hex(stable(value).to_string().as_bytes());
         if self.seen.len() >= MAX_EVIDENCE {
@@ -99,11 +204,20 @@ impl EvidenceLedger {
 
     /// Records one model round after all its tool results have been processed.
     pub(crate) fn finish_round(&mut self, productive: bool) {
+        self.window_progress |= productive;
+        if productive {
+            self.delegation_attempted = false;
+        }
         self.idle = if productive {
             0
         } else {
             self.idle.saturating_add(1)
         };
+    }
+
+    /// Grants another step window only if the preceding window made progress.
+    pub(crate) fn extend_window(&mut self) -> bool {
+        std::mem::take(&mut self.window_progress)
     }
 
     /// Whether the next round must use a different approach.
@@ -119,6 +233,8 @@ impl EvidenceLedger {
     /// Clears evidence after a confirmed mutation changes the workspace.
     pub(crate) fn invalidate(&mut self) {
         self.seen.clear();
+        self.files.clear();
+        self.delegation_attempted = false;
         self.idle = 0;
     }
 }
@@ -127,6 +243,27 @@ impl EvidenceLedger {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn overlapping_reads_and_batch_aliases_do_not_earn_progress() {
+        let mut ledger = EvidenceLedger::default();
+        let revision = "a".repeat(64);
+        assert!(ledger.observe_file("src/lib.rs", &revision, 1, 20));
+        assert!(!ledger.observe_reads("read_many", &json!({"results":[{
+            "path":"./src/lib.rs", "content_hash":revision,
+            "range":{"start_line":5,"end_line":15},"truncated":false
+        }]})));
+        assert!(ledger.observe_file("src/lib.rs", &revision, 15, 25));
+        assert!(!ledger.observe_file("src/lib.rs", &revision, 1, 25));
+        assert!(ledger.observe_file("src/lib.rs", &"b".repeat(64), 1, 20));
+        for _ in 0..4 { ledger.finish_round(false); }
+        assert!(ledger.should_delegate());
+        assert!(!ledger.should_delegate());
+        assert!(!ledger.extend_window());
+        ledger.finish_round(true);
+        assert!(ledger.extend_window());
+        assert!(!ledger.extend_window());
+    }
 
     #[test]
     fn lib_search_pages_and_rewording_cannot_extend_a_stalled_run() {

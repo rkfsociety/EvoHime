@@ -1,5 +1,5 @@
 {
-  "updated": "2026-12-21",
+  "updated": "2026-12-22",
   "items": [
     {
       "id": "android-update-architecture-2026-12-21",
@@ -164,10 +164,10 @@
         "en": "Agent coordination and session recall"
       },
       "summary": {
-        "ru": "Контроль повторных чтений частично реализован. Нужны проверка счётчиков, интерфейс и повторный прогон.",
-        "en": "Repeated-read control is partially implemented. Counters, UI and another run need verification."
+        "ru": "Core учитывает ревизии чтений и подтверждённые действия, ограничивает повторные попытки и запрашивает помощь Улья при наличии доступа. Проверка на устройстве ожидается.",
+        "en": "Core tracks read revisions and confirmed actions, limits retries and requests Hive help when available. Device verification is pending."
       },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/plans/193-0-core-agent-coordination-loop-guards-and-session-recall.md"
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/architecture.md"
     },
     {
       "id": "194",

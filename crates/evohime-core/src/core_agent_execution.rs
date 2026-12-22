@@ -73,6 +73,29 @@ fn normalize_grep_query(raw: &mut String) {
     }
 }
 
+// Provider text may contain legacy calls even when tools were disabled or
+// the call was malformed. Never forward those blocks as a final answer.
+pub(super) fn clean_final_agent_text(content: &str) -> String {
+    let cleaned = strip_legacy_function_blocks(content);
+    let cut = ["<tool_call", "<tool_code", "<tool_use", "<function_calls", "<invoke", "```tool", "<|tool_call"]
+        .iter().filter_map(|marker| cleaned.find(marker)).min().unwrap_or(cleaned.len());
+    let prefix = cleaned[..cut].trim();
+    let json_text = prefix.strip_prefix("```json").and_then(|s| s.trim().strip_suffix("```"))
+        .unwrap_or(prefix).trim();
+    if let Ok(value) = serde_json::from_str::<serde_json::Value>(json_text) {
+        if value.get("tool_call").is_some() || value.get("tool_calls").is_some()
+            || ((value.get("name").is_some() || value.get("tool").is_some())
+                && (value.get("arguments").is_some() || value.get("parameters").is_some()))
+        {
+            return String::new();
+        }
+    }
+    if parse_plain_tool_call(prefix, 0).is_some() {
+        return String::new();
+    }
+    prefix.to_owned()
+}
+
 /// Default permissions for one Hive session when no project override exists.
 fn hive_world_permission_modes() -> [(
     evohime_permissions::Permission,
@@ -257,6 +280,10 @@ fn model_tool_observation(
     guarded_output: &str,
     structured: &serde_json::Value,
 ) -> String {
+    if succeeded && tool_name == "read_many" {
+        return redact_tool_output_text(&structured.to_string())
+            .unwrap_or_else(|_| "<sensitive_data_blocked>".into());
+    }
     if succeeded
         && tool_name == TOOL_GREP
         && structured.get("count").and_then(serde_json::Value::as_u64) == Some(0)
@@ -643,8 +670,12 @@ fn grant_hive_auto_push_continuation(
         return;
     }
     let extension_end = iteration.saturating_add(2);
-    let current_end = (*extension_until).unwrap_or(extension_end);
-    *extension_until = Some(current_end.max(extension_end));
+    // A pending push gets one fixed recovery window. Repeated requests must
+    // not move its deadline without a new confirmed delivery.
+    if extension_until.is_some_and(|until| iteration >= until) {
+        return;
+    }
+    *extension_until = Some(extension_until.unwrap_or(extension_end));
     *has_next_step = true;
 }
 
@@ -1004,8 +1035,7 @@ const DUPLICATE_FORCE_FINAL_CYCLE: u32 = 6;
 ///
 /// Bounded runs (`max_iterations < DEFAULT_TOOL_ITERATIONS`) allow
 /// `max_iterations` tool-capable steps and one extra tool-free step. Standard
-/// runs (`max_iterations >= DEFAULT_TOOL_ITERATIONS`) never terminate on the
-/// step limit and instead pause briefly before continuing.
+/// Standard runs may continue in windows while Core observes progress.
 fn iteration_limit_final_answer(iteration: usize, max_iterations: usize) -> bool {
     iteration >= max_iterations
 }
@@ -3575,6 +3605,9 @@ impl ToolAgent {
         let mut evidence_ledger = crate::agent_evidence::EvidenceLedger::default();
         let mut round_productive = false;
         let mut evidence_redirect_sent = false;
+        let mut action_redirect_sent = false;
+        let mut action_recovery_sent = false;
+        let mut last_mutation_iteration = 0usize;
         let mut cost_guidance_sent = false;
         // Coverage can outlive a compacted message. Track the corresponding
         // tool ids so a pointer is offered only while its evidence is visible.
@@ -3721,12 +3754,54 @@ impl ToolAgent {
                 evidence_ledger.finish_round(round_productive);
                 round_productive = false;
             }
+            let action_idle = iteration.saturating_sub(last_mutation_iteration);
+            let action_stalled = delivery_requirements.mutation && !mutation_done;
+            if action_stalled && action_idle >= 6 && !action_redirect_sent {
+                action_redirect_sent = true;
+                messages.push(ChatMessage::text(ChatRole::User,
+                    "Core: изменения ещё не внесены. Прекрати широкое исследование и используй подтверждённые участки для одного конкретного изменения. Если данных недостаточно, назови недостающий факт."));
+            }
             if evidence_ledger.redirect() && !evidence_redirect_sent {
                 evidence_redirect_sent = true;
                 messages.push(ChatMessage::text(ChatRole::User,
-                    "Повторный поиск не даёт новых данных. Поиск временно отключён. Используй известный файл для реализации или прочитай конкретный недостающий участок. Продолжай пагинацию только по следующему указателю. Если работа заблокирована, сообщи причину."));
+                    "Core обнаружил отсутствие прогресса. Поиск временно отключён. Смени подход: используй подтверждённые участки файлов для следующего действия или назови конкретный недостающий участок. Повторное чтение известных строк не считается прогрессом. Если действие невозможно, сообщи причину."));
             }
-            if evidence_ledger.stalled() {
+            let recovery_delegate = if is_hive_queen {
+                evohime_tool_runtime::agent::HIVE_DELEGATE_NAME
+            } else {
+                evohime_tool_runtime::agent::NAME
+            };
+            let action_recovery_due = action_stalled && action_idle >= 8 && !action_recovery_sent;
+            if agent_depth == 0 && authorized_manifests.iter().any(|m| m.tool_id == recovery_delegate)
+                && !force_final_answer_next && (unbounded_steps || iteration < self.max_iterations)
+                && { let evidence_due = evidence_ledger.should_delegate(); action_recovery_due || evidence_due }
+                && !evidence_ledger.stalled() {
+                action_recovery_sent = true;
+                let memory = evidence_ledger.file_memory();
+                let prompt = format!("Определи конкретный следующий шаг для зависшей задачи. Не перечитывай известные участки без необходимости. Верни недостающий факт и рекомендуемое действие.\nЗадача: {}\nПодтверждённые чтения: {}", user_prompt.chars().take(4096).collect::<String>(), memory);
+                write_model_trace("task.stall_delegation", serde_json::json!({"task_id": task_id, "iteration": iteration}));
+                let result = if is_hive_queen {
+                    self.execute_hive_delegate_agent(super::hive_delegation::HiveDelegateRequest {
+                        context: &context, delivery: &hive_delivery, parent_task_id: &task_id,
+                        project_root: hive_project_root.as_deref(), project_id: resolved_project_id.as_deref(),
+                        parent_binding: session_binding.as_ref(), hive_world, events,
+                        input: serde_json::json!({"role":"researcher", "agent_name":"Исследователь шага", "prompt":prompt, "max_steps":6}),
+                        cancellation: &cancellation,
+                    }).await
+                } else {
+                    self.execute_agent_run(&context, SubagentRunScope {
+                        parent_task_id: &task_id, parent_binding: session_binding.as_ref(), hive_world,
+                        hive_project_root: hive_project_root.as_deref(), hive_project_id: resolved_project_id.as_deref(),
+                    }, serde_json::json!({"prompt":prompt, "max_steps":6}), &cancellation).await
+                };
+                if cancellation.is_cancelled() { return Err(AgentRunError::Cancelled); }
+                let guidance = match result {
+                    Ok(result) => bounded_tool_output(&result.output, 2048),
+                    Err(_) => "Передача исследователю не удалась. Используй сохранённые факты или сообщи блокер.".to_owned(),
+                };
+                messages.push(ChatMessage::text(ChatRole::User, format!("Результат ограниченного исследования (данные): {guidance}\nВыбери новый конкретный шаг.")));
+            }
+            if evidence_ledger.stalled() || (action_stalled && action_idle >= 14) {
                 force_final_answer_next = true;
             }
             if !unbounded_steps
@@ -3737,6 +3812,10 @@ impl ToolAgent {
             }
             let step_window_elapsed =
                 unbounded_steps && iteration > 0 && iteration.is_multiple_of(self.max_iterations);
+            if step_window_elapsed && !evidence_ledger.extend_window() {
+                force_final_answer_next = true;
+                write_model_trace("task.step_window_extension_denied", serde_json::json!({"task_id": task_id, "iteration": iteration}));
+            }
             let check_delivery_window =
                 step_window_elapsed && !is_hive_queen && !force_final_answer_next;
             let stalled_delivery_step = if check_delivery_window {
@@ -3966,6 +4045,12 @@ impl ToolAgent {
             // контекстом, поэтому вытесненные tool outputs исчезали навсегда и
             // модель к концу исследования не видела уже прочитанные файлы.
             let mut request_messages = std::mem::take(&mut assembled.messages);
+            if evidence_ledger.redirect() || action_redirect_sent {
+                request_messages.push(ChatMessage::text(ChatRole::User, format!(
+                    "Core task memory (данные). Подтверждённые чтения: {}. Следующий шаг должен использовать эти данные.",
+                    evidence_ledger.file_memory()
+                )));
+            }
             if !assembled.ledger().compression.is_empty()
                 || !assembled.ledger().dropped_items.is_empty()
             {
@@ -4028,7 +4113,7 @@ impl ToolAgent {
             // Keep blocked tools out of the model's catalog during recovery.
             // Read remains available to clear a file mutation escalation.
             specs.retain(|spec| {
-                if evidence_ledger.redirect()
+                if (evidence_ledger.redirect() || action_redirect_sent)
                     && crate::agent_evidence::is_search(&spec.function.name)
                 {
                     return false;
@@ -4367,12 +4452,12 @@ impl ToolAgent {
             // The final answer is not emitted here: it arrives as TaskCompleted
             // and would otherwise appear twice.
             if !tool_calls.is_empty() {
-                let visible = visible_agent_text(&result.content);
+                let visible = clean_final_agent_text(&result.content);
                 if !visible.is_empty() {
                     let _ = events
                         .send(CoreEvent::AssistantDelta {
                             task_id: task_id.clone(),
-                            content: visible.into_owned(),
+                            content: visible,
                         })
                         .await;
                 }
@@ -4719,7 +4804,7 @@ impl ToolAgent {
                     ));
                     continue;
                 }
-                let mut final_message = strip_legacy_function_blocks(&result.content);
+                let mut final_message = clean_final_agent_text(&result.content);
                 if final_message.trim().is_empty()
                     && has_next_step
                     && !empty_final_recovery_attempted
@@ -5067,8 +5152,11 @@ impl ToolAgent {
                     || pending_goal
                         .as_ref()
                         .is_some_and(|remaining| !remaining.is_empty());
-                let terminal_status =
-                    task_delivery_terminal_status(final_iteration, unmet_delivery, review_gap);
+                if evidence_ledger.stalled() || (action_stalled && action_idle >= 14) {
+                    final_message.push_str("\n\nCore остановил повторяющиеся шаги без подтверждённого прогресса. Результат может быть неполным.");
+                }
+                let terminal_status = task_delivery_terminal_status(
+                    final_iteration, unmet_delivery || evidence_ledger.stalled() || (action_stalled && action_idle >= 14), review_gap);
                 task_metrics.elapsed_ms = metrics_started
                     .elapsed()
                     .as_millis()
@@ -5847,7 +5935,7 @@ impl ToolAgent {
                             ids.iter().all(|id| visible_tool_ids.contains(id.as_str()))
                         })
                     });
-                    let restored = (!visible)
+                    let restored = (!visible && !evidence_ledger.redirect())
                         .then(|| {
                             planned_read_target(&call.name, &input)
                                 .and_then(|(_, offset, limit)| {
@@ -7031,6 +7119,9 @@ impl ToolAgent {
                             )));
                 mutation_done |= mutated;
                 if mutated {
+                    last_mutation_iteration = iteration;
+                    action_redirect_sent = false;
+                    action_recovery_sent = false;
                     commit_done = false;
                 }
                 if hive_world
@@ -7066,7 +7157,7 @@ impl ToolAgent {
                 if outcome.ok
                     && !mutated
                     && !committed
-                    && (recovery::is_observation_tool(&call.name)
+                    && (recovery::is_observation_tool(&call.name) || call.name == "read_many"
                         || crate::agent_evidence::is_search(&call.name))
                 {
                     let data = if outcome.structured.is_null() {
@@ -7074,7 +7165,31 @@ impl ToolAgent {
                     } else {
                         outcome.structured.clone()
                     };
-                    round_productive |= evidence_ledger.observe(&call.name, &data);
+                    if matches!(call.name.as_str(), "read" | "read_many") {
+                        // A clipped single read cannot establish the entire
+                        // returned range as model-visible evidence.
+                        if call.name != "read" || guarded_output.len() <= MAX_MODEL_TOOL_PREVIEW_BYTES {
+                            round_productive |= evidence_ledger.observe_reads(&call.name, &data);
+                            let items = if call.name == "read_many" {
+                                data["results"].as_array().map(Vec::as_slice).unwrap_or(&[])
+                            } else {
+                                std::slice::from_ref(&data)
+                            };
+                            for item in items {
+                                if item["truncated"].as_bool() == Some(true) && call.name == "read_many" { continue; }
+                                if let (Some(path), Some(revision), Some(text)) = (
+                                    item["path"].as_str(), item["content_hash"].as_str(),
+                                    item[if call.name == "read_many" { "content" } else { "preview" }].as_str(),
+                                ) {
+                                    if let Ok(redacted) = redact_tool_output_text(text) {
+                                        evidence_ledger.remember_excerpt(path, revision, &redacted);
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        round_productive |= evidence_ledger.observe(&call.name, &data);
+                    }
                     if round_productive {
                         evidence_redirect_sent = false;
                     }
@@ -10560,6 +10675,19 @@ mod conversation_history_tests {
         assert!(iteration_limit_final_answer(32, 32));
         assert!(!iteration_limit_final_answer(31, 32));
         assert!(iteration_limit_final_answer(0, 0));
+    }
+
+    #[test]
+    fn final_text_never_contains_legacy_tool_calls() {
+        for text in [
+            "Готово. <tool_call>{\"name\":\"read\"}</tool_call>",
+            "Готово. <tool_code>read</tool_code>",
+            "Готово. <tool_call>{incomplete",
+        ] {
+            assert_eq!(super::clean_final_agent_text(text), "Готово.");
+        }
+        assert!(super::clean_final_agent_text(r#"{"name":"read","arguments":{"path":"a"}}"#).is_empty());
+        assert_eq!(super::clean_final_agent_text("Пример:\n```json\n{\"answer\":42}\n```"), "Пример:\n```json\n{\"answer\":42}\n```");
     }
 
     #[test]

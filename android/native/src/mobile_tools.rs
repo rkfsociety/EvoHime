@@ -301,6 +301,13 @@ impl AndroidToolHost<'_>{
     }
 }
 impl PortableToolHost for AndroidToolHost<'_>{
+    async fn recover_with_hive(&mut self,memory:&Value)->Option<Result<String,&'static str>>{
+        let team=self.team.as_mut()?;
+        let text=format!("Find one concrete next action for this stalled task. Use the provided evidence; avoid repeating reads. Do not write or publish. Task data: {memory}");
+        let instruction:String=text.char_indices().take_while(|(i,_)|*i<1800).map(|(_,c)|c).collect();
+        let input=json!({"tasks":[{"role":"analyst","task":instruction}]});
+        Some(team.execute(self.root,&input.to_string(),self.options,self.account,self.network).await)
+    }
     fn recovered_read_outputs(&self)->Vec<Value>{
         self.recovered_reads.iter().filter(|r|r["operation"]=="range")
             .map(|r|r["output"].clone()).collect()
@@ -409,7 +416,7 @@ pub(super) async fn complete(
         return Err("Для команды Улья нужен доступный проект и инструменты".into());
     }
     let team_enabled = team_requested;
-    let team = team_enabled.then(|| super::mobile_team::Context { route:team_route, provider:provider_id.to_owned(), journal, project:project.to_owned(), batches:0 });
+    let team = (enabled && super::modules::valid_project_id(project)).then(|| super::mobile_team::Context { route:team_route, provider:provider_id.to_owned(), journal, project:project.to_owned(), batches:0 });
     let mut host=AndroidToolHost{team,options,root,chat,turn,checkpoint_prompt:String::new(),recovered_reads:Vec::new(),registry:enabled.then(ToolRegistry::bootstrap),ctx:context(root),network,private_recall:PrivateRecall::new(private_memory),account,proposal:None,write_failed:false,stage_revision:0,detailed};
     let explicit_resume=prompt.trim()=="/continue";
     let continuation=explicit_resume||continue_development(prompt);
