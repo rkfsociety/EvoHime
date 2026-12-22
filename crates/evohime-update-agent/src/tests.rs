@@ -1,6 +1,6 @@
 use super::{
     all_updates_already_staged, cleanup_failed_staging, copy_reader_bounded, is_github_api_url,
-    is_github_release_asset_url, is_trusted_github_url, isolated_service_exe_names,
+    is_github_release_asset_url, is_retryable_request_error, is_trusted_github_url, isolated_service_exe_names,
     merge_installed_manifest_to, normalize_github_token, parse_git_credential_password,
     parse_json_body, prune_stale_staged_entries, read_installed_module_manifest,
     read_update_config, resolve_github_token_with, stream_file_hash, updater_bootstrap_script,
@@ -904,6 +904,14 @@ fn github_token_normalization_rejects_invalid_values() {
         normalize_github_token(Some(" valid_token_1234567890 ")).as_deref(),
         Some("valid_token_1234567890")
     );
+}
+
+#[test]
+fn retries_only_transient_http_and_transport_errors() {
+    assert!(is_retryable_request_error("updater: manifest: GitHub вернул HTTP 503"));
+    assert!(is_retryable_request_error("updater: manifest: сетевой запрос не удался: timeout"));
+    assert!(!is_retryable_request_error("updater: manifest: GitHub вернул HTTP 404"));
+    assert!(!is_retryable_request_error("updater: manifest: GitHub вернул некорректный JSON"));
 }
 
 #[test]

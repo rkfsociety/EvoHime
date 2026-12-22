@@ -286,6 +286,7 @@ describe('standalone updater window', () => {
   })
 
   it('shows useful detail only when the updater needs attention', async () => {
+    const copyError = vi.fn(async () => {})
     installUpdaterApi(updaterStatus({
       phase: 'failed',
       heading: 'Обновление не завершено',
@@ -293,10 +294,13 @@ describe('standalone updater window', () => {
       message: 'Не удалось проверить обновление.',
       detail: 'Проверьте подключение и повторите попытку.'
     }))
+    window.evohimeUpdater.copyError = copyError
     render(<UpdaterApp />)
 
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Обновление не завершено' })).toBeTruthy())
     expect(screen.getByText('Проверьте подключение и повторите попытку.')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Скопировать полный текст ошибки' }))
+    expect(copyError).toHaveBeenCalledTimes(1)
     expect(document.querySelector('.updater-status-icon')?.textContent).toBe('!')
   })
 

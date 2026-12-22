@@ -492,6 +492,8 @@ const MAX_COMPATIBLE_CHANGES: usize = 64;
 const MAX_COMPATIBLE_CHANGE_BYTES: usize = 8 * 1024;
 const MAX_COMPATIBLE_DEPENDENCY_BYTES: usize = 64;
 const MAX_UPDATE_ARTIFACT_BYTES: u64 = 1024 * 1024 * 1024;
+const COMPATIBLE_MANIFEST_CACHE_FILE: &str = "compatible-manifest.json";
+const JSON_REQUEST_ATTEMPTS: u32 = 4;
 
 fn argument_value<'a>(args: &'a [String], name: &str) -> Option<&'a String> {
     args.windows(2)
@@ -520,7 +522,7 @@ struct ReleaseAsset {
     name: String,
     browser_download_url: String,
 }
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, serde::Serialize)]
 struct CompatibleManifest {
     schema: String,
     product: String,
@@ -530,13 +532,13 @@ struct CompatibleManifest {
     components: Vec<CompatibleComponent>,
 }
 
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, serde::Serialize)]
 struct UpdaterRequirement {
     minimum_version: String,
     update_first: bool,
 }
 
-#[derive(serde::Deserialize)]
+#[derive(serde::Deserialize, serde::Serialize)]
 struct CompatibleComponent {
     id: String,
     version: String,
@@ -570,28 +572,72 @@ fn data_directory(install_dir: &Path) -> PathBuf {
 fn read_compatible_manifest(
     client: &UpdaterHttpClient,
     repository: &str,
+    data_dir: &Path,
 ) -> Result<CompatibleManifest, String> {
-    let release: Release = get_json(
-        client,
-        &format!("https://api.github.com/repos/{repository}/releases/tags/compatibility"),
-        "release совместимого комплекта",
-    )?;
-    if release.tag_name != "compatibility" {
-        return Err("updater: неверный tag совместимого комплекта".to_owned());
+    let remote = (|| -> Result<CompatibleManifest, String> {
+        let release: Release = get_json(
+            client,
+            &format!("https://api.github.com/repos/{repository}/releases/tags/compatibility"),
+            "release совместимого комплекта",
+        )?;
+        if release.tag_name != "compatibility" {
+            return Err("updater: неверный tag совместимого комплекта".to_owned());
+        }
+        let asset = release
+            .assets
+            .iter()
+            .find(|asset| asset.name == "evohime.compatible.json")
+            .ok_or_else(|| "updater: манифест совместимого комплекта отсутствует".to_owned())?;
+        if !is_github_release_asset_url(&asset.browser_download_url) {
+            return Err("updater: URL compatible manifest не является GitHub release asset".into());
+        }
+        let manifest: CompatibleManifest = get_json(
+            client,
+            &asset.browser_download_url,
+            "манифест совместимого комплекта",
+        )?;
+        validate_compatible_manifest(&manifest)?;
+        Ok(manifest)
+    })();
+    match remote {
+        Ok(manifest) => {
+            let _ = write_compatible_manifest_cache(data_dir, &manifest);
+            Ok(manifest)
+        }
+        Err(remote_error) => {
+            let cache_path = data_dir.join("update-state").join(COMPATIBLE_MANIFEST_CACHE_FILE);
+            match read_bounded_text(&cache_path)
+                .and_then(|text| parse_json_text::<CompatibleManifest>(&text))
+                .and_then(|manifest| {
+                    validate_compatible_manifest(&manifest)?;
+                    Ok(manifest)
+                })
+            {
+                Ok(manifest) => Ok(manifest),
+                Err(cache_error) => Err(format!(
+                    "{remote_error}; резервный манифест недоступен: {cache_error}"
+                )),
+            }
+        }
     }
-    let asset = release
-        .assets
-        .iter()
-        .find(|asset| asset.name == "evohime.compatible.json")
-        .ok_or_else(|| "updater: манифест совместимого комплекта отсутствует".to_owned())?;
-    if !is_github_release_asset_url(&asset.browser_download_url) {
-        return Err("updater: URL compatible manifest не является GitHub release asset".into());
-    }
-    get_json(
-        client,
-        &asset.browser_download_url,
-        "манифест совместимого комплекта",
-    )
+}
+
+fn write_compatible_manifest_cache(
+    data_dir: &Path,
+    manifest: &CompatibleManifest,
+) -> Result<(), String> {
+    let state_dir = data_dir.join("update-state");
+    fs::create_dir_all(&state_dir).map_err(|error| {
+        format!("updater: не удалось создать кэш совместимого манифеста: {error}")
+    })?;
+    let path = state_dir.join(COMPATIBLE_MANIFEST_CACHE_FILE);
+    let temporary = path.with_extension("json.tmp");
+    let body = serde_json::to_vec(manifest).map_err(|error| {
+        format!("updater: не удалось сериализовать кэш совместимого манифеста: {error}")
+    })?;
+    fs::write(&temporary, body)
+        .and_then(|_| fs::rename(&temporary, &path))
+        .map_err(|error| format!("updater: не удалось сохранить кэш совместимого манифеста: {error}"))
 }
 
 fn validate_compatible_manifest(manifest: &CompatibleManifest) -> Result<(), String> {
@@ -802,8 +848,7 @@ fn remote_updates(data_dir: &Path, install_dir: &Path) -> Result<Vec<UpdateCandi
         .iter()
         .map(|item| (item.id.as_str(), item.version.as_str()))
         .collect::<std::collections::HashMap<_, _>>();
-    let compatibility = read_compatible_manifest(&client, repository)?;
-    validate_compatible_manifest(&compatibility)?;
+    let compatibility = read_compatible_manifest(&client, repository, data_dir)?;
     let installed_updater = installed.get("updater").copied().unwrap_or("0.0.0");
     let compatible_updater = compatibility
         .components
@@ -1161,16 +1206,38 @@ fn get_json<T: DeserializeOwned>(
     purpose: &str,
 ) -> Result<T, String> {
     let mut last_error = String::new();
-    for attempt in 1..=2 {
+    for attempt in 1..=JSON_REQUEST_ATTEMPTS {
         match get_json_once(client, url, purpose) {
             Ok(value) => return Ok(value),
             Err(error) => last_error = error,
         }
-        if attempt == 1 {
-            std::thread::sleep(std::time::Duration::from_millis(250));
+        if attempt < JSON_REQUEST_ATTEMPTS && is_retryable_request_error(&last_error) {
+            let delay = 250u64.saturating_mul(2u64.saturating_pow(attempt - 1));
+            std::thread::sleep(std::time::Duration::from_millis(delay.min(2_000)));
+        } else {
+            break;
         }
     }
     Err(last_error)
+}
+
+fn is_retryable_request_error(error: &str) -> bool {
+    let lower = error.to_ascii_lowercase();
+    [
+        "http 408",
+        "http 425",
+        "http 429",
+        "http 500",
+        "http 501",
+        "http 502",
+        "http 503",
+        "http 504",
+        "http 505",
+        "сетевой запрос не удался",
+        "не удалось прочитать ответ",
+    ]
+    .iter()
+    .any(|marker| lower.contains(marker))
 }
 
 fn get_json_once<T: DeserializeOwned>(

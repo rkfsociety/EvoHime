@@ -508,6 +508,22 @@ button { font: inherit; }
   overflow-wrap: anywhere;
 }
 
+.updater-copy-error-button {
+  appearance: none;
+  align-self: flex-start;
+  margin-top: 6px;
+  border: 1px solid rgb(148 163 196 / 44%);
+  border-radius: 8px;
+  padding: 5px 10px;
+  background: rgb(148 163 196 / 12%);
+  color: var(--ink);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.updater-copy-error-button:hover { background: rgb(148 163 196 / 20%); }
+.updater-copy-error-button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
 .updater-actions {
   display: flex;
   gap: 8px;

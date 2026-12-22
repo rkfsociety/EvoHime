@@ -1571,6 +1571,8 @@ const ENGLISH: Readonly<Record<string, string>> = {
   'Не удалось связаться с GitHub.': 'Could not connect to GitHub.',
   'Не удалось скачать модель. Проверь, что Ollama запущена.': 'Could not download the model. Make sure Ollama is running.',
   'Не удалось скопировать итог в буфер обмена.': 'Could not copy the result to the clipboard.',
+  'Скопировать полный текст ошибки': 'Copy the full error text',
+  'Текст ошибки скопирован': 'Error text copied',
   'Не удалось скопировать issue draft.': 'Could not copy the issue draft.',
   'Не удалось сохранить список подключений.': 'Could not save the connection list.',
   'не установлена': 'not installed',

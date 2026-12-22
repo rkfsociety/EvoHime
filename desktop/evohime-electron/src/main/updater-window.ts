@@ -186,6 +186,7 @@ export async function runUpdaterApplication(options: UpdaterWindowOptions): Prom
   ipcMain.removeHandler('updater.hide-to-tray')
   ipcMain.removeHandler('updater.retry')
   ipcMain.removeHandler('updater.skip')
+  ipcMain.removeHandler('updater.copy-error')
   ipcMain.removeHandler('updater.resize')
   ipcMain.handle('updater.get-status', () => updaterUiStatus(service.status))
   ipcMain.handle('updater.close', () => {
@@ -204,6 +205,10 @@ export async function runUpdaterApplication(options: UpdaterWindowOptions): Prom
       options.log('info', 'updater.retry_requested', {})
       void runGate()
     }
+  })
+  ipcMain.handle('updater.copy-error', () => {
+    const error = service.status.error ?? service.status.detail
+    if (typeof error === 'string' && error.length > 0) clipboard.writeText(error)
   })
   ipcMain.handle('updater.skip', () => {
     if (shuttingDown || gateRunning) return
@@ -345,6 +350,7 @@ export async function runUpdaterApplication(options: UpdaterWindowOptions): Prom
     ipcMain.removeHandler('updater.minimize')
     ipcMain.removeHandler('updater.hide-to-tray')
     ipcMain.removeHandler('updater.retry')
+    ipcMain.removeHandler('updater.copy-error')
     ipcMain.removeHandler('updater.resize')
     void options.flushLogs().then((flushed) => {
       if (!flushed) process.stderr.write('EvoHime updater diagnostics flush timed out; exiting with a bounded log tail.\n')

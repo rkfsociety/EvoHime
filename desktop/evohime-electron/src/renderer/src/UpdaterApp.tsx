@@ -172,6 +172,7 @@ function StatusSpinner({ percent }: { readonly percent: number | null }): React.
 
 export function UpdaterApp(): React.JSX.Element {
   const [status, setStatus] = useState<UpdaterUiStatus>(fallback)
+  const [errorCopied, setErrorCopied] = useState(false)
   const rightColumnRef = useRef<HTMLDivElement | null>(null)
   const lastSizeRef = useRef<{ width: number; height: number } | null>(null)
 
@@ -316,7 +317,23 @@ export function UpdaterApp(): React.JSX.Element {
               </div>
             </div>
 
-            {failed && status.detail.length > 0 ? <p className="updater-detail" role="status">{translate(status.detail)}</p> : null}
+            {failed && status.detail.length > 0 ? (
+              <>
+                <p className="updater-detail" role="status">{translate(status.detail)}</p>
+                {window.evohimeUpdater?.copyError ? (
+                  <button
+                    type="button"
+                    className="updater-copy-error-button"
+                    onClick={() => {
+                      const copyError = window.evohimeUpdater?.copyError
+                      if (copyError) void copyError().then(() => setErrorCopied(true))
+                    }}
+                  >
+                    {translate(errorCopied ? 'Текст ошибки скопирован' : 'Скопировать полный текст ошибки')}
+                  </button>
+                ) : null}
+              </>
+            ) : null}
 
             {failed && window.evohimeUpdater?.retry ? (
               <div className="updater-actions">

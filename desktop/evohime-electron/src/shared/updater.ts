@@ -40,6 +40,8 @@ export interface EvoHimeUpdaterApi {
   minimize(): Promise<void>
   hideToTray?(): Promise<void>
   retry?(): Promise<void>
+  /** Copies the complete redacted updater error without reading the clipboard. */
+  copyError?(): Promise<void>
   /** Starts the installed shell without waiting for the update to finish. */
   skip?(): Promise<void>
   resize?(size: UpdaterWindowSize): Promise<void>
