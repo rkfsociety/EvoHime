@@ -2,6 +2,32 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "windows-872-kimi-code-cheap-2026-12-22",
+      "date": "2026-12-22",
+      "platform": "Windows",
+      "version": "0.0.000872",
+      "model": "kimi-k2.7-code-cheap:free",
+      "provider": "LiteRouter",
+      "component": "core",
+      "phase": "after",
+      "series": null,
+      "outcome": "no_changes",
+      "metrics": {
+        "totalTokens": 104209,
+        "inputTokens": 97287,
+        "outputTokens": 6922,
+        "modelRequests": 7,
+        "toolCalls": 10,
+        "errors": 4,
+        "completedTasks": 0
+      },
+      "source": "docs/audit-kimi-desktop-872-2026-12-22.md",
+      "note": {
+        "ru": "budget_exhausted; 176,612 с суммарной задержки модели. Два тайм-аута goal_create, два недоступных grep; инструменты отключены на итерации 6/32. Защита остановила цикл, но восстановление не удалось. Улей и параллельная очередь не проверены.",
+        "en": "budget_exhausted; 176.612 s summed model latency. Two goal_create timeouts, two unavailable grep calls; tools disabled at iteration 6/32. Loop guard stopped execution but recovery failed. Hive and concurrent queue unverified."
+      }
+    },
+    {
       "id": "literouter-concurrency-limits-ci-2026-12-22",
       "date": "2026-12-22",
       "platform": "Windows",
@@ -382,8 +408,8 @@
         "en": "Finalization without progress recovery"
       },
       "note": {
-        "ru": "После поиска glob финальный запрос получил 0 инструментов. budget_exhausted записан событием task.completed. Исправление реализовано: адресный поиск, ранняя смена стратегии, сохранение найденных инструментов на восстановлении и tool-free финал; статусы success/partial/budget_exhausted разделены. Ожидается повторный прогон на установленной версии после CI.",
-        "en": "After glob discovery the final request exposed zero tools. budget_exhausted was recorded via task.completed. The fix adds targeted search, earlier strategy change, retained discovered tools during recovery and a tool-free final answer; success/partial/budget_exhausted are separated. Repeat on the installed version after CI."
+        "ru": "После поиска glob финальный запрос получил 0 инструментов. budget_exhausted записан событием task.completed. Исправление реализовано: адресный поиск, ранняя смена стратегии, сохранение найденных инструментов на восстановлении и tool-free финал; статусы success/partial/budget_exhausted разделены. Ожидается повторный прогон на установленной версии после CI. Повтор на Core 872: снова budget_exhausted, инструменты отключены на 6/32 после ошибок goal_create и grep.",
+        "en": "After glob discovery the final request exposed zero tools. budget_exhausted was recorded via task.completed. The fix adds targeted search, earlier strategy change, retained discovered tools during recovery and a tool-free final answer; success/partial/budget_exhausted are separated. Repeat on the installed version after CI. Core 872 retest: budget_exhausted again, tools disabled at 6/32 after goal_create and grep errors."
       },
       "source": "docs/audit-kimi-desktop-2026-12-22.md",
       "history": [
@@ -394,6 +420,66 @@
         {
           "date": "2026-12-22",
           "status": "partial"
+        }
+      ]
+    },
+    {
+      "id": "goal-create-timeout",
+      "area": "core",
+      "status": "open",
+      "title": {
+        "ru": "Тайм-аут создания цели",
+        "en": "Goal creation timeout"
+      },
+      "note": {
+        "ru": "Два тайм-аута; повтор с изменёнными аргументами.",
+        "en": "Two timeouts; retry changed arguments."
+      },
+      "source": "docs/audit-kimi-desktop-872-2026-12-22.md",
+      "history": [
+        {
+          "date": "2026-12-22",
+          "status": "open"
+        }
+      ]
+    },
+    {
+      "id": "tool-loadout-recovery",
+      "area": "core",
+      "status": "open",
+      "title": {
+        "ru": "Восстановление набора инструментов",
+        "en": "Tool loadout recovery"
+      },
+      "note": {
+        "ru": "grep недоступен после сокращения набора; восстановление не выполнено.",
+        "en": "grep unavailable after loadout reduction; no recovery."
+      },
+      "source": "docs/audit-kimi-desktop-872-2026-12-22.md",
+      "history": [
+        {
+          "date": "2026-12-22",
+          "status": "open"
+        }
+      ]
+    },
+    {
+      "id": "trace-outcome-context",
+      "area": "core",
+      "status": "open",
+      "title": {
+        "ru": "Противоречия аналитики трейса",
+        "en": "Trace analytics inconsistencies"
+      },
+      "note": {
+        "ru": "Сводка success при budget_exhausted; оценочный и фактический контекст требуют раздельного отображения.",
+        "en": "Summary success despite budget_exhausted; estimated and actual context need separate display."
+      },
+      "source": "docs/audit-kimi-desktop-872-2026-12-22.md",
+      "history": [
+        {
+          "date": "2026-12-22",
+          "status": "open"
         }
       ]
     }
