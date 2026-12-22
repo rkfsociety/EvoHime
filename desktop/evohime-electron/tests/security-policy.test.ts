@@ -27,7 +27,11 @@ describe('production security policy', () => {
 
   it('allows only https URLs inside the allow-listed origins', () => {
     expect(isAllowedExternalUrl('https://github.com/evohime')).toBe(true)
+    expect(isAllowedExternalUrl('https://literouter.com/api_dashboard.php')).toBe(true)
     expect(isAllowedExternalUrl('https://literouter.com/api_dashboard_api_keys.php')).toBe(true)
+    expect(isAllowedExternalUrl('https://literouter.com/api_dashboard_api_keys.php/extra')).toBe(false)
+    expect(isAllowedExternalUrl('https://literouter.com/api_dashboard.php?key=secret')).toBe(false)
+    expect(isAllowedExternalUrl('https://literouter.com.evil.example/api_dashboard.php')).toBe(false)
     expect(isAllowedExternalUrl('https://literouter.com/api_dashboard_billing.php')).toBe(true)
     expect(isAllowedExternalUrl('https://literouter.com/other')).toBe(false)
     expect(isAllowedExternalUrl('https://github.com.evil.tld/evohime')).toBe(false)

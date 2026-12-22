@@ -62,9 +62,13 @@ final class LiteRouterKeys {
     }
 
     static String displayName(String name,String slot,int index){
+        return displayName(name,slot,index,false);
+    }
+
+    static String displayName(String name,String slot,int index,boolean english){
         String normalized=normalizeName(name);
         if(normalized!=null&&!normalized.isEmpty())return normalized;
-        return DEFAULT.equals(slot)?"Основной ключ":"Ключ "+(index+1);
+        return DEFAULT.equals(slot)?(english?"Primary key":"Основной ключ"):(english?"Key ":"Ключ ")+(index+1);
     }
 
     static void select(Context c,String slot){
@@ -95,6 +99,13 @@ final class LiteRouterKeys {
         if(normalized.isEmpty())edit.remove("name_"+slot);
         else edit.putString("name_"+slot,normalized);
         return edit.commit();
+    }
+
+    /** Updates only the requested named credential; a blank value preserves the existing secret. */
+    static synchronized boolean update(Context c,String slot,String name,String value)throws Exception{
+        if(!validSlot(slot)||!list(c).contains(slot)||normalizeName(name)==null)return false;
+        if(value!=null&&!value.isEmpty())ProviderSecret.saveValue(c,ALIAS,slot,value);
+        return rename(c,slot,name);
     }
 
     static synchronized boolean remove(Context c,String slot)throws Exception{

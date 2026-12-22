@@ -27,7 +27,7 @@ export function findForbiddenSwitches(argv: readonly string[]): string[] {
 }
 
 /** Only bounded https documentation/provider links may leave the shell. */
-export const EXTERNAL_URL_ALLOW_LIST = ['https://github.com/', 'https://docs.evohime.dev/', 'https://literouter.com/api_dashboard_api_keys.php', 'https://literouter.com/api_dashboard_billing.php']
+export const EXTERNAL_URL_ALLOW_LIST = ['https://github.com/', 'https://docs.evohime.dev/', 'https://literouter.com/api_dashboard.php', 'https://literouter.com/api_dashboard_api_keys.php', 'https://literouter.com/api_dashboard_billing.php']
 
 export function isAllowedExternalUrl(rawUrl: string): boolean {
   let url: URL
@@ -43,7 +43,9 @@ export function isAllowedExternalUrl(rawUrl: string): boolean {
   // or `https://evil.tld/?x=https://github.com/` never matches.
   return EXTERNAL_URL_ALLOW_LIST.some((prefix) => {
     const allowed = new URL(prefix)
-    return url.origin === allowed.origin && url.pathname.startsWith(allowed.pathname)
+    return url.origin === allowed.origin && (allowed.origin === 'https://literouter.com'
+      ? url.pathname === allowed.pathname && !url.search && !url.username && !url.password
+      : url.pathname.startsWith(allowed.pathname))
   })
 }
 

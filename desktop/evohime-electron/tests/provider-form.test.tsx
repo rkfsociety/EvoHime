@@ -85,6 +85,19 @@ function renderProviderForm(events: readonly CoreEvent[] = []): void {
   )
 }
 
+function configuredLiteRouter(): void {
+  const summary = providerGetSummary as ProviderSummary
+  providerGetSummary = {
+    ...summary, configured: true,
+    profiles: { ...summary.profiles, literouter: { ...summary.profiles.literouter, configured: true } },
+    liteRouterKeys: [{ id: 'key-1', name: 'Работа', selected: true }]
+  }
+}
+async function openModelSettings(): Promise<void> {
+  const summary = await screen.findByText('Расширенные настройки моделей')
+  if (!(summary.parentElement as HTMLDetailsElement).open) await userEvent.click(summary)
+}
+
 describe('provider form', () => {
   it('explains that provider activation does not confirm no-cost access', async () => {
     providerGetSummary = {
@@ -144,59 +157,35 @@ describe('provider form', () => {
     expect(await screen.findByText(/модель не найдена у провайдера/i)).toBeTruthy()
   })
 
-  it('sends the key once and clears the field afterwards', async () => {
+  it('imports a named key once, never echoes it, and keeps model settings separate', async () => {
+    saveOutcome = ok({
+      summary: { provider: 'literouter', model: 'deepseek:free', baseUrl: '', tier: 'free', configured: true,
+        liteRouterKeys: [{ id: 'key-1', name: 'Работа', selected: true }] },
+      restarted: false
+    })
     renderProviderForm()
     expect(await screen.findByText('Ключ не задан')).toBeTruthy()
-
+    expect(screen.queryByLabelText('Ключ API')).toBeNull()
+    await userEvent.click(screen.getByRole('button', { name: 'Подключить LiteRouter' }))
     const field = screen.getByLabelText('Ключ API') as HTMLInputElement
-    // A secret must never be a readable input.
     expect(field.type).toBe('password')
+    await userEvent.type(screen.getByLabelText('Название ключа'), 'Работа')
     await userEvent.type(field, 'sk-secret-value')
-    await userEvent.click(screen.getByRole('button', { name: 'Сохранить ключ и применить' }))
-
-    const save = calls.find((call) => call.command === 'provider.save')
-    expect(save?.payload).toEqual({
-      provider: 'literouter',
-      apiKey: 'sk-secret-value',
-      // The model belongs to the composer; settings only carry it through.
-      model: 'deepseek:free',
-      baseUrl: '',
-      tier: 'free',
-      freeAccessProbePolicy: 'disabled',
-      acknowledgeProbePossibleCost: false,
-      freeAccessRoutingMode: 'any',
-      allowPaidFallback: false,
-      requestPacing: { enabled: false, intervalMs: 0, freeIntervalMs: 0 },
-      modelRateLimits: {
-        // The wildcard card is always present so provider-wide limits and the
-        // daily token quota stay reachable even with a single model.
-        '*': {
-          enabled: false,
-          rpm: 0,
-          rph: 0,
-          rp4h: 0,
-          tpm: 0,
-          rpd: 0,
-          dailyTokenQuota: null,
-          quotaResetUtcMidnight: false,
-          resetScheduleEnabled: false,
-          resetTimeMinutes: 0,
-          resetUtcOffsetHours: 0
-        },
-        'deepseek:free': { enabled: false, rpm: 0, rph: 0, rp4h: 0, tpm: 0, rpd: 0 }
-      },
-      removedModelLimitCards: []
-    })
-    await waitFor(() => expect(screen.getByText(/Core перезапущен/)).toBeTruthy())
-    // The stored value is never echoed back into the form.
-    expect(field.value).toBe('')
-    expect(screen.getByText('Ключ сохранён')).toBeTruthy()
+    await userEvent.click(screen.getByRole('button', { name: 'Сохранить', exact: true }))
+    expect(calls.find((call) => call.command === 'provider.saveLiteRouterKey')?.payload).toEqual({ name: 'Работа', apiKey: 'sk-secret-value' })
+    expect(calls.some((call) => call.command === 'provider.save')).toBe(false)
+    expect(await screen.findByText('Ключ сохранён. Подключение проверяется отдельно.')).toBeTruthy()
+    expect(screen.queryByLabelText('Ключ API')).toBeNull()
+    await userEvent.click(screen.getByRole('button', { name: 'Изменить ключ' }))
+    expect((screen.getByLabelText('Ключ API') as HTMLInputElement).value).toBe('')
   })
 
   it('saves disabled per-model request limits by default and lets the user enable them', async () => {
+    configuredLiteRouter()
     renderProviderForm()
     // Wait until the stored summary is applied: the active model card and the
     // wildcard card are both present afterwards.
+    await openModelSettings()
     await waitFor(() => {
       expect((screen.getAllByLabelText('ID модели') as HTMLSelectElement[]).map((field) => field.value))
         .toEqual(['deepseek:free', '*'])
@@ -205,7 +194,6 @@ describe('provider form', () => {
     const perModelIndex = modelFields.findIndex((field) => field.value === 'deepseek:free')
     const perModelToggle = screen.getByRole('checkbox', { name: /Включить лимиты для этой модели/i }) as HTMLInputElement
     expect(perModelToggle.checked).toBe(false)
-    await userEvent.type(screen.getByLabelText('Ключ API'), 'sk-rate-limit-test')
     await userEvent.click(perModelToggle)
     const rpm = screen.getAllByLabelText('RPM')[perModelIndex] as HTMLInputElement
     await userEvent.clear(rpm)
@@ -213,7 +201,7 @@ describe('provider form', () => {
     const tpm = screen.getAllByLabelText('TPM')[perModelIndex] as HTMLInputElement
     await userEvent.clear(tpm)
     await userEvent.type(tpm, '12000')
-    await userEvent.click(screen.getByRole('button', { name: 'Сохранить ключ и применить' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Сохранить настройки моделей' }))
     const save = calls.find((call) => call.command === 'provider.save')
     expect((save?.payload as { modelRateLimits: Record<string, unknown> }).modelRateLimits['deepseek:free']).toEqual({
       enabled: true, rpm: 12, rph: 0, rp4h: 0, tpm: 12000, rpd: 0
@@ -221,19 +209,20 @@ describe('provider form', () => {
   })
 
   it('does not bring back the deleted active-model card after saving', async () => {
+    configuredLiteRouter()
     renderProviderForm()
+    await openModelSettings()
     await waitFor(() => {
       expect((screen.getAllByLabelText('ID модели') as HTMLSelectElement[]).map((field) => field.value))
         .toEqual(['deepseek:free', '*'])
     })
-    await userEvent.type(screen.getByLabelText('Ключ API'), 'sk-rate-limit-test')
     // Remove the convenience card for the active model: the wildcard card has
     // its own delete button, so pick the one inside the per-model card.
     const perModelCard = screen.getAllByLabelText('ID модели')[0].closest('.provider-form__model-card') as HTMLElement
     await userEvent.click(within(perModelCard).getByRole('button', { name: 'Удалить' }))
     expect((screen.getAllByLabelText('ID модели') as HTMLSelectElement[]).map((field) => field.value))
       .toEqual(['*'])
-    await userEvent.click(screen.getByRole('button', { name: 'Сохранить ключ и применить' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Сохранить настройки моделей' }))
     expect(await screen.findByText(/Core перезапущен/)).toBeTruthy()
     expect(
       (calls.find((call) => call.command === 'provider.save')?.payload as { removedModelLimitCards?: string[] })
@@ -252,7 +241,7 @@ describe('provider form', () => {
       },
       restarted: true
     })
-    await userEvent.click(screen.getByRole('button', { name: 'Сохранить ключ и применить' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Сохранить настройки моделей' }))
     expect(await screen.findByText(/Core перезапущен/)).toBeTruthy()
     expect((screen.getAllByLabelText('ID модели') as HTMLSelectElement[]).map((field) => field.value))
       .toEqual(['*'])
@@ -276,6 +265,7 @@ describe('provider form', () => {
       removedModelLimitCards: ['deepseek:free']
     }
     renderProviderForm()
+    await openModelSettings()
     await waitFor(() => {
       expect((screen.getAllByLabelText('ID модели') as HTMLSelectElement[]).map((field) => field.value))
         .toEqual(['*'])
@@ -292,6 +282,7 @@ describe('provider form', () => {
       payload: JSON.stringify({ models: ['deepseek:free', 'qwen:free'] })
     }])
 
+    await openModelSettings()
     await waitFor(() => {
       expect((screen.getAllByLabelText('ID модели') as HTMLSelectElement[]).map((field) => field.value))
         .toEqual(['deepseek:free', '*'])
@@ -564,8 +555,10 @@ describe('provider form', () => {
     saveOutcome = { ok: false, code: 'invalid-payload', message: 'Адрес должен быть https.' }
     renderProviderForm()
 
-    await userEvent.type(await screen.findByLabelText('Ключ API'), 'sk-value')
-    await userEvent.click(screen.getByRole('button', { name: 'Сохранить ключ и применить' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Подключить LiteRouter' }))
+    await userEvent.type(screen.getByLabelText('Название ключа'), 'Работа')
+    await userEvent.type(screen.getByLabelText('Ключ API'), 'sk-value')
+    await userEvent.click(screen.getByRole('button', { name: 'Сохранить', exact: true }))
 
     expect(await screen.findByRole('alert')).toBeTruthy()
     expect(screen.getByText('Адрес должен быть https.')).toBeTruthy()
@@ -577,10 +570,10 @@ describe('provider form', () => {
       summary: { provider: 'literouter', model: '', baseUrl: '', tier: 'free', configured: true },
       restarted: false
     })
+    configuredLiteRouter()
     renderProviderForm()
 
-    await userEvent.type(await screen.findByLabelText('Ключ API'), 'sk-value')
-    await userEvent.click(screen.getByRole('button', { name: 'Сохранить ключ и применить' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Сохранить настройки моделей' }))
 
     expect(await screen.findByText(/применится при следующем подключении Core/)).toBeTruthy()
 
@@ -589,7 +582,7 @@ describe('provider form', () => {
       restarted: false,
       appliedLive: true
     })
-    await userEvent.click(screen.getByRole('button', { name: 'Сохранить ключ и применить' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Сохранить настройки моделей' }))
     expect(await screen.findByText(/Новые настройки применятся в новой сессии, текущая работа не прервана/)).toBeTruthy()
   })
 
@@ -672,6 +665,7 @@ describe('provider form', () => {
     await userEvent.selectOptions(provider, 'cloudflare_workers_ai')
     expect(await screen.findByLabelText('Cloudflare Account ID')).toBeTruthy()
     expect(screen.getByLabelText('Ключ API')).toBeTruthy()
+    await openModelSettings()
     expect(screen.getByRole('group', { name: 'Лимиты запросов модели' })).toBeTruthy()
 
     await userEvent.selectOptions(provider, 'ollama')
@@ -683,6 +677,7 @@ describe('provider form', () => {
   })
 
   it('provider_form_saves_model_limits', async () => {
+    configuredLiteRouter()
     renderProviderForm([{
       sequenceId: 10,
       taskId: '',
@@ -690,10 +685,10 @@ describe('provider form', () => {
       payload: JSON.stringify({ models: ['deepseek:free', 'qwen:free'] })
     }])
 
+    await openModelSettings()
     await waitFor(() => {
       expect(screen.getAllByLabelText('ID модели')).toHaveLength(2)
     })
-    await userEvent.type(screen.getByLabelText('Ключ API'), 'sk-multi-model-limits')
 
     await userEvent.click(screen.getByRole('button', { name: 'Добавить модель' }))
 
@@ -718,7 +713,7 @@ describe('provider form', () => {
     await userEvent.clear(rpdInputs[2])
     await userEvent.type(rpdInputs[2], '500')
 
-    await userEvent.click(screen.getByRole('button', { name: 'Сохранить ключ и применить' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Сохранить настройки моделей' }))
 
     const save = calls.find((call) => call.command === 'provider.save')
     expect((save?.payload as { modelRateLimits: Record<string, unknown> }).modelRateLimits).toEqual({

@@ -228,6 +228,7 @@ export function ProviderForm({ connection = 'starting', events = [] }: ProviderF
   const api = useShellApi()
   const { summary, apply: applySummary } = useProviderState()
   const [provider, setProvider] = useState<ProviderKind>('literouter')
+  const [accountRevision, setAccountRevision] = useState(0)
   const [apiKey, setApiKey] = useState('')
   const [model, setModel] = useState('')
   const [tier, setTier] = useState<ModelTier>('free')
@@ -799,13 +800,14 @@ export function ProviderForm({ connection = 'starting', events = [] }: ProviderF
           setProbePolicy('disabled')
           setAcknowledgeProbePossibleCost(false)
         }}
+        hideCredential={provider === 'literouter'}
         configured={configured}
         busy={busy}
       />
-      {provider === 'literouter' && configured && (
+      {provider === 'literouter' && (
         <>
-          <LiteRouterKeysManager connection={connection} />
-          <LiteRouterAccount connection={connection} events={events} />
+          <LiteRouterKeysManager connection={connection} onChanged={() => setAccountRevision((value) => value + 1)} />
+          {configured ? <LiteRouterAccount connection={connection} events={events} revision={accountRevision} showKey={false} /> : null}
         </>
       )}
 
@@ -844,7 +846,9 @@ export function ProviderForm({ connection = 'starting', events = [] }: ProviderF
       />
 
       {schema.supportsModelLimits ? (
-        <ModelSettingsBlock
+        <details className="provider-form__disclosure">
+          <summary>{translate('Расширенные настройки моделей')}</summary>
+          <ModelSettingsBlock
           entries={modelLimitEntries}
           catalogModels={catalogModels}
           busy={busy}
@@ -853,12 +857,13 @@ export function ProviderForm({ connection = 'starting', events = [] }: ProviderF
           onUpdateEntry={updateModelLimitEntry}
           onAddEntry={addModelLimitEntry}
           onRemoveEntry={removeModelLimitEntry}
-        />
+          />
+        </details>
       ) : null}
 
       <div className="provider-form__actions">
         <button type="button" onClick={() => void save()} disabled={!canSave}>
-          {translate(schema.saveButtonLabel)}
+          {translate(provider === 'literouter' ? 'Сохранить настройки моделей' : schema.saveButtonLabel)}
         </button>
         {configured && schema.requiresApiKey && provider !== 'literouter' ? (
           <button type="button" onClick={() => void clearKey()} disabled={busy}>

@@ -248,7 +248,7 @@ public final class MainActivity extends Activity {
         addAssistantProfileSettings(assistantPanel);
         styleSection(assistantPanel);assistantSettingsBody=foldSection(assistantPanel,false,()->assistantState.getText().toString(),refresh->assistantSettingsSummary=refresh);
         refreshAssistantStatus();
-        LinearLayout panel=section(settingsContent,"Провайдеры моделей",3);
+        LinearLayout panel=section(settingsContent,lr("Провайдеры моделей","Model providers"),3);
         providerPicker=new Spinner(this);ArrayAdapter<String> providers=pickerAdapter(java.util.Arrays.asList("LiteRouter","rout.my","UnoRouter","DeepSeek"));providers.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);providerPicker.setAdapter(providers);providerPicker.setSelection(providerSelection.settings().ordinal());panel.addView(providerPicker);
         apiKeyInput=new EditText(this);apiKeyInput.setHint("Новый API-ключ");apiKeyInput.setInputType(129);apiKeyInput.setSaveEnabled(false);panel.addView(apiKeyInput);
         providerKeyState=label("",13,0xffa9b9cd);panel.addView(providerKeyState);
@@ -261,7 +261,7 @@ public final class MainActivity extends Activity {
             @Override public void onTextChanged(CharSequence s,int start,int before,int count){renderProviderKeyState();}
             @Override public void afterTextChanged(Editable s){}
         });
-        panel.addView(label("Здесь сохраняются ключи провайдеров. Модель и провайдер для разговора выбираются в чате.",13,0xffa9b9cd));
+        panel.addView(label(lr("Модель и провайдер для разговора выбираются в чате.","Choose the chat provider and model in the chat composer."),13,0xffa9b9cd));
         buildLiteRouterAccount(panel);
         otherProviderLimits=vertical();panel.addView(otherProviderLimits);
         otherProviderLimits.setVisibility(providerSelection.settings()==RouterProvider.LITEROUTER?View.GONE:View.VISIBLE);
@@ -648,10 +648,12 @@ public final class MainActivity extends Activity {
     private void renderProviderKeyState(){
         if(providerKeyState==null)return;
         providerKeyState.setText(ProviderKeyStatus.label(providerKeySaved,apiKeyInput!=null && apiKeyInput.length()>0));
-        apiKeyInput.setVisibility(!providerKeySaved||editingKey?View.VISIBLE:View.GONE);
-        changeKey.setVisibility(providerKeySaved?View.VISIBLE:View.GONE);
-        changeKey.setText(editingKey?"Отмена замены":"Заменить ключ");
-        if(saveKey!=null)saveKey.setVisibility(!providerKeySaved||editingKey?View.VISIBLE:View.GONE);
+        boolean named=ProviderKeyStatus.usesNamedKeys(providerSelection.settings());
+        providerKeyState.setVisibility(named?View.GONE:View.VISIBLE);
+        apiKeyInput.setVisibility(!named&&(!providerKeySaved||editingKey)?View.VISIBLE:View.GONE);
+        changeKey.setVisibility(!named&&providerKeySaved?View.VISIBLE:View.GONE);
+        changeKey.setText(editingKey?lr("Отмена замены","Cancel replacement"):lr("Заменить ключ","Replace key"));
+        if(saveKey!=null)saveKey.setVisibility(!named&&(!providerKeySaved||editingKey)?View.VISIBLE:View.GONE);
         if(providerSettingsSummary!=null)providerSettingsSummary.run();
     }
     private boolean chatProviderKeySaved(){return ProviderSecret.isSaved(this,providerSelection.chat());}
@@ -696,10 +698,13 @@ public final class MainActivity extends Activity {
         liteRouterAccountPanel=vertical();parent.addView(liteRouterAccountPanel);
         liteRouterAccountPanel.setVisibility(providerSelection.settings()==RouterProvider.LITEROUTER?View.VISIBLE:View.GONE);
         LinearLayout panel=liteRouterAccountPanel;
-        panel.addView(label(lr("LiteRouter · Аккаунт","LiteRouter · Account"),16,0xffdbeafe));
+        panel.addView(label(lr("LiteRouter · Подключение","LiteRouter · Connection"),16,0xffdbeafe));
+        TextView connectHint=label(lr("Войдите в официальный кабинет, создайте API-ключ и вставьте его сюда.","Sign in to the official dashboard, create an API key, then paste it here."),13,0xffa9b9cd);panel.addView(connectHint);
         TextView status=label(lr("Нет данных","No data"),13,0xffa9b9cd);panel.addView(status);
         panel.addView(label(lr("Активный ключ","Active key"),12,0xffa9b9cd));
         Spinner keys=new Spinner(this);panel.addView(keys);
+        Button add=action(lr("Подключить LiteRouter","Connect LiteRouter"));panel.addView(add);
+        stylePrimaryButton(add);
         final boolean[] filling={false};
         final org.json.JSONObject[] lastSnapshot={null};
         TextView summary=label("",15,0xffdbeafe);panel.addView(summary);
@@ -713,8 +718,10 @@ public final class MainActivity extends Activity {
         Runnable fill=()->{
             ArrayList<String> slots=LiteRouterKeys.list(this);
             ArrayList<String> names=new ArrayList<>();
-            for(int i=0;i<slots.size();i++)names.add(LiteRouterKeys.displayName(LiteRouterKeys.name(this,slots.get(i)),slots.get(i),i));
+            for(int i=0;i<slots.size();i++)names.add(LiteRouterKeys.displayName(LiteRouterKeys.name(this,slots.get(i)),slots.get(i),i,"en".equals(java.util.Locale.getDefault().getLanguage())));
             if(names.isEmpty())names.add(lr("Нет сохранённых ключей","No saved keys"));
+            connectHint.setVisibility(slots.isEmpty()?View.VISIBLE:View.GONE);
+            add.setText(slots.isEmpty()?lr("Подключить LiteRouter","Connect LiteRouter"):lr("Добавить ключ","Add key"));
             filling[0]=true;
             keys.setAdapter(pickerAdapter(names));
             keys.setSelection(Math.max(0,slots.indexOf(LiteRouterKeys.selected(this))));
@@ -749,7 +756,7 @@ public final class MainActivity extends Activity {
                     if(captured!=null)lastSnapshot[0]=captured;
                     render.run();
                     status.setText(captured==null?(lastSnapshot[0]==null?lr("Не удалось получить данные","Unable to fetch data"):lr("Данные устарели","Data is stale")):
-                        captured.optBoolean("stale",false)?lr("Данные устарели","Data is stale"):lr("Подключено","Connected"));
+                        (captured.optBoolean("stale",false)||!captured.optString("balance_error","").isEmpty())?lr("Данные устарели","Data is stale"):lr("Подключено","Connected"));
                 });
             }).start();
         };
@@ -767,19 +774,29 @@ public final class MainActivity extends Activity {
             }
             @Override public void onNothingSelected(AdapterView<?> p){}
         });
-        Button rename=action(lr("Переименовать ключ","Rename key"));management.addView(rename);
+        Button rename=action(lr("Изменить ключ","Edit key"));management.addView(rename);
         rename.setOnClickListener(v->{
             ArrayList<String> slots=LiteRouterKeys.list(this);
             int position=keys.getSelectedItemPosition();
             if(position<0||position>=slots.size()){Toast.makeText(this,lr("Нет сохранённых ключей","No saved keys"),Toast.LENGTH_SHORT).show();return;}
             String slot=slots.get(position);
+            LinearLayout form=vertical();
             EditText input=new EditText(this);input.setSingleLine(true);input.setHint(lr("Название ключа","Key name"));
-            input.setText(LiteRouterKeys.name(this,slot));input.setSelection(input.length());
-            new android.app.AlertDialog.Builder(this).setTitle(lr("Название ключа LiteRouter","LiteRouter key name")).setView(input)
-                .setNegativeButton(lr("Отмена","Cancel"),null).setPositiveButton(lr("Сохранить","Save"),(d,w)->{
-                    if(LiteRouterKeys.rename(this,slot,input.getText().toString()))fill.run();
-                    else Toast.makeText(this,lr("Некорректное название ключа","Invalid key name"),Toast.LENGTH_LONG).show();
-                }).show();
+            input.setText(LiteRouterKeys.name(this,slot));input.setSelection(input.length());form.addView(input);
+            EditText replacement=new EditText(this);replacement.setSingleLine(true);replacement.setInputType(129);replacement.setSaveEnabled(false);
+            replacement.setHint(lr("Новый API-ключ (необязательно)","New API key (optional)"));form.addView(replacement);
+            android.app.AlertDialog dialog=new android.app.AlertDialog.Builder(this).setTitle(lr("Изменить ключ LiteRouter","Edit LiteRouter key")).setView(form)
+                .setNegativeButton(lr("Отмена","Cancel"),null).setPositiveButton(lr("Сохранить","Save"),null).create();
+            dialog.setOnDismissListener(d->replacement.setText(""));
+            dialog.setOnShowListener(d->dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener(vv->{
+                String name=LiteRouterKeys.normalizeName(input.getText().toString());
+                if(name==null){input.setError(lr("Некорректное название ключа","Invalid key name"));return;}
+                try{
+                    if(!LiteRouterKeys.update(this,slot,name,replacement.getText().toString().trim()))throw new IllegalStateException();
+                    fill.run();providerKeySaved=LiteRouterKeys.saved(this);renderProviderKeyState();invalidateChatCatalog();lastSnapshot[0]=null;fetch.run();dialog.dismiss();
+                }catch(Exception error){Toast.makeText(this,lr("Не удалось сохранить ключ","Unable to save key"),Toast.LENGTH_LONG).show();}
+            }));
+            dialog.show();
         });
         Button remove=action(lr("Удалить ключ","Remove key"));management.addView(remove);
         remove.setOnClickListener(v->{
@@ -800,23 +817,27 @@ public final class MainActivity extends Activity {
                     }catch(Exception error){Toast.makeText(this,lr("Не удалось удалить ключ","Unable to remove key"),Toast.LENGTH_LONG).show();}
                 }).show();
         });
-        Button add=action(lr("Добавить ключ","Add key"));management.addView(add);
         add.setOnClickListener(v->{
             LinearLayout form=vertical();
+            form.addView(label(lr("Войдите в браузере и скопируйте API-ключ из официального кабинета.","Sign in in your browser and copy an API key from the official dashboard."),13,0xffa9b9cd));
+            Button login=action(lr("Войти в кабинет ключей","Sign in to key dashboard"));form.addView(login);
+            login.setOnClickListener(w->{try{startActivity(new android.content.Intent(android.content.Intent.ACTION_VIEW,android.net.Uri.parse("https://literouter.com/api_dashboard_api_keys.php")));}catch(Exception error){Toast.makeText(this,lr("Браузер недоступен","Browser unavailable"),Toast.LENGTH_SHORT).show();}});
             EditText nameInput=new EditText(this);nameInput.setSingleLine(true);nameInput.setHint(lr("Название (например, Работа)","Name (e.g. Work)"));form.addView(nameInput);
             EditText keyInput=new EditText(this);keyInput.setSingleLine(true);keyInput.setInputType(129);keyInput.setSaveEnabled(false);keyInput.setHint("API-ключ");form.addView(keyInput);
-            new android.app.AlertDialog.Builder(this).setTitle(lr("Новый ключ LiteRouter","New LiteRouter key")).setView(form)
-                .setNegativeButton(lr("Отмена","Cancel"),null).setPositiveButton(lr("Сохранить","Save"),(d,w)->{
-                    String name=LiteRouterKeys.normalizeName(nameInput.getText().toString());
-                    String value=keyInput.getText().toString().trim();
-                    if(name==null||name.isEmpty()){Toast.makeText(this,lr("Укажите название ключа","Enter a key name"),Toast.LENGTH_LONG).show();return;}
-                    if(value.isEmpty()){Toast.makeText(this,lr("Введите API-ключ","Enter API key"),Toast.LENGTH_LONG).show();return;}
-                    try{
-                        LiteRouterKeys.add(this,name,value);
-                        fill.run();providerKeySaved=true;renderProviderKeyState();invalidateChatCatalog();lastSnapshot[0]=null;fetch.run();
-                    }catch(Exception error){Toast.makeText(this,lr("Не удалось сохранить ключ","Unable to save key"),Toast.LENGTH_LONG).show();}
-                    keyInput.setText("");
-                }).show();
+            android.app.AlertDialog dialog=new android.app.AlertDialog.Builder(this).setTitle(lr("Новый ключ LiteRouter","New LiteRouter key")).setView(form)
+                .setNegativeButton(lr("Отмена","Cancel"),null).setPositiveButton(lr("Сохранить","Save"),null).create();
+            dialog.setOnDismissListener(d->keyInput.setText(""));
+            dialog.setOnShowListener(d->dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener(vv->{
+                String name=LiteRouterKeys.normalizeName(nameInput.getText().toString());
+                String value=keyInput.getText().toString().trim();
+                if(name==null||name.isEmpty()){nameInput.setError(lr("Укажите название ключа","Enter a key name"));return;}
+                if(value.isEmpty()){keyInput.setError(lr("Введите API-ключ","Enter API key"));return;}
+                try{
+                    LiteRouterKeys.add(this,name,value);
+                    fill.run();providerKeySaved=true;renderProviderKeyState();invalidateChatCatalog();lastSnapshot[0]=null;fetch.run();dialog.dismiss();
+                }catch(Exception error){Toast.makeText(this,lr("Не удалось сохранить ключ","Unable to save key"),Toast.LENGTH_LONG).show();}
+            }));
+            dialog.show();
         });
         styleSection(management);foldSection(management,false);
         styleSection(panel);

@@ -185,3 +185,5 @@ EN: local layer-based character near the composer, separate from the lotus brand
 
 
 The idle avatar enters a local resting pose after 45 seconds with no active task and wakes on interaction or real task activity; this is not a Core sleep state. Hidden/disabled and reduced-motion views suspend motion. The compact composer shrinks the character on narrow Android layouts or while the keyboard is visible. Desktop queue state comes from existing task events. Android historical pacing may indicate waiting but is not proof of a provider quota limit. Current per-task live event streams do not expose every provider retry/backoff (desktop records these only in model-trace.jsonl). The character does not guess whether a wait is due to a quota or network.
+
+Context inspector and local companion release evidence (22 December 2026): [UI 0.0.0476 CI](https://github.com/rkfsociety/EvoHime/actions/runs/51194233471) and [Android 0.0.160 CI](https://github.com/rkfsociety/EvoHime/actions/runs/51191853531) passed. This does not substitute for visual acceptance or animation load measurements on real devices.

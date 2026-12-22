@@ -15,6 +15,13 @@ public class LiteRouterKeysTest {
         assertEquals("Ключ 2",LiteRouterKeys.displayName("","lr_2",1));
         assertEquals("Основной ключ",LiteRouterKeys.displayName(null,"key",0));
     }
+    @Test public void namedConnectionUsesOneEditorAndLocalizedFallbacks(){
+        assertEquals("Primary key",LiteRouterKeys.displayName(null,"key",0,true));
+        assertEquals("Key 2",LiteRouterKeys.displayName("","lr_2",1,true));
+        assertEquals("Работа",LiteRouterKeys.displayName("Работа","lr_2",1,true));
+        for(RouterProvider provider:RouterProvider.values())
+            assertEquals(provider==RouterProvider.LITEROUTER,ProviderKeyStatus.usesNamedKeys(provider));
+    }
     @Test public void slotsOnlyAcceptSafeIdentifiers(){
         assertTrue(LiteRouterKeys.validSlot("lr_123"));
         assertTrue(LiteRouterKeys.validSlot("key"));

@@ -13143,3 +13143,22 @@ body {
 .eva-companion__bubble { max-width:min(210px,70vw); white-space:normal; overflow-wrap:anywhere; }
 .composer__prompt-row textarea { min-width:0; }
 @media(max-width:480px){.eva-companion{width:min(var(--eva-size,72px),18%);min-width:34px;margin-right:0}}
+
+/* Provider settings: disclosures retain advanced controls without crowding the default view. */
+.provider-form__disclosure {
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--border, rgba(160, 185, 210, .18));
+  border-radius: 12px;
+}
+.provider-form__disclosure > summary {
+  cursor: pointer;
+  font-weight: 600;
+  padding-block: 4px;
+}
+.provider-form__disclosure[open] > summary { margin-bottom: 10px; }
+.provider-form__key-editor { display: grid; gap: 10px; min-width: 0; }
+.provider-form__key-editor label, .provider-form__disclosure label { min-width: 0; }
+.provider-form__key-editor input, .provider-form__disclosure input { max-width: 100%; }
+.provider-form__actions { flex-wrap: wrap; }
+.provider-form__disclosure summary:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }

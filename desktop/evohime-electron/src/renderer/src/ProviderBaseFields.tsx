@@ -15,6 +15,7 @@ export interface ProviderBaseFieldsProps<T extends string = string> {
   readonly onApiKeyChange: (value: string) => void
   readonly displayBaseUrl: string
   readonly onBaseUrlChange: (value: string) => void
+  readonly hideCredential?: boolean
   readonly configured: boolean
   readonly busy: boolean
 }
@@ -31,6 +32,7 @@ export function ProviderBaseFields<T extends string>({
   onApiKeyChange,
   displayBaseUrl,
   onBaseUrlChange,
+  hideCredential = false,
   configured,
   busy
 }: ProviderBaseFieldsProps<T>): React.JSX.Element {
@@ -52,7 +54,7 @@ export function ProviderBaseFields<T extends string>({
         </select>
       </label>
 
-      {schema.requiresApiKey ? (
+      {schema.requiresApiKey && !hideCredential ? (
         <label className="provider-form__key" htmlFor="provider-key">
           {translate('Ключ API')}
           <input
@@ -68,7 +70,8 @@ export function ProviderBaseFields<T extends string>({
         </label>
       ) : null}
 
-      <label htmlFor="provider-url">
+      {schema.requiresBaseUrl ? (
+        <label htmlFor="provider-url">
         {translate('Адрес API')}
         <input
           id="provider-url"
@@ -80,6 +83,23 @@ export function ProviderBaseFields<T extends string>({
           disabled={busy || !schema.editableBaseUrl}
         />
       </label>
+      ) : (
+        <details className="provider-form__disclosure">
+          <summary>{translate('Дополнительно: адрес API')}</summary>
+          <label htmlFor="provider-url">
+        {translate('Адрес API')}
+        <input
+          id="provider-url"
+          value={displayBaseUrl}
+          autoComplete="off"
+          spellCheck={false}
+          onChange={(event) => onBaseUrlChange(event.target.value)}
+          placeholder={translate('по умолчанию провайдера')}
+          disabled={busy || !schema.editableBaseUrl}
+        />
+      </label>
+        </details>
+      )}
     </div>
   )
 }

@@ -2,6 +2,20 @@
   "updated": "2026-12-22",
   "items": [
     {
+      "id": "literouter-connection-ui-2026-12-22",
+      "kind": "analysis",
+      "status": "partial",
+      "title": {
+        "ru": "Подключение и настройки LiteRouter",
+        "en": "LiteRouter connection and settings"
+      },
+      "summary": {
+        "ru": "Единый именованный ключ, официальный вход в браузере, read-only проверка и свёрнутые технические поля. Live приёмка после изменения не проведена.",
+        "en": "One named-key flow, official browser sign-in, read-only verification and collapsed advanced fields. Live acceptance after the change remains open."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/providers/literouter-account-audit.md"
+    },
+    {
       "id": "eva-live-companion-2026-12-22",
       "kind": "analysis",
       "status": "partial",
@@ -10,8 +24,8 @@
         "en": "Live Eva companion"
       },
       "summary": {
-        "ru": "Локальный векторный персонаж рядом с композером, состояния текущей задачи, покой и настройки на ПК и Android. Живая визуальная приёмка и отдельная телеметрия ожидания провайдера остаются открытыми.",
-        "en": "Local vector character beside the composer, current-task states, rest and settings on desktop and Android. Live visual acceptance and separate provider-wait telemetry remain open."
+        "ru": "Локальный векторный персонаж рядом с композером, состояния текущей задачи, покой и настройки на ПК и Android. Живая визуальная приёмка и отдельная телеметрия ожидания провайдера остаются открытыми. Core 874, UI 476 и Android 160 опубликованы после зелёных релевантных CI.",
+        "en": "Local vector character beside the composer, current-task states, rest and settings on desktop and Android. Live visual acceptance and separate provider-wait telemetry remain open. Core 874, UI 476 and Android 160 published after relevant CI passed."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/ui-design.md"
     },
@@ -24,8 +38,8 @@
         "en": "Android Hive autonomous cycles"
       },
       "summary": {
-        "ru": "Durable пауза, прекращение неподтверждённой публикации, запуск без открытого интерфейса и карточки реальных состояний. Android ограничивает длительность работы; проверка 8/24 ч остаётся открытой.",
-        "en": "Durable pause, quarantine of uncertain publication, UI-independent startup and real state cards. Android limits background execution; 8/24-hour acceptance remains open."
+        "ru": "Durable пауза, прекращение неподтверждённой публикации, запуск без открытого интерфейса и карточки реальных состояний. Android ограничивает длительность работы; проверка 8/24 ч остаётся открытой. Core 874, UI 476 и Android 160 опубликованы после зелёных релевантных CI.",
+        "en": "Durable pause, quarantine of uncertain publication, UI-independent startup and real state cards. Android limits background execution; 8/24-hour acceptance remains open. Core 874, UI 476 and Android 160 published after relevant CI passed."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/android-hive-background-audit-2026-12-22.md"
     },
@@ -38,8 +52,8 @@
         "en": "Context inspector v2"
       },
       "summary": {
-        "ru": "Текущий ввод привязан к чату, запуску, модели и запросу. Доли Core обозначены оценками; новый чат не наследует чужую историю. Treemap, динамика, таблицы и экспорт на ПК и Android; живые проверки ожидаются.",
-        "en": "Current input is scoped to chat, run, model and request. Category weights are Core estimates; new chats do not inherit other history. Treemap, history, tables and export on desktop and Android; device acceptance pending."
+        "ru": "Текущий ввод привязан к чату, запуску, модели и запросу. Доли Core обозначены оценками; новый чат не наследует чужую историю. Treemap, динамика, таблицы и экспорт на ПК и Android; живые проверки ожидаются. Core 874, UI 476 и Android 160 опубликованы после зелёных релевантных CI.",
+        "en": "Current input is scoped to chat, run, model and request. Category weights are Core estimates; new chats do not inherit other history. Treemap, history, tables and export on desktop and Android; device acceptance pending. Core 874, UI 476 and Android 160 published after relevant CI passed."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/ui-design.md"
     },

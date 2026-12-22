@@ -120,7 +120,7 @@ function windowRow(label: string, raw: unknown, key: string): React.JSX.Element 
 }
 
 /** Displays the Core's read-only account projection. Key management stays in settings. */
-export function LiteRouterAccount({ connection, events }: { connection: ConnectionState; events: readonly CoreEvent[] }): React.JSX.Element {
+export function LiteRouterAccount({ connection, events, revision = 0, showKey = true }: { connection: ConnectionState; events: readonly CoreEvent[]; revision?: number; showKey?: boolean }): React.JSX.Element {
   const api = useShellApi()
   const { summary } = useProviderState()
   const namedKeys: readonly LiteRouterKeySummary[] = summary?.liteRouterKeys ?? EMPTY_KEYS
@@ -133,26 +133,36 @@ export function LiteRouterAccount({ connection, events }: { connection: Connecti
   const [data, setData] = useState<RecordValue>({})
   const [loading, setLoading] = useState(false)
   const previousKey = useRef<string | null>(null)
+  const previousAccountEvent = useRef<CoreEvent | undefined>(undefined)
+  const previousRevision = useRef(revision)
   const accountEvent = events.find((item) => item.eventType === 'literouter.account')
 
   useEffect(() => {
-    if (previousKey.current && previousKey.current !== keyId) setData({})
-    previousKey.current = keyId
-  }, [keyId])
+    if ((previousKey.current && previousKey.current !== keyId) || previousRevision.current !== revision || (previousKey.current === null && revision > 0)) {
+      setData({})
+      previousAccountEvent.current = accountEvent
+    }
+    if (keyId) previousKey.current = keyId
+    previousRevision.current = revision
+  }, [keyId, revision, accountEvent])
 
   useEffect(() => {
-    if (!accountEvent) return
+    if (!accountEvent || previousAccountEvent.current === accountEvent) return
+    previousAccountEvent.current = accountEvent
     try {
       const parsed = record(JSON.parse(accountEvent.payload))
+      // A late snapshot for another selected key lists a different collection of named routes.
+      if (Array.isArray(parsed['keys']) && selectedKey && namedKeys.some((key) =>
+        !key.selected && !(parsed['keys'] as unknown[]).includes(`literouter-key-${key.id}`))) return
       setData(parsed['snapshot'] !== undefined || parsed['error'] !== undefined ? parsed : { snapshot: parsed })
     } catch {
       setData({ error: 'invalid_response' })
     }
     setLoading(false)
-  }, [accountEvent])
+  }, [accountEvent, namedKeys, selectedKey])
 
   useEffect(() => {
-    if (!api || connection !== 'connected' || !summaryReady) return
+    if (!api || connection !== 'connected' || !summaryReady || !keyId) return
     setLoading(true)
     void api.invoke('core.listModelCatalog', {
       mode: 'literouter_account',
@@ -166,7 +176,7 @@ export function LiteRouterAccount({ connection, events }: { connection: Connecti
       setLoading(false)
       setData((old) => ({ ...old, error: 'account_unavailable' }))
     })
-  }, [api, connection, routeId, keyId, refreshTick, summaryReady])
+  }, [api, connection, routeId, keyId, refreshTick, revision, summaryReady])
 
   const snapshot = record(data['snapshot'])
   const balance = record(snapshot['balance'])
@@ -174,7 +184,7 @@ export function LiteRouterAccount({ connection, events }: { connection: Connecti
   const failed = typeof data['error'] === 'string' || typeof snapshot['balance_error'] === 'string'
   const stale = snapshot['stale'] === true || failed || connection !== 'connected'
   const status = connection !== 'connected' ? 'Нет подключения' : hasBalance && stale ? 'Данные устарели'
-    : loading && !hasBalance ? 'Загрузка…' : hasBalance ? 'Подключено'
+    : loading ? 'Загрузка…' : hasBalance ? 'Подключено'
     : failed ? 'Не удалось получить данные' : 'Нет данных'
   const free = record(balance['free'])
   const daily = record(balance['daily'])
@@ -195,7 +205,7 @@ export function LiteRouterAccount({ connection, events }: { connection: Connecti
         <button type="button" disabled={loading || connection !== 'connected'} onClick={() => setRefreshTick((value) => value + 1)}>{translate('Обновить')}</button>
       </div>
       <dl className="provider-form__account-summary">
-        <div><dt>{translate('Активный ключ')}</dt><dd>{keyName}</dd></div>
+        {showKey ? <div><dt>{translate('Активный ключ')}</dt><dd>{keyName}</dd></div> : null}
         <div><dt>{translate('Тариф')}</dt><dd>{text(balance['plan'])}</dd></div>
         <div><dt>{translate('Доступные кредиты')}</dt><dd>{number(balance['spendable'])}</dd></div>
       </dl>

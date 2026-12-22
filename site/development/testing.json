@@ -2,6 +2,42 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "core-ui-context-hive-companion-ci-2026-12-22",
+      "date": "2026-12-22",
+      "platform": "Windows / Android",
+      "version": "Core 0.0.000874 / UI 0.0.0476 / Android 0.0.160",
+      "model": null,
+      "provider": null,
+      "component": "core",
+      "phase": "after",
+      "series": null,
+      "outcome": "success",
+      "metrics": {},
+      "source": "docs/android-hive-background-audit-2026-12-22.md",
+      "note": {
+        "ru": "Core, Android и UI CI успешно завершены; каталог и совместимый манифест опубликованы. Это CI-проверка, не живой 8/24-часовой прогон или визуальная проверка устройств.",
+        "en": "Core, Android and UI CI passed; packages and compatible manifest published. This is CI validation, not live 8/24-hour or device visual acceptance."
+      }
+    },
+    {
+      "id": "literouter-connection-ui-source-2026-12-22",
+      "date": "2026-12-22",
+      "platform": null,
+      "version": null,
+      "model": null,
+      "provider": "LiteRouter",
+      "component": "ui",
+      "phase": "after",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {},
+      "source": "docs/providers/literouter-account-audit.md",
+      "note": {
+        "ru": "Проверка исходников: официальный кабинет и явный импорт защищённого ключа, без OAuth/cookies и генерации. Автоматические и live проверки новой версии ещё не подтверждены.",
+        "en": "Source audit: official dashboard and explicit protected key import, no OAuth/cookies or generation. CI and live checks of the new version remain unverified."
+      }
+    },
+    {
       "id": "windows-installer-75-ci-and-published-artifact-2026-12-22",
       "date": "2026-12-22",
       "platform": "Windows",
