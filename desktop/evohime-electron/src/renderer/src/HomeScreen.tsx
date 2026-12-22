@@ -35,6 +35,7 @@ export interface HomeScreenProps {
   readonly identityName: string | null
   readonly onOpenChat: (chatId: string) => void
   readonly onPickSuggestion: (prompt: string) => void
+  readonly suggestionsPlacement?: 'inside' | 'after-composer'
   /** Reloaded when the chat list changes elsewhere. */
   readonly revision: number
 }
@@ -46,6 +47,7 @@ export function HomeScreen({
   onOpenApprovals,
   onOpenChat,
   onPickSuggestion,
+  suggestionsPlacement = 'inside',
   revision
 }: HomeScreenProps): React.JSX.Element {
   const t = useT()
@@ -105,27 +107,35 @@ export function HomeScreen({
           </section>
         ) : null}
 
-        {workspace !== null ? (
-          <section className="home__section" aria-label={t('С чего начать')}>
-            <h3>{t('С чего начать')}</h3>
-            <ul className="home__suggestions">
-              {SUGGESTIONS.map((suggestion) => (
-                <li key={suggestion.ru}>
-                  <button type="button" onClick={() => onPickSuggestion(locale === 'en' ? suggestion.en : suggestion.ru)}>
-                    <span className="home__suggestion-icon" aria-hidden="true">
-                      <UiIcon name={suggestion.icon} size={16} />
-                    </span>
-                    <span className="home__suggestion-text">
-                      {translate(locale === 'en' ? suggestion.en : suggestion.ru)}
-                    </span>
-                  </button>
-                </li>
-              ))}
-            </ul>
-          </section>
+        {workspace !== null && suggestionsPlacement === 'inside' ? (
+          <HomeSuggestions onPickSuggestion={onPickSuggestion} />
         ) : null}
       </div>
     </div>
+  )
+}
+
+export function HomeSuggestions({ onPickSuggestion }: { readonly onPickSuggestion: (prompt: string) => void }): React.JSX.Element {
+  const t = useT()
+  const locale = useAppLocale()
+  return (
+    <section className="home__section home__section--suggestions" aria-label={t('С чего начать')}>
+      <h3>{t('С чего начать')}</h3>
+      <ul className="home__suggestions">
+        {SUGGESTIONS.map((suggestion) => (
+          <li key={suggestion.ru}>
+            <button type="button" onClick={() => onPickSuggestion(locale === 'en' ? suggestion.en : suggestion.ru)}>
+              <span className="home__suggestion-icon" aria-hidden="true">
+                <UiIcon name={suggestion.icon} size={16} />
+              </span>
+              <span className="home__suggestion-text">
+                {translate(locale === 'en' ? suggestion.en : suggestion.ru)}
+              </span>
+            </button>
+          </li>
+        ))}
+      </ul>
+    </section>
   )
 }
 

@@ -27,6 +27,18 @@ describe('responsive shell layout contract', () => {
     expect(taskTimeline).not.toContain('composer__control-group--project')
   })
 
+  it('keeps the compact composer hierarchy and places empty-chat suggestions below it', () => {
+    expect(taskTimeline).toContain('suggestionsPlacement="after-composer"')
+    expect(taskTimeline).toContain('className="composer__tools"')
+    expect(taskTimeline).toContain('className="composer__tool composer__tool--send"')
+    expect(taskTimeline).toContain('className="composer__settings-left"')
+    expect(taskTimeline).toContain('className="composer__footer-end"')
+    expect(taskTimeline).not.toContain('className="composer__control-label"')
+    expect(stylesheet).toContain('.chat--empty .home__section--suggestions')
+    expect(stylesheet).toContain('@media (max-width: 760px)')
+    expect(stylesheet).toContain('@media (max-width: 460px)')
+  })
+
   it('provides functional new-chat and settings keyboard shortcuts', () => {
     expect(appSource).toContain("event.key.toLowerCase() === 'k'")
     expect(appSource).toContain("event.code === 'Comma'")

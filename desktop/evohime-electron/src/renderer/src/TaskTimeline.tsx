@@ -6,7 +6,7 @@ import { HIVE_SYSTEM_CHAT_ID, type ChatIsolationMode, type ChatMessage, type Cha
 import { useShellApi } from './shell-api'
 import { ModelPicker } from './ModelPicker'
 import { ThinkingEffortPicker } from './ThinkingEffortPicker'
-import { HomeScreen } from './HomeScreen'
+import { HomeScreen, HomeSuggestions } from './HomeScreen'
 import { ActivityLine } from './ActivityLine'
 import { AgentExecutionDetails } from './AgentExecutionDetails'
 import { buildTranscript } from './transcript'
@@ -1214,6 +1214,7 @@ export function TaskTimeline({
               identityName={identityName}
               onOpenChat={onChatOpened}
               onPickSuggestion={setPrompt}
+              suggestionsPlacement="after-composer"
               revision={chatRevision}
             />
           </>
@@ -1313,33 +1314,6 @@ export function TaskTimeline({
                 disabled={!connected || busy}
                 rows={1}
               />
-              {running ? (
-                <button
-                  type="button"
-                  className="composer__stop"
-                  aria-label={translate("Остановить задачу")}
-                  title={translate("Остановить задачу")}
-                  disabled={stopRequested || !connected}
-                  onClick={() => void stop()}
-                >
-                  <UiIcon name="stop" size={15} />
-                  <span>{stopRequested ? translate("Остановка задачи") : translate("Остановить")}</span>
-                </button>
-              ) : null}
-              <span
-                className="composer__send-wrap"
-                title={`Enter ${translate("— отправить ·")} Shift + Enter ${translate("— новая строка ·")} Ctrl + V ${translate("— вставить файлы")}`}
-              >
-                <button
-                  type="button"
-                  className="composer__send"
-                  aria-label={translate("Запустить задачу")}
-                  onClick={() => { if (canStart) void start() }}
-                  disabled={!canStart}
-                >
-                  <ComposerIcon name="send" />
-                </button>
-              </span>
             </div>
           </div>
           <div className="composer__tools" aria-label={translate("Инструменты")}>
@@ -1375,6 +1349,35 @@ export function TaskTimeline({
               <ComposerIcon name="globe" />
               <span>{translate("Веб-поиск")}</span>
             </button>
+            {running ? (
+              <button
+                type="button"
+                className="composer__tool composer__tool--send composer__tool--stop"
+                aria-label={translate("Остановить задачу")}
+                title={translate("Остановить задачу")}
+                disabled={stopRequested || !connected}
+                onClick={() => void stop()}
+              >
+                <UiIcon name="stop" size={15} />
+                <span>{stopRequested ? translate("Остановка задачи") : translate("Остановить")}</span>
+              </button>
+            ) : (
+              <span
+                className="composer__send-wrap"
+                title={`Enter ${translate("— отправить ·")} Shift + Enter ${translate("— новая строка ·")} Ctrl + V ${translate("— вставить файлы")}`}
+              >
+                <button
+                  type="button"
+                  className="composer__tool composer__tool--send"
+                  aria-label={translate("Запустить задачу")}
+                  onClick={() => { if (canStart) void start() }}
+                  disabled={!canStart}
+                >
+                  <ComposerIcon name="send" />
+                  <span>{translate("Отправить")}</span>
+                </button>
+              </span>
+            )}
           </div>
 
           {attachments.length > 0 ? (
@@ -1400,9 +1403,9 @@ export function TaskTimeline({
 
 
           <div className="composer__footer">
-            <div className="composer__footer-start" aria-label={translate("Настройки задачи")}>
-              <div className="composer__control-group">
-                <span className="composer__control-label">{translate("Провайдер")}</span>
+            <div className="composer__footer-start composer__settings-left" aria-label={translate("Маршрут модели")}>
+              <div className="composer__control-group" title={translate("Провайдер")}>
+                <span className="composer__control-icon" aria-hidden="true"><ComposerIcon name="box" /></span>
                 <ChatProviderPicker
                   perChat
                   connection={connection}
@@ -1412,8 +1415,8 @@ export function TaskTimeline({
                   disabled={busy}
                 />
               </div>
-              <div className="composer__control-group composer__control-group--model">
-                <span className="composer__control-label">{translate("Модель")}</span>
+              <div className="composer__control-group composer__control-group--model" title={translate("Модель")}>
+                <span className="composer__control-icon" aria-hidden="true"><ComposerIcon name="sparkles" /></span>
                 <ModelPicker
                   connection={connection}
                   events={events}
@@ -1424,12 +1427,14 @@ export function TaskTimeline({
                   use="agent"
                 />
               </div>
-              <div className="composer__control-group">
-                <span className="composer__control-label">{translate("Рассуждения")}</span>
+              <div className="composer__control-group" title={translate("Рассуждения")}>
+                <span className="composer__control-icon" aria-hidden="true"><ComposerIcon name="sparkles" /></span>
                 <ThinkingEffortPicker value={chatThinkingLevel} disabled={busy || !connected} onChange={handleChatThinkingChange} />
               </div>
-              <div className="composer__control-group composer__control-group--security">
-                <span className="composer__control-label">{translate("Доступ")}</span>
+            </div>
+            <div className="composer__footer-end" aria-label={translate("Безопасность задачи")}>
+              <div className="composer__control-group composer__control-group--security" title={translate("Доступ")}>
+                <span className="composer__control-icon" aria-hidden="true"><ComposerIcon name="lock" /></span>
                 <PermissionModePicker
                   connection={connection}
                   workspace={workspace}
@@ -1438,8 +1443,8 @@ export function TaskTimeline({
                 />
               </div>
               {workspace !== null && chatId !== HIVE_SYSTEM_CHAT_ID ? (
-                <div className="composer__control-group composer__control-group--security">
-                  <span className="composer__control-label">{translate("Изоляция")}</span>
+                <div className="composer__control-group composer__control-group--security" title={translate("Изоляция")}>
+                  <span className="composer__control-icon" aria-hidden="true"><ComposerIcon name="git-branch" /></span>
                   <IsolationModePicker
                     value={chatIsolationMode}
                     disabled={busy || !connected}
@@ -1447,12 +1452,14 @@ export function TaskTimeline({
                   />
                 </div>
               ) : null}
-              {!connected ? <p className="shell__reason">{translate("Core недоступен: запуск и управление задачей приостановлены.")}</p> : null}
+            </div>
+            {!connected ? <p className="shell__reason">{translate("Core недоступен: запуск и управление задачей приостановлены.")}</p> : null}
             </div>
           </div>
 
           {commandError ? <p role="alert" className="shell__reason">{translate(commandError)}</p> : null}
         </div>
+        {empty && workspace !== null ? <HomeSuggestions onPickSuggestion={setPrompt} /> : null}
         <div className={`composer__status composer__status--${running ? 'working' : connected ? 'idle' : 'offline'}`} role="status" aria-live="polite">
           <span className="composer__status-dot" aria-hidden="true" />
           <span>{translate(running ? 'Ева работает' : connected ? 'Ева ожидает' : 'Core недоступен')}</span>
