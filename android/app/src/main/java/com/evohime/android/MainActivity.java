@@ -115,7 +115,8 @@ public final class MainActivity extends Activity {
     private boolean editingKey;
     private final HashSet<String> routFreeModels=new HashSet<>();
     private TextView providerKeyState;
-    private LinearLayout liteRouterAccountPanel;
+    private LinearLayout liteRouterAccountPanel, otherProviderLimits;
+    private Runnable liteRouterReload;
     private final java.util.concurrent.atomic.AtomicInteger liteRouterAccountRequest=new java.util.concurrent.atomic.AtomicInteger();
     private LinearLayout providerSettingsBody;
     private Runnable providerSettingsSummary,assistantSettingsSummary,githubSettingsSummary;
@@ -251,9 +252,11 @@ public final class MainActivity extends Activity {
         });
         panel.addView(label("Здесь сохраняются ключи провайдеров. Модель и провайдер для разговора выбираются в чате.",13,0xffa9b9cd));
         buildLiteRouterAccount(panel);
+        otherProviderLimits=vertical();panel.addView(otherProviderLimits);
+        otherProviderLimits.setVisibility(providerSelection.settings()==RouterProvider.LITEROUTER?View.GONE:View.VISIBLE);
         TextView limitSummary=label("Лимиты появятся после запроса к модели.",13,0xffa9b9cd);
-        panel.addView(limitSummary);
-        Button refreshLimits=new Button(this);refreshLimits.setText("Обновить лимиты");panel.addView(refreshLimits);
+        otherProviderLimits.addView(limitSummary);
+        Button refreshLimits=action("Обновить лимиты");otherProviderLimits.addView(refreshLimits);
         refreshLimits.setOnClickListener(v->new Thread(()->{
             String raw=NativeBridge.backgroundRequest(getFilesDir().getAbsolutePath(),"provider_limits","{}");
             StringBuilder result=new StringBuilder();
@@ -283,6 +286,7 @@ public final class MainActivity extends Activity {
             RouterProvider edited=providerSelection.settings();
             ProviderSecret.save(this,edited,enteredKey);
             providerKeySaved=ProviderSecret.isSaved(this,edited);editingKey=false;apiKeyInput.setText("");renderProviderKeyState();
+            if(edited==RouterProvider.LITEROUTER&&liteRouterReload!=null)liteRouterReload.run();
             if(providerSelection.affectsChatCatalog(edited)){
                 invalidateChatCatalog();
                 if(chatProviderKeySaved()&&openMenu==ComposerMenu.MODEL)loadModelCatalog();
@@ -647,64 +651,99 @@ public final class MainActivity extends Activity {
         providerKeySaved=ProviderSecret.isSaved(this,next);editingKey=false;apiKeyInput.setText("");
         liteRouterAccountRequest.incrementAndGet();
         if(liteRouterAccountPanel!=null)liteRouterAccountPanel.setVisibility(next==RouterProvider.LITEROUTER?View.VISIBLE:View.GONE);
+        if(otherProviderLimits!=null)otherProviderLimits.setVisibility(next==RouterProvider.LITEROUTER?View.GONE:View.VISIBLE);
         renderProviderKeyState();
+        if(next==RouterProvider.LITEROUTER&&liteRouterReload!=null)liteRouterReload.run();
+    }
+
+    private String lr(String ru,String en){
+        return LiteRouterAccountPresentation.compactLabel("en".equals(java.util.Locale.getDefault().getLanguage()),ru,en);
+    }
+
+    private void renderLiteRouterQuotas(LinearLayout parent,org.json.JSONObject snapshot){
+        parent.removeAllViews();
+        boolean english="en".equals(java.util.Locale.getDefault().getLanguage());
+        String model=getPreferences(0).getString(RouterProvider.LITEROUTER.modelPref(),"");
+        for(LiteRouterAccountPresentation.Quota row:LiteRouterAccountPresentation.compactQuotas(snapshot,model,english)){
+            LinearLayout block=vertical();block.setPadding(dp(6),dp(7),dp(6),dp(7));parent.addView(block);
+            block.addView(label(row.label,14,0xffdbeafe));
+            block.addView(label(lr("Осталось","Remaining")+" · "+row.remaining+" / "+row.limit+
+                "   "+lr("Использовано","Used")+" · "+row.used,13,0xffdbeafe));
+            if(row.percent>=0){
+                android.widget.ProgressBar bar=new android.widget.ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);
+                bar.setMax(100);bar.setProgress(row.percent);
+                bar.setProgressTintList(android.content.res.ColorStateList.valueOf(0xff64c8ff));
+                bar.setProgressBackgroundTintList(android.content.res.ColorStateList.valueOf(0xff303d50));
+                bar.setContentDescription(row.label+" · "+row.percent+"%");
+                block.addView(bar,new LinearLayout.LayoutParams(-1,dp(8)));
+            }
+            block.addView(label(lr("Восстановление","Recovery")+" · "+row.reset,12,0xffa9b9cd));
+        }
     }
 
     private void buildLiteRouterAccount(LinearLayout parent){
         liteRouterAccountPanel=vertical();parent.addView(liteRouterAccountPanel);
         liteRouterAccountPanel.setVisibility(providerSelection.settings()==RouterProvider.LITEROUTER?View.VISIBLE:View.GONE);
         LinearLayout panel=liteRouterAccountPanel;
-        panel.addView(label("LiteRouter · Аккаунт",16,0xffa9b9cd));
+        panel.addView(label(lr("LiteRouter · Аккаунт","LiteRouter · Account"),16,0xffdbeafe));
+        TextView status=label(lr("Нет данных","No data"),13,0xffa9b9cd);panel.addView(status);
+        panel.addView(label(lr("Активный ключ","Active key"),12,0xffa9b9cd));
         Spinner keys=new Spinner(this);panel.addView(keys);
         final boolean[] filling={false};
-        final int[] selectedDays={30};
         final org.json.JSONObject[] lastSnapshot={null};
-        TextView summary=label("Сначала сохраните ключ LiteRouter.",14,0xffa9b9cd);summary.setTextIsSelectable(true);panel.addView(summary);
-        Spinner range=new Spinner(this);range.setAdapter(pickerAdapter(java.util.Arrays.asList("Статистика за 7 дней","Статистика за 30 дней")));range.setSelection(1);panel.addView(range);
+        TextView summary=label("",15,0xffdbeafe);panel.addView(summary);
+        LinearLayout quotas=vertical();panel.addView(quotas);
         Runnable render=()->{
             org.json.JSONObject snapshot=lastSnapshot[0];
-            if(snapshot!=null)summary.setText(LiteRouterAccountPresentation.format(snapshot,selectedDays[0]));
+            if(snapshot==null){summary.setText("");quotas.removeAllViews();return;}
+            summary.setText(LiteRouterAccountPresentation.compactSummary(snapshot,"en".equals(java.util.Locale.getDefault().getLanguage())));
+            renderLiteRouterQuotas(quotas,snapshot);
         };
         Runnable fill=()->{
             ArrayList<String> slots=LiteRouterKeys.list(this);
             ArrayList<String> names=new ArrayList<>();
             for(int i=0;i<slots.size();i++)names.add(LiteRouterKeys.displayName(LiteRouterKeys.name(this,slots.get(i)),slots.get(i),i));
-            if(names.isEmpty())names.add("Нет сохранённых ключей");
+            if(names.isEmpty())names.add(lr("Нет сохранённых ключей","No saved keys"));
             filling[0]=true;
             keys.setAdapter(pickerAdapter(names));
             keys.setSelection(Math.max(0,slots.indexOf(LiteRouterKeys.selected(this))));
             filling[0]=false;
         };
         fill.run();
+        LinearLayout actions=new LinearLayout(this);panel.addView(actions);
+        Button refresh=action(lr("Обновить","Refresh"));actions.addView(refresh,new LinearLayout.LayoutParams(0,-2,1f));
+        Button dashboard=action(lr("Личный кабинет","Account dashboard"));actions.addView(dashboard,new LinearLayout.LayoutParams(0,-2,1f));
+        dashboard.setOnClickListener(v->{try{startActivity(new android.content.Intent(android.content.Intent.ACTION_VIEW,android.net.Uri.parse("https://literouter.com/api_dashboard.php")));}catch(Exception error){Toast.makeText(this,lr("Браузер недоступен","Browser unavailable"),Toast.LENGTH_SHORT).show();}});
         Runnable fetch=()->{
-            if(!LiteRouterKeys.saved(this)){lastSnapshot[0]=null;summary.setText("Сначала сохраните ключ LiteRouter.");return;}
             final int request=liteRouterAccountRequest.incrementAndGet();
-            summary.setText("Загрузка…");
+            if(!LiteRouterKeys.saved(this)){lastSnapshot[0]=null;render.run();refresh.setEnabled(true);status.setText(lr("Сначала сохраните ключ LiteRouter.","Save a LiteRouter key first."));return;}
+            render.run();
+            status.setText(lr("Загрузка…","Loading…"));refresh.setEnabled(false);
             new Thread(()->{
-                String display; org.json.JSONObject snapshot=null;
+                org.json.JSONObject snapshot=null;
                 try{
                     String raw=NativeBridge.liteRouterAccount(LiteRouterKeys.load(this));
-                    if(raw==null||!raw.startsWith("OK\n")){
-                        String code=raw!=null&&raw.startsWith("ERR\n")?raw.substring(4):"account_unavailable";
-                        display="Не удалось получить данные аккаунта. Проверьте ключ и соединение. ("+code+")";
-                    }else{
+                    if(raw!=null&&raw.startsWith("OK\n")){
                         snapshot=new org.json.JSONObject(raw.substring(3));
-                        display=LiteRouterAccountPresentation.format(snapshot,selectedDays[0]);
+                        if(snapshot.optJSONObject("balance")==null)snapshot=null;
                     }
-                }catch(Exception error){display="Не удалось получить данные аккаунта. Проверьте ключ и соединение.";}
-                final String result=display; final org.json.JSONObject captured=snapshot;
+                    String code=snapshot==null&&raw!=null&&raw.startsWith("ERR\n")?raw.substring(4):snapshot==null?"":snapshot.optString("balance_error","");
+                    int http=code.matches("http_[1-5][0-9]{2}")?Integer.parseInt(code.substring(5)):0;
+                    DiagnosticLog.record(snapshot==null||snapshot.optBoolean("stale",false)?DiagnosticLog.Event.LITEROUTER_ACCOUNT_ERROR:DiagnosticLog.Event.LITEROUTER_ACCOUNT_OK,http);
+                }catch(Exception error){DiagnosticLog.recordException(error);DiagnosticLog.record(DiagnosticLog.Event.LITEROUTER_ACCOUNT_ERROR,0);}
+                final org.json.JSONObject captured=snapshot;
                 runOnUiThread(()->{
                     if(isFinishing()||isDestroyed()||request!=liteRouterAccountRequest.get())return;
-                    lastSnapshot[0]=captured;summary.setText(result);
+                    refresh.setEnabled(true);
+                    if(captured!=null)lastSnapshot[0]=captured;
+                    render.run();
+                    status.setText(captured==null?(lastSnapshot[0]==null?lr("Не удалось получить данные","Unable to fetch data"):lr("Данные устарели","Data is stale")):
+                        captured.optBoolean("stale",false)?lr("Данные устарели","Data is stale"):lr("Подключено","Connected"));
                 });
             }).start();
         };
-        Button refresh=new Button(this);refresh.setText("Обновить аккаунт");panel.addView(refresh);
         refresh.setOnClickListener(v->fetch.run());
-        range.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){
-            @Override public void onItemSelected(AdapterView<?> p,View v,int position,long id){selectedDays[0]=position==0?7:30;render.run();}
-            @Override public void onNothingSelected(AdapterView<?> p){}
-        });
+        LinearLayout management=section(panel,lr("Управление ключами","Manage keys"),3);
         keys.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){
             @Override public void onItemSelected(AdapterView<?> p,View v,int position,long id){
                 if(filling[0])return;
@@ -717,89 +756,61 @@ public final class MainActivity extends Activity {
             }
             @Override public void onNothingSelected(AdapterView<?> p){}
         });
-        Button rename=new Button(this);rename.setText("Переименовать ключ");panel.addView(rename);
+        Button rename=action(lr("Переименовать ключ","Rename key"));management.addView(rename);
         rename.setOnClickListener(v->{
             ArrayList<String> slots=LiteRouterKeys.list(this);
             int position=keys.getSelectedItemPosition();
-            if(position<0||position>=slots.size()){Toast.makeText(this,"Нет сохранённых ключей",Toast.LENGTH_SHORT).show();return;}
+            if(position<0||position>=slots.size()){Toast.makeText(this,lr("Нет сохранённых ключей","No saved keys"),Toast.LENGTH_SHORT).show();return;}
             String slot=slots.get(position);
-            EditText input=new EditText(this);input.setSingleLine(true);input.setHint("Название ключа");
+            EditText input=new EditText(this);input.setSingleLine(true);input.setHint(lr("Название ключа","Key name"));
             input.setText(LiteRouterKeys.name(this,slot));input.setSelection(input.length());
-            new android.app.AlertDialog.Builder(this).setTitle("Название ключа LiteRouter").setView(input)
-                .setNegativeButton("Отмена",null).setPositiveButton("Сохранить",(d,w)->{
+            new android.app.AlertDialog.Builder(this).setTitle(lr("Название ключа LiteRouter","LiteRouter key name")).setView(input)
+                .setNegativeButton(lr("Отмена","Cancel"),null).setPositiveButton(lr("Сохранить","Save"),(d,w)->{
                     if(LiteRouterKeys.rename(this,slot,input.getText().toString()))fill.run();
-                    else Toast.makeText(this,"Некорректное название ключа",Toast.LENGTH_LONG).show();
+                    else Toast.makeText(this,lr("Некорректное название ключа","Invalid key name"),Toast.LENGTH_LONG).show();
                 }).show();
         });
-        Button remove=new Button(this);remove.setText("Удалить ключ");panel.addView(remove);
+        Button remove=action(lr("Удалить ключ","Remove key"));management.addView(remove);
         remove.setOnClickListener(v->{
             ArrayList<String> slots=LiteRouterKeys.list(this);
             int position=keys.getSelectedItemPosition();
             if(position<0||position>=slots.size()){Toast.makeText(this,"Нет сохранённых ключей",Toast.LENGTH_SHORT).show();return;}
             String slot=slots.get(position);
-            new android.app.AlertDialog.Builder(this).setTitle("Удалить ключ из Android Keystore?")
-                .setNegativeButton("Отмена",null).setPositiveButton("Удалить",(d,w)->{
+            new android.app.AlertDialog.Builder(this).setTitle(lr("Удалить ключ из Android Keystore?","Remove key from Android Keystore?"))
+                .setNegativeButton(lr("Отмена","Cancel"),null).setPositiveButton(lr("Удалить","Remove"),(d,w)->{
                     try{
                         if(LiteRouterKeys.remove(this,slot)){
                             LiteRouterKeys.select(this,LiteRouterKeys.selected(this));
                             providerKeySaved=ProviderSecret.isSaved(this,RouterProvider.LITEROUTER);
-                            lastSnapshot[0]=null;summary.setText("Сначала сохраните ключ LiteRouter.");
+                            lastSnapshot[0]=null;summary.setText("");quotas.removeAllViews();status.setText(lr("Сначала сохраните ключ LiteRouter.","Save a LiteRouter key first."));
                             fill.run();renderProviderKeyState();invalidateChatCatalog();
-                            if(providerKeySaved)fetch.run();
+                            fetch.run();
                         }
-                    }catch(Exception error){Toast.makeText(this,"Не удалось удалить ключ",Toast.LENGTH_LONG).show();}
+                    }catch(Exception error){Toast.makeText(this,lr("Не удалось удалить ключ","Unable to remove key"),Toast.LENGTH_LONG).show();}
                 }).show();
         });
-        Button catalog=new Button(this);catalog.setText("Каталог моделей");panel.addView(catalog);
-        catalog.setOnClickListener(v->{
-            if(!LiteRouterKeys.saved(this)){Toast.makeText(this,"Сначала сохраните ключ LiteRouter",Toast.LENGTH_SHORT).show();return;}
-            catalog.setEnabled(false);
-            new Thread(()->{
-                ArrayList<String> ids=new ArrayList<>();
-                try{
-                    String raw=NativeBridge.modelCatalog("literouter",LiteRouterKeys.load(this));
-                    if(raw==null||!raw.startsWith("OK\n"))throw new IllegalStateException();
-                    org.json.JSONArray entries=new org.json.JSONArray(raw.substring(3));
-                    for(int i=0;i<entries.length();i++){
-                        org.json.JSONObject entry=entries.optJSONObject(i);
-                        if(entry!=null&&!entry.optString("id","").isEmpty())ids.add(entry.optString("id"));
-                    }
-                }catch(Exception ignored){}
-                runOnUiThread(()->{
-                    if(isFinishing()||isDestroyed())return;
-                    catalog.setEnabled(true);
-                    if(ids.isEmpty()){Toast.makeText(this,"Каталог недоступен",Toast.LENGTH_SHORT).show();return;}
-                    new android.app.AlertDialog.Builder(this).setTitle("Каталог LiteRouter")
-                        .setItems(ids.toArray(new String[0]),(dialog,index)->{
-                            switchChatProvider(RouterProvider.LITEROUTER);
-                            getPreferences(0).edit().putString(RouterProvider.LITEROUTER.modelPref(),ids.get(index)).apply();
-                            refreshComposerOptions();
-                        }).setNegativeButton("Закрыть",null).show();
-                });
-            }).start();
-        });
-        Button add=new Button(this);add.setText("Добавить ключ");panel.addView(add);
+        Button add=action(lr("Добавить ключ","Add key"));management.addView(add);
         add.setOnClickListener(v->{
             LinearLayout form=vertical();
-            EditText nameInput=new EditText(this);nameInput.setSingleLine(true);nameInput.setHint("Название (например, Работа)");form.addView(nameInput);
+            EditText nameInput=new EditText(this);nameInput.setSingleLine(true);nameInput.setHint(lr("Название (например, Работа)","Name (e.g. Work)"));form.addView(nameInput);
             EditText keyInput=new EditText(this);keyInput.setSingleLine(true);keyInput.setInputType(129);keyInput.setSaveEnabled(false);keyInput.setHint("API-ключ");form.addView(keyInput);
-            new android.app.AlertDialog.Builder(this).setTitle("Новый ключ LiteRouter").setView(form)
-                .setNegativeButton("Отмена",null).setPositiveButton("Сохранить",(d,w)->{
+            new android.app.AlertDialog.Builder(this).setTitle(lr("Новый ключ LiteRouter","New LiteRouter key")).setView(form)
+                .setNegativeButton(lr("Отмена","Cancel"),null).setPositiveButton(lr("Сохранить","Save"),(d,w)->{
                     String name=LiteRouterKeys.normalizeName(nameInput.getText().toString());
                     String value=keyInput.getText().toString().trim();
-                    if(name==null||name.isEmpty()){Toast.makeText(this,"Укажите название ключа",Toast.LENGTH_LONG).show();return;}
-                    if(value.isEmpty()){Toast.makeText(this,"Введите API-ключ",Toast.LENGTH_LONG).show();return;}
+                    if(name==null||name.isEmpty()){Toast.makeText(this,lr("Укажите название ключа","Enter a key name"),Toast.LENGTH_LONG).show();return;}
+                    if(value.isEmpty()){Toast.makeText(this,lr("Введите API-ключ","Enter API key"),Toast.LENGTH_LONG).show();return;}
                     try{
                         LiteRouterKeys.add(this,name,value);
                         fill.run();providerKeySaved=true;renderProviderKeyState();invalidateChatCatalog();lastSnapshot[0]=null;fetch.run();
-                    }catch(Exception error){Toast.makeText(this,"Не удалось сохранить ключ",Toast.LENGTH_LONG).show();}
+                    }catch(Exception error){Toast.makeText(this,lr("Не удалось сохранить ключ","Unable to save key"),Toast.LENGTH_LONG).show();}
                     keyInput.setText("");
                 }).show();
         });
-        for(String[] link:new String[][]{{"Управление ключами","api_dashboard_api_keys.php"},{"Управление тарифом","api_dashboard_billing.php"}}){
-            Button button=new Button(this);button.setText(link[0]);panel.addView(button);
-            button.setOnClickListener(v->{try{startActivity(new android.content.Intent(android.content.Intent.ACTION_VIEW,android.net.Uri.parse("https://literouter.com/"+link[1])));}catch(Exception error){Toast.makeText(this,"Браузер недоступен",Toast.LENGTH_SHORT).show();}});
-        }
+        styleSection(management);foldSection(management,false);
+        styleSection(panel);
+        liteRouterReload=()->{lastSnapshot[0]=null;fill.run();render.run();refresh.setEnabled(true);fetch.run();};
+        if(providerSelection.settings()==RouterProvider.LITEROUTER)fetch.run();
     }
     private void invalidateChatCatalog(){
         catalogRequests.keyChanged();modelCatalog.clear();routFreeModels.clear();modelCatalogLoaded=false;modelCatalogError="";

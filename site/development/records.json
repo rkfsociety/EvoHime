@@ -24,10 +24,10 @@
         "en": "LiteRouter account"
       },
       "summary": {
-        "ru": "Добавлены баланс, статистика за 7 и 30 дней, именованные ключи, автоматический учёт квот Ульем и ожидание восстановления лимитов.",
-        "en": "Balance, 7- and 30-day usage, named keys, automatic Hive quota accounting and waiting for limit recovery were added."
+        "ru": "Компактная панель показывает активный ключ, тариф, баланс и оставшиеся квоты. Подробная статистика остаётся в Core; Улей учитывает лимиты и ждёт восстановления.",
+        "en": "The compact panel shows the active key, plan, balance and remaining quotas. Core retains detailed usage; Hive accounts for limits and waits for recovery."
       },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/providers/literouter-account-audit.md"
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/providers/literouter.md"
     },
     {
       "id": "android-update-architecture-2026-12-21",

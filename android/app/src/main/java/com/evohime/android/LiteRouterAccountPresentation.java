@@ -119,6 +119,86 @@ final class LiteRouterAccountPresentation {
         return result;
     }
 
+    static final class Quota {
+        final String label,used,remaining,limit,reset;
+        final int percent;
+        Quota(String label,String used,String remaining,String limit,String reset,int percent){
+            this.label=label;this.used=used;this.remaining=remaining;this.limit=limit;
+            this.reset=reset;this.percent=percent;
+        }
+    }
+
+    private static Double nonnegative(Object value){
+        if(!(value instanceof Number))return null;
+        double n=((Number)value).doubleValue();
+        return Double.isFinite(n)&&n>=0?n:null;
+    }
+
+    static Quota quota(String label,JSONObject value){
+        if(value==null||value.length()==0)return null;
+        Double limit=nonnegative(value.opt("limit")),used=nonnegative(value.opt("used")),remaining=nonnegative(value.opt("remaining"));
+        if(limit!=null){
+            if(used==null&&remaining!=null&&remaining<=limit)used=limit-remaining;
+            if(remaining==null&&used!=null&&used<=limit)remaining=limit-used;
+        }
+        boolean consistent=limit==null||used==null||remaining==null||Math.abs(used+remaining-limit)<0.000001*Math.max(1,limit);
+        int percent=consistent&&limit!=null&&limit>0&&used!=null&&used<=limit?(int)Math.round(100*used/limit):-1;
+        Object reset=value.opt("frees_at");
+        if(!(reset instanceof String))reset=value.opt("resets_at");
+        return new Quota(label,number(used),number(remaining),number(limit),compactReset(reset),percent);
+    }
+
+    private static String compactReset(Object value){
+        if(!(value instanceof String))return "—";
+        try{return OffsetDateTime.parse((String)value).atZoneSameInstant(java.time.ZoneId.systemDefault())
+            .format(DateTimeFormatter.ofPattern("dd.MM.yyyy HH:mm",Locale.ROOT));}
+        catch(RuntimeException ignored){return "—";}
+    }
+
+    static String compactLabel(boolean english,String ru,String en){return english?en:ru;}
+
+    static String compactSummary(JSONObject snapshot,boolean english){
+        JSONObject balance=snapshot.optJSONObject("balance");
+        if(balance==null)return compactLabel(english,"Нет данных","No data");
+        return compactLabel(english,"Тариф","Plan")+" · "+number(balance.opt("plan"))+"\n"+
+            compactLabel(english,"Доступные кредиты","Available credits")+" · "+number(balance.opt("spendable"));
+    }
+
+    private static void addQuota(java.util.List<Quota> rows,String label,JSONObject value){
+        Quota row=quota(label,value);
+        if(row!=null)rows.add(row);
+    }
+
+    static java.util.List<Quota> compactQuotas(JSONObject snapshot,String selectedModel,boolean english){
+        java.util.List<Quota> rows=new java.util.ArrayList<>();
+        JSONObject balance=snapshot.optJSONObject("balance");
+        if(balance==null)return rows;
+        addQuota(rows,compactLabel(english,"Дневные кредиты","Daily credits"),balance.optJSONObject("daily"));
+        JSONObject key=balance.optJSONObject("key");
+        if(key!=null&&nonnegative(key.opt("daily_limit"))!=null&&key.optDouble("daily_limit")>0){
+            JSONObject window=new JSONObject();
+            try{
+                window.put("limit",key.opt("daily_limit"));
+                window.put("used",key.opt("daily_used"));
+                window.put("resets_at",key.opt("resets_at"));
+            }catch(org.json.JSONException ignored){}
+            addQuota(rows,compactLabel(english,"Дневной лимит ключа","Key daily limit"),window);
+        }
+        JSONObject free=balance.optJSONObject("free");
+        if(free==null)return rows;
+        addQuota(rows,compactLabel(english,"Бесплатные · час","Free · hourly"),free.optJSONObject("hourly"));
+        addQuota(rows,compactLabel(english,"Бесплатные · 4 часа","Free · 4 hours"),free.optJSONObject("four_hour"));
+        JSONArray models=free.optJSONArray("per_model");
+        if(models!=null&&selectedModel!=null&&!selectedModel.isEmpty())for(int i=0;i<models.length();i++){
+            JSONObject row=models.optJSONObject(i);
+            if(row==null||!selectedModel.equals(row.optString("model",row.optString("id",""))))continue;
+            addQuota(rows,selectedModel+" · "+compactLabel(english,"час","hour"),row.optJSONObject("hourly"));
+            addQuota(rows,selectedModel+" · "+compactLabel(english,"4 часа","4 hours"),row.optJSONObject("four_hour"));
+            break;
+        }
+        return rows;
+    }
+
     /** Formats the account snapshot for the chosen usage window in days. */
     static String format(JSONObject snapshot,int days){
         int window=days==7?7:30;

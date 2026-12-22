@@ -3,7 +3,7 @@ import { cleanup, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import type { CoreEvent, EvoHimeApiV1, ProviderSummary, RendererCommand } from '../src/shared/api'
-import { LiteRouterAccount, accountRouteFor, accountUsageTotals } from '../src/renderer/src/LiteRouterAccount'
+import { LiteRouterAccount, accountRouteFor, accountUsageTotals, quotaValues } from '../src/renderer/src/LiteRouterAccount'
 import { ProviderStateProvider } from '../src/renderer/src/provider-state'
 
 const calls: { command: string; payload: unknown }[] = []
@@ -99,22 +99,31 @@ describe('LiteRouter account', () => {
     expect(accountRouteFor(summary, summary.liteRouterKeys![0]!)).toBe('literouter-key-first')
   })
 
-  it('renders official balance, quotas and usage and requests the selected named route', async () => {
+  it('renders compact balance and quotas for the selected named key', async () => {
     installApi()
     render(
       <ProviderStateProvider>
         <LiteRouterAccount connection="connected" events={[event(snapshot())]} />
       </ProviderStateProvider>
     )
-    expect(await screen.findByText(/Тариф и кредиты/)).toBeTruthy()
+    expect(await screen.findByText('Работа')).toBeTruthy()
     expect(screen.getByText(/25[\s\u00a0]?577[.,]91/)).toBeTruthy()
-    expect(screen.getByText(/687.5/)).toBeTruthy()
-    expect(screen.getByText(/2.5/)).toBeTruthy()
-    expect(screen.getAllByText(/deepseek:free/).length).toBeGreaterThan(0)
+    expect(screen.getByText(/687[.,]5/)).toBeTruthy()
+    expect(screen.getAllByRole('progressbar')).toHaveLength(3)
+    expect(screen.queryByText(/Статистика по дням/)).toBeNull()
+    expect(screen.queryByText(/deepseek:free/)).toBeNull()
+    expect(screen.getByText('Личный кабинет')).toBeTruthy()
     await waitFor(() => expect(calls).toContainEqual({
       command: 'core.listModelCatalog',
       payload: { mode: 'literouter_account' }
     }))
+  })
+
+  it('does not invent unknown quota values and derives only display counters', () => {
+    expect(quotaValues({ limit: 200, remaining: 188 })).toMatchObject({ limit: 200, used: 12, remaining: 188, ratio: 0.06 })
+    expect(quotaValues({ limit: null, remaining: null })).toMatchObject({ limit: null, used: null, remaining: null, ratio: null })
+    expect(quotaValues({ limit: 50, used: 50 })).toMatchObject({ remaining: 0, ratio: 1 })
+    expect(quotaValues({ limit: 0, used: 0 }).ratio).toBeNull()
   })
 
   it('shows stale balance errors without hiding the last snapshot', async () => {
@@ -128,7 +137,7 @@ describe('LiteRouter account', () => {
       </ProviderStateProvider>
     )
     expect(await screen.findByText(/Данные устарели/)).toBeTruthy()
-    expect(screen.getByText(/Ошибка обновления баланса: http_503/)).toBeTruthy()
+    expect(screen.queryByText(/http_503/)).toBeNull()
     expect(screen.getByText(/25[\s\u00a0]?577[.,]91/)).toBeTruthy()
   })
 })

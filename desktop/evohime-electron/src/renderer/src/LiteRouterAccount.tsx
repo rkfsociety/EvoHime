@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { ConnectionState, CoreEvent, LiteRouterKeySummary, ProviderSummary } from '@shared/api'
 import { useProviderState } from './provider-state'
 import { useShellApi } from './shell-api'
@@ -84,46 +84,61 @@ export function accountRouteFor(
   return summary?.provider === 'literouter' ? '' : 'literouter'
 }
 
-function windowRow(
-  label: string,
-  raw: unknown,
-  key: string
-): React.JSX.Element | null {
+/** Display-only quota values; absent or inconsistent numbers stay unknown. */
+export function quotaValues(raw: unknown) {
+  const window = record(raw)
+  const nonnegative = (value: unknown) => typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null
+  const limit = nonnegative(window['limit'])
+  let used = nonnegative(window['used'])
+  let remaining = nonnegative(window['remaining'])
+  if (limit !== null) {
+    if (used === null && remaining !== null && remaining <= limit) used = limit - remaining
+    if (remaining === null && used !== null && used <= limit) remaining = limit - used
+  }
+  const consistent = limit === null || used === null || remaining === null || Math.abs(used + remaining - limit) < 0.000001 * Math.max(1, limit)
+  const ratio = consistent && limit !== null && limit > 0 && used !== null && used <= limit ? used / limit : null
+  return { limit, used, remaining, ratio, reset: date(window['frees_at'] ?? window['resets_at']) }
+}
+
+function windowRow(label: string, raw: unknown, key: string): React.JSX.Element | null {
   const window = record(raw)
   if (Object.keys(window).length === 0) return null
+  const quota = quotaValues(window)
+  const remaining = `${translate('Осталось')}: ${number(quota.remaining)} / ${number(quota.limit)}`
   return (
     <div className="provider-form__account-window" key={key}>
-      <span>{translate(label)}</span>
-      <strong>{number(window['remaining'])} / {number(window['limit'])}</strong>
-      <span>{translate('Восстановление')}: {date(window['frees_at'] ?? window['resets_at'])}</span>
+      <div className="provider-form__quota-heading"><strong>{label}</strong><span>{remaining}</span></div>
+      {quota.ratio !== null ? (
+        <progress className="provider-form__quota-bar" aria-label={label} max={1} value={quota.ratio} />
+      ) : <div className="provider-form__quota-bar--unknown" aria-hidden="true" />}
+      <div className="provider-form__quota-heading provider-form__hint">
+        <span>{translate('Использовано')}: {number(quota.used)}</span>
+        <span>{translate('Восстановление')}: {quota.reset}</span>
+      </div>
     </div>
   )
 }
 
-/** Displays the Core's read-only account projection. */
+/** Displays the Core's read-only account projection. Key management stays in settings. */
 export function LiteRouterAccount({ connection, events }: { connection: ConnectionState; events: readonly CoreEvent[] }): React.JSX.Element {
   const api = useShellApi()
   const { summary } = useProviderState()
   const namedKeys: readonly LiteRouterKeySummary[] = summary?.liteRouterKeys ?? EMPTY_KEYS
-  const defaultKeyId = namedKeys.find((key) => key.selected)?.id ?? namedKeys[0]?.id ?? ''
-  const [selectedKeyId, setSelectedKeyId] = useState(defaultKeyId)
-  const [rangeDays, setRangeDays] = useState<7 | 30>(30)
+  const selectedKey = namedKeys.find((key) => key.selected) ?? namedKeys[0]
+  const keyId = selectedKey?.id ?? ''
+  const routeId = selectedKey ? accountRouteFor(summary, selectedKey) : ''
+  const activeModel = summary?.profiles?.literouter?.model ?? ''
+  const summaryReady = summary !== null
   const [refreshTick, setRefreshTick] = useState(0)
   const [data, setData] = useState<RecordValue>({})
   const [loading, setLoading] = useState(false)
+  const previousKey = useRef<string | null>(null)
   const accountEvent = events.find((item) => item.eventType === 'literouter.account')
 
   useEffect(() => {
-    if (!namedKeys.some((key) => key.id === selectedKeyId)) setSelectedKeyId(defaultKeyId)
-  }, [defaultKeyId, namedKeys, selectedKeyId])
-
-  const selectedKey = namedKeys.find((key) => key.id === selectedKeyId)
-  const routeId = selectedKey ? accountRouteFor(summary, selectedKey) : ''
-
-  const refresh = () => {
-    if (!api || connection !== 'connected') return
-    setRefreshTick((value) => value + 1)
-  }
+    if (previousKey.current && previousKey.current !== keyId) setData({})
+    previousKey.current = keyId
+  }, [keyId])
 
   useEffect(() => {
     if (!accountEvent) return
@@ -137,149 +152,69 @@ export function LiteRouterAccount({ connection, events }: { connection: Connecti
   }, [accountEvent])
 
   useEffect(() => {
-    if (!api || connection !== 'connected') return
+    if (!api || connection !== 'connected' || !summaryReady) return
     setLoading(true)
     void api.invoke('core.listModelCatalog', {
       mode: 'literouter_account',
       ...(routeId.length > 0 ? { profile: routeId } : {})
     }).then((result) => {
-      if (!result.ok) setLoading(false)
-    }).catch(() => setLoading(false))
-  }, [api, connection, routeId, refreshTick])
+      if (!result.ok) {
+        setLoading(false)
+        setData((old) => ({ ...old, error: 'account_unavailable' }))
+      }
+    }).catch(() => {
+      setLoading(false)
+      setData((old) => ({ ...old, error: 'account_unavailable' }))
+    })
+  }, [api, connection, routeId, keyId, refreshTick, summaryReady])
 
-  const dataError = typeof data['error'] === 'string' ? data['error'] : null
   const snapshot = record(data['snapshot'])
-  const balanceError = typeof snapshot['balance_error'] === 'string' ? snapshot['balance_error'] : null
   const balance = record(snapshot['balance'])
+  const hasBalance = Object.keys(balance).length > 0
+  const failed = typeof data['error'] === 'string' || typeof snapshot['balance_error'] === 'string'
+  const stale = snapshot['stale'] === true || failed || connection !== 'connected'
+  const status = connection !== 'connected' ? 'Нет подключения' : hasBalance && stale ? 'Данные устарели'
+    : loading && !hasBalance ? 'Загрузка…' : hasBalance ? 'Подключено'
+    : failed ? 'Не удалось получить данные' : 'Нет данных'
   const free = record(balance['free'])
   const daily = record(balance['daily'])
-  const keyLimit = record(balance['key'])
-  const usage = record(snapshot['usage'])
-  const usageError = snapshot['usage_error']
-  const totals = useMemo(() => accountUsageTotals(usage, rangeDays), [usage, rangeDays])
-  const usageDays = Array.isArray(usage['daily']) ? usage['daily'].map(record) : []
-  const perModel = Array.isArray(free['per_model']) ? free['per_model'].map(record) : []
-  const fetchedMs = typeof snapshot['fetched_at_ms'] === 'number' ? snapshot['fetched_at_ms'] : null
+  const key = record(balance['key'])
+  const model = Array.isArray(free['per_model'])
+    ? free['per_model'].map(record).find((row) => (row['model'] ?? row['id']) === activeModel)
+    : undefined
+  const keyWindow = { limit: key['daily_limit'], used: key['daily_used'], resets_at: key['resets_at'] }
+  const keyName = selectedKey?.name.trim() || (selectedKey ? `${translate('Ключ')} ${namedKeys.indexOf(selectedKey) + 1}` : '—')
 
   return (
     <section className="provider-form__account" aria-label={translate('Аккаунт LiteRouter')}>
       <div className="provider-form__account-head">
         <div>
           <h3>LiteRouter · {translate('Аккаунт')}</h3>
-          <p className="provider-form__hint">{translate('Официальные данные баланса, квот и статистики обновляются не чаще раза в минуту.')}</p>
+          <p role="status" className={stale || failed ? 'provider-form__account-stale' : 'provider-form__hint'}>{translate(status)}</p>
         </div>
-        <button type="button" disabled={loading || connection !== 'connected'} onClick={refresh}>{translate('Обновить')}</button>
+        <button type="button" disabled={loading || connection !== 'connected'} onClick={() => setRefreshTick((value) => value + 1)}>{translate('Обновить')}</button>
       </div>
-
-      {namedKeys.length > 0 ? (
-        <label htmlFor="literouter-account-key">
-          {translate('Сохранённый ключ')}
-          <select
-            id="literouter-account-key"
-            value={selectedKeyId}
-            onChange={(event) => {
-              setSelectedKeyId(event.target.value)
-              setData({})
-            }}
-          >
-            {namedKeys.map((key, index) => (
-              <option key={key.id} value={key.id}>
-                {key.name.trim().length > 0 ? key.name : `${translate('Ключ')} ${index + 1}`}
-              </option>
-            ))}
-          </select>
-        </label>
+      <dl className="provider-form__account-summary">
+        <div><dt>{translate('Активный ключ')}</dt><dd>{keyName}</dd></div>
+        <div><dt>{translate('Тариф')}</dt><dd>{text(balance['plan'])}</dd></div>
+        <div><dt>{translate('Доступные кредиты')}</dt><dd>{number(balance['spendable'])}</dd></div>
+      </dl>
+      {hasBalance ? (
+        <article className="provider-form__account-card">
+          <h4>{translate('Лимиты')}</h4>
+          {windowRow(translate('Дневные кредиты'), daily, 'daily')}
+          {typeof key['daily_limit'] === 'number' && key['daily_limit'] > 0 ? windowRow(translate('Дневной лимит ключа'), keyWindow, 'key') : null}
+          {windowRow(translate('Бесплатные · час'), free['hourly'], 'hourly')}
+          {windowRow(translate('Бесплатные · 4 часа'), free['four_hour'], 'four_hour')}
+          {model ? <>
+            <h4 className="provider-form__quota-model">{activeModel}</h4>
+            {windowRow(translate('Час'), model['hourly'], 'model-hourly')}
+            {windowRow(translate('4 часа'), model['four_hour'], 'model-four-hour')}
+          </> : null}
+        </article>
       ) : null}
-
-      {loading ? <p role="status">{translate('Загрузка…')}</p> : null}
-      {dataError !== null ? (
-        <p role="status" className="provider-form__account-error">{translate('Не удалось получить данные')}: {dataError}</p>
-      ) : null}
-
-      {Object.keys(balance).length > 0 ? (
-        <div className="provider-form__account-grid">
-          <article className="provider-form__account-card">
-            <h4>{translate('Тариф и кредиты')}</h4>
-            {snapshot['stale'] === true ? (
-              <p role="status" className="provider-form__account-stale">
-                {translate('Данные устарели')} · {fetchedMs !== null ? date(new Date(fetchedMs).toISOString()) : '—'}
-              </p>
-            ) : null}
-            {balanceError !== null ? (
-              <p className="provider-form__account-error">{translate('Ошибка обновления баланса')}: {balanceError}</p>
-            ) : null}
-            <dl>
-              <div><dt>{translate('Тариф')}</dt><dd>{text(balance['plan'])}{typeof balance['plan_billing'] === 'string' ? ` · ${balance['plan_billing']}` : ''}</dd></div>
-              <div><dt>{translate('Действует до')}</dt><dd>{date(balance['plan_ends_at'])}</dd></div>
-              <div><dt>{translate('Доступные кредиты')}</dt><dd>{number(balance['spendable'])}</dd></div>
-              <div><dt>{translate('Постоянные кредиты')}</dt><dd>{number(balance['permanent_credit'])}</dd></div>
-              <div><dt>{translate('Дневные кредиты')}</dt><dd>{number(daily['remaining'])} / {number(daily['limit'])} · {translate('сброс')} {date(daily['resets_at'])}</dd></div>
-              <div><dt>{translate('Дневной лимит ключа')}</dt><dd>{number(keyLimit['daily_used'])} / {number(keyLimit['daily_limit'])}{typeof keyLimit['per_request_limit'] === 'number' ? ` · ${translate('за запрос')} ${number(keyLimit['per_request_limit'])}` : ''}</dd></div>
-            </dl>
-          </article>
-
-          <article className="provider-form__account-card">
-            <h4>{translate('Бесплатные окна')}</h4>
-            {windowRow('Бесплатные · час', free['hourly'], 'hourly')}
-            {windowRow('Бесплатные · 4 часа', free['four_hour'], 'four_hour')}
-            {perModel.length === 0 ? <p className="provider-form__hint">{translate('Отдельных окон по моделям нет.')}</p> : null}
-            {perModel.map((model, index) => (
-              <div className="provider-form__account-model" key={`${text(model['model'] ?? model['id'])}-${index}`}>
-                <strong>{text(model['model'] ?? model['id'])}</strong>
-                {windowRow('Час', model['hourly'], 'hourly')}
-                {windowRow('4 часа', model['four_hour'], 'four_hour')}
-              </div>
-            ))}
-          </article>
-
-          <article className="provider-form__account-card provider-form__account-card--wide">
-            <div className="provider-form__account-usage-head">
-              <h4>{translate('Статистика')}</h4>
-              <div className="provider-form__account-range" role="group" aria-label={translate('Период статистики')}>
-                <button type="button" aria-pressed={rangeDays === 7} onClick={() => setRangeDays(7)}>{translate('7 дней')}</button>
-                <button type="button" aria-pressed={rangeDays === 30} onClick={() => setRangeDays(30)}>{translate('30 дней')}</button>
-              </div>
-            </div>
-            {typeof usageError === 'string' ? (
-              <p className="provider-form__account-error">{translate('Статистика недоступна')}: {usageError}</p>
-            ) : Object.keys(usage).length === 0 ? (
-              <p className="provider-form__hint">{translate('Статистика пока недоступна.')}</p>
-            ) : (
-              <>
-                <p className="provider-form__hint">
-                  {text(usage['start'])} — {text(usage['end'])} · {translate('запросов')} {number(totals['requests'])}
-                  {typeof totals['successful'] === 'number' ? ` · ${translate('успешных')} ${number(totals['successful'])}` : ''}
-                </p>
-                <dl>
-                  <div><dt>{translate('Токены')}</dt><dd>{number(totals['input_tokens'])} / {number(totals['output_tokens'])}</dd></div>
-                  <div><dt>{translate('Кэш')}</dt><dd>{number(totals['cached_tokens'])}</dd></div>
-                  <div><dt>{translate('Рассуждения')}</dt><dd>{number(totals['reasoning_tokens'])}</dd></div>
-                  <div><dt>{translate('Кредиты')}</dt><dd>{number(totals['credits'])} · {translate('всего')} {number(totals['total'])}</dd></div>
-                </dl>
-                {usageDays.length > 0 ? (
-                  <details>
-                    <summary>{translate('Статистика по дням и моделям')}</summary>
-                    {usageDays.map((day, index) => (
-                      <div className="provider-form__account-day" key={`${text(day['date'])}-${index}`}>
-                        <p><strong>{text(day['date'])}</strong> · {translate('запросов')} {number(day['requests'])} · {translate('токены')} {number(day['input_tokens'])} / {number(day['output_tokens'])} · {translate('кредиты')} {number(day['credits'])}</p>
-                        {Array.isArray(day['models']) ? day['models'].map(record).map((model, modelIndex) => (
-                          <p key={modelIndex} className="provider-form__account-model-row">
-                            {text(model['model'] ?? model['id'])} · {translate('запросов')} {number(model['requests'])} · {translate('токены')} {number(model['input_tokens'])} / {number(model['output_tokens'])} · {translate('кредиты')} {number(model['credits'])}
-                          </p>
-                        )) : null}
-                      </div>
-                    ))}
-                  </details>
-                ) : null}
-              </>
-            )}
-          </article>
-        </div>
-      ) : null}
-
       <div className="provider-form__account-links">
-        <button type="button" onClick={() => { void api?.openExternal('https://literouter.com/api_dashboard_api_keys.php') }}>{translate('Управление ключами в кабинете')}</button>
-        <button type="button" onClick={() => { void api?.openExternal('https://literouter.com/api_dashboard_billing.php') }}>{translate('Управление тарифом в кабинете')}</button>
+        <button type="button" onClick={() => { void api?.openExternal('https://literouter.com/api_dashboard.php') }}>{translate('Личный кабинет')}</button>
       </div>
     </section>
   )

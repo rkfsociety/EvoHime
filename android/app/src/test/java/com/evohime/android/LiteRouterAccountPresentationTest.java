@@ -59,4 +59,29 @@ public class LiteRouterAccountPresentationTest {
         assertEquals("1.5",LiteRouterAccountPresentation.number(1.5));
         assertEquals("Не удалось получить данные аккаунта.",LiteRouterAccountPresentation.format(new JSONObject(),30));
     }
+
+    @Test public void compactRowsKeepOnlySelectedModelAndRealCounters() throws Exception{
+        java.util.List<LiteRouterAccountPresentation.Quota> rows=LiteRouterAccountPresentation.compactQuotas(snapshot(),"deepseek:free",false);
+        assertEquals(4,rows.size());
+        assertEquals("312.5",rows.get(0).used);
+        assertEquals("687.5",rows.get(0).remaining);
+        assertEquals(31,rows.get(0).percent);
+        assertEquals("12",rows.get(1).used);
+        assertEquals(100,rows.get(3).percent);
+        assertEquals("0",rows.get(3).remaining);
+        assertEquals(3,LiteRouterAccountPresentation.compactQuotas(snapshot(),"other",true).size());
+        assertTrue(LiteRouterAccountPresentation.compactSummary(snapshot(),true).contains("Available credits"));
+        assertFalse(LiteRouterAccountPresentation.compactSummary(snapshot(),false).contains("http_503"));
+    }
+
+    @Test public void compactUnknownQuotaDoesNotInventProgress() throws Exception{
+        LiteRouterAccountPresentation.Quota row=LiteRouterAccountPresentation.quota("test",new JSONObject("{\"limit\":200,\"remaining\":null}"));
+        assertEquals(-1,row.percent);
+        assertEquals("—",row.used);
+        assertEquals("—",row.remaining);
+        assertEquals("—",row.reset);
+        row=LiteRouterAccountPresentation.quota("test",new JSONObject("{\"limit\":200,\"used\":12}"));
+        assertEquals("188",row.remaining);
+        assertEquals(6,row.percent);
+    }
 }
