@@ -5,7 +5,6 @@ import type { AppLocale } from './appearance'
 const ENGLISH: Readonly<Record<string, string>> = {
   'Аккаунт': 'Account',
   'Сохранённый ключ': 'Saved key',
-  'Основной': 'Primary',
   'Тариф': 'Plan',
   'Дневные кредиты': 'Daily credits',
   'Постоянные кредиты': 'Permanent credits',

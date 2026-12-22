@@ -374,9 +374,11 @@ pub(crate) async fn wait_for_windows(config: &LiteRouterConfig, model: &str) {
     }
 }
 
-fn gates() -> &'static std::sync::Mutex<HashMap<String, Arc<Mutex<Option<Instant>>>>> {
-    static GATES: OnceLock<std::sync::Mutex<HashMap<String, Arc<Mutex<Option<Instant>>>>>> =
-        OnceLock::new();
+type FreeGate = Arc<Mutex<Option<Instant>>>;
+type FreeGates = std::sync::Mutex<HashMap<String, FreeGate>>;
+
+fn gates() -> &'static FreeGates {
+    static GATES: OnceLock<FreeGates> = OnceLock::new();
     GATES.get_or_init(Default::default)
 }
 
@@ -415,10 +417,9 @@ pub(crate) async fn acquire_free(config: &LiteRouterConfig, model: &str) -> Opti
             .ok()
             .and_then(|map| {
                 map.get(&id).map(|entry| {
-                    let quota = free_deadline(&entry.snapshot.balance, model, now_ms)
+                    free_deadline(&entry.snapshot.balance, model, now_ms)
                         .map(|t| Duration::from_millis(t.saturating_sub(now_ms) as u64))
-                        .unwrap_or_default();
-                    quota
+                        .unwrap_or_default()
                 })
             })
             .unwrap_or_default();

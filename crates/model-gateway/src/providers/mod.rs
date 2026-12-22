@@ -606,7 +606,10 @@ pub trait ModelProvider: Send + Sync {
     fn base_url(&self) -> &str;
 
     /// Waits for known provider windows before the caller starts its request timeout.
-    fn wait_for_capacity<'a>(&'a self, _model: &'a str) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
+    fn wait_for_capacity<'a>(
+        &'a self,
+        _model: &'a str,
+    ) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
         Box::pin(async {})
     }
 

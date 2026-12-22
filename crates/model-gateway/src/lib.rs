@@ -988,7 +988,13 @@ impl ModelGateway {
     /// Waits for provider-reported windows outside the model request deadline.
     pub async fn wait_for_route_capacity(&self, route: Option<&str>, model: Option<&str>) {
         if let Ok(provider) = self.provider_for_route(route.unwrap_or(&self.default_route)) {
-            provider.wait_for_capacity(model.filter(|m| !m.is_empty()).unwrap_or_else(|| provider.model_name())).await;
+            provider
+                .wait_for_capacity(
+                    model
+                        .filter(|m| !m.is_empty())
+                        .unwrap_or_else(|| provider.model_name()),
+                )
+                .await;
         }
     }
 

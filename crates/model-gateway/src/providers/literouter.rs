@@ -383,7 +383,8 @@ impl LiteRouterProvider {
             .await;
             body.model = current_model.clone();
             crate::literouter_account::wait_for_credits(&self.config, &current_model).await;
-            let free_slot = crate::literouter_account::acquire_free(&self.config, &current_model).await;
+            let free_slot =
+                crate::literouter_account::acquire_free(&self.config, &current_model).await;
             body.prompt_cache_key = prompt_cache_key(&current_model, messages);
             if body.prompt_cache_key.is_some()
                 && self
@@ -826,8 +827,14 @@ impl ModelProvider for LiteRouterProvider {
         &self.config.base_url
     }
 
-    fn wait_for_capacity<'a>(&'a self, model: &'a str) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
-        Box::pin(crate::literouter_account::wait_for_windows(&self.config, model))
+    fn wait_for_capacity<'a>(
+        &'a self,
+        model: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
+        Box::pin(crate::literouter_account::wait_for_windows(
+            &self.config,
+            model,
+        ))
     }
 
     fn image_output_capability(&self) -> Option<crate::provider_contract::ImageOutputCapability> {
@@ -1061,7 +1068,9 @@ impl ModelProvider for LiteRouterProvider {
                     .send_chat_request(&model, &request_messages, Some(&tools), false)
                     .await?;
                 let reservation = crate::limit_windows::response_reservation(&response);
-                let _free_slot = response.extensions_mut().remove::<Arc<crate::literouter_account::FreeSlot>>();
+                let _free_slot = response
+                    .extensions_mut()
+                    .remove::<Arc<crate::literouter_account::FreeSlot>>();
                 match response.json::<CompletionResponse>().await {
                     Ok(payload) => {
                         let cost = provider.billed_cost(payload.id.as_deref()).await;
@@ -1112,7 +1121,9 @@ impl ModelProvider for LiteRouterProvider {
                 .send_chat_request_with_options(&model, &request_messages, Some(&tools), options)
                 .await?;
             let reservation = crate::limit_windows::response_reservation(&response);
-            let _free_slot = response.extensions_mut().remove::<Arc<crate::literouter_account::FreeSlot>>();
+            let _free_slot = response
+                .extensions_mut()
+                .remove::<Arc<crate::literouter_account::FreeSlot>>();
             let payload = response
                 .json::<CompletionResponse>()
                 .await

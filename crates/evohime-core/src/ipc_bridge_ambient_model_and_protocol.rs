@@ -452,34 +452,51 @@ impl IpcBridge {
                     let mut keys = Vec::new();
                     let mut selected = None;
                     if let Some(config) = self.gateway_config_snapshot() {
-                        let mut routes: Vec<_> = config.routes.iter().filter(|(_, route)| {
-                            route.provider == evohime_model_gateway::providers::ProviderKind::LiteRouter
-                                && !route.literouter.api_key.is_empty()
-                                && route.literouter.base_url.trim_end_matches('/') == "https://api.literouter.com/v1"
-                        }).collect();
+                        let mut routes: Vec<_> = config
+                            .routes
+                            .iter()
+                            .filter(|(_, route)| {
+                                route.provider
+                                    == evohime_model_gateway::providers::ProviderKind::LiteRouter
+                                    && !route.literouter.api_key.is_empty()
+                                    && route.literouter.base_url.trim_end_matches('/')
+                                        == "https://api.literouter.com/v1"
+                            })
+                            .collect();
                         routes.sort_by_key(|(id, _)| *id);
                         for (id, route) in routes {
                             keys.push(id.clone());
-                            if id == &request.model_id || (request.model_id.is_empty() && id == &config.default_route) {
+                            if id == &request.model_id
+                                || (request.model_id.is_empty() && id == &config.default_route)
+                            {
                                 selected = Some(route.literouter.clone());
                             }
                         }
                     }
                     if selected.is_none() && request.model_id.is_empty() {
-                        selected = self.gateway_config_snapshot().and_then(|config|
+                        selected = self.gateway_config_snapshot().and_then(|config| {
                             resolve_catalog_route(&config, Some("literouter"), None)
-                                .map(|route| route.literouter.clone()));
+                                .map(|route| route.literouter.clone())
+                        });
                     }
                     let result = match selected {
-                        Some(config) => evohime_model_gateway::literouter_account::account_snapshot(&config).await,
+                        Some(config) => {
+                            evohime_model_gateway::literouter_account::account_snapshot(&config)
+                                .await
+                        }
                         None => Err("credential_unavailable".into()),
                     };
                     let payload = match result {
                         Ok(snapshot) => serde_json::json!({"keys": keys, "snapshot": snapshot}),
                         Err(error) => serde_json::json!({"keys": keys, "error": error}),
                     };
-                    self.write_response(writer, "literouter.account", serde_json::to_vec(&payload)
-                        .map_err(|error| FrameError::Io(error.to_string()))?).await?;
+                    self.write_response(
+                        writer,
+                        "literouter.account",
+                        serde_json::to_vec(&payload)
+                            .map_err(|error| FrameError::Io(error.to_string()))?,
+                    )
+                    .await?;
                     return Ok(());
                 }
                 if request.mode == "verify_free_access" {
