@@ -2,6 +2,32 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "windows-868-kimi-code-cheap-2026-12-22",
+      "date": "2026-12-22",
+      "platform": "Windows",
+      "version": "0.0.000868",
+      "model": "kimi-k2.7-code-cheap:free",
+      "provider": "LiteRouter",
+      "component": "core",
+      "phase": "before",
+      "series": null,
+      "outcome": "no_changes",
+      "metrics": {
+        "totalTokens": 173527,
+        "inputTokens": 168660,
+        "outputTokens": 4867,
+        "modelRequests": 15,
+        "toolCalls": 13,
+        "errors": 1,
+        "completedTasks": 0
+      },
+      "source": "docs/audit-kimi-desktop-2026-12-22.md",
+      "note": {
+        "ru": "budget_exhausted: нет правок и коммита. Суммарная задержка модели 209,870 с, не длительность задачи. Core блокирует повторное чтение, но прогресс не восстановлен; исправление передано в разработку. Кеш неизвестен.",
+        "en": "budget_exhausted: no edits or commit. Summed model latency 209.870 s, not task duration. Core blocks duplicate reads but progress was not restored; fix requested. Cache unknown."
+      }
+    },
+    {
       "id": "literouter-desktop-ci-2026-12-22",
       "date": "2026-12-22",
       "platform": "Windows",
@@ -226,8 +252,8 @@
         "en": "Repeated reads and lost progress"
       },
       "note": {
-        "ru": "Повторное чтение после восстановления; четыре одинаковых отказа патча.",
-        "en": "Repeated reads after recovery; four identical patch rejections."
+        "ru": "Повторное чтение после восстановления; четыре одинаковых отказа патча. Повторное чтение блокируется, но Kimi не восстановила прогресс; исправление ожидается.",
+        "en": "Repeated reads after recovery; four identical patch rejections. Duplicate read blocked, but Kimi did not recover progress; fix pending."
       },
       "source": "docs/audit-eva-self-work.md",
       "history": [
@@ -250,8 +276,8 @@
         "en": "Context growth and duplicate findings"
       },
       "note": {
-        "ru": "Контекст достиг 30 411 токенов; экономия не подтверждена.",
-        "en": "Context reached 30,411 tokens; savings unverified."
+        "ru": "Контекст достиг 30 411 токенов; экономия не подтверждена. Оценка контекста Kimi выросла до 31676 токенов без правок; кеш неизвестен.",
+        "en": "Context reached 30,411 tokens; savings unverified. Kimi estimated context reached 31676 tokens without edits; cache unknown."
       },
       "source": "docs/audit-eva-self-work.md",
       "history": [
@@ -322,6 +348,26 @@
         "en": "Three rejections; cause unconfirmed."
       },
       "source": "docs/audit-eva-self-work.md",
+      "history": [
+        {
+          "date": "2026-12-22",
+          "status": "open"
+        }
+      ]
+    },
+    {
+      "id": "agent-finalization-no-progress",
+      "area": "core",
+      "status": "open",
+      "title": {
+        "ru": "Финализация без восстановления прогресса",
+        "en": "Finalization without progress recovery"
+      },
+      "note": {
+        "ru": "После поиска glob финальный запрос получил 0 инструментов. budget_exhausted записан событием task.completed. Причина требует проверки; исправление передано в разработку.",
+        "en": "After glob discovery the final request exposed zero tools. budget_exhausted was recorded via task.completed. Root cause needs verification; fix requested."
+      },
+      "source": "docs/audit-kimi-desktop-2026-12-22.md",
       "history": [
         {
           "date": "2026-12-22",
