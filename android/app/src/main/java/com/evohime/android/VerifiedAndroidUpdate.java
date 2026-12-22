@@ -4,7 +4,6 @@ import android.content.Context;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import java.io.File;
-import java.io.ByteArrayOutputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -13,51 +12,15 @@ import java.net.URL;
 import java.security.MessageDigest;
 import java.util.Arrays;
 import java.util.Locale;
-import org.json.JSONObject;
 
 /** Downloads and verifies a release in private storage. */
 final class VerifiedAndroidUpdate {
     interface Progress { void transferred(long bytes); }
     private static final String RELEASE = "https://github.com/rkfsociety/EvoHime/releases/download/android-latest/EvoHime-Android.apk";
 
-    static String readProvenance(String version, long size, String digest) throws Exception {
-        URL url = new URL("https://github.com/rkfsociety/EvoHime/releases/download/android-latest/latest.json");
-        for (int redirects = 0; redirects <= 5; redirects++) {
-            if (!allowed(url)) throw new IOException("Недопустимый адрес метаданных");
-            HttpURLConnection connection = (HttpURLConnection) url.openConnection();
-            connection.setInstanceFollowRedirects(false);
-            connection.setConnectTimeout(12000);
-            connection.setReadTimeout(15000);
-            connection.setUseCaches(false);
-            try {
-                int code = connection.getResponseCode();
-                if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
-                    String location = connection.getHeaderField("Location");
-                    if (location == null) throw new IOException("Нет адреса перенаправления");
-                    url = new URL(url, location);
-                    continue;
-                }
-                if (code != 200) throw new IOException("Метаданные происхождения недоступны");
-                ByteArrayOutputStream bytes = new ByteArrayOutputStream();
-                try (InputStream in = connection.getInputStream()) {
-                    byte[] buffer = new byte[1024];
-                    int n;
-                    while ((n = in.read(buffer)) != -1) {
-                        if (bytes.size() + n > 16384) throw new IOException("Слишком большие метаданные");
-                        bytes.write(buffer, 0, n);
-                    }
-                }
-                JSONObject json = new JSONObject(bytes.toString("UTF-8"));
-                String commit = json.getString("source_commit");
-                if (!commit.matches("[0-9a-fA-F]{40}") || !version.equals(json.getString("version"))
-                    || size != json.getLong("size") || !digest.equalsIgnoreCase(json.getString("digest")))
-                    throw new IOException("Метаданные происхождения не совпадают");
-                return commit;
-            } finally {
-                connection.disconnect();
-            }
-        }
-        throw new IOException("Слишком много перенаправлений");
+    static String readProvenance(AndroidUpdate update) throws Exception {
+        return AndroidReleaseDiscovery.provenance(update,
+            AndroidReleaseDiscovery::fetch,AndroidReleaseDiscovery.diagnostics());
     }
 
     static boolean allowed(URL url) {
@@ -72,17 +35,42 @@ final class VerifiedAndroidUpdate {
         File file = File.createTempFile("android-update-", ".apk", context.getCacheDir());
         boolean verified = false;
         try {
-            URL url = new URL(RELEASE);
+            Exception last=null;
+            for(int attempt=0;attempt<3;attempt++){
+                boolean api=attempt==1&&update.assetId>0;
+                DiagnosticLog.record(DiagnosticLog.Event.APK_ROUTE,api?2:1);
+                try{
+                    downloadAttempt(context,update,progress,file,api);
+                    verified=true;
+                    return file;
+                }catch(Exception error){
+                    last=error;
+                    DiagnosticLog.recordException(error);
+                    DiagnosticLog.record(DiagnosticLog.Event.APK_ERROR,DiagnosticLog.apkError(error));
+                    if(attempt<2)Thread.sleep(1000L*(attempt+1));
+                }
+            }
+            throw last==null?new IOException("Не удалось загрузить APK"):last;
+        }finally{if(!verified)file.delete();}
+    }
+    private static void downloadAttempt(Context context,AndroidUpdate update,Progress progress,File file,boolean api) throws Exception {
+            URL url = new URL(AndroidUpdate.freshUrl(api?update.assetApiUrl():RELEASE,System.nanoTime()));
             for (int redirects = 0; redirects <= 5; redirects++) {
-                if (!allowed(url)) throw new IOException("Недопустимый адрес загрузки");
+                if (!allowed(url)&&!(api&&redirects==0&&AndroidReleaseDiscovery.allowedMetadataUrl(url,true)))
+                    throw new IOException("Недопустимый адрес загрузки");
                 HttpURLConnection connection = (HttpURLConnection) url.openConnection();
                 connection.setInstanceFollowRedirects(false);
                 connection.setConnectTimeout(20000);
                 connection.setReadTimeout(30000);
                 connection.setUseCaches(false);
+                connection.setRequestProperty("User-Agent","EvoHime-Android/"+BuildConfig.VERSION_NAME);
+                connection.setRequestProperty("Accept","application/octet-stream");
+                connection.setRequestProperty("Accept-Encoding","identity");
                 try {
                     int code = connection.getResponseCode();
+                    DiagnosticLog.record(DiagnosticLog.Event.APK_HTTP,code);
                     if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                        DiagnosticLog.record(DiagnosticLog.Event.APK_REDIRECT,redirects+1);
                         String location = connection.getHeaderField("Location");
                         if (location == null) throw new IOException("Нет адреса перенаправления");
                         url = new URL(url, location);
@@ -108,16 +96,12 @@ final class VerifiedAndroidUpdate {
                     for (byte b : digest.digest()) hex.append(String.format(Locale.ROOT, "%02x", b & 255));
                     verifyDigest(update, total, hex.toString());
                     verifyPackage(context, file, update.version);
-                    verified = true;
-                    return file;
+                    return;
                 } finally {
                     connection.disconnect();
                 }
             }
             throw new IOException("Слишком много перенаправлений");
-        } finally {
-            if (!verified) file.delete();
-        }
     }
 
     static void verifyDigest(AndroidUpdate update, long size, String hash) throws IOException {

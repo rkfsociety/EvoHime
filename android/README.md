@@ -320,3 +320,7 @@ keeps the current screen. Activity recreation in the same process restores
 the saved screen and matching chat; state from a previous process opens the
 list. Explicit notification and assistant destinations remain available.
 Background tasks and Hive lifecycle are unchanged.
+
+0.0.155 restores release metadata fallbacks and bounded APK download retries.
+System diagnostics report source, HTTP status, redirects, exception category
+and verification outcomes without response bodies or signed URLs.

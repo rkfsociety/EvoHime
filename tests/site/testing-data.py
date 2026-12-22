@@ -7,7 +7,7 @@ from pathlib import Path
 
 root = Path(__file__).resolve().parents[2]
 data = json.loads((root / "site/development/testing.json").read_text())
-metrics = set("totalTokens inputTokens outputTokens cachedTokens cacheHits durationSeconds modelRequests toolCalls errors loops recoveries completedTasks failedTasks activeAgents".split())
+metrics = set("totalTokens inputTokens outputTokens cachedTokens cacheHits durationSeconds modelRequests toolCalls errors loops recoveries completedTasks failedTasks activeAgents updateChecks updateFailures".split())
 assert data["schemaVersion"] == 1
 for group in ("runs", "issues"):
     ids = [item["id"] for item in data[group]]

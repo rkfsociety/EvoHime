@@ -9,8 +9,8 @@ android {
         applicationId 'com.evohime.android'
         minSdk 29
         targetSdk 35
-        versionCode 154
-        versionName '0.0.154'
+        versionCode 155
+        versionName '0.0.155'
         buildConfigField 'String', 'GITHUB_OAUTH_CLIENT_ID', '"' + githubClientId + '"'
     }
     buildFeatures { buildConfig true }
@@ -41,4 +41,5 @@ dependencies {
     implementation 'org.jetbrains.kotlin:kotlin-stdlib:2.5.0'
     implementation 'org.commonmark:commonmark:0.22.0'
     testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.json:json:20240303'
 }

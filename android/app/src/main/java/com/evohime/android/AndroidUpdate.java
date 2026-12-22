@@ -5,13 +5,20 @@ import java.io.IOException;
 /** Immutable metadata for one published APK; no server-controlled download URL is trusted. */
 final class AndroidUpdate {
     final String version,digest;
-    final long size;
+    final long size,assetId,manifestAssetId;
     AndroidUpdate(String version,long size,String digest) throws IOException {
-        try{versionNumber(version);}catch(IllegalArgumentException e){throw new IOException("Некорректная версия обновления",e);}
-        if(size<=0||size>536870912L||digest==null||!digest.matches("sha256:[0-9a-fA-F]{64}"))
-            throw new IOException("Некорректные метаданные обновления");
-        this.version=version;this.size=size;this.digest=digest;
+        this(version,size,digest,0);
     }
+    AndroidUpdate(String version,long size,String digest,long assetId) throws IOException {
+        this(version,size,digest,assetId,0);
+    }
+    AndroidUpdate(String version,long size,String digest,long assetId,long manifestAssetId) throws IOException {
+        try{versionNumber(version);}catch(IllegalArgumentException e){throw new IOException("Некорректная версия обновления",e);}
+        if(size<=0||size>536870912L||assetId<0||manifestAssetId<0||digest==null||!digest.matches("sha256:[0-9a-fA-F]{64}"))
+            throw new IOException("Некорректные метаданные обновления");
+        this.version=version;this.size=size;this.digest=digest;this.assetId=assetId;this.manifestAssetId=manifestAssetId;
+    }
+    String assetApiUrl(){return "https://api.github.com/repos/rkfsociety/EvoHime/releases/assets/"+assetId;}
     boolean isNewerThan(String installed){return versionNumber(version)>versionNumber(installed);}
     static String freshUrl(String address,long nonce){return address+(address.contains("?")?"&":"?")+"evohime_refresh="+Long.toUnsignedString(nonce);}
     private static long versionNumber(String s){

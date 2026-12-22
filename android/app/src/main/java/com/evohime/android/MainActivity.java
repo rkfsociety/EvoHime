@@ -144,7 +144,6 @@ public final class MainActivity extends Activity {
     private TextView assistantState;
     private LinearLayout assistantSettingsBody;
     private static final int ASSISTANT_MIC_REQUEST=7341, ASSISTANT_TORCH_REQUEST=7343;
-    private static final String RELEASE_API="https://api.github.com/repos/rkfsociety/EvoHime/releases/tags/android-latest";
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         boolean liveNavigation=state!=null&&MobileNavigation.liveRecreation(
@@ -3692,20 +3691,7 @@ public final class MainActivity extends Activity {
     }
 
     private AndroidUpdate readUpdateMetadata() throws Exception {
-        JSONObject release=new JSONObject(readText(RELEASE_API,true));
-        if(release.optBoolean("draft")||release.optBoolean("prerelease"))throw new IOException("Релиз не опубликован");
-        String title=release.getString("name");
-        String prefix="EvoHime Android ";
-        if(!title.startsWith(prefix))throw new IOException("Неизвестная версия релиза");
-        String v=title.substring(prefix.length());
-        JSONArray assets=release.getJSONArray("assets");
-        for(int i=0;i<assets.length();i++){
-            JSONObject item=assets.getJSONObject(i);
-            if("EvoHime-Android.apk".equals(item.optString("name"))){
-                return new AndroidUpdate(v,item.getLong("size"),item.getString("digest"));
-            }
-        }
-        throw new IOException("APK ещё не опубликован");
+        return AndroidReleaseDiscovery.discover(AndroidReleaseDiscovery::fetch,AndroidReleaseDiscovery.diagnostics());
     }
     private android.content.SharedPreferences updatePrefs(){return getSharedPreferences("android_updates",MODE_PRIVATE);}
     private void showDeveloperMenu(){
@@ -3892,7 +3878,7 @@ public final class MainActivity extends Activity {
         EvaBackgroundService.execute(getApplicationContext(),()->{
             File file=null;
             try{
-                VerifiedAndroidUpdate.readProvenance(candidate.version,candidate.size,candidate.digest);
+                VerifiedAndroidUpdate.readProvenance(candidate);
                 final int[] last={0};
                 file=VerifiedAndroidUpdate.download(getApplicationContext(),candidate,bytes->{
                     int percent=(int)(bytes*100/candidate.size);

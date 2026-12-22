@@ -2,6 +2,24 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "android-update-checks-reported",
+      "date": "2026-12-22",
+      "platform": "Android",
+      "version": null,
+      "model": null,
+      "provider": null,
+      "component": null,
+      "phase": "before",
+      "series": null,
+      "outcome": "partial",
+      "metrics": { "updateChecks": 50, "updateFailures": 22 },
+      "source": "docs/android-update-architecture.md",
+      "note": {
+        "ru": "По сообщению пользователя последние отказы занимали 240–380 мс. HTTP-коды устройства не предоставлены; проверка на устройстве после исправления ожидается.",
+        "en": "Reported recent failures took 240–380 ms. Device HTTP codes were unavailable; post-fix device verification is pending."
+      }
+    },
+    {
       "id": "android-150-glm-reported",
       "date": "2026-12-22",
       "platform": "Android",
