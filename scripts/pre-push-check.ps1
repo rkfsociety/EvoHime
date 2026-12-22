@@ -234,6 +234,39 @@ try {
     }
   }
 
+  # Web installer embeds the updater package. Router rebuilds it when the updater
+  # changes, so an unchanged installer tag would bind new bytes to an old commit.
+  $installerVersionFile = 'release-versions/installer.txt'
+  $updaterRaised = @($raisedModules | Where-Object { $_ -like 'updater@*' }).Count -gt 0
+  $installerRaised = $changedFiles -contains $installerVersionFile
+  if ($updaterRaised -and -not $installerRaised) {
+    $failures.Add('Updater version was raised; also raise installer.txt and update installer release notes.')
+  }
+  if ($installerRaised) {
+    $installerHead = ConvertTo-ReleaseVersion ((Get-Content -LiteralPath (Join-Path $repoRoot $installerVersionFile) -Raw).Trim())
+    $installerBaseText = @(git show "${baseRef}:$installerVersionFile" 2>$null)
+    $installerBaseVersion = if ($LASTEXITCODE -eq 0) { ConvertTo-ReleaseVersion (($installerBaseText -join '').Trim()) } else { $null }
+    if ($null -eq $installerHead -or $null -eq $installerBaseVersion -or
+        $installerHead.Parts[0] -ne $installerBaseVersion.Parts[0] -or
+        $installerHead.Parts[1] -ne $installerBaseVersion.Parts[1] -or
+        $installerHead.Parts[2] -ne ($installerBaseVersion.Parts[2] + 1)) {
+      $failures.Add('Installer version must increase by exactly one in the final component.')
+    } else {
+      $installerNotes = Join-Path $repoRoot 'release-notes/installer.md'
+      $installerHeaders = if (Test-Path -LiteralPath $installerNotes -PathType Leaf) {
+        @([regex]::Matches((Get-Content -LiteralPath $installerNotes -Raw), '(?m)^##\s+(\d+\.\d+\.\d+)\s*$') | ForEach-Object { $_.Groups[1].Value })
+      } else { @() }
+      if (@($installerHeaders).Count -ne 1 -or $installerHeaders[0] -ne $installerHead.Text) {
+        $failures.Add("Installer notes must contain only '## $($installerHead.Text)'.")
+      }
+      $installerTag = "installer-v$($installerHead.Text)"
+      $installerTags = @(git ls-remote origin "refs/tags/$installerTag")
+      if ($LASTEXITCODE -ne 0 -or $installerTags.Count -gt 0) {
+        $failures.Add("Installer tag '$installerTag' is not verified free in origin.")
+      }
+    }
+  }
+
   # Согласованность реестра с маркерами и workflow — только при изменении метаданных.
   if ($changedFiles | Where-Object { $_ -match '^(release-versions/|release-notes/|modules\.manifest\.json)' }) {
     Write-Host 'pre-push-check: validating modules.manifest.json...'
