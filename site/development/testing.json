@@ -2,6 +2,36 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "android-155-glm-hive-autonomy",
+      "date": "2026-12-22",
+      "platform": "Android",
+      "version": "0.0.155",
+      "model": "GLM 5.3 Flash Free",
+      "provider": "LiteRouter",
+      "component": "hive",
+      "phase": "unknown",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {
+        "totalTokens": 452891,
+        "inputTokens": 440816,
+        "outputTokens": 12075,
+        "cachedTokens": 162432,
+        "cacheHits": 0,
+        "durationSeconds": 576,
+        "modelRequests": 34,
+        "toolCalls": 46,
+        "errors": 8,
+        "recoveries": 3,
+        "completedTasks": 0
+      },
+      "source": "docs/audit-eva-self-work.md",
+      "note": {
+        "ru": "Неполная статистика: usage 31/34, кеш 12/34. Три HTTP 403, пять отклонённых правок. Нет коммита и подтверждённых тестов. Сопоставимость не установлена.",
+        "en": "Incomplete metrics: usage 31/34, cache 12/34. Three HTTP 403 responses and five rejected edits. No commit or verified tests. Comparability unconfirmed."
+      }
+    },
+    {
       "id": "android-update-155-ci",
       "date": "2026-12-22",
       "platform": "Android",
@@ -30,7 +60,10 @@
       "phase": "before",
       "series": null,
       "outcome": "partial",
-      "metrics": { "updateChecks": 50, "updateFailures": 22 },
+      "metrics": {
+        "updateChecks": 50,
+        "updateFailures": 22
+      },
       "source": "docs/android-update-architecture.md",
       "note": {
         "ru": "По сообщению пользователя последние отказы занимали 240–380 мс. HTTP-коды устройства не предоставлены; проверка на устройстве после исправления ожидается.",
@@ -48,7 +81,10 @@
       "phase": "before",
       "series": null,
       "outcome": "no_changes",
-      "metrics": { "totalTokens": 1140876, "modelRequests": 43 },
+      "metrics": {
+        "totalTokens": 1140876,
+        "modelRequests": 43
+      },
       "source": "docs/audit-eva-self-work.md",
       "note": {
         "ru": "Предоставленные агрегаты. Полная трасса и условия сравнения отсутствуют.",
@@ -136,13 +172,17 @@
         "en": "Repeated reads and lost progress"
       },
       "note": {
-        "ru": "Добавлены учёт покрытия и смена стратегии. Проверка на устройстве остаётся открытой.",
-        "en": "Coverage tracking and strategy changes were added. Device verification remains open."
+        "ru": "Повторное чтение после восстановления; четыре одинаковых отказа патча.",
+        "en": "Repeated reads after recovery; four identical patch rejections."
       },
       "source": "docs/audit-eva-self-work.md",
       "history": [
         {
           "date": "2026-12-21",
+          "status": "partial"
+        },
+        {
+          "date": "2026-12-22",
           "status": "partial"
         }
       ]
@@ -156,13 +196,17 @@
         "en": "Context growth and duplicate findings"
       },
       "note": {
-        "ru": "Устранение повторов реализовано. Экономия требует сопоставимого прогона.",
-        "en": "Deduplication was implemented. Savings require a comparable run."
+        "ru": "Контекст достиг 30 411 токенов; экономия не подтверждена.",
+        "en": "Context reached 30,411 tokens; savings unverified."
       },
       "source": "docs/audit-eva-self-work.md",
       "history": [
         {
           "date": "2026-12-21",
+          "status": "partial"
+        },
+        {
+          "date": "2026-12-22",
           "status": "partial"
         }
       ]
@@ -176,14 +220,58 @@
         "en": "Unfinished agent recovery"
       },
       "note": {
-        "ru": "Границы восстановления покрыты тестами. Проверка на устройстве остаётся открытой.",
-        "en": "Recovery boundaries have test coverage. Device verification remains open."
+        "ru": "Три события восстановления, цель менялась; задача не завершена.",
+        "en": "Three recovery events, goal changed; task incomplete."
       },
       "source": "docs/audit-eva-self-work.md",
       "history": [
         {
           "date": "2026-12-21",
           "status": "partial"
+        },
+        {
+          "date": "2026-12-22",
+          "status": "partial"
+        }
+      ]
+    },
+    {
+      "id": "github-review-size",
+      "area": "core",
+      "status": "open",
+      "title": {
+        "ru": "Отклонение патчей больших файлов",
+        "en": "Large-file patch rejection"
+      },
+      "note": {
+        "ru": "Четыре github_review_too_large и один github_invalid_plan; причина требует проверки.",
+        "en": "Four github_review_too_large and one github_invalid_plan; root cause unverified."
+      },
+      "source": "docs/audit-eva-self-work.md",
+      "history": [
+        {
+          "date": "2026-12-22",
+          "status": "open"
+        }
+      ]
+    },
+    {
+      "id": "literouter-403",
+      "area": "core",
+      "status": "open",
+      "title": {
+        "ru": "HTTP 403 LiteRouter",
+        "en": "LiteRouter HTTP 403"
+      },
+      "note": {
+        "ru": "Три отказа; причина не подтверждена.",
+        "en": "Three rejections; cause unconfirmed."
+      },
+      "source": "docs/audit-eva-self-work.md",
+      "history": [
+        {
+          "date": "2026-12-22",
+          "status": "open"
         }
       ]
     }
