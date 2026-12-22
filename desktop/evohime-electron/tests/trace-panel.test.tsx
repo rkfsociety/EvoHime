@@ -636,16 +636,16 @@ describe('trace transcript', () => {
       />
     )
 
-    expect(await screen.findByText('Файлы')).toBeTruthy()
-    expect(screen.getByText('Терминал')).toBeTruthy()
+    expect((await screen.findAllByText('Файлы')).length).toBeGreaterThan(0)
+    expect(screen.getAllByText('Терминал').length).toBeGreaterThan(0)
     expect(screen.getByText('23%')).toBeTruthy()
-    expect(screen.getByText('Кеш').parentElement?.textContent).toContain('91.39%')
+    expect(screen.getAllByText('Кеш').some(label => label.parentElement?.textContent?.includes('91.39%'))).toBe(true)
     expect(screen.getByRole('heading', { name: 'Динамика контекста' })).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Сохранить .md' })).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Сохранить .jsonl' })).toBeTruthy()
     expect(screen.queryByText('tool.output')).toBeNull()
 
-    await userEvent.click(screen.getByRole('button', { name: /Файлы/ }))
+    await userEvent.click(screen.getAllByRole('button', { name: /Файлы/ }).find(button=>button.classList.contains('context-category-row'))!)
     expect(await screen.findByText('read')).toBeTruthy()
     expect(screen.getByText('120k')).toBeTruthy()
   })

@@ -112,6 +112,8 @@ function AppContent(): React.JSX.Element {
   const [view, setView] = useState<ViewId>('chat')
   const [workspace, setWorkspace] = useState<string | null>(null)
   const [chatId, setChatId] = useState<string | null>(null)
+  const [contextSelection, setContextSelection] = useState<{chatId:string|null;workspace:string|null;model:string|null} | null>(null)
+  const contextModel = contextSelection !== null && contextSelection.chatId === chatId && contextSelection.workspace === workspace ? contextSelection.model : null
   const workspaceRef = useRef(workspace)
   // Bumped when a chat is renamed or reordered so the sidebar reloads its list.
   const [chatRevision, setChatRevision] = useState(0)
@@ -466,7 +468,8 @@ function AppContent(): React.JSX.Element {
             </button>
           ) : null}
           <ContextIndicator
-            chatId={chatId}
+            chatId={view === 'chat' ? chatId : null}
+            selectedModel={view === 'chat' ? contextModel : null}
             chatRevision={chatRevision}
             events={events}
             open={traceOpen}
@@ -493,6 +496,7 @@ function AppContent(): React.JSX.Element {
               >
                 <div className="conversation-chat-column">
                   <TaskTimeline
+                    companionAppearance={appearance}
                     pendingApprovals={pendingApprovals}
                     onOpenApprovals={() => setView('hive')}
                     connection={connection}
@@ -500,6 +504,7 @@ function AppContent(): React.JSX.Element {
                     events={events}
                     workspace={workspace}
                     chatId={chatId}
+                    onContextSelection={setContextSelection}
                     onChatTouched={() => setChatRevision((value) => value + 1)}
                     onChatOpened={(id) => {
                       setChatId(id)
@@ -570,7 +575,8 @@ function AppContent(): React.JSX.Element {
           <Suspense fallback={null}>
             {translate(traceOpen ? (
               <TracePanel
-                chatId={chatId}
+                chatId={view === 'chat' ? chatId : null}
+                selectedModel={view === 'chat' ? contextModel : null}
                 chatRevision={chatRevision}
                 events={events}
                 shellDiagnostics={shellDiagnostics}

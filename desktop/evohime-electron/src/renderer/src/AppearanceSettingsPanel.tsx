@@ -110,6 +110,16 @@ export function AppearanceSettingsPanel({ settings, onChange }: Props): React.JS
       <label className="theme-row">{t('Уменьшить анимацию')}
         <input type="checkbox" role="switch" checked={settings.reduceMotion} onChange={event => patch({ reduceMotion: event.target.checked })} />
       </label>
+      <h4>{t('Живая Ева')}</h4>
+      <label className="theme-row">{t('Показывать Еву')}
+        <input type="checkbox" role="switch" checked={settings.companionEnabled !== false} onChange={event => patch({ companionEnabled: event.target.checked })} />
+      </label>
+      <label className="theme-row">{t('Размер персонажа')}
+        <span><input type="range" min="48" max="104" value={settings.companionSize ?? 72} disabled={settings.companionEnabled === false} onChange={event => patch({ companionSize: event.target.valueAsNumber })} /> {settings.companionSize ?? 72}px</span>
+      </label>
+      <label className="theme-row">{t('Интенсивность движения')}
+        <span><input type="range" min="0" max="100" value={settings.companionIntensity ?? 50} disabled={settings.reduceMotion || settings.companionEnabled === false} onChange={event => patch({ companionIntensity: event.target.valueAsNumber })} /> {settings.companionIntensity ?? 50}%</span>
+      </label>
       <label className="theme-row">{t('Язык')}
         <select value={settings.locale} onChange={event => patch({ locale: event.target.value as AppearanceSettings['locale'] })}>
           <option value="ru">{t('Русский')}</option><option value="en">{t('Английский')}</option>

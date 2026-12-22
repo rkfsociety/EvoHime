@@ -841,6 +841,77 @@ impl AdaptiveBudget {
     }
 }
 
+/// Bounded, numeric projection of the request actually sent by the portable
+/// Core loop. Provider usage is emitted separately after completion.
+#[allow(clippy::too_many_lines)]
+fn portable_context_projection(
+    messages: &[ChatMessage],
+    specs: &[ToolSpec],
+    compacted: bool,
+) -> Value {
+    use evohime_context_budget::{ContentForm, FallbackEstimator, TokenEstimator};
+    let estimator = FallbackEstimator;
+    let mut categories = BTreeMap::<&str, u64>::new();
+    let mut calls = BTreeMap::<&str, &str>::new();
+    let mut partial = false;
+    let estimate = |value: &str| u64::from(estimator.estimate_content(&ContentForm::Text(value)));
+    let mut add = |key: &'static str, tokens: u64| {
+        let entry = categories.entry(key).or_default();
+        *entry = entry.saturating_add(tokens);
+    };
+    for message in messages {
+        let key = match message.role.as_str() {
+            "system" => "instructions_tools",
+            "tool" => match message
+                .tool_call_id
+                .as_deref()
+                .and_then(|id| calls.get(id).copied())
+            {
+                Some("github_read_file_range" | "github_search_file" | "github_find_files") => {
+                    "files"
+                }
+                Some(name) => match evohime_tool_runtime::tool_namespace(name) {
+                    "filesystem" | "git" => "files",
+                    "shell" | "process" | "terminal" | "script" => "terminal",
+                    "memory" => "memory",
+                    _ => "other_tools",
+                },
+                None => "other_tools",
+            },
+            _ => "messages",
+        };
+        add(key, u64::from(estimator.message_overhead()));
+        if !message.content.is_empty() {
+            add(key, estimate(&message.content));
+        }
+        if let Some(reasoning) = message
+            .reasoning_content
+            .as_deref()
+            .filter(|s| !s.is_empty())
+        {
+            add("reasoning", estimate(reasoning));
+        }
+        for call in &message.tool_calls {
+            calls.insert(call.id.as_str(), call.name.as_str());
+            if let Ok(encoded) = serde_json::to_string(call) {
+                add("reasoning", estimate(&encoded));
+            }
+        }
+        // Image tokenization depends on the provider; never estimate base64.
+        partial |= !message.images.is_empty();
+    }
+    for spec in specs {
+        if let Ok(encoded) = serde_json::to_string(spec) {
+            add(
+                "tool_catalog",
+                u64::from(estimator.estimate_tool_schema(&encoded)),
+            );
+        }
+    }
+    let estimated_tokens: u64 = categories.values().copied().sum();
+    json!({"estimated_tokens":estimated_tokens,"categories":categories,"compressed":compacted,"partial":partial})
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn finish_at_budget(
     provider: &mut impl PortableModelRound,
@@ -860,7 +931,10 @@ async fn finish_at_budget(
             "The tool budget is exhausted. No more tools are available. Give a concise final report based only on the evidence already collected. Clearly distinguish verified work, partial findings and unfinished work. Never claim an unexecuted action succeeded. If a GitHub proposal was prepared, publication is handled separately by the application; report it as prepared, not published.",
         ),
     );
-    progress("usage_start", "");
+    progress(
+        "usage_start",
+        &portable_context_projection(&messages, &[], false).to_string(),
+    );
     let answer = tokio::time::timeout(
         Duration::from_secs(180),
         provider.chat(&messages, &[], options),
@@ -1161,7 +1235,6 @@ async fn run_inner(
         let specs = available.as_slice();
         progress("model", "");
         host.diagnostic("provider_request", round as u64);
-        progress("usage_start", "");
         let mut request_messages = messages.clone();
         if state.strategy_changed {
             request_messages.push(ChatMessage::text(
@@ -1172,6 +1245,10 @@ async fn run_inner(
                 ),
             ));
         }
+        progress(
+            "usage_start",
+            &portable_context_projection(&request_messages, specs, removed > 0).to_string(),
+        );
         let (mut response, saved) = provider
             .chat(&request_messages, specs, options)
             .await
@@ -2735,5 +2812,29 @@ mod tests {
             .iter()
             .any(|(kind, detail)| kind == "budget" && detail == "stalled"));
         assert!(!events.iter().any(|(kind, _)| kind == "budget_expanded"));
+    }
+
+    #[test]
+    fn portable_context_projection_counts_categories_without_text() {
+        let messages = vec![
+            ChatMessage::text(ChatRole::System, "private system payload"),
+            ChatMessage::text(ChatRole::User, "private user payload"),
+            ChatMessage::text(ChatRole::Assistant, "answer")
+                .with_reasoning_content(Some("private reasoning".into())),
+        ];
+        let result = portable_context_projection(&messages, &[], true);
+        let categories = result["categories"].as_object().unwrap();
+        assert!(categories["instructions_tools"].as_u64().unwrap() > 0);
+        assert!(categories["messages"].as_u64().unwrap() > 0);
+        assert!(categories["reasoning"].as_u64().unwrap() > 0);
+        assert_eq!(
+            result["estimated_tokens"].as_u64().unwrap(),
+            categories
+                .values()
+                .map(|v| v.as_u64().unwrap())
+                .sum::<u64>()
+        );
+        assert_eq!(result["compressed"], true);
+        assert!(!result.to_string().contains("private"));
     }
 }

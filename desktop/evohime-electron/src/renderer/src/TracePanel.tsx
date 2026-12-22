@@ -38,6 +38,7 @@ interface Props {
   readonly chatId: string | null
   /** Reloads the persisted task ids after a prompt or task changes the chat. */
   readonly chatRevision?: number
+  readonly selectedModel?: string | null
   readonly events: readonly CoreEvent[]
   readonly shellDiagnostics?: readonly ShellDiagnostic[]
   readonly state: ShellState | null
@@ -46,26 +47,27 @@ interface Props {
   readonly onClose: () => void
 }
 
-export function TracePanel({ chatId, chatRevision = 0, events, shellDiagnostics = [], state, update = null, workspace, onClose }: Props): React.JSX.Element {
+export function TracePanel({ chatId, chatRevision = 0, selectedModel, events, shellDiagnostics = [], state, update = null, workspace, onClose }: Props): React.JSX.Element {
   const api = useShellApi()
   const locale = useAppLocale()
   const [chat, setChat] = useState<ChatRecord | null>(null)
   const [saveStatus, setSaveStatus] = useState<string | null>(null)
   const [rawOpen, setRawOpen] = useState(false)
   const [expandedCategory, setExpandedCategory] = useState<string | null>(null)
-  const [conversationEvents, setConversationEvents] = useState<readonly ConversationEventProjection[]>([])
+  const [storedConversationEvents, setConversationEvents] = useState<readonly ConversationEventProjection[]>([])
+  const conversationEvents = useMemo(() => storedConversationEvents.filter(event => chatId !== null && event.conversationId === chatId), [storedConversationEvents, chatId])
   const requestedHistory = useRef<Set<number>>(new Set())
-  const traceEvents = filterEventsForChat(events, chat)
+  const scopedChat = chat?.id === chatId ? chat : null
+  const traceEvents = filterEventsForChat(events, scopedChat)
 
   useEffect(() => {
     if (!api || chatId === null) {
       setChat(null)
       return
     }
-    setChat(null)
     let active = true
     void api.invoke('chat.open', { chatId }).then((outcome) => {
-      if (active && outcome.ok) setChat(outcome.value)
+      if (active && outcome.ok && outcome.value?.id === chatId) setChat(outcome.value)
     })
     return () => {
       active = false
@@ -78,7 +80,6 @@ export function TracePanel({ chatId, chatRevision = 0, events, shellDiagnostics 
   // tool output. Pages arrive asynchronously over the event stream, so history
   // is requested once here and paged backwards as older pages land.
   useEffect(() => {
-    setConversationEvents([])
     requestedHistory.current = new Set()
     if (!api || chatId === null) return
     requestedHistory.current.add(0)
@@ -94,13 +95,14 @@ export function TracePanel({ chatId, chatRevision = 0, events, shellDiagnostics 
     }
     if (pages.length === 0) return
     setConversationEvents((previous) => {
-      const bySequence = new Map(previous.map((item) => [item.sequence, item]))
+      const current = previous.filter(item => item.conversationId === chatId)
+      const bySequence = new Map(current.map((item) => [item.sequence, item]))
       for (const page of pages) {
         for (const item of page.events) {
-          if (!bySequence.has(item.sequence)) bySequence.set(item.sequence, item)
+          if (item.conversationId === chatId && !bySequence.has(item.sequence)) bySequence.set(item.sequence, item)
         }
       }
-      if (bySequence.size === previous.length) return previous
+      if (previous.length === current.length && bySequence.size === current.length) return previous
       return [...bySequence.values()]
         .sort((left, right) => left.sequence - right.sequence)
         .slice(-CONVERSATION_MAX_EVENTS)
@@ -127,14 +129,14 @@ export function TracePanel({ chatId, chatRevision = 0, events, shellDiagnostics 
       buildContextAnalytics({
         events,
         conversationEvents,
-        taskIds: chatId === null ? null : (chat?.taskIds ?? [])
+        taskIds: scopedChat?.taskIds ?? [], chatId, selectedModel
       }),
-    [events, conversationEvents, chatId, chat?.taskIds]
+    [events, conversationEvents, chatId, scopedChat?.taskIds, selectedModel]
   )
   const snapshot = analytics.latest
 
   const save = async () => {
-    if (!api) return
+    if (!api || !chatId || !scopedChat) return
     setSaveStatus('Сохраняю…')
     const outcome = await api.invoke('trace.export', { content: formatTrace(state, workspace, traceEvents, update, shellDiagnostics, conversationEvents) })
     if (!outcome.ok) {
@@ -145,7 +147,7 @@ export function TracePanel({ chatId, chatRevision = 0, events, shellDiagnostics 
   }
 
   const saveJsonl = async () => {
-    if (!api) return
+    if (!api || !chatId || !scopedChat) return
     const outcome = await api.invoke('trace.export', {
       kind: 'jsonl',
       content: formatTraceJsonl(chatId, traceEvents, conversationEvents)
@@ -163,20 +165,23 @@ export function TracePanel({ chatId, chatRevision = 0, events, shellDiagnostics 
             <p>
               {snapshot
                 ? `${snapshot.model ?? translate('модель')} · ${translate(snapshot.source === 'actual' ? 'факт' : 'оценка')}`
-                : translate("Ожидание обращения к модели.")}
+                : selectedModel ? `${selectedModel} · ${translate("Ожидание обращения к модели.")}` : translate("Ожидание обращения к модели.")}
             </p>
           </div>
         </div>
         <div className="trace-panel__actions">
+          <button type="button" className="context-panel__raw-toggle" aria-label={translate("Raw-трейс")} aria-expanded={rawOpen} onClick={() => setRawOpen(value => !value)}>Raw</button>
           <button
             type="button"
             className="context-panel__icon-button"
-            aria-label={translate("Экспорт трейса")}
+            aria-label={translate("Сохранить .md")}
             title={translate("Экспорт трейса")}
+            disabled={!scopedChat}
             onClick={() => void save()}
           >
             <UiIcon name="download" size={16} />
           </button>
+          <button type="button" disabled={!scopedChat} className="context-panel__export-button" aria-label={translate("Сохранить .jsonl")} onClick={() => void saveJsonl()} title={translate("Сохранить .jsonl")}>JSONL</button>
           <button type="button" className="trace-panel__close" aria-label={translate("Закрыть контекст")} onClick={onClose}><UiIcon name="x" size={18} /></button>
         </div>
       </header>
@@ -226,30 +231,30 @@ export function TracePanel({ chatId, chatRevision = 0, events, shellDiagnostics 
           </section>
         ) : null}
       </div>
-      <footer className="context-panel__footer">
-        <button
-          type="button"
-          className="context-panel__raw-toggle"
-          aria-expanded={rawOpen}
-          onClick={() => setRawOpen((value) => !value)}
-        >
-          <UiIcon name={rawOpen ? 'chevron-down' : 'chevron-right'} size={14} />
-          <UiIcon name="code" size={14} />
-          <span>{translate('Raw-трейс')}</span>
-        </button>
-        <div className="context-panel__export">
-          <button type="button" className="context-panel__export-button" onClick={() => void save()} title={translate("Сохранить .md")}>
-            <UiIcon name="download" size={14} />
-            <span>{translate("Сохранить .md")}</span>
-          </button>
-          <button type="button" className="context-panel__export-button" onClick={() => void saveJsonl()} title={translate("Сохранить .jsonl")}>
-            <UiIcon name="download" size={14} />
-            <span>{translate("Сохранить .jsonl")}</span>
-          </button>
-        </div>
-      </footer>
     </aside>
   )
+}
+
+/** Binary treemap, splitting along the longer axis; every area is weighted. */
+function layoutContextTreemap(categories: readonly ContextCategory[]) {
+  const tiles: { row: ContextCategory; x: number; y: number; width: number; height: number }[] = []
+  function partition(rows: readonly ContextCategory[], x: number, y: number, width: number, height: number): void {
+    if (rows.length === 0) return
+    if (rows.length === 1) { tiles.push({ row: rows[0]!, x, y, width, height }); return }
+    const total = rows.reduce((sum,row) => sum + row.tokens, 0)
+    let split=1, first=rows[0]!.tokens
+    while (split < rows.length - 1 && first + rows[split]!.tokens/2 < total/2) first += rows[split++]!.tokens
+    const ratio = first / total
+    if (width >= height) {
+      partition(rows.slice(0,split), x, y, width*ratio, height)
+      partition(rows.slice(split), x+width*ratio, y, width*(1-ratio), height)
+    } else {
+      partition(rows.slice(0,split), x, y, width, height*ratio)
+      partition(rows.slice(split), x, y+height*ratio, width, height*(1-ratio))
+    }
+  }
+  partition(categories.filter(row => row.tokens > 0), 0, 0, 100, 100)
+  return tiles
 }
 
 function ContextAnalyticsView({
@@ -266,8 +271,6 @@ function ContextAnalyticsView({
   readonly onToggleCategory: (key: string) => void
 }): React.JSX.Element {
   const categories = snapshot?.categories ?? []
-  const topCategories = categories.slice(0, 2)
-  const remainingCategories = categories.slice(2)
   const categoryTotal = categories.reduce((sum, category) => sum + category.tokens, 0)
   const percent = snapshot?.percent ?? null
   const used = snapshot?.usedTokens ?? null
@@ -275,9 +278,17 @@ function ContextAnalyticsView({
   const compression = snapshot?.compression ?? []
   const ladderLevels = snapshot?.ladderLevels ?? []
   const history = analytics.history
-  const maxHistory = history.reduce((max, sample) => Math.max(max, sample.tokens), 0)
+  const [historyMode, setHistoryMode] = useState<'added' | 'total' | 'cache'>('total')
+  const historyBars = history.map((sample, index) => {
+    const prior = index > 0 && history[index - 1]?.taskId === sample.taskId && history[index - 1]?.sessionKey === sample.sessionKey && history[index - 1]?.model === sample.model ? history[index - 1] : undefined
+    const additions = sample.categories.map(row => ({ ...row, tokens: Math.max(0, row.tokens - (prior?.categories.find(old => old.key === row.key)?.tokens ?? 0)) }))
+    const segments = historyMode === 'added' ? additions : historyMode === 'total' ? sample.categories : []
+    const value = historyMode === 'cache' ? sample.cachedTokens : segments.reduce((sum, row) => sum + row.tokens, 0)
+    return { sample, prior, segments, value }
+  })
+  const maxHistory = Math.max(1, ...historyBars.map(row => row.value ?? 0))
+  const maxGrowth = history.slice(1).reduce((max, row, i) => row.taskId === history[i]?.taskId && row.sessionKey === history[i]?.sessionKey && row.model === history[i]?.model ? Math.max(max, row.tokens - history[i]!.tokens) : max, 0)
   const compressionSourceCount = compression.reduce((sum, entry) => sum + entry.sourceCount, 0)
-  const expandedTop = topCategories.find((category) => category.key === expandedCategory) ?? null
 
   return (
     <>
@@ -305,7 +316,7 @@ function ContextAnalyticsView({
           aria-label={translate('Заполнение контекстного окна')}
           aria-valuemin={0}
           aria-valuemax={100}
-          aria-valuenow={percent ?? 0}
+          aria-valuenow={percent ?? undefined}
         >
           {percent !== null && categoryTotal > 0 ? (
             <span className="context-progress__fill context-progress__fill--segmented" style={{ width: `${percent}%` }}>
@@ -360,102 +371,67 @@ function ContextAnalyticsView({
         <p className="context-empty">{translate('Детализация появится после первого обращения к модели.')}</p>
       ) : (
         <>
-          <div className="context-cards">
-            {topCategories.map((category) => {
-              const share = categoryTotal > 0 ? (category.tokens / categoryTotal) * 100 : 0
-              const expanded = expandedCategory === category.key
-              return (
-                <button
-                  key={category.key}
-                  type="button"
-                  className={`context-card ${categoryClass(category.key)}${expanded ? ' context-card--expanded' : ''}`}
-                  aria-expanded={expanded}
-                  title={translate('Детализация категории')}
-                  onClick={() => onToggleCategory(category.key)}
-                >
-                  <span className="context-card__label">
-                    <span className="context-category-dot" aria-hidden="true" />
-                    {translate(categoryLabelKey(category.key))}
-                  </span>
-                  <span className="context-card__value">
-                    {formatShare(share)}
-                    <small>{formatCompactTokens(category.tokens, locale)}</small>
-                  </span>
-                </button>
-              )
+          <div className="context-treemap" aria-label={translate('Карта контекста')}>
+            {layoutContextTreemap(categories).map(({ row, x, y, width, height }) => {
+              const share = row.tokens / categoryTotal * 100
+              return <button key={row.key} type="button" className={`context-treemap__tile ${categoryClass(row.key)}`}
+                style={{ left: `${x}%`, top: `${y}%`, width: `${width}%`, height: `${height}%` }}
+                title={`${translate(categoryLabelKey(row.key))}: ${formatNumber(row.tokens)} · ${formatShare(share)} · ${translate('оценка')}`}
+                onClick={() => onToggleCategory(row.key)} aria-expanded={expandedCategory === row.key}
+              >
+                <span className="context-category-dot" aria-hidden="true" />
+                {width >= 12 && height >= 18 ? <><span>{translate(categoryLabelKey(row.key))}</span><strong>{formatShare(share)} · {formatCompactTokens(row.tokens, locale)}</strong></> : null}
+              </button>
             })}
           </div>
-          {expandedTop ? (
-            <CategoryDetails category={expandedTop} compression={compression} locale={locale} />
-          ) : null}
-          {remainingCategories.length > 0 ? (
-            <section className="context-categories" aria-label={translate('Категории контекста')}>
-              <h3>{translate('Категории контекста')}</h3>
-              <ul className="context-category-list">
-                {remainingCategories.map((category) => {
-                  const expanded = expandedCategory === category.key
-                  return (
-                    <li key={category.key}>
-                      <button
-                        type="button"
-                        className={`context-category-row ${categoryClass(category.key)}`}
-                        aria-expanded={expanded}
-                        onClick={() => onToggleCategory(category.key)}
-                      >
-                        <span className="context-card__label">
-                          <span className="context-category-dot" aria-hidden="true" />
-                          {translate(categoryLabelKey(category.key))}
-                        </span>
-                        <span className="context-category-row__value">{formatNumber(category.tokens)}</span>
-                        <UiIcon name={expanded ? 'chevron-down' : 'chevron-right'} size={14} />
-                      </button>
-                      {expanded ? (
-                        <CategoryDetails category={category} compression={compression} locale={locale} />
-                      ) : null}
-                    </li>
-                  )
-                })}
-              </ul>
-            </section>
-          ) : null}
+          <p className="context-empty">{translate('Доли категорий рассчитаны по оценкам Core, а не измерены провайдером.')}</p>
         </>
       )}
 
       <section className="context-dynamics" aria-label={translate('Динамика контекста')}>
-        <h3>{translate('Динамика контекста')}</h3>
-        {history.length === 0 ? (
-          <p className="context-empty">{translate('Ожидание обращения к модели.')}</p>
-        ) : (
-          <div
-            className="context-dynamics__chart"
-            role="img"
-            aria-label={`${translate('Динамика контекста')}: ${history.length}`}
-          >
-            {history.map((sample) => {
-              const height = maxHistory > 0 ? Math.max(6, Math.round((sample.tokens / maxHistory) * 100)) : 6
-              const cachedRatio =
-                sample.cachedTokens !== null && sample.tokens > 0
-                  ? Math.min(1, Math.max(0, sample.cachedTokens / sample.tokens))
-                  : 0
-              return (
-                <span
-                  key={sample.key}
-                  className="context-dynamics__bar"
-                  style={{ height: `${height}%` }}
-                  title={`${formatCompactTokens(sample.tokens, locale)}${sample.cachedTokens !== null ? ` · ${translate('Кеш')} ${formatCachePercent(Math.min(100, cachedRatio * 100))}` : ''}${sample.model ? ` · ${sample.model}` : ''}`}
-                >
-                  {cachedRatio > 0 ? (
-                    <span
-                      className="context-dynamics__bar-cached"
-                      style={{ height: `${cachedRatio * 100}%` }}
-                    />
-                  ) : null}
-                </span>
-              )
-            })}
+        <div className="context-dynamics__heading"><h3>{translate('Динамика контекста')}</h3>
+          <div className="context-dynamics__modes">{([['added','Добавлено'],['total','Всего'],['cache','Кеш']] as const).map(([mode,label]) =>
+            <button type="button" key={mode} aria-pressed={historyMode === mode} onClick={() => setHistoryMode(mode)}>{translate(label)}</button>
+          )}</div>
+        </div>
+        {history.length === 0 ? <p className="context-empty">{translate('Ожидание обращения к модели.')}</p> : <>
+          <p className="context-dynamics__totals">{translate('Начальный')}: {formatCompactTokens(history[0]!.tokens, locale)} · {translate('Текущий')}: {formatCompactTokens(history.at(-1)!.tokens, locale)} · {translate('Макс. прирост')}: {formatCompactTokens(maxGrowth, locale)}</p>
+          <div className="context-dynamics__chart" role="img" aria-label={`${translate('Динамика контекста')}: ${history.length}`}>
+            {historyBars.map(({sample, prior, value, segments}, index) => <div key={sample.key} className="context-dynamics__column">
+              <button type="button" className={`context-dynamics__stack${sample.compressed ? ' context-dynamics__stack--compressed' : ''}`}
+                style={{height: `${value !== null ? Math.max(2, value/maxHistory*100) : 2}%`}}
+                title={`#${sample.iteration === null ? index + 1 : sample.iteration + 1}: ${value === null ? '—' : formatNumber(value)} · ${translate('Всего')}: ${formatNumber(sample.tokens)} · ${translate('Кеш')}: ${sample.cachedTokens === null ? '—' : formatNumber(sample.cachedTokens)} · ${prior ? formatNumber(sample.tokens-prior.tokens) : '—'} · ${translate(sample.source === 'actual' ? 'факт' : 'оценка')}`}
+                aria-label={`${translate('Запрос')} ${index + 1}`}
+              >
+                {value !== null && value > 0 ? segments.map(row => row.tokens > 0 && <span key={row.key} className={`context-dynamics__segment ${categoryClass(row.key)}`} style={{height: `${row.tokens/value*100}%`}} />) : null}
+              </button>
+              <small>{sample.compressed ? '↓' : ''}{sample.iteration === null ? index + 1 : sample.iteration + 1}</small>
+            </div>)}
           </div>
-        )}
+        </>}
       </section>
+
+      {[
+        { title: 'Сессия', keys: ['terminal','files','reasoning','messages','memory','other_tools','compression','unallocated', ...categories.map(row => row.key).filter(key => !['terminal','files','reasoning','messages','memory','other_tools','compression','unallocated','tool_catalog','project_agents','system_rules','skills','global_agents','mcp','persistent_other','instructions_tools'].includes(key))] },
+        { title: 'Настройки и правила', keys: ['tool_catalog','project_agents','system_rules','skills','global_agents','mcp','persistent_other','instructions_tools'] }
+      ].map(({title,keys}) => {
+        const rows = keys.map(key => ({ key, category: categories.find(row => row.key === key) }))
+        return <section className="context-categories" key={title}>
+          <h3>{translate(title)} · {formatCompactTokens(rows.reduce((sum,row) => sum + (row.category?.tokens ?? 0), 0), locale)}</h3>
+          <ul className="context-category-list">{rows.map(({key,category}) => {
+            const expanded = expandedCategory === key
+            const share = categoryTotal > 0 && category ? category.tokens/categoryTotal*100 : 0
+            return <li key={key}>
+              <button type="button" className={`context-category-row context-category-row--compact ${categoryClass(key)}`} aria-expanded={expanded} disabled={!category} onClick={() => onToggleCategory(key)}>
+                <span className="context-card__label"><span className="context-category-dot" aria-hidden="true" />{translate(categoryLabelKey(key))}</span>
+                <span className="context-row-bar"><span style={{width: `${share}%`}} /></span>
+                <span>{category ? formatCompactTokens(category.tokens, locale) : '—'}</span><span>{category ? formatShare(share) : '—'}</span>
+              </button>
+              {expanded && category ? <CategoryDetails category={category} compression={compression} locale={locale} /> : null}
+            </li>
+          })}</ul>
+        </section>
+      })}
 
       {analytics.agents.length > 0 ? (
         <section className="context-agents" aria-label={translate('Агенты Улья')}>

@@ -15,7 +15,9 @@ import android.widget.TextView;
 final class ChatActivityPanel extends LinearLayout {
     private final ChatActivityTrace trace=new ChatActivityTrace();
     private final TextView current,metrics,toggle,details;
-    private final LinearLayout timeline;
+    private final LinearLayout timeline,contextInspector;
+    private final Runnable exportTrace;
+    private org.json.JSONObject contextUsage=new org.json.JSONObject();
     private final ProgressBar busy;
     private final long started=SystemClock.elapsedRealtime();
     private long stopped,restoredSeconds=-1,elapsedOffset;
@@ -25,8 +27,9 @@ final class ChatActivityPanel extends LinearLayout {
     private final Runnable tick=new Runnable(){public void run(){
         updateHeader();if(!trace.finished()&&isAttachedToWindow())postDelayed(this,1000);
     }};
-    ChatActivityPanel(Context context){
-        super(context);setOrientation(VERTICAL);setPadding(dp(12),dp(10),dp(12),dp(10));
+    ChatActivityPanel(Context context){this(context,null);}
+    ChatActivityPanel(Context context,Runnable exportTrace){
+        super(context);this.exportTrace=exportTrace;setOrientation(VERTICAL);setPadding(dp(12),dp(10),dp(12),dp(10));
         GradientDrawable surface=new GradientDrawable(GradientDrawable.Orientation.TL_BR,new int[]{0xff1d3953,0xff14263b,0xff112134});surface.setStroke(dp(1),0x997bb6d7);surface.setCornerRadius(dp(24));setBackground(surface);
         LinearLayout header=new LinearLayout(context);header.setGravity(Gravity.CENTER_VERTICAL);
         busy=new ProgressBar(context,null,android.R.attr.progressBarStyleSmall);
@@ -44,8 +47,9 @@ final class ChatActivityPanel extends LinearLayout {
         metrics=new TextView(context);metrics.setTextColor(0xffa5b4cf);metrics.setTextSize(12);metrics.setLineSpacing(dp(2),1.05f);
         metrics.setPadding(dp(10),dp(8),dp(10),dp(8));metrics.setMinHeight(dp(48));
         GradientDrawable bg=new GradientDrawable();bg.setColor(0x402a4a68);bg.setStroke(dp(1),0x405e8fb3);bg.setCornerRadius(dp(16));metrics.setBackground(bg);
-        metrics.setFocusable(true);metrics.setOnClickListener(v->{metricsExpanded=!metricsExpanded;updateHeader();});
+        metrics.setFocusable(true);metrics.setOnClickListener(v->{metricsExpanded=!metricsExpanded;updateHeader();renderContextInspector();});
         addView(metrics,new LayoutParams(-1,-2));
+        contextInspector=new LinearLayout(context);contextInspector.setOrientation(VERTICAL);contextInspector.setVisibility(GONE);addView(contextInspector,new LayoutParams(-1,-2));
         refresh();
     }
     private int dp(int value){return Math.round(value*getResources().getDisplayMetrics().density);}
@@ -61,6 +65,132 @@ final class ChatActivityPanel extends LinearLayout {
     void finish(boolean success){trace.finish(success);stopped=SystemClock.elapsedRealtime();removeCallbacks(tick);refresh();}
     private void setUsage(org.json.JSONObject data){
         usageText=ChatUsageText.format(data,false);usageDetails=ChatUsageText.format(data,true);
+        contextUsage=data;renderContextInspector();
+    }
+    private String ctxText(String ru,String en){return "en".equals(java.util.Locale.getDefault().getLanguage())?en:ru;}
+    private TextView ctxLabel(String value){
+        TextView label=new TextView(getContext());label.setText(value);label.setTextSize(12);label.setTextColor(0xffdbeafe);
+        label.setPadding(dp(4),dp(3),dp(4),dp(3));return label;
+    }
+    private int contextMode=1;
+    private boolean contextRaw;
+    private boolean ctxEnglish(){return "en".equals(java.util.Locale.getDefault().getLanguage());}
+    private String ctxNumber(long value){return value<0?"—":String.valueOf(value);}
+    private String ctxShare(long value,long total){return total>0?String.format(java.util.Locale.ROOT,"%.1f%%",100.0*value/total):"—";}
+    private long rowTokens(java.util.List<MobileContextPresentation.Row> rows,String key){
+        for(MobileContextPresentation.Row row:rows)if(row.key.equals(key))return row.tokens;return -1;
+    }
+    private LinearLayout ctxStack(java.util.List<MobileContextPresentation.Row> rows,boolean horizontal){
+        LinearLayout bar=new LinearLayout(getContext());bar.setOrientation(horizontal?HORIZONTAL:VERTICAL);
+        for(MobileContextPresentation.Row row:rows){
+            if(row.tokens<=0)continue;
+            View block=new View(getContext());block.setBackgroundColor(MobileContextPresentation.color(row.key));
+            bar.addView(block,new LayoutParams(horizontal?0:-1,horizontal?-1:0,(float)row.tokens));
+        }
+        return bar;
+    }
+    private View ctxTreemap(java.util.List<MobileContextPresentation.Row> rows,int depth){
+        if(rows.size()==1){
+            MobileContextPresentation.Row row=rows.get(0);
+            TextView tile=ctxLabel(MobileContextPresentation.label(row.key,ctxEnglish())+"\n"+row.tokens);
+            tile.setMaxLines(2);tile.setTextColor(0xff101723);tile.setBackgroundColor(MobileContextPresentation.color(row.key));tile.setGravity(Gravity.CENTER);
+            tile.setContentDescription(tile.getText());
+            tile.setOnClickListener(v->android.widget.Toast.makeText(getContext(),tile.getText(),android.widget.Toast.LENGTH_SHORT).show());
+            return tile;
+        }
+        LinearLayout split=new LinearLayout(getContext());boolean horizontal=depth%2==0;split.setOrientation(horizontal?HORIZONTAL:VERTICAL);
+        long total=0;for(MobileContextPresentation.Row row:rows)total+=row.tokens;
+        int n=1;long first=rows.get(0).tokens;
+        while(n<rows.size()-1&&first+rows.get(n).tokens/2.0<total/2.0)first+=rows.get(n++).tokens;
+        split.addView(ctxTreemap(rows.subList(0,n),depth+1),new LayoutParams(horizontal?0:-1,horizontal?-1:0,(float)first));
+        split.addView(ctxTreemap(rows.subList(n,rows.size()),depth+1),new LayoutParams(horizontal?0:-1,horizontal?-1:0,(float)(total-first)));
+        return split;
+    }
+    private void ctxTable(String title,int from,int to,java.util.List<MobileContextPresentation.Row> rows,long total){
+        long sum=0;
+        for(int i=from;i<to;i++)sum+=Math.max(0,rowTokens(rows,MobileContextPresentation.KEYS[i]));
+        contextInspector.addView(ctxLabel(title+" · "+sum));
+        for(int i=from;i<to;i++){
+            String key=MobileContextPresentation.KEYS[i];
+            long tokens=rowTokens(rows,key);
+            LinearLayout line=new LinearLayout(getContext());line.setGravity(Gravity.CENTER_VERTICAL);contextInspector.addView(line,new LayoutParams(-1,dp(32)));
+            View dot=new View(getContext());dot.setBackgroundColor(MobileContextPresentation.color(key));line.addView(dot,new LayoutParams(dp(6),dp(6)));
+            TextView name=ctxLabel(MobileContextPresentation.label(key,ctxEnglish()));name.setMaxLines(1);name.setEllipsize(android.text.TextUtils.TruncateAt.END);line.addView(name,new LayoutParams(0,-2,1));
+            if(tokens>=0&&total>0){
+                ProgressBar bar=new ProgressBar(getContext(),null,android.R.attr.progressBarStyleHorizontal);bar.setMax(1000);bar.setProgress((int)Math.round(1000.0*tokens/total));bar.setProgressTintList(ColorStateList.valueOf(MobileContextPresentation.color(key)));line.addView(bar,new LayoutParams(dp(44),dp(5)));
+            }
+            line.addView(ctxLabel(ctxNumber(tokens)+" · "+(tokens>=0?ctxShare(tokens,total):"—")),new LayoutParams(-2,-2));
+            if(tokens>=0)line.setOnClickListener(v->android.widget.Toast.makeText(getContext(),MobileContextPresentation.label(key,ctxEnglish())+" · "+tokens+" · "+ctxText("оценка","estimate"),android.widget.Toast.LENGTH_SHORT).show());
+        }
+    }
+    private void renderContextInspector(){
+        contextInspector.setVisibility(metricsExpanded?VISIBLE:GONE);contextInspector.removeAllViews();
+        if(!metricsExpanded)return;
+        org.json.JSONArray history=contextUsage.optJSONArray("context_history");
+        LinearLayout header=new LinearLayout(getContext());header.setGravity(Gravity.CENTER_VERTICAL);contextInspector.addView(header);
+        header.addView(ctxLabel(ctxText("Контекст","Context")),new LayoutParams(0,-2,1));
+        TextView raw=ctxLabel("Raw");raw.setOnClickListener(v->{contextRaw=!contextRaw;renderContextInspector();});header.addView(raw);
+        if(exportTrace!=null){TextView export=ctxLabel(ctxText("Экспорт","Export"));export.setContentDescription(ctxText("Экспорт полного трейса чата","Export full chat trace"));export.setOnClickListener(v->exportTrace.run());header.addView(export);}
+        TextView close=ctxLabel("×");close.setOnClickListener(v->{metricsExpanded=false;updateHeader();renderContextInspector();});header.addView(close);
+        org.json.JSONObject latest=history!=null&&history.length()>0?history.optJSONObject(history.length()-1):null;
+        long input=latest!=null&&latest.optLong("request")==contextUsage.optLong("requests")?MobileContextPresentation.current(latest):-1;
+        java.util.List<MobileContextPresentation.Row> rows=input<0?new java.util.ArrayList<>():MobileContextPresentation.rows(latest);
+        if(input<0)contextInspector.addView(ctxLabel(ctxText("Текущий контекст: нет данных","Current context: no data")));
+        else{
+            long cache=latest.optLong("cached_tokens",-1),actual=latest.optLong("input_tokens",-1);
+            String percentage=actual>0&&cache>=0&&cache<=actual?ctxShare(cache,actual):"—";
+            String type=MobileContextPresentation.actual(latest)?ctxText("факт","actual"):ctxText("оценка","estimate");
+            TextView total=ctxLabel(latest.optString("model","")+" · "+input+" / — · "+type+" · "+ctxText("Кеш","Cache")+" "+percentage);
+            total.setTextSize(15);contextInspector.addView(total);
+            if(!rows.isEmpty()&&input>0){
+                contextInspector.addView(ctxStack(rows,true),new LayoutParams(-1,dp(5)));
+                contextInspector.addView(ctxTreemap(rows,0),new LayoutParams(-1,dp(116)));
+            }
+        }
+        contextInspector.addView(ctxLabel(ctxText("Максимум контекста неизвестен; доли категорий — оценки Core.","Context limit unavailable; category shares are Core estimates.")));
+        // A restored turn can contain provider changes. The active context
+        // chart uses a single model; the exported trace retains every request.
+        if(history!=null&&latest!=null){
+            String selected=latest.optString("model","");
+            org.json.JSONArray scoped=new org.json.JSONArray();
+            for(int i=0;i<history.length();i++){
+                org.json.JSONObject row=history.optJSONObject(i);
+                if(row!=null&&!selected.isEmpty()&&selected.equals(row.optString("model","")))scoped.put(row);
+            }
+            history=scoped;
+        }
+        if(history!=null&&history.length()>0){
+            LinearLayout modes=new LinearLayout(getContext());contextInspector.addView(modes);
+            String[] labels={ctxText("Добавлено","Added"),ctxText("Всего","Total"),ctxText("Кеш","Cache")};
+            for(int i=0;i<3;i++){final int mode=i;TextView toggle=ctxLabel(labels[i]);toggle.setTypeface(Typeface.DEFAULT,mode==contextMode?Typeface.BOLD:Typeface.NORMAL);toggle.setOnClickListener(v->{contextMode=mode;renderContextInspector();});modes.addView(toggle,new LayoutParams(0,-2,1));}
+            contextInspector.addView(ctxLabel(ctxText("Динамика контекста","Context history")));
+            int from=Math.max(0,history.length()-12);long max=1;
+            java.util.List<java.util.List<MobileContextPresentation.Row>> bars=new java.util.ArrayList<>();
+            long[] totals=new long[history.length()-from];
+            for(int i=from;i<history.length();i++){
+                org.json.JSONObject sample=history.optJSONObject(i),prior=i>0?history.optJSONObject(i-1):null;
+                java.util.List<MobileContextPresentation.Row> parts=MobileContextPresentation.rows(sample);
+                if(contextMode==0&&prior!=null&&sample!=null&&sample.optString("model").equals(prior.optString("model"))){
+                    java.util.List<MobileContextPresentation.Row> before=MobileContextPresentation.rows(prior),added=new java.util.ArrayList<>();
+                    for(MobileContextPresentation.Row row:parts){long n=row.tokens-Math.max(0,rowTokens(before,row.key));if(n>0)added.add(new MobileContextPresentation.Row(row.key,n));}parts=added;
+                }
+                if(contextMode==2){parts=new java.util.ArrayList<>();long value=sample==null?-1:sample.optLong("cached_tokens",-1);if(value>=0)parts.add(new MobileContextPresentation.Row("unallocated",value));}
+                long n=0;for(MobileContextPresentation.Row row:parts)n+=row.tokens;
+                bars.add(parts);totals[i-from]=n;max=Math.max(max,n);
+            }
+            LinearLayout chart=new LinearLayout(getContext());chart.setGravity(Gravity.BOTTOM);contextInspector.addView(chart,new LayoutParams(-1,dp(76)));
+            for(int i=from;i<history.length();i++){
+                org.json.JSONObject sample=history.optJSONObject(i);if(sample==null)continue;
+                LinearLayout column=new LinearLayout(getContext());column.setOrientation(VERTICAL);column.setGravity(Gravity.BOTTOM|Gravity.CENTER_HORIZONTAL);chart.addView(column,new LayoutParams(0,-1,1));
+                LinearLayout bar=ctxStack(bars.get(i-from),false);column.addView(bar,new LayoutParams(dp(12),dp((int)Math.max(1,54*totals[i-from]/max))));
+                String info="#"+sample.optLong("request")+" · "+ctxNumber(MobileContextPresentation.current(sample))+" · "+ctxText("Кеш","Cache")+" "+ctxNumber(sample.optLong("cached_tokens",-1));
+                bar.setContentDescription(info);bar.setOnClickListener(v->android.widget.Toast.makeText(getContext(),info,android.widget.Toast.LENGTH_SHORT).show());
+                column.addView(ctxLabel((sample.optBoolean("compressed")?"↓":"")+sample.optLong("request")),new LayoutParams(-2,-2));
+            }
+        }
+        ctxTable(ctxText("Сессия","Session"),0,8,rows,input);
+        ctxTable(ctxText("Настройки и правила","Settings and rules"),8,MobileContextPresentation.KEYS.length,rows,input);
+        if(contextRaw&&latest!=null){TextView detail=ctxLabel(latest.toString());detail.setTextIsSelectable(true);contextInspector.addView(detail);}
     }
     private void seed(org.json.JSONObject data){
         org.json.JSONArray steps=data.optJSONArray("steps");

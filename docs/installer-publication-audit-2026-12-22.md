@@ -12,3 +12,7 @@
 - постоянный тег остаётся публичным исключительно для старых ссылок и не назначается Latest. GitHub не поддерживает атомарную замену пары файлов копии; проверка целостности клиента обязательна.
 
 Проверки добавлены в CI, локально тесты и сборки не выполнялись. Следующий релиз должен быть проверен по API Latest, прямой загрузке нового EXE, SHA-256 обоих адресов и отсутствию старого версионного тега только после успешной публикации. Реальная установка этим аудитом не подтверждена.
+
+## Publication 75 verified
+
+Installer 0.0.000075 is now the canonical Latest. Both downloaded EXE and JSON files match the legacy compatibility alias exactly; older versioned installer 74 and its tag have been removed. See the [actual artifact hashes and Windows CI evidence](installer-runtime-recovery-20261222.md#published-installer-75-confirmed-evidence-22-december-2026). The previous URL remains compatible and no stale installer is distributed by that alias.

@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import type { ConversationEventProjection, CoreEvent } from '../src/shared/api'
 import { ContextIndicator } from '../src/renderer/src/ContextIndicator'
-import { buildContextAnalytics, formatCachePercent } from '../src/renderer/src/context-analytics'
+import { buildContextAnalytics, formatCachePercent, reconcileCategories } from '../src/renderer/src/context-analytics'
 
 afterEach(() => cleanup())
 
@@ -112,9 +112,10 @@ describe('context analytics', () => {
     expect(analytics.latest?.categories.map((category) => category.key)).toEqual([
       'files',
       'terminal',
-      'instructions_tools',
+      'tool_catalog',
       'reasoning',
-      'messages'
+      'messages',
+      'unallocated'
     ])
     expect(analytics.latest?.categories[0]?.sources[0]).toEqual({ source: 'read', tokens: 120_000, items: 8 })
     expect(analytics.latest?.compression).toHaveLength(1)
@@ -127,6 +128,49 @@ describe('context analytics', () => {
     expect(analytics.totalInputTokens).toBe(544_000)
     expect(analytics.totalOutputTokens).toBe(1_300)
     expect(analytics.cachePercent).toBeCloseTo((513_000 / 544_000) * 100, 2)
+  })
+
+  it('never pairs a pending context with the previous response and reconciles estimates', () => {
+    const analytics = buildContextAnalytics({ taskIds: ['task-1'], events: [
+      runtimeEvent(1, 'model.context', { iteration: 0, model: 'gpt-5', estimated_tokens: 9440 }),
+      runtimeEvent(2, 'model.trace', { phase: 'response', iteration: 0, model: 'gpt-5', input_tokens: 9440, cache_tokens: 100 }),
+      runtimeEvent(3, 'model.context', { iteration: 1, model: 'gpt-5', estimated_tokens: 28010,
+        context: { categories: [{key:'files', tokens:18200}, {key:'messages',tokens:9810}] } })
+    ] })
+    expect(analytics.latest?.usedTokens).toBe(28010)
+    expect(analytics.latest?.cacheTokens).toBeNull()
+    expect(analytics.latest?.source).toBe('estimated')
+    expect(analytics.history.map(row => row.tokens)).toEqual([9440,28010])
+    expect(reconcileCategories(analytics.latest!.categories, 9440).reduce((sum,row) => sum + row.tokens, 0)).toBe(9440)
+    expect(reconcileCategories([{key:'files',tokens:10,items:1,sources:[]}],20).at(-1)).toMatchObject({key:'unallocated', tokens:10})
+  })
+
+  it('uses the newer unmatched response without borrowing stale categories or invalid cache', () => {
+    const analytics = buildContextAnalytics({ taskIds: ['task-1'], events: [
+      runtimeEvent(1, 'model.context', { iteration: 0, model: 'gpt-5', estimated_tokens: 100, context: { categories: [{key:'files', tokens:90}] } }),
+      runtimeEvent(2, 'model.trace', { phase: 'response', iteration: 1, model: 'gpt-5', input_tokens: 500, cache_tokens: 600 })
+    ] })
+    expect(analytics.latest?.usedTokens).toBe(500)
+    expect(analytics.latest?.cachePercent).toBeNull()
+    expect(analytics.latest?.categories).toEqual([{key:'unallocated', tokens:500, items:0, sources:[]}])
+  })
+
+  it('supplements a lagging durable projection with the newer live context without double counting', () => {
+    const analytics = buildContextAnalytics({taskIds:['task-1'],
+      conversationEvents:[
+        conversationEvent(1,'usage_snapshot',{model:'gpt-5',iteration:0,estimated_tokens:100}),
+        conversationEvent(2,'model_trace',{phase:'response',model:'gpt-5',iteration:0,input_tokens:100,output_tokens:5})
+      ],
+      events:[
+        runtimeEvent(1,'model.context',{model:'gpt-5',iteration:0,estimated_tokens:100}),
+        runtimeEvent(2,'model.trace',{phase:'response',model:'gpt-5',iteration:0,input_tokens:100,output_tokens:5}),
+        runtimeEvent(3,'model.context',{model:'gpt-5',iteration:1,estimated_tokens:200})
+      ]
+    })
+    expect(analytics.latest?.usedTokens).toBe(200)
+    expect(analytics.latest?.source).toBe('estimated')
+    expect(analytics.totalInputTokens).toBe(100)
+    expect(analytics.history.map(row=>row.tokens)).toEqual([100,200])
   })
 
   it('uses runtime events and includes Hive child agents in the totals', () => {
@@ -198,6 +242,44 @@ describe('context analytics', () => {
     expect(analytics.cachePercent).toBeCloseTo(76.666, 2)
   })
 
+  it('rejects a previous chat, model, and unstarted latest turn', () => {
+    const events = [runtimeEvent(1,'model.context',{model:'glm',iteration:0,estimated_tokens:9440},'old')]
+    expect(buildContextAnalytics({events,taskIds:null,chatId:null,selectedModel:'kimi'}).latest).toBeNull()
+    expect(buildContextAnalytics({events,taskIds:['old'],chatId:'chat-1',selectedModel:'kimi'}).latest).toBeNull()
+    expect(buildContextAnalytics({events,taskIds:['old','new'],chatId:'chat-1',selectedModel:'glm'}).latest).toBeNull()
+    const next=runtimeEvent(2,'model.context',{model:'kimi',iteration:0,estimated_tokens:120},'new')
+    const analytics=buildContextAnalytics({events:[next,...events],taskIds:['old','new'],chatId:'chat-1',selectedModel:'kimi'})
+    expect(analytics.latest?.usedTokens).toBe(120)
+    expect(analytics.latest?.taskId).toBe('new')
+    expect(analytics.history.map(row=>row.model)).toEqual(['kimi'])
+  })
+
+  it('does not bind old epoch or another conversation usage to this request', () => {
+    const old={...runtimeEvent(9,'model.trace',{model:'kimi',iteration:0,phase:'response', input_tokens:999,cache_tokens:900}),coreInstanceId:'old',sessionEpoch:1}
+    const pending={...runtimeEvent(1,'model.context',{model:'kimi',iteration:0,estimated_tokens:100}),coreInstanceId:'new',sessionEpoch:2}
+    const foreign={...conversationEvent(2,'model_trace',{model:'kimi',iteration:0,phase:'response',input_tokens:888}),conversationId:'foreign'}
+    const analytics=buildContextAnalytics({events:[pending,old],conversationEvents:[foreign],taskIds:['task-1'],chatId:'chat-1',selectedModel:'kimi'})
+    expect(analytics.latest?.usedTokens).toBe(100)
+    expect(analytics.latest?.source).toBe('estimated')
+    expect(analytics.latest?.cacheTokens).toBeNull()
+  })
+
+  it('matches durable request only within the same run and never promotes child context', () => {
+    const context={...conversationEvent(1,'usage_snapshot',{model:'kimi',iteration:0,estimated_tokens:100}),runId:'second'}
+    const usage={...conversationEvent(2,'model_trace',{model:'kimi',iteration:0,phase:'response',input_tokens:999}),runId:'first'}
+    const analytics=buildContextAnalytics({events:[],conversationEvents:[usage,context],taskIds:['task-1'],chatId:'chat-1',selectedModel:'kimi'})
+    // Different run IDs are never paired, even if iteration numbers repeat.
+    expect(analytics.history).toHaveLength(2)
+    expect(analytics.latest?.usedTokens).toBe(100)
+    expect(analytics.history.find(row=>row.sessionKey==='second')?.source).toBe('estimated')
+    const child=buildContextAnalytics({events:[
+      runtimeEvent(1,'child.workflow',{child_task_id:'child',parent_task_id:'task-1',role:'agent'}),
+      runtimeEvent(2,'model.context',{model:'kimi',iteration:0,estimated_tokens:42},'child')
+    ],taskIds:['task-1'],selectedModel:'kimi'})
+    expect(child.latest).toBeNull()
+    expect(child.agents[0]?.latest?.usedTokens).toBe(42)
+  })
+
   it('does not invent metrics when no model events exist', () => {
     const analytics = buildContextAnalytics({ events: [], conversationEvents: [], taskIds: ['task-1'] })
     expect(analytics.latest).toBeNull()
@@ -213,7 +295,7 @@ describe('context analytics', () => {
 })
 
 describe('context indicator', () => {
-  it('shows live context fill and updates when a newer context event arrives', () => {
+  it('keeps new chat empty even as unrelated model events arrive', () => {
     const base = runtimeEvent(1, 'model.context', {
       model: 'gpt-5',
       estimated_tokens: 250_000,
@@ -222,7 +304,7 @@ describe('context indicator', () => {
     const view = render(
       <ContextIndicator chatId={null} events={[base]} open={false} onToggle={() => {}} />
     )
-    expect(screen.getByRole('button', { name: 'Открыть контекст' }).textContent).toContain('25%')
+    expect(screen.getByRole('button', { name: 'Открыть контекст' }).textContent).not.toContain('25%')
 
     const next = runtimeEvent(2, 'model.context', {
       model: 'gpt-5',
@@ -230,6 +312,6 @@ describe('context indicator', () => {
       context_limit_tokens: 1_000_000
     })
     view.rerender(<ContextIndicator chatId={null} events={[next, base]} open={false} onToggle={() => {}} />)
-    expect(screen.getByRole('button', { name: 'Открыть контекст' }).textContent).toContain('50%')
+    expect(screen.getByRole('button', { name: 'Открыть контекст' }).textContent).not.toContain('50%')
   })
 })

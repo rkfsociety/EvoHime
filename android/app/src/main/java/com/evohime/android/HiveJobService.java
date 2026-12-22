@@ -33,6 +33,21 @@ public final class HiveJobService extends JobService {
         }
         return ok;
     }
+    static void syncWakeups(Context context,boolean immediate){
+        try{
+            JSONArray schedules=request(context,"list",new JSONObject()).optJSONArray("schedules");
+            if(schedules==null)return;
+            boolean enabled=false;
+            for(int i=0;i<schedules.length();i++){
+                JSONObject row=schedules.optJSONObject(i);
+                if(row!=null&&row.optBoolean("enabled")){enabled=true;break;}
+            }
+            context.getSharedPreferences(MainActivity.class.getSimpleName(),0).edit().putBoolean("hive_wakeups",enabled).apply();
+            if(enabled)schedule(context,immediate);else cancelWakeups(context);
+        }catch(Exception|LinkageError ignored){
+            DiagnosticLog.record(DiagnosticLog.Event.BACKGROUND_UNAVAILABLE,5);
+        }
+    }
     static void cancelWakeups(Context context){
         JobScheduler scheduler=context.getSystemService(JobScheduler.class);
         if(scheduler!=null){scheduler.cancel(PERIODIC);scheduler.cancel(NOW);}
@@ -56,7 +71,13 @@ public final class HiveJobService extends JobService {
         if(!running.compareAndSet(false,true))return false;
         activeJob=params.getJobId();stopped=false;
         worker=new Thread(()->{
+            boolean more=false;
             try{
+                // JobScheduler may start a fresh process without MainActivity.
+                DiagnosticLog.initialize(getApplicationContext());
+                if(!NativeBridge.initialize(getApplicationContext())){
+                    DiagnosticLog.record(DiagnosticLog.Event.BACKGROUND_UNAVAILABLE,6);return;
+                }
                 JSONArray pending=due(this);
                 for(int i=0;i<pending.length()&&!stopped;i++){
                     JSONObject entry=pending.getJSONObject(i),def=entry.getJSONObject("definition");
@@ -86,16 +107,21 @@ public final class HiveJobService extends JobService {
                         }
                     }catch(Exception unavailable){provider="";key="";token="";scope="";}
                     if(stopped)break;
-                    NativeBridge.backgroundRun(getFilesDir().getAbsolutePath(),run,provider,key,token,scope);
+                    String result=NativeBridge.backgroundRun(getFilesDir().getAbsolutePath(),run,provider,key,token,scope);
+                    if(result==null||!result.startsWith("OK\n"))DiagnosticLog.record(DiagnosticLog.Event.BACKGROUND_UNAVAILABLE,4);
+                    else more=i+1<pending.length();
                     currentRun="";currentSchedule="";
-                    // A wake-up has a bounded execution window. Remaining runs wait for the next wake-up.
+                    // One bounded occurrence per wake. A successful dispatch can request another OS wake for already-due work.
                     break;
                 }
             }catch(Exception|LinkageError ignored){
                 DiagnosticLog.record(DiagnosticLog.Event.BACKGROUND_UNAVAILABLE,3);
             }finally{
                 currentRun="";currentSchedule="";running.set(false);
-                if(!stopped)jobFinished(params,false);
+                if(!stopped){
+                    jobFinished(params,false);
+                    if(more)schedule(this,true);
+                }
             }
         },"eva-hive-job");
         worker.start();
@@ -113,6 +139,8 @@ public final class HiveJobService extends JobService {
         stopped=true;
         String run=currentRun;
         if(!run.isEmpty())NativeBridge.stopBackground(run);
-        return false;
+        // The current occurrence is cancelled, not replayed. Let Android wake
+        // the durable scheduler again when its constraints allow.
+        return true;
     }
 }

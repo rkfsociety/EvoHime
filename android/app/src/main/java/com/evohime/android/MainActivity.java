@@ -23,6 +23,10 @@ import java.util.List;
 
 public final class MainActivity extends Activity {
     private TextView status, nativeStatus, homeState, hiveState, agentsState;
+    private LinearLayout hiveScheduleRows;
+    private TextView hiveScheduleStatus;
+    private boolean hiveDashboardBusy;
+    private long hiveDashboardAt;
     private LinearLayout pages, moduleRows, moduleOverviewRows, hiveRows, agentRows, memoryRows;
     private LinearLayout developerContent;
     private EvaDialog developerDialog;
@@ -80,6 +84,10 @@ public final class MainActivity extends Activity {
     private int homeHeaderActionCount;
     private TextView chatStatus;
     private boolean chatBusy,historyReady;
+    private EvaCompanionView evaCompanion;
+    private EvaCompanionState companionMood=EvaCompanionState.IDLE;
+    private String companionChatId="";
+    private boolean companionPartial;
     private static final int COPY_MESSAGE_ACTION=6043, CANCEL_WAITING_ACTION=6044;
     private boolean chatExportBusy;
     private final ChatSendQueue sendQueue=new ChatSendQueue();
@@ -183,6 +191,8 @@ public final class MainActivity extends Activity {
         } catch (LinkageError | RuntimeException e) {
             tlsVerifierReady = false;
         }
+        // Reconcile durable schedules after native initialization, even if the UI flag was lost.
+        new Thread(()->HiveJobService.syncWakeups(getApplicationContext(),false),"eva-hive-restore").start();
         LinearLayout layout = new LinearLayout(this);
         layout.setOrientation(LinearLayout.VERTICAL);
         int p = dp(10);
@@ -192,6 +202,7 @@ public final class MainActivity extends Activity {
             v.setPadding(p + bars.left, p + bars.top, p + bars.right, p + bars.bottom);
             imeVisible=android.os.Build.VERSION.SDK_INT>=30&&insets.isVisible(WindowInsets.Type.ime());
             updateChatChrome();
+            applyCompanionSettings();
             return insets;
         });
         layout.setBackground(new NavyBackground());
@@ -300,7 +311,7 @@ public final class MainActivity extends Activity {
             @Override public void onNothingSelected(AdapterView<?> parent){}
         });
         buildGithubPanel(settingsContent);
-        addGroupHeading(settingsContent,"Персонализация");buildMemoryPanel(settingsContent);
+        addGroupHeading(settingsContent,"Персонализация");buildCompanionSettings(settingsContent);buildMemoryPanel(settingsContent);
         developerContent=vertical();
         LinearLayout advanced=developerContent;
         LinearLayout corePanel=section(advanced,"Ядро и компоненты",8);
@@ -1135,6 +1146,8 @@ public final class MainActivity extends Activity {
         row.setBackground(gradient(new int[]{0xff1b3a57,0xff15283f,0xff14233a},0x995995be,26));
         LinearLayout.LayoutParams inputRowParams=new LinearLayout.LayoutParams(-1,-2);inputRowParams.topMargin=dp(6);
         composerPanel.addView(row,inputRowParams);chatPane.addView(composerPanel);
+        evaCompanion=new EvaCompanionView(this);row.addView(evaCompanion,new LinearLayout.LayoutParams(dp(56),dp(65)));applyCompanionSettings();
+        row.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->{if(r-l!=or-ol)applyCompanionSettings();});
         composerAccess=new ImageButton(this);composerAccess.setScaleType(ImageView.ScaleType.CENTER);composerAccess.setPadding(0,0,0,0);
         LinearLayout.LayoutParams accessParams=new LinearLayout.LayoutParams(dp(TOUCH_SIZE),dp(TOUCH_SIZE));accessParams.rightMargin=dp(SMALL_SPACE);
         row.addView(composerAccess,accessParams);composerAccess.setOnClickListener(v->chooseComposerAccess());
@@ -1776,11 +1789,58 @@ public final class MainActivity extends Activity {
         chatPane.setVisibility(View.GONE);homeScroll.setVisibility(View.VISIBLE);homeScroll.requestFocus();updateChatChrome();renderHome();
     }
     private void showSelectedChat(){
+        if(!java.util.Objects.equals(catalog.chatId(),companionChatId))setCompanionMood(catalog.chatId(),EvaCompanionState.IDLE);
         expandedProjects.add(catalog.activeProject().id);persistHomeExpansion();recordHomeChat();
         closeHomeSearch();
         accessMode.reset();refreshComposerAccess();
         homeScroll.setVisibility(View.GONE);chatPane.setVisibility(View.VISIBLE);deactivateChatInput();updateChatChrome();refreshChat();
     }
+    private String companionText(String ru,String en){return "en".equals(java.util.Locale.getDefault().getLanguage())?en:ru;}
+    private void setCompanionMood(String chatId,EvaCompanionState state){
+        if(catalog==null||!java.util.Objects.equals(chatId,catalog.chatId()))return;
+        companionChatId=chatId;companionMood=state;
+        if(evaCompanion!=null)evaCompanion.setCompanionState(state);
+    }
+    private void applyCompanionSettings(){
+        if(evaCompanion==null)return;
+        android.content.SharedPreferences prefs=getPreferences(0);
+        boolean enabled=prefs.getBoolean("eva_companion_enabled",true);
+        int size=Math.min(84,Math.max(44,prefs.getInt("eva_companion_size",56)));
+        View parent=(View)evaCompanion.getParent();
+        if(parent!=null&&parent.getWidth()>0){
+            int available=Math.round(parent.getWidth()/getResources().getDisplayMetrics().density);
+            size=Math.min(size,Math.max(36,available-2*TOUCH_SIZE-150));
+        }
+        if(imeVisible)size=Math.min(size,44);
+        LinearLayout.LayoutParams params=new LinearLayout.LayoutParams(dp(size),dp(Math.round(size*7f/6f)));
+        params.rightMargin=dp(3);evaCompanion.setLayoutParams(params);
+        evaCompanion.setVisibility(enabled?View.VISIBLE:View.GONE);
+        evaCompanion.configure(prefs.getInt("eva_companion_motion",50)/100f,enabled);
+    }
+    private void buildCompanionSettings(LinearLayout parent){
+        LinearLayout panel=section(parent,companionText("Живая Ева","Live Eva"),2);
+        android.content.SharedPreferences prefs=getPreferences(0);
+        android.widget.Switch enabled=new android.widget.Switch(this);
+        enabled.setText(companionText("Показывать Еву","Show Eva"));enabled.setChecked(prefs.getBoolean("eva_companion_enabled",true));panel.addView(enabled);
+        panel.addView(label(companionText("Размер персонажа","Character size"),13,0xffa9b9cd));
+        android.widget.SeekBar size=new android.widget.SeekBar(this);size.setMax(40);size.setProgress(Math.min(40,Math.max(0,prefs.getInt("eva_companion_size",56)-44)));panel.addView(size);
+        panel.addView(label(companionText("Интенсивность движения","Motion intensity"),13,0xffa9b9cd));
+        android.widget.SeekBar motion=new android.widget.SeekBar(this);motion.setMax(100);motion.setProgress(Math.max(0,Math.min(100,prefs.getInt("eva_companion_motion",50))));panel.addView(motion);
+        Runnable visibility=()->{size.setEnabled(enabled.isChecked());motion.setEnabled(enabled.isChecked());applyCompanionSettings();};
+        enabled.setOnCheckedChangeListener((v,on)->{prefs.edit().putBoolean("eva_companion_enabled",on).apply();visibility.run();});
+        size.setOnSeekBarChangeListener(new android.widget.SeekBar.OnSeekBarChangeListener(){
+            @Override public void onProgressChanged(android.widget.SeekBar bar,int progress,boolean user){if(user){prefs.edit().putInt("eva_companion_size",44+progress).apply();applyCompanionSettings();}}
+            @Override public void onStartTrackingTouch(android.widget.SeekBar bar){}
+            @Override public void onStopTrackingTouch(android.widget.SeekBar bar){}
+        });
+        motion.setOnSeekBarChangeListener(new android.widget.SeekBar.OnSeekBarChangeListener(){
+            @Override public void onProgressChanged(android.widget.SeekBar bar,int progress,boolean user){if(user){prefs.edit().putInt("eva_companion_motion",progress).apply();applyCompanionSettings();}}
+            @Override public void onStartTrackingTouch(android.widget.SeekBar bar){}
+            @Override public void onStopTrackingTouch(android.widget.SeekBar bar){}
+        });
+        visibility.run();styleSection(panel);foldSection(panel,false);
+    }
+
     private void updateChatTitles(){
         ChatCatalog.Item project=catalog.activeProject();
         projectTitle.setText(project.repository.isEmpty()?catalog.projectName()+" · без GitHub":project.repository+" / "+project.branch);
@@ -1973,7 +2033,7 @@ public final class MainActivity extends Activity {
     }
     private void restoreActivity(JSONObject data,boolean hasSavedPlan,String turn){
         View last=messages.getChildCount()==0?null:messages.getChildAt(messages.getChildCount()-1);
-        ChatActivityPanel panel=new ChatActivityPanel(this);panel.restore(data);
+        ChatActivityPanel panel=new ChatActivityPanel(this,this::beginChatExport);panel.restore(data);
         LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.topMargin=dp(8);messages.addView(panel,lp);
         String recover=data.optString("recover_prompt","");
         if(!recover.isEmpty()&&!hasSavedPlan&&!turn.isEmpty()&&last instanceof TextView&&!"/continue".equals(recover.trim())){
@@ -2228,12 +2288,13 @@ public final class MainActivity extends Activity {
         if(githubReview)return;
         ChatSendQueue.Item item=sendQueue.begin();
         if(item==null){updateQueueUi();return;}
+        companionPartial=false;setCompanionMood(item.chatId,EvaCompanionState.THINKING);
         if("/continue".equals(item.prompt)||item.persisted)EvaTaskNotice.clearChat(getApplicationContext(),item.chatId);
         ChatActivityPanel previous=failedActivity.remove(item);
         if(previous!=null)messages.removeView(previous);
         removePendingActions(item);
         TextView outgoing=pendingBubbles.get(item);
-        ChatActivityPanel activity=new ChatActivityPanel(this);
+        ChatActivityPanel activity=new ChatActivityPanel(this,this::beginChatExport);
         JSONObject previousData=retryActivity.remove(item);
         if(previousData!=null)activity.resume(previousData);
         if(outgoing!=null){
@@ -2273,6 +2334,10 @@ public final class MainActivity extends Activity {
                         if("resume_cleared".equals(kind)){resumeSaved[0]=false;clearResumeCard();}
                         boolean follow=!messageScroll.canScrollVertically(1);
                         activity.accept(kind,detail);
+                        if(activeTurn==item&&java.util.Objects.equals(item.chatId,catalog.chatId())){
+                            if("partial".equals(kind)||"budget".equals(kind))companionPartial=true;
+                            setCompanionMood(item.chatId,EvaCompanionState.progress(companionMood,kind,detail));
+                        }
                         if(follow)scrollToLatest();
                     });
                 });
@@ -2298,7 +2363,7 @@ public final class MainActivity extends Activity {
                 stopRequested=false;
                 updateSendAvailability();
                 if("CANCELLED".equals(result)||"CANCELLED_PARTIAL".equals(result)){
-                    activity.cancelled();
+                    activity.cancelled();setCompanionMood(item.chatId,EvaCompanionState.IDLE);
                     sendQueue.complete(item);
                     pendingBubbles.remove(item);
                     if("CANCELLED_PARTIAL".equals(result))Toast.makeText(this,"Часть журнала не сохранена",Toast.LENGTH_LONG).show();
@@ -2309,6 +2374,7 @@ public final class MainActivity extends Activity {
                 if(result!=null&&result.startsWith("OK\n")){
                     boolean follow=!messageScroll.canScrollVertically(1);
                     activity.finish(true);
+                    setCompanionMood(item.chatId,review!=null||companionPartial||resumeSaved[0]?EvaCompanionState.WAITING:EvaCompanionState.SUCCESS);
                     memoryLoaded=false;
                     if(currentPage==4)refreshMemory();
                     sendQueue.complete(item);
@@ -2331,7 +2397,7 @@ public final class MainActivity extends Activity {
                     // Never clear a newer draft or steal focus when a reply arrives.
                     if(follow)scrollToLatest();
                 }else{
-                    activity.finish(false);failedActivity.put(item,activity);
+                    activity.finish(false);setCompanionMood(item.chatId,EvaCompanionState.ERROR);failedActivity.put(item,activity);
                     sendQueue.fail(item);
                     setPendingLabel(item,"Ошибка · ожидает повтора");
                     updateQueueUi();
@@ -2464,13 +2530,15 @@ public final class MainActivity extends Activity {
         addScreenHeading(content,title.equals("Улей")?"Структура и связи":"Команда Евы",title);
         TextView state=label("Подключение…",14,0xffa9b9cd);state.setPadding(dp(2),dp(4),dp(2),dp(10));content.addView(state);
         if(title.equals("Улей")){
-            ImageView city=new ImageView(this);
-            city.setImageResource(R.drawable.hive_city);
-            city.setAdjustViewBounds(true);
-            city.setMaxHeight(dp(250));
-            city.setScaleType(ImageView.ScaleType.FIT_CENTER);
-            city.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
-            content.addView(city,new LinearLayout.LayoutParams(-1,-2));
+            LinearLayout controls=section(content,"Автономная работа",18);
+            hiveScheduleStatus=label("Загрузка расписания…",14,0xffdbeafe);controls.addView(hiveScheduleStatus);
+            controls.addView(label("Android запускает отдельные циклы по расписанию; Doze, сеть и системные ограничения могут задержать их. Это не непрерывная круглосуточная служба.",12,0xffa9b9cd));
+            Button start=action("Начать цикл для проекта"),refresh=action("Обновить состояние");
+            controls.addView(start);controls.addView(refresh);
+            start.setOnClickListener(v->createHiveSchedule(true));
+            refresh.setOnClickListener(v->refreshHiveDashboard(true));
+            styleSection(controls);stylePrimaryButton(start);
+            hiveScheduleRows=vertical();content.addView(hiveScheduleRows);
             hiveRows=vertical();content.addView(hiveRows);
             addGroupHeading(content,"Рабочие пространства");
             LinearLayout projects=section(content,"Проекты",5);hiveProjects=label("Локальные проекты: "+catalog.projects().size(),14,0xffdbeafe);projects.addView(hiveProjects);
@@ -2554,7 +2622,8 @@ public final class MainActivity extends Activity {
             styleSection(card);
         }
     }
-    private void createHiveSchedule(){
+    private void createHiveSchedule(){createHiveSchedule(false);}
+    private void createHiveSchedule(boolean roadmap){
         ChatCatalog.Item project=catalog.activeProject();
         RouterProvider provider=providerSelection.chat();
         String model=getPreferences(0).getString(provider.modelPref(),"");
@@ -2564,6 +2633,7 @@ public final class MainActivity extends Activity {
         LinearLayout form=vertical();form.setPadding(dp(20),dp(8),dp(20),dp(8));
         form.addView(label(project.name+" · "+provider.title+" · "+model,13,0xffa9b9cd));
         EditText task=new EditText(this);task.setHint("Что проверять регулярно?");task.setMinLines(3);
+        if(roadmap)task.setText("Продолжай утверждённую дорожную карту выбранного проекта. Начни с проверки текущего состояния и ранее завершённых шагов. Выбери один следующий незавершённый, проверяемый пункт. Действуй только в пределах разрешений; не повторяй выполненное. Зафиксируй результат, доказательства и следующую задачу.");
         task.setInputType(android.text.InputType.TYPE_CLASS_TEXT|android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE);form.addView(task);
         Spinner interval=new Spinner(this);interval.setAdapter(pickerAdapter(java.util.Arrays.asList("Каждые 15 минут","Каждый час","Каждые 6 часов","Каждые 24 часа")));form.addView(interval);
         CheckBox network=new CheckBox(this);network.setText("Разрешить публичный поиск");form.addView(network);
@@ -2598,6 +2668,7 @@ public final class MainActivity extends Activity {
                         getPreferences(0).edit().putBoolean("hive_wakeups",true).apply();
                         boolean scheduled=HiveJobService.schedule(this,true);
                         if(currentPage==MobileNavigation.TASKS)refreshTasks();
+                        if(currentPage==1)refreshHiveDashboard(true);
                         Toast.makeText(this,scheduled?"Задача создана":"Задача сохранена, Android не разрешил запуск",Toast.LENGTH_LONG).show();
                     });
                 };
@@ -2614,12 +2685,142 @@ public final class MainActivity extends Activity {
         new Thread(()->{
             try{
                 JSONObject result=HiveJobService.request(this,action,payload);
+                if("create".equals(action)||"enable".equals(action)||"delete".equals(action))
+                    HiveJobService.syncWakeups(getApplicationContext(),"create".equals(action)||("enable".equals(action)&&payload.optBoolean("enabled")));
                 runOnUiThread(()->{if(!isDestroyed()&&!isFinishing())done.accept(result);});
             }catch(Exception|LinkageError e){
                 runOnUiThread(()->{if(!isDestroyed())Toast.makeText(this,"Улей недоступен: "+e.getMessage(),Toast.LENGTH_LONG).show();});
             }
         },"eva-hive-management").start();
     }
+    private void refreshHiveDashboard(boolean force){
+        if(hiveScheduleRows==null||currentPage!=1||hiveDashboardBusy)return;
+        long now=android.os.SystemClock.elapsedRealtime();
+        if(!force&&now-hiveDashboardAt<15000)return;
+        hiveDashboardAt=now;hiveDashboardBusy=true;
+        final android.content.Context app=getApplicationContext();
+        new Thread(()->{
+            JSONObject data=null;
+            try{data=HiveJobService.request(app,"list",new JSONObject());}
+            catch(Exception|LinkageError ignored){}
+            final JSONObject result=data;
+            runOnUiThread(()->{
+                hiveDashboardBusy=false;
+                if(isDestroyed()||isFinishing()||currentPage!=1)return;
+                if(result==null){hiveScheduleStatus.setText("Состояние расписания недоступно · данные могут устареть");return;}
+                renderHiveDashboard(result);
+            });
+        },"eva-hive-dashboard").start();
+    }
+    private String hiveTime(long millis){
+        return millis>0?java.text.DateFormat.getDateTimeInstance().format(new java.util.Date(millis)):"—";
+    }
+    private String hiveRunState(String state){
+        switch(state){
+            case "queued":return "В очереди";
+            case "starting":return "Запуск";
+            case "running":return "Работает";
+            case "blocked":return "Заблокирована";
+            case "completed":return "Завершена";
+            case "cancelled":return "Остановлена";
+            case "failed":return "Ошибка";
+            default:return state.isEmpty()?"Запусков пока нет":"Состояние: "+state;
+        }
+    }
+    private void renderHiveDashboard(JSONObject data){
+        JSONArray schedules=data.optJSONArray("schedules"),runs=data.optJSONArray("runs"),limits=data.optJSONArray("provider_limits");
+        if(schedules==null||runs==null){hiveScheduleStatus.setText("Состояние недоступно");return;}
+        hiveScheduleRows.removeAllViews();
+        ChatCatalog.Item project=catalog.activeProject();
+        String selected=project==null?"":project.id;
+        int enabled=0,count=0;
+        for(int i=0;i<schedules.length();i++){
+            JSONObject row=schedules.optJSONObject(i),def=row==null?null:row.optJSONObject("definition");
+            if(def==null)continue;
+            if(row.optBoolean("enabled"))enabled++;
+            if(!selected.equals(def.optString("project")))continue;
+            count++;
+            String id=row.optString("id"),model=def.optString("model");
+            boolean on=row.optBoolean("enabled");
+            JSONObject latest=null;
+            for(int j=0;j<runs.length();j++){
+                JSONObject run=runs.optJSONObject(j);
+                if(run!=null&&id.equals(run.optString("schedule"))){latest=run;break;}
+            }
+            String state=latest==null?"":latest.optString("state");
+            LinearLayout card=section(hiveScheduleRows,on?"Цикл включён":"На паузе",18);
+            card.addView(label(def.optString("task"),14,0xffe6f3ff));
+            card.addView(label("Модель · "+model,12,0xffb6cadd));
+            card.addView(label("Последний цикл · "+hiveRunState(state),13,0xffdbeafe));
+            if(latest!=null&&"running".equals(state)&&latest.optString("id").equals(data.optString("active_run"))){
+                String phase=data.optString("active_phase");
+                switch(phase){
+                    case "model":phase="Модель · запрос или ожидание провайдера";break;
+                    case "tool":phase="Выполняется инструмент";break;
+                    case "tool_completed":phase="Получен результат инструмента";break;
+                    case "tool_blocked":phase="Инструмент ограничен или вернул ошибку";break;
+                    case "partial":phase="Частичный результат";break;
+                    default:phase="Подготовка";
+                }
+                card.addView(label(phase,12,0xffb6cadd));
+            }
+            long started=latest==null?0:latest.optLong("started_at_ms",0),ended=latest==null?0:latest.optLong("last_event_at_ms",0);
+            if(started>0){
+                long elapsed=Math.max(0,("running".equals(state)?System.currentTimeMillis():ended)-started)/1000;
+                card.addView(label("Начало · "+hiveTime(started)+" · "+(elapsed/60)+" мин "+(elapsed%60)+" с",12,0xffb6cadd));
+            }
+            if(on)card.addView(label("Следующая отметка · "+hiveTime(row.optLong("next_cycle_at_ms",0)),12,0xffb6cadd));
+            JSONObject outcome=latest==null?null:latest.optJSONObject("outcome");
+            String error=outcome==null?"":outcome.optString("error","");
+            if(!error.isEmpty())card.addView(label("publication_uncertain_check_github".equals(error)?
+                "Публикация не подтверждена. Проверьте GitHub перед возобновлением.":error,12,0xffffd18c));
+            if(outcome!=null&&!outcome.optString("result","").isEmpty()){
+                Button result=action("Последний результат");
+                card.addView(result);result.setOnClickListener(v->new android.app.AlertDialog.Builder(this).setTitle("Результат цикла").setMessage(outcome.optString("result")).setPositiveButton("Закрыть",null).show());
+            }
+            JSONObject windows=null;int matches=0;
+            if(limits!=null)for(int j=0;j<limits.length();j++){
+                JSONObject item=limits.optJSONObject(j);
+                if(item!=null&&model.equals(item.optString("model"))){windows=item;matches++;}
+            }
+            JSONArray observed=matches==1?windows.optJSONArray("windows"):null;
+            if(observed==null||observed.length()==0)card.addView(label("Лимиты: нет однозначных наблюдений в текущем процессе",12,0xffb6cadd));
+            else{
+                card.addView(label("Наблюдаемые лимиты модели · не подтверждают выбранный ключ",12,0xffb6cadd));
+                for(int j=0;j<observed.length();j++){
+                    JSONObject w=observed.optJSONObject(j);if(w==null)continue;
+                    card.addView(label(w.optString("kind").toUpperCase(java.util.Locale.ROOT)+" · "+w.optLong("remaining")+"/"+w.optLong("limit")+" · "+hiveTime(w.optLong("reset_at_ms",0))+("provider".equals(w.optString("source"))?"":" · оценка"),12,0xffb6cadd));
+                }
+            }
+            Button toggle=action(on?"Пауза · остановить цикл":"Продолжить");
+            card.addView(toggle);
+            toggle.setOnClickListener(v->{
+                Runnable change=()->{
+                    toggle.setEnabled(false);
+                    try{hiveRequest("enable",new JSONObject().put("id",id).put("enabled",!on).put("confirmed_publication",!on&&"publication_uncertain_check_github".equals(error)),ignored->{
+                        if(on)HiveJobService.stopSchedule(id);
+                        else {getPreferences(0).edit().putBoolean("hive_wakeups",true).apply();HiveJobService.schedule(this,true);}
+                        toggle.setEnabled(true);refreshHiveDashboard(true);
+                    });}catch(JSONException e){toggle.setEnabled(true);}
+                };
+                if(!on&&"publication_uncertain_check_github".equals(error))
+                    new android.app.AlertDialog.Builder(this).setTitle("Проверили результат в GitHub?").setMessage("Не запускайте новый цикл, пока не подтвердите предыдущую публикацию.").setNegativeButton("Отмена",null).setPositiveButton("Продолжить",(dialog,which)->change.run()).show();
+                else change.run();
+            });
+            if(!on){
+                Button remove=action("Удалить расписание (история останется)");card.addView(remove);
+                remove.setOnClickListener(v->new android.app.AlertDialog.Builder(this).setTitle("Остановить и удалить расписание?").setMessage("История запусков сохранится.").setNegativeButton("Отмена",null).setPositiveButton("Удалить",(dialog,which)->{
+                    try{hiveRequest("delete",new JSONObject().put("id",id),ignored->refreshHiveDashboard(true));}catch(JSONException ignored){}
+                }).show());
+            }
+            styleSection(card);
+        }
+        hiveScheduleStatus.setText("Проект · "+(project==null?"—":project.name)+" · "+count+" расписаний");
+        if(count==0)hiveScheduleRows.addView(label("Нет автономных циклов для выбранного проекта.",14,0xffa9b9cd));
+        getPreferences(0).edit().putBoolean("hive_wakeups",enabled>0).apply();
+        if(enabled>0)HiveJobService.schedule(this,false);else HiveJobService.cancelWakeups(this);
+    }
+
     private void showHiveSchedules(){
         hiveRequest("list",new JSONObject(),data->{
             JSONArray schedules=data.optJSONArray("schedules"),runs=data.optJSONArray("runs");
@@ -2960,6 +3161,7 @@ public final class MainActivity extends Activity {
         }
     }
     private void selectPage(int index){if(githubReview&&index!=0)return;boolean returningToChat=currentPage!=0&&index==0;if(currentPage==0&&index!=0&&chatPane.getVisibility()==View.VISIBLE){rememberDraft();deactivateChatInput();}currentPage=MobileNavigation.restorePage(index);for(int i=0;i<screens.size();i++){screens.get(i).setVisibility(i==currentPage?View.VISIBLE:View.GONE);if(tabs.get(i)==null)continue;tabs.get(i).setTextColor(i==currentPage?0xffecf4ff:0xffa9b9cd);tabs.get(i).setSelected(i==currentPage);tabs.get(i).setBackground(primaryNavigation(i==currentPage));}if(returningToChat)deactivateChatInput();refreshEvaNavigation();updateChatChrome();if(currentPage==4&&memoryRefresh!=null)refreshMemory();if(currentPage==1||currentPage==2)ensureCore();
+        if(currentPage==1)refreshHiveDashboard(true);
         if(currentPage==MobileNavigation.TASKS)refreshTasks();
     }
     @Override protected void onResume(){
@@ -3000,6 +3202,7 @@ public final class MainActivity extends Activity {
                 coreChanging=false;if(isDestroyed()||isFinishing())return;
                 int state=CoreReport.state(report);
                 showReport(report==null?"Состояние недоступно":report,moduleSnapshot);
+                if(currentPage==1)refreshHiveDashboard(false);
                 if(state==1&&currentPage==4&&!memoryLoaded)refreshMemory();
                 coreSummary.setText(state==1?"●  Ядро работает":"●  Восстановление ядра…");
                 coreSummary.setTextColor(state==1?0xff80dfb4:0xffffc38a);
@@ -3030,11 +3233,10 @@ public final class MainActivity extends Activity {
             }
             JSONArray cities=data.getJSONArray("cities"),agents=data.getJSONArray("agents");
             int cityCount=data.getInt("city_count"),agentCount=data.getInt("agent_count"),busyCount=data.getInt("busy_count");
-            hiveState.setText(SettingsPresentation.cityCount(cityCount)+(data.optBoolean("dispatch_enabled")?(data.optBoolean("paused")?" · Пауза":""):""));
+            hiveState.setText(data.optBoolean("team_available")?"Команда Core доступна":"Команда Core недоступна");
             LinearLayout overview=new LinearLayout(this);
             addHiveMetric(overview,"Агенты",agentCount);
             addHiveMetric(overview,"В работе",busyCount);
-            if(linked!=null)addHiveMetric(overview,"Модули",linked.length());
             hiveRows.addView(overview);
             agentsState.setText(agentCount==0?"":"Всего: "+agentCount+" · В работе: "+busyCount);agentsState.setVisibility(agentCount==0?View.GONE:View.VISIBLE);
             moduleCard("Улей",data.optBoolean("team_available")?"Команда доступна через /team":"Команда недоступна",data.optBoolean("team_available"));
@@ -3043,40 +3245,7 @@ public final class MainActivity extends Activity {
                 JSONObject city=cities.getJSONObject(i);
                 String name=city.optString("name");if(name.isEmpty())name=city.optBoolean("primary")?"Главный город":"Город";
                 TextView cityDetails=label(name+" · Секторы: "+city.getInt("sectors")+" · Модули: "+city.getInt("modules")+" · Агенты: "+city.getInt("agents"),12,0xffa9b9cd);moduleRows.addView(cityDetails);
-                LinearLayout card=section(hiveRows,name,1);
-                boolean dispatch=data.optBoolean("dispatch_enabled")&&!data.optBoolean("paused");
-                int total=city.getInt("agents");
-                if(city.optBoolean("primary")||total>0||city.optBoolean("foreground_working")){
-                    HiveDiagramModel model=new HiveDiagramModel(city.optString("city_id"),total);
-                    for(int j=0;j<agents.length();j++){
-                        JSONObject member=agents.getJSONObject(j);
-                        model.add(member.optString("city_id"),HiveDiagramModel.agentColor(
-                            member.optString("city"),member.optString("sector"),member.getString("name")),member.optBoolean("busy"),
-                            member.getString("name"),member.optString("sector"));
-                    }
-                    HiveCityDiagram diagram=new HiveCityDiagram(this,model,city.getInt("sectors"),city.getInt("modules"),city.optBoolean("foreground_working")||(dispatch&&city.optBoolean("queen_working")));
-                    card.setBackground(glass());
-                    card.addView(diagram,new LinearLayout.LayoutParams(-1,dp(total==0?116:200)));
-                    TextView caption=label(total==0?"Ева · центр Улья":model.caption(total),14,0xffb0d7e5);
-                    caption.setGravity(Gravity.CENTER);card.addView(caption);
-                    if(model.colors.length>0){
-                        TextView details=label("Выберите точку или нажмите здесь для просмотра агентов",14,0xffe6faff);
-                        details.setGravity(Gravity.CENTER);
-                        details.setMinHeight(dp(48));
-                        details.setBackground(compactGlass());
-                        diagram.bindDetails(details);
-                        card.addView(details);
-                    }
-                }
-                if(total>0)card.addView(label("Круги — агенты, зелёный ободок — занят. Шестиугольники — секторы, квадраты — модули.",12,0xffa9b9cd));
-                if(city.optBoolean("queen_working")&&dispatch)card.addView(label("Королева распределяет задачи",13,0xff80dfb4));
-                if(city.optBoolean("foreground_working"))card.addView(label(SettingsPresentation.foregroundHiveLabel(),13,0xff80dfb4));
-                LinearLayout metrics=new LinearLayout(this);
-                if(city.getInt("agents")>0){addHiveMetric(metrics,"Агенты",city.getInt("agents"));card.addView(metrics);}
-                else {TextView emptyCity=label("Агенты ещё не созданы",13,0xffa9b9cd);emptyCity.setGravity(Gravity.CENTER);card.addView(emptyCity);}
-                styleSection(card);
             }
-            if(cityCount>cities.length())hiveRows.addView(label("Показано "+cities.length()+" из "+cityCount,12,0xffa9b9cd));
             if(agents.length()>0){
                 int visible=Math.min(6,agents.length());
                 String[] names=new String[visible];

@@ -1,0 +1,33 @@
+// @vitest-environment jsdom
+import { render, cleanup, screen } from '@testing-library/react'
+import { afterEach, describe, it, expect } from 'vitest'
+import type { CoreEvent } from '../src/shared/api'
+import { EvaCompanion, evaMood } from '../src/renderer/src/EvaCompanion'
+import { DEFAULT_APPEARANCE, themeStyle } from '../src/renderer/src/appearance'
+
+afterEach(cleanup)
+function event(taskId:string,eventType:string):CoreEvent {
+  return { taskId,eventType,sequenceId:1,payload:'{}',executionEvent:null }
+}
+describe('Eva companion',()=>{
+  it('uses only scoped task events and reports real blocking and offline states',()=>{
+    const events=[event('foreign','task.failed'),event('mine','tool.started')]
+    expect(evaMood(true,true,'mine',events,false)).toBe('working')
+    expect(evaMood(true,true,'mine',events,true)).toBe('waiting')
+    expect(evaMood(true,true,'mine',[event('mine','task.queued')],false)).toBe('queued')
+    expect(evaMood(true,true,'mine',[event('mine','task.running'),event('mine','task.queued')],false)).toBe('thinking')
+    expect(evaMood(true,false,null,events,false)).toBe('idle')
+    expect(evaMood(false,true,'mine',events,false)).toBe('offline')
+    expect(evaMood(true,true,'mine',[event('mine','child.workflow')],false)).toBe('hive')
+    expect(evaMood(true,false,'mine',[event('mine','task.completed')],false)).toBe('success')
+  })
+  it('honors off, reduced motion and bounded appearance preferences',()=>{
+    const view=render(<EvaCompanion mood="idle" appearance={{...DEFAULT_APPEARANCE,companionEnabled:false}}/>)
+    expect(screen.queryByRole('button')).toBeNull()
+    view.rerender(<EvaCompanion mood="thinking" appearance={{...DEFAULT_APPEARANCE,reduceMotion:true}}/>)
+    expect(screen.getByRole('button').classList.contains('eva-companion--still')).toBe(true)
+    const style=themeStyle({...DEFAULT_APPEARANCE,companionSize:999,companionIntensity:-100})
+    expect(style.companionSize).toBe(104)
+    expect(style.companionIntensity).toBe(0)
+  })
+})

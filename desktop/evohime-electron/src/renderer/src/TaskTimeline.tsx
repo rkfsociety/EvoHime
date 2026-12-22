@@ -1,3 +1,5 @@
+import { EvaCompanion, evaMood } from './EvaCompanion'
+import type { ThemeStyle } from './appearance'
 import { formatTime, translate, useAppLocale } from './i18n'
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
@@ -158,6 +160,7 @@ function buildCoreEventKey(event: CoreEvent): string | null {
 
 export interface TaskTimelineProps {
   readonly connection: ConnectionState
+  readonly companionAppearance?: ThemeStyle
   /** True once Core has been connected at least once in this shell session. */
   readonly everConnected?: boolean
   readonly events: readonly CoreEvent[]
@@ -173,6 +176,7 @@ export interface TaskTimelineProps {
   readonly onChatTouched: () => void
   /** A chat created from the composer becomes the open one. */
   readonly onChatOpened: (chatId: string) => void
+  readonly onContextSelection?: (selection: {chatId:string|null; workspace:string|null; model:string|null}) => void
   readonly identityName: string | null
   readonly pendingApprovals?: number
   readonly onOpenApprovals?: () => void
@@ -183,12 +187,14 @@ export interface TaskTimelineProps {
 
 export function TaskTimeline({
   connection,
+  companionAppearance,
   everConnected = true,
   events,
   workspace,
   chatId,
   onChatTouched,
   onChatOpened,
+  onContextSelection,
   identityName,
   chatRevision,
   pendingApprovals = 0,
@@ -283,6 +289,13 @@ export function TaskTimeline({
       setChatThinkingLevel(chat.session.reasoningEffort)
     }
   }, [chat?.id, chat?.session?.isolationMode, chat?.session?.model, chat?.session?.profileId, chat?.session?.provider, chat?.session?.reasoningEffort])
+
+  useEffect(() => {
+    // The composer owns its model selection. A previous chat record may still
+    // be in flight, so never associate its model with another chat.
+    const loaded = chatId === null || chat?.id === chatId
+    onContextSelection?.({chatId,workspace,model:loaded && chatModel.length > 0 ? chatModel : null})
+  }, [chatId, chat?.id, chatModel, workspace, onContextSelection])
 
   const persistChatSession = useCallback(
     (patch: Partial<ChatSessionSettings>) => {
@@ -645,7 +658,7 @@ export function TaskTimeline({
   // the stop control cannot disappear while work is still running.
   const inferredRunningTaskId = useMemo(() => {
     const terminal = new Set<string>()
-    const activeEventTypes = new Set(['task.started', 'tool.started', 'agent.message.delta', 'approval.required'])
+    const activeEventTypes = new Set(['task.started', 'task.queued', 'task.running', 'tool.started', 'agent.message.delta', 'approval.required'])
     for (const event of taskEvents) {
       if (event.taskId.length === 0) continue
       if (event.eventType === 'task.completed' || event.eventType === 'task.failed' || event.eventType === 'task.stopped') {
@@ -1278,6 +1291,7 @@ export function TaskTimeline({
         <div className="composer__inner">
           <div className="composer__box">
             <div className="composer__prompt-row">
+              <EvaCompanion appearance={companionAppearance} mood={evaMood(connected, running, chatId !== null && chat?.id === chatId && activeTaskId && chat.taskIds.includes(activeTaskId) ? activeTaskId : null, events, Boolean(visibleApproval))}/>
               <input
                 ref={fileInputRef}
                 className="visually-hidden"

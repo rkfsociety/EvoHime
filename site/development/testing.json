@@ -2,6 +2,60 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "windows-installer-75-ci-and-published-artifact-2026-12-22",
+      "date": "2026-12-22",
+      "platform": "Windows",
+      "version": "0.0.000075",
+      "model": null,
+      "provider": null,
+      "component": "installer",
+      "phase": "after",
+      "series": null,
+      "outcome": "success",
+      "metrics": {},
+      "source": "docs/installer-runtime-recovery-20261222.md",
+      "note": {
+        "ru": "Windows CI: реальная чистая установка, удаление с сохранением тестовых данных, повторная установка и отдельное восстановление повреждённого runtime. Оба опубликованных EXE/JSON проверены, worker и ASAR совпали с updater170. Не проверялся компьютер пользователя.",
+        "en": "Windows CI: actual clean setup, uninstall preserving test data, reinstall and separate malformed-runtime recovery. Both published EXE/JSON verified; worker and ASAR matched updater170. The user's device was not tested."
+      }
+    },
+    {
+      "id": "android-hive-autonomy-static-2026-12-22",
+      "date": "2026-12-22",
+      "platform": "Android",
+      "version": null,
+      "model": null,
+      "provider": null,
+      "component": "hive",
+      "phase": "after",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {},
+      "source": "docs/android-hive-background-audit-2026-12-22.md",
+      "note": {
+        "ru": "Статический аудит и регрессии durable отмены, запрета повторной неизвестной публикации, восстановления расписания и статусной панели. CI и реальные 8/24-часовые прогоны не подтверждены.",
+        "en": "Static audit and regressions for durable cancellation, quarantining uncertain publication, schedule restoration and the state dashboard. CI and live 8/24-hour runs not yet verified."
+      }
+    },
+    {
+      "id": "context-inspector-isolation-static-2026-12-22",
+      "date": "2026-12-22",
+      "platform": null,
+      "version": null,
+      "model": null,
+      "provider": null,
+      "component": "core",
+      "phase": "after",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {},
+      "source": "docs/ui-design.md",
+      "note": {
+        "ru": "Статическая сверка: прежняя глобальная область null и несопоставленные запросы смешивали чужой контекст. Добавлены регрессии изоляции, графика и сверки суммы; данные синтетические, реальный прогон не выполнен.",
+        "en": "Static review: prior null global scope and unmatched requests mixed context. Regression cases cover isolation, history and reconciled totals; fixtures are synthetic, no live run."
+      }
+    },
+    {
       "id": "installer-publication-audit-static-2026-12-22",
       "date": "2026-12-22",
       "platform": "Windows",
@@ -368,8 +422,8 @@
         "en": "Repeated listener-runtime failure after reinstall"
       },
       "note": {
-        "ru": "В актуальном опубликованном installer 74 действительно находится исправленный worker 169. Устаревший compatibility мог предложить downgrade, fallback и старый bootstrap могли сохраняться. Новый guard запрещает downgrade; фактический пользовательский процесс и CI исправления ещё не подтверждены. Добавлены безопасная очистка при установке/удалении и тесты путей, процессов, заблокированных файлов и сохранения данных.",
-        "en": "Published installer 74 really embeds repaired worker 169. Stale compatibility could propose a downgrade, while fallback/old bootstrap could persist. New guard rejects downgrade; actual affected user process and fix CI are not yet confirmed. Safe install/uninstall cleanup and regression scenarios for paths, processes, locked files and data preservation are added."
+        "ru": "Installer 75/updater 170 прошли реальную CI-переустановку и native recovery; оба опубликованных setup сверены. Старый fallback и downgrade блокируются, очистка защищает пользовательские данные. Остаётся подтвердить исход на затронутом ПК пользователя.",
+        "en": "Installer 75/updater 170 passed actual CI reinstall and native recovery; both published setups verified. Stale fallback and downgrade are guarded, cleanup preserves user data. Acceptance on the affected user PC remains open."
       },
       "source": "docs/installer-runtime-recovery-20261222.md",
       "history": [

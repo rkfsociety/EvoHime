@@ -13081,3 +13081,65 @@ body {
     font-size: 11px;
   }
 }
+
+
+/* Context inspector: compact proportional view, shared category color tokens. */
+.context-cat--unallocated { --cat-color: #687281; }
+.context-cat--tool_catalog { --cat-color: #5fa8c7; }
+.context-cat--project_agents { --cat-color: #8496ac; }
+.context-cat--global_agents { --cat-color: #6e80a8; }
+.context-cat--system_rules { --cat-color: #8d7ba5; }
+.context-cat--skills { --cat-color: #729c9b; }
+.context-cat--mcp { --cat-color: #a48b79; }
+.context-cat--persistent_other { --cat-color: #798b98; }
+.context-treemap { position: relative; width: 100%; height: 148px; overflow: hidden; border-radius: 6px; background: var(--bg-sunken); }
+.context-treemap__tile { position: absolute; display: flex; flex-direction: column; justify-content: center; align-items: flex-start; gap: 3px; padding: 3px; border: 1px solid var(--border); border-radius: 2px; overflow: hidden; min-width: 0; min-height: 0; text-align: left; color: var(--fg); background: color-mix(in srgb,var(--cat-color,var(--accent)) 30%,var(--bg-sunken)); font-size: 11px; }
+.context-treemap__tile > span:not(.context-category-dot), .context-treemap__tile > strong { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.context-treemap__tile:hover { background: color-mix(in srgb,var(--cat-color,var(--accent)) 45%,var(--bg-sunken)); }
+.context-category-row--compact { display: grid; grid-template-columns: minmax(0,1.5fr) minmax(24px,1fr) 46px 34px; min-height: 30px; gap: 5px; padding: 2px 0; font-size: 11px; font-variant-numeric: tabular-nums; }
+.context-category-row--compact > span:last-child, .context-category-row--compact > span:nth-last-child(2) { text-align: right; }
+.context-category-row--compact .context-card__label { min-width: 0; font-size: 11px; gap: 5px; }
+.context-row-bar { height: 4px; background: var(--border); border-radius: 2px; overflow: hidden; }
+.context-row-bar > span { display:block; height:100%; background:var(--cat-color,var(--accent)); }
+.context-dynamics__heading { display:flex; flex-wrap:wrap; gap:4px; align-items:center; justify-content:space-between; }
+.context-dynamics__modes { display:flex; gap:2px; }
+.context-dynamics__modes button { font-size:11px; padding: 3px 6px; }
+.context-dynamics__modes button[aria-pressed='true'] { background:var(--bg-hover); border-color:var(--accent); }
+.context-dynamics__totals { margin: 3px 0; font-size: 11px; color: var(--fg-muted); }
+.context-dynamics__column { display:flex; height:100%; flex:1 1 0; min-width:0; flex-direction:column; justify-content:flex-end; align-items:stretch; }
+.context-dynamics__column small { font-size:9px; text-align:center; overflow:hidden; }
+.context-dynamics__stack { display:flex; flex-direction:column; justify-content:flex-end; align-items:stretch; background:var(--accent); min-width:0; min-height:1px; border:0; padding:0; overflow:hidden; border-radius:2px; }
+.context-dynamics__stack--compressed { outline:1px solid var(--fg-muted); }
+.context-dynamics__segment { display:block; background:var(--cat-color,var(--accent)); width:100%; }
+/* Local vector companion, deliberately separate from the lotus brand. */
+.eva-companion { position:relative; flex:0 0 auto; align-self:flex-end; width:min(var(--eva-size,72px),22%); min-width:36px; height:auto; aspect-ratio:6/7; padding:0; border:0; background:transparent; color:var(--fg); cursor:pointer; isolation:isolate; overflow:visible; margin:0 4px 0 0; --eva-status:#8c9cae; }
+.eva-companion__art { width:100%; height:100%; display:block; overflow:visible; filter: drop-shadow(0 3px 5px #11192d55); }
+.eva-companion__body { transform-box:view-box; transform-origin:60px 135px; animation:eva-breathe 3.8s ease-in-out infinite; }
+.eva-companion__head { transform-box:view-box; transform-origin:60px 94px; transform:translate(var(--eva-look-x,0),var(--eva-look-y,0)); transition:transform 150ms ease; }
+.eva-companion__hair-tail { transform-box:view-box; transform-origin:60px 26px; animation:eva-hair 4.1s ease-in-out infinite; }
+.eva-companion__eyes { transform-box:view-box; transform-origin:60px 63px; animation:eva-blink 5.3s ease-in-out infinite; }
+.eva-companion__pupils { transform:translate(calc(var(--eva-look-x,0px)*.34),calc(var(--eva-look-y,0px)*.34)); transition:transform 120ms ease; }
+.eva-companion--speaking .eva-companion__mouth { transform-box:view-box; transform-origin:60px 83px; animation:eva-mouth .48s ease-in-out infinite; }
+.eva-companion--working,.eva-companion--thinking { --eva-status:#8da9ec; }
+.eva-companion--hive { --eva-status:#c09af2; }
+.eva-companion--success,.eva-companion--speaking { --eva-status:#66c6ac; }
+.eva-companion--waiting { --eva-status:#e6bc72; }
+.eva-companion--error { --eva-status:#dd8791; }
+.eva-companion--offline { --eva-status:#748298; opacity:.72; }
+.eva-companion__state-dot { position:absolute; bottom:4px; right:5px; width:8px; height:8px; border-radius:50%; background:var(--eva-status); box-shadow:0 0 0 2px var(--bg-sunken); }
+.eva-companion__bubble { position:absolute; z-index:5; left:0; bottom:100%; padding:5px 8px; border-radius:7px; background:var(--bg-raised); color:var(--fg); border:1px solid var(--border); font-size:11px; white-space:nowrap; box-shadow:0 3px 10px #0002; pointer-events:none; }
+.eva-companion--still *, .eva-companion--offline * { animation:none!important; transition:none!important; }
+@keyframes eva-breathe { 0%,100% { transform:scaleY(1); } 50% { transform:scaleY(calc(1 + .027 * var(--eva-motion))); } }
+@keyframes eva-hair { 0%,100% { transform:rotate(calc(-1.5deg * var(--eva-motion))); } 50% { transform:rotate(calc(1.5deg * var(--eva-motion))); } }
+@keyframes eva-blink { 0%,92%,100% { transform:scaleY(1); } 94%,97% { transform:scaleY(.10); } }
+@keyframes eva-mouth { 0%,100% { transform:scaleY(.56); } 50% { transform:scaleY(1); } }
+@media(prefers-reduced-motion:reduce){.eva-companion *{animation:none!important;transition:none!important}}
+
+
+/* Companion sleep is local presentation of actual idle state, not Core suspension. */
+.eva-companion--queued { --eva-status:#e6bc72; }
+.eva-companion--sleeping { --eva-status:#748298; }
+.eva-companion--sleeping .eva-companion__eyes { transform:scaleY(.10); }
+.eva-companion__bubble { max-width:min(210px,70vw); white-space:normal; overflow-wrap:anywhere; }
+.composer__prompt-row textarea { min-width:0; }
+@media(max-width:480px){.eva-companion{width:min(var(--eva-size,72px),18%);min-width:34px;margin-right:0}}

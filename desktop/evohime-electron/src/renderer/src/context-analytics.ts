@@ -23,6 +23,7 @@ export interface ContextCompression {
 }
 
 export interface ContextSnapshot {
+  readonly sessionKey: string
   readonly taskId: string | null
   readonly sequence: number
   readonly iteration: number | null
@@ -42,6 +43,7 @@ export interface ContextSnapshot {
 }
 
 export interface ContextHistorySample {
+  readonly sessionKey: string
   readonly key: string
   readonly taskId: string
   readonly sequence: number
@@ -52,6 +54,7 @@ export interface ContextHistorySample {
   readonly cachedTokens: number | null
   readonly source: ContextSampleSource
   readonly compressed: boolean
+  readonly categories: readonly ContextCategory[]
 }
 
 export interface HiveAgentContext {
@@ -90,6 +93,7 @@ interface ParsedContextDetails {
 }
 
 interface ContextEventInput {
+  readonly sessionKey: string
   readonly taskId: string
   readonly sequence: number
   readonly iteration: number | null
@@ -100,6 +104,7 @@ interface ContextEventInput {
 }
 
 interface UsageEventInput {
+  readonly sessionKey: string
   readonly taskId: string
   readonly sequence: number
   readonly iteration: number | null
@@ -143,7 +148,15 @@ export const CONTEXT_CATEGORY_LABELS: Readonly<Record<string, string>> = {
   instructions_tools: 'Инструкции и инструменты',
   memory: 'Память',
   compression: 'Сжатие',
-  other_tools: 'Другие инструменты'
+  other_tools: 'Результаты инструментов',
+  unallocated: 'Нераспределено',
+  tool_catalog: 'Каталог инструментов',
+  project_agents: 'AGENTS.md проекта',
+  global_agents: 'Глобальный AGENTS.md',
+  system_rules: 'Системные инструкции',
+  skills: 'Навыки',
+  mcp: 'Инструкции MCP',
+  persistent_other: 'Прочие постоянные инструкции'
 }
 
 export const CONTEXT_CATEGORY_ORDER: readonly string[] = [
@@ -154,7 +167,7 @@ export const CONTEXT_CATEGORY_ORDER: readonly string[] = [
   'instructions_tools',
   'memory',
   'compression',
-  'other_tools'
+  'other_tools', 'unallocated', 'tool_catalog', 'project_agents', 'global_agents', 'system_rules', 'skills', 'mcp', 'persistent_other'
 ]
 
 export function categoryLabelKey(key: string): string {
@@ -309,7 +322,8 @@ function parseContextDetails(raw: unknown): ParsedContextDetails {
 function parseContextPayload(
   taskId: string,
   sequence: number,
-  payload: Record<string, unknown>
+  payload: Record<string, unknown>,
+  sessionKey: string
 ): ContextEventInput | null {
   const estimatedTokens = readNumber(payload, ['estimated_tokens'])
   const context = asRecord(payload['context'])
@@ -318,6 +332,7 @@ function parseContextPayload(
   if (estimatedTokens === null && limitTokens === null && context === null) return null
   return {
     taskId,
+    sessionKey,
     sequence,
     iteration: readNumber(payload, ['iteration']),
     model: readString(payload, ['model']),
@@ -330,7 +345,8 @@ function parseContextPayload(
 function parseUsagePayload(
   taskId: string,
   sequence: number,
-  payload: Record<string, unknown>
+  payload: Record<string, unknown>,
+  sessionKey: string
 ): UsageEventInput | null {
   const inputTokens = readNumber(payload, ['input_tokens'])
   const outputTokens = readNumber(payload, ['output_tokens'])
@@ -338,6 +354,7 @@ function parseUsagePayload(
   if (inputTokens === null && outputTokens === null && cacheTokens === null) return null
   return {
     taskId,
+    sessionKey,
     sequence,
     iteration: readNumber(payload, ['iteration']),
     model: readString(payload, ['model']),
@@ -392,11 +409,18 @@ function mergeChildRecord(children: Map<string, ChildRecord>, next: ChildRecord)
   })
 }
 
+function runtimeSessionKey(event: CoreEvent): string {
+  return `${event.coreInstanceId ?? 'legacy'}:${event.sessionEpoch ?? 0}`
+}
+
 function collectFromRuntime(
   events: readonly CoreEvent[],
   collections: Map<string, TaskCollection>,
   children: Map<string, ChildRecord>
 ): void {
+  // The renderer event buffer is newest-first. Keep the current Core epoch
+  // per task, so sequence resets after reconnect cannot reuse old usage.
+  const sessions = new Map<string,string>()
   for (const event of events) {
     const raw = parseJsonRecord(event.payload)
     if (!raw) continue
@@ -407,15 +431,21 @@ function collectFromRuntime(
       if (child) mergeChildRecord(children, child)
       continue
     }
+    if (event.eventType === 'model.context' || event.eventType === 'model.usage' || event.eventType === 'model.trace') {
+      if (!taskId) continue
+      const sessionKey = runtimeSessionKey(event)
+      if (!sessions.has(taskId)) sessions.set(taskId, sessionKey)
+      if (sessions.get(taskId) !== sessionKey) continue
+    }
     if (event.eventType === 'model.context' || event.eventType === 'model.usage') {
-      const context = parseContextPayload(taskId, event.sequenceId, payload)
+      const context = parseContextPayload(taskId, event.sequenceId, payload, runtimeSessionKey(event))
       if (context) ensureCollection(collections, taskId).contexts.push(context)
       continue
     }
     if (event.eventType === 'model.trace') {
       const phase = readString(payload, ['phase'])
       if (phase === 'request') continue
-      const usage = parseUsagePayload(taskId, event.sequenceId, payload)
+      const usage = parseUsagePayload(taskId, event.sequenceId, payload, runtimeSessionKey(event))
       if (usage) ensureCollection(collections, taskId).usages.push(usage)
     }
   }
@@ -442,10 +472,10 @@ function collectFromConversation(
         payload['estimated_tokens'] !== undefined ||
         payload['context_limit_tokens'] !== undefined
       if (looksLikeContext) {
-        const context = parseContextPayload(event.taskId, event.sequence, payload)
+        const context = parseContextPayload(event.taskId, event.sequence, payload, event.runId || event.turnId || event.taskId)
         if (context) ensureCollection(collections, event.taskId).contexts.push(context)
       } else if (!traceTasks.has(event.taskId)) {
-        const usage = parseUsagePayload(event.taskId, event.sequence, payload)
+        const usage = parseUsagePayload(event.taskId, event.sequence, payload, event.runId || event.turnId || event.taskId)
         if (usage) ensureCollection(collections, event.taskId).usages.push(usage)
       }
       continue
@@ -453,7 +483,7 @@ function collectFromConversation(
     if (event.kind === 'model_trace') {
       const phase = readString(payload, ['phase'])
       if (phase === 'request') continue
-      const usage = parseUsagePayload(event.taskId, event.sequence, payload)
+      const usage = parseUsagePayload(event.taskId, event.sequence, payload, event.runId || event.turnId || event.taskId)
       if (usage) ensureCollection(collections, event.taskId).usages.push(usage)
       continue
     }
@@ -542,20 +572,59 @@ function matchUsage(
   if (context.iteration !== null) {
     for (let index = usages.length - 1; index >= 0; index -= 1) {
       const usage = usages[index]
-      if (usage && usage.taskId === context.taskId && usage.iteration === context.iteration) return usage
+      if (usage && usage.taskId === context.taskId && usage.sessionKey === context.sessionKey && usage.sequence > context.sequence && usage.iteration === context.iteration && (!usage.model || !context.model || usage.model === context.model)) return usage
     }
   }
-  let fallback: UsageEventInput | null = null
-  for (const usage of usages) {
-    if (usage.taskId !== context.taskId) continue
-    if (usage.sequence <= context.sequence) fallback = usage
-  }
-  if (fallback) return fallback
-  for (let index = usages.length - 1; index >= 0; index -= 1) {
-    const usage = usages[index]
-    if (usage?.taskId === context.taskId) return usage
-  }
+  // Context planning and provider usage are different events. Never borrow a
+  // response from a different iteration or an unknown request identity.
   return null
+}
+
+/**
+ * Provider counts are exact only for the whole matching request. Core category
+ * weights are estimates. Preserve them when they fit; otherwise allocate the
+ * total proportionally, using largest remainders. No category is represented
+ * as a provider-measured count. Missing remainder is explicit.
+ */
+export function reconcileCategories(raw: readonly ContextCategory[], total: number | null): ContextCategory[] {
+  if (total === null || !Number.isFinite(total) || total < 0) return []
+  const budget = Math.floor(total)
+  const merged = new Map<string, ContextCategory>()
+  const split = raw.flatMap(category => {
+    if (category.key !== 'instructions_tools') return [category]
+    const schemas = category.sources.filter(source => source.source === 'tool_schemas')
+    const schemaTokens = Math.min(category.tokens, schemas.reduce((sum, source) => sum + source.tokens, 0))
+    if (schemaTokens <= 0) return [category]
+    const schemaItems = Math.min(category.items, schemas.reduce((sum, source) => sum + source.items, 0))
+    return [
+      { key: 'tool_catalog', tokens: schemaTokens, items: schemaItems, sources: schemas },
+      { ...category, tokens: category.tokens - schemaTokens, items: category.items - schemaItems, sources: category.sources.filter(source => source.source !== 'tool_schemas') }
+    ]
+  })
+  for (const category of split) {
+    if (category.tokens <= 0) continue
+    const prev = merged.get(category.key)
+    merged.set(category.key, prev ? { ...prev, tokens: prev.tokens + category.tokens, items: prev.items + category.items, sources: [...prev.sources, ...category.sources] } : category)
+  }
+  const input = [...merged.values()]
+  const sum = input.reduce((value, row) => value + row.tokens, 0)
+  const scale = sum > budget ? budget / sum : 1
+  const projected = input.map((row) => row.tokens * scale)
+  const amounts = projected.map(Math.floor)
+  let rest = Math.min(budget, Math.round(projected.reduce((n, value) => n + value, 0))) - amounts.reduce((n, value) => n + value, 0)
+  const order = projected.map((value, index) => ({ index, fraction: value - amounts[index]! })).sort((a,b) => b.fraction - a.fraction || a.index - b.index)
+  for (const entry of order) {
+    if (rest <= 0) break
+    amounts[entry.index] = amounts[entry.index]! + 1
+    rest -= 1
+  }
+  const rows = input.map((row, i) => {
+    const tokens = amounts[i] ?? 0
+    return { ...row, tokens, sources: row.sources.map(source => ({ ...source, tokens: Math.floor(source.tokens * tokens / row.tokens) })) }
+  }).filter(row => row.tokens > 0)
+  const remainder = budget - rows.reduce((n,row) => n + row.tokens, 0)
+  if (remainder > 0) rows.push({ key: 'unallocated', tokens: remainder, items: 0, sources: [] })
+  return rows
 }
 
 function buildSnapshot(context: ContextEventInput, usage: UsageEventInput | null): ContextSnapshot {
@@ -566,13 +635,15 @@ function buildSnapshot(context: ContextEventInput, usage: UsageEventInput | null
     usedTokens !== null && limitTokens !== null && limitTokens > 0
       ? Math.min(100, Math.max(0, Math.round((usedTokens / limitTokens) * 100)))
       : null
-  const cacheTokens = usage?.cacheTokens ?? null
+  const reportedCache = usage?.cacheTokens ?? null
+  const cacheTokens = reportedCache !== null && actualInput !== null && reportedCache > actualInput ? null : reportedCache
   const cachePercent =
     cacheTokens !== null && actualInput !== null && actualInput > 0
       ? clampPercent((Math.min(cacheTokens, actualInput) / actualInput) * 100)
       : null
   return {
     taskId: context.taskId,
+    sessionKey: context.sessionKey,
     sequence: context.sequence,
     iteration: context.iteration,
     model: usage?.model ?? context.model,
@@ -583,7 +654,7 @@ function buildSnapshot(context: ContextEventInput, usage: UsageEventInput | null
     cacheTokens,
     cachePercent,
     source: actualInput !== null ? 'actual' : 'estimated',
-    categories: context.details.categories,
+    categories: reconcileCategories(context.details.categories, usedTokens),
     compression: context.details.compression,
     ladderLevels: context.details.ladderLevels,
     toolCount: context.details.toolCount,
@@ -593,14 +664,19 @@ function buildSnapshot(context: ContextEventInput, usage: UsageEventInput | null
 
 function latestSnapshotFromCollections(collection: TaskCollection): ContextSnapshot | null {
   const lastContext = collection.contexts.at(-1)
-  if (lastContext) {
-    return buildSnapshot(lastContext, matchUsage(lastContext, collection.usages))
-  }
   const lastUsage = collection.usages.at(-1)
+  const contextUsage = lastContext ? matchUsage(lastContext, collection.usages) : null
+  // A delayed response from another durable run cannot supersede the latest request.
+  if (lastContext && (!lastUsage || lastUsage.sessionKey !== lastContext.sessionKey || lastUsage.sequence <= lastContext.sequence || contextUsage === lastUsage)) {
+    return buildSnapshot(lastContext, contextUsage)
+  }
   if (!lastUsage) return null
+  const matchingContext = findContext(collection.contexts, lastUsage)
+  if (matchingContext) return buildSnapshot(matchingContext, lastUsage)
   const inputTokens = lastUsage.inputTokens
   return {
     taskId: lastUsage.taskId,
+    sessionKey: lastUsage.sessionKey,
     sequence: lastUsage.sequence,
     iteration: lastUsage.iteration,
     model: lastUsage.model,
@@ -608,13 +684,13 @@ function latestSnapshotFromCollections(collection: TaskCollection): ContextSnaps
     estimatedTokens: null,
     limitTokens: null,
     percent: null,
-    cacheTokens: lastUsage.cacheTokens,
+    cacheTokens: lastUsage.cacheTokens !== null && inputTokens !== null && lastUsage.cacheTokens > inputTokens ? null : lastUsage.cacheTokens,
     cachePercent:
-      lastUsage.cacheTokens !== null && inputTokens !== null && inputTokens > 0
-        ? clampPercent((Math.min(lastUsage.cacheTokens, inputTokens) / inputTokens) * 100)
+      lastUsage.cacheTokens !== null && inputTokens !== null && inputTokens > 0 && lastUsage.cacheTokens <= inputTokens
+        ? clampPercent((lastUsage.cacheTokens / inputTokens) * 100)
         : null,
     source: inputTokens !== null ? 'actual' : 'estimated',
-    categories: [],
+    categories: reconcileCategories([], inputTokens),
     compression: [],
     ladderLevels: [],
     toolCount: null,
@@ -629,16 +705,8 @@ function findContext(
   if (usage.iteration !== null) {
     for (let index = contexts.length - 1; index >= 0; index -= 1) {
       const context = contexts[index]
-      if (context && context.taskId === usage.taskId && context.iteration === usage.iteration) return context
+      if (context && context.taskId === usage.taskId && context.sessionKey === usage.sessionKey && context.sequence < usage.sequence && context.iteration === usage.iteration && (!usage.model || !context.model || usage.model === context.model)) return context
     }
-  }
-  for (let index = contexts.length - 1; index >= 0; index -= 1) {
-    const context = contexts[index]
-    if (context && context.taskId === usage.taskId && context.sequence <= usage.sequence) return context
-  }
-  for (let index = contexts.length - 1; index >= 0; index -= 1) {
-    const context = contexts[index]
-    if (context?.taskId === usage.taskId) return context
   }
   return null
 }
@@ -651,8 +719,9 @@ function historyFromCollection(collection: TaskCollection): readonly ContextHist
       const tokens = usage.inputTokens ?? context?.estimatedTokens ?? null
       if (tokens === null || tokens <= 0) continue
       samples.push({
-        key: `${usage.taskId}:${usage.sequence}:${usage.iteration ?? 'u'}`,
+        key: `${usage.taskId}:${usage.sessionKey}:${usage.sequence}:${usage.iteration ?? 'u'}`,
         taskId: usage.taskId,
+        sessionKey: usage.sessionKey,
         sequence: usage.sequence,
         iteration: usage.iteration,
         model: usage.model ?? context?.model ?? null,
@@ -660,18 +729,22 @@ function historyFromCollection(collection: TaskCollection): readonly ContextHist
         limitTokens: context?.limitTokens ?? context?.details.limitTokens ?? null,
         cachedTokens: usage.cacheTokens,
         source: usage.inputTokens !== null ? 'actual' : 'estimated',
+        categories: reconcileCategories(context?.details.categories ?? [], tokens),
         compressed:
           (context?.details.compression.length ?? 0) > 0 ||
           (context?.details.ladderLevels.length ?? 0) > 0
       })
     }
-  } else {
+  }
+  {
     for (const context of collection.contexts) {
+      if (matchUsage(context, collection.usages)) continue
       const tokens = context.estimatedTokens
       if (tokens === null || tokens <= 0) continue
       samples.push({
-        key: `${context.taskId}:${context.sequence}:${context.iteration ?? 'c'}`,
+        key: `${context.taskId}:${context.sessionKey}:${context.sequence}:${context.iteration ?? 'c'}`,
         taskId: context.taskId,
+        sessionKey: context.sessionKey,
         sequence: context.sequence,
         iteration: context.iteration,
         model: context.model,
@@ -679,6 +752,7 @@ function historyFromCollection(collection: TaskCollection): readonly ContextHist
         limitTokens: context.limitTokens ?? context.details.limitTokens,
         cachedTokens: null,
         source: 'estimated',
+        categories: reconcileCategories(context.details.categories, tokens),
         compressed: context.details.compression.length > 0 || context.details.ladderLevels.length > 0
       })
     }
@@ -753,19 +827,22 @@ function buildAgentContexts(
 export function buildContextAnalytics(input: {
   readonly events: readonly CoreEvent[]
   readonly conversationEvents?: readonly ConversationEventProjection[]
-  /** Chat task ids; `null` means the global event scope without filtering. */
+  /** Ordered task ids owned by the current chat; null/empty never means global. */
   readonly taskIds: readonly string[] | null
+  readonly chatId?: string | null
+  readonly selectedModel?: string | null
 }): ContextAnalytics {
-  const conversationEvents = input.conversationEvents ?? []
+  const conversationEvents = (input.conversationEvents ?? []).filter(event => input.chatId === undefined || event.conversationId === input.chatId)
+  const taskIds = input.chatId === null ? [] : input.taskIds ?? []
   const children = new Map<string, ChildRecord>()
   const rawRuntime = new Map<string, TaskCollection>()
   const rawConversation = new Map<string, TaskCollection>()
   collectFromRuntime(input.events, rawRuntime, children)
   collectFromConversation(conversationEvents, rawConversation, children)
 
-  const globalScope = input.taskIds === null
-  const rootScope = input.taskIds === null ? null : new Set(input.taskIds)
-  const expandedScope = expandScope(input.taskIds, children)
+  const globalScope = false
+  const rootScope = new Set(taskIds)
+  const expandedScope = expandScope(taskIds, children)
   const childTaskIds = new Set(children.keys())
 
   const runtimeCollections = new Map<string, TaskCollection>()
@@ -794,6 +871,35 @@ export function buildContextAnalytics(input: {
   sortCollections(conversationCollections)
 
   const primary = combineTaskCollections(primaryCollections)
+  // The store appends taskIds in conversation order. An unstarted/new latest
+  // turn must never inherit the previous turn's context.
+  const currentTask = taskIds.at(-1)
+  const durable = currentTask ? conversationCollections.get(currentTask) : undefined
+  const runtime = currentTask ? rootRuntime.get(currentTask) : undefined
+  const durableLatest = durable ? latestSnapshotFromCollections(durable) : null
+  const runtimeLatest = runtime ? latestSnapshotFromCollections(runtime) : null
+  // Runtime may be ahead of durable paging only when an identifiable request
+  // in the same turn has advanced. Never pair across source sequence spaces.
+  const liveAhead = runtimeLatest !== null && (durableLatest === null ||
+    (runtimeLatest.model === durableLatest.model && runtimeLatest.iteration !== null && durableLatest.iteration !== null &&
+      (runtimeLatest.iteration > durableLatest.iteration ||
+        (runtimeLatest.iteration === durableLatest.iteration && runtimeLatest.source === 'actual' && durableLatest.source !== 'actual'))))
+  const candidate = liveAhead ? runtimeLatest : durableLatest
+  const modelMatches = candidate !== null && (input.selectedModel === undefined ||
+    (input.selectedModel !== null && candidate.model === input.selectedModel))
+  const latest = modelMatches ? candidate : null
+  // Use one telemetry source per task; retain other model samples in raw
+  // history, not in the currently selected model's context chart.
+  const history: ContextHistorySample[] = []
+  for (const taskId of taskIds) {
+    const saved = conversationCollections.get(taskId)
+    const active = rootRuntime.get(taskId)
+    const source = taskId === currentTask && liveAhead ? active : saved ?? active
+    if (!source) continue
+    for (const row of historyFromCollection(source)) {
+      if (input.selectedModel === undefined || (input.selectedModel !== null && row.model === input.selectedModel)) history.push(row)
+    }
+  }
   const agents = buildAgentContexts(children, rootScope, expandedScope, runtimeCollections, conversationCollections)
 
   let totalCalls = primary.totalCalls
@@ -813,8 +919,8 @@ export function buildContextAnalytics(input: {
 
   return {
     taskIds: expandedScope === null ? [] : [...expandedScope],
-    latest: primary.latest ?? agents.find((agent) => agent.latest !== null)?.latest ?? null,
-    history: primary.history,
+    latest,
+    history: latest === null ? [] : history.slice(-HISTORY_LIMIT),
     agents,
     totalCalls,
     totalInputTokens,

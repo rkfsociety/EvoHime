@@ -10,6 +10,7 @@ import { UiIcon } from './UiIcon'
 export interface ContextIndicatorProps {
   readonly chatId: string | null
   readonly chatRevision?: number
+  readonly selectedModel?: string | null
   readonly events: readonly CoreEvent[]
   readonly open: boolean
   readonly onToggle: () => void
@@ -22,6 +23,7 @@ export interface ContextIndicatorProps {
 export function ContextIndicator({
   chatId,
   chatRevision = 0,
+  selectedModel,
   events,
   open,
   onToggle
@@ -29,30 +31,30 @@ export function ContextIndicator({
   const api = useShellApi()
   const t = useT()
   const locale = useAppLocale()
-  const [taskIds, setTaskIds] = useState<readonly string[] | null>(chatId === null ? null : [])
+  const [scope, setScope] = useState<{chatId:string; taskIds:readonly string[]} | null>(null)
+  const taskIds = scope && scope.chatId === chatId ? scope.taskIds : []
 
   useEffect(() => {
     if (chatId === null) {
-      setTaskIds(null)
+      setScope(null)
       return
     }
-    setTaskIds([])
     if (!api) return
     let active = true
     void api
       .invoke('chat.open', { chatId })
       .then((outcome) => {
-        if (active) setTaskIds(outcome.ok && outcome.value ? outcome.value.taskIds : [])
+        if (active) setScope(outcome.ok && outcome.value?.id === chatId ? {chatId,taskIds:outcome.value.taskIds} : null)
       })
       .catch(() => {
-        if (active) setTaskIds([])
+        if (active) setScope(null)
       })
     return () => {
       active = false
     }
   }, [api, chatId, chatRevision])
 
-  const analytics = useMemo(() => buildContextAnalytics({ events, taskIds }), [events, taskIds])
+  const analytics = useMemo(() => buildContextAnalytics({ events, taskIds, chatId, selectedModel }), [events, taskIds, chatId, selectedModel])
   const snapshot = analytics.latest
   const percent = snapshot?.percent ?? null
   const detail = snapshot

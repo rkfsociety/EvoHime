@@ -2,16 +2,58 @@
   "updated": "2026-12-22",
   "items": [
     {
-      "id": "installer-versioned-publication-audit-2026-12-22",
+      "id": "eva-live-companion-2026-12-22",
       "kind": "analysis",
       "status": "partial",
+      "title": {
+        "ru": "Живой компаньон Евы",
+        "en": "Live Eva companion"
+      },
+      "summary": {
+        "ru": "Локальный векторный персонаж рядом с композером, состояния текущей задачи, покой и настройки на ПК и Android. Живая визуальная приёмка и отдельная телеметрия ожидания провайдера остаются открытыми.",
+        "en": "Local vector character beside the composer, current-task states, rest and settings on desktop and Android. Live visual acceptance and separate provider-wait telemetry remain open."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/ui-design.md"
+    },
+    {
+      "id": "android-hive-background-control-2026-12-22",
+      "kind": "analysis",
+      "status": "partial",
+      "title": {
+        "ru": "Автономные циклы Улья Android",
+        "en": "Android Hive autonomous cycles"
+      },
+      "summary": {
+        "ru": "Durable пауза, прекращение неподтверждённой публикации, запуск без открытого интерфейса и карточки реальных состояний. Android ограничивает длительность работы; проверка 8/24 ч остаётся открытой.",
+        "en": "Durable pause, quarantine of uncertain publication, UI-independent startup and real state cards. Android limits background execution; 8/24-hour acceptance remains open."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/android-hive-background-audit-2026-12-22.md"
+    },
+    {
+      "id": "context-inspector-v2-2026-12-22",
+      "kind": "analysis",
+      "status": "partial",
+      "title": {
+        "ru": "Инспектор контекста v2",
+        "en": "Context inspector v2"
+      },
+      "summary": {
+        "ru": "Текущий ввод привязан к чату, запуску, модели и запросу. Доли Core обозначены оценками; новый чат не наследует чужую историю. Treemap, динамика, таблицы и экспорт на ПК и Android; живые проверки ожидаются.",
+        "en": "Current input is scoped to chat, run, model and request. Category weights are Core estimates; new chats do not inherit other history. Treemap, history, tables and export on desktop and Android; device acceptance pending."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/ui-design.md"
+    },
+    {
+      "id": "installer-versioned-publication-audit-2026-12-22",
+      "kind": "analysis",
+      "status": "done",
       "title": {
         "ru": "Версионная публикация установщика",
         "en": "Versioned installer publication"
       },
       "summary": {
-        "ru": "Каноническая загрузка Latest; постоянный тег — только совместимая копия. Очистка после сверки метаданных и хешей; новая публикация ждёт CI.",
-        "en": "Canonical Latest download; fixed tag is compatibility-only. Cleanup follows metadata and digest checks; new publication awaits CI."
+        "ru": "Installer 75 — канонический Latest, прежний тег — совместимая копия. Реальные EXE/JSON совпадают по SHA-256; v74 и тег удалены после зелёной публикации.",
+        "en": "Installer 75 is canonical Latest; fixed tag is compatibility-only. Actual EXE/JSON match SHA-256; v74 release and tag retired after successful publication."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/installer-publication-audit-2026-12-22.md"
     },
@@ -52,8 +94,8 @@
         "en": "Speech runtime manifest recovery"
       },
       "summary": {
-        "ru": "Опубликованный установщик 74 содержит исправленный updater 169; после повторного сообщения об ошибке выявлены дополнительные пути старого кеша/отката. Версионные ограничения и восстановление исправлены, живой сценарий повторной установки ожидает проверки. Установщик также очищает принадлежащие EvoHime компоненты и кеши, сохраняя пользовательские данные по умолчанию.",
-        "en": "Published installer 74 contains fixed updater 169. A repeated error report exposed stale-cache and rollback paths; version-floor and recovery fixes were made, with live reinstall acceptance pending. Setup also cleans EvoHime-owned components and caches, preserving user data by default."
+        "ru": "Installer 75 содержит updater 170 и безопасную очистку; Windows CI подтвердил установку, удаление, повторную установку, native recovery и сохранение тестовых данных. Фактический компьютер пользователя ещё не проверен.",
+        "en": "Installer 75 embeds updater 170 with safe cleanup; Windows CI passed install, uninstall, reinstall, native recovery and test data preservation. The affected user's device remains unverified."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/installer-runtime-recovery-20261222.md"
     },

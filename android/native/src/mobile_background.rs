@@ -17,6 +17,7 @@ use tokio::sync::oneshot;
 struct Active {
     run: String,
     stop: oneshot::Sender<()>,
+    phase: &'static str,
 }
 static ACTIVE: Mutex<Option<Active>> = Mutex::new(None);
 static RUN_LOCK: Mutex<()> = Mutex::new(());
@@ -44,6 +45,7 @@ fn register(run: &str) -> Result<(Registration, oneshot::Receiver<()>), String> 
     *active = Some(Active {
         run: run.into(),
         stop,
+        phase: "starting",
     });
     Ok((Registration, rx))
 }
@@ -99,14 +101,28 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_backgroundRequest(
                             serde_json::from_str(&payload).map_err(|_| "Неверные параметры")?;
                         Ok(json!({"id":background::create(&journal, def).await?}))
                     }
-                    "list" => background::list(&journal).await,
+                    "list" => {
+                        let mut view = background::list(&journal).await?;
+                        view["provider_limits"] = json!(evohime_model_gateway::limit_windows::snapshot());
+                        if let Ok(active) = ACTIVE.lock() {
+                            if let Some(active) = active.as_ref() {
+                                view["active_run"] = json!(&active.run);
+                                view["active_phase"] = json!(active.phase);
+                            }
+                        }
+                        Ok(view)
+                    }
                     "enable" => {
                         let value: Value =
                             serde_json::from_str(&payload).map_err(|_| "Неверные параметры")?;
                         let id = value["id"].as_str().ok_or("Нет ID")?;
                         let enabled = value["enabled"].as_bool().ok_or("Нет состояния")?;
-                        background::enable(&journal, id, enabled).await?;
-                        Ok(json!({}))
+                        let confirmed = value["confirmed_publication"].as_bool().unwrap_or(false);
+                        let cancelled = background::enable(&journal, id, enabled, confirmed).await?;
+                        for run in &cancelled {
+                            stop_run_id(run);
+                        }
+                        Ok(json!({"cancelled":cancelled.len()}))
                     }
                     "delete" => {
                         let value: Value =
@@ -198,7 +214,24 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_backgroundRun(
                     ];
                     let registry = super::linked_registry()?;
                     let mut partial = false;
-                    let mut progress = |kind: &str, _: &str| { if matches!(kind, "partial" | "budget") { partial = true; } };
+                    let mut progress = |kind: &str, _: &str| {
+                        if matches!(kind, "partial" | "budget") { partial = true; }
+                        let phase = match kind {
+                            "model" => Some("model"),
+                            "tool_start" => Some("tool"),
+                            "tool_ok" => Some("tool_completed"),
+                            "tool_error" | "tool_limited" => Some("tool_blocked"),
+                            "budget" | "partial" => Some("partial"),
+                            _ => None,
+                        };
+                        if let Some(phase) = phase {
+                            if let Ok(mut active) = ACTIVE.lock() {
+                                if let Some(active) = active.as_mut().filter(|active| active.run == run) {
+                                    active.phase = phase;
+                                }
+                            }
+                        }
+                    };
                     let result = portable_agent::run(&mut session, &def.model, messages, options, &specs,
                         &registry, &mut host, TaskBudget::from_profile(0), &mut progress).await?;
                     if def.publish && !partial && !host.write_failed {
@@ -259,6 +292,11 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_stopBackground(
     let Ok(run) = string(&mut env, &run) else {
         return 0;
     };
+    stop_run_id(&run)
+}
+
+// Called by the durable pause path too, without depending on an Activity callback.
+fn stop_run_id(run: &str) -> jni::sys::jboolean {
     let Ok(mut active) = ACTIVE.lock() else {
         return 0;
     };
@@ -270,7 +308,7 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_stopBackground(
         if ids.len() >= 256 {
             ids.clear();
         }
-        ids.insert(run);
+        ids.insert(run.to_owned());
     }
     0
 }

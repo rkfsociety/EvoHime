@@ -154,3 +154,34 @@ Static CSS contract tests не заменяют этот runtime screenshot audi
   клавиатурного фокуса, автоматический рост поля, перенос инструментов,
   прокрутку панелей и обе цветовые темы. CI подтверждает
   сборку и тесты, визуальная проверка требует запущенного Electron.
+## Инспектор контекста / Context inspector
+
+- Текущий контекст и расход разделены: текущий объём — входные токены последнего сопоставленного запроса (task, iteration, model, event order) или явно помеченная оценка Core до ответа; накопленные вход/выход/кеш остаются отдельной статистикой. Кеш — доля фактического входа того же запроса, а не процент от окна.
+- Категории — оценочные веса Core. Если их сумма превышает наблюдаемый объём, интерфейс пропорционально распределяет целое число токенов; если меньше, остаток отображается отдельно. Неизвестные категории и пределы не превращаются в ноль. Системные инструкции пока могут поступать общей категорией, без вымышленной детализации AGENTS.md/MCP/skills.
+- Desktop использует существующие model.context/model.trace и историю чата: treemap, категории, динамика (добавленные положительные оценки категорий, всего, кеш). На Android Portable Core добавляет bounded numeric projection к существующему usage_start по фактическим сообщениям и схемам инструментов перед вызовом провайдера; FallbackEstimator оценивает текст, без попыток считать base64 токенами изображения. Android существующий usage JSON хранит до 32 последних запросов; повторное открытие инспектора не обнуляет историю, устаревшие записи без projection отображаются как неизвестные. Макс. контекст модели на Android не вычисляется из расхода и остаётся неизвестным, пока доступный контракт его не предоставляет.
+- Raw на Desktop показывает исходный трейс; Android Raw показывает числовую проекцию контекста (без содержимого запросов), кнопка экспорта использует существующий экспорт полного чата/трейса с журналами. Данные провайдеров и оценки не смешиваются. Сжатие отмечается, когда соответствующий сигнал представлен в телеметрии.
+
+EN: the current request input is distinct from cumulative input/output/cache. Category weights are Core estimates reconciled to the displayed total (explicit unallocated residual); unknown values remain unknown. Desktop uses existing trace projections; Android uses the existing portable usage event and persisted bounded history, with no raw prompts or secret values in the numeric projection. Android context window capacity and unavailable granular instruction categories are explicitly unknown.
+
+Дополнение об изоляции: контекст выбирается по текущему идентификатору чата и
+последней задаче; пустой чат не читает глобальный поток. Текущая модель берётся
+из композера, а измеренная — из события запроса. При несовпадении истории
+показывается ожидание данных без подстановки предыдущей модели. Привязка
+контекста и расхода учитывает поколение Core и идентификатор запуска.
+История одного чата сохраняется; график относится к выбранной модели,
+агенты отображаются отдельно. Raw и экспорт находятся в заголовке.
+
+EN: an empty chat never consumes the global telemetry feed. Current values
+match the active chat, turn, Core session/run and composer model. Previous
+model records remain in this chat's raw history. No measured cache or
+context values are fabricated before the first matching request.
+## Живая Ева / Live Eva
+
+Локальный анимированный персонаж расположен слева от поля сообщения, отдельно от фирменного лотоса. SVG на ПК и Canvas на Android используют многослойную векторную иллюстрацию с волосами, веками, глазами и корпусом, вдохновлённую уже используемым портретом Евы. Это стилизованный векторный образ, а не готовый Live2D/многопозовый художественный риг. Дыхание, моргание, движения волос, взгляд на локальное движение указателя/касание и простые позы выполняются исключительно локально. Никаких запросов к модели, новых полномочий, системных перехватчиков ввода или параллельного runtime.
+
+Состояние персонажа — презентационная проекция событий текущей задачи: ожидание, анализ, инструмент, Улей, формирование ответа, ожидание решения, завершение или ошибка. Завершение частичного Android-результата не показывается как успех. Тап/нажатие открывает короткую локальную подсказку. Внешний вид использует существующие настройки: видимость персонажа, размер, интенсивность движения; ПК также соблюдает reduce motion, Android — системное отключение анимации. Невидимый Android View прекращает перерисовку. Лотос остаётся неизменным. Живой визуальный тест на устройствах требуется после CI.
+
+EN: local layer-based character near the composer, separate from the lotus brand, driven by existing task/agent events. Not a production Live2D rig. Visibility, size and motion are local preferences; no additional provider calls or global input hooks.
+
+
+The idle avatar enters a local resting pose after 45 seconds with no active task and wakes on interaction or real task activity; this is not a Core sleep state. Hidden/disabled and reduced-motion views suspend motion. The compact composer shrinks the character on narrow Android layouts or while the keyboard is visible. Desktop queue state comes from existing task events. Android historical pacing may indicate waiting but is not proof of a provider quota limit. Current per-task live event streams do not expose every provider retry/backoff (desktop records these only in model-trace.jsonl). The character does not guess whether a wait is due to a quota or network.

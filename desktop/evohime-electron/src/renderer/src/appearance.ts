@@ -17,6 +17,9 @@ export interface ThemeStyle {
   readonly accent: AppearanceAccent
   readonly scale: AppearanceScale
   readonly reduceMotion: boolean
+  readonly companionEnabled?: boolean
+  readonly companionSize?: number
+  readonly companionIntensity?: number
 }
 
 export interface AppearanceSettings extends ThemeStyle {
@@ -36,6 +39,9 @@ export const DEFAULT_APPEARANCE: AppearanceSettings = {
   accent: 'violet',
   scale: '100',
   reduceMotion: false,
+  companionEnabled: true,
+  companionSize: 72,
+  companionIntensity: 50,
   locale: 'ru'
 }
 
@@ -66,6 +72,9 @@ export function themeStyle(stored: ThemeStyle): ThemeStyle {
     accent: ACCENTS.includes(stored['accent'] as AppearanceAccent) ? stored['accent'] as AppearanceAccent : DEFAULT_APPEARANCE.accent,
     scale: SCALES.includes(stored['scale'] as AppearanceScale) ? stored['scale'] as AppearanceScale : DEFAULT_APPEARANCE.scale,
     reduceMotion: typeof stored['reduceMotion'] === 'boolean' ? stored['reduceMotion'] : DEFAULT_APPEARANCE.reduceMotion,
+    companionEnabled: stored.companionEnabled !== false,
+    companionSize: Math.max(48,Math.min(104,typeof stored.companionSize === 'number' && Number.isFinite(stored.companionSize) ? Math.round(stored.companionSize) : 72)),
+    companionIntensity: percent(stored.companionIntensity,50),
   }
 }
 

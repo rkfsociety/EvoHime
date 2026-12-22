@@ -8,25 +8,53 @@ use serde_json::{json,Value};
 pub(super) struct Totals{
     requests:u64,missing:u64,input:u64,output:u64,cached:u64,
     unknown_price:u64,priced:u64,cache_unknown:u64,min_nanos:u64,max_nanos:u64,request_at:Option<u64>,
+    context_history:Vec<Value>,
 }
 impl Totals{
     pub(super) fn from_value(v:&Value)->Self{
         let n=|key:&str|v[key].as_u64().unwrap_or(0);
         Self{requests:n("requests"),missing:n("missing"),input:n("input"),output:n("output"),cached:n("cached"),
-            unknown_price:n("unknown_price"),priced:n("priced"),cache_unknown:n("cache_unknown"),min_nanos:n("min_nanos"),max_nanos:n("max_nanos"),request_at:None}
+            unknown_price:n("unknown_price"),priced:n("priced"),cache_unknown:n("cache_unknown"),min_nanos:n("min_nanos"),max_nanos:n("max_nanos"),request_at:None,context_history:v["context_history"].as_array().map(|rows|rows.iter().rev().take(32).cloned().collect::<Vec<_>>().into_iter().rev().collect()).unwrap_or_default()}
     }
     pub(super) fn value(&self)->Value{
         json!({"requests":self.requests,"missing":self.missing,"input":self.input,"output":self.output,"cached":self.cached,
-            "unknown_price":self.unknown_price,"priced":self.priced,"cache_unknown":self.cache_unknown,"min_nanos":self.min_nanos,"max_nanos":self.max_nanos})
+            "unknown_price":self.unknown_price,"priced":self.priced,"cache_unknown":self.cache_unknown,"min_nanos":self.min_nanos,"max_nanos":self.max_nanos,"context_history":self.context_history})
     }
     pub(super) fn start(&mut self){self.start_at(evohime_core::task_memory::now_millis());}
-    fn start_at(&mut self,at:u64){self.request_at=Some(at);self.requests=self.requests.saturating_add(1);self.missing=self.missing.saturating_add(1);}
+    fn start_at(&mut self,at:u64){
+        self.request_at=Some(at);self.requests=self.requests.saturating_add(1);self.missing=self.missing.saturating_add(1);
+        self.context_history.push(json!({"request":self.requests,"pending":true}));
+        if self.context_history.len()>32{self.context_history.remove(0);}
+    }
+    pub(super) fn start_context(&mut self,model:&str,detail:&str){
+        self.start();
+        if let Some(row)=self.context_history.last_mut(){
+            row["model"]=json!(model);
+            if let Ok(context)=serde_json::from_str::<Value>(detail){
+                // Only numeric fields from shared Core; never retain raw content.
+                let mut categories=serde_json::Map::new();
+                for key in ["files","terminal","reasoning","messages","memory","other_tools","instructions_tools","tool_catalog"]{
+                    if let Some(tokens)=context["categories"][key].as_u64(){categories.insert(key.into(),json!(tokens));}
+                }
+                row["categories"]=Value::Object(categories);
+                row["estimated_tokens"]=json!(context["estimated_tokens"].as_u64());
+                row["compressed"]=json!(context["compressed"].as_bool().unwrap_or(false));
+                row["partial"]=json!(context["partial"].as_bool().unwrap_or(false));
+            }
+        }
+    }
     pub(super) fn response(&mut self,provider:&str,model:&str,usage:&Value){
         self.response_at(provider,model,usage,evohime_core::task_memory::now_millis());
     }
     fn response_at(&mut self,provider:&str,model:&str,usage:&Value,at:u64){
         let start=self.request_at.take();
-        let (Some(input),Some(output))=(usage["prompt_tokens"].as_u64(),usage["completion_tokens"].as_u64())else{return;};
+        let prompt=usage["prompt_tokens"].as_u64();
+        let cache=usage["cache_read_input_tokens"].as_u64().filter(|n|prompt.is_some_and(|input|*n<=input));
+        if let Some(row)=self.context_history.last_mut().filter(|row|row["request"].as_u64()==Some(self.requests)){
+            row["model"]=json!(model);row["input_tokens"]=json!(prompt);row["output_tokens"]=json!(usage["completion_tokens"].as_u64());
+            row["cached_tokens"]=json!(cache);row["pending"]=json!(false);
+        }
+        let (Some(input),Some(output))=(prompt,usage["completion_tokens"].as_u64())else{return;};
         self.missing=self.missing.saturating_sub(1);
         self.input=self.input.saturating_add(input);self.output=self.output.saturating_add(output);
         let cached=usage["cache_read_input_tokens"].as_u64().filter(|n|*n<=input);
@@ -69,6 +97,19 @@ pub(super) fn summary(v:&Value)->String{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn context_history_is_per_request_and_round_trips(){
+        let mut t=Totals::default();
+        t.start_at(0);t.response_at("unorouter","free",&json!({"prompt_tokens":100,"completion_tokens":20,"cache_read_input_tokens":80}),1);
+        t.start_at(2);t.response_at("unorouter","free",&json!({"prompt_tokens":50,"completion_tokens":5}),3);
+        let v=t.value();
+        assert_eq!(v["context_history"][1]["input_tokens"],50);
+        assert!(v["context_history"][1]["cached_tokens"].is_null());
+        assert_eq!(Totals::from_value(&v).value(),v);
+        t.start_context("free",r#"{"estimated_tokens":100,"categories":{"files":60,"messages":40,"secret":12},"compressed":true}"#);
+        let pending=t.value(); assert_eq!(pending["context_history"][2]["categories"]["files"],60);
+        assert!(pending["context_history"][2]["categories"]["secret"].is_null());
+        assert_eq!(pending["context_history"][2]["pending"],true);
+    }
     #[test]fn known_off_peak_matches_export(){
         let mut t=Totals::default();let at=1797343200000u64;
         t.start_at(at);t.response_at("deepseek","deepseek-flash",&json!({"prompt_tokens":352289,"completion_tokens":65585,"cache_read_input_tokens":341888}),at+1000);

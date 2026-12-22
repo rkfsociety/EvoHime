@@ -702,7 +702,7 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_chat(
                 if kind=="tool_start"{calls+=1;tool_starts.push_back((calls,std::time::Instant::now()));}
                 if kind=="partial"||kind=="budget"{partial=true;}
                 if kind=="usage_start"||kind=="usage"{
-                    if kind=="usage_start"{usage.start();model_start=Some(std::time::Instant::now());}
+                    if kind=="usage_start"{usage.start_context(&model,detail);model_start=Some(std::time::Instant::now());}
                     else if let Ok(value)=serde_json::from_str::<serde_json::Value>(detail){usage.response(&provider_id,&model,&value);}
                     let total=usage.value();
                     if kind=="usage" {
