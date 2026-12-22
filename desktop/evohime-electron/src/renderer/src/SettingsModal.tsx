@@ -16,6 +16,7 @@ import { PromptStrategyPanel } from './PromptStrategyPanel'
 import { ImageGenerationSettingsPanel } from './ImageGenerationSettingsPanel'
 
 import type { ConnectionState, CoreEvent } from '@shared/api'
+import type { UpdateStatus } from '@shared/update'
 import { AppearanceSettingsPanel } from './AppearanceSettingsPanel'
 import { UiIcon, type UiIconName } from './UiIcon'
 import type { AppearanceSettings } from './appearance'
@@ -24,6 +25,8 @@ import { translate, useT } from './i18n'
 export type SettingsTab = 'provider' | 'image_generation' | 'agents' | 'integrations' | 'triggers' | 'speech' | 'skills' | 'tools' | 'diagnostics' | 'appearance' | 'security'
 
 interface SettingsModalProps {
+  readonly update?: UpdateStatus | null
+  readonly onUpdate?: (status: UpdateStatus) => void
   readonly workspace: string | null
   readonly connection: ConnectionState
   readonly events: readonly CoreEvent[]
@@ -54,7 +57,7 @@ const TABS: readonly { readonly id: SettingsTab; readonly label: string }[] = [
   { id: 'security', label: 'Безопасность' }
 ]
 
-export function SettingsModal({ workspace, connection, events, appearance, onAppearanceChange, saveFailed, initialTab = 'provider', onClose }: SettingsModalProps): React.JSX.Element {
+export function SettingsModal({ workspace, connection, events, appearance, onAppearanceChange, update, onUpdate, saveFailed, initialTab = 'provider', onClose }: SettingsModalProps): React.JSX.Element {
   const t = useT()
   const [tab, setTab] = useState<SettingsTab>(initialTab)
   const [search, setSearch] = useState('')
@@ -158,7 +161,7 @@ export function SettingsModal({ workspace, connection, events, appearance, onApp
             {translate(tab === 'speech' ? <ListenerRuntimeSection /> : null)}
             {translate(tab === 'skills' ? <SkillCatalogPanel workspace={workspace} connection={connection} events={events} /> : null)}
             {translate(tab === 'tools' ? <AdaptiveToolCatalogPanel connection={connection} events={events} /> : null)}
-            {translate(tab === 'diagnostics' ? <DiagnosticsAndSupportBundlePanel connection={connection} events={events} /> : null)}
+            {translate(tab === 'diagnostics' ? <DiagnosticsAndSupportBundlePanel connection={connection} events={events} update={update ?? null} onUpdate={onUpdate} /> : null)}
             {translate(tab === 'appearance' ? <AppearanceSettingsPanel settings={appearance} onChange={onAppearanceChange} /> : null)}
             {translate(tab === 'security' ? <SafetyPanel connection={connection} events={events} /> : null)}
           </div>

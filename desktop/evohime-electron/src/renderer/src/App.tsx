@@ -589,6 +589,8 @@ function AppContent(): React.JSX.Element {
       <Suspense fallback={null}>
       {translate(settingsOpen ? (
         <SettingsModal
+          update={update}
+          onUpdate={setUpdate}
           workspace={workspace}
           connection={connection}
           events={events}
