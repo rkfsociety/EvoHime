@@ -7,6 +7,8 @@ on:
     paths:
       - 'installer/EvoHime.iss'
       - 'installer/release-notes.md'
+      - 'installer/cleanup-runtime.ps1'
+      - 'scripts/installer-cleanup.tests.ps1'
       - 'scripts/build-installer-source.ps1'
       - 'scripts/installer-content.tests.ps1'
       - 'scripts/installer-release.tests.ps1'
@@ -26,7 +28,7 @@ jobs:
   build:
     name: web installer — build and smoke
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v7
       - name: Download published self-contained updater module
@@ -37,12 +39,15 @@ jobs:
           $updaterVersion = (Get-Content -LiteralPath 'release-versions\updater.txt' -Raw).Trim()
           if ($updaterVersion -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid updater version.' }
           New-Item -ItemType Directory -Force -Path module-input | Out-Null
-          gh release download "module-updater-v$updaterVersion" --repo $env:GITHUB_REPOSITORY --pattern updater.zip --dir module-input --clobber
+          gh release download "module-updater-v$updaterVersion" --repo $env:GITHUB_REPOSITORY --pattern updater.zip --pattern updater.manifest.json --dir module-input --clobber
           if ($LASTEXITCODE -ne 0) { throw 'Published updater module is unavailable.' }
+          $published = Get-Content -LiteralPath 'module-input/updater.manifest.json' -Raw | ConvertFrom-Json
+          $archive = Get-Item -LiteralPath 'module-input/updater.zip'
+          if ($published.schema -ne 'evohime.module-release.v1' -or $published.module -ne 'updater' -or $published.version -ne $updaterVersion -or $published.release_tag -ne "module-updater-v$updaterVersion" -or $published.artifact -ne 'updater.zip' -or [int64]$published.size -ne $archive.Length -or $published.sha256 -ne (Get-FileHash -LiteralPath $archive.FullName -Algorithm SHA256).Hash) { throw 'Published updater archive does not match release manifest.' }
           ./scripts/build-installer-source.ps1 -UpdaterArchivePath module-input/updater.zip -OutputPath installer-source -UpdaterVersion $updaterVersion -Commit $env:GITHUB_SHA -Branch main
       - name: Проверка содержимого web installer
         shell: pwsh
-        run: ./scripts/installer-release.tests.ps1; ./scripts/installer-content.tests.ps1 -SourcePath installer-source
+        run: ./scripts/installer-release.tests.ps1; ./scripts/installer-cleanup.tests.ps1; ./scripts/installer-content.tests.ps1 -SourcePath installer-source
       - name: Установка Inno Setup
         shell: pwsh
         run: choco install innosetup --no-progress --yes
@@ -57,6 +62,11 @@ jobs:
       - name: Проверка собранного installer
         shell: pwsh
         run: ./scripts/installer-content.tests.ps1 -SourcePath installer-source -SetupPath installer-output/EvoHime-Setup.exe
+      - name: Реальная установка и переустановка с повреждённым manifest
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./scripts/installer-content.tests.ps1 -SourcePath installer-source -SetupPath installer-output/EvoHime-Setup.exe -InstallSmoke
       - uses: actions/upload-artifact@v7
         with:
           name: evohime-web-installer

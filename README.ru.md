@@ -24,7 +24,7 @@
 
 ## Как начать
 
-1. [Скачай маленький EvoHime-Setup.exe](https://github.com/rkfsociety/EvoHime/releases/download/installer/EvoHime-Setup.exe). Он докачает проверенный комплект модулей при первой установке или восстановлении.
+1. [Скачай маленький EvoHime-Setup.exe](https://github.com/rkfsociety/EvoHime/releases/latest/download/EvoHime-Setup.exe). Он докачает проверенный комплект модулей при первой установке или восстановлении.
 2. Установи приложение и запусти Еву с рабочего стола.
 3. Выбери папку проекта.
 4. Открой настройки провайдера и выбери источник и модель. Можно подключить
@@ -84,7 +84,7 @@ Pulse, дочерние задачи, инструменты и состояни
 нужна. Один web-установщик `EvoHime-Setup.exe` используется и для первой
 установки, и для восстановления: он скачивает проверенный updater и затем
 совместимый набор модулей из GitHub.
-[Скачать установщик](https://github.com/rkfsociety/EvoHime/releases/tag/installer)
+[Скачать установщик](https://github.com/rkfsociety/EvoHime/releases/latest)
 
 ## Поддержать проект
 

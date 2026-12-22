@@ -45,8 +45,11 @@
   }
 
   const api = "https://api.github.com/repos/rkfsociety/EvoHime/";
-  dateFor("installer", api + "releases/tags/installer", release =>
-    release.assets.find(asset => asset.name === "EvoHime-Setup.exe")?.updated_at);
+  dateFor("installer", api + "releases/latest", release =>
+    /^installer-v\d+\.\d+\.\d+$/.test(release.tag_name) &&
+      !release.draft && !release.prerelease &&
+      release.assets?.some(asset => asset.name === "EvoHime-Setup.exe")
+      ? release.published_at : null);
   dateFor("main", api + "commits/main", data => data.commit.committer.date);
   dateFor("apk", api + "releases/tags/android-latest", release => {
     const apk = release.assets.find(asset => asset.name === "EvoHime-Android.apk");

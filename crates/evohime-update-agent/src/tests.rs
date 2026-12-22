@@ -704,6 +704,18 @@ fn compatible_manifest_binds_components_to_exact_release_tags() {
     assert!(super::compatible_update_modules(&installed, &manifest)
         .unwrap()
         .is_empty());
+    // A stale compatibility cache cannot authorize downgrading the actual
+    // running worker, even if the mutable inventory says an older version.
+    assert!(super::enforce_running_updater_floor(&mut installed, &manifest, "9.0.0").is_err());
+    // Fresh bootstraps must still materialize the complete same-version package.
+    let mut bootstrap = super::InstalledManifest {
+        components: vec![],
+    };
+    super::enforce_running_updater_floor(&mut bootstrap, &manifest, "1.1.0").unwrap();
+    assert_eq!(
+        super::compatible_update_modules(&bootstrap, &manifest).unwrap(),
+        vec!["updater"]
+    );
     let core_index = installed
         .components
         .iter()
@@ -1142,6 +1154,7 @@ fn updater_bootstrap_validates_new_worker_before_removing_backup() {
         Path::new(r"C:\Users\Roman\AppData\Local\EvoHime\update-state\updater-relaunch.pending");
     let paths = UpdaterBootstrapPaths {
         updater,
+        source_guard: Path::new(r"C:\Users\Roman\AppData\Local\EvoHime\update-state\updater-replace-source-42.exe"),
         updater_ui_dir,
         legacy_updater_ui,
         staged,
@@ -1181,6 +1194,11 @@ fn updater_bootstrap_validates_new_worker_before_removing_backup() {
     assert!(script.contains("set \"COMMITTED=0\""));
     assert!(script.contains("set \"UI_PID=4242\""));
     assert!(script.contains(":wait_ui"));
+    let guard = script.find("fc /B").expect("source worker guard");
+    let replace = script.find("copy /Y \"%UPDATER%\"").expect("worker backup");
+    assert!(guard < replace);
+    assert!(script.contains("findstr /X /C:\"pid:%SCRIPT_PID%\""));
+    assert!(script.contains("goto stale"));
     assert!(script.contains("PID eq %UI_PID%"));
     assert!(script.contains("if \"%COMMITTED%\"==\"1\" rmdir /S /Q \"%STAGING_DIR%\""));
     assert!(script.contains("Program Files"));

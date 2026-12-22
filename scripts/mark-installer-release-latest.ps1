@@ -1,40 +1,56 @@
-﻿[CmdletBinding()]
+[CmdletBinding()]
 param(
     [Parameter(Mandatory)] [string]$Repository,
     [string]$Tag
 )
-
 $ErrorActionPreference = 'Stop'
 if (-not $env:GH_TOKEN) { throw 'GH_TOKEN is required.' }
 
-if (-not $Tag) {
-    $rows = @(gh api --paginate "repos/$Repository/releases?per_page=100" --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name')
-    if ($LASTEXITCODE -ne 0) { throw 'Cannot list installer releases.' }
-    $versions = @($rows | Where-Object { $_ -match '^installer-v\d+\.\d+\.\d+$' } | Sort-Object { [version]::Parse($_.Substring(11)) } -Descending)
-    $Tag = if ($versions.Count) { $versions[0] } else { 'installer' }
+# Never promote the compatibility alias (even when no versioned release exists).
+$rows = @(gh api --paginate "repos/$Repository/releases?per_page=100" --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name')
+if ($LASTEXITCODE -ne 0) { throw 'Cannot list installer releases.' }
+$versions = @($rows | Where-Object { $_ -match '^installer-v\d+\.\d+\.\d+$' } | Sort-Object { [version]::Parse($_.Substring(11)) } -Descending)
+if (-not $Tag -and -not $versions.Count) {
+    Write-Host 'No versioned installer is published yet; leaving Latest unchanged.'
+    return
+}
+if (-not $Tag) { $Tag = $versions[0] }
+if ($Tag -notmatch '^installer-v\d+\.\d+\.\d+$' -or -not $versions.Count -or $Tag -ne $versions[0]) {
+    throw "Refusing to promote an old or compatibility installer tag: $Tag"
 }
 $maxAttempts = 5
 for ($attempt = 1; $attempt -le $maxAttempts; $attempt++) {
-    $global:LASTEXITCODE = 0
-    $viewOut = @(gh release view $Tag --repo $Repository 2>&1)
-    if ($LASTEXITCODE -eq 0) { break }
-    $viewText = ($viewOut | ForEach-Object { "$_" }) -join "`n"
-    if ($viewText -match '(?i)(release not found|HTTP/?[0-9.]*\s*404|404 Not Found)' -or $attempt -eq $maxAttempts) {
-        throw "Не найден installer release $Tag`: $viewText"
+    $metadata = @(gh api "repos/$Repository/releases/tags/$Tag" 2>&1)
+    if ($LASTEXITCODE -eq 0) {
+        $release = ($metadata -join [Environment]::NewLine) | ConvertFrom-Json
+        if ($release.tag_name -ne $Tag -or $release.draft -or $release.prerelease -or -not $release.published_at) {
+            throw "Installer release is not published: $Tag"
+        }
+        foreach ($name in @('EvoHime-Setup.exe', 'EvoHime-Setup.json')) {
+            $matchingAssets = @($release.assets | Where-Object { $_.name -eq $name -and $_.state -eq 'uploaded' -and $_.size -gt 0 })
+            if ($matchingAssets.Count -ne 1) { throw "Installer release asset missing: $Tag / $name" }
+        }
+        break
     }
+    if ($attempt -eq $maxAttempts) { throw "Cannot fetch installer release $Tag" }
     Start-Sleep -Seconds (5 * $attempt)
 }
 
 for ($attempt = 1; $attempt -le $maxAttempts; $attempt++) {
-    $global:LASTEXITCODE = 0
-    $editOut = @(gh release edit $Tag --repo $Repository --latest 2>&1)
-    if ($LASTEXITCODE -eq 0) { break }
-    $editText = ($editOut | ForEach-Object { "$_" }) -join "`n"
-    if ($attempt -eq $maxAttempts) {
-        throw "Не удалось отметить installer release $Tag как Latest: $editText"
+    $latest = @(gh api "repos/$Repository/releases/latest" --jq '.tag_name' 2>&1)
+    if ($LASTEXITCODE -eq 0 -and ($latest -join '') -eq $Tag) {
+        Write-Host "Verified $Tag as the repository Latest release."
+        return
     }
-    Write-Warning "Не удалось отметить $Tag как Latest (попытка $attempt/$maxAttempts): $editText"
+    $editOut = @(gh release edit $Tag --repo $Repository --latest 2>&1)
+    if ($LASTEXITCODE -eq 0) {
+        $latest = @(gh api "repos/$Repository/releases/latest" --jq '.tag_name' 2>&1)
+        if ($LASTEXITCODE -eq 0 -and ($latest -join '') -eq $Tag) {
+            Write-Host "Verified $Tag as the repository Latest release."
+            return
+        }
+        $editOut = $latest
+    }
+    if ($attempt -eq $maxAttempts) { throw "Cannot verify installer Latest $Tag - $editOut" }
     Start-Sleep -Seconds (5 * $attempt)
 }
-
-Write-Host "Marked $Tag as the repository Latest release."

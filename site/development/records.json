@@ -2,6 +2,20 @@
   "updated": "2026-12-22",
   "items": [
     {
+      "id": "installer-versioned-publication-audit-2026-12-22",
+      "kind": "analysis",
+      "status": "partial",
+      "title": {
+        "ru": "Версионная публикация установщика",
+        "en": "Versioned installer publication"
+      },
+      "summary": {
+        "ru": "Каноническая загрузка Latest; постоянный тег — только совместимая копия. Очистка после сверки метаданных и хешей; новая публикация ждёт CI.",
+        "en": "Canonical Latest download; fixed tag is compatibility-only. Cleanup follows metadata and digest checks; new publication awaits CI."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/installer-publication-audit-2026-12-22.md"
+    },
+    {
       "id": "core-kimi-872-recovery-2026-12-22",
       "kind": "analysis",
       "status": "partial",
@@ -32,16 +46,16 @@
     {
       "id": "listener-runtime-manifest-recovery-2026-12-22",
       "kind": "analysis",
-      "status": "done",
+      "status": "partial",
       "title": {
         "ru": "Восстановление манифеста распознавания",
         "en": "Speech runtime manifest recovery"
       },
       "summary": {
-        "ru": "Опубликованный манифест корректен. Исправлена потеря module, role и rung при локальной записи; неисправные манифесты восстанавливаются по проверенным файлам.",
-        "en": "The published manifest is valid. Local serialization preserves module, role and rung; invalid manifests are repaired from verified files."
+        "ru": "Опубликованный установщик 74 содержит исправленный updater 169; после повторного сообщения об ошибке выявлены дополнительные пути старого кеша/отката. Версионные ограничения и восстановление исправлены, живой сценарий повторной установки ожидает проверки. Установщик также очищает принадлежащие EvoHime компоненты и кеши, сохраняя пользовательские данные по умолчанию.",
+        "en": "Published installer 74 contains fixed updater 169. A repeated error report exposed stale-cache and rollback paths; version-floor and recovery fixes were made, with live reinstall acceptance pending. Setup also cleans EvoHime-owned components and caches, preserving user data by default."
       },
-      "source": "https://github.com/rkfsociety/EvoHime/blob/main/installer/listener-runtime-notes.md"
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/installer-runtime-recovery-20261222.md"
     },
     {
       "id": "literouter-concurrency-limits-2026-12-22",

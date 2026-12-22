@@ -18,3 +18,68 @@ if (-not $retire.Contains('--cleanup-tag') -or -not $retire.Contains('$keepVersi
 if (-not $compatible.Contains('Refusing compatible set rollback')) { throw 'Compatible set rollback guard missing.' }
 $iss = Get-Content -LiteralPath (Join-Path $root 'installer/EvoHime.iss') -Raw
 if ($iss -notmatch 'updater\\EvoHimeUpdater\.exe') { throw 'Installer updater missing.' }
+
+$latestScript = Join-Path $root 'scripts/mark-installer-release-latest.ps1'
+$latestSource = Get-Content -LiteralPath $latestScript -Raw
+$site = Get-Content -LiteralPath (Join-Path $root 'site/index.html') -Raw
+$home = Get-Content -LiteralPath (Join-Path $root 'site/home.js') -Raw
+foreach ($marker in @('Assert-InstallerRelease $primaryTag $true', 'Assert-InstallerRelease $Tag $false', 'Legacy installer compatibility alias', 'browser_download_url', 'sha256:$expectedHash', '--latest=false')) {
+    if (-not $publisher.Contains($marker)) { throw "Installer metadata gate missing: $marker" }
+}
+$verifyAlias = $publisher.LastIndexOf('Assert-InstallerRelease $Tag $false')
+$verifyLatest = $publisher.LastIndexOf('mark-installer-release-latest.ps1')
+$retireAt = $publisher.LastIndexOf('retire-versioned-releases.ps1')
+if ($verifyAlias -lt 0 -or $verifyLatest -le $verifyAlias -or $retireAt -le $verifyLatest) {
+    throw 'Old installer tags must survive until the alias and Latest are verified.'
+}
+if (-not $latestSource.Contains('releases/latest') -or -not $site.Contains('/releases/latest/download/EvoHime-Setup.exe') -or
+    $site.Contains('/releases/download/installer/') -or -not $home.Contains('release.published_at')) {
+    throw 'Public installer links/date must use the current versioned publication.'
+}
+# Exercise the Latest selector with a fake gh function; never contact GitHub.
+$previousToken = $env:GH_TOKEN
+$env:GH_TOKEN = 'fixture'
+$script:latestFixture = 'installer'
+$script:markCalls = 0
+$script:keepStaleLatest = $false
+function Start-Sleep { param([int]$Seconds) }
+function gh {
+    $global:LASTEXITCODE = 0
+    $joined = $args -join ' '
+    switch -Wildcard ($joined) {
+        'api --paginate *' { 'installer'; 'installer-v0.0.73'; 'installer-v0.0.74'; break }
+        'api *releases/tags/installer-v0.0.74' {
+            @{
+                tag_name = 'installer-v0.0.74'; draft = $false; prerelease = $false; published_at = '2026-12-22T00:00:00Z'
+                assets = @(
+                    @{ name = 'EvoHime-Setup.exe'; state = 'uploaded'; size = 10 },
+                    @{ name = 'EvoHime-Setup.json'; state = 'uploaded'; size = 10 }
+                )
+            } | ConvertTo-Json -Depth 4 -Compress
+            break
+        }
+        'api *releases/latest*' { $script:latestFixture; break }
+        'release edit installer-v0.0.74*' { $script:markCalls++; if (-not $script:keepStaleLatest) { $script:latestFixture = 'installer-v0.0.74' }; break }
+        default { throw "Unexpected gh fixture invocation: $joined" }
+    }
+}
+try {
+    & $latestScript -Repository 'fixture/repo'
+    if ($script:latestFixture -ne 'installer-v0.0.74' -or $script:markCalls -ne 1) { throw 'Newest installer was not promoted.' }
+    & $latestScript -Repository 'fixture/repo'
+    if ($script:markCalls -ne 1) { throw 'Already-correct Latest was edited again.' }
+    foreach ($badTag in @('installer', 'installer-v0.0.73')) {
+        $rejected = $false
+        try { & $latestScript -Repository 'fixture/repo' -Tag $badTag } catch { $rejected = $true }
+        if (-not $rejected -or $script:markCalls -ne 1) { throw "Unsafe Latest promotion: $badTag" }
+    }
+    $script:keepStaleLatest = $true
+    $script:latestFixture = 'installer'
+    $rejected = $false
+    try { & $latestScript -Repository 'fixture/repo' } catch { $rejected = $true }
+    if (-not $rejected -or $script:markCalls -ne 6) { throw 'Stale Latest verification did not block publication cleanup.' }
+} finally {
+    Remove-Item function:gh
+    Remove-Item function:Start-Sleep
+    $env:GH_TOKEN = $previousToken
+}

@@ -6,7 +6,7 @@ import { zipSync } from 'fflate'
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { downloadModuleRelease, downloadReleaseComponents, downloadReleaseInstaller } from '../src/main/update/release-installer'
+import { downloadModuleRelease, downloadReleaseComponents, downloadReleaseInstaller, readReleaseInstallerCommit } from '../src/main/update/release-installer'
 
 const COMMIT = 'a'.repeat(40)
 const roots: string[] = []
@@ -15,10 +15,11 @@ afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
 })
 
-function fixture() {
+function fixture(legacy = false) {
   const bytes = new TextEncoder().encode('installer')
   const manifest = JSON.stringify({
-    version: 1,
+    version: legacy ? 1 : 2,
+    ...(legacy ? {} : { installerVersion: '0.0.74' }),
     product: 'EvoHime',
     asset: 'EvoHime-Setup.exe',
     commit: COMMIT,
@@ -28,8 +29,10 @@ function fixture() {
   })
   const fetch = vi.fn(async (input: string | URL | Request) => {
     const url = String(input)
-    if (url.endsWith('/releases/tags/installer')) {
-      return new Response(JSON.stringify({ assets: [
+    if (legacy && url.endsWith('/releases/latest')) return new Response('', { status: 404 })
+    if (legacy && url.endsWith('/releases?per_page=100')) return new Response('[]', { status: 200 })
+    if (url.endsWith('/releases/latest') || (legacy && url.endsWith('/releases/tags/installer'))) {
+      return new Response(JSON.stringify({ tag_name: legacy ? 'installer' : 'installer-v0.0.74', assets: [
         { name: 'EvoHime-Setup.json', url: 'https://api.github.com/repos/rkfsociety/EvoHime/releases/assets/manifest' },
         { name: 'EvoHime-Setup.exe', url: 'https://api.github.com/repos/rkfsociety/EvoHime/releases/assets/installer' }
       ] }), { status: 200 })
@@ -52,6 +55,59 @@ describe('release installer', () => {
 
     expect(result.marker.commit).toBe(COMMIT)
     expect(fetch).toHaveBeenCalledTimes(3)
+    expect(String(fetch.mock.calls[0]?.[0])).toContain('/releases/latest')
+  })
+
+  it('uses the fixed installer only when no versioned installer is published', async () => {
+    const { fetch } = fixture(true)
+    expect(await readReleaseInstallerCommit('https://github.com/rkfsociety/EvoHime.git', 'main', null, { fetch })).toBe(COMMIT)
+    expect(String(fetch.mock.calls[0]?.[0])).toContain('/releases/latest')
+    expect(String(fetch.mock.calls[1]?.[0])).toContain('/releases?per_page=100')
+    expect(String(fetch.mock.calls[2]?.[0])).toContain('/releases/tags/installer')
+  })
+
+  it('discovers the newest published versioned installer before falling back to the alias', async () => {
+    const { fetch: assetsFetch } = fixture()
+    const assets = [
+      { name: 'EvoHime-Setup.json', url: 'https://api.github.com/repos/rkfsociety/EvoHime/releases/assets/manifest' },
+      { name: 'EvoHime-Setup.exe', url: 'https://api.github.com/repos/rkfsociety/EvoHime/releases/assets/installer' }
+    ]
+    const fetch = vi.fn(async (input: string | URL | Request) => {
+      const url = String(input)
+      if (url.endsWith('/releases/latest')) return new Response(JSON.stringify({ tag_name: 'module-core-v0.0.999' }), { status: 200 })
+      if (url.endsWith('/releases?per_page=100')) return new Response(JSON.stringify([
+        { tag_name: 'installer-v0.0.73', assets: [] },
+        { tag_name: 'installer-v0.0.75', draft: true, assets: [] },
+        { tag_name: 'installer-v0.0.76', prerelease: true, assets: [] },
+        { tag_name: 'installer-v0.0.74', assets }
+      ]), { status: 200 })
+      if (url.endsWith('/releases/tags/installer')) throw new Error('Legacy alias must not be used')
+      return assetsFetch(input)
+    })
+    expect(await readReleaseInstallerCommit('https://github.com/rkfsociety/EvoHime.git', 'main', null, { fetch })).toBe(COMMIT)
+    expect(fetch).toHaveBeenCalledTimes(3)
+  })
+
+  it('rejects a mismatched or absent installerVersion on a versioned release', async () => {
+    for (const installerVersion of ['0.0.73', undefined]) {
+      const fetch = vi.fn(async (input: string | URL | Request) => {
+        if (String(input).endsWith('/releases/latest')) return new Response(JSON.stringify({
+          tag_name: 'installer-v0.0.74',
+          assets: [{ name: 'EvoHime-Setup.json', url: 'https://api.github.com/repos/rkfsociety/EvoHime/releases/assets/manifest' }]
+        }))
+        return new Response(JSON.stringify({ installerVersion, commit: COMMIT, branch: 'main', asset: 'EvoHime-Setup.exe', size: 1, sha256: 'a'.repeat(64) }))
+      })
+      await expect(readReleaseInstallerCommit('https://github.com/rkfsociety/EvoHime.git', 'main', null, { fetch }))
+        .rejects.toThrow('версия манифеста не совпадает')
+      expect(fetch).toHaveBeenCalledTimes(2)
+    }
+  })
+
+  it('fails closed when the current versioned release has no manifest', async () => {
+    const fetch = vi.fn(async () => new Response(JSON.stringify({ tag_name: 'installer-v0.0.74', assets: [] }), { status: 200 }))
+    await expect(readReleaseInstallerCommit('https://github.com/rkfsociety/EvoHime.git', 'main', null, { fetch }))
+      .rejects.toThrow('не содержит манифест')
+    expect(fetch).toHaveBeenCalledTimes(1)
   })
 
   it('rejects a stale release instead of installing it', async () => {

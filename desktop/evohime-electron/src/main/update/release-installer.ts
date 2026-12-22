@@ -79,15 +79,36 @@ export async function readReleaseInstallerCommit(
   if (!apiBase) throw new Error('GitHub installer: поддерживаются только GitHub-репозитории.')
   const request = deps.fetch ?? globalThis.fetch
   const headers = apiHeaders(token)
-  const release = await getJson(`${apiBase}/releases/tags/${RELEASE_TAG}`, request, headers)
+  const { release, version } = await getCanonicalInstallerRelease(apiBase, request, headers)
   const manifestUrl = releaseAssetUrl(release, MANIFEST_ASSET, apiBase)
   if (!manifestUrl) throw new Error('GitHub installer: релиз ещё не содержит манифест.')
   const manifestText = await downloadText(manifestUrl, request, { ...headers, accept: 'application/octet-stream' })
-  const manifest = parseManifest(manifestText)
+  const manifest = parseManifest(manifestText, version)
   if (manifest.branch !== branch) {
     throw new Error(`GitHub installer: манифест относится к ветке ${manifest.branch}, ожидалась ${branch}.`)
   }
   return manifest.commit
+}
+
+// The repository Latest release is the versioned installer. Preserve the old
+// fixed tag only for repositories that have not migrated to versioned releases.
+async function getCanonicalInstallerRelease(
+  apiBase: string,
+  request: typeof globalThis.fetch,
+  headers: Record<string, string>
+): Promise<{ readonly release: any; readonly version?: string }> {
+  const response = await request(`${apiBase}/releases/latest`, { headers, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) })
+  if (response.status !== 404) {
+    if (!response.ok) throw new Error(`GitHub installer: API ответил ${response.status}.`)
+    const release = await response.json()
+    if (typeof release?.tag_name === 'string' && /^installer-v\d+\.\d+\.\d+$/.test(release.tag_name)) {
+      if (release.draft || release.prerelease) throw new Error('GitHub installer: недопустимый статус релиза.')
+      return { release, version: release.tag_name.slice('installer-v'.length) }
+    }
+  }
+  const versioned = await getLatestVersionedRelease(apiBase, 'installer-v', request, headers)
+  if (versioned) return versioned
+  return { release: await getJson(`${apiBase}/releases/tags/${RELEASE_TAG}`, request, headers) }
 }
 
 interface ReleaseAsset {
@@ -112,7 +133,7 @@ export async function downloadReleaseInstaller(
 
   const request = deps.fetch ?? globalThis.fetch
   const headers = apiHeaders(token)
-  const release = await getJson(`${apiBase}/releases/tags/${RELEASE_TAG}`, request, headers)
+  const { release, version } = await getCanonicalInstallerRelease(apiBase, request, headers)
   const assets: readonly ReleaseAsset[] = Array.isArray(release.assets) ? release.assets : []
   const manifestAsset = assets.find((asset: ReleaseAsset) => asset.name === MANIFEST_ASSET)
   const installerAsset = assets.find((asset: ReleaseAsset) => asset.name === INSTALLER_ASSET)
@@ -123,7 +144,7 @@ export async function downloadReleaseInstaller(
   }
 
   const manifestText = await downloadText(manifestUrl, request, { ...headers, accept: 'application/octet-stream' })
-  const manifest = parseManifest(manifestText)
+  const manifest = parseManifest(manifestText, version)
   if (manifest.commit !== normalized || manifest.branch !== branch) {
     throw new Error(`GitHub installer: манифест относится к ${manifest.commit}, ожидался ${normalized}.`)
   }
@@ -262,6 +283,17 @@ async function getLatestModuleRelease(
   request: typeof globalThis.fetch,
   headers: Record<string, string>
 ): Promise<{ readonly release: any; readonly version: string }> {
+  const selected = await getLatestVersionedRelease(apiBase, `module-${module}-v`, request, headers)
+  if (!selected) throw new Error(`GitHub module: релиз ${module} отсутствует.`)
+  return selected
+}
+
+async function getLatestVersionedRelease(
+  apiBase: string,
+  prefix: string,
+  request: typeof globalThis.fetch,
+  headers: Record<string, string>
+): Promise<{ readonly release: any; readonly version: string } | null> {
   const releases: any[] = []
   let nextUrl: string | null = `${apiBase}/releases?per_page=100`
   for (let page = 0; nextUrl; page += 1) {
@@ -271,14 +303,13 @@ async function getLatestModuleRelease(
     releases.push(...result.value)
     nextUrl = result.nextUrl
   }
-  const prefix = `module-${module}-v`
   const candidates = releases.filter((release) => {
     if (release?.draft === true || release?.prerelease === true) return false
     if (typeof release?.tag_name !== 'string' || !release.tag_name.startsWith(prefix)) return false
     return /^\d+\.\d+\.\d+$/.test(release.tag_name.slice(prefix.length))
   })
   candidates.sort((left, right) => compareModuleVersions(String(right.tag_name).slice(prefix.length), String(left.tag_name).slice(prefix.length)))
-  if (candidates.length === 0) throw new Error(`GitHub module: релиз ${module} отсутствует.`)
+  if (candidates.length === 0) return null
   const release = candidates[0]
   return { release, version: String(release.tag_name).slice(prefix.length) }
 }
@@ -498,9 +529,12 @@ async function downloadBytes(
   return downloadedBytes
 }
 
-function parseManifest(text: string): ReleaseInstallerManifest {
+function parseManifest(text: string, expectedVersion?: string): ReleaseInstallerManifest {
   let value: any
   try { value = JSON.parse(text) } catch { throw new Error('GitHub installer: повреждённый манифест.') }
+  if (expectedVersion !== undefined && value?.installerVersion !== expectedVersion) {
+    throw new Error(`GitHub installer: версия манифеста не совпадает с release tag ${expectedVersion}.`)
+  }
   const commit = normalizeCommit(value?.commit)
   const branch = typeof value?.branch === 'string' ? value.branch : null
   const sha256 = typeof value?.sha256 === 'string' && /^[0-9a-f]{64}$/.test(value.sha256) ? value.sha256 : null

@@ -21,7 +21,7 @@ More than a basic chat window, EvoHime works as a structured **AI Coding Assista
 
 ## Getting Started
 
-1. [Download the lightweight EvoHime-Setup.exe](https://github.com/rkfsociety/EvoHime/releases/download/installer/EvoHime-Setup.exe). It fetches the verified module bundle during initial installation or repair.
+1. [Download the lightweight EvoHime-Setup.exe](https://github.com/rkfsociety/EvoHime/releases/latest/download/EvoHime-Setup.exe). It fetches the verified module bundle during initial installation or repair.
 2. Install the app and launch Eva from your desktop.
 3. Select your project workspace folder.
 4. Open provider settings and choose a source and model — connect an API profile, **Google Gemini**, local **Ollama**, or local Codex CLI.
@@ -65,7 +65,7 @@ The **Scheduled** button shows local recurring and one-shot tasks along with tim
 - 64-bit (x64) system.
 
 No external developer runtimes are required for regular use. The single web installer `EvoHime-Setup.exe` handles both initial installation and repair by downloading the verified updater and a compatible set of modules from GitHub.
-[Download installer](https://github.com/rkfsociety/EvoHime/releases/tag/installer)
+[Download installer](https://github.com/rkfsociety/EvoHime/releases/latest)
 
 ## Support the Project
 

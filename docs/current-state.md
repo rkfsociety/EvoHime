@@ -755,7 +755,7 @@ workspace scope. Открытие чата из дерева переключа�
 Исторические refs и workflow закрытых планов сохранены в
 [`release-evidence.md`](release-evidence.md) с их исходными commit и run ID.
 
-Постоянные каналы поставки разделены по назначению: [`installer`](https://github.com/rkfsociety/EvoHime/releases/tag/installer) — единственный web installer, [`listener`](https://github.com/rkfsociety/EvoHime/releases/tag/listener) — отдельный модульный release listener runtime.
+Постоянные каналы поставки разделены по назначению: [`Latest`](https://github.com/rkfsociety/EvoHime/releases/latest) — актуальный версионный web installer (`installer` — совместимая копия), [`listener`](https://github.com/rkfsociety/EvoHime/releases/tag/listener) — отдельный модульный release listener runtime.
 Локально по умолчанию выполняются быстрые проверки; полный acceptance-прогон
 Rust, Electron, native package и installer является обязательным в GitHub
 Actions и может запускаться локально при необходимости.
