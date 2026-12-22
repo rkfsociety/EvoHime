@@ -107,7 +107,7 @@ describe('LiteRouter account', () => {
       </ProviderStateProvider>
     )
     expect(await screen.findByText(/Тариф и кредиты/)).toBeTruthy()
-    expect(screen.getByText(/25577.91/)).toBeTruthy()
+    expect(screen.getByText(/25[\s\u00a0]?577[.,]91/)).toBeTruthy()
     expect(screen.getByText(/687.5/)).toBeTruthy()
     expect(screen.getByText(/2.5/)).toBeTruthy()
     expect(screen.getAllByText(/deepseek:free/).length).toBeGreaterThan(0)
@@ -129,6 +129,6 @@ describe('LiteRouter account', () => {
     )
     expect(await screen.findByText(/Данные устарели/)).toBeTruthy()
     expect(screen.getByText(/Ошибка обновления баланса: http_503/)).toBeTruthy()
-    expect(screen.getByText(/25577.91/)).toBeTruthy()
+    expect(screen.getByText(/25[\s\u00a0]?577[.,]91/)).toBeTruthy()
   })
 })
