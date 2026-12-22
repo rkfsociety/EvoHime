@@ -2,6 +2,24 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "literouter-readonly-account-2026-12-22",
+      "date": "2026-12-22",
+      "platform": "Windows",
+      "version": null,
+      "model": null,
+      "provider": "LiteRouter",
+      "component": null,
+      "phase": "unknown",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {},
+      "source": "docs/providers/literouter-account-audit.md",
+      "note": {
+        "ru": "Официальные запросы баланса, статистики и каталога успешны. Генерация не выполнялась; проверка приложения ожидает CI.",
+        "en": "Official balance, usage and catalog requests succeeded. No generation was requested; application verification awaits CI."
+      }
+    },
+    {
       "id": "android-155-glm-hive-autonomy",
       "date": "2026-12-22",
       "platform": "Android",

@@ -1821,6 +1821,7 @@ impl ToolAgent {
             };
             // Admission and the inter-request pause must not consume the
             // per-call model timeout. Queen and children share this gate.
+            gateway.wait_for_route_capacity(effective_route_pin, selected_model).await;
             let mut model_slot = if is_hive_route {
                 let queued_at = tokio::time::Instant::now();
                 let literouter_free =

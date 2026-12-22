@@ -382,6 +382,8 @@ impl LiteRouterProvider {
             )
             .await;
             body.model = current_model.clone();
+            crate::literouter_account::wait_for_credits(&self.config, &current_model).await;
+            let free_slot = crate::literouter_account::acquire_free(&self.config, &current_model).await;
             body.prompt_cache_key = prompt_cache_key(&current_model, messages);
             if body.prompt_cache_key.is_some()
                 && self
@@ -404,6 +406,9 @@ impl LiteRouterProvider {
             }
             match send_result {
                 Ok(mut response) if response.status().is_success() => {
+                    if let Some(slot) = free_slot {
+                        response.extensions_mut().insert(Arc::new(slot));
+                    }
                     response.extensions_mut().insert(reservation);
                     // A successful call clears any cooldown learned from an
                     // earlier reply, so the next background cycle can run.
@@ -412,6 +417,7 @@ impl LiteRouterProvider {
                     return Ok(response);
                 }
                 Ok(response) => {
+                    drop(free_slot);
                     let status = response.status();
                     let reported_recovery =
                         crate::limit_windows::reported_recovery(response.headers());
@@ -579,6 +585,7 @@ impl LiteRouterProvider {
                     ));
                 }
                 Err(error) => {
+                    drop(free_slot);
                     retry_not_before = self.hive_retry_deadline(&current_model);
                     if attempt < max_retries {
                         let delay = compute_backoff(attempt, &self.retry, None);
@@ -819,6 +826,10 @@ impl ModelProvider for LiteRouterProvider {
         &self.config.base_url
     }
 
+    fn wait_for_capacity<'a>(&'a self, model: &'a str) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
+        Box::pin(crate::literouter_account::wait_for_windows(&self.config, model))
+    }
+
     fn image_output_capability(&self) -> Option<crate::provider_contract::ImageOutputCapability> {
         crate::providers::image_output::is_openrouter_endpoint(&self.config.base_url).then(|| {
             crate::providers::image_output::shared_image_capability("openrouter-image-api/v1")
@@ -866,7 +877,7 @@ impl ModelProvider for LiteRouterProvider {
         let model = model.to_string();
 
         Box::pin(stream! {
-            let response = match provider
+            let mut response = match provider
                 .send_chat_request(&model, &request_messages, None, true)
                 .await
             {
@@ -881,6 +892,7 @@ impl ModelProvider for LiteRouterProvider {
             let mut generation_id = None;
             let mut generation_cost = None;
             let reservation = crate::limit_windows::response_reservation(&response);
+            let _free_slot = response.extensions_mut().remove::<Arc<crate::literouter_account::FreeSlot>>();
             let mut byte_stream = response.bytes_stream();
 
             while let Some(chunk) = byte_stream.next().await {
@@ -954,7 +966,7 @@ impl ModelProvider for LiteRouterProvider {
         let tools = tools.map(|t| t.to_vec());
 
         Box::pin(stream! {
-            let response = match provider
+            let mut response = match provider
                 .send_chat_request_with_thinking(&model, &request_messages, tools.as_deref(), thinking)
                 .await
             {
@@ -969,6 +981,7 @@ impl ModelProvider for LiteRouterProvider {
             let mut generation_id = None;
             let mut generation_cost = None;
             let reservation = crate::limit_windows::response_reservation(&response);
+            let _free_slot = response.extensions_mut().remove::<Arc<crate::literouter_account::FreeSlot>>();
             let mut byte_stream = response.bytes_stream();
 
             while let Some(chunk) = byte_stream.next().await {
@@ -1044,10 +1057,11 @@ impl ModelProvider for LiteRouterProvider {
         Box::pin(async move {
             let mut attempt = 0;
             loop {
-                let response = provider
+                let mut response = provider
                     .send_chat_request(&model, &request_messages, Some(&tools), false)
                     .await?;
                 let reservation = crate::limit_windows::response_reservation(&response);
+                let _free_slot = response.extensions_mut().remove::<Arc<crate::literouter_account::FreeSlot>>();
                 match response.json::<CompletionResponse>().await {
                     Ok(payload) => {
                         let cost = provider.billed_cost(payload.id.as_deref()).await;
@@ -1094,10 +1108,11 @@ impl ModelProvider for LiteRouterProvider {
         let tools = tools.to_vec();
 
         Box::pin(async move {
-            let response = provider
+            let mut response = provider
                 .send_chat_request_with_options(&model, &request_messages, Some(&tools), options)
                 .await?;
             let reservation = crate::limit_windows::response_reservation(&response);
+            let _free_slot = response.extensions_mut().remove::<Arc<crate::literouter_account::FreeSlot>>();
             let payload = response
                 .json::<CompletionResponse>()
                 .await

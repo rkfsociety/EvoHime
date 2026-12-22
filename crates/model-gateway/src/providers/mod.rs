@@ -605,6 +605,11 @@ pub trait ModelProvider: Send + Sync {
     /// Returns the configured provider endpoint.
     fn base_url(&self) -> &str;
 
+    /// Waits for known provider windows before the caller starts its request timeout.
+    fn wait_for_capacity<'a>(&'a self, _model: &'a str) -> Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
+        Box::pin(async {})
+    }
+
     /// Returns bounded image-output support; existing adapters remain unsupported by default.
     fn image_output_capability(&self) -> Option<ImageOutputCapability> {
         None

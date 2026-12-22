@@ -6,6 +6,7 @@ edition = "2021"
 
 [dependencies]
 async-stream = "0.3"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 futures-util = "0.3"
 hex = "0.4"
 lru = "0.19"

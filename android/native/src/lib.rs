@@ -984,6 +984,29 @@ pub extern "system" fn Java_com_evohime_android_NativeBridge_exportChat(
     env.new_string(value).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut())
 }
 
+/// Returns the official read-only LiteRouter account projection.
+#[no_mangle]
+pub extern "system" fn Java_com_evohime_android_NativeBridge_liteRouterAccount(
+    mut env: JNIEnv, _class: JClass, key: JString,
+) -> jstring {
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<String, String> {
+        let key: String = env.get_string(&key).map_err(|_| "credential_error")?.into();
+        let config = evohime_model_gateway::config::LiteRouterConfig {
+            api_key: key, base_url: "https://api.literouter.com/v1".into(), model: String::new(),
+        };
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()
+            .map_err(|_| "runtime_error")?;
+        let snapshot = runtime.block_on(evohime_model_gateway::literouter_account::account_snapshot(&config))?;
+        serde_json::to_string(&snapshot).map_err(|_| "encoding_error".into())
+    }));
+    let value = match result {
+        Ok(Ok(text)) => format!("OK\n{text}"),
+        Ok(Err(error)) => format!("ERR\n{error}"),
+        Err(_) => "ERR\naccount_unavailable".into(),
+    };
+    env.new_string(value).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut())
+}
+
 /// Returns the common gateway's validated catalog; never exposes raw provider JSON or secrets.
 #[no_mangle]
 pub extern "system" fn Java_com_evohime_android_NativeBridge_modelCatalog(

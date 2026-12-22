@@ -24,6 +24,8 @@
 pub mod config;
 /// Shared provider limit accounting.
 pub mod limit_windows;
+/// Read-only account information and scheduling constraints from LiteRouter.
+pub mod literouter_account;
 /// Static ranking and fallback selection for free LiteRouter models.
 pub mod model_ranker;
 /// Shared monetary estimates for verified provider tariffs.
@@ -981,6 +983,13 @@ impl ModelGateway {
     /// Returns the default model name configured for a specific route.
     pub fn route_model_name(&self, route: &str) -> Result<&str, ProviderError> {
         Ok(self.provider_for_route(route)?.model_name())
+    }
+
+    /// Waits for provider-reported windows outside the model request deadline.
+    pub async fn wait_for_route_capacity(&self, route: Option<&str>, model: Option<&str>) {
+        if let Ok(provider) = self.provider_for_route(route.unwrap_or(&self.default_route)) {
+            provider.wait_for_capacity(model.filter(|m| !m.is_empty()).unwrap_or_else(|| provider.model_name())).await;
+        }
     }
 
     /// Resolves a [`ProviderRouteKey`] to a configured route name.

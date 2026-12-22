@@ -17,6 +17,7 @@ final class ProviderSecret {
         return (SecretKey)ks.getKey(ALIAS,null);
     }
     static synchronized void save(Context c,RouterProvider provider,String value) throws Exception {
+        if(provider==RouterProvider.LITEROUTER){LiteRouterKeys.saveSelected(c,value);return;}
         saveValue(c,alias(provider),slot(provider),value);
     }
     static synchronized void saveValue(Context c,String alias,String slot,String value) throws Exception {
@@ -25,6 +26,7 @@ final class ProviderSecret {
         if(!c.getSharedPreferences("provider_secret",0).edit().putString(slot,encoded).commit())throw new java.io.IOException("Save failed");
     }
     static synchronized String load(Context c,RouterProvider provider) throws Exception {
+        if(provider==RouterProvider.LITEROUTER)return LiteRouterKeys.load(c);
         return loadValue(c,alias(provider),slot(provider));
     }
     static synchronized String loadValue(Context c,String alias,String slot) throws Exception {
@@ -37,6 +39,7 @@ final class ProviderSecret {
         if(!c.getSharedPreferences("provider_secret",0).edit().remove(slot).commit())throw new java.io.IOException("Remove failed");
     }
     static synchronized boolean isSaved(Context c,RouterProvider provider) {
+        if(provider==RouterProvider.LITEROUTER)return LiteRouterKeys.saved(c);
         String value=c.getSharedPreferences("provider_secret",0).getString(slot(provider),"");
         return value!=null && !value.isEmpty();
     }

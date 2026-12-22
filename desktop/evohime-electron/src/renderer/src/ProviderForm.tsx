@@ -34,6 +34,7 @@ import { PROVIDER_PROFILE_LABELS } from './provider-labels'
 import { getProviderSchema } from './provider-schema'
 import { useProviderState } from './provider-state'
 import { useShellApi } from './shell-api'
+import { LiteRouterAccount } from './LiteRouterAccount'
 
 /**
  * Credentials surface.
@@ -800,6 +801,7 @@ export function ProviderForm({ connection = 'starting', events = [] }: ProviderF
         configured={configured}
         busy={busy}
       />
+      {provider === 'literouter' && configured && <LiteRouterAccount connection={connection} events={events} />}
 
       <ProviderSpecificSettings
         schema={schema}
