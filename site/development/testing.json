@@ -2,6 +2,24 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "literouter-concurrency-limits-ci-2026-12-22",
+      "date": "2026-12-22",
+      "platform": "Windows",
+      "version": "0.0.000872",
+      "model": null,
+      "provider": "LiteRouter",
+      "component": "core",
+      "phase": "after",
+      "series": null,
+      "outcome": "success",
+      "metrics": {},
+      "source": "docs/providers/literouter.md",
+      "note": {
+        "ru": "Проверки Core и Улья в CI успешны: 403 Too many concurrent requests классифицируется как лимит, повторы и общая очередь покрыты регрессиями. Реальный запрос к LiteRouter не выполнялся.",
+        "en": "Core and Hive CI checks succeeded: HTTP 403 Too many concurrent requests is classified as a limit, with regression coverage for retries and the shared queue. No live LiteRouter request was made."
+      }
+    },
+    {
       "id": "windows-868-kimi-code-cheap-2026-12-22",
       "date": "2026-12-22",
       "platform": "Windows",

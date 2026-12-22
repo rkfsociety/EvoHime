@@ -4,7 +4,7 @@
     {
       "id": "literouter-concurrency-limits-2026-12-22",
       "kind": "analysis",
-      "status": "progress",
+      "status": "done",
       "title": {
         "ru": "Ограничения LiteRouter",
         "en": "LiteRouter limits"
