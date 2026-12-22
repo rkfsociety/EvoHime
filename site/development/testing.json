@@ -2,6 +2,42 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "literouter-desktop-ci-2026-12-22",
+      "date": "2026-12-22",
+      "platform": "Windows",
+      "version": "0.0.000868",
+      "model": null,
+      "provider": "LiteRouter",
+      "component": "core",
+      "phase": "after",
+      "series": null,
+      "outcome": "success",
+      "metrics": {},
+      "source": "docs/providers/literouter-account-audit.md",
+      "note": {
+        "ru": "Проверки Core, Улья и интерфейса в CI успешны. Генерация с пользовательским ключом не выполнялась.",
+        "en": "Core, Hive and UI CI checks succeeded. No generation with the user credential was requested."
+      }
+    },
+    {
+      "id": "literouter-android-ci-2026-12-22",
+      "date": "2026-12-22",
+      "platform": "Android",
+      "version": "0.0.156",
+      "model": null,
+      "provider": "LiteRouter",
+      "component": null,
+      "phase": "after",
+      "series": null,
+      "outcome": "success",
+      "metrics": {},
+      "source": "docs/providers/literouter-account-audit.md",
+      "note": {
+        "ru": "Проверки Android и сборка APK в CI успешны. Приёмка на устройстве не выполнялась.",
+        "en": "Android CI checks and APK build succeeded. Device acceptance was not performed."
+      }
+    },
+    {
       "id": "literouter-readonly-account-2026-12-22",
       "date": "2026-12-22",
       "platform": "Windows",

@@ -4,14 +4,14 @@
     {
       "id": "literouter-account-integration-2026-12-22",
       "kind": "analysis",
-      "status": "partial",
+      "status": "done",
       "title": {
         "ru": "Аккаунт LiteRouter",
         "en": "LiteRouter account"
       },
       "summary": {
-        "ru": "Добавлено отображение баланса и статистики, учёт окон бесплатных запросов. Официальные данные проверены, приёмка приложения ожидает CI.",
-        "en": "Balance and usage views and free-request window handling were added. Official data was checked; application acceptance awaits CI."
+        "ru": "Добавлены баланс, статистика и учёт окон бесплатных запросов. Официальные данные и проверки CI подтверждены.",
+        "en": "Balance, usage and free-request window handling were added. Official data and CI checks were verified."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/providers/literouter-account-audit.md"
     },
