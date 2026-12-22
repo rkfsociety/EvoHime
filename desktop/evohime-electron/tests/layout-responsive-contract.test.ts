@@ -31,7 +31,7 @@ describe('responsive shell layout contract', () => {
     expect(taskTimeline).toContain('suggestionsPlacement="after-composer"')
     expect(taskTimeline).toContain('className="composer__tools"')
     expect(taskTimeline).toContain('className="composer__tool composer__tool--send"')
-    expect(taskTimeline).toContain('className="composer__settings-left"')
+    expect(taskTimeline).toContain('composer__footer-start composer__settings-left')
     expect(taskTimeline).toContain('className="composer__footer-end"')
     expect(taskTimeline).not.toContain('className="composer__control-label"')
     expect(stylesheet).toContain('.chat--empty .home__section--suggestions')
