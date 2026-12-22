@@ -592,9 +592,9 @@ export class ProviderStore {
     const normalizedName = normalizeLiteRouterKeyName(name)
     const normalizedKey = normalizeApiKey(apiKey)
     if (normalizedName === null || normalizedKey === null) return null
-    const requestedId = keyId === undefined ? undefined : normalizeLiteRouterKeyId(keyId)
+    const requestedId = keyId === undefined ? null : normalizeLiteRouterKeyId(keyId)
     if (keyId !== undefined && requestedId === null) return null
-    if (requestedId === undefined) {
+    if (requestedId === null) {
       if (normalizedName.length === 0 || normalizedKey.length === 0) return null
       if (!this.cipher.isAvailable()) return null
       const id = randomUUID()

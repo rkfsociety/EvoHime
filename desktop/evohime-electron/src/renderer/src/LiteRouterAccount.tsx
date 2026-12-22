@@ -137,7 +137,6 @@ export function LiteRouterAccount({ connection, events }: { connection: Connecti
 
   useEffect(() => {
     if (!api || connection !== 'connected') return
-    setData({})
     setLoading(true)
     void api.invoke('core.listModelCatalog', {
       mode: 'literouter_account',

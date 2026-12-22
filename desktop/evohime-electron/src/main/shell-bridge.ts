@@ -2264,7 +2264,7 @@ function dispatch(
       const keyId = keyIdValue === undefined ? undefined : asBoundedString(keyIdValue)
       const name = normalizeLiteRouterKeyName(value['name'])
       const apiKey = normalizeApiKey(value['apiKey'])
-      if (name === null || apiKey === null || (keyIdValue !== undefined && (keyId === null || keyId.length > 64))) {
+      if (name === null || apiKey === null || (keyIdValue !== undefined && (keyId === null || keyId === undefined || keyId.length > 64))) {
         return failure('invalid-payload', 'Проверь название и ключ LiteRouter.')
       }
       const targetKeyId = keyId ?? undefined
