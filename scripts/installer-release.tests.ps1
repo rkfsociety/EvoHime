@@ -39,9 +39,7 @@ if (-not $latestSource.Contains('releases/latest') -or -not $site.Contains('/rel
 # Exercise the Latest selector with a fake gh function; never contact GitHub.
 $previousToken = $env:GH_TOKEN
 $env:GH_TOKEN = 'fixture'
-$script:latestFixture = 'installer'
-$script:markCalls = 0
-$script:keepStaleLatest = $false
+$global:evohimeInstallerLatestFixture = @{ Latest = 'installer'; MarkCalls = 0; KeepStaleLatest = $false }
 function Start-Sleep { param([int]$Seconds) }
 function gh {
     $global:LASTEXITCODE = 0
@@ -58,27 +56,28 @@ function gh {
             } | ConvertTo-Json -Depth 4 -Compress
             break
         }
-        'api *releases/latest*' { $script:latestFixture; break }
-        'release edit installer-v0.0.74*' { $script:markCalls++; if (-not $script:keepStaleLatest) { $script:latestFixture = 'installer-v0.0.74' }; break }
+        'api *releases/latest*' { $global:evohimeInstallerLatestFixture.Latest; break }
+        'release edit installer-v0.0.74*' { $global:evohimeInstallerLatestFixture.MarkCalls++; if (-not $global:evohimeInstallerLatestFixture.KeepStaleLatest) { $global:evohimeInstallerLatestFixture.Latest = 'installer-v0.0.74' }; break }
         default { throw "Unexpected gh fixture invocation: $joined" }
     }
 }
 try {
     & $latestScript -Repository 'fixture/repo'
-    if ($script:latestFixture -ne 'installer-v0.0.74' -or $script:markCalls -ne 1) { throw 'Newest installer was not promoted.' }
+    if ($global:evohimeInstallerLatestFixture.Latest -ne 'installer-v0.0.74' -or $global:evohimeInstallerLatestFixture.MarkCalls -ne 1) { throw 'Newest installer was not promoted.' }
     & $latestScript -Repository 'fixture/repo'
-    if ($script:markCalls -ne 1) { throw 'Already-correct Latest was edited again.' }
+    if ($global:evohimeInstallerLatestFixture.MarkCalls -ne 1) { throw 'Already-correct Latest was edited again.' }
     foreach ($badTag in @('installer', 'installer-v0.0.73')) {
         $rejected = $false
         try { & $latestScript -Repository 'fixture/repo' -Tag $badTag } catch { $rejected = $true }
-        if (-not $rejected -or $script:markCalls -ne 1) { throw "Unsafe Latest promotion: $badTag" }
+        if (-not $rejected -or $global:evohimeInstallerLatestFixture.MarkCalls -ne 1) { throw "Unsafe Latest promotion: $badTag" }
     }
-    $script:keepStaleLatest = $true
-    $script:latestFixture = 'installer'
+    $global:evohimeInstallerLatestFixture.KeepStaleLatest = $true
+    $global:evohimeInstallerLatestFixture.Latest = 'installer'
     $rejected = $false
     try { & $latestScript -Repository 'fixture/repo' } catch { $rejected = $true }
-    if (-not $rejected -or $script:markCalls -ne 6) { throw 'Stale Latest verification did not block publication cleanup.' }
+    if (-not $rejected -or $global:evohimeInstallerLatestFixture.MarkCalls -ne 6) { throw 'Stale Latest verification did not block publication cleanup.' }
 } finally {
+    Remove-Variable -Name evohimeInstallerLatestFixture -Scope Global
     Remove-Item function:gh
     Remove-Item function:Start-Sleep
     $env:GH_TOKEN = $previousToken
