@@ -127,3 +127,15 @@ Core сохраняет исходную цель при старте и пер�
 и разбивка токенов отсутствуют. Регрессионный сценарий Core воспроизводит
 смену формулировок поиска по одной строке и проверяет остановку без расширения
 бюджета. Экономия на устройстве пока не подтверждена.
+
+## Android 0.0.155: аудит автономности Улья, 2026-12-22
+
+GLM 5.3 Flash Free, LiteRouter, 576 секунд, 34 запроса, 46 вызовов инструментов. Зарегистрировано 452 891 токенов (440 816 входящих, 12 075 исходящих, 162 432 кешированных); usage доступен для 31/34 запросов, кеш для 12/34. Стоимость неизвестна. Итог partial/stalled: ни одного подготовленного или опубликованного изменения, тесты не подтверждены.
+
+Три HTTP 403 классифицированы как provider_auth_rejected; причина не установлена без тела и заголовков ответа. Три события task_hive_recovery; после восстановления повторно читались планы и память. Три смены стратегии, два premature_final, ноль попаданий в кеш чтения. Один github_invalid_plan и четыре github_review_too_large при попытке изменить settings.rs (104 489 символов); размер последнего патча около девяти строк по отчёту модели, не независимо подтверждён. Причина ограничения требует проверки реализации. Контекст достиг 30 411 входящих токенов за запрос. Защита остановила цикл, но не предотвратила повторные ошибки. Индивидуальная результативность агентов не подтверждена.
+
+Приоритеты: проверить расчёт размера review и безопасные малые патчи, исключить повторы детерминированных ошибок, сохранять выбранный план и проверенные находки при восстановлении, классифицировать ограничения провайдера по фактическим ответам, добавить метрики агентов. Сопоставимость с прежними прогонами не подтверждена; вывод об экономии не делается.
+
+### English summary
+
+Android 0.0.155, GLM 5.3 Flash Free via LiteRouter: 576 seconds, 34 model requests, 46 tool calls, 452,891 reported tokens. Usage and cache coverage are incomplete. Partial/stalled outcome, no staged or published changes, no verified tests. Three HTTP 403 responses, three Hive recovery events, one invalid commit plan and four review-size rejections. Repeated reads and strategy changes did not produce a successful edit. Investigate review sizing, deterministic error suppression, checkpoint continuity, provider response classification and per-agent metrics. Root causes and comparability with earlier runs remain unverified.
