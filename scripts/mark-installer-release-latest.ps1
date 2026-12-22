@@ -1,12 +1,18 @@
 ﻿[CmdletBinding()]
 param(
     [Parameter(Mandatory)] [string]$Repository,
-    [string]$Tag = 'installer'
+    [string]$Tag
 )
 
 $ErrorActionPreference = 'Stop'
 if (-not $env:GH_TOKEN) { throw 'GH_TOKEN is required.' }
 
+if (-not $Tag) {
+    $rows = @(gh api --paginate "repos/$Repository/releases?per_page=100" --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name')
+    if ($LASTEXITCODE -ne 0) { throw 'Cannot list installer releases.' }
+    $versions = @($rows | Where-Object { $_ -match '^installer-v\d+\.\d+\.\d+$' } | Sort-Object { [version]::Parse($_.Substring(11)) } -Descending)
+    $Tag = if ($versions.Count) { $versions[0] } else { 'installer' }
+}
 $maxAttempts = 5
 for ($attempt = 1; $attempt -le $maxAttempts; $attempt++) {
     $global:LASTEXITCODE = 0

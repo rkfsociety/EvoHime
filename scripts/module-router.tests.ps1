@@ -22,7 +22,7 @@ foreach ($workflow in @('core.yml','core-assets.yml','supervisor.yml','cli.yml',
     if ($text -notmatch '(?m)^\s{2}workflow_dispatch:') { throw "$workflow cannot be dispatched separately." }
     if ($text -notmatch '(?m)^concurrency:\s*$') { throw "$workflow has no concurrency block." }
     if ($text -notmatch [regex]::Escape('group: evohime-module-${{ github.workflow }}')) { throw "$workflow does not isolate its own concurrency group." }
-    if ($text -notmatch '(?m)^\s+cancel-in-progress:\s*true\s*$') { throw "$workflow does not cancel the previous module run." }
+    if ($text -notmatch '(?m)^\s+cancel-in-progress:\s*false\s*$') { throw "$workflow must serialize module runs." }
 }
 $cliWorkflow = Get-Content -LiteralPath (Join-Path $root '.github\workflows\cli.yml') -Raw
 if ($cliWorkflow -notmatch '(?m)^\s+needs:\s+linux-contract\s*$') { throw 'CLI publication is not gated by the Linux contract job.' }
@@ -122,7 +122,7 @@ if ($installer -notmatch "github\.event_name == 'workflow_dispatch'") { throw 'w
 if ($installer -notmatch "github\.event_name == 'workflow_call'") { throw 'web installer publish job is not enabled for reusable runs.' }
 if ($installer -notmatch 'github\.ref == .refs/heads/main') { throw 'web installer publish job is not restricted to main.' }
 if ($installer -notmatch [regex]::Escape('group: evohime-web-installer')) { throw 'web installer workflow does not use a fixed concurrency group.' }
-if ($installer -notmatch '(?m)^\s+cancel-in-progress:\s*true\s*$') { throw 'web installer workflow does not cancel the previous run.' }
+if ($installer -notmatch '(?m)^\s+cancel-in-progress:\s*false\s*$') { throw 'web installer workflow must serialize releases.' }
 if ($installer -notmatch 'release-versions\\installer\.txt') { throw 'web installer workflow does not consume the canonical installer version.' }
 if ($installer -notmatch 'build-installer-source\.ps1') { throw 'web installer workflow does not build the minimal source.' }
 if ($installer -notmatch 'installer-content\.tests\.ps1') { throw 'web installer workflow misses the content gate.' }

@@ -16,7 +16,7 @@ permissions:
 
 concurrency:
   group: evohime-module-${{ github.workflow }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   listener-runtime:
@@ -67,38 +67,14 @@ jobs:
           $version = (Get-Content -LiteralPath 'release-versions/listener-runtime.txt' -Raw).Trim()
           $notesPath = Join-Path $env:RUNNER_TEMP 'listener-runtime-release-notes.md'
           @(
-            '## Назначение'
-            'Комплект библиотек распознавания речи и моделей для модуля listener-runtime.'
+            "## $version"
             ''
-            '## Что изменилось'
-            "Опубликована версия `$version` после успешной privacy-проверки и сборки рантайма."
-            'Обновляется только listener-runtime; остальные модульные релизы не изменяются.'
-            ''
-            '## Состав поставки'
-            'Манифест содержит версии, размеры и SHA-256 всех DLL и моделей.'
-            'Файлы публикуются только после успешного завершения тестов и сборки.'
+            '- Обновлён комплект библиотек распознавания речи и моделей.'
           ) | Set-Content -LiteralPath $notesPath -Encoding utf8NoBOM
-          $releaseTag = "module-listener-runtime-v$version"
-          gh release view $releaseTag 2>$null | Out-Null
-          if ($LASTEXITCODE -ne 0) {
-            gh release create $releaseTag --title 'listener-runtime' --notes-file $notesPath --latest=false
-          } else {
-            gh release edit $releaseTag --title 'listener-runtime' --notes-file $notesPath --latest=false
-          }
-          Get-ChildItem -LiteralPath $bundle -File | ForEach-Object {
-            gh release upload $releaseTag $_.FullName --clobber
-            if ($LASTEXITCODE -ne 0) { throw "Не удалось опубликовать $($_.Name)." }
-          }
-          $releaseRows = @(gh api --paginate "repos/$env:GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | [.tag_name, (.id|tostring)] | @tsv')
-          foreach ($row in $releaseRows) {
-            $parts = $row -split "`t", 2
-            $oldTag = $parts[0]
-            $oldId = $parts[1]
-            if (($oldTag -notlike 'module-listener-runtime-v*' -and $oldTag -ne 'module-listener-runtime') -or $oldTag -eq $releaseTag) { continue }
-            gh api --method DELETE "repos/$env:GITHUB_REPOSITORY/releases/$oldId"
-            if ($LASTEXITCODE -ne 0) { throw "Не удалось удалить старый релиз $oldTag." }
-            gh api --method DELETE "repos/$env:GITHUB_REPOSITORY/git/refs/tags/$oldTag" 2>$null
-          }
+          $tag = "module-listener-runtime-v$version"
+          $date = [DateTime]::UtcNow.ToString('yyyy-MM-dd')
+          $assets = @(Get-ChildItem -LiteralPath $bundle -File | ForEach-Object FullName)
+          ./scripts/publish-versioned-release.ps1 -Repository $env:GITHUB_REPOSITORY -Tag $tag -TagPrefix 'module-listener-runtime-v' -Version ([version]::Parse($version)) -Title "EvoHime listener-runtime $version ($date)" -NotesPath $notesPath -Assets $assets -Commit $env:GITHUB_SHA
           ./scripts/mark-installer-release-latest.ps1 -Repository $env:GITHUB_REPOSITORY
 
   performance:

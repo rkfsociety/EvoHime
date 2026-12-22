@@ -6,16 +6,14 @@ $artifact = Join-Path $root 'core.exe'
 Set-Content -LiteralPath $artifact -Value 'core fixture' -Encoding utf8NoBOM
 $text = Get-Content -LiteralPath 'scripts/module-release.ps1' -Raw
 if ($text -notmatch "schema = 'evohime\.module-release\.v1'") { throw 'Module manifest schema missing.' }
-if ($text -notmatch 'gh release upload \$tag') { throw 'Module release upload missing.' }
+$publisher = Get-Content -LiteralPath 'scripts/publish-versioned-release.ps1' -Raw
+if ($text -notmatch 'publish-versioned-release\.ps1') { throw 'Versioned publisher missing.' }
 if ($text -notmatch 'sha256') { throw 'Module hash missing.' }
-if ($text -notmatch 'module-\$Module-v\$Version') { throw 'Versioned module release tag missing.' }
-if ($text -notmatch 'gh api --method DELETE') { throw 'Old module release cleanup missing.' }
-if ($text -match "NotesFile = 'installer/release-notes\.md'") { throw 'Module release still inherits installer notes by default.' }
-if ($text -notmatch 'Версия модуля') { throw 'Module release version text is missing.' }
-if ($text -match '# \$Module \$Version') { throw 'Module release body still duplicates the release title.' }
-if ($text -notmatch 'gh release create \$tag .*--title \$Module') { throw 'Module release title must contain only the module name.' }
-if ($text -notmatch 'gh release edit \$tag .*--title \$Module') { throw 'Module release edit title must contain only the module name.' }
-if ($text -notmatch 'module-release-notes\.ps1' -or $text -notmatch 'Resolve-ModuleReleaseChanges') { throw 'Module release does not use Resolve-ModuleReleaseChanges.' }
+if ($text -notmatch 'module-\$Module-v\$Version') { throw 'Versioned module tag missing.' }
+foreach ($marker in @('--draft', 'Get-FileHash', '--draft=false', 'Refusing version rollback')) {
+    if (-not $publisher.Contains($marker)) { throw "Publisher misses $marker" }
+}
+if ($text -notmatch 'module-release-notes\.ps1' -or $text -notmatch 'Resolve-ModuleReleaseChanges') { throw 'Module release notes missing.' }
 
 . (Join-Path $PSScriptRoot 'module-release-notes.ps1')
 

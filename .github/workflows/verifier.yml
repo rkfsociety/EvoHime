@@ -7,7 +7,7 @@ on:
 
 concurrency:
   group: evohime-module-${{ github.workflow }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 env:
   CARGO_INCREMENTAL: '0'

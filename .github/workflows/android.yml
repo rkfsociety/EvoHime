@@ -185,6 +185,39 @@ jobs:
           new_cert=$("$signer" verify --print-certs EvoHime-Android.apk | grep 'certificate SHA-256 digest:')
           test "$old_cert" = "$new_cert"
           python3 -c 'import hashlib,json,os,sys; p="EvoHime-Android.apk"; print(json.dumps({"version":sys.argv[1],"source_commit":os.environ["GITHUB_SHA"],"size":os.path.getsize(p),"digest":"sha256:"+hashlib.file_digest(open(p,"rb"),"sha256").hexdigest()}))' "$version" > latest.json
+          versioned="android-v$version"
+          release_sha="$GITHUB_SHA"
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name' > "$RUNNER_TEMP/android-releases.txt"
+          python3 -c 'import sys; tags=open(sys.argv[2]).read().splitlines(); versions=[tuple(map(int,t[9:].split("."))) for t in tags if __import__("re").fullmatch(r"android-v\d+\.\d+\.\d+",t)]; assert not versions or tuple(map(int,sys.argv[1].split("."))) >= max(versions)' "$version" "$RUNNER_TEMP/android-releases.txt"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release download "$tag" --pattern latest.json --pattern EvoHime-Android.apk --dir "$RUNNER_TEMP/previous-apk" --clobber
+            old_version=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$RUNNER_TEMP/previous-apk/latest.json")
+            python3 -c 'import sys; assert tuple(map(int,sys.argv[1].split("."))) >= tuple(map(int,sys.argv[2].split(".")))' "$version" "$old_version"
+            if [[ "$version" == "$old_version" ]]; then
+              release_sha=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["source_commit"])' "$RUNNER_TEMP/previous-apk/latest.json")
+              [[ "$release_sha" =~ ^[0-9a-f]{40}$ ]]
+              gh attestation verify "$RUNNER_TEMP/previous-apk/EvoHime-Android.apk" --repo "$GITHUB_REPOSITORY" --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/android.yml" --source-digest "$release_sha"
+              cp "$RUNNER_TEMP/previous-apk/"{EvoHime-Android.apk,latest.json} .
+            fi
+          fi
+          if gh release view "$versioned" >/dev/null 2>&1; then
+            gh release download "$versioned" --pattern latest.json --pattern EvoHime-Android.apk --dir "$RUNNER_TEMP/versioned-apk"
+            old_sha=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["source_commit"])' "$RUNNER_TEMP/versioned-apk/latest.json")
+            [[ "$old_sha" =~ ^[0-9a-f]{40}$ ]]
+            gh attestation verify "$RUNNER_TEMP/versioned-apk/EvoHime-Android.apk" --repo "$GITHUB_REPOSITORY" --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/android.yml" --source-digest "$old_sha"
+            release_sha="$old_sha"
+            cp "$RUNNER_TEMP/versioned-apk/"{EvoHime-Android.apk,latest.json} .
+          else
+            awk -v version="$version" '$0 == "# " version {found=1; next} found && /^# / {exit} found {print}' android/release-notes.md > "$RUNNER_TEMP/android-notes.md"
+            test -s "$RUNNER_TEMP/android-notes.md"
+            gh release create "$versioned" --draft --target "$release_sha" --title "EvoHime Android $version ($(date -u +%F))" --notes-file "$RUNNER_TEMP/android-notes.md" --latest=false
+            gh release upload "$versioned" EvoHime-Android.apk latest.json
+          fi
+          gh release download "$versioned" --pattern EvoHime-Android.apk --pattern latest.json --dir "$RUNNER_TEMP/verify-versioned" --clobber
+          cmp EvoHime-Android.apk "$RUNNER_TEMP/verify-versioned/EvoHime-Android.apk"
+          cmp latest.json "$RUNNER_TEMP/verify-versioned/latest.json"
+          gh attestation verify "$RUNNER_TEMP/verify-versioned/EvoHime-Android.apk" --repo "$GITHUB_REPOSITORY" --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/android.yml" --source-digest "$release_sha"
+          gh release edit "$versioned" --draft=false --latest=false
           if gh release view "$tag" >/dev/null 2>&1; then
             gh release download "$tag" --pattern latest.json --dir "$RUNNER_TEMP/previous-apk"
             old_version=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$RUNNER_TEMP/previous-apk/latest.json")
@@ -211,7 +244,7 @@ jobs:
           "$signer" verify "$RUNNER_TEMP/verify-apk/EvoHime-Android.apk"
           gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name' > "$RUNNER_TEMP/release-tags.txt"
           while IFS= read -r old_tag; do
-            if [[ "$old_tag" =~ ^android-v[0-9]+\.[0-9]+\.[0-9]+$ || "$old_tag" == android-update ]]; then
+            if [[ "$old_tag" != "$versioned" && "$old_tag" =~ ^android-v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
               gh release delete "$old_tag" --cleanup-tag --yes
             fi
           done < "$RUNNER_TEMP/release-tags.txt"

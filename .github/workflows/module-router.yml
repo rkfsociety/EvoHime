@@ -15,7 +15,7 @@ permissions:
 
 concurrency:
   group: module-router-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   changes:
@@ -183,6 +183,9 @@ jobs:
       - name: Регрессия module router
         shell: pwsh
         run: ./scripts/module-router.tests.ps1
+      - name: Проверка контракта публикации модулей
+        shell: pwsh
+        run: ./scripts/module-release.tests.ps1
 
   dispatch:
     name: Запустить отдельные workflow модулей

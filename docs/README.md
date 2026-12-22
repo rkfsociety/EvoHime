@@ -14,6 +14,7 @@
 | Понять ближайший порядок работ | [`development-plan.md`](development-plan.md) | Исполняемый план и критерии готовности |
 | Посмотреть долгосрочные направления | [`roadmap.md`](roadmap.md) | Крупные продуктовые этапы без деталей реализации |
 | Проверить решения и зависимости | [`decision-register.md`](decision-register.md) | Accepted/open decisions, владельцы и release impact |
+| Понять порядок публикации | [release-publication.md](release-publication.md) | Версии, очистка и совместимость обновлений |
 | Проверить статус выпуска | [`release-evidence.md`](release-evidence.md) | Технические gates, blockers и rollback evidence |
 | Проверить дизайн окна обновления | [`update-window-design.md`](update-window-design.md), [`.project/updater-window-preview.html`](../.project/updater-window-preview.html) | Утверждённая композиция, состояния и визуальный контракт Electron updater |
 | Проверить пользовательское self-repair/self-update | [`current-state.md`](current-state.md), [`architecture/shell-ui.md`](architecture/shell-ui.md), [`release-evidence.md`](release-evidence.md) | Ручной repair-run, обязательные provider/model, CI gates, health-check и rollback |

@@ -17,7 +17,7 @@ on:
 
 concurrency:
   group: evohime-web-installer
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 permissions:
   contents: read

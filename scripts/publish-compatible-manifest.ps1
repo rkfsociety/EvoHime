@@ -208,12 +208,35 @@ if (-not (Test-Path -LiteralPath $output -PathType Leaf)) {
 
 $tag = 'compatibility'
 $notes = Join-Path $env:RUNNER_TEMP 'compatible-manifest-notes.md'
+$releaseVersion = "0.0.$env:GITHUB_RUN_NUMBER"
 @(
-    '# Совместимый комплект EvoHime'
+    "# EvoHime Compatibility $releaseVersion"
     ''
-    'Этот fixed release содержит только манифест. Он ссылается на конкретные'
-    'module releases, версии, зависимости и SHA-256; installer пересобирать не нужно.'
+    '- Обновлён перечень совместимых версий компонентов.'
+    '- Проверены зависимости и контрольные суммы манифестов.'
 ) | Set-Content -LiteralPath $notes -Encoding utf8NoBOM
+if ($releaseVersion -notmatch '^0\.0\.\d+$') { throw 'Workflow run number is required.' }
+$versionedTag = "compatibility-v$releaseVersion"
+# A delayed workflow must never replace a newer compatible set.
+$previousDir = Join-Path ([System.IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $previousDir | Out-Null
+try {
+    $lookup = @(gh api "repos/$env:GITHUB_REPOSITORY/releases/tags/$tag" 2>&1)
+    if ($LASTEXITCODE -eq 0) {
+        gh release download $tag --repo $env:GITHUB_REPOSITORY --pattern 'evohime.compatible.json' --dir $previousDir
+        if ($LASTEXITCODE -ne 0) { throw 'Cannot read previous compatible manifest.' }
+        $previous = Get-Content (Join-Path $previousDir 'evohime.compatible.json') -Raw | ConvertFrom-Json
+        $next = Get-Content $output -Raw | ConvertFrom-Json
+        foreach ($component in $previous.components) {
+            $replacement = @($next.components | Where-Object id -eq $component.id)
+            if ($replacement.Count -ne 1 -or [version]::Parse($replacement[0].version) -lt [version]::Parse($component.version)) {
+                throw "Refusing compatible set rollback for $($component.id)."
+            }
+        }
+    } elseif (($lookup -join "`n") -notmatch 'HTTP 404') { throw "Compatible release lookup failed: $lookup" }
+} finally { Remove-Item -LiteralPath $previousDir -Recurse -Force }
+$date = [DateTime]::UtcNow.ToString('yyyy-MM-dd')
+& (Join-Path $PSScriptRoot 'publish-versioned-release.ps1') -Repository $env:GITHUB_REPOSITORY -Tag $versionedTag -TagPrefix 'compatibility-v' -Version ([version]::Parse($releaseVersion)) -Title "EvoHime Compatibility $releaseVersion ($date)" -NotesPath $notes -Assets @($output) -Commit $env:GITHUB_SHA
 $releaseExists = $true
 $null = Invoke-GhWithRetry -FailureMessage "Не удалось проверить release $tag." -AllowNotFound -Command {
     gh release view $tag --repo $env:GITHUB_REPOSITORY
@@ -233,6 +256,20 @@ if (-not $releaseExists) {
 Invoke-GhWithRetry -FailureMessage 'Не удалось опубликовать манифест совместимого комплекта.' -Command {
     gh release upload $tag --repo $env:GITHUB_REPOSITORY $output --clobber
 } | Out-Null
+$verifyDir = Join-Path ([System.IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $verifyDir | Out-Null
+try {
+    gh release download $tag --repo $env:GITHUB_REPOSITORY --pattern 'evohime.compatible.json' --dir $verifyDir
+    if ($LASTEXITCODE -ne 0 -or (Get-FileHash $output).Hash -ne (Get-FileHash (Join-Path $verifyDir 'evohime.compatible.json')).Hash) {
+        throw 'Compatible alias verification failed.'
+    }
+} finally { Remove-Item -LiteralPath $verifyDir -Recurse -Force }
+# Старый комплект больше не ссылается на удаляемые версии.
+$published = Get-Content $output -Raw | ConvertFrom-Json
+foreach ($component in $published.components) {
+    & (Join-Path $PSScriptRoot 'retire-versioned-releases.ps1') -Repository $env:GITHUB_REPOSITORY -Prefix "module-$($component.id)-v" -KeepTag $component.release_tag
+}
+& (Join-Path $PSScriptRoot 'retire-versioned-releases.ps1') -Repository $env:GITHUB_REPOSITORY -Prefix 'compatibility-v' -KeepTag $versionedTag
 ./scripts/mark-installer-release-latest.ps1 -Repository $env:GITHUB_REPOSITORY
 Write-Host "Опубликован совместимый комплект: $tag"
 }
