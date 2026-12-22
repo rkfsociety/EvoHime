@@ -34,6 +34,7 @@ function fixture(options: { readonly corruptModel?: boolean } = {}) {
   const model = new TextEncoder().encode('ggml-model')
   const manifest = {
     schema: 1,
+    module: 'listener-runtime',
     version: 'whisper-small-q5_1',
     abi: { name: 'whisper-cpp-full-params-v1', context_params_size: 48, full_params_size: 304 },
     files: [{ role: 'whisper_dll', name: 'whisper.dll', sha256: digest(dll), size: dll.byteLength }],
@@ -144,8 +145,37 @@ describe('listener runtime service', () => {
     expect(JSON.parse(readFileSync(join(root, 'listener-runtime.json'), 'utf8')).version).toBe(
       manifest.version
     )
+    expect(JSON.parse(readFileSync(join(root, 'listener-runtime.json'), 'utf8')).module).toBe('listener-runtime')
     // Staging убирается за собой: недокачанные файлы не остаются на диске.
     expect(existsSync(join(root, '.staging'))).toBe(false)
+  })
+
+  it('restores legacy local metadata from published hashes without downloading assets again', async () => {
+    const root = tempRoot('legacy-module')
+    const { fetch } = fixture()
+    const runtime = service(root, fetch as never)
+    await runtime.download()
+    const path = join(root, 'listener-runtime.json')
+    const legacy = JSON.parse(readFileSync(path, 'utf8'))
+    delete legacy.module
+    writeFileSync(path, JSON.stringify(legacy))
+    fetch.mockClear()
+
+    expect((await runtime.check()).state).toBe('ready')
+    expect(JSON.parse(readFileSync(path, 'utf8')).module).toBe('listener-runtime')
+    expect(fetch.mock.calls.map(([url]) => String(url)).some((url) => url.endsWith('/dll') || url.endsWith('/model'))).toBe(false)
+  })
+
+  it('does not restore metadata when local bytes fail verification', async () => {
+    const root = tempRoot('legacy-bad-hash')
+    const { fetch } = fixture()
+    const runtime = service(root, fetch as never)
+    await runtime.download()
+    const path = join(root, 'listener-runtime.json')
+    writeFileSync(path, '{broken')
+    writeFileSync(join(root, 'whisper.dll'), 'whisper-bad')
+    expect((await runtime.check()).state).toBe('missing')
+    expect(readFileSync(path, 'utf8')).toBe('{broken')
   })
 
   /** Совпадения размера мало: подменённый файл ловится именно хешем. */

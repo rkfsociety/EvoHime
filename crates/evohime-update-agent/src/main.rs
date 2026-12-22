@@ -1309,6 +1309,10 @@ struct RuntimeReleaseEntry {
     name: String,
     size: u64,
     sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    role: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rung: Option<String>,
 }
 
 fn read_runtime_version(data_dir: &Path) -> Result<Option<ModuleRecord>, String> {
@@ -1319,9 +1323,21 @@ fn read_runtime_version(data_dir: &Path) -> Result<Option<ModuleRecord>, String>
     if !path.is_file() {
         return Ok(None);
     }
-    let manifest = parse_json_text::<RuntimeReleaseManifest>(&read_bounded_text(&path)?)
-        .map_err(|error| format!("updater: manifest listener-runtime повреждён: {error}"))?;
-    validate_runtime_manifest(&manifest)?;
+    // Runtime metadata is a recoverable cache, unlike the installed component
+    // inventory. Do not trust or delete malformed local metadata. An absent
+    // version schedules installation from the validated published release.
+    let manifest = match read_bounded_text(&path)
+        .and_then(|text| parse_json_text::<RuntimeReleaseManifest>(&text))
+        .and_then(|manifest| {
+            validate_runtime_manifest(&manifest)?;
+            Ok(manifest)
+        }) {
+        Ok(manifest) => manifest,
+        Err(_) => {
+            eprintln!("updater: локальный manifest listener-runtime требует восстановления");
+            return Ok(None);
+        }
+    };
     Ok(Some(ModuleRecord {
         id: "listener-runtime".to_owned(),
         version: manifest.version,
@@ -1335,8 +1351,43 @@ fn validate_runtime_manifest(manifest: &RuntimeReleaseManifest) -> Result<(), St
         || !is_valid_semver(&manifest.version)
         || manifest.files.is_empty()
         || manifest.models.is_empty()
+        || manifest
+            .abi
+            .get("name")
+            .and_then(serde_json::Value::as_str)
+            .is_none_or(str::is_empty)
+        || manifest
+            .abi
+            .get("context_params_size")
+            .and_then(serde_json::Value::as_u64)
+            .is_none_or(|size| size == 0)
+        || manifest
+            .abi
+            .get("full_params_size")
+            .and_then(serde_json::Value::as_u64)
+            .is_none_or(|size| size == 0)
     {
         return Err("updater: некорректный manifest listener-runtime".to_owned());
+    }
+    if !manifest
+        .files
+        .iter()
+        .any(|entry| entry.role.as_deref() == Some("whisper_dll"))
+        || manifest.files.iter().any(|entry| {
+            !matches!(
+                entry.role.as_deref(),
+                Some("whisper_dll" | "support_dll" | "onnxruntime_dll" | "silero_vad")
+            ) || entry.rung.is_some()
+        })
+        || manifest.models.iter().any(|entry| {
+            !matches!(entry.rung.as_deref(), Some("small" | "base" | "tiny"))
+                || entry.role.is_some()
+        })
+    {
+        return Err(
+            "updater: manifest listener-runtime не содержит роли файлов или ступени моделей"
+                .to_owned(),
+        );
     }
     let mut total = 0u64;
     let mut names = std::collections::HashSet::new();

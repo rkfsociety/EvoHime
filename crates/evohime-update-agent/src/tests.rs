@@ -3,8 +3,9 @@ use super::{
     is_github_release_asset_url, is_retryable_request_error, is_trusted_github_url,
     isolated_service_exe_names, merge_installed_manifest_to, normalize_github_token,
     parse_git_credential_password, parse_json_body, prune_stale_staged_entries,
-    read_installed_module_manifest, read_update_config, resolve_github_token_with,
-    stream_file_hash, updater_bootstrap_script, updater_first_if_required, updater_http_client,
+    read_installed_module_manifest, read_runtime_version, read_update_config,
+    resolve_github_token_with, reuse_verified_runtime_file, stream_file_hash,
+    updater_bootstrap_script, updater_first_if_required, updater_http_client,
     validate_compatible_manifest, validate_runtime_manifest, write_staged_cache_manifest,
     write_staged_manifest, CompatibleComponent, CompatibleManifest, RuntimeReleaseEntry,
     RuntimeReleaseManifest, StagedCacheEntry, StagedCacheManifest, UpdateCandidate,
@@ -1009,32 +1010,108 @@ fn redirects_are_limited_to_trusted_github_hosts() {
     ));
 }
 
+fn runtime_manifest_fixture() -> RuntimeReleaseManifest {
+    serde_json::from_value(serde_json::json!({
+        "schema": 1,
+        "module": "listener-runtime",
+        "version": "0.0.000047",
+        "abi": {"name": "whisper-cpp-full-params-v1", "context_params_size": 48, "full_params_size": 304},
+        "files": [{"role": "whisper_dll", "name": "whisper.dll", "size": 1, "sha256": "a".repeat(64)}],
+        "models": [{"rung": "tiny", "name": "models/tiny.bin", "size": 1, "sha256": "b".repeat(64)}]
+    }))
+    .expect("valid runtime fixture")
+}
+
 #[test]
 fn runtime_manifest_rejects_duplicate_file_names() {
-    let entry = || RuntimeReleaseEntry {
-        name: "models/base.bin".into(),
-        size: 1,
-        sha256: "a".repeat(64),
-    };
-    let manifest = RuntimeReleaseManifest {
-        schema: 1,
-        module: "listener-runtime".into(),
-        version: "1.0.0".into(),
-        abi: serde_json::json!({}),
-        files: vec![entry()],
-        models: vec![entry()],
-    };
+    let mut manifest = runtime_manifest_fixture();
+    manifest.models[0].name = manifest.files[0].name.clone();
     let error = validate_runtime_manifest(&manifest)
         .expect_err("duplicate runtime file names must be rejected");
     assert!(error.contains("повторная запись"));
 
-    let mut safe_manifest = manifest;
-    safe_manifest.models[0].name = "models/other.bin".into();
-    assert!(validate_runtime_manifest(&safe_manifest).is_ok());
-    safe_manifest.files[0].name = "models/base.bin:stream".into();
-    assert!(validate_runtime_manifest(&safe_manifest).is_err());
-    safe_manifest.files[0].name = "models/".into();
-    assert!(validate_runtime_manifest(&safe_manifest).is_err());
+    manifest.models[0].name = "models/other.bin".into();
+    assert!(validate_runtime_manifest(&manifest).is_ok());
+    manifest.files[0].name = "models/base.bin:stream".into();
+    assert!(validate_runtime_manifest(&manifest).is_err());
+    manifest.files[0].name = "models/".into();
+    assert!(validate_runtime_manifest(&manifest).is_err());
+}
+
+#[test]
+fn published_runtime_round_trip_keeps_listener_metadata() {
+    let manifest = runtime_manifest_fixture();
+    assert!(validate_runtime_manifest(&manifest).is_ok());
+    let json = serde_json::to_value(&manifest).unwrap();
+    assert_eq!(json["module"], "listener-runtime");
+    assert_eq!(json["files"][0]["role"], "whisper_dll");
+    assert_eq!(json["models"][0]["rung"], "tiny");
+    let mut broken = manifest;
+    broken.files[0].role = None;
+    assert!(validate_runtime_manifest(&broken).is_err());
+}
+
+#[test]
+fn malformed_local_runtime_schedules_repair_without_touching_files() {
+    let root = std::env::temp_dir().join(format!(
+        "evohime-runtime-repair-{}",
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let directory = root.join("tools/listener");
+    fs::create_dir_all(&directory).unwrap();
+    let path = directory.join("listener-runtime.json");
+    let mut legacy = serde_json::to_value(runtime_manifest_fixture()).unwrap();
+    legacy.as_object_mut().unwrap().remove("module");
+    let original = serde_json::to_vec_pretty(&legacy).unwrap();
+    fs::write(&path, &original).unwrap();
+    assert!(read_runtime_version(&root).unwrap().is_none());
+    assert_eq!(fs::read(&path).unwrap(), original);
+    fs::write(&path, b"not-json").unwrap();
+    assert!(read_runtime_version(&root).unwrap().is_none());
+    assert_eq!(fs::read(&path).unwrap(), b"not-json");
+    fs::write(
+        &path,
+        serde_json::to_vec(&runtime_manifest_fixture()).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        read_runtime_version(&root).unwrap().unwrap().version,
+        "0.0.000047"
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn manifest_repair_reuses_only_verified_existing_runtime_file() {
+    let root = std::env::temp_dir().join(format!(
+        "evohime-runtime-reuse-{}",
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir_all(&root).unwrap();
+    let source = root.join("source");
+    let target = root.join("target");
+    fs::write(&source, b"ok").unwrap();
+    let (size, sha256) = stream_file_hash(&source).unwrap();
+    let entry = RuntimeReleaseEntry {
+        name: "whisper.dll".into(),
+        size,
+        sha256,
+        role: Some("whisper_dll".into()),
+        rung: None,
+    };
+    assert!(reuse_verified_runtime_file(&source, &target, &entry).unwrap());
+    assert_eq!(fs::read(&target).unwrap(), b"ok");
+    fs::remove_file(&target).unwrap();
+    fs::write(&source, b"no").unwrap();
+    assert!(!reuse_verified_runtime_file(&source, &target, &entry).unwrap());
+    assert!(!target.exists());
+    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]

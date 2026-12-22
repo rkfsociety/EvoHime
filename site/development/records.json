@@ -2,6 +2,20 @@
   "updated": "2026-12-22",
   "items": [
     {
+      "id": "listener-runtime-manifest-recovery-2026-12-22",
+      "kind": "analysis",
+      "status": "done",
+      "title": {
+        "ru": "Восстановление манифеста распознавания",
+        "en": "Speech runtime manifest recovery"
+      },
+      "summary": {
+        "ru": "Опубликованный манифест корректен. Исправлена потеря module, role и rung при локальной записи; неисправные манифесты восстанавливаются по проверенным файлам.",
+        "en": "The published manifest is valid. Local serialization preserves module, role and rung; invalid manifests are repaired from verified files."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/installer/listener-runtime-notes.md"
+    },
+    {
       "id": "literouter-concurrency-limits-2026-12-22",
       "kind": "analysis",
       "status": "done",

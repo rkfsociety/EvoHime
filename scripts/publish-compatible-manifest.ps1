@@ -131,6 +131,32 @@ $components = foreach ($module in $moduleIds) {
         throw "Некорректный manifest модуля $module в релизе $($release.tag_name)."
     }
     if ($module -eq 'listener-runtime') {
+        # Both readers need the same schema, role/rung metadata and immutable assets.
+        if ($moduleManifest.schema -ne 1 -or $release.tag_name -ne "module-listener-runtime-v$($moduleManifest.version)" -or
+            @($moduleManifest.files).Count -eq 0 -or @($moduleManifest.models).Count -eq 0 -or
+            @($moduleManifest.files | Where-Object { $_.role -eq 'whisper_dll' }).Count -eq 0) {
+            throw 'Некорректная схема или версия listener-runtime.'
+        }
+        $runtimeNames = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        foreach ($entry in @($moduleManifest.files) + @($moduleManifest.models)) {
+            $name = [string]$entry.name
+            if ([string]::IsNullOrWhiteSpace($name) -or $name.Length -gt 260 -or $name -match '[\\:]|\.\.|^/|/$' -or
+                -not $runtimeNames.Add($name) -or [int64]$entry.size -le 0 -or
+                [string]$entry.sha256 -notmatch '^[0-9a-fA-F]{64}$') {
+                throw "Некорректная запись listener-runtime: $name"
+            }
+            $asset = Get-Asset $release ($name.Split('/')[-1])
+            if ([int64]$asset.size -ne [int64]$entry.size -or
+                ($asset.PSObject.Properties['digest'] -and $asset.digest -and $asset.digest -ne "sha256:$(([string]$entry.sha256).ToLowerInvariant())")) {
+                throw "Размер или SHA-256 опубликованного ассета listener-runtime не совпадает: $name"
+            }
+        }
+        foreach ($entry in @($moduleManifest.files)) {
+            if ($entry.role -notin @('whisper_dll','support_dll','onnxruntime_dll','silero_vad')) { throw 'Неизвестная роль файла listener-runtime.' }
+        }
+        foreach ($entry in @($moduleManifest.models)) {
+            if ($entry.rung -notin @('small','base','tiny')) { throw 'Неизвестная ступень модели listener-runtime.' }
+        }
         [ordered]@{
             id = $module
             version = [string]$moduleManifest.version

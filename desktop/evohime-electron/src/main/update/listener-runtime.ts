@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
@@ -76,6 +76,7 @@ export interface ListenerRuntimeModel {
 
 export interface ListenerRuntimeManifest {
   readonly schema: number
+  readonly module: 'listener-runtime'
   readonly version: string
   readonly abi: { readonly name: string; readonly context_params_size: number; readonly full_params_size: number }
   readonly files: readonly ListenerRuntimeEntry[]
@@ -114,13 +115,17 @@ export class ListenerRuntimeService {
    * подменяется словом «ошибка».
    */
   async check(): Promise<ListenerRuntimeStatus> {
-    const installed = await this.readInstalledManifest()
+    let installed = await this.readInstalledManifest()
     let available: ListenerRuntimeManifest | null = null
     let networkError: string | null = null
     try {
       available = await this.readPublishedManifest()
     } catch (error) {
       networkError = error instanceof Error ? error.message : String(error)
+    }
+
+    if (!installed && available && !this.running && await this.restorePublishedManifest(available)) {
+      installed = available
     }
 
     if (!installed) {
@@ -286,9 +291,32 @@ export class ListenerRuntimeService {
       const path = join(this.deps.toolsDirectory, MANIFEST_ASSET)
       const info = await stat(path)
       if (info.size > MAX_MANIFEST_BYTES) return null
-      return parseManifest(await readFile(path, 'utf8'))
+      return parseManifest(await readFile(path, 'utf8'), true)
     } catch {
       return null
+    }
+  }
+
+  /** Restore only metadata, from the published release and verified local bytes. */
+  private async restorePublishedManifest(manifest: ListenerRuntimeManifest): Promise<boolean> {
+    const root = this.deps.toolsDirectory
+    const temporary = join(root, `listener-runtime.repair-${randomUUID()}.json`)
+    try {
+      for (const entry of [...manifest.files, ...manifest.models]) {
+        const path = containedPath(root, entry.name)
+        const info = await stat(path)
+        if (!info.isFile() || info.size !== entry.size || await sha256(path) !== entry.sha256) return false
+      }
+      if (this.running) return false
+      await writeFile(temporary, `${JSON.stringify(manifest, null, 2)}\n`, { encoding: 'utf8', flag: 'wx' })
+      if (this.running) return false
+      await rename(temporary, join(root, MANIFEST_ASSET))
+      this.deps.log('info', 'listener_runtime.manifest_restored', { version: manifest.version })
+      return true
+    } catch {
+      return false
+    } finally {
+      await rm(temporary, { force: true }).catch(() => {})
     }
   }
 
@@ -312,7 +340,7 @@ export class ListenerRuntimeService {
     if (!url) throw new Error('Релиз рантайма ещё не содержит манифест.')
     const text = await this.downloadText(url, token)
     if (text.length > MAX_MANIFEST_BYTES) throw new Error('Манифест рантайма слишком большой.')
-    return parseManifest(text)
+    return parseManifest(text, true)
   }
 
   private async getRelease(token: string | null): Promise<unknown> {
@@ -402,7 +430,7 @@ export function containedPath(root: string, name: string): string {
   return join(root, ...parts)
 }
 
-export function parseManifest(text: string): ListenerRuntimeManifest {
+export function parseManifest(text: string, requireModule = false): ListenerRuntimeManifest {
   let value: any
   try {
     value = JSON.parse(text)
@@ -413,6 +441,7 @@ export function parseManifest(text: string): ListenerRuntimeManifest {
   const abi = value?.abi
   if (
     value?.schema !== 1 ||
+    (value.module !== 'listener-runtime' && (requireModule || value.module !== undefined)) ||
     !/^[A-Za-z0-9._:+-]{1,128}$/.test(version) ||
     typeof abi?.name !== 'string' ||
     !Number.isSafeInteger(abi?.context_params_size) ||
@@ -425,7 +454,7 @@ export function parseManifest(text: string): ListenerRuntimeManifest {
   }
   const files = value.files.map((entry: unknown) => parseEntry(entry, 'role'))
   const models = value.models.map((entry: unknown) => parseEntry(entry, 'rung'))
-  return { schema: 1, version, abi, files, models }
+  return { schema: 1, module: 'listener-runtime', version, abi, files, models }
 }
 
 function parseEntry(entry: any, kindField: 'role' | 'rung'): any {

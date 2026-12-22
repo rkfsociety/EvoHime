@@ -419,6 +419,9 @@ pub(super) fn apply_listener_runtime_inner(
     let runtime: RuntimeReleaseManifest =
         get_json(client, &update.download_url, "manifest listener-runtime")?;
     validate_runtime_manifest(&runtime)?;
+    if runtime.version != update.available {
+        return Err("updater: версия manifest listener-runtime не совпадает с релизом".to_owned());
+    }
     let entries = runtime
         .files
         .iter()
@@ -438,6 +441,11 @@ pub(super) fn apply_listener_runtime_inner(
         .ok_or_else(|| "updater: некорректный URL listener-runtime".to_owned())?;
     for entry in entries {
         let target = safe_runtime_path(&staging, &entry.name)?;
+        let existing = safe_runtime_path(&data_dir.join("tools").join("listener"), &entry.name)?;
+        if reuse_verified_runtime_file(&existing, &target, entry)? {
+            completed += entry.size;
+            continue;
+        }
         let artifact_name = Path::new(&entry.name)
             .file_name()
             .and_then(|name| name.to_str())
@@ -500,6 +508,35 @@ pub(super) fn apply_listener_runtime_inner(
     }
     progress("listener-runtime применён", 100, None);
     Ok(())
+}
+
+// A broken manifest alone should not require downloading large speech models
+// again. Copy only files that match the *published* manifest into staging.
+pub(super) fn reuse_verified_runtime_file(
+    source: &Path,
+    target: &Path,
+    entry: &RuntimeReleaseEntry,
+) -> Result<bool, String> {
+    if !source.is_file()
+        || fs::metadata(source).map(|metadata| metadata.len()).ok() != Some(entry.size)
+    {
+        return Ok(false);
+    }
+    let expected_hash = entry.sha256.to_ascii_lowercase();
+    if !matches!(stream_file_hash(source), Ok((size, hash)) if size == entry.size && hash == expected_hash)
+    {
+        return Ok(false);
+    }
+    if let Some(parent) = target.parent() {
+        fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    }
+    fs::copy(source, target).map_err(|error| error.to_string())?;
+    if !matches!(stream_file_hash(target), Ok((size, hash)) if size == entry.size && hash == expected_hash)
+    {
+        fs::remove_file(target).map_err(|error| error.to_string())?;
+        return Ok(false);
+    }
+    Ok(true)
 }
 
 pub(super) fn cleanup_failed_staging(
