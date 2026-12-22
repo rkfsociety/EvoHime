@@ -1464,7 +1464,6 @@ export function TaskTimeline({
           <span className="composer__status-dot" aria-hidden="true" />
           <span>{translate(running ? 'Ева работает' : connected ? 'Ева ожидает' : 'Core недоступен')}</span>
         </div>
-      </div>
     </section>
   )
 }
