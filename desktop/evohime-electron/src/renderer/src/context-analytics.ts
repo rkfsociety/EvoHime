@@ -830,7 +830,7 @@ export function buildContextAnalytics(input: {
   /** Ordered task ids owned by the current chat; null/empty never means global. */
   readonly taskIds: readonly string[] | null
   readonly chatId?: string | null
-  readonly selectedModel?: string | null
+  readonly selectedModel?: string | null | undefined
 }): ContextAnalytics {
   const conversationEvents = (input.conversationEvents ?? []).filter(event => input.chatId === undefined || event.conversationId === input.chatId)
   const taskIds = input.chatId === null ? [] : input.taskIds ?? []

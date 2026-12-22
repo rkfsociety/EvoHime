@@ -38,7 +38,7 @@ const moodLabel: Record<EvaMood,string> = {
 
 interface Props {
   readonly mood: EvaMood
-  readonly appearance?: Pick<ThemeStyle,'companionEnabled'|'companionSize'|'companionIntensity'|'reduceMotion'>
+  readonly appearance?: Pick<ThemeStyle,'companionEnabled'|'companionSize'|'companionIntensity'|'reduceMotion'> | undefined
 }
 
 /** Local, layer-based vector character; artwork follows existing Eva portrait identity. */
