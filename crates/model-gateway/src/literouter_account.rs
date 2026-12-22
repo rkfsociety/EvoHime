@@ -1,6 +1,6 @@
 //! Read-only official LiteRouter account data and shared free-request admission.
 use crate::config::LiteRouterConfig;
-use chrono::DateTime;
+use chrono::{DateTime, Datelike, Utc};
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -13,7 +13,9 @@ use tokio::sync::{Mutex, OwnedMutexGuard};
 const BASE: &str = "https://api.literouter.com/v1";
 const CACHE_AGE: Duration = Duration::from_secs(60);
 const FREE_GAP: Duration = Duration::from_millis(7500);
-const MAX_BYTES: usize = 256 * 1024;
+const MAX_BYTES: usize = 512 * 1024;
+const USAGE_DAYS: i64 = 30;
+const PROVIDER_UTC_OFFSET_SECONDS: i32 = 7 * 3_600;
 
 /// A server-reported credit or request window. Missing values remain unknown.
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -62,6 +64,9 @@ pub struct AccountKey {
     pub daily_limit: Option<f64>,
     /// Credits consumed by this key today.
     pub daily_used: Option<f64>,
+    /// Per-request credit ceiling, when reported by the provider.
+    #[serde(default, alias = "per_request_limit", alias = "max_cost_per_request")]
+    pub per_request_limit: Option<f64>,
     /// Whether permanent credits may be used.
     pub use_permanent_credit: Option<bool>,
     /// Enterprise credential flag.
@@ -110,12 +115,15 @@ pub struct UsageCounters {
     pub reasoning_tokens: Option<u64>,
     /// Credits charged.
     pub credits: Option<f64>,
+    /// Provider-reported total charge, when present.
+    pub total: Option<f64>,
 }
 
 /// Daily usage with optional per-model breakdown.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct UsageDay {
     /// Provider-local date.
+    #[serde(default)]
     pub date: String,
     #[serde(flatten)]
     /// Daily counters.
@@ -129,6 +137,7 @@ pub struct UsageDay {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct UsageModel {
     /// Provider model identifier.
+    #[serde(default, alias = "id")]
     pub model: String,
     /// Model counters.
     #[serde(flatten)]
@@ -164,8 +173,23 @@ pub struct AccountSnapshot {
     pub balance: AccountBalance,
     /// Usage may be unavailable independently of balance.
     pub usage: Option<AccountUsage>,
+    /// First requested usage date in the provider's timezone.
+    pub usage_start: Option<String>,
+    /// Last requested usage date in the provider's timezone.
+    pub usage_end: Option<String>,
     /// Safe error code for an unavailable usage response.
     pub usage_error: Option<String>,
+}
+
+/// Server-reported quota state for one model and credential.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct QuotaState {
+    /// Whether a known window has no capacity left.
+    pub exhausted: bool,
+    /// Latest known recovery timestamp in Unix milliseconds.
+    pub recovery_at_ms: Option<i64>,
+    /// Whether the checked model belongs to the free tier.
+    pub free_tier: bool,
 }
 
 struct Entry {
@@ -192,6 +216,16 @@ fn identity(config: &LiteRouterConfig) -> Result<String, String> {
         &config.api_key,
         "account",
     ))
+}
+
+fn usage_date_range(now: DateTime<Utc>) -> (String, String) {
+    let today =
+        (now + chrono::Duration::seconds(i64::from(PROVIDER_UTC_OFFSET_SECONDS))).date_naive();
+    let start = today - chrono::Duration::days(USAGE_DAYS.saturating_sub(1));
+    let format = |date: chrono::NaiveDate| {
+        format!("{:04}-{:02}-{:02}", date.year(), date.month(), date.day())
+    };
+    (format(start), format(today))
 }
 
 async fn get<T: serde::de::DeserializeOwned>(
@@ -252,8 +286,20 @@ pub async fn account_snapshot(config: &LiteRouterConfig) -> Result<AccountSnapsh
             return Err(error);
         }
     };
-    let (usage, usage_error) = match get(&client, &config.api_key, "usage?group_by=model").await {
-        Ok(value) => (Some(value), None),
+    let (usage_start, usage_end) = usage_date_range(Utc::now());
+    let usage_path = format!("usage?group_by=model&start={usage_start}&end={usage_end}");
+    let usage_result: Result<AccountUsage, String> =
+        get(&client, &config.api_key, &usage_path).await;
+    let (usage, usage_error) = match usage_result {
+        Ok(mut value) => {
+            if value.start.is_none() {
+                value.start = Some(usage_start.clone());
+            }
+            if value.end.is_none() {
+                value.end = Some(usage_end.clone());
+            }
+            (Some(value), None)
+        }
         Err(error) => (None, Some(error)),
     };
     let snapshot = AccountSnapshot {
@@ -262,6 +308,8 @@ pub async fn account_snapshot(config: &LiteRouterConfig) -> Result<AccountSnapsh
         balance_error: None,
         balance,
         usage,
+        usage_start: Some(usage_start),
+        usage_end: Some(usage_end),
         usage_error,
     };
     if let Ok(mut map) = entries().lock() {
@@ -285,17 +333,29 @@ pub async fn account_snapshot(config: &LiteRouterConfig) -> Result<AccountSnapsh
     Ok(snapshot)
 }
 
-fn exhausted_until(window: &AccountWindow, now_ms: i64) -> Option<i64> {
-    if !window.remaining.is_some_and(|remaining| remaining <= 0.0) {
-        return None;
-    }
+fn window_exhausted(window: &AccountWindow) -> bool {
+    window.remaining.is_some_and(|remaining| remaining <= 0.0)
+        || matches!(
+            (window.used, window.limit),
+            (Some(used), Some(limit)) if limit > 0.0 && used >= limit
+        )
+}
+
+fn recovery_from_window(window: &AccountWindow, now_ms: i64) -> Option<i64> {
     window
         .resets_at
         .as_deref()
         .or(window.frees_at.as_deref())
-        .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
-        .map(|t| t.timestamp_millis())
-        .filter(|t| *t > now_ms)
+        .and_then(|value| DateTime::parse_from_rfc3339(value).ok())
+        .map(|time| time.timestamp_millis())
+        .filter(|time| *time > now_ms)
+}
+
+fn exhausted_until(window: &AccountWindow, now_ms: i64) -> Option<i64> {
+    if !window_exhausted(window) {
+        return None;
+    }
+    recovery_from_window(window, now_ms)
 }
 
 fn free_deadline(balance: &AccountBalance, model: &str, now_ms: i64) -> Option<i64> {
@@ -322,8 +382,9 @@ fn free_deadline(balance: &AccountBalance, model: &str, now_ms: i64) -> Option<i
 
 fn credit_deadline(balance: &AccountBalance, now_ms: i64) -> Option<i64> {
     let daily = balance.daily.as_ref()?;
-    let key_exhausted = balance.key.as_ref().is_some_and(|key|
-        matches!((key.daily_limit, key.daily_used), (Some(limit), Some(used)) if used >= limit));
+    let key_exhausted = balance.key.as_ref().is_some_and(|key| {
+        matches!((key.daily_limit, key.daily_used), (Some(limit), Some(used)) if limit > 0.0 && used >= limit)
+    });
     let permanent_available = balance
         .key
         .as_ref()
@@ -339,6 +400,88 @@ fn credit_deadline(balance: &AccountBalance, now_ms: i64) -> Option<i64> {
             .filter(|t| *t > now_ms)
     } else if !permanent_available {
         exhausted_until(daily, now_ms)
+    } else {
+        None
+    }
+}
+
+/// Computes the known quota exhaustion and recovery moment for one model.
+///
+/// Missing timestamps stay unknown: the result can be exhausted without a
+/// recovery deadline, and callers must keep their normal error handling then.
+pub fn quota_state(balance: &AccountBalance, model: &str, now_ms: i64) -> QuotaState {
+    let free_tier = model.trim().is_empty() || crate::config::is_free_tier_model(model);
+    if free_tier {
+        let mut exhausted = false;
+        let mut deadlines = Vec::new();
+        if let Some(free) = balance.free.as_ref() {
+            for window in [free.hourly.as_ref(), free.four_hour.as_ref()]
+                .into_iter()
+                .flatten()
+            {
+                if window_exhausted(window) {
+                    exhausted = true;
+                    deadlines.extend(recovery_from_window(window, now_ms));
+                }
+            }
+            for entry in &free.per_model {
+                let id = entry.model.as_deref().or(entry.id.as_deref());
+                if id != Some(model) {
+                    continue;
+                }
+                for window in [entry.hourly.as_ref(), entry.four_hour.as_ref()]
+                    .into_iter()
+                    .flatten()
+                {
+                    if window_exhausted(window) {
+                        exhausted = true;
+                        deadlines.extend(recovery_from_window(window, now_ms));
+                    }
+                }
+            }
+        }
+        return QuotaState {
+            exhausted,
+            recovery_at_ms: deadlines.into_iter().max(),
+            free_tier,
+        };
+    }
+    let daily_exhausted = balance.daily.as_ref().is_some_and(window_exhausted);
+    let key_exhausted = balance.key.as_ref().is_some_and(|key| {
+        matches!((key.daily_limit, key.daily_used), (Some(limit), Some(used)) if limit > 0.0 && used >= limit)
+    });
+    let permanent_available = balance
+        .key
+        .as_ref()
+        .and_then(|key| key.use_permanent_credit)
+        == Some(true)
+        && balance.permanent_credit.is_some_and(|credit| credit > 0.0);
+    let exhausted = key_exhausted || (daily_exhausted && !permanent_available);
+    let recovery_at_ms = if exhausted {
+        balance
+            .daily
+            .as_ref()
+            .and_then(|daily| recovery_from_window(daily, now_ms))
+    } else {
+        None
+    };
+    QuotaState {
+        exhausted,
+        recovery_at_ms,
+        free_tier,
+    }
+}
+
+/// Returns the known account recovery deadline after an exhausted response.
+pub(crate) async fn known_recovery_deadline(config: &LiteRouterConfig, model: &str) -> Option<i64> {
+    if identity(config).is_err() {
+        return None;
+    }
+    let snapshot = account_snapshot(config).await.ok()?;
+    let now = chrono::Utc::now().timestamp_millis();
+    let state = quota_state(&snapshot.balance, model, now);
+    if state.exhausted {
+        state.recovery_at_ms
     } else {
         None
     }
@@ -503,5 +646,68 @@ mod tests {
         assert!(balance.plan.is_none());
         assert!(balance.daily.is_none());
         assert!(credit_deadline(&balance, 0).is_none());
+        let key: AccountKey =
+            serde_json::from_str(r#"{"per_request_limit":2.5}"#).expect("fixture");
+        assert_eq!(key.per_request_limit, Some(2.5));
+        let usage: UsageCounters =
+            serde_json::from_str(r#"{"requests":2,"credits":3.5,"total":4.0,"future":1}"#)
+                .expect("fixture");
+        assert_eq!(usage.requests, Some(2));
+        assert_eq!(usage.credits, Some(3.5));
+        assert_eq!(usage.total, Some(4.0));
+    }
+
+    #[test]
+    fn usage_range_uses_provider_timezone_and_last_thirty_days() {
+        let now = DateTime::parse_from_rfc3339("2026-12-22T18:30:00Z")
+            .expect("timestamp")
+            .with_timezone(&Utc);
+        assert_eq!(
+            usage_date_range(now),
+            ("2026-11-23".to_owned(), "2026-12-23".to_owned())
+        );
+    }
+
+    #[test]
+    fn quota_state_detects_exhaustion_without_remaining_or_reset() {
+        let balance: AccountBalance = serde_json::from_str(
+            r#"{
+                "daily":{"limit":10,"used":10},
+                "free":{"hourly":{"limit":5,"used":5},"four_hour":{"remaining":1}},
+                "key":{"daily_limit":4,"daily_used":4,"use_permanent_credit":true},
+                "permanent_credit":100
+            }"#,
+        )
+        .expect("fixture");
+        let paid = quota_state(&balance, "paid-model", 0);
+        assert!(paid.exhausted);
+        assert!(!paid.free_tier);
+        assert_eq!(paid.recovery_at_ms, None);
+        let free = quota_state(&balance, "model:free", 0);
+        assert!(free.exhausted);
+        assert!(free.free_tier);
+        assert_eq!(free.recovery_at_ms, None);
+        let available: AccountBalance =
+            serde_json::from_str(r#"{"daily":{"remaining":1},"permanent_credit":0}"#)
+                .expect("fixture");
+        assert!(!quota_state(&available, "paid", 0).exhausted);
+    }
+
+    #[test]
+    fn quota_state_uses_latest_known_free_recovery() {
+        let balance: AccountBalance = serde_json::from_str(
+            r#"{"free":{
+                "hourly":{"remaining":0,"frees_at":"2026-12-23T01:00:00Z"},
+                "four_hour":{"remaining":0,"frees_at":"2026-12-23T03:00:00Z"},
+                "per_model":[{"model":"a:free","hourly":{"remaining":0}}]
+            }}"#,
+        )
+        .expect("fixture");
+        let latest = DateTime::parse_from_rfc3339("2026-12-23T03:00:00Z")
+            .expect("timestamp")
+            .timestamp_millis();
+        let state = quota_state(&balance, "a:free", 0);
+        assert!(state.exhausted);
+        assert_eq!(state.recovery_at_ms, Some(latest));
     }
 }

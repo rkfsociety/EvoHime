@@ -76,9 +76,9 @@ use crate::providers::{
 };
 pub use crate::providers::{ChatRequestOptions, ReasoningEffort};
 pub use crate::rate_limit_signal::{
-    clear_rate_limit, quota_window_wait_duration, rate_limited_until, record_rate_limit,
-    request_cooldown_until, request_cooldown_wait_duration, wait_for_any_request_cooldown,
-    wait_for_request_cooldown,
+    clear_rate_limit, quota_recovery, quota_window_wait_duration, rate_limited_until,
+    record_rate_limit, request_cooldown_until, request_cooldown_wait_duration,
+    wait_for_any_request_cooldown, wait_for_request_cooldown, QuotaRecovery,
 };
 pub use crate::retry::RetryPolicy;
 pub use crate::routing_catalog::{CatalogError, CatalogStore, EvaluationCatalog, EvaluationRecord};

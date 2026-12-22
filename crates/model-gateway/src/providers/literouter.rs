@@ -7,8 +7,8 @@ use crate::providers::{
     ThinkingConfig, TokenStream,
 };
 use crate::rate_limit_signal::{
-    active_rate_limits, clear_rate_limit, record_quota_window_for, record_request_cooldown_for,
-    request_cooldown_until,
+    active_rate_limits, clear_rate_limit, record_known_quota_window_for, record_quota_window_for,
+    record_request_cooldown_for, request_cooldown_until,
 };
 use crate::retry::{
     classify_rate_limit, compute_backoff, compute_backoff_with_retry_after, is_retryable_status,
@@ -490,18 +490,32 @@ impl LiteRouterProvider {
                         // Publish the cooldown before returning: background
                         // work must sleep instead of repeating the failed
                         // request. The signal is process-local and bounded.
-                        let cooldown = pacing_hint.into_iter().chain(retry_after).max().unwrap_or(
-                            match class {
-                                RateLimitClass::Exhausted => Duration::from_secs(86_400),
-                                _ => Self::RATE_LIMIT_FALLBACK_DELAY,
-                            },
-                        );
-                        model_cooldown = Some(cooldown);
+                        let mut cooldown =
+                            pacing_hint.into_iter().chain(retry_after).max().unwrap_or(
+                                match class {
+                                    RateLimitClass::Exhausted => Duration::from_secs(86_400),
+                                    _ => Self::RATE_LIMIT_FALLBACK_DELAY,
+                                },
+                            );
                         if matches!(class, RateLimitClass::Exhausted) {
-                            record_quota_window_for(&current_model, cooldown);
+                            if let Some(deadline) =
+                                crate::literouter_account::known_recovery_deadline(
+                                    &self.config,
+                                    &current_model,
+                                )
+                                .await
+                            {
+                                let remaining =
+                                    deadline.saturating_sub(super::current_unix_ms()).max(1) as u64;
+                                cooldown = cooldown.max(Duration::from_millis(remaining));
+                                record_known_quota_window_for(&current_model, deadline);
+                            } else {
+                                record_quota_window_for(&current_model, cooldown);
+                            }
                         } else {
                             record_request_cooldown_for(&current_model, cooldown);
                         }
+                        model_cooldown = Some(cooldown);
                     }
                     if status.as_u16() == 429
                         && get_ranked_models().iter().any(|m| m == &current_model)

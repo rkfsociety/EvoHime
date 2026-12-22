@@ -2155,6 +2155,9 @@ pub enum CoreEvent {
         input_tokens: Option<u64>,
         /// Actual provider usage, when returned.
         output_tokens: Option<u64>,
+        /// Provider-reported cached input tokens, when available.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        cache_tokens: Option<u64>,
         /// Provider request identifier, when available.
         request_id: Option<String>,
         /// Provider response identifier, when available.

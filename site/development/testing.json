@@ -358,20 +358,24 @@
     {
       "id": "agent-finalization-no-progress",
       "area": "core",
-      "status": "open",
+      "status": "partial",
       "title": {
         "ru": "Финализация без восстановления прогресса",
         "en": "Finalization without progress recovery"
       },
       "note": {
-        "ru": "После поиска glob финальный запрос получил 0 инструментов. budget_exhausted записан событием task.completed. Причина требует проверки; исправление передано в разработку.",
-        "en": "After glob discovery the final request exposed zero tools. budget_exhausted was recorded via task.completed. Root cause needs verification; fix requested."
+        "ru": "После поиска glob финальный запрос получил 0 инструментов. budget_exhausted записан событием task.completed. Исправление реализовано: адресный поиск, ранняя смена стратегии, сохранение найденных инструментов на восстановлении и tool-free финал; статусы success/partial/budget_exhausted разделены. Ожидается повторный прогон на установленной версии после CI.",
+        "en": "After glob discovery the final request exposed zero tools. budget_exhausted was recorded via task.completed. The fix adds targeted search, earlier strategy change, retained discovered tools during recovery and a tool-free final answer; success/partial/budget_exhausted are separated. Repeat on the installed version after CI."
       },
       "source": "docs/audit-kimi-desktop-2026-12-22.md",
       "history": [
         {
           "date": "2026-12-22",
           "status": "open"
+        },
+        {
+          "date": "2026-12-22",
+          "status": "partial"
         }
       ]
     }

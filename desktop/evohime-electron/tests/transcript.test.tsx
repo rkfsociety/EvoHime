@@ -331,4 +331,31 @@ describe('transcript turn order', () => {
     expect(partial.entries.at(-1)).toMatchObject({ kind: 'result', terminalStatus: 'partial', failed: true })
     expect(exhausted.entries.at(-1)).toMatchObject({ kind: 'result', terminalStatus: 'budget_exhausted', failed: true })
   })
+
+  it('keeps durable completion status attached to the finalized answer', () => {
+    const { entries, finished } = buildTranscript(stream(
+      event('TaskCompleted', { final_message: 'Часть работы выполнена.' }),
+      event('TaskCompleted', { terminal_status: 'budget_exhausted' })
+    ))
+
+    expect(finished).toBe(true)
+    expect(entries).toHaveLength(1)
+    expect(entries[0]).toMatchObject({
+      kind: 'result',
+      text: 'Часть работы выполнена.',
+      terminalStatus: 'budget_exhausted',
+      failed: true
+    })
+  })
+
+  it('keeps durable completion status distinct from a streamed answer', () => {
+    const { entries } = buildTranscript(stream(
+      event('AssistantDelta', { content: 'Готово.' }),
+      event('TaskCompleted', { final_message: 'Готово.' }),
+      event('TaskCompleted', { terminal_status: 'partial' })
+    ))
+
+    expect(entries.map((entry) => entry.kind)).toEqual(['agent', 'result'])
+    expect(entries[1]).toMatchObject({ kind: 'result', text: '', terminalStatus: 'partial', failed: true })
+  })
 })

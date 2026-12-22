@@ -105,13 +105,29 @@ fn conversation_bound_trace_payload(event_type: &str, payload: &[u8]) -> Vec<u8>
             add_safe_token(&mut projection, "model", object, "model");
             add_safe_token(&mut projection, "source", object, "source");
             add_safe_token(&mut projection, "purpose", object, "purpose");
+            add_safe_token(
+                &mut projection,
+                "terminal_reason",
+                object,
+                "terminal_reason",
+            );
+            add_bool(
+                &mut projection,
+                "tool_calls_allowed",
+                object,
+                "tool_calls_allowed",
+            );
             for key in [
                 "estimated_tokens",
                 "context_limit_tokens",
                 "input_tokens",
                 "output_tokens",
                 "cache_tokens",
+                "cached_input_tokens",
                 "cost_micros",
+                "billed_cost_nano_usd",
+                "iteration",
+                "max_iterations",
             ] {
                 add_u64(&mut projection, key, object, key);
             }
@@ -119,6 +135,54 @@ fn conversation_bound_trace_payload(event_type: &str, payload: &[u8]) -> Vec<u8>
                 if let Some(tools) = tools.as_array() {
                     projection.insert("tools_count".into(), (tools.len() as u64).into());
                 }
+            }
+            if let Some(context) = object.and_then(|item| item.get("context")) {
+                projection.insert(
+                    "context".into(),
+                    crate::conversation_event_log::context_projection_summary(context),
+                );
+            }
+        }
+        "model.trace" => {
+            projection.insert("terminal".into(), Value::Bool(false));
+            add_safe_token(&mut projection, "phase", object, "phase");
+            add_safe_token(&mut projection, "model", object, "model");
+            add_safe_token(&mut projection, "route", object, "route");
+            for key in [
+                "iteration",
+                "message_count",
+                "tool_count",
+                "tool_call_count",
+                "estimated_input_tokens",
+                "input_tokens",
+                "output_tokens",
+                "cache_tokens",
+                "content_bytes",
+                "latency_ms",
+            ] {
+                add_u64(&mut projection, key, object, key);
+            }
+        }
+        "child.workflow" => {
+            projection.insert("terminal".into(), Value::Bool(false));
+            let source = object
+                .and_then(|item| item.get("projection"))
+                .and_then(Value::as_object)
+                .or(object);
+            for key in [
+                "child_task_id",
+                "parent_task_id",
+                "child_id",
+                "role",
+                "state",
+                "status",
+                "report_status",
+                "display_name",
+            ] {
+                add_safe_token_from(&mut projection, key, source, key);
+            }
+            for key in ["revision", "duration_ms", "depth", "spawned_subagents"] {
+                add_u64_from(&mut projection, key, source, key);
             }
         }
         "routing.terminal" => {
@@ -1345,6 +1409,27 @@ mod tests {
         assert!(!serde_json::to_string(&routing_value)
             .unwrap()
             .contains("secret-hash"));
+    }
+
+    #[test]
+    fn conversation_trace_keeps_context_categories_and_hive_child_metadata() {
+        let context = conversation_bound_trace_payload(
+            "model.context",
+            br#"{"model":"gpt-5","estimated_tokens":42,"context_limit_tokens":128000,"iteration":2,"context":{"mandatory_tokens":10,"categories":[{"key":"files","tokens":30,"items":1,"sources":[{"source":"read","tokens":30,"items":1}]}],"compression":[]},"secret":"sk-test"}"#,
+        );
+        let value: Value = serde_json::from_slice(&context).expect("valid context projection");
+        assert_eq!(value["estimated_tokens"], 42);
+        assert_eq!(value["iteration"], 2);
+        assert_eq!(value["context"]["categories"][0]["key"], "files");
+        assert!(!serde_json::to_string(&value).unwrap().contains("sk-test"));
+        let child = conversation_bound_trace_payload(
+            "child.workflow",
+            r#"{"child_task_id":"task-1:role-researcher-a","parent_task_id":"task-1","role":"researcher","state":"running","display_name":"Исследователь"}"#.as_bytes(),
+        );
+        let child_value: Value = serde_json::from_slice(&child).expect("valid child projection");
+        assert_eq!(child_value["child_task_id"], "task-1:role-researcher-a");
+        assert_eq!(child_value["parent_task_id"], "task-1");
+        assert_eq!(child_value["role"], "researcher");
     }
 
     #[test]

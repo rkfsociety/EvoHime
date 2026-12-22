@@ -6,6 +6,7 @@ import { describe, expect, it } from 'vitest'
 
 const testDirectory = dirname(fileURLToPath(import.meta.url))
 const stylesheet = readFileSync(resolve(testDirectory, '../src/renderer/src/styles.css'), 'utf8')
+const interfaceFinish = readFileSync(resolve(testDirectory, '../src/renderer/src/interface-finish.css'), 'utf8')
 const projectSidebar = readFileSync(resolve(testDirectory, '../src/renderer/src/ProjectSidebar.tsx'), 'utf8')
 const taskTimeline = readFileSync(resolve(testDirectory, '../src/renderer/src/TaskTimeline.tsx'), 'utf8')
 const appSource = readFileSync(resolve(testDirectory, '../src/renderer/src/App.tsx'), 'utf8')
@@ -37,6 +38,18 @@ describe('responsive shell layout contract', () => {
     expect(stylesheet).toContain('.chat--empty .home__section--suggestions')
     expect(stylesheet).toContain('@media (max-width: 760px)')
     expect(stylesheet).toContain('@media (max-width: 460px)')
+  })
+
+  it('centers one new-chat block slightly above the middle and keeps controls readable', () => {
+    expect(interfaceFinish).toContain('.chat--empty .chat__scroll')
+    expect(interfaceFinish).toContain('margin-top: auto;')
+    expect(interfaceFinish).toContain('.chat--empty > .composer')
+    expect(interfaceFinish).toContain('margin-bottom: auto;')
+    expect(interfaceFinish).toContain('padding-bottom: clamp(32px, 10vh, 112px);')
+    expect(interfaceFinish).toContain('flex-direction: row;')
+    expect(interfaceFinish).toContain('.composer__control-group .permission-picker__button > span:nth-child(2)')
+    expect(interfaceFinish).toContain('font-size: 13px;')
+    expect(interfaceFinish).toContain('linear-gradient(135deg, #b08cff 0%, #8b5cf6 46%, #6f7cff 100%)')
   })
 
   it('provides functional new-chat and settings keyboard shortcuts', () => {

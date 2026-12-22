@@ -215,6 +215,38 @@ pub async fn effective_hive_gateway_config(
     Some(config)
 }
 
+/// Reads the official LiteRouter quota state for Hive's isolated primary route.
+///
+/// The shared account client rejects custom endpoints and caches successful
+/// responses for at least one minute, so this never leaks the credential to a
+/// non-official origin and never polls on every daemon tick.
+pub async fn hive_literouter_quota_state(
+    config: Option<&ModelGatewayConfig>,
+    hive_provider_profile: Option<&str>,
+    hive_model: Option<&str>,
+    now_ms: i64,
+) -> Option<evohime_model_gateway::literouter_account::QuotaState> {
+    let config = config?;
+    let route_name = hive_route_name(Some(config), hive_provider_profile)?;
+    let route = config.routes.get(&route_name)?;
+    if route.provider != evohime_model_gateway::providers::ProviderKind::LiteRouter {
+        return None;
+    }
+    let selected = hive_model
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned);
+    let model = effective_model_name(&route.literouter.model, selected.as_deref());
+    let snapshot = evohime_model_gateway::literouter_account::account_snapshot(&route.literouter)
+        .await
+        .ok()?;
+    Some(evohime_model_gateway::literouter_account::quota_state(
+        &snapshot.balance,
+        &model,
+        now_ms,
+    ))
+}
+
 /// Collects configured provider limits and committed usage strictly for Hive's
 /// own isolated `"hive"` route.
 ///
@@ -850,6 +882,28 @@ mod tests {
         assert_eq!(projections.len(), 1);
         assert_eq!(projections[0].child_task_id, "child-long-1");
         assert_eq!(projections[0].state, HiveChildState::Running);
+    }
+
+    #[tokio::test]
+    async fn account_quota_lookup_rejects_non_official_endpoint_without_network() {
+        let mut routes = HashMap::new();
+        routes.insert(
+            "hive".to_owned(),
+            evohime_model_gateway::ModelRouteConfig::literouter(
+                "hive-test-key",
+                "http://localhost:1234",
+                "model:free",
+            ),
+        );
+        let config = ModelGatewayConfig {
+            default_route: "hive".to_owned(),
+            routes,
+        };
+        assert!(
+            hive_literouter_quota_state(Some(&config), Some("literouter"), None, 1_000)
+                .await
+                .is_none()
+        );
     }
 
     #[test]

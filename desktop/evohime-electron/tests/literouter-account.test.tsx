@@ -1,0 +1,133 @@
+// @vitest-environment jsdom
+import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, describe, expect, it } from 'vitest'
+
+import type { CoreEvent, EvoHimeApiV1, ProviderSummary, RendererCommand } from '../src/shared/api'
+import { LiteRouterAccount, accountRouteFor, accountUsageTotals } from '../src/renderer/src/LiteRouterAccount'
+import { ProviderStateProvider } from '../src/renderer/src/provider-state'
+
+const calls: { command: string; payload: unknown }[] = []
+
+const summary: ProviderSummary = {
+  provider: 'literouter',
+  model: 'deepseek:free',
+  baseUrl: '',
+  tier: 'free',
+  configured: true,
+  hiveApiKeyConfigured: false,
+  hiveFallbackApiKeyConfigured: false,
+  profiles: {
+    literouter: { model: 'deepseek:free', baseUrl: '', tier: 'free', configured: true },
+    openai_compatible: { model: '', baseUrl: '', tier: 'free', configured: false },
+    openai_responses: { model: '', baseUrl: '', tier: 'paid', configured: false },
+    ollama: { model: '', baseUrl: 'http://127.0.0.1:11434/v1', tier: 'free', configured: true }
+  },
+  liteRouterKeys: [
+    { id: 'first', name: 'Личный', selected: false },
+    { id: 'second', name: 'Работа', selected: true }
+  ]
+}
+
+function snapshot(overrides: Record<string, unknown> = {}): string {
+  return JSON.stringify({
+    fetched_at_ms: 1766400000000,
+    stale: false,
+    balance: {
+      plan: 'pro',
+      plan_billing: 'recurring',
+      plan_ends_at: '2027-01-05T14:20:00+07:00',
+      spendable: 25577.91,
+      permanent_credit: 24890.41,
+      daily: { limit: 1000, used: 312.5, remaining: 687.5, resets_at: '2026-12-13T00:00:00+07:00' },
+      key: { daily_limit: null, daily_used: null, per_request_limit: 2.5 },
+      free: {
+        hourly: { limit: 200, remaining: 188, frees_at: null },
+        four_hour: { limit: 600, remaining: 560, frees_at: null },
+        per_model: []
+      }
+    },
+    usage: {
+      start: '2026-12-01',
+      end: '2026-12-22',
+      daily: [
+        { date: '2026-12-01', requests: 9, input_tokens: 900, output_tokens: 100, credits: 9, total: 1 },
+        { date: '2026-12-22', requests: 4, successful: 4, input_tokens: 80, output_tokens: 20, credits: 2, total: 0.5,
+          models: [{ model: 'deepseek:free', requests: 4, input_tokens: 80, output_tokens: 20, credits: 2, total: 0.5 }] }
+      ]
+    },
+    ...overrides
+  })
+}
+
+function event(payload: string): CoreEvent {
+  return { sequenceId: 1, taskId: '', eventType: 'literouter.account', payload, executionEvent: null }
+}
+
+afterEach(() => {
+  cleanup()
+  calls.length = 0
+})
+
+function installApi(): void {
+  const api: EvoHimeApiV1 = {
+    apiVersion: 1,
+    invoke: (async (command: RendererCommand, payload: unknown) => {
+      calls.push({ command, payload })
+      if (command === 'provider.get') return { ok: true, value: summary }
+      return { ok: true, value: { accepted: true } }
+    }) as EvoHimeApiV1['invoke'],
+    subscribe: () => () => {},
+    writeClipboardText: async () => true,
+    openExternal: async () => true
+  }
+  Object.defineProperty(window, 'evohime', { value: Object.freeze({ v1: api }), configurable: true })
+}
+
+describe('LiteRouter account', () => {
+  it('sums the selected usage window and maps named key routes', () => {
+    const usage = {
+      end: '2026-12-22',
+      daily: [
+        { date: '2026-12-01', requests: 9, input_tokens: 900 },
+        { date: '2026-12-22', requests: 4, input_tokens: 80, credits: 2 }
+      ]
+    }
+    expect(accountUsageTotals(usage, 7)).toEqual({ requests: 4, input_tokens: 80, credits: 2 })
+    expect(accountUsageTotals(usage, 30)).toEqual({ requests: 13, input_tokens: 980, credits: 2 })
+    expect(accountRouteFor(summary, summary.liteRouterKeys![1]!)).toBe('')
+    expect(accountRouteFor(summary, summary.liteRouterKeys![0]!)).toBe('literouter-key-first')
+  })
+
+  it('renders official balance, quotas and usage and requests the selected named route', async () => {
+    installApi()
+    render(
+      <ProviderStateProvider>
+        <LiteRouterAccount connection="connected" events={[event(snapshot())]} />
+      </ProviderStateProvider>
+    )
+    expect(await screen.findByText(/Тариф и кредиты/)).toBeTruthy()
+    expect(screen.getByText(/25577.91/)).toBeTruthy()
+    expect(screen.getByText(/687.5/)).toBeTruthy()
+    expect(screen.getByText(/2.5/)).toBeTruthy()
+    expect(screen.getAllByText(/deepseek:free/).length).toBeGreaterThan(0)
+    await waitFor(() => expect(calls).toContainEqual({
+      command: 'core.listModelCatalog',
+      payload: { mode: 'literouter_account' }
+    }))
+  })
+
+  it('shows stale balance errors without hiding the last snapshot', async () => {
+    installApi()
+    render(
+      <ProviderStateProvider>
+        <LiteRouterAccount
+          connection="connected"
+          events={[event(snapshot({ stale: true, balance_error: 'http_503' }))]}
+        />
+      </ProviderStateProvider>
+    )
+    expect(await screen.findByText(/Данные устарели/)).toBeTruthy()
+    expect(screen.getByText(/Ошибка обновления баланса: http_503/)).toBeTruthy()
+    expect(screen.getByText(/25577.91/)).toBeTruthy()
+  })
+})

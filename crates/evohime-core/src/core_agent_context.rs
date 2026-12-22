@@ -113,6 +113,16 @@ fn provider_error_code(error: &ProviderError) -> &'static str {
     error.failure_code()
 }
 
+fn quota_error_can_wait(error_code: &str, recovery: evohime_model_gateway::QuotaRecovery) -> bool {
+    matches!(
+        error_code,
+        "provider_quota_exhausted" | "provider_rate_limited" | "all_models_exhausted"
+    ) && matches!(recovery, evohime_model_gateway::QuotaRecovery::WaitUntil(_))
+}
+
+/// Bounds repeated automatic waits for server-confirmed quota resets.
+const MAX_QUOTA_RECOVERY_WAITS: u32 = 3;
+
 /// Safe, bounded classification for a terminal configuration failure. The raw
 /// provider error can contain paths or credentials, so only stable reason codes
 /// are written to the trace.
@@ -1629,6 +1639,7 @@ impl ToolAgent {
             .as_ref()
             .map(|loadout| loadout.loadout_id.clone());
         let mut rate_limit_attempt = 0_u32;
+        let mut quota_recovery_waits = 0_u32;
         let logical_request_id = match sample_index {
             Some(index) => format!("{task_id}:{}:sample-{index}", ledger.model_call_id),
             None => format!("{task_id}:{}", ledger.model_call_id),
@@ -1650,14 +1661,35 @@ impl ToolAgent {
                 tokio::time::sleep(backoff).await;
             }
 
-            // Cooldown is scheduling time, not provider request time. Waiting
-            // here keeps ordinary request deadlines from terminating work.
+            // Cooldown and a known provider quota reset are scheduling time,
+            // not provider request time. Waiting here keeps ordinary request
+            // deadlines from terminating work; the task continues afterwards.
             evohime_model_gateway::wait_for_any_request_cooldown().await;
-            let quota_wait = evohime_model_gateway::quota_window_wait_duration();
-            if !quota_wait.is_zero() {
-                return Err(AgentRunError::Provider(ProviderError::Api(
-                    "provider quota exhausted".into(),
-                )));
+            loop {
+                match evohime_model_gateway::quota_recovery() {
+                    evohime_model_gateway::QuotaRecovery::Clear => break,
+                    evohime_model_gateway::QuotaRecovery::Unknown => {
+                        return Err(AgentRunError::Provider(ProviderError::Api(
+                            "provider quota exhausted".into(),
+                        )));
+                    }
+                    evohime_model_gateway::QuotaRecovery::WaitUntil(deadline) => {
+                        let now = i64::try_from(task_memory::now_millis()).unwrap_or(i64::MAX);
+                        let delay_ms = deadline.saturating_sub(now).max(1) as u64;
+                        write_model_trace(
+                            "provider.quota_wait",
+                            serde_json::json!({
+                                "task_id": task_id,
+                                "model": provider_model_for_trace(
+                                    selected_model.map(str::to_owned),
+                                ),
+                                "deadline_ms": deadline,
+                                "wait_ms": delay_ms,
+                            }),
+                        );
+                        tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                    }
+                }
             }
 
             write_model_trace(
@@ -1948,6 +1980,36 @@ impl ToolAgent {
                             .await;
                     }
                     let error_code = provider_error_code(&error);
+                    let quota_recovery = evohime_model_gateway::quota_recovery();
+                    if quota_error_can_wait(error_code, quota_recovery) {
+                        if quota_recovery_waits >= MAX_QUOTA_RECOVERY_WAITS {
+                            write_model_trace(
+                                "provider.quota_recovery_exhausted",
+                                serde_json::json!({
+                                    "task_id": task_id,
+                                    "error_code": error_code,
+                                    "waits": quota_recovery_waits,
+                                }),
+                            );
+                            return Err(AgentRunError::Provider(error));
+                        }
+                        quota_recovery_waits = quota_recovery_waits.saturating_add(1);
+                        write_model_trace(
+                            "provider.quota_recovery_scheduled",
+                            serde_json::json!({
+                                "task_id": task_id,
+                                "attempt": attempt + 1,
+                                "error_code": error_code,
+                                "quota_recovery": match quota_recovery {
+                                    evohime_model_gateway::QuotaRecovery::WaitUntil(deadline) => {
+                                        serde_json::json!({ "deadline_ms": deadline })
+                                    }
+                                    _ => serde_json::Value::Null,
+                                },
+                            }),
+                        );
+                        continue;
+                    }
                     if !failure.opens_circuit() && !failure.triggers_cooldown() {
                         write_model_trace(
                             "provider.error_terminal",
@@ -2077,6 +2139,26 @@ fn model_timeout_duration(timeout_secs: u64) -> Option<Duration> {
 #[cfg(test)]
 mod hive_model_request_gate_tests {
     use super::*;
+
+    #[test]
+    fn only_known_quota_recovery_waits_for_quota_errors() {
+        assert!(quota_error_can_wait(
+            "provider_quota_exhausted",
+            evohime_model_gateway::QuotaRecovery::WaitUntil(1)
+        ));
+        assert!(quota_error_can_wait(
+            "provider_rate_limited",
+            evohime_model_gateway::QuotaRecovery::WaitUntil(1)
+        ));
+        assert!(!quota_error_can_wait(
+            "provider_quota_exhausted",
+            evohime_model_gateway::QuotaRecovery::Unknown
+        ));
+        assert!(!quota_error_can_wait(
+            "provider_auth_rejected",
+            evohime_model_gateway::QuotaRecovery::WaitUntil(1)
+        ));
+    }
 
     #[tokio::test]
     async fn serializes_calls_and_waits_after_release() {

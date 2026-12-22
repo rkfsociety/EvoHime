@@ -1,0 +1,235 @@
+// @vitest-environment jsdom
+import { cleanup, render, screen } from '@testing-library/react'
+import { afterEach, describe, expect, it } from 'vitest'
+
+import type { ConversationEventProjection, CoreEvent } from '../src/shared/api'
+import { ContextIndicator } from '../src/renderer/src/ContextIndicator'
+import { buildContextAnalytics, formatCachePercent } from '../src/renderer/src/context-analytics'
+
+afterEach(() => cleanup())
+
+function conversationEvent(
+  sequence: number,
+  kind: string,
+  payload: unknown,
+  taskId = 'task-1'
+): ConversationEventProjection {
+  return {
+    schemaVersion: 1,
+    conversationId: 'chat-1',
+    eventId: `event-${sequence}`,
+    sequence,
+    timestampMs: sequence * 10,
+    kind,
+    category: 'usage',
+    payload,
+    correlationId: '',
+    causationId: '',
+    taskId,
+    runId: taskId,
+    turnId: taskId,
+    clientMessageId: '',
+    persistenceClass: 'compactable',
+    sensitivity: 'internal'
+  }
+}
+
+function runtimeEvent(
+  sequenceId: number,
+  eventType: string,
+  payload: Record<string, unknown>,
+  taskId = 'task-1'
+): CoreEvent {
+  return {
+    sequenceId,
+    taskId,
+    eventType,
+    payload: JSON.stringify(payload),
+    executionEvent: null
+  }
+}
+
+const categories = [
+  { key: 'files', tokens: 152_000, items: 12, sources: [{ source: 'read', tokens: 120_000, items: 8 }, { source: 'grep', tokens: 32_000, items: 4 }] },
+  { key: 'terminal', tokens: 78_000, items: 5, sources: [{ source: 'shell', tokens: 78_000, items: 5 }] },
+  { key: 'reasoning', tokens: 4_200, items: 10, sources: [{ source: 'assistant', tokens: 4_200, items: 10 }] },
+  { key: 'messages', tokens: 122, items: 122, sources: [{ source: 'user', tokens: 122, items: 122 }] },
+  { key: 'instructions_tools', tokens: 9_700, items: 6, sources: [{ source: 'tool_schemas', tokens: 9_700, items: 6 }] }
+]
+
+describe('context analytics', () => {
+  it('derives fill, cache, categories, compression and dynamics from conversation events', () => {
+    const analytics = buildContextAnalytics({
+      events: [],
+      taskIds: ['task-1'],
+      conversationEvents: [
+        conversationEvent(1, 'usage_snapshot', {
+          model: 'gpt-5',
+          source: 'main_model',
+          estimated_tokens: 244_000,
+          context_limit_tokens: 1_050_000,
+          iteration: 0,
+          context: {
+            hard_limit_tokens: 1_050_000,
+            mandatory_tokens: 10_000,
+            selected_optional_tokens: 234_000,
+            reserves_tokens: 25_000,
+            categories,
+            compression: [{ summary_id: 'summary-1', source_count: 3, compression_ratio_permille: 250, fallback: false }],
+            ladder_levels_applied: ['L2'],
+            loadout: { schema_tokens: 9_700, intent: 'read', tool_ids: ['read', 'grep', 'shell', 'task_status', 'approval', 'policy'] }
+          }
+        }),
+        conversationEvent(2, 'model_trace', { phase: 'request', iteration: 0, model: 'gpt-5', estimated_input_tokens: 244_000 }),
+        conversationEvent(3, 'model_trace', { phase: 'response', iteration: 0, model: 'gpt-5', input_tokens: 244_000, output_tokens: 900, cache_tokens: 223_000 }),
+        conversationEvent(4, 'usage_snapshot', {
+          model: 'gpt-5',
+          estimated_tokens: 300_000,
+          context_limit_tokens: 1_050_000,
+          iteration: 1,
+          context: {
+            hard_limit_tokens: 1_050_000,
+            categories,
+            compression: [{ summary_id: 'summary-1', source_count: 3, compression_ratio_permille: 250, fallback: false }],
+            ladder_levels_applied: ['L2'],
+            loadout: { schema_tokens: 9_700, intent: 'read', tool_ids: ['read', 'grep', 'shell', 'task_status', 'approval', 'policy'] }
+          }
+        }),
+        conversationEvent(5, 'model_trace', { phase: 'response', iteration: 1, model: 'gpt-5', input_tokens: 300_000, output_tokens: 400, cache_tokens: 290_000 })
+      ]
+    })
+
+    expect(analytics.latest).toMatchObject({
+      model: 'gpt-5',
+      iteration: 1,
+      usedTokens: 300_000,
+      limitTokens: 1_050_000,
+      percent: 29,
+      cacheTokens: 290_000,
+      source: 'actual'
+    })
+    expect(analytics.latest?.cachePercent).toBeCloseTo(96.666, 2)
+    expect(analytics.latest?.categories.map((category) => category.key)).toEqual([
+      'files',
+      'terminal',
+      'instructions_tools',
+      'reasoning',
+      'messages'
+    ])
+    expect(analytics.latest?.categories[0]?.sources[0]).toEqual({ source: 'read', tokens: 120_000, items: 8 })
+    expect(analytics.latest?.compression).toHaveLength(1)
+    expect(analytics.latest?.ladderLevels).toEqual(['L2'])
+    expect(analytics.latest?.toolCount).toBe(6)
+    expect(analytics.history).toHaveLength(2)
+    expect(analytics.history[0]).toMatchObject({ tokens: 244_000, cachedTokens: 223_000, source: 'actual', compressed: true })
+    expect(analytics.history[1]).toMatchObject({ tokens: 300_000, cachedTokens: 290_000, source: 'actual' })
+    expect(analytics.totalCalls).toBe(2)
+    expect(analytics.totalInputTokens).toBe(544_000)
+    expect(analytics.totalOutputTokens).toBe(1_300)
+    expect(analytics.cachePercent).toBeCloseTo((513_000 / 544_000) * 100, 2)
+  })
+
+  it('uses runtime events and includes Hive child agents in the totals', () => {
+    const analytics = buildContextAnalytics({
+      events: [
+        runtimeEvent(1, 'child.workflow', {
+          child_task_id: 'task-1:role-researcher-a',
+          parent_task_id: 'task-1',
+          role: 'researcher',
+          display_name: 'Researcher',
+          state: 'running'
+        }),
+        runtimeEvent(2, 'model.context', {
+          model: 'gpt-5',
+          estimated_tokens: 100_000,
+          context_limit_tokens: 1_000_000,
+          iteration: 0,
+          tools: ['read', 'grep'],
+          context: { hard_limit_tokens: 1_000_000, categories: [{ key: 'files', tokens: 90_000, items: 2, sources: [{ source: 'read', tokens: 90_000, items: 2 }] }] }
+        }),
+        runtimeEvent(3, 'model.trace', {
+          phase: 'response',
+          iteration: 0,
+          model: 'gpt-5',
+          input_tokens: 100_000,
+          output_tokens: 200,
+          cache_tokens: 80_000
+        }),
+        runtimeEvent(4, 'model.context', {
+          model: 'gpt-5-mini',
+          estimated_tokens: 200_000,
+          context_limit_tokens: 500_000,
+          iteration: 0,
+          context: { hard_limit_tokens: 500_000, compression: [{ summary_id: 'summary-child', source_count: 2, compression_ratio_permille: 400, fallback: true }] }
+        }, 'task-1:role-researcher-a'),
+        runtimeEvent(5, 'model.trace', {
+          phase: 'response',
+          iteration: 0,
+          model: 'gpt-5-mini',
+          input_tokens: 200_000,
+          output_tokens: 600,
+          cache_tokens: 150_000
+        }, 'task-1:role-researcher-a'),
+        runtimeEvent(6, 'conversation.event', {}, 'task-1')
+      ],
+      taskIds: ['task-1']
+    })
+
+    expect(analytics.latest?.taskId).toBe('task-1')
+    expect(analytics.latest?.percent).toBe(10)
+    expect(analytics.history).toHaveLength(1)
+    expect(analytics.history[0]?.tokens).toBe(100_000)
+    expect(analytics.agents).toHaveLength(1)
+    expect(analytics.agents[0]).toMatchObject({
+      taskId: 'task-1:role-researcher-a',
+      role: 'researcher',
+      displayName: 'Researcher',
+      state: 'running',
+      calls: 1,
+      inputTokens: 200_000,
+      outputTokens: 600,
+      cachedTokens: 150_000
+    })
+    expect(analytics.agents[0]?.latest?.percent).toBe(40)
+    expect(analytics.agents[0]?.latest?.compression[0]?.fallback).toBe(true)
+    expect(analytics.totalCalls).toBe(2)
+    expect(analytics.totalInputTokens).toBe(300_000)
+    expect(analytics.totalCachedTokens).toBe(230_000)
+    expect(analytics.cachePercent).toBeCloseTo(76.666, 2)
+  })
+
+  it('does not invent metrics when no model events exist', () => {
+    const analytics = buildContextAnalytics({ events: [], conversationEvents: [], taskIds: ['task-1'] })
+    expect(analytics.latest).toBeNull()
+    expect(analytics.history).toEqual([])
+    expect(analytics.agents).toEqual([])
+    expect(analytics.totalCalls).toBe(0)
+    expect(analytics.cachePercent).toBeNull()
+  })
+
+  it('formats provider cache hit percentage with two decimals', () => {
+    expect(formatCachePercent(91.4234)).toBe('91.42%')
+  })
+})
+
+describe('context indicator', () => {
+  it('shows live context fill and updates when a newer context event arrives', () => {
+    const base = runtimeEvent(1, 'model.context', {
+      model: 'gpt-5',
+      estimated_tokens: 250_000,
+      context_limit_tokens: 1_000_000
+    })
+    const view = render(
+      <ContextIndicator chatId={null} events={[base]} open={false} onToggle={() => {}} />
+    )
+    expect(screen.getByRole('button', { name: 'Открыть контекст' }).textContent).toContain('25%')
+
+    const next = runtimeEvent(2, 'model.context', {
+      model: 'gpt-5',
+      estimated_tokens: 500_000,
+      context_limit_tokens: 1_000_000
+    })
+    view.rerender(<ContextIndicator chatId={null} events={[next, base]} open={false} onToggle={() => {}} />)
+    expect(screen.getByRole('button', { name: 'Открыть контекст' }).textContent).toContain('50%')
+  })
+})

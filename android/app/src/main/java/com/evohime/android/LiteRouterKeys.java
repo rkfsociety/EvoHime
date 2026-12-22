@@ -1,40 +1,135 @@
 package com.evohime.android;
 
 import android.content.Context;
+import android.content.SharedPreferences;
 import java.util.ArrayList;
-import java.util.UUID;
+import java.util.LinkedHashSet;
+import java.util.Set;
 
-/** References to credentials stored separately in Android Keystore. */
+/** Named references to credentials stored separately in Android Keystore. */
 final class LiteRouterKeys {
     private static final String ALIAS="evohime.literouter";
     private static final String DEFAULT="key";
-    private static android.content.SharedPreferences prefs(Context c){return c.getSharedPreferences("literouter_keys",0);}
-    static String selected(Context c){return prefs(c).getString("selected",DEFAULT);}
+    private static final String PREFS="literouter_keys";
+    private static final int MAX_NAME=80;
+    private static SharedPreferences prefs(Context c){return c.getSharedPreferences(PREFS,0);}
+    private static SharedPreferences secrets(Context c){return c.getSharedPreferences("provider_secret",0);}
+
+    /** Normalizes a user-visible key name; null means invalid or too long. */
+    static String normalizeName(String value){
+        if(value==null)return "";
+        String trimmed=value.trim();
+        if(trimmed.length()>MAX_NAME)return null;
+        for(int i=0;i<trimmed.length();i++){
+            char ch=trimmed.charAt(i);
+            if(ch<0x20||ch==0x7f)return null;
+        }
+        return trimmed;
+    }
+
+    static boolean validSlot(String slot){
+        return slot!=null&&slot.matches("[A-Za-z0-9_-]{1,64}");
+    }
+
+    static String selected(Context c){
+        String selected=prefs(c).getString("selected",DEFAULT);
+        if(list(c).contains(selected))return selected;
+        ArrayList<String> slots=list(c);
+        return slots.isEmpty()?DEFAULT:slots.get(0);
+    }
+
     static ArrayList<String> list(Context c){
         ArrayList<String> result=new ArrayList<>();
-        if(c.getSharedPreferences("provider_secret",0).contains(DEFAULT))result.add(DEFAULT);
+        SharedPreferences secretStore=secrets(c);
+        if(secretStore.contains(DEFAULT))result.add(DEFAULT);
+        Set<String> seen=new LinkedHashSet<>();
+        seen.add(DEFAULT);
         String extra=prefs(c).getString("slots","");
-        for(String slot:extra.split(","))if(!slot.isEmpty())result.add(slot);
+        if(extra!=null){
+            for(String slot:extra.split(",")){
+                if(!validSlot(slot)||!seen.add(slot))continue;
+                if(secretStore.contains(slot))result.add(slot);
+            }
+        }
         return result;
     }
-    static void select(Context c,String slot){
-        if(list(c).contains(slot))prefs(c).edit().putString("selected",slot).apply();
+
+    static String name(Context c,String slot){
+        if(!validSlot(slot))return "";
+        String value=prefs(c).getString("name_"+slot,"");
+        String normalized=normalizeName(value);
+        return normalized==null?"":normalized;
     }
-    static synchronized void add(Context c,String value)throws Exception{
-        String slot="lr_"+UUID.randomUUID();
+
+    static String displayName(String name,String slot,int index){
+        String normalized=normalizeName(name);
+        if(normalized!=null&&!normalized.isEmpty())return normalized;
+        return DEFAULT.equals(slot)?"Основной ключ":"Ключ "+(index+1);
+    }
+
+    static void select(Context c,String slot){
+        if(!list(c).contains(slot))return;
+        prefs(c).edit().putString("selected",slot).apply();
+    }
+
+    static synchronized String add(Context c,String name,String value)throws Exception{
+        String normalized=normalizeName(name);
+        if(normalized==null||normalized.isEmpty())throw new IllegalArgumentException("Invalid key name");
+        String slot="lr_"+java.util.UUID.randomUUID();
         ProviderSecret.saveValue(c,ALIAS,slot,value);
         String old=prefs(c).getString("slots","");
-        if(!prefs(c).edit().putString("slots",old.isEmpty()?slot:old+","+slot).putString("selected",slot).commit()){
+        SharedPreferences.Editor edit=prefs(c).edit().putString("slots",old==null||old.isEmpty()?slot:old+","+slot)
+            .putString("name_"+slot,normalized).putString("selected",slot);
+        if(!edit.commit()){
             ProviderSecret.removeValue(c,slot);
             throw new java.io.IOException("Save failed");
         }
+        return slot;
     }
+
+    static synchronized boolean rename(Context c,String slot,String name){
+        if(!validSlot(slot)||!list(c).contains(slot))return false;
+        String normalized=normalizeName(name);
+        if(normalized==null)return false;
+        SharedPreferences.Editor edit=prefs(c).edit();
+        if(normalized.isEmpty())edit.remove("name_"+slot);
+        else edit.putString("name_"+slot,normalized);
+        return edit.commit();
+    }
+
+    static synchronized boolean remove(Context c,String slot)throws Exception{
+        if(!validSlot(slot)||!list(c).contains(slot))return false;
+        ProviderSecret.removeValue(c,slot);
+        ArrayList<String> remaining=list(c);
+        ArrayList<String> kept=new ArrayList<>();
+        for(String item:remaining)if(!item.equals(slot)&&!item.equals(DEFAULT))kept.add(item);
+        StringBuilder joined=new StringBuilder();
+        for(String item:kept){
+            if(joined.length()>0)joined.append(',');
+            joined.append(item);
+        }
+        String current=selected(c);
+        String next=current;
+        if(current==null||current.equals(slot)){
+            if(!remaining.isEmpty())next=remaining.get(0);
+            else if(secrets(c).contains(DEFAULT))next=DEFAULT;
+            else next=DEFAULT;
+        }
+        boolean committed=prefs(c).edit().putString("slots",joined.toString())
+            .remove("name_"+slot).putString("selected",next).commit();
+        if(!committed)throw new java.io.IOException("Remove failed");
+        return true;
+    }
+
     static String load(Context c)throws Exception{
         return ProviderSecret.loadValue(c,ALIAS,selected(c));
     }
+
     static void saveSelected(Context c,String value)throws Exception{
         ProviderSecret.saveValue(c,ALIAS,selected(c),value);
     }
+
     static boolean saved(Context c){return list(c).contains(selected(c));}
+
     private LiteRouterKeys(){}
 }

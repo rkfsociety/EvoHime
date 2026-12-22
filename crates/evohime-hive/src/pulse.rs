@@ -1252,6 +1252,18 @@ fn quota_wake_at(now_ms: i64, reset_utc_midnight: bool) -> i64 {
     }
 }
 
+/// Waits for the latest known limit recovery when several windows are exhausted.
+pub(crate) fn latest_provider_wake_at(
+    local_wake: Option<i64>,
+    token_quota_wake: Option<i64>,
+    account_wake: Option<i64>,
+) -> Option<i64> {
+    [local_wake, token_quota_wake, account_wake]
+        .into_iter()
+        .flatten()
+        .max()
+}
+
 fn now_millis() -> i64 {
     i64::try_from(
         SystemTime::now()
@@ -1984,6 +1996,13 @@ impl ObservationProbe for JournalObservationProbe {
                 now_ms,
             )
             .await;
+            let account_quota = observation::hive_literouter_quota_state(
+                adjusted_config.as_ref(),
+                settings.hive_provider_profile.as_deref(),
+                settings.hive_model.as_deref(),
+                now_ms,
+            )
+            .await;
             let projection_records = self
                 .journal
                 .replay_recent_events_by_types(
@@ -2189,12 +2208,17 @@ impl ObservationProbe for JournalObservationProbe {
                     .budget
                     .daily_tokens_remaining
                     .is_some_and(|rem| rem < ROUTMY_MIN_TOKENS_THRESHOLD);
+            let account_exhausted = account_quota.as_ref().is_some_and(|state| state.exhausted);
             let provider_window_exhausted =
-                snapshot.budget.exhausted() || primary_token_quota_exhausted;
-            let provider_window_wake_at_ms = snapshot.queen.wake_at_ms.or_else(|| {
+                snapshot.budget.exhausted() || primary_token_quota_exhausted || account_exhausted;
+            let provider_window_wake_at_ms = latest_provider_wake_at(
+                snapshot.queen.wake_at_ms,
                 primary_token_quota_exhausted
-                    .then(|| quota_wake_at(now_ms, settings.hive_quota_reset_utc_midnight))
-            });
+                    .then(|| quota_wake_at(now_ms, settings.hive_quota_reset_utc_midnight)),
+                account_quota
+                    .as_ref()
+                    .and_then(|state| state.recovery_at_ms),
+            );
             Ok(ObservationCycleReport {
                 local_observation_interval_secs: settings.local_observation_interval_secs,
                 llm_dispatch_interval_secs: settings.llm_dispatch_interval_secs,
@@ -2220,7 +2244,8 @@ impl ObservationProbe for JournalObservationProbe {
                 routmy_tokens_remaining,
                 quota_reset_utc_midnight,
                 allow_paid_fallback,
-                literouter_all_models_exhausted: false,
+                literouter_all_models_exhausted: account_exhausted
+                    && observation.provider.eq_ignore_ascii_case("literouter"),
                 evolution_in_flight,
             })
         })
@@ -5727,5 +5752,18 @@ two"
         let r3 = probe.observe().await.expect("observe 3");
         assert_eq!(r3.active_project_id.as_deref(), Some(id_a.as_str()));
         assert_ne!(r3.active_project_id.as_deref(), Some(id_off.as_str()));
+    }
+
+    #[test]
+    fn waits_for_the_latest_known_provider_recovery() {
+        assert_eq!(latest_provider_wake_at(None, None, None), None);
+        assert_eq!(
+            latest_provider_wake_at(Some(100), None, Some(300)),
+            Some(300)
+        );
+        assert_eq!(
+            latest_provider_wake_at(Some(500), Some(200), Some(300)),
+            Some(500)
+        );
     }
 }

@@ -307,7 +307,9 @@ mod tests {
             ],
             false,
         );
-        assert!(research.contains("сначала вызови list_dir"));
+        assert!(research.contains("начни с адресного поиска"));
+        assert!(research.contains("не обходи каталоги последовательно"));
+        assert!(!research.contains("сначала вызови list_dir"));
         assert!(research.contains("glob — {\"pattern\":\"**/*.rs\"}"));
         assert!(research.contains("grep — {\"query\":\"pattern\",\"path\":\".\"}"));
         assert!(research.contains("не заменяй требуемый deliverable перечнем дальнейших проверок"));
@@ -961,7 +963,9 @@ mod tests {
             research: true,
             ..requirements
         });
+        assert!(required_tools.contains(&"glob"));
         assert!(required_tools.contains(&"grep"));
+        assert!(required_tools.contains(&"read"));
     }
 
     #[test]
@@ -1156,7 +1160,7 @@ mod tests {
             commit: true,
             verification_command: false,
         };
-        assert!(super::delivery_next_step(
+        let first_research_step = super::delivery_next_step(
             requirements,
             super::DeliveryProgress {
                 research_done: false,
@@ -1168,8 +1172,9 @@ mod tests {
                 research_has_content: false,
                 research_has_search: false,
             },
-        )
-        .contains("read-only"));
+        );
+        assert!(first_research_step.contains("адресного поиска"));
+        assert!(!first_research_step.contains("list_dir с полным"));
         let mutation_step = super::delivery_next_step(
             requirements,
             super::DeliveryProgress {

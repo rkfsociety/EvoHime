@@ -268,7 +268,7 @@ describe('provider store', () => {
     expect(store.summary().compatibleProfiles?.groq).toMatchObject({ configured: true, model: 'llama-groq' })
     expect(store.environment()).toMatchObject({ OPENAI_API_KEY: 'sk-groq', MODEL_PROVIDER_PROFILE_ID: 'groq' })
     expect(JSON.parse(readFileSync(path, 'utf8'))).toMatchObject({
-      version: 9,
+      version: 10,
       profiles: { openai_compatible: { profileId: 'groq', model: 'llama-groq' } },
       compatibleProfiles: { groq: { secret: Buffer.from('enc:sk-groq').toString('base64') } }
     })
@@ -616,6 +616,65 @@ describe('provider store', () => {
     expect(store.environment()['MODEL_PROVIDER_CREDENTIAL_BINDING']).toBeUndefined()
   })
 
+  it('stores named LiteRouter keys, selects one and exposes only its credential to Core', () => {
+    const path = storePath()
+    const store = new ProviderStore(path, reversibleCipher())
+    store.save({ provider: 'literouter', apiKey: 'sk-first', model: 'deepseek:free', baseUrl: '', tier: 'free' })
+    const initial = store.summary().liteRouterKeys
+    expect(initial).toHaveLength(1)
+    expect(initial?.[0]?.selected).toBe(true)
+
+    const added = store.saveLiteRouterKey('Работа', 'sk-second')
+    expect(added?.liteRouterKeys).toHaveLength(2)
+    const work = added?.liteRouterKeys?.find((key) => key.name === 'Работа')
+    expect(work?.selected).toBe(true)
+    expect(added?.profiles.literouter.configured).toBe(true)
+    expect(JSON.stringify(added)).not.toContain('sk-second')
+    expect(readFileSync(path, 'utf8')).not.toContain('sk-second')
+    expect(store.environment()['LITEROUTER_API_KEY']).toBe('sk-second')
+    const routes = JSON.parse(store.environment()['MODEL_ADDITIONAL_ROUTES_JSON'] ?? '{}') as Record<string, { api_key?: string }>
+    expect(Object.values(routes).some((route) => route.api_key === 'sk-first')).toBe(true)
+
+    const renamed = store.saveLiteRouterKey('Работа 2', '', work?.id)
+    expect(renamed?.liteRouterKeys?.some((key) => key.name === 'Работа 2')).toBe(true)
+    const first = renamed?.liteRouterKeys?.find((key) => !key.selected)
+    expect(first).toBeDefined()
+    const selected = store.selectLiteRouterKey(first!.id)
+    expect(selected?.liteRouterKeys?.find((key) => key.id === first!.id)?.selected).toBe(true)
+    expect(store.environment()['LITEROUTER_API_KEY']).toBe('sk-first')
+
+    const reopened = new ProviderStore(path, reversibleCipher())
+    expect(reopened.summary().liteRouterKeys).toHaveLength(2)
+    const removed = reopened.removeLiteRouterKey(first!.id)
+    expect(removed?.liteRouterKeys).toHaveLength(1)
+    expect(removed?.liteRouterKeys?.[0]?.selected).toBe(true)
+    expect(reopened.environment()['LITEROUTER_API_KEY']).toBe('sk-second')
+  })
+
+  it('migrates the legacy single LiteRouter key into a named key', () => {
+    const path = storePath()
+    writeFileSync(path, JSON.stringify({
+      version: 9,
+      provider: 'literouter',
+      profiles: {
+        literouter: {
+          model: 'deepseek:free',
+          baseUrl: '',
+          tier: 'free',
+          secret: Buffer.from('enc:sk-legacy-named').toString('base64'),
+          profileId: 'custom',
+          credentialBinding: 'credential:11111111-1111-4111-8111-111111111111',
+          freeAccessProbePolicy: 'disabled',
+          requestPacing: { enabled: false, intervalMs: 0, freeIntervalMs: 0 },
+          modelRateLimits: {}
+        }
+      }
+    }), 'utf8')
+    const store = new ProviderStore(path, reversibleCipher())
+    expect(store.environment()['LITEROUTER_API_KEY']).toBe('sk-legacy-named')
+    expect(store.summary().liteRouterKeys).toEqual([{ id: 'default', name: '', selected: true }])
+  })
+
   it('keeps one stable binding for a key and rotates it only when the key changes', () => {
     const store = new ProviderStore(storePath(), reversibleCipher())
     store.save({ provider: 'literouter', apiKey: 'sk-first', model: 'a', baseUrl: '', tier: 'free' })
@@ -648,7 +707,7 @@ describe('provider store', () => {
       freeIntervalMs: 0
     })
     expect(readFileSync(path, 'utf8')).not.toContain('sk-legacy')
-    expect(JSON.parse(readFileSync(path, 'utf8'))).toMatchObject({ version: 9 })
+    expect(JSON.parse(readFileSync(path, 'utf8'))).toMatchObject({ version: 10 })
   })
 
   it('binds automatic probe consent to the saved OpenRouter credential and clears it on removal', () => {

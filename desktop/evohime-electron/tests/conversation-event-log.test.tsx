@@ -133,6 +133,16 @@ describe('conversation projection', () => {
     expect(JSON.parse(events[1]?.payload ?? '{}')).toEqual({ final_message: 'done' })
   })
 
+  it('preserves typed terminal status in durable completion projections', () => {
+    const events = conversationEventsToCoreEvents([
+      event(1, 'final', 'assistant_message_finalized', { content: 'Неполный ответ.' }),
+      event(2, 'status', 'task_completed', { terminal_status: 'partial' })
+    ])
+    expect(events.map((item) => item.eventType)).toEqual(['task.completed', 'task.completed'])
+    expect(JSON.parse(events[0]?.payload ?? '{}')).toEqual({ final_message: 'Неполный ответ.' })
+    expect(JSON.parse(events[1]?.payload ?? '{}')).toMatchObject({ terminal_status: 'partial' })
+  })
+
   it('never applies events from another conversation', () => {
     const other = { ...event(1, 'foreign', 'task_started'), conversationId: 'conversation-2' }
     const state = applyConversationEvents(createConversationProjection('conversation-1'), [other])

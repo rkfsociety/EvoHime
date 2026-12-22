@@ -745,7 +745,7 @@ pub(crate) fn request_mentions_scripts(prompt: &str) -> bool {
 pub(crate) fn adaptive_catalog_query(prompt: &str, mutation_intent: bool) -> String {
     let mut query = prompt.to_owned();
     if requires_workspace_research_catalog(prompt) {
-        query.push_str(" list_dir glob read grep");
+        query.push_str(" glob grep read list_dir");
     }
     if request_mentions_workflow(prompt) {
         query.push(' ');
@@ -886,14 +886,6 @@ const STATIC_PROMPT_SECTIONS: &[PromptSectionRule] = &[
         excludes_any: &[],
         hive_world: None,
         text: "Ты — Королева Улья Ева, чистый маршрутизатор и оркестратор. Сама ты НИЧЕГО не делаешь: не читаешь и не правишь файлы, не запускаешь команды, не работаешь с git и браузером. Все действия выполняют только твои агенты через `hive_delegate_agent` (`researcher`, `planner`, `architect`, `implementer`, `tester`, `reviewer`, `releaser`). Ты сама выбираешь число агентов по сложности задачи и количеству независимых частей; лимиты — потолок, а не обязательная загрузка. Используй параллельность, разрешённую активными лимитами провайдера и сохранённым максимумом пользователя; если максимум равен 0, выбирай по лимитам без произвольного числового потолка. Для независимых областей запускай несколько вызовов `hive_delegate_agent` в одном шаге, а связанные подзадачи выполняй последовательно, переиспользуя того же `agent_name`. Параллельные `implementer` разрешены только для непересекающихся областей: каждому вызову обязательно укажи уникальный workspace-relative `scope` (например, `crates/core` и `docs/api`). Core ограничит область файлов, выдаст отдельную сессию роли и запретит команды и Git; пересекающиеся, отсутствующие или неоднозначные `scope` выполняй последовательно. Не смешивай implementer с другими ролями в одном параллельном пакете. Каждый вызов, включая повторный, требует `role` и `prompt`. Имя `agent_name` не заменяет `role`. Всегда передавай короткое русское имя из 2–4 слов, до 28 символов, указывающее на роль и конкретную область ответственности. Не используй личные имена и общие названия вроде `Агент 1`. Параллельным агентам одной роли давай разные имена; для одного агента сохраняй одно имя. Для правок кода передавай понятный `plan_summary` согласно правилам и разрешениям проекта.",
-    },
-    PromptSectionRule {
-        id: "workspace_list_dir_first",
-        requires_all: &[TOOL_LIST_DIR],
-        requires_any: &[],
-        excludes_any: &[],
-        hive_world: None,
-        text: "- Если пользователь просит изучить, проверить, найти или объяснить проект, сначала вызови list_dir с path точкой (.).",
     },
     PromptSectionRule {
         id: "prefer_readonly_fs_over_bash",
@@ -1062,6 +1054,34 @@ pub(crate) fn build_agent_system_prompt_profile(
             section_ids.push(section.id);
             rules.push(section.text.to_owned());
         }
+    }
+
+    if has(TOOL_GLOB) || has(TOOL_GREP) || has(TOOL_READ) || has(TOOL_LIST_DIR) {
+        section_ids.push("workspace_targeted_search");
+        let mut targets: Vec<&str> = Vec::new();
+        if has(TOOL_GLOB) {
+            targets.push("glob по точному имени или маске файла");
+        }
+        if has(TOOL_GREP) {
+            targets.push("grep по символу, фразе или тексту ошибки");
+        }
+        if has(TOOL_READ) {
+            targets.push("read по точному пути");
+        }
+        let lead = if targets.is_empty() {
+            "По возможности используй адресный поиск вместо последовательного обхода.".to_owned()
+        } else {
+            format!(
+                "Если запрос называет путь, файл, символ, фразу или ошибку, начни с адресного поиска: {}.",
+                targets.join(", ")
+            )
+        };
+        let fallback = if has(TOOL_LIST_DIR) {
+            " list_dir применяй только когда цель или структура действительно неизвестны; не обходи каталоги последовательно и после первого обзора переходи к точному чтению или правке."
+        } else {
+            " Не обходи каталоги последовательно."
+        };
+        rules.push(format!("- {lead}{fallback}"));
     }
 
     if has("read") || has("grep") {
@@ -1386,9 +1406,10 @@ impl DeliveryRequirements {
 pub(crate) fn delivery_required_tool_ids(requirements: DeliveryRequirements) -> Vec<&'static str> {
     let mut ids = Vec::new();
     if requirements.research {
-        ids.push(TOOL_LIST_DIR);
-        ids.push(TOOL_READ);
+        ids.push(TOOL_GLOB);
         ids.push(TOOL_GREP);
+        ids.push(TOOL_READ);
+        ids.push(TOOL_LIST_DIR);
     }
     if requirements.mutation {
         ids.extend_from_slice(DELIVERY_MUTATION_TOOLS);
@@ -1732,14 +1753,16 @@ pub(crate) fn delivery_next_step_for_agent(
         return "НЕМЕДЛЕННО продолжи координацию через hive_delegate_agent или заверши задачу итоговым отчётом.";
     }
     if requirements.research && !progress.research_done {
-        if !progress.research_has_overview {
-            "НЕМЕДЛЕННО вызови read-only list_dir с полным JSON {\"path\":\".\"}. Не пиши отчёт."
-        } else if !progress.research_has_search {
-            "НЕМЕДЛЕННО вызови grep по имени компонента или фразе из уже полученных данных. В query укажи искомый текст, в path — существующий каталог в пределах поручения."
+        if !progress.research_has_search && !progress.research_has_content {
+            if !progress.research_has_overview {
+                "НЕМЕДЛЕННО начни с адресного поиска по запросу: glob по точному имени или маске файла либо grep по символу, фразе или тексту ошибки (read по известному пути). Не обходи каталоги последовательно через list_dir; list_dir допустим только если цель действительно неизвестна."
+            } else {
+                "НЕМЕДЛЕННО вызови адресный grep по имени компонента или фразе из запроса; при отсутствии grep используй glob или read по точному пути. В query укажи искомый текст, в path — существующий каталог в пределах поручения. Не повторяй list_dir."
+            }
         } else if !progress.research_has_content {
-            "НЕМЕДЛЕННО через read прочитай относящийся к задаче файл. Возьми точный путь из полученного списка. Не повторяй list_dir."
+            "НЕМЕДЛЕННО через read прочитай относящийся к задаче файл по точному пути из результатов поиска. Не повторяй list_dir и уже прочитанное."
         } else if progress.research_observations < 3 {
-            "НЕМЕДЛЕННО через read проверь ещё один относящийся к задаче файл по найденному пути. Не повторяй чтение."
+            "НЕМЕДЛЕННО через read проверь ещё один относящийся к задаче файл по найденному пути или уточни адресный поиск. Не повторяй чтение."
         } else {
             "НЕМЕДЛЕННО подготовь итоговый отчёт по уже собранным данным. Не вызывай инструменты."
         }

@@ -63,6 +63,9 @@ pub struct ModelContextProjection {
     pub loadout: Option<LoadoutRecord>,
     pub fallback_estimator: bool,
     pub budget_unavailable: Option<BudgetUnavailable>,
+    /// Bounded token distribution across semantic context categories.
+    #[serde(default)]
+    pub categories: Vec<ContextCategoryProjection>,
 }
 
 /// Отброшенный item: только id и причина.
@@ -85,12 +88,38 @@ pub struct CompressionProjection {
     pub fallback_reason: Option<String>,
 }
 
+/// Estimated token share of one semantic context category.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ContextCategoryProjection {
+    /// Stable category key (`files`, `terminal`, `messages`, ...).
+    pub key: String,
+    /// Estimated tokens contributed by this category.
+    pub tokens: u32,
+    /// Number of selected context items in this category.
+    pub items: u32,
+    /// Bounded per-source breakdown inside this category.
+    #[serde(default)]
+    pub sources: Vec<ContextSourceProjection>,
+}
+
+/// Estimated tokens contributed by one source inside a context category.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ContextSourceProjection {
+    /// Stable source or tool identifier.
+    pub source: String,
+    /// Estimated tokens contributed by this source.
+    pub tokens: u32,
+    /// Number of context items attributed to this source.
+    pub items: u32,
+}
+
 /// Версия схемы `ModelContext` projection. Поля additive: старые клиенты
 /// игнорируют неизвестные значения без major bump.
 pub const MODEL_CONTEXT_SCHEMA_VERSION: u32 = 2;
 
 const BOUNDED_ID_LIMIT: usize = 100;
 const BOUNDED_REASON_CHARS: usize = 200;
+const BOUNDED_CATEGORY_SOURCE_LIMIT: usize = 12;
 
 impl ModelContextProjection {
     /// Bounded projection плана. Ни одно поле не содержит содержимого item.
@@ -150,8 +179,109 @@ impl ModelContextProjection {
             loadout: ledger.loadout.clone(),
             fallback_estimator: ledger.fallback_estimator,
             budget_unavailable: plan.unavailable.clone(),
+            categories: context_category_projection(plan),
         }
     }
+}
+
+fn context_category_projection(plan: &ContextPlan) -> Vec<ContextCategoryProjection> {
+    #[derive(Default)]
+    struct Bucket {
+        tokens: u32,
+        items: u32,
+        sources: std::collections::BTreeMap<String, (u32, u32)>,
+    }
+    let mut buckets: std::collections::BTreeMap<&'static str, Bucket> =
+        std::collections::BTreeMap::new();
+    for item in &plan.selected {
+        let key = context_category_key(item);
+        let source = sanitize_context_source(&item.source);
+        let bucket = buckets.entry(key).or_default();
+        bucket.tokens = bucket.tokens.saturating_add(item.estimated_tokens);
+        bucket.items = bucket.items.saturating_add(1);
+        let source_entry = bucket.sources.entry(source).or_default();
+        source_entry.0 = source_entry.0.saturating_add(item.estimated_tokens);
+        source_entry.1 = source_entry.1.saturating_add(1);
+    }
+    if let Some(loadout) = &plan.ledger.loadout {
+        if loadout.schema_tokens > 0 {
+            let bucket = buckets.entry("instructions_tools").or_default();
+            bucket.tokens = bucket.tokens.saturating_add(loadout.schema_tokens);
+            let tool_count = u32::try_from(loadout.tool_ids.len()).unwrap_or(u32::MAX);
+            bucket.items = bucket.items.saturating_add(tool_count);
+            let source_entry = bucket
+                .sources
+                .entry("tool_schemas".to_string())
+                .or_default();
+            source_entry.0 = source_entry.0.saturating_add(loadout.schema_tokens);
+            source_entry.1 = source_entry.1.saturating_add(tool_count);
+        }
+    }
+    buckets
+        .into_iter()
+        .map(|(key, bucket)| {
+            let mut sources: Vec<ContextSourceProjection> = bucket
+                .sources
+                .into_iter()
+                .map(|(source, (tokens, items))| ContextSourceProjection {
+                    source,
+                    tokens,
+                    items,
+                })
+                .collect();
+            sources.sort_by(|left, right| {
+                right
+                    .tokens
+                    .cmp(&left.tokens)
+                    .then_with(|| left.source.cmp(&right.source))
+            });
+            sources.truncate(BOUNDED_CATEGORY_SOURCE_LIMIT);
+            ContextCategoryProjection {
+                key: key.to_string(),
+                tokens: bucket.tokens,
+                items: bucket.items,
+                sources,
+            }
+        })
+        .collect()
+}
+
+fn context_category_key(item: &ContextItem) -> &'static str {
+    match item.kind {
+        ItemKind::SafetyPolicy
+        | ItemKind::ApprovalPolicy
+        | ItemKind::SystemInstruction
+        | ItemKind::Cancellation
+        | ItemKind::ToolSchema => "instructions_tools",
+        ItemKind::UserPrompt | ItemKind::UserConstraint => "messages",
+        ItemKind::History if item.source == "assistant" => "reasoning",
+        ItemKind::History => "messages",
+        ItemKind::PendingToolCall => "reasoning",
+        ItemKind::Summary => "compression",
+        ItemKind::Memory | ItemKind::Evidence | ItemKind::Scratchpad | ItemKind::Decision => {
+            "memory"
+        }
+        ItemKind::ToolResult => match evohime_tool_runtime::tool_namespace(item.source.as_str()) {
+            "filesystem" | "git" => "files",
+            "shell" | "process" | "terminal" | "script" => "terminal",
+            _ => "other_tools",
+        },
+    }
+}
+
+fn sanitize_context_source(source: &str) -> String {
+    let trimmed = source.trim();
+    if !trimmed.is_empty()
+        && trimmed.len() <= 64
+        && trimmed.chars().all(|character| {
+            character.is_ascii_alphanumeric() || matches!(character, '_' | '-' | '.' | ':')
+        })
+        && !trimmed.to_ascii_lowercase().contains("secret")
+        && !trimmed.to_ascii_lowercase().contains("token")
+    {
+        return trimmed.to_string();
+    }
+    "other".to_string()
 }
 
 /// Собранный контекст одного шага agent loop.
@@ -636,6 +766,15 @@ fn plan_inputs(
         .iter()
         .filter_map(|message| message.tool_call_id.clone())
         .collect();
+    let tool_names: HashMap<&str, &str> = messages
+        .iter()
+        .flat_map(|message| {
+            message
+                .tool_calls
+                .iter()
+                .map(|call| (call.id.as_str(), call.name.as_str()))
+        })
+        .collect();
 
     messages
         .iter()
@@ -673,10 +812,19 @@ fn plan_inputs(
                 ItemKind::ToolResult => 45,
                 _ => 40,
             };
+            let item_source = if message.role == ChatRole::Tool {
+                message
+                    .tool_call_id
+                    .as_deref()
+                    .and_then(|call_id| tool_names.get(call_id).copied())
+                    .unwrap_or("tool")
+            } else {
+                message.role.as_str()
+            };
             let item =
                 ContextItemBuilder::new(message_item_id(index, message.role), kind, String::new())
                     .task(task_id, session_id)
-                    .source(message.role.as_str())
+                    .source(item_source)
                     .priority(priority)
                     .trust(match message.role {
                         ChatRole::System => Trust::CoreOwned,
@@ -1328,6 +1476,37 @@ mod tests {
         assert_eq!(assembled.messages[0].role, ChatRole::System);
         assert_eq!(assembled.messages[1].content, "проверь репозиторий");
         assert_eq!(assembled.ledger().context_ledger_hash.len(), 64);
+    }
+
+    #[test]
+    fn context_projection_reports_source_categories_for_tool_results() {
+        let mut runtime = runtime();
+        let call = NativeToolCall {
+            id: "call-1".into(),
+            name: "read".into(),
+            arguments: "{}".into(),
+        };
+        let messages = vec![
+            ChatMessage::text(ChatRole::System, "системная политика"),
+            ChatMessage::text(ChatRole::User, "проверь файл"),
+            ChatMessage::assistant_tool_calls("", vec![call]),
+            ChatMessage::tool_observation("call-1", "содержимое файла"),
+        ];
+        let assembled = assemble(&mut runtime, &messages, &[spec("read")]);
+        let categories = assembled.projection().categories;
+        let files = categories
+            .iter()
+            .find(|category| category.key == "files")
+            .expect("files category");
+        assert!(files.tokens > 0);
+        assert!(files
+            .sources
+            .iter()
+            .any(|source| source.source == "read" && source.tokens > 0));
+        assert!(categories.iter().any(|category| category.key == "messages"));
+        assert!(categories
+            .iter()
+            .any(|category| category.key == "instructions_tools"));
     }
 
     #[test]

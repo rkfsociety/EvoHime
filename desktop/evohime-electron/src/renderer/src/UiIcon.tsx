@@ -13,6 +13,9 @@ export type UiIconName =
   | 'circle'
   | 'compass'
   | 'copy'
+  | 'code'
+  | 'download'
+  | 'pie-chart'
   | 'folder'
   | 'folder-plus'
   | 'git-branch'
@@ -322,6 +325,25 @@ export function UiIcon({ name, size = 16, className = '' }: UiIconProps): React.
         <svg {...common}>
           <rect x="3" y="4" width="18" height="4" rx="1" />
           <path d="M5 8v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8M10 12h4" />
+        </svg>
+      )
+    case 'code':
+      return (
+        <svg {...common}>
+          <path d="m8.5 8-4 4 4 4M15.5 8l4 4-4 4M13.5 5l-3 14" />
+        </svg>
+      )
+    case 'download':
+      return (
+        <svg {...common}>
+          <path d="M12 4v10M8 10.5l4 4 4-4M5 19.5h14" />
+        </svg>
+      )
+    case 'pie-chart':
+      return (
+        <svg {...common}>
+          <path d="M12 3.5a8.5 8.5 0 1 0 8.5 8.5H12V3.5Z" />
+          <path d="M15 3.8A8.5 8.5 0 0 1 20.2 9H15V3.8Z" />
         </svg>
       )
   }

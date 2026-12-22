@@ -31,7 +31,7 @@
 | 186 | [Core-owned Local Typed-Decision Fast Path](186-0-core-local-typed-decision-fast-path.md) | active; исторический источник issue #162 |
 | 187 | [Универсальное управление ПК Windows (Computer Use)](187-0-core-windows-native-computer-use.md) | active; API/CLI/UIA/visual GUI, cross-app tasks, verified skills, text/free routes; исторический источник issue #163; blocking dependencies 184–185 |
 | 188 | [Core-owned Research Experiment Tree](188-0-core-research-experiment-tree.md) | active; исторический источник issue #164 |
-| 193 | [Agent Coordination, Loop Guards и Session Recall](193-0-core-agent-coordination-loop-guards-and-session-recall.md) | частично реализован контроль повторных чтений и статус `budget_exhausted`. Повтор пока расходует шаг модели. Нужны проверка счётчиков, UI и повтор прогона 2026-11-17 |
+| 193 | [Agent Coordination, Loop Guards и Session Recall](193-0-core-agent-coordination-loop-guards-and-session-recall.md) | частично реализованы контроль повторных чтений, ранняя смена стратегии, сохранение инструментов восстановления, статус `budget_exhausted` и раздельные статусы UI. Нужны повторные прогоны 2026-11-17 и Kimi 2026-12-22 |
 | 194 | [Background Jobs Control Center](194-0-core-background-jobs-control-center.md) | active; UX/IPC поверх реализованного background-execution/v1 |
 | 195 | [Capability Extensions и Workflow Composition](195-0-core-capability-extension-and-workflow-composition.md) | active; declarative extension поверх существующих owners |
 | 203 | [Фактический перенос вызовов из `evohime-core` во внешние сервисы и очистка микроядра](203-0-core-service-migration-and-cleanup.md) | active; волны 1–2 выполнены по существу, этап 203.5 закрыт, переносы волн 3–4 и очистка зависимостей продолжаются |

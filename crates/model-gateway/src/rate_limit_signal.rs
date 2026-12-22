@@ -22,9 +22,26 @@ fn request_cooldowns() -> &'static Mutex<HashMap<String, i64>> {
     COOLDOWNS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-fn quota_windows() -> &'static Mutex<HashMap<String, i64>> {
-    static QUOTAS: OnceLock<Mutex<HashMap<String, i64>>> = OnceLock::new();
+#[derive(Clone, Copy)]
+struct QuotaWindow {
+    until_ms: i64,
+    known_recovery: bool,
+}
+
+fn quota_windows() -> &'static Mutex<HashMap<String, QuotaWindow>> {
+    static QUOTAS: OnceLock<Mutex<HashMap<String, QuotaWindow>>> = OnceLock::new();
     QUOTAS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Outcome of checking active provider quota windows for a retry loop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QuotaRecovery {
+    /// No provider quota window is currently active.
+    Clear,
+    /// Every active quota window has a known recovery time.
+    WaitUntil(i64),
+    /// At least one active quota window has no known recovery time.
+    Unknown,
 }
 
 /// Records that `model` should not be called again before `until_ms`.
@@ -70,13 +87,42 @@ pub(crate) fn record_quota_window_for(model: &str, duration: std::time::Duration
     let delta = i64::try_from(duration.as_millis()).unwrap_or(i64::MAX);
     let until = now.saturating_add(delta);
     if let Ok(mut quotas) = quota_windows().lock() {
-        quotas.retain(|_, deadline| *deadline > now);
+        quotas.retain(|_, window| window.until_ms > now);
         quotas
             .entry(model.to_owned())
-            .and_modify(|current| *current = (*current).max(until))
-            .or_insert(until);
+            .and_modify(|current| {
+                current.until_ms = current.until_ms.max(until);
+                current.known_recovery = false;
+            })
+            .or_insert(QuotaWindow {
+                until_ms: until,
+                known_recovery: false,
+            });
     }
     record_rate_limit_only(model, until);
+}
+
+/// Records an exhausted quota with a server-confirmed recovery timestamp.
+pub(crate) fn record_known_quota_window_for(model: &str, until_ms: i64) {
+    let model = model.trim();
+    let now = now_ms();
+    if model.is_empty() || until_ms <= now {
+        return;
+    }
+    if let Ok(mut quotas) = quota_windows().lock() {
+        quotas.retain(|_, window| window.until_ms > now);
+        quotas
+            .entry(model.to_owned())
+            .and_modify(|current| {
+                current.until_ms = current.until_ms.max(until_ms);
+                current.known_recovery = true;
+            })
+            .or_insert(QuotaWindow {
+                until_ms,
+                known_recovery: true,
+            });
+    }
+    record_rate_limit_only(model, until_ms);
 }
 
 /// Records a temporary provider cooldown and makes it visible to queued requests.
@@ -170,16 +216,37 @@ pub async fn wait_for_any_request_cooldown() {
     }
 }
 
+fn quota_recovery_from(quotas: &HashMap<String, QuotaWindow>, now: i64) -> QuotaRecovery {
+    let mut until = None;
+    for window in quotas.values().filter(|window| window.until_ms > now) {
+        if !window.known_recovery {
+            return QuotaRecovery::Unknown;
+        }
+        until = Some(until.map_or(window.until_ms, |current: i64| current.max(window.until_ms)));
+    }
+    until.map_or(QuotaRecovery::Clear, QuotaRecovery::WaitUntil)
+}
+
+/// Checks whether active quota windows allow waiting for a known recovery.
+pub fn quota_recovery() -> QuotaRecovery {
+    let now = now_ms();
+    let Ok(mut quotas) = quota_windows().lock() else {
+        return QuotaRecovery::Clear;
+    };
+    quotas.retain(|_, window| window.until_ms > now);
+    quota_recovery_from(&quotas, now)
+}
+
 /// Returns the longest active quota window so a retry loop can stop before calling the provider.
 pub fn quota_window_wait_duration() -> std::time::Duration {
     let now = now_ms();
     let Ok(mut quotas) = quota_windows().lock() else {
         return std::time::Duration::ZERO;
     };
-    quotas.retain(|_, until| *until > now);
+    quotas.retain(|_, window| window.until_ms > now);
     quotas
         .values()
-        .copied()
+        .map(|window| window.until_ms)
         .max()
         .map(|until| std::time::Duration::from_millis(until.saturating_sub(now) as u64))
         .unwrap_or_default()
@@ -244,8 +311,57 @@ mod tests {
         record_quota_window_for(model, std::time::Duration::from_secs(60));
         assert!(rate_limited_until(model).is_some());
         assert_eq!(request_cooldown_until(model), None);
+        assert_eq!(quota_recovery(), QuotaRecovery::Unknown);
         record_quota_window_for(model, std::time::Duration::from_secs(60));
         assert!(quota_window_wait_duration() > std::time::Duration::ZERO);
+        clear_rate_limit(model);
+    }
+
+    #[test]
+    fn known_quota_windows_report_wait_until_and_unknown_wins() {
+        let mut quotas = HashMap::new();
+        assert_eq!(quota_recovery_from(&quotas, 100), QuotaRecovery::Clear);
+        quotas.insert(
+            "first".into(),
+            QuotaWindow {
+                until_ms: 250,
+                known_recovery: true,
+            },
+        );
+        quotas.insert(
+            "expired".into(),
+            QuotaWindow {
+                until_ms: 50,
+                known_recovery: false,
+            },
+        );
+        assert_eq!(
+            quota_recovery_from(&quotas, 100),
+            QuotaRecovery::WaitUntil(250)
+        );
+        quotas.insert(
+            "second".into(),
+            QuotaWindow {
+                until_ms: 300,
+                known_recovery: false,
+            },
+        );
+        assert_eq!(quota_recovery_from(&quotas, 100), QuotaRecovery::Unknown);
+    }
+
+    #[test]
+    fn known_quota_recording_marks_the_window_for_retries() {
+        let model = "rate-limit-known-record-test";
+        clear_rate_limit(model);
+        let until = now_ms().saturating_add(60_000);
+        record_known_quota_window_for(model, until);
+        let Ok(quotas) = quota_windows().lock() else {
+            return;
+        };
+        let window = quotas.get(model).copied();
+        assert_eq!(window.map(|value| value.until_ms), Some(until));
+        assert_eq!(window.map(|value| value.known_recovery), Some(true));
+        drop(quotas);
         clear_rate_limit(model);
     }
 }

@@ -17,6 +17,7 @@ import { UpdateIndicator } from './UpdateIndicator'
 import { ProjectSidebar } from './ProjectSidebar'
 import { TaskTimeline } from './TaskTimeline'
 import { ActivityIndicator } from './ActivityObservationPanel'
+import { ContextIndicator } from './ContextIndicator'
 import type { SettingsTab } from './SettingsModal'
 import { RecoveryBanner } from './RecoveryBanner'
 import { ProviderStateProvider, useProviderState } from './provider-state'
@@ -464,16 +465,13 @@ function AppContent(): React.JSX.Element {
               <UiIcon name="globe" size={14} />{t('Открыть браузер')}
             </button>
           ) : null}
-          <button
-            type="button"
-            className={`topbar__trace${traceOpen ? ' topbar__trace--active' : ''}`}
-            aria-label={traceOpen ? t('Закрыть трейс') : t('Открыть трейс')}
-            aria-pressed={traceOpen}
-            onClick={() => setTraceOpen((value) => !value)}
-          >
-            <UiIcon name="activity" size={14} />
-            {t('Трейс')}
-          </button>
+          <ContextIndicator
+            chatId={chatId}
+            chatRevision={chatRevision}
+            events={events}
+            open={traceOpen}
+            onToggle={() => setTraceOpen((value) => !value)}
+          />
           <span className="topbar__divider" aria-hidden="true" />
           <ListeningIndicator events={events} />
           <span className={`status-pill status-pill--${displayConnection}`}>{t(STATE_LABELS[displayConnection])}</span>

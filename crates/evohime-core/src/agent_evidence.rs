@@ -54,11 +54,18 @@ fn stable(value: &Value) -> Value {
     }
 }
 
+/// A novel directory listing or catalog discovery locates candidates for a
+/// later read or search, but alone does not confirm task progress.
+pub(crate) fn observation_confirms_progress(tool: &str, novel: bool) -> bool {
+    novel && !matches!(tool, "list_dir" | "tool_search" | "tool_describe")
+}
+
 /// Search tools can be withheld during a strategy change while other tools remain available.
 pub(crate) fn is_search(tool: &str) -> bool {
     matches!(
         tool,
-        "grep"
+        "list_dir"
+            | "grep"
             | "glob"
             | "github_search_file"
             | "github_find_files"
@@ -329,6 +336,31 @@ mod tests {
         let mut other = second;
         other["path"] = json!("src/other.rs");
         assert!(ledger.observe("github_search_file", &other));
+    }
+
+    #[test]
+    fn directory_listing_and_tool_discovery_do_not_confirm_progress() {
+        let mut ledger = EvidenceLedger::default();
+        let root = json!({"path":".","entries":[{"name":"src"},{"name":"Cargo.toml"}]});
+        let subdir = json!({"path":"src","entries":[{"name":"main.rs"}]});
+        assert!(ledger.observe("list_dir", &root));
+        assert!(ledger.observe("list_dir", &subdir));
+        assert!(!observation_confirms_progress("list_dir", true));
+        assert!(!observation_confirms_progress("tool_search", true));
+        assert!(!observation_confirms_progress("tool_describe", true));
+        assert!(is_search("list_dir"));
+        for _ in 0..3 {
+            ledger.finish_round(false);
+        }
+        assert!(ledger.redirect());
+        assert!(!ledger.extend_window());
+        let glob = json!({"pattern":"**/*.rs","matches":["src/main.rs"]});
+        let novel = ledger.observe("glob", &glob);
+        assert!(novel);
+        assert!(observation_confirms_progress("glob", novel));
+        ledger.finish_round(true);
+        assert!(ledger.extend_window());
+        assert!(!ledger.extend_window());
     }
 
     #[test]

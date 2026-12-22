@@ -95,6 +95,10 @@ beforeEach(() => {
 
 afterEach(() => cleanup())
 
+async function openRawTrace(): Promise<void> {
+  await userEvent.click(await screen.findByRole('button', { name: 'Raw-трейс' }))
+}
+
 describe('trace panel', () => {
   it('shows recent redacted events and closes from the header', async () => {
     const onClose = vi.fn()
@@ -113,14 +117,15 @@ describe('trace panel', () => {
       />
     )
 
-    expect(screen.getByRole('complementary', { name: 'Трейс текущего чата' })).toBeTruthy()
+    expect(screen.getByRole('complementary', { name: 'Контекст текущего чата' })).toBeTruthy()
+    await openRawTrace()
     await waitFor(() => {
       expect(screen.getByText('tool.output')).toBeTruthy()
       expect(screen.getByText('task: task-1')).toBeTruthy()
       expect(screen.getByText((text) => text.includes('"output": "готово"'))).toBeTruthy()
     })
 
-    await userEvent.click(screen.getByRole('complementary', { name: 'Трейс текущего чата' }).querySelector('.trace-panel__close')!)
+    await userEvent.click(screen.getByRole('complementary', { name: 'Контекст текущего чата' }).querySelector('.trace-panel__close')!)
     expect(onClose).toHaveBeenCalledTimes(1)
   })
 
@@ -148,6 +153,7 @@ describe('trace panel', () => {
       />
     )
 
+    await openRawTrace()
     expect(await screen.findByText('Код ошибки')).toBeTruthy()
     expect(screen.getByText('client_blocked')).toBeTruthy()
     expect(screen.getByText('electron_transport')).toBeTruthy()
@@ -170,6 +176,7 @@ describe('trace panel', () => {
       />
     )
 
+    await openRawTrace()
     expect(await screen.findByText('Код ошибки')).toBeTruthy()
     expect(screen.getByText('memory_extraction_reentrant')).toBeTruthy()
     expect(screen.getByText('core.memory_extraction')).toBeTruthy()
@@ -197,6 +204,7 @@ describe('trace panel', () => {
       <TracePanel chatId="chat-1" state={null} workspace={null} shellDiagnostics={[diagnostic]} onClose={() => {}}
         events={[{ sequenceId: 20, taskId: 'task-1', eventType: 'task.failed', payload: '{"error_code":"client_blocked","source":"electron_transport","operation":"ollama.download"}' }]} />
     )
+    await openRawTrace()
     expect(await screen.findByText('Ollama download fallback: подтверждён')).toBeTruthy()
     expect(screen.getByRole('region', { name: 'События оболочки' }).textContent).toContain('shell.ollama_download_fallback')
   })
@@ -228,6 +236,7 @@ describe('trace panel', () => {
       />
     )
 
+    await openRawTrace()
     await waitFor(() => expect(screen.getByText('task.failed')).toBeTruthy())
     expect(view.container.textContent).toContain('task_failed')
     expect(view.container.textContent).toContain('task.execute')
@@ -252,6 +261,7 @@ describe('trace panel', () => {
       />
     )
 
+    await openRawTrace()
     expect(await screen.findByText('timeout')).toBeTruthy()
     expect(screen.getByText('provider')).toBeTruthy()
     expect(screen.getByText('model.fetch')).toBeTruthy()
@@ -273,6 +283,7 @@ describe('trace panel', () => {
       />
     )
 
+    await openRawTrace()
     await waitFor(() => expect(screen.getByText('tool.output')).toBeTruthy())
     expect(view.container.textContent).toContain('[URL]')
     expect(view.container.textContent).toContain('[REDACTED]')
@@ -298,6 +309,7 @@ describe('trace panel', () => {
       />
     )
 
+    await openRawTrace()
     await waitFor(() => expect(screen.getByText('tool.output')).toBeTruthy())
     expect(view.container.textContent).toContain('[REDACTED]')
     expect(view.container.textContent).not.toContain('private prompt')
@@ -371,6 +383,7 @@ describe('trace panel', () => {
       />
     )
 
+    await openRawTrace()
     expect(await screen.findByText('tool.output')).toBeTruthy()
 
     taskIds = ['task-2']
@@ -583,8 +596,57 @@ describe('trace transcript', () => {
       />
     )
 
+    await openRawTrace()
     expect(await screen.findByRole('region', { name: 'Транскрипт беседы' })).toBeTruthy()
     expect(screen.getByText((text) => text.includes('проверь репозиторий'))).toBeTruthy()
     expect(screen.getByText((text) => text.includes('{"path":"."}'))).toBeTruthy()
+  })
+
+  it('shows context analytics, expands category details and keeps export inside the panel', async () => {
+    render(
+      <TracePanel
+        chatId="chat-1"
+        state={null}
+        workspace={null}
+        onClose={() => {}}
+        events={[conversationPage([
+          conversationEvent(1, 'usage_snapshot', {
+            model: 'gpt-5',
+            estimated_tokens: 244_000,
+            context_limit_tokens: 1_050_000,
+            iteration: 0,
+            context: {
+              hard_limit_tokens: 1_050_000,
+              categories: [
+                { key: 'files', tokens: 152_000, items: 12, sources: [{ source: 'read', tokens: 120_000, items: 8 }] },
+                { key: 'terminal', tokens: 78_000, items: 5, sources: [{ source: 'shell', tokens: 78_000, items: 5 }] },
+                { key: 'reasoning', tokens: 4_200, items: 10, sources: [{ source: 'assistant', tokens: 4_200, items: 10 }] },
+                { key: 'messages', tokens: 122, items: 122, sources: [{ source: 'user', tokens: 122, items: 122 }] },
+                { key: 'instructions_tools', tokens: 9_700, items: 6, sources: [{ source: 'tool_schemas', tokens: 9_700, items: 6 }] }
+              ],
+              compression: [{ summary_id: 'summary-1', source_count: 3, compression_ratio_permille: 250, fallback: false }],
+              loadout: { schema_tokens: 9_700, tool_ids: ['read', 'shell'] }
+            }
+          }),
+          conversationEvent(2, 'model_trace', {
+            phase: 'response', iteration: 0, model: 'gpt-5',
+            input_tokens: 244_000, output_tokens: 500, cache_tokens: 223_000
+          })
+        ])]}
+      />
+    )
+
+    expect(await screen.findByText('Файлы')).toBeTruthy()
+    expect(screen.getByText('Терминал')).toBeTruthy()
+    expect(screen.getByText('23%')).toBeTruthy()
+    expect(screen.getByText('Кеш').parentElement?.textContent).toContain('91.39%')
+    expect(screen.getByRole('heading', { name: 'Динамика контекста' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Сохранить .md' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Сохранить .jsonl' })).toBeTruthy()
+    expect(screen.queryByText('tool.output')).toBeNull()
+
+    await userEvent.click(screen.getByRole('button', { name: /Файлы/ }))
+    expect(await screen.findByText('read')).toBeTruthy()
+    expect(screen.getByText('120k')).toBeTruthy()
   })
 })

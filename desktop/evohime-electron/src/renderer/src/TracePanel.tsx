@@ -1,12 +1,22 @@
 import { UiIcon } from './UiIcon'
-import { translate } from './i18n'
-import { useEffect, useRef, useState } from 'react'
+import { formatNumber, translate, useAppLocale } from './i18n'
+import { useEffect, useMemo, useRef, useState } from 'react'
 
 import type { ChatRecord, ConversationEventLogPage, ConversationEventProjection, CoreEvent, ShellDiagnostic, ShellState } from '@shared/api'
 import type { UpdateStatus } from '@shared/update'
 
 import { useShellApi } from './shell-api'
 import { filterEventsForChat } from './trace-filter'
+import {
+  CONTEXT_CATEGORY_ORDER,
+  buildContextAnalytics,
+  categoryLabelKey,
+  formatCachePercent,
+  formatCompactTokens,
+  type ContextAnalytics,
+  type ContextCategory,
+  type ContextSnapshot
+} from './context-analytics'
 
 export { filterEventsForChat } from './trace-filter'
 
@@ -38,8 +48,11 @@ interface Props {
 
 export function TracePanel({ chatId, chatRevision = 0, events, shellDiagnostics = [], state, update = null, workspace, onClose }: Props): React.JSX.Element {
   const api = useShellApi()
+  const locale = useAppLocale()
   const [chat, setChat] = useState<ChatRecord | null>(null)
   const [saveStatus, setSaveStatus] = useState<string | null>(null)
+  const [rawOpen, setRawOpen] = useState(false)
+  const [expandedCategory, setExpandedCategory] = useState<string | null>(null)
   const [conversationEvents, setConversationEvents] = useState<readonly ConversationEventProjection[]>([])
   const requestedHistory = useRef<Set<number>>(new Set())
   const traceEvents = filterEventsForChat(events, chat)
@@ -109,6 +122,17 @@ export function TracePanel({ chatId, chatRevision = 0, events, shellDiagnostics 
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [onClose])
 
+  const analytics = useMemo(
+    () =>
+      buildContextAnalytics({
+        events,
+        conversationEvents,
+        taskIds: chatId === null ? null : (chat?.taskIds ?? [])
+      }),
+    [events, conversationEvents, chatId, chat?.taskIds]
+  )
+  const snapshot = analytics.latest
+
   const save = async () => {
     if (!api) return
     setSaveStatus('Сохраняю…')
@@ -130,51 +154,387 @@ export function TracePanel({ chatId, chatRevision = 0, events, shellDiagnostics 
   }
 
   return (
-    <aside className="trace-panel" aria-label={translate("Трейс текущего чата")} aria-live="polite">
-        <header className="trace-panel__header">
+    <aside className="trace-panel context-panel" aria-label={translate("Контекст текущего чата")} aria-live="polite">
+      <header className="trace-panel__header context-panel__header">
+        <div className="context-panel__heading">
+          <span className="context-panel__heading-icon" aria-hidden="true"><UiIcon name="pie-chart" size={18} /></span>
           <div>
-            <h2>{translate("Трейс")}</h2>
-            <p>{translate(traceEvents.length)} {translate("событий текущего чата · новые сверху")}</p>
+            <h2>{translate("Контекст")}</h2>
+            <p>
+              {snapshot
+                ? `${snapshot.model ?? translate('модель')} · ${translate(snapshot.source === 'actual' ? 'факт' : 'оценка')}`
+                : translate("Ожидание обращения к модели.")}
+            </p>
           </div>
-          <div className="trace-panel__actions">
-            <button type="button" onClick={() => void save()}>{translate("Сохранить .md")}</button>
-            <button type="button" onClick={() => void saveJsonl()}>{translate("Сохранить .jsonl")}</button>
-            <button type="button" className="trace-panel__close" aria-label={translate("Закрыть трейс")} onClick={onClose}><UiIcon name="x" size={18} /></button>
-          </div>
-        </header>
-        <dl className="trace-panel__summary">
-          <div><dt>{translate("Подключение")}</dt><dd>{translate(state?.connection ?? translate("неизвестно"))}</dd></div>
-          <div><dt>{translate("Core модуль")}</dt><dd>{translate(update?.installedModules?.core ?? '—')}</dd></div>
-          <div><dt>Core runtime</dt><dd>{translate(state?.coreVersion ?? '—')}</dd></div>
-          <div><dt>{translate("Протокол")}</dt><dd>{translate(state?.protocol ? `v${state.protocol.major}.${state.protocol.minor}` : '—')}</dd></div>
-          <div><dt>{translate("Последний sequence")}</dt><dd>{translate(state?.lastSequence ?? 0)}</dd></div>
-          <div><dt>Workspace</dt><dd title={workspace ?? undefined}>{workspace ?? translate("не выбран")}</dd></div>
-        </dl>
-        <div className="trace-panel__content">
-          {saveStatus ? <p className="trace-panel__reason" role="status">{translate(saveStatus)}</p> : null}
-          {state?.reason ? <p className="trace-panel__reason">{translate("Причина:")}{translate(safeTraceReason(state.reason))}</p> : null}
-          <OllamaFallbackNotice events={traceEvents} shellDiagnostics={shellDiagnostics} />
-          <ShellDiagnosticsView diagnostics={shellDiagnostics} />
-          {chatId !== null && conversationEvents.length > 0 ? (
-            <section className="trace-panel__transcript" aria-label={translate('Транскрипт беседы')}>
-              <h3>{translate('Транскрипт беседы')}</h3>
-              <pre>{formatConversationTranscript(conversationEvents).join('\n')}</pre>
-            </section>
-          ) : null}
-          {chatId === null ? (
-            <p className="trace-panel__empty">{translate("Выбери чат, чтобы открыть его трейс.")}</p>
-          ) : traceEvents.length === 0 ? (
-            <p className="trace-panel__empty">{translate("События появятся после запуска задачи в этом чате.")}</p>
-          ) : (
-            <ol className="trace-panel__events">
-              {translate(traceEvents.map((event) => (
-                <TraceEventItem key={`${event.sequenceId}-${event.eventType}`} event={event} />
-              )))}
-            </ol>
-          )}
         </div>
+        <div className="trace-panel__actions">
+          <button
+            type="button"
+            className="context-panel__icon-button"
+            aria-label={translate("Экспорт трейса")}
+            title={translate("Экспорт трейса")}
+            onClick={() => void save()}
+          >
+            <UiIcon name="download" size={16} />
+          </button>
+          <button type="button" className="trace-panel__close" aria-label={translate("Закрыть контекст")} onClick={onClose}><UiIcon name="x" size={18} /></button>
+        </div>
+      </header>
+      <div className="trace-panel__content">
+        {saveStatus ? <p className="trace-panel__reason" role="status">{translate(saveStatus)}</p> : null}
+        {state?.reason ? <p className="trace-panel__reason">{translate("Причина:")}{translate(safeTraceReason(state.reason))}</p> : null}
+        <ContextAnalyticsView
+          analytics={analytics}
+          snapshot={snapshot}
+          locale={locale}
+          expandedCategory={expandedCategory}
+          onToggleCategory={(key) => setExpandedCategory((current) => current === key ? null : key)}
+        />
+        {rawOpen ? (
+          <section className="context-raw" aria-label={translate('Raw-трейс')}>
+            <div className="context-raw__header">
+              <h3>{translate('Raw-трейс')}</h3>
+              <p>{translate(traceEvents.length)} {translate("событий текущего чата · новые сверху")}</p>
+            </div>
+            <dl className="trace-panel__summary">
+              <div><dt>{translate("Подключение")}</dt><dd>{translate(state?.connection ?? translate("неизвестно"))}</dd></div>
+              <div><dt>{translate("Core модуль")}</dt><dd>{translate(update?.installedModules?.core ?? '—')}</dd></div>
+              <div><dt>Core runtime</dt><dd>{translate(state?.coreVersion ?? '—')}</dd></div>
+              <div><dt>{translate("Протокол")}</dt><dd>{translate(state?.protocol ? `v${state.protocol.major}.${state.protocol.minor}` : '—')}</dd></div>
+              <div><dt>{translate("Последний sequence")}</dt><dd>{translate(state?.lastSequence ?? 0)}</dd></div>
+              <div><dt>Workspace</dt><dd title={workspace ?? undefined}>{workspace ?? translate("не выбран")}</dd></div>
+            </dl>
+            <OllamaFallbackNotice events={traceEvents} shellDiagnostics={shellDiagnostics} />
+            <ShellDiagnosticsView diagnostics={shellDiagnostics} />
+            {chatId !== null && conversationEvents.length > 0 ? (
+              <section className="trace-panel__transcript" aria-label={translate('Транскрипт беседы')}>
+                <h3>{translate('Транскрипт беседы')}</h3>
+                <pre>{formatConversationTranscript(conversationEvents).join('\n')}</pre>
+              </section>
+            ) : null}
+            {chatId === null ? (
+              <p className="trace-panel__empty">{translate("Выбери чат, чтобы открыть его трейс.")}</p>
+            ) : traceEvents.length === 0 ? (
+              <p className="trace-panel__empty">{translate("События появятся после запуска задачи в этом чате.")}</p>
+            ) : (
+              <ol className="trace-panel__events">
+                {translate(traceEvents.map((event) => (
+                  <TraceEventItem key={`${event.sequenceId}-${event.eventType}`} event={event} />
+                )))}
+              </ol>
+            )}
+          </section>
+        ) : null}
+      </div>
+      <footer className="context-panel__footer">
+        <button
+          type="button"
+          className="context-panel__raw-toggle"
+          aria-expanded={rawOpen}
+          onClick={() => setRawOpen((value) => !value)}
+        >
+          <UiIcon name={rawOpen ? 'chevron-down' : 'chevron-right'} size={14} />
+          <UiIcon name="code" size={14} />
+          <span>{translate('Raw-трейс')}</span>
+        </button>
+        <div className="context-panel__export">
+          <button type="button" className="context-panel__export-button" onClick={() => void save()} title={translate("Сохранить .md")}>
+            <UiIcon name="download" size={14} />
+            <span>{translate("Сохранить .md")}</span>
+          </button>
+          <button type="button" className="context-panel__export-button" onClick={() => void saveJsonl()} title={translate("Сохранить .jsonl")}>
+            <UiIcon name="download" size={14} />
+            <span>{translate("Сохранить .jsonl")}</span>
+          </button>
+        </div>
+      </footer>
     </aside>
   )
+}
+
+function ContextAnalyticsView({
+  analytics,
+  snapshot,
+  locale,
+  expandedCategory,
+  onToggleCategory
+}: {
+  readonly analytics: ContextAnalytics
+  readonly snapshot: ContextSnapshot | null
+  readonly locale: 'ru' | 'en'
+  readonly expandedCategory: string | null
+  readonly onToggleCategory: (key: string) => void
+}): React.JSX.Element {
+  const categories = snapshot?.categories ?? []
+  const topCategories = categories.slice(0, 2)
+  const remainingCategories = categories.slice(2)
+  const categoryTotal = categories.reduce((sum, category) => sum + category.tokens, 0)
+  const percent = snapshot?.percent ?? null
+  const used = snapshot?.usedTokens ?? null
+  const limit = snapshot?.limitTokens ?? null
+  const compression = snapshot?.compression ?? []
+  const ladderLevels = snapshot?.ladderLevels ?? []
+  const history = analytics.history
+  const maxHistory = history.reduce((max, sample) => Math.max(max, sample.tokens), 0)
+  const compressionSourceCount = compression.reduce((sum, entry) => sum + entry.sourceCount, 0)
+  const expandedTop = topCategories.find((category) => category.key === expandedCategory) ?? null
+
+  return (
+    <>
+      <section className="context-overview" aria-label={translate('Заполнение контекстного окна')}>
+        <div className="context-overview__top">
+          <div className="context-overview__usage">
+            <strong>{percent !== null ? `${percent}%` : '—'}</strong>
+            <span>
+              {used !== null && limit !== null
+                ? `${formatCompactTokens(used, locale)} / ${formatCompactTokens(limit, locale)}`
+                : translate("Ожидание обращения к модели.")}
+            </span>
+          </div>
+          <div
+            className={`context-overview__cache${snapshot?.cachePercent != null ? ' context-overview__cache--known' : ''}`}
+            title={translate('Доля входных токенов, прочитанных из кеша провайдера')}
+          >
+            <span>{translate('Кеш')}</span>
+            <strong>{snapshot?.cachePercent != null ? formatCachePercent(snapshot.cachePercent) : '—'}</strong>
+          </div>
+        </div>
+        <div
+          className="context-progress"
+          role="progressbar"
+          aria-label={translate('Заполнение контекстного окна')}
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={percent ?? 0}
+        >
+          {percent !== null && categoryTotal > 0 ? (
+            <span className="context-progress__fill context-progress__fill--segmented" style={{ width: `${percent}%` }}>
+              {categories.map((category) => (
+                <span
+                  key={category.key}
+                  className={`context-progress__segment ${categoryClass(category.key)}`}
+                  style={{ width: `${(category.tokens / categoryTotal) * 100}%` }}
+                />
+              ))}
+            </span>
+          ) : (
+            <span className="context-progress__fill" style={{ width: `${percent ?? 0}%` }} />
+          )}
+        </div>
+        <div className="context-overview__meta">
+          {snapshot ? <span>{translate(snapshot.source === 'actual' ? 'факт' : 'оценка')}</span> : null}
+          {analytics.agents.length > 0 ? (
+            <span>{analytics.agents.length} {translate('агентов Улья')}</span>
+          ) : null}
+          {snapshot?.toolCount != null ? (
+            <span>{snapshot.toolCount} {translate('инструментов')}</span>
+          ) : null}
+        </div>
+        {compression.length > 0 || ladderLevels.length > 0 ? (
+          <details className="context-compression">
+            <summary>
+              <UiIcon name="box" size={14} />
+              <span>
+                {translate('Сжатие контекста')}
+                {compression.length > 0
+                  ? `: ${compression.length} ${translate('сводок')} · ${compressionSourceCount} ${translate('источников')}`
+                  : `: ${ladderLevels.join(' · ')}`}
+              </span>
+            </summary>
+            {compression.length > 0 ? (
+              <ul className="context-compression__list">
+                {compression.map((entry, index) => (
+                  <li key={`${entry.summaryId}-${index}`}>
+                    <span>{entry.sourceCount} {translate('источников')}</span>
+                    <span>{translate('сжатие')} {Math.round(entry.ratioPermille / 10)}%</span>
+                    {entry.fallback ? <span>{translate('запасной вариант')}</span> : null}
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+          </details>
+        ) : null}
+      </section>
+
+      {categories.length === 0 ? (
+        <p className="context-empty">{translate('Детализация появится после первого обращения к модели.')}</p>
+      ) : (
+        <>
+          <div className="context-cards">
+            {topCategories.map((category) => {
+              const share = categoryTotal > 0 ? (category.tokens / categoryTotal) * 100 : 0
+              const expanded = expandedCategory === category.key
+              return (
+                <button
+                  key={category.key}
+                  type="button"
+                  className={`context-card ${categoryClass(category.key)}${expanded ? ' context-card--expanded' : ''}`}
+                  aria-expanded={expanded}
+                  title={translate('Детализация категории')}
+                  onClick={() => onToggleCategory(category.key)}
+                >
+                  <span className="context-card__label">
+                    <span className="context-category-dot" aria-hidden="true" />
+                    {translate(categoryLabelKey(category.key))}
+                  </span>
+                  <span className="context-card__value">
+                    {formatShare(share)}
+                    <small>{formatCompactTokens(category.tokens, locale)}</small>
+                  </span>
+                </button>
+              )
+            })}
+          </div>
+          {expandedTop ? (
+            <CategoryDetails category={expandedTop} compression={compression} locale={locale} />
+          ) : null}
+          {remainingCategories.length > 0 ? (
+            <section className="context-categories" aria-label={translate('Категории контекста')}>
+              <h3>{translate('Категории контекста')}</h3>
+              <ul className="context-category-list">
+                {remainingCategories.map((category) => {
+                  const expanded = expandedCategory === category.key
+                  return (
+                    <li key={category.key}>
+                      <button
+                        type="button"
+                        className={`context-category-row ${categoryClass(category.key)}`}
+                        aria-expanded={expanded}
+                        onClick={() => onToggleCategory(category.key)}
+                      >
+                        <span className="context-card__label">
+                          <span className="context-category-dot" aria-hidden="true" />
+                          {translate(categoryLabelKey(category.key))}
+                        </span>
+                        <span className="context-category-row__value">{formatNumber(category.tokens)}</span>
+                        <UiIcon name={expanded ? 'chevron-down' : 'chevron-right'} size={14} />
+                      </button>
+                      {expanded ? (
+                        <CategoryDetails category={category} compression={compression} locale={locale} />
+                      ) : null}
+                    </li>
+                  )
+                })}
+              </ul>
+            </section>
+          ) : null}
+        </>
+      )}
+
+      <section className="context-dynamics" aria-label={translate('Динамика контекста')}>
+        <h3>{translate('Динамика контекста')}</h3>
+        {history.length === 0 ? (
+          <p className="context-empty">{translate('Ожидание обращения к модели.')}</p>
+        ) : (
+          <div
+            className="context-dynamics__chart"
+            role="img"
+            aria-label={`${translate('Динамика контекста')}: ${history.length}`}
+          >
+            {history.map((sample) => {
+              const height = maxHistory > 0 ? Math.max(6, Math.round((sample.tokens / maxHistory) * 100)) : 6
+              const cachedRatio =
+                sample.cachedTokens !== null && sample.tokens > 0
+                  ? Math.min(1, Math.max(0, sample.cachedTokens / sample.tokens))
+                  : 0
+              return (
+                <span
+                  key={sample.key}
+                  className="context-dynamics__bar"
+                  style={{ height: `${height}%` }}
+                  title={`${formatCompactTokens(sample.tokens, locale)}${sample.cachedTokens !== null ? ` · ${translate('Кеш')} ${formatCachePercent(Math.min(100, cachedRatio * 100))}` : ''}${sample.model ? ` · ${sample.model}` : ''}`}
+                >
+                  {cachedRatio > 0 ? (
+                    <span
+                      className="context-dynamics__bar-cached"
+                      style={{ height: `${cachedRatio * 100}%` }}
+                    />
+                  ) : null}
+                </span>
+              )
+            })}
+          </div>
+        )}
+      </section>
+
+      {analytics.agents.length > 0 ? (
+        <section className="context-agents" aria-label={translate('Агенты Улья')}>
+          <h3>{translate('Агенты Улья')}</h3>
+          <ul className="context-agents__list">
+            {analytics.agents.map((agent) => (
+              <li key={agent.taskId} className="context-agents__row">
+                <div className="context-agents__main">
+                  <strong>{agent.displayName ?? agent.role}</strong>
+                  <small>{agent.state ?? translate('неизвестно')}</small>
+                </div>
+                <div className="context-agents__metrics">
+                  <span>{agent.latest?.percent != null ? `${agent.latest.percent}%` : '—'}</span>
+                  {agent.latest?.usedTokens != null && agent.latest.limitTokens != null ? (
+                    <span>
+                      {formatCompactTokens(agent.latest.usedTokens, locale)} / {formatCompactTokens(agent.latest.limitTokens, locale)}
+                    </span>
+                  ) : null}
+                  <span>
+                    {translate('Кеш')} {agent.cachePercent != null ? formatCachePercent(agent.cachePercent) : '—'}
+                  </span>
+                </div>
+              </li>
+            ))}
+          </ul>
+        </section>
+      ) : null}
+    </>
+  )
+}
+
+function CategoryDetails({
+  category,
+  compression,
+  locale
+}: {
+  readonly category: ContextCategory
+  readonly compression: ContextSnapshot['compression']
+  readonly locale: 'ru' | 'en'
+}): React.JSX.Element {
+  return (
+    <div className="context-category-detail">
+      <div className="context-category-detail__summary">
+        {formatNumber(category.items)} {translate('элементов')} · {formatCompactTokens(category.tokens, locale)} {translate('токенов')} · {translate('оценка')}
+      </div>
+      {category.sources.length > 0 ? (
+        <ul className="context-category-detail__sources">
+          {category.sources.map((source) => (
+            <li key={source.source}>
+              <span>{source.source}</span>
+              <span>{formatNumber(source.items)}</span>
+              <strong>{formatCompactTokens(source.tokens, locale)}</strong>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      {category.key === 'compression' && compression.length > 0 ? (
+        <ul className="context-category-detail__sources">
+          {compression.map((entry, index) => (
+            <li key={`${entry.summaryId}-${index}`}>
+              <span>{entry.summaryId}</span>
+              <span>{entry.sourceCount} {translate('источников')}</span>
+              <strong>{Math.round(entry.ratioPermille / 10)}%</strong>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </div>
+  )
+}
+
+function categoryClass(key: string): string {
+  const safe = CONTEXT_CATEGORY_ORDER.includes(key) ? key : 'other_tools'
+  return `context-cat--${safe}`
+}
+
+function formatShare(value: number): string {
+  if (value > 0 && value < 1) return '<1%'
+  return `${Math.round(value)}%`
 }
 
 /** Export the existing Core projections with a versioned header and redaction. */

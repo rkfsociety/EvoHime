@@ -151,6 +151,40 @@ const providers = {
     }
     return providerSummary
   },
+  saveLiteRouterKey: (name: string, apiKey: string, keyId?: string) => {
+    if (apiKey.length === 0 && keyId === undefined) return null
+    const existing = providerSummary.liteRouterKeys ?? []
+    const id = keyId ?? `key-${existing.length + 1}`
+    const keys = existing.some((key) => key.id === id)
+      ? existing.map((key) => key.id === id ? { ...key, name: name.trim() || key.name } : key)
+      : [...existing, { id, name: name.trim(), selected: true }]
+    providerSummary = {
+      ...providerSummary,
+      configured: true,
+      liteRouterKeys: keys.map((key) => ({ ...key, selected: key.id === id }))
+    }
+    return providerSummary
+  },
+  selectLiteRouterKey: (keyId: string) => {
+    const existing = providerSummary.liteRouterKeys ?? []
+    if (!existing.some((key) => key.id === keyId)) return null
+    providerSummary = {
+      ...providerSummary,
+      liteRouterKeys: existing.map((key) => ({ ...key, selected: key.id === keyId }))
+    }
+    return providerSummary
+  },
+  removeLiteRouterKey: (keyId: string) => {
+    const existing = providerSummary.liteRouterKeys ?? []
+    if (!existing.some((key) => key.id === keyId)) return null
+    const keys = existing.filter((key) => key.id !== keyId).map((key, index) => ({ ...key, selected: index === 0 }))
+    providerSummary = {
+      ...providerSummary,
+      configured: keys.length > 0 || providerSummary.configured,
+      liteRouterKeys: keys
+    }
+    return providerSummary
+  },
   clearKey: () => {
     providerSummary = { ...providerSummary, configured: false }
     return providerSummary
@@ -738,6 +772,27 @@ describe('renderer command surface', () => {
         tier: 'paid',
         configured: true
       })
+    })
+  })
+
+  it('saves, selects and removes named LiteRouter keys with live provider updates', async () => {
+    const added = (await invoke('provider.saveLiteRouterKey', {
+      name: 'Работа',
+      apiKey: 'sk-named-work'
+    })) as { ok: true; value: { summary: ProviderSummary; appliedLive?: boolean } }
+    expect(added.ok).toBe(true)
+    expect(added.value.appliedLive).toBe(true)
+    expect(added.value.summary.liteRouterKeys?.some((key) => key.name === 'Работа')).toBe(true)
+    expect(JSON.stringify(sent)).not.toContain('sk-named-work')
+    const keyId = added.value.summary.liteRouterKeys?.find((key) => key.name === 'Работа')?.id
+    expect(keyId).toBeDefined()
+    const selected = await invoke('provider.selectLiteRouterKey', { keyId })
+    expect(selected).toMatchObject({ ok: true })
+    const removed = await invoke('provider.removeLiteRouterKey', { keyId })
+    expect(removed).toMatchObject({ ok: true })
+    expect(invoke('provider.saveLiteRouterKey', { name: '', apiKey: 'sk-bad' })).toMatchObject({
+      ok: false,
+      code: 'invalid-payload'
     })
   })
 

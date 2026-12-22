@@ -10,8 +10,8 @@
         "en": "LiteRouter account"
       },
       "summary": {
-        "ru": "Добавлены баланс, статистика и учёт окон бесплатных запросов. Официальные данные и проверки CI подтверждены.",
-        "en": "Balance, usage and free-request window handling were added. Official data and CI checks were verified."
+        "ru": "Добавлены баланс, статистика за 7 и 30 дней, именованные ключи, автоматический учёт квот Ульем и ожидание восстановления лимитов.",
+        "en": "Balance, 7- and 30-day usage, named keys, automatic Hive quota accounting and waiting for limit recovery were added."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/providers/literouter-account-audit.md"
     },

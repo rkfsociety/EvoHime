@@ -177,10 +177,22 @@ export function buildTranscript(events: readonly CoreEvent[]): Transcript {
         finishActivities(entries)
         const text = clamp(text_(payload, 'final_message'))
         const terminalStatus = terminalStatus_(payload)
+        if (text.length === 0) {
+          if (terminalStatus !== 'success') {
+            const resultIndex = findLastIndex(entries, (entry) => entry.kind === 'result')
+            if (resultIndex >= 0) {
+              const result = entries[resultIndex] as Extract<TranscriptEntry, { kind: 'result' }>
+              entries[resultIndex] = { ...result, failed: true, terminalStatus }
+            } else {
+              entries.push({ kind: 'result', id, text: '', failed: true, terminalStatus })
+            }
+          }
+          break
+        }
         // Core emits the final answer as a streamed delta and repeats the same
         // text in TaskCompleted. Rendering both showed every answer twice.
-        const alreadyStreamed = text.length > 0 && streamedAnswerMatches(entries, text)
-        if (text.length > 0 && (!alreadyStreamed || terminalStatus !== 'success')) {
+        const alreadyStreamed = streamedAnswerMatches(entries, text)
+        if (!alreadyStreamed || terminalStatus !== 'success') {
           entries.push({
             kind: 'result',
             id,
@@ -244,7 +256,7 @@ function streamedAnswerMatches(entries: readonly TranscriptEntry[], text: string
 }
 
 function terminalStatus_(payload: Record<string, unknown>): 'success' | 'partial' | 'budget_exhausted' {
-  const status = payload['terminal_status']
+  const status = payload['terminal_status'] ?? payload['status']
   if (status === 'partial' || status === 'budget_exhausted') return status
   return 'success'
 }

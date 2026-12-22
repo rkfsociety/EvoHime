@@ -34,7 +34,8 @@ import {
 export const MAX_KEY_CHARS = 512
 export const MAX_MODEL_CHARS = 128
 export const MAX_URL_CHARS = 512
-const STORE_VERSION = 9
+export const MAX_KEY_NAME_CHARS = 80
+const STORE_VERSION = 10
 const MAX_STORED_SECRET_CHARS = 8_192
 const MAX_REVOKED_CREDENTIAL_BINDINGS = 128
 
@@ -79,10 +80,19 @@ interface StoredProfile {
   readonly removedModelLimitCards: readonly string[]
 }
 
+interface StoredLiteRouterKey {
+  readonly id: string
+  readonly name: string
+  readonly secret: string
+  readonly credentialBinding: string
+}
+
 interface StoredDocument {
   readonly provider: ProviderKind
   readonly profiles: Readonly<Partial<Record<ProviderKind, StoredProfile>>>
   readonly compatibleProfiles: Readonly<Partial<Record<ProviderProfileId, StoredProfile>>>
+  readonly liteRouterKeys: readonly StoredLiteRouterKey[]
+  readonly selectedLiteRouterKeyId: string
   readonly codexModel: string
   readonly hiveApiKeys: Readonly<Partial<Record<string, string>>>
   readonly hiveFallbackApiKeys: Readonly<Partial<Record<string, string>>>
@@ -95,6 +105,8 @@ const EMPTY: StoredDocument = {
   provider: 'literouter',
   profiles: {},
   compatibleProfiles: {},
+  liteRouterKeys: [],
+  selectedLiteRouterKeyId: '',
   codexModel: '',
   hiveApiKeys: {},
   hiveFallbackApiKeys: {},
@@ -167,6 +179,20 @@ export function normalizeApiKey(value: unknown): string | null {
     return null
   }
   return trimmed
+}
+
+/** Validates a user-visible name for one stored LiteRouter credential. */
+export function normalizeLiteRouterKeyName(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  if (trimmed.length > MAX_KEY_NAME_CHARS || /[\u0000-\u001f\u007f]/.test(trimmed)) return null
+  return trimmed
+}
+
+function normalizeLiteRouterKeyId(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  return /^[a-z0-9-]{1,64}$/.test(trimmed) ? trimmed : null
 }
 
 /** Validates one bounded pacing interval in milliseconds. */
@@ -396,6 +422,15 @@ export class ProviderStore {
       requestPacing: active.requestPacing,
       modelRateLimits: active.modelRateLimits,
       ...(active.removedModelLimitCards.length > 0 ? { removedModelLimitCards: active.removedModelLimitCards } : {}),
+      ...(document.liteRouterKeys.length > 0
+        ? {
+            liteRouterKeys: document.liteRouterKeys.map((key) => ({
+              id: key.id,
+              name: key.name,
+              selected: key.id === document.selectedLiteRouterKeyId
+            }))
+          }
+        : {}),
       profiles: Object.fromEntries(PROVIDER_KINDS.map((kind) => (
         [kind, profileSummary(kind, profileFor(document, kind))] as const
       ))) as Readonly<Record<ProviderKind, ProviderProfileSummary>>,
@@ -515,6 +550,8 @@ export class ProviderStore {
             }
           }
         : current.compatibleProfiles,
+      liteRouterKeys: current.liteRouterKeys,
+      selectedLiteRouterKeyId: current.selectedLiteRouterKeyId,
       codexModel: current.codexModel,
       hiveApiKeys: current.hiveApiKeys,
       hiveFallbackApiKeys: current.hiveFallbackApiKeys,
@@ -526,6 +563,106 @@ export class ProviderStore {
         : update.allowPaidFallback === true,
       revokedCredentialBindings
     }
+    let document = next
+    if (update.provider === 'literouter') {
+      let keys = current.liteRouterKeys
+      let selectedId = current.selectedLiteRouterKeyId
+      if (requestedKey.length > 0) {
+        const selected = keys.find((key) => key.id === selectedId)
+        if (selected) {
+          keys = keys.map((key) => key.id === selected.id
+            ? { ...key, secret, credentialBinding }
+            : key)
+        } else {
+          const id = keys.length === 0 ? 'default' : randomUUID()
+          keys = [...keys, { id, name: '', secret, credentialBinding }]
+          selectedId = id
+        }
+      }
+      if (selectedId === '' && keys.length > 0) selectedId = keys[0]!.id
+      document = syncLiteRouterSelection(next, keys, selectedId)
+    }
+    this.write(document)
+    return this.summaryFor(document)
+  }
+
+  /** Adds or updates one named LiteRouter credential without touching other keys. */
+  saveLiteRouterKey(name: string, apiKey: string, keyId?: string): ProviderSummary | null {
+    const current = this.readDocument()
+    const normalizedName = normalizeLiteRouterKeyName(name)
+    const normalizedKey = normalizeApiKey(apiKey)
+    if (normalizedName === null || normalizedKey === null) return null
+    const requestedId = keyId === undefined ? undefined : normalizeLiteRouterKeyId(keyId)
+    if (keyId !== undefined && requestedId === null) return null
+    if (requestedId === undefined) {
+      if (normalizedName.length === 0 || normalizedKey.length === 0) return null
+      if (!this.cipher.isAvailable()) return null
+      const id = randomUUID()
+      const secret = this.cipher.encrypt(normalizedKey).toString('base64')
+      const entry: StoredLiteRouterKey = {
+        id,
+        name: normalizedName,
+        secret,
+        credentialBinding: newCredentialBinding()
+      }
+      const next = syncLiteRouterSelection(current, [...current.liteRouterKeys, entry], id)
+      this.write(next)
+      return this.summaryFor(next)
+    }
+    const existing = current.liteRouterKeys.find((key) => key.id === requestedId)
+    if (!existing) return null
+    let secret = existing.secret
+    let credentialBinding = existing.credentialBinding
+    let revokedCredentialBindings = current.revokedCredentialBindings
+    if (normalizedKey.length > 0 && normalizedKey !== this.decryptSecret(existing.secret)) {
+      if (!this.cipher.isAvailable()) return null
+      secret = this.cipher.encrypt(normalizedKey).toString('base64')
+      credentialBinding = newCredentialBinding()
+      revokedCredentialBindings = appendRevokedBinding(revokedCredentialBindings, existing.credentialBinding)
+    }
+    const keys = current.liteRouterKeys.map((key) => key.id === requestedId
+      ? { ...key, name: normalizedName, secret, credentialBinding }
+      : key)
+    const selectedId = current.selectedLiteRouterKeyId || requestedId
+    const next = syncLiteRouterSelection(
+      { ...current, revokedCredentialBindings },
+      keys,
+      selectedId
+    )
+    this.write(next)
+    return this.summaryFor(next)
+  }
+
+  /** Selects one stored named LiteRouter credential for future requests. */
+  selectLiteRouterKey(keyId: string): ProviderSummary | null {
+    const current = this.readDocument()
+    const id = normalizeLiteRouterKeyId(keyId)
+    if (id === null || !current.liteRouterKeys.some((key) => key.id === id)) return null
+    const next = syncLiteRouterSelection(current, current.liteRouterKeys, id)
+    this.write(next)
+    return this.summaryFor(next)
+  }
+
+  /** Deletes one stored named LiteRouter credential and revokes its binding. */
+  removeLiteRouterKey(keyId: string): ProviderSummary | null {
+    const current = this.readDocument()
+    const id = normalizeLiteRouterKeyId(keyId)
+    if (id === null) return null
+    const existing = current.liteRouterKeys.find((key) => key.id === id)
+    if (!existing) return null
+    const keys = current.liteRouterKeys.filter((key) => key.id !== id)
+    const selectedId = current.selectedLiteRouterKeyId === id
+      ? (keys[0]?.id ?? '')
+      : current.selectedLiteRouterKeyId
+    const revokedCredentialBindings = appendRevokedBinding(
+      current.revokedCredentialBindings,
+      existing.credentialBinding
+    )
+    const next = syncLiteRouterSelection(
+      { ...current, revokedCredentialBindings },
+      keys,
+      selectedId
+    )
     this.write(next)
     return this.summaryFor(next)
   }
@@ -576,6 +713,8 @@ export class ProviderStore {
       compatibleProfiles: selectedProfileId
         ? { ...current.compatibleProfiles, [selectedProfileId]: cleared }
         : current.compatibleProfiles,
+      liteRouterKeys: provider === 'literouter' ? [] : current.liteRouterKeys,
+      selectedLiteRouterKeyId: provider === 'literouter' ? '' : current.selectedLiteRouterKeyId,
       revokedCredentialBindings: active.credentialBinding
         ? appendRevokedBinding(current.revokedCredentialBindings, active.credentialBinding)
         : current.revokedCredentialBindings
@@ -799,6 +938,19 @@ export class ProviderStore {
       addProfileRoute(kind, kind, stored, apiKey)
     }
 
+    const liteRouterProfile = document.profiles.literouter ?? profileFor(document, 'literouter')
+    for (const key of document.liteRouterKeys) {
+      const selected = key.id === document.selectedLiteRouterKeyId
+      // The active provider has its own default route; other providers expose
+      // the selected key as the legacy `literouter` route.
+      if (selected && (document.provider === 'literouter' || key.secret === liteRouterProfile.secret)) continue
+      const apiKey = this.decryptSecret(key.secret)
+      if (!apiKey) continue
+      const routeKey = `literouter-key-${key.id}`
+      if (routes[routeKey]) continue
+      addProfileRoute(routeKey, 'literouter', liteRouterProfile, apiKey)
+    }
+
     for (const profileId of PROVIDER_PROFILE_IDS) {
       if (profileId === activeCompatibleProfileId) continue
       const stored = document.compatibleProfiles[profileId]
@@ -854,6 +1006,7 @@ export class ProviderStore {
     }
     const record = parsed as Record<string, unknown>
     const provider = isProviderKind(record['provider']) ? record['provider'] : EMPTY.provider
+    const previousVersion = typeof record['version'] === 'number' ? record['version'] : 0
     const profiles: Partial<Record<ProviderKind, StoredProfile>> = {}
     const compatibleProfiles: Partial<Record<ProviderProfileId, StoredProfile>> = {}
     let needsMigration = record['version'] !== STORE_VERSION
@@ -1026,13 +1179,75 @@ export class ProviderStore {
       if (!compatibleProfiles[legacyCompatible.profileId]) {
         compatibleProfiles[legacyCompatible.profileId] = legacyCompatible
         needsMigration = true
-      } else if (hasCurrentProfiles && record['version'] === STORE_VERSION) {
+      } else if (hasCurrentProfiles && previousVersion >= 9) {
         // Version 8 writes the active compatibility profile in both places for
         // legacy readers. Do not let this mirror overwrite newer profile data.
         const active = compatibleProfiles[legacyCompatible.profileId]
         if (active && !sameStoredProfile(active, legacyCompatible)) {
           profiles.openai_compatible = active
           needsMigration = true
+        }
+      }
+    }
+    const liteRouterKeys: StoredLiteRouterKey[] = []
+    if (record['liteRouterKeys'] !== undefined) {
+      if (!Array.isArray(record['liteRouterKeys'])) needsMigration = true
+      else {
+        const seen = new Set<string>()
+        for (const raw of record['liteRouterKeys']) {
+          if (!isRecord(raw)) {
+            needsMigration = true
+            continue
+          }
+          const id = normalizeLiteRouterKeyId(raw['id'])
+          const name = normalizeLiteRouterKeyName(raw['name'])
+          const secret = normalizeStoredSecret(raw['secret'])
+          if (id === null || name === null || secret.length === 0 || seen.has(id)) {
+            needsMigration = true
+            continue
+          }
+          const existingBinding = normalizeCredentialBinding(raw['credentialBinding'])
+          const credentialBinding = existingBinding ?? newCredentialBinding()
+          if (credentialBinding !== existingBinding) needsMigration = true
+          seen.add(id)
+          liteRouterKeys.push({ id, name, secret, credentialBinding })
+        }
+      }
+    } else {
+      needsMigration = true
+    }
+    let selectedLiteRouterKeyId = normalizeLiteRouterKeyId(record['selectedLiteRouterKeyId']) ?? ''
+    if (record['selectedLiteRouterKeyId'] === undefined) needsMigration = true
+    if (liteRouterKeys.length > 0 && !liteRouterKeys.some((key) => key.id === selectedLiteRouterKeyId)) {
+      selectedLiteRouterKeyId = liteRouterKeys[0]!.id
+      needsMigration = true
+    }
+    if (liteRouterKeys.length === 0 && selectedLiteRouterKeyId !== '') {
+      selectedLiteRouterKeyId = ''
+      needsMigration = true
+    }
+    const legacyLiteRouterProfile = profiles.literouter
+    if (liteRouterKeys.length === 0 && legacyLiteRouterProfile && legacyLiteRouterProfile.secret.length > 0) {
+      const credentialBinding = legacyLiteRouterProfile.credentialBinding || newCredentialBinding()
+      liteRouterKeys.push({
+        id: 'default',
+        name: '',
+        secret: legacyLiteRouterProfile.secret,
+        credentialBinding
+      })
+      selectedLiteRouterKeyId = 'default'
+      needsMigration = true
+    }
+    if (liteRouterKeys.length > 0) {
+      const selected = liteRouterKeys.find((key) => key.id === selectedLiteRouterKeyId) ?? liteRouterKeys[0]!
+      selectedLiteRouterKeyId = selected.id
+      const baseProfile = profiles.literouter ?? profileFor(EMPTY, 'literouter')
+      if (baseProfile.secret !== selected.secret || baseProfile.credentialBinding !== selected.credentialBinding) {
+        needsMigration = true
+        profiles.literouter = {
+          ...baseProfile,
+          secret: selected.secret,
+          credentialBinding: selected.credentialBinding
         }
       }
     }
@@ -1059,7 +1274,7 @@ export class ProviderStore {
       JSON.stringify(revokedCredentialBindings) !== JSON.stringify(record['revokedCredentialBindings'] ?? [])) {
       needsMigration = true
     }
-    const document = { provider, profiles, compatibleProfiles, codexModel, hiveApiKeys, hiveFallbackApiKeys, freeAccessRoutingMode, allowPaidFallback, revokedCredentialBindings }
+    const document = { provider, profiles, compatibleProfiles, liteRouterKeys, selectedLiteRouterKeyId, codexModel, hiveApiKeys, hiveFallbackApiKeys, freeAccessRoutingMode, allowPaidFallback, revokedCredentialBindings }
     if (needsMigration) this.write(document)
     return document
   }
@@ -1081,6 +1296,29 @@ export class ProviderStore {
       try { unlinkSync(temporary) } catch { /* no temporary file to clean */ }
       throw error
     }
+  }
+}
+
+function syncLiteRouterSelection(
+  document: StoredDocument,
+  keys: readonly StoredLiteRouterKey[],
+  selectedId: string
+): StoredDocument {
+  const selected = keys.find((key) => key.id === selectedId) ?? keys[0]
+  const currentProfile = document.profiles.literouter ?? profileFor(document, 'literouter')
+  const changed = currentProfile.secret !== (selected?.secret ?? '')
+    || currentProfile.credentialBinding !== (selected?.credentialBinding ?? '')
+  const profile: StoredProfile = {
+    ...currentProfile,
+    secret: selected?.secret ?? '',
+    credentialBinding: selected?.credentialBinding ?? '',
+    ...(changed || !selected ? { freeAccessProbePolicy: 'disabled' as const } : {})
+  }
+  return {
+    ...document,
+    liteRouterKeys: keys,
+    selectedLiteRouterKeyId: selected?.id ?? '',
+    profiles: { ...document.profiles, literouter: profile }
   }
 }
 

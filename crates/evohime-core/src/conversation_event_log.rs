@@ -731,12 +731,24 @@ fn usage_summary(value: &serde_json::Value) -> serde_json::Value {
         "output_tokens",
         "cache_tokens",
         "cost_micros",
+        "cached_input_tokens",
+        "billed_cost_nano_usd",
+        "iteration",
+        "max_iterations",
+        "tool_calls_allowed",
+        "terminal_reason",
         "source",
         "purpose",
     ] {
         if let Some(item) = value.get(key) {
             output.insert(key.into(), item.clone());
         }
+    }
+    if let Some(tools) = value.get("tools").and_then(serde_json::Value::as_array) {
+        output.insert("tools_count".into(), (tools.len() as u64).into());
+    }
+    if let Some(context) = value.get("context") {
+        output.insert("context".into(), context_projection_summary(context));
     }
     output
         .entry("source")
@@ -751,6 +763,48 @@ fn usage_summary(value: &serde_json::Value) -> serde_json::Value {
         .entry("output_tokens")
         .or_insert_with(|| serde_json::Value::Number(0.into()));
     serde_json::Value::Object(output)
+}
+
+/// Bounded, content-free context projection summary shared by runtime trace
+/// payloads and durable conversation usage snapshots.
+pub(crate) fn context_projection_summary(value: &serde_json::Value) -> serde_json::Value {
+    let Some(object) = value.as_object() else {
+        return serde_json::json!({});
+    };
+    let mut summary = serde_json::Map::new();
+    for key in [
+        "target_tokens",
+        "soft_limit_tokens",
+        "hard_limit_tokens",
+        "mandatory_tokens",
+        "selected_optional_tokens",
+        "reserves_tokens",
+        "categories",
+        "compression",
+        "ladder_levels_applied",
+        "truncated",
+        "fallback_estimator",
+    ] {
+        if let Some(item) = object.get(key) {
+            summary.insert(key.into(), item.clone());
+        }
+    }
+    if let Some(loadout) = object.get("loadout").and_then(serde_json::Value::as_object) {
+        let mut bounded = serde_json::Map::new();
+        for key in ["schema_tokens", "intent", "fallback"] {
+            if let Some(item) = loadout.get(key) {
+                bounded.insert(key.into(), item.clone());
+            }
+        }
+        if let Some(tools) = loadout
+            .get("tool_ids")
+            .and_then(serde_json::Value::as_array)
+        {
+            bounded.insert("tool_count".into(), (tools.len() as u64).into());
+        }
+        summary.insert("loadout".into(), serde_json::Value::Object(bounded));
+    }
+    serde_json::Value::Object(summary)
 }
 
 fn model_trace_summary(value: &serde_json::Value) -> serde_json::Value {
@@ -1121,6 +1175,28 @@ mod tests {
         assert_eq!(payload["source"], "main_model");
         assert_eq!(payload["input_tokens"], 42);
         assert_eq!(payload["output_tokens"], 0);
+    }
+
+    #[test]
+    fn usage_projection_keeps_cache_and_bounded_context_categories() {
+        let projected = project_core_event(
+            "model.usage",
+            br#"{"model":"gpt-5","input_tokens":100,"output_tokens":10,"cached_input_tokens":75,"billed_cost_nano_usd":123,"context":{"mandatory_tokens":10,"selected_optional_tokens":90,"reserves_tokens":5,"categories":[{"key":"files","tokens":80,"items":2,"sources":[{"source":"read","tokens":80,"items":2}]}],"compression":[{"summary_id":"s1","source_count":2,"compression_ratio_permille":250,"summarizer_version":"v1","fallback":false,"fallback_reason":null}],"loadout":{"schema_tokens":7,"intent":"read","tool_ids":["read"],"loadout_id":"l","rules_version":"1","matched_rule":null,"fallback":false}},"secret":"private"}"#,
+        )
+        .unwrap();
+        let payload: serde_json::Value =
+            serde_json::from_slice(&projected[0].renderer_payload).unwrap();
+        assert_eq!(payload["cached_input_tokens"], 75);
+        assert_eq!(payload["billed_cost_nano_usd"], 123);
+        assert_eq!(payload["context"]["categories"][0]["key"], "files");
+        assert_eq!(
+            payload["context"]["categories"][0]["sources"][0]["source"],
+            "read"
+        );
+        assert_eq!(payload["context"]["loadout"]["schema_tokens"], 7);
+        assert_eq!(payload["context"]["compression"][0]["source_count"], 2);
+        assert!(payload.get("secret").is_none());
+        assert!(!serde_json::to_string(&payload).unwrap().contains("private"));
     }
 
     #[test]

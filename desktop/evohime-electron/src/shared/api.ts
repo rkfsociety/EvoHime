@@ -862,6 +862,13 @@ export interface ProviderProfileSummary {
 }
 
 
+/** Secret-free identity of one saved named LiteRouter API key. */
+export interface LiteRouterKeySummary {
+  readonly id: string
+  readonly name: string
+  readonly selected: boolean
+}
+
 /**
  * Secret-free view of the stored provider settings. The key itself never
  * crosses into the renderer — only whether one is stored.
@@ -877,6 +884,8 @@ export interface ProviderSummary {
   readonly profiles: Readonly<Record<ProviderKind, ProviderProfileSummary>>
   /** Saved settings for each vendor sharing the OpenAI-compatible transport. */
   readonly compatibleProfiles?: Readonly<Partial<Record<ProviderProfileId, ProviderProfileSummary>>>
+  /** Saved named LiteRouter credentials, without their secret values. */
+  readonly liteRouterKeys?: readonly LiteRouterKeySummary[]
   readonly freeAccessRoutingMode?: FreeAccessRoutingMode
   readonly allowPaidFallback?: boolean
   /** Whether the isolated primary Hive API key is stored in provider.json. */
@@ -1707,6 +1716,9 @@ export const RENDERER_COMMANDS = [
   'provider.save',
   'provider.select',
   'provider.clearKey',
+  'provider.saveLiteRouterKey',
+  'provider.selectLiteRouterKey',
+  'provider.removeLiteRouterKey',
   'provider.verifyFreeAccess',
   'codex.getStatus',
   'codex.refresh',
@@ -2293,6 +2305,9 @@ export interface CommandPayloads {
   }
   'provider.select': { provider: ProviderKind; profileId?: ProviderProfileId }
   'provider.clearKey': { provider?: ProviderKind; profileId?: ProviderProfileId }
+  'provider.saveLiteRouterKey': { keyId?: string; name: string; apiKey: string }
+  'provider.selectLiteRouterKey': { keyId: string }
+  'provider.removeLiteRouterKey': { keyId: string }
   'provider.verifyFreeAccess': { modelId: string; confirmPossibleCost: true }
   'codex.getStatus': Record<string, never>
   'codex.refresh': Record<string, never>
@@ -2819,6 +2834,9 @@ export interface CommandResults {
   'provider.save': { summary: ProviderSummary; restarted: boolean; appliedLive?: boolean }
   'provider.select': { summary: ProviderSummary; restarted: boolean; appliedLive?: boolean }
   'provider.clearKey': { summary: ProviderSummary; restarted: boolean; appliedLive?: boolean }
+  'provider.saveLiteRouterKey': { summary: ProviderSummary; restarted: boolean; appliedLive?: boolean }
+  'provider.selectLiteRouterKey': { summary: ProviderSummary; restarted: boolean; appliedLive?: boolean }
+  'provider.removeLiteRouterKey': { summary: ProviderSummary; restarted: boolean; appliedLive?: boolean }
   'provider.verifyFreeAccess': { accepted: boolean }
   'codex.getStatus': CodexStatus
   'codex.refresh': CodexStatus

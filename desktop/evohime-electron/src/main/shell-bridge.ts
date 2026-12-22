@@ -50,6 +50,7 @@ import {
   isProviderProfileId,
   normalizeCloudflareAccountId,
   normalizeModel,
+  normalizeLiteRouterKeyName,
   normalizeRequestPacing,
   normalizeModelRateLimits,
   normalizeRemovedModelLimitCards,
@@ -2246,6 +2247,68 @@ function dispatch(
       if (profileId !== undefined && requestedProvider !== 'openai_compatible') return failure('invalid-payload', 'Профиль допустим только для OpenAI-compatible провайдера.')
       const summary = providers.clearKey(requestedProvider ?? undefined, profileId ?? undefined)
       log('info', 'shell.provider_key_cleared', {})
+      const envPayload = typeof providers.environment === 'function' ? providers.environment() : {}
+      const liveUpdate = client.send({
+        updateProviderConfig: {
+          schemaVersion: 1,
+          requestId: randomUUID(),
+          envJson: Buffer.from(JSON.stringify(envPayload), 'utf8')
+        }
+      })
+      return { ok: true, value: { summary, restarted: false, appliedLive: liveUpdate === 'queued' } }
+    }
+
+    case 'provider.saveLiteRouterKey': {
+      const value = asRecord(payload)
+      const keyIdValue = value['keyId']
+      const keyId = keyIdValue === undefined ? undefined : asBoundedString(keyIdValue)
+      const name = normalizeLiteRouterKeyName(value['name'])
+      const apiKey = normalizeApiKey(value['apiKey'])
+      if (name === null || apiKey === null || (keyIdValue !== undefined && (keyId === null || keyId.length > 64))) {
+        return failure('invalid-payload', 'Проверь название и ключ LiteRouter.')
+      }
+      const targetKeyId = keyId ?? undefined
+      if (targetKeyId === undefined && (name.length === 0 || apiKey.length === 0)) {
+        return failure('invalid-payload', 'Укажи название и API-ключ LiteRouter.')
+      }
+      const summary = providers.saveLiteRouterKey(name, apiKey, targetKeyId)
+      if (summary === null) {
+        log('error', 'shell.provider_literouter_key_save_failed', {})
+        return failure('protocol-error', 'Не удалось сохранить ключ LiteRouter.')
+      }
+      log('info', 'shell.provider_literouter_key_saved', { configured: summary.configured })
+      const envPayload = typeof providers.environment === 'function' ? providers.environment() : {}
+      const liveUpdate = client.send({
+        updateProviderConfig: {
+          schemaVersion: 1,
+          requestId: randomUUID(),
+          envJson: Buffer.from(JSON.stringify(envPayload), 'utf8')
+        }
+      })
+      return { ok: true, value: { summary, restarted: false, appliedLive: liveUpdate === 'queued' } }
+    }
+
+    case 'provider.selectLiteRouterKey': {
+      const keyId = asBoundedString(asRecord(payload)['keyId'])
+      if (keyId === null || keyId.length > 64) return failure('invalid-payload', 'Некорректный ключ LiteRouter.')
+      const summary = providers.selectLiteRouterKey(keyId)
+      if (summary === null) return failure('invalid-payload', 'Ключ LiteRouter не найден.')
+      const envPayload = typeof providers.environment === 'function' ? providers.environment() : {}
+      const liveUpdate = client.send({
+        updateProviderConfig: {
+          schemaVersion: 1,
+          requestId: randomUUID(),
+          envJson: Buffer.from(JSON.stringify(envPayload), 'utf8')
+        }
+      })
+      return { ok: true, value: { summary, restarted: false, appliedLive: liveUpdate === 'queued' } }
+    }
+
+    case 'provider.removeLiteRouterKey': {
+      const keyId = asBoundedString(asRecord(payload)['keyId'])
+      if (keyId === null || keyId.length > 64) return failure('invalid-payload', 'Некорректный ключ LiteRouter.')
+      const summary = providers.removeLiteRouterKey(keyId)
+      if (summary === null) return failure('invalid-payload', 'Ключ LiteRouter не найден.')
       const envPayload = typeof providers.environment === 'function' ? providers.environment() : {}
       const liveUpdate = client.send({
         updateProviderConfig: {

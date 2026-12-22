@@ -1618,7 +1618,7 @@ interface TranscriptMessageProps {
   readonly id: string
   readonly text: string
   readonly failed: boolean
-  readonly terminalStatus?: 'success' | 'partial' | 'budget_exhausted'
+  readonly terminalStatus?: 'success' | 'partial' | 'budget_exhausted' | undefined
   readonly entryTimes: React.MutableRefObject<Map<string, number>>
   readonly copied: boolean
   readonly onCopy: (id: string) => void

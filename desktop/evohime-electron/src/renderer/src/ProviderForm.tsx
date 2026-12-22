@@ -35,6 +35,7 @@ import { getProviderSchema } from './provider-schema'
 import { useProviderState } from './provider-state'
 import { useShellApi } from './shell-api'
 import { LiteRouterAccount } from './LiteRouterAccount'
+import { LiteRouterKeysManager } from './LiteRouterKeysManager'
 
 /**
  * Credentials surface.
@@ -801,7 +802,12 @@ export function ProviderForm({ connection = 'starting', events = [] }: ProviderF
         configured={configured}
         busy={busy}
       />
-      {provider === 'literouter' && configured && <LiteRouterAccount connection={connection} events={events} />}
+      {provider === 'literouter' && configured && (
+        <>
+          <LiteRouterKeysManager connection={connection} />
+          <LiteRouterAccount connection={connection} events={events} />
+        </>
+      )}
 
       <ProviderSpecificSettings
         schema={schema}
@@ -854,7 +860,7 @@ export function ProviderForm({ connection = 'starting', events = [] }: ProviderF
         <button type="button" onClick={() => void save()} disabled={!canSave}>
           {translate(schema.saveButtonLabel)}
         </button>
-        {configured && schema.requiresApiKey ? (
+        {configured && schema.requiresApiKey && provider !== 'literouter' ? (
           <button type="button" onClick={() => void clearKey()} disabled={busy}>
             {translate('Удалить ключ')}
           </button>
