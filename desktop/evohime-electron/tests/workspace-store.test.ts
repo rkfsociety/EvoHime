@@ -57,6 +57,16 @@ describe('workspace store', () => {
     expect(new WorkspaceStore(file).read().selected).toBe('C:\\work\\repo')
   })
 
+  it('persists deselection without forgetting projects or their permissions', () => {
+    const { store, file } = newStore()
+    store.select('C:\\work\\repo')
+    store.setPermissionMode('C:\\work\\repo', 'full')
+    store.select(null)
+    const reopened = new WorkspaceStore(file)
+    expect(reopened.read().selected).toBeNull()
+    expect(reopened.read().recent[0]).toMatchObject({path:'C:\\work\\repo',permissionMode:'full'})
+  })
+
   it('keeps the recent list unique, ordered and bounded', () => {
     const { store } = newStore()
     for (let index = 0; index < MAX_RECENT_WORKSPACES + 5; index += 1) {
@@ -139,6 +149,17 @@ describe('workspace service', () => {
       isDirectory: (path) => existing.some((item) => item.toLowerCase() === path.toLowerCase())
     })
   }
+
+  it('keeps standalone access separate from project access', async () => {
+    const service = newService('C:\\work\\repo')
+    await service.pick()
+    service.setPermissionMode('full')
+    expect(service.select(null)).toMatchObject({selected:null,permissionMode:'ask'})
+    service.setPermissionMode('read_only')
+    expect(service.permissionMode(null)).toBe('read_only')
+    expect(service.permissionMode('C:\\work\\repo')).toBe('full')
+    expect(service.select('C:\\work\\repo')).toMatchObject({permissionMode:'full'})
+  })
 
   it('records the picked folder and reports it as available', async () => {
     const service = newService('C:\\work\\repo', ['C:\\work\\repo'])

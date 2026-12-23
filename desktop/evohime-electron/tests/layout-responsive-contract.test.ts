@@ -90,6 +90,7 @@ describe('responsive shell layout contract', () => {
 
   it('provides functional new-chat and settings keyboard shortcuts', () => {
     expect(appSource).toContain("event.key.toLowerCase() === 'k'")
+    expect(appSource).toContain("api.invoke('workspace.select', { path: null })")
     expect(appSource).toContain("event.code === 'Comma'")
     expect(appSource).toContain("document.getElementById('task-prompt')?.focus()")
   })

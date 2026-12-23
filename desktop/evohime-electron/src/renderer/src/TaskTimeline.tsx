@@ -73,6 +73,7 @@ type TimelineItemDescriptor =
       readonly kind: 'transcript'
       readonly entry: ReturnType<typeof buildTranscript>['entries'][number]
       readonly keySuffix: string
+      readonly taskId?: string | undefined
 
     }
 
@@ -177,6 +178,7 @@ export interface TaskTimelineProps {
   readonly onChatTouched: () => void
   /** A chat created from the composer becomes the open one. */
   readonly onChatOpened: (chatId: string) => void
+  readonly onReportError?: (taskId: string) => void
   readonly onContextSelection?: (selection: {chatId:string|null; workspace:string|null; model:string|null}) => void
   readonly identityName: string | null
   readonly pendingApprovals?: number
@@ -196,6 +198,7 @@ export function TaskTimeline({
   onChatTouched,
   onChatOpened,
   onContextSelection,
+  onReportError,
   identityName,
   chatRevision,
   pendingApprovals = 0,
@@ -308,7 +311,7 @@ export function TaskTimeline({
         ...(provider !== 'codex_cli' ? { provider } : {}),
         ...(provider === 'openai_compatible' && profileId ? { profileId } : {}),
         ...(chatModel.length > 0 ? { model: chatModel } : {}),
-        ...(chatIsolationMode ? { isolationMode: chatIsolationMode } : {}),
+        ...(workspace !== null && chatIsolationMode ? { isolationMode: chatIsolationMode } : {}),
         ...(chatThinkingLevel ? { reasoningEffort: chatThinkingLevel } : {}),
         ...patch
       }
@@ -317,7 +320,7 @@ export function TaskTimeline({
         if (outcome.ok && outcome.value) setChat(outcome.value)
       })
     },
-    [api, chatId, chatIsolationMode, chatModel, chatProfileId, chatThinkingLevel, providerMode]
+    [api, chatId, chatIsolationMode, chatModel, chatProfileId, chatThinkingLevel, providerMode, workspace]
   )
 
   // Mirrors the shell-side rule: only a route with a stored key becomes the
@@ -421,6 +424,8 @@ export function TaskTimeline({
     // Without this reset an empty chat still rendered the previous prompt and
     // task because both were kept outside the persisted ChatRecord.
     setChat(null)
+    setGoalMode(false)
+    setChatIsolationMode('shared_workspace')
     setAttachments([])
     setSentAttachments([])
     setWebSearchEnabled(false)
@@ -465,7 +470,7 @@ export function TaskTimeline({
     return () => {
       cancelled = true
     }
-  }, [api, chatId])
+  }, [api, chatId, workspace])
 
   useEffect(() => {
     const previous = previousConnectionRef.current
@@ -790,7 +795,7 @@ export function TaskTimeline({
       ...(providerMode !== 'codex_cli' ? { provider: providerMode } : {}),
       ...(providerMode === 'openai_compatible' && chatProfileId ? { profileId: chatProfileId } : {}),
       ...(chatModel.length > 0 ? { model: chatModel } : {}),
-      ...(chatIsolationMode === 'isolated_worktree' ? { isolationMode: chatIsolationMode } : {}),
+      ...(workspace !== null && chatIsolationMode === 'isolated_worktree' ? { isolationMode: chatIsolationMode } : {}),
       ...(chatThinkingLevel !== 'auto' ? { reasoningEffort: chatThinkingLevel } : {})
     })
     if (!outcome.ok) {
@@ -826,7 +831,7 @@ export function TaskTimeline({
           ...transcript.entries.flatMap((entry, index) => {
             if (entry.kind === 'activity') return []
             const keySuffix = `${message.taskId}-${index}`
-            return [{ key: `${entry.kind}-${entry.id}-${keySuffix}`, kind: 'transcript' as const, entry, keySuffix }]
+            return [{ key: `${entry.kind}-${entry.id}-${keySuffix}`, kind: 'transcript' as const, entry, keySuffix, taskId: message.taskId }]
           })
         ]
       })
@@ -834,9 +839,9 @@ export function TaskTimeline({
     return entries.flatMap((entry, index) => {
       if (entry.kind === 'activity') return []
       const keySuffix = String(index)
-      return [{ key: `${entry.kind}-${entry.id}-${keySuffix}`, kind: 'transcript' as const, entry, keySuffix }]
+      return [{ key: `${entry.kind}-${entry.id}-${keySuffix}`, kind: 'transcript' as const, entry, keySuffix, taskId: activeTaskId ?? undefined }]
     })
-  }, [conversation, entries, taskEventsByTask])
+  }, [conversation, entries, taskEventsByTask, activeTaskId])
 
   const timelineItemKeys = useMemo(
     () => timelineItems.map((item) => item.key),
@@ -853,7 +858,8 @@ export function TaskTimeline({
           item.keySuffix,
           entryTimes,
           copiedMessageId,
-          setCopiedMessageId
+          setCopiedMessageId,
+          item.taskId && onReportError ? () => onReportError(item.taskId!) : undefined
         )
       }
       const messageId = item.key
@@ -890,7 +896,7 @@ export function TaskTimeline({
         </li>
       )
     }),
-    [copiedMessageId, entryTimes, previewRevision, renderedTimelineDescriptors, retryMessage, sentAttachments, sentPrompt, defaultJournalTaskId, journalScope]
+    [copiedMessageId, entryTimes, previewRevision, renderedTimelineDescriptors, retryMessage, sentAttachments, sentPrompt, defaultJournalTaskId, journalScope, onReportError]
   )
 
   const handleTimelineScroll = useCallback((event: React.UIEvent<HTMLDivElement>) => {
@@ -956,7 +962,7 @@ export function TaskTimeline({
         ...(providerMode !== 'codex_cli' ? { provider: providerMode } : {}),
         ...(providerMode === 'openai_compatible' && chatProfileId ? { profileId: chatProfileId } : {}),
         ...(chatModel.length > 0 ? { model: chatModel } : {}),
-        ...(chatIsolationMode ? { isolationMode: chatIsolationMode } : {}),
+        ...(workspace !== null && chatIsolationMode ? { isolationMode: chatIsolationMode } : {}),
         ...(chatThinkingLevel ? { reasoningEffort: chatThinkingLevel } : {})
       }
       const savedSession = await api.invoke('chat.saveSessionSettings', {
@@ -984,7 +990,7 @@ export function TaskTimeline({
       ...(providerMode !== 'codex_cli' ? { provider: providerMode } : {}),
       ...(providerMode === 'openai_compatible' && chatProfileId ? { profileId: chatProfileId } : {}),
       ...(chatModel.length > 0 ? { model: chatModel } : {}),
-      ...(chatIsolationMode === 'isolated_worktree' ? { isolationMode: chatIsolationMode } : {}),
+      ...(workspace !== null && chatIsolationMode === 'isolated_worktree' ? { isolationMode: chatIsolationMode } : {}),
       ...(chatThinkingLevel !== 'auto' ? { reasoningEffort: chatThinkingLevel } : {}),
       ...(goalId ? { goalId } : {})
     })
@@ -1593,7 +1599,8 @@ function renderTranscriptEntry(
   keySuffix: string,
   entryTimes: React.MutableRefObject<Map<string, number>>,
   copiedMessageId: string | null,
-  onCopy: (id: string) => void
+  onCopy: (id: string) => void,
+  onReportError?: () => void
 ): React.JSX.Element | null {
   if (entry.kind === 'approval') {
     return (
@@ -1623,6 +1630,7 @@ function renderTranscriptEntry(
       entryTimes={entryTimes}
       copied={copiedMessageId === messageId}
       onCopy={onCopy}
+      onReportError={onReportError}
     />
   )
 }
@@ -1636,6 +1644,7 @@ interface TranscriptMessageProps {
   readonly entryTimes: React.MutableRefObject<Map<string, number>>
   readonly copied: boolean
   readonly onCopy: (id: string) => void
+  readonly onReportError?: (() => void) | undefined
 }
 
 const TranscriptMessage = memo(function TranscriptMessage({
@@ -1646,7 +1655,8 @@ const TranscriptMessage = memo(function TranscriptMessage({
   terminalStatus,
   entryTimes,
   copied,
-  onCopy
+  onCopy,
+  onReportError
 }: TranscriptMessageProps): React.JSX.Element {
   useAppLocale()
   return (
@@ -1657,6 +1667,9 @@ const TranscriptMessage = memo(function TranscriptMessage({
         {terminalStatus === 'partial' ? <strong className="message__note">{translate('Частичный результат')}</strong> : null}
         {terminalStatus === 'budget_exhausted' ? <strong className="message__note">{translate('Бюджет исчерпан')}</strong> : null}
         <MarkdownMessage text={text} />
+        {kind === 'result' && (failed || terminalStatus === 'partial' || terminalStatus === 'budget_exhausted') && onReportError ? (
+          <button type="button" className="message__report-error" onClick={onReportError}>{translate('Отправить ошибку в GitHub')}</button>
+        ) : null}
       </div>
       <MessageActions
         id={id}
@@ -1676,6 +1689,7 @@ const TranscriptMessage = memo(function TranscriptMessage({
   && previous.entryTimes === next.entryTimes
   && previous.copied === next.copied
   && previous.onCopy === next.onCopy
+  && previous.onReportError === next.onReportError
 )
 
 function messageTime(times: React.MutableRefObject<Map<string, number>>, id: string): number {

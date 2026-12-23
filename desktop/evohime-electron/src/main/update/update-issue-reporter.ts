@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { redactText } from '../diagnostics/redact'
+import { buildTaskIssueDraft, TASK_ISSUE_REPOSITORY, type TaskIssueInput } from '@shared/task-issue-report'
 import { githubApiBase } from './commit-status'
 import type { UpdateConfig } from './config'
 import type { UpdateStatus } from '@shared/update'
@@ -24,6 +25,34 @@ export interface UpdateIssueReporterDeps {
 export interface SupportBundleReportInput {
   readonly archive: Uint8Array
   readonly issueDraft: string
+}
+
+/** Explicit user report of a selected task; never uploads an archive or Gist. */
+export async function reportTaskTraceIssue(
+  input: TaskIssueInput,
+  deps: UpdateIssueReporterDeps = {}
+): Promise<string> {
+  const draft = buildTaskIssueDraft(input)
+  if (!draft) throw new Error('В трейсе нет подходящей незавершённой задачи.')
+  if (!deps.token) throw new Error('GitHub-токен не найден. Выполни gh auth login и повтори отправку.')
+  const response = await (deps.fetch ?? globalThis.fetch)(`https://api.github.com/repos/${TASK_ISSUE_REPOSITORY}/issues`, {
+    method: 'POST',
+    headers: {
+      accept: 'application/vnd.github+json',
+      authorization: `Bearer ${deps.token}`,
+      'content-type': 'application/json',
+      'user-agent': 'EvoHime-Diagnostics',
+      'x-github-api-version': '2022-11-28'
+    },
+    body: JSON.stringify(draft),
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
+  })
+  if (!response.ok) throw new Error(`GitHub issue API ответил ${response.status}`)
+  const result = await response.json() as { html_url?: unknown }
+  if (typeof result.html_url !== 'string' || !/^https:\/\/github\.com\/rkfsociety\/EvoHime\/issues\/\d+$/.test(result.html_url)) {
+    throw new Error('GitHub не вернул безопасную ссылку на созданный issue.')
+  }
+  return result.html_url
 }
 
 /** Creates an issue containing the redacted support archive. */

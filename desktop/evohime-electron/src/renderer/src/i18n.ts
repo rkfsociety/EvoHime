@@ -673,6 +673,15 @@ const ENGLISH: Readonly<Record<string, string>> = {
   'Отозвать consent': 'Revoke consent',
   'Отправить Core operation': 'Send Core operation',
   'Отправить диагностику в issue': 'Send diagnostics to an issue',
+  'Отправить ошибку в GitHub': 'Report an error to GitHub',
+  'Предпросмотр отчёта': 'Report preview',
+  'Публичный issue:': 'Public issue:',
+  'Отправляются только диагностические метаданные. Сырые сообщения, файлы и результаты инструментов не отправляются.': 'Only diagnostic metadata is sent. Raw messages, files and tool results are excluded.',
+  'Подтвердить и отправить': 'Confirm and send',
+  'Отчёт создан в GitHub.': 'Report created on GitHub.',
+  'Не удалось подготовить безопасный отчёт для этой задачи.': 'Could not prepare a safe report for this task.',
+  'Не удалось подтвердить отправку отчёта. Проверь GitHub перед повтором.': 'Could not confirm submission. Check GitHub before retrying.',
+  'Открыть issue': 'Open issue',
   'Оценить событие': 'Evaluate event',
   'Очередь, roster, назначения и эскалации отображаются как bounded projection Core. Renderer не принимает решений и не получает секреты.': 'The queue, roster, assignments, and escalations are shown as a bounded Core projection. The renderer makes no decisions and receives no secrets.',
   'Очередь:': 'Queue:',
@@ -2130,6 +2139,7 @@ const ENGLISH: Readonly<Record<string, string>> = {
   'агентов Улья': 'Hive agents',
   'Детализация появится после первого обращения к модели.': 'Details will appear after the first model request.',
   'Доля входных токенов, прочитанных из кеша провайдера': 'Share of input tokens served from the provider cache',
+  'Создать чат без проекта': 'Create chat without a project',
   'Ожидание обращения к модели.': 'Waiting for a model request.'
 }
 

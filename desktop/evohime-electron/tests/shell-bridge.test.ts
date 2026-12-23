@@ -218,10 +218,14 @@ let workspacePermissionMode: 'ask' | 'read_only' | 'full' = 'ask'
 const workspaces = {
   list: () => ({ selected: selectedWorkspace, options: [] }),
   pick: async () => ({ cancelled: true, selection: { selected: null, options: [] } }),
-  select: () => 'unknown-workspace' as const,
+  select: (path: string | null) => {
+    if (path !== null) return 'unknown-workspace' as const
+    selectedWorkspace = null
+    return { selected: null, options: [], permissionMode: 'ask' as const }
+  },
   forget: () => ({ selected: null, options: [] }),
   setPermissionMode: () => ({ selected: selectedWorkspace, options: [] }),
-  permissionMode: () => workspacePermissionMode
+  permissionMode: (path: string | null) => path === null ? 'ask' as const : workspacePermissionMode
 }
 
 /** The updater is owned by the main process; the bridge only relays to it. */
@@ -359,6 +363,7 @@ beforeEach(() => {
   dialogOptions.length = 0
   enqueueResult = 'queued'
   workspacePermissionMode = 'ask'
+  selectedWorkspace = null
   providerSummary = {
     provider: 'literouter',
     model: '',
@@ -504,6 +509,13 @@ describe('renderer command surface', () => {
     expect(sent).toHaveLength(0)
   })
 
+  it('explicitly clears the remembered workspace while rejecting a missing path', () => {
+    selectedWorkspace = 'C:\\work'
+    expect(invoke('workspace.select', { path: null })).toMatchObject({ok:true,value:{selected:null,permissionMode:'ask'}})
+    expect(sent).toContainEqual({ permissionMode: { mode: 'ask' } })
+    expect(invoke('workspace.select', {})).toMatchObject({ok:false})
+  })
+
   it('forwards an allow-listed command', () => {
     workspacePermissionMode = 'full'
     const outcome = invoke('core.startTask', {
@@ -519,6 +531,7 @@ describe('renderer command surface', () => {
   })
 
   it('allows a dialogue task without a project workspace', () => {
+    workspacePermissionMode = 'full'
     const outcome = invoke('core.startTask', {
       taskId: 'task-standalone',
       prompt: 'поговори со мной',
@@ -532,7 +545,8 @@ describe('renderer command surface', () => {
         prompt: 'поговори со мной',
         workspacePath: '',
         preferredRouteHint: '',
-        executionKind: 'dialogue'
+        executionKind: 'dialogue',
+        permissionMode: 'ask'
       }
     })
     expect(sent).not.toContainEqual({ permissionMode: { mode: 'full' } })

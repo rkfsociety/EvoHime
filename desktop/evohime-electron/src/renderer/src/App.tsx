@@ -129,6 +129,11 @@ function AppContent(): React.JSX.Element {
   // Дополнительные панели не должны конкурировать с чатом при первом запуске.
   // Пользователь открывает их явно из верхней панели.
   const [auxPanel, setAuxPanel] = useState<'summary' | 'workbench' | 'browser' | 'context' | null>(null)
+  const [reportRequest, setReportRequest] = useState<{ chatId: string; taskId: string; nonce: number } | null>(null)
+  const reportNonce = useRef(0)
+  useEffect(() => {
+    if (auxPanel !== 'context' || reportRequest?.chatId !== chatId) setReportRequest(null)
+  }, [auxPanel, chatId, reportRequest])
   const summaryVisible = auxPanel === 'summary'
   const workbenchVisible = auxPanel === 'workbench'
   const browserVisible = auxPanel === 'browser'
@@ -149,16 +154,29 @@ function AppContent(): React.JSX.Element {
   useEffect(() => {
     if (bootReady) setEverConnected(true)
   }, [bootReady])
+  const api = useShellApi()
+  const changeWorkspace = useCallback((nextWorkspace: string | null) => {
+    if (!sameWorkspacePath(workspaceRef.current, nextWorkspace)) setChatId(null)
+    workspaceRef.current = nextWorkspace
+    setWorkspace(nextWorkspace)
+  }, [])
+
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
       if (!(event.ctrlKey || event.metaKey) || event.altKey) return
       if (event.key.toLowerCase() === 'k') {
         event.preventDefault()
-        setSettingsOpen(false)
-        setView('chat')
-        setChatId(null)
-        setAccountMenuOpen(false)
-        window.requestAnimationFrame(() => document.getElementById('task-prompt')?.focus())
+        void (async () => {
+          if (!api) return
+          const outcome = await api.invoke('workspace.select', { path: null })
+          if (!outcome.ok) return
+          changeWorkspace(outcome.value.selected)
+          setSettingsOpen(false)
+          setView('chat')
+          setChatId(null)
+          setAccountMenuOpen(false)
+          window.requestAnimationFrame(() => document.getElementById('task-prompt')?.focus())
+        })()
       } else if (event.code === 'Comma') {
         event.preventDefault()
         setSettingsTab('provider')
@@ -168,8 +186,7 @@ function AppContent(): React.JSX.Element {
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [])
-  const api = useShellApi()
+  }, [api, changeWorkspace])
 
   useEffect(() => {
     applyAppearance(appearance)
@@ -181,11 +198,6 @@ function AppContent(): React.JSX.Element {
     workspaceRef.current = workspace
   }, [workspace])
 
-  const changeWorkspace = useCallback((nextWorkspace: string | null) => {
-    if (!sameWorkspacePath(workspaceRef.current, nextWorkspace)) setChatId(null)
-    workspaceRef.current = nextWorkspace
-    setWorkspace(nextWorkspace)
-  }, [])
 
   useEffect(() => {
     if (!api) {
@@ -506,6 +518,11 @@ function AppContent(): React.JSX.Element {
                     workspace={workspace}
                     chatId={chatId}
                     onContextSelection={setContextSelection}
+                    onReportError={(taskId) => {
+                      if (!chatId) return
+                      setReportRequest({ chatId, taskId, nonce: ++reportNonce.current })
+                      setAuxPanel('context')
+                    }}
                     onChatTouched={() => setChatRevision((value) => value + 1)}
                     onChatOpened={(id) => {
                       setChatId(id)
@@ -587,7 +604,8 @@ function AppContent(): React.JSX.Element {
                 state={state}
                 update={update}
                 workspace={workspace}
-                onClose={() => setAuxPanel(null)}
+                reportRequest={reportRequest?.chatId === chatId ? reportRequest : null}
+                onClose={() => { setReportRequest(null); setAuxPanel(null) }}
               />
             ) : null)}
           </Suspense>

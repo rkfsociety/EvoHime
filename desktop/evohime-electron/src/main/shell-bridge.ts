@@ -125,6 +125,7 @@ export interface ShellBridgeOptions {
   readonly setTheme?: (theme: AppTheme, palette?: WindowPalette) => void
   readonly exportDiagnostics: () => Promise<{ cancelled: boolean; path: string }>
   readonly submitDiagnostics?: () => Promise<{ url: string }>
+  readonly submitTraceIssue?: (input: import('@shared/task-issue-report').TaskIssueInput) => Promise<{ url: string }>
   readonly log: ShellLog
 }
 
@@ -226,6 +227,30 @@ function dispatch(
         .catch(() => failure('protocol-error', 'Не удалось открыть окно выбора папки проекта.'))
     }
 
+    case 'trace.submitIssue': {
+      const value = asRecord(payload)
+      const content = value['content']
+      if (typeof content !== 'string' || content.length === 0 || content.length > 8 * 1024 * 1024) {
+        return failure('invalid-payload', 'Некорректный трейс для отчёта.')
+      }
+      const coreVersion = value['coreVersion']
+      const uiVersion = value['uiVersion']
+      const taskId = value['taskId']
+      if ((coreVersion !== undefined && typeof coreVersion !== 'string')
+        || (uiVersion !== undefined && typeof uiVersion !== 'string')
+        || (taskId !== undefined && (typeof taskId !== 'string' || taskId.length > 128))) {
+        return failure('invalid-payload', 'Некорректные параметры отчёта.')
+      }
+      if (!options.submitTraceIssue) return failure('protocol-error', 'Отправка отчёта недоступна в этой сборке.')
+      return options.submitTraceIssue({
+        content,
+        ...(typeof coreVersion === 'string' ? { coreVersion } : {}),
+        ...(typeof uiVersion === 'string' ? { uiVersion } : {}),
+        ...(typeof taskId === 'string' ? { taskId } : {})
+      }).then((value) => ({ ok: true, value })).catch((error) =>
+        failure('protocol-error', error instanceof Error ? error.message : 'Не удалось отправить отчёт.'))
+    }
+
     case 'trace.export': {
       const content = asTraceContent(asRecord(payload)['content'])
       if (content === null) return failure('invalid-payload', 'Трейс пуст, слишком большой или содержит небезопасные данные.')
@@ -263,8 +288,9 @@ function dispatch(
       })
 
     case 'workspace.select': {
-      const path = asBoundedString(asRecord(payload)['path'])
-      if (path === null) {
+      const requestedPath = asRecord(payload)['path']
+      const path = requestedPath === null ? null : asBoundedString(requestedPath)
+      if (requestedPath !== null && path === null) {
         return failure('invalid-payload', 'Некорректный путь рабочей папки.')
       }
       const selection = workspaces.select(path)
@@ -370,7 +396,7 @@ function dispatch(
       }
       log('info', 'shell.command_forwarded', { command })
       const effectivePermissionMode = permissionMode ??
-        (workspacePath.length > 0 ? workspaces.permissionMode(workspacePath) : undefined)
+        (workspacePath.length > 0 ? workspaces.permissionMode(workspacePath) : conversationId === HIVE_SYSTEM_CHAT_ID || preferredRouteHint === 'hive' ? undefined : workspaces.permissionMode(null))
       if (workspacePath.length > 0 && permissionMode === undefined) {
         // Apply the same persisted mode before dispatch and bind it to this
         // task so recovery cannot inherit a later global permission setting.

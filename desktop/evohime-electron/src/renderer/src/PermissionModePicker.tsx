@@ -81,17 +81,17 @@ export function PermissionModePicker({ connection, workspace = null, open: contr
   }
 
   useEffect(() => {
-    if (!api || !connected || workspace === null) return
+    if (!api || !connected) return
     let cancelled = false
     setMode('ask')
     void api.invoke('workspace.list', {}).then((outcome) => {
       if (cancelled || !outcome.ok) return
-      const saved = outcome.value.selected?.toLowerCase() === workspace.toLowerCase()
+      const saved = (workspace === null ? outcome.value.selected === null : outcome.value.selected?.toLowerCase() === workspace.toLowerCase())
         ? outcome.value.permissionMode
         : undefined
       const next = saved ?? 'ask'
       setMode(next)
-      void api.invoke('core.setPermissionMode', { mode: next })
+      if (workspace !== null) void api.invoke('core.setPermissionMode', { mode: next })
     })
     return () => {
       cancelled = true

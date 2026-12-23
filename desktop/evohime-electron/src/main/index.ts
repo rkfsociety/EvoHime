@@ -32,7 +32,7 @@ import { ListenerRuntimeService } from './update/listener-runtime'
 import { OllamaRuntimeService } from './ollama-runtime'
 import { ModuleUpdateService, resolveInstalledUpdaterPath } from './update/module-update-service'
 import { UpdateService, type UpdateController } from './update/update-service'
-import { reportSupportBundle } from './update/update-issue-reporter'
+import { reportSupportBundle, reportTaskTraceIssue } from './update/update-issue-reporter'
 import { createOverlay, type OverlayController } from './overlay'
 import { applyWindowTheme, createMainWindow, focusWindow, loadRenderer } from './window'
 import { WorkspaceService, windowChooser } from './workspace-service'
@@ -414,6 +414,12 @@ if (process.argv.includes('--evohime-browser-backend')) {
         return { cancelled: false, path: save.filePath }
       },
       submitDiagnostics: async () => ({ url: await submitSupportBundle() }),
+      submitTraceIssue: async (input) => {
+        const token = await resolveGithubToken({ configured: updateConfig.githubToken })
+        const url = await reportTaskTraceIssue(input, { token: token?.token ?? null, fetch: mainFetch })
+        log('info', 'shell.task_trace_issue_created', { url })
+        return { url }
+      },
       log
     })
 

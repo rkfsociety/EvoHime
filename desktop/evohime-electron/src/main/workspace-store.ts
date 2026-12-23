@@ -81,7 +81,12 @@ export class WorkspaceStore {
   }
 
   /** Records `path` as the current selection and moves it to the front. */
-  select(path: string): WorkspaceState {
+  select(path: string | null): WorkspaceState {
+    if (path === null) {
+      const next = { ...this.read(), selected: null }
+      this.write(next)
+      return next
+    }
     const normalized = normalizeWorkspacePath(path)
     if (normalized === null) {
       return this.read()

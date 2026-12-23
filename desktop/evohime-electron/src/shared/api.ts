@@ -1530,6 +1530,7 @@ export const RENDERER_COMMANDS = [
   'shell.exportDiagnostics',
   'shell.submitDiagnostics',
   'trace.export',
+  'trace.submitIssue',
   'shell.pickHiveProjectFolder',
   'workspace.list',
   'workspace.pick',
@@ -1974,10 +1975,11 @@ export interface CommandPayloads {
   'shell.exportDiagnostics': Record<string, never>
   'shell.submitDiagnostics': Record<string, never>
   'trace.export': { content: string; kind?: 'repair' | 'jsonl' }
+  'trace.submitIssue': import('./task-issue-report').TaskIssueInput
   'shell.pickHiveProjectFolder': Record<string, never>
   'workspace.list': Record<string, never>
   'workspace.pick': Record<string, never>
-  'workspace.select': { path: string }
+  'workspace.select': { path: string | null }
   'workspace.forget': { path: string }
   'workspace.openFolder': { path: string }
   'workspace.stageAttachments': { workspacePath: string; files: readonly ComposerAttachmentUpload[] }
@@ -2637,6 +2639,7 @@ export interface CommandResults {
   'shell.exportDiagnostics': { cancelled: boolean; path: string }
   'shell.submitDiagnostics': { url: string }
   'trace.export': { cancelled: boolean; path: string }
+  'trace.submitIssue': { url: string }
   /** Opens a native folder dialog without changing the selected workspace. */
   'shell.pickHiveProjectFolder': { cancelled: boolean; path: string }
   'workspace.list': WorkspaceSelection

@@ -1,6 +1,7 @@
 import { UiIcon } from './UiIcon'
 import { formatNumber, translate, useAppLocale } from './i18n'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
+import { buildTaskIssueDraft, TASK_ISSUE_REPOSITORY, type TaskIssueDraft, type TaskIssueInput } from '@shared/task-issue-report'
 
 import type { ConversationEventProjection, CoreEvent, ShellDiagnostic, ShellState } from '@shared/api'
 import type { UpdateStatus } from '@shared/update'
@@ -41,13 +42,20 @@ interface Props {
   readonly update?: UpdateStatus | null
   readonly workspace: string | null
   readonly onClose: () => void
+  readonly reportRequest?: { readonly taskId: string; readonly nonce: number } | null
 }
 
-export function TracePanel({ chatId, chatRevision = 0, selectedModel, telemetry, events, shellDiagnostics = [], state, update = null, workspace, onClose }: Props): React.JSX.Element {
+export function TracePanel({ chatId, chatRevision = 0, selectedModel, telemetry, events, shellDiagnostics = [], state, update = null, workspace, onClose, reportRequest = null }: Props): React.JSX.Element {
   const api = useShellApi()
   const locale = useAppLocale()
   const [saveStatus, setSaveStatus] = useState<string | null>(null)
   const [rawOpen, setRawOpen] = useState(false)
+  const [issuePreview, setIssuePreview] = useState<{ input: TaskIssueInput; draft: TaskIssueDraft } | null>(null)
+  const [issueSending, setIssueSending] = useState(false)
+  const issueScopeRef = useRef(chatId)
+  issueScopeRef.current = chatId
+  const [issueUrl, setIssueUrl] = useState<string | null>(null)
+  const handledReportRequest = useRef<number | null>(null)
   const [expandedCategory, setExpandedCategory] = useState<string | null>(null)
   const fallbackTelemetry = useContextTelemetry({chatId, chatRevision, selectedModel, events, enabled: telemetry === undefined})
   const { scopedChat, conversationEvents, analytics } = telemetry ?? fallbackTelemetry
@@ -83,6 +91,63 @@ export function TracePanel({ chatId, chatRevision = 0, selectedModel, telemetry,
     setSaveStatus(outcome.ok ? outcome.value.cancelled ? null : 'Трейс сохранён в JSONL-файл.' : outcome.message)
   }
 
+  const taskStates = collectTraceTaskStates(traceEvents, conversationEvents)
+  const canReport = [...taskStates.values()].some(value => value === 'failed' || value === 'partial' || value === 'budget_exhausted')
+
+  function makeIssuePreview(taskId?: string): { input: TaskIssueInput; draft: TaskIssueDraft } | null {
+    if (!chatId || !scopedChat) return null
+    const input: TaskIssueInput = {
+      content: formatTraceJsonl(chatId, traceEvents, conversationEvents),
+      ...(update?.installedModules?.core ? { coreVersion: update.installedModules.core } : {}),
+      ...(update?.installedModules?.['ui-bundle'] ? { uiVersion: update.installedModules['ui-bundle'] } : {}),
+      ...(taskId ? { taskId } : {})
+    }
+    const draft = buildTaskIssueDraft(input)
+    return draft ? { input, draft } : null
+  }
+
+  useEffect(() => {
+    setIssuePreview(null)
+    setIssueUrl(null)
+    handledReportRequest.current = null
+  }, [chatId])
+
+  useEffect(() => {
+    if (!reportRequest || handledReportRequest.current === reportRequest.nonce || issueSending) return
+    const preview = makeIssuePreview(reportRequest.taskId)
+    if (!preview) return
+    handledReportRequest.current = reportRequest.nonce
+    setIssueUrl(null)
+    setIssuePreview(preview)
+  })
+
+  function prepareIssue(): void {
+    setIssueUrl(null)
+    const preview = makeIssuePreview(reportRequest?.taskId)
+    setIssuePreview(preview)
+    if (!preview) setSaveStatus('Не удалось подготовить безопасный отчёт для этой задачи.')
+  }
+
+  async function sendIssue(): Promise<void> {
+    if (!api || !issuePreview || issueSending) return
+    const sendingChatId = chatId
+    setIssueSending(true)
+    setSaveStatus(null)
+    try {
+      const result = await api.invoke('trace.submitIssue', issuePreview.input)
+      if (issueScopeRef.current !== sendingChatId) return
+      if (!result.ok) {
+        setSaveStatus(result.message)
+        return
+      }
+      setIssueUrl(result.value.url)
+      setIssuePreview(null)
+      setSaveStatus('Отчёт создан в GitHub.')
+    } catch {
+      if (issueScopeRef.current === sendingChatId) setSaveStatus('Не удалось подтвердить отправку отчёта. Проверь GitHub перед повтором.')
+    } finally { setIssueSending(false) }
+  }
+
   return (
     <aside className="trace-panel context-panel" aria-label={translate("Контекст текущего чата")} aria-live="polite">
       <header className="trace-panel__header context-panel__header">
@@ -115,6 +180,23 @@ export function TracePanel({ chatId, chatRevision = 0, selectedModel, telemetry,
       </header>
       <div className="trace-panel__content">
         {saveStatus ? <p className="trace-panel__reason" role="status">{translate(saveStatus)}</p> : null}
+        {issueUrl ? <button className="context-panel__export-button" type="button" onClick={() => void api?.openExternal(issueUrl)}>{translate('Открыть issue')}</button> : null}
+        {canReport && !issuePreview && !issueUrl ? (
+          <button type="button" className="context-panel__export-button" disabled={!api || issueSending} onClick={prepareIssue}>{translate('Отправить ошибку в GitHub')}</button>
+        ) : null}
+        {issuePreview ? (
+          <section className="context-issue-preview" aria-label={translate('Предпросмотр отчёта')}>
+            <h3>{translate('Предпросмотр отчёта')}</h3>
+            <p>{translate('Публичный issue:')} {TASK_ISSUE_REPOSITORY}</p>
+            <p>{translate('Отправляются только диагностические метаданные. Сырые сообщения, файлы и результаты инструментов не отправляются.')}</p>
+            <strong>{issuePreview.draft.title}</strong>
+            <pre tabIndex={0}>{issuePreview.draft.body}</pre>
+            <div className="context-issue-preview__actions">
+              <button type="button" className="context-panel__export-button" disabled={issueSending} onClick={() => setIssuePreview(null)}>{translate('Отменить')}</button>
+              <button type="button" className="context-panel__export-button" disabled={issueSending} onClick={() => void sendIssue()}>{translate(issueSending ? 'Отправляю…' : 'Подтвердить и отправить')}</button>
+            </div>
+          </section>
+        ) : null}
         {state?.reason ? <p className="trace-panel__reason">{translate("Причина:")}{translate(safeTraceReason(state.reason))}</p> : null}
         <ContextAnalyticsView
           analytics={analytics}

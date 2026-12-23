@@ -26,6 +26,7 @@ export class WorkspaceService {
   private readonly store: WorkspaceStore
   private readonly chooseDirectory: () => Promise<string | null>
   private readonly isDirectory: (path: string) => boolean
+  private standalonePermissionMode: PermissionMode = 'ask'
 
   constructor(options: WorkspaceServiceOptions) {
     this.store = options.store
@@ -52,7 +53,11 @@ export class WorkspaceService {
   }
 
   /** Selects a workspace the shell already remembers. */
-  select(path: string): WorkspaceSelection | 'unknown-workspace' {
+  select(path: string | null): WorkspaceSelection | 'unknown-workspace' {
+    if (path === null) {
+      this.store.select(null)
+      return this.decorate()
+    }
     const normalized = normalizeWorkspacePath(path)
     if (normalized === null) {
       return 'unknown-workspace'
@@ -77,12 +82,13 @@ export class WorkspaceService {
   setPermissionMode(mode: PermissionMode): WorkspaceSelection {
     const selected = this.store.read().selected
     if (selected !== null) this.store.setPermissionMode(selected, mode)
+    else this.standalonePermissionMode = mode
     return this.decorate()
   }
 
   /** Returns the persisted mode for a task's workspace before it is queued. */
-  permissionMode(path: string): PermissionMode {
-    return this.store.getPermissionMode(path)
+  permissionMode(path: string | null): PermissionMode {
+    return path === null ? this.standalonePermissionMode : this.store.getPermissionMode(path)
   }
 
   private decorate(): WorkspaceSelection {
@@ -99,9 +105,7 @@ export class WorkspaceService {
     return {
       selected: state.selected,
       options,
-      ...(state.selected === null
-        ? {}
-        : { permissionMode: selectedEntry?.permissionMode ?? 'ask' })
+      permissionMode: state.selected === null ? this.standalonePermissionMode : selectedEntry?.permissionMode ?? 'ask'
     }
   }
 }

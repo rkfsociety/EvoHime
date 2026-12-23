@@ -26,7 +26,7 @@ beforeEach(() => {
       calls.push({ command, payload })
       if (command === 'workspace.list') return ok({ selected: 'C:\\work\\repo', options: [option('C:\\work\\repo'), option('C:\\work\\other')] })
       if (command === 'workspace.select') {
-        const { path } = payload as { path: string }
+        const { path } = payload as { path: string | null }
         return ok({ selected: path, options: [option('C:\\work\\repo'), option('C:\\work\\other')] })
       }
       if (command === 'chat.listAll') return ok(chats)
@@ -82,7 +82,7 @@ describe('project sidebar', () => {
     expect(screen.queryByRole('button', { name: 'Запланировано' })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Плагины' })).toBeNull()
     expect(await screen.findByRole('list', { name: 'Список проектов' })).toBeTruthy()
-    expect(screen.getByRole('button', { name: 'repo' })).toBeTruthy()
+    expect(await screen.findByRole('button', { name: 'repo' })).toBeTruthy()
     await waitFor(() => expect(screen.getByRole('button', { name: 'Изучи проект' })).toBeTruthy())
   })
 
@@ -151,16 +151,17 @@ describe('project sidebar', () => {
     chats = [{ id: 'chat-zeta', workspacePath: 'C:\\work\\zeta', title: 'Изучи проект', updatedMs: 2, messageCount: 1 }]
 
     renderSidebar({ workspace: 'C:\\work\\zeta' })
+    await screen.findByRole('button', { name: 'alpha' })
     const tree = await screen.findByRole('list', { name: 'Список проектов' })
     const names = (): (string | null)[] =>
       Array.from(tree.querySelectorAll('.chat-rail__project-name')).map((node) => node.textContent)
-    expect(names()).toEqual(['alpha', 'zeta'])
+    expect(names()).toEqual(['alpha', 'zeta', 'Без проекта'])
 
     // Выбираем проект zeta кликом по его строке: store поднимает его наверх
     // списка недавних, но дерево панели остаётся в алфавитном порядке.
     await userEvent.click(await screen.findByRole('button', { name: 'zeta' }))
     expect(calls).toContainEqual({ command: 'workspace.select', payload: { path: 'C:\\work\\zeta' } })
-    await waitFor(() => expect(names()).toEqual(['alpha', 'zeta']))
+    await waitFor(() => expect(names()).toEqual(['alpha', 'zeta', 'Без проекта']))
   })
 
   it('shows standalone chats under their own group', async () => {
@@ -187,11 +188,33 @@ describe('project sidebar', () => {
     expect(props.onChatChange).toHaveBeenCalledWith(null)
   })
 
-  it('opens a project-scoped empty chat without creating it yet', async () => {
+  it('opens a project-scoped empty chat using its plus action', async () => {
     const { props } = renderSidebar()
-    await userEvent.click(await screen.findByRole('button', { name: /Новый чат/ }))
-    expect(calls.some(({ command }) => command === 'chat.create')).toBe(false)
+    await userEvent.click(await screen.findByRole('button', { name: 'Создать чат в проекте other' }))
+    expect(calls).toContainEqual({ command: 'workspace.select', payload: { path: 'C:\\work\\other' } })
+    expect(props.onWorkspaceChange).toHaveBeenCalledWith('C:\\work\\other')
     expect(props.onChatChange).toHaveBeenCalledWith(null)
+    expect(calls.some(({ command }) => command === 'chat.create')).toBe(false)
+  })
+
+  it.each(['Новый чат', 'Создать чат без проекта'])('clears persisted workspace using %s', async (name) => {
+    const { props } = renderSidebar()
+    await screen.findByRole('button', { name: 'repo' })
+    await userEvent.click(screen.getByRole('button', { name: name === 'Новый чат' ? /Новый чат/ : name }))
+    expect(calls).toContainEqual({ command: 'workspace.select', payload: { path: null } })
+    expect(props.onWorkspaceChange).toHaveBeenCalledWith(null)
+    expect(props.onChatChange).toHaveBeenCalledWith(null)
+    expect(calls.some(({ command }) => command === 'chat.create')).toBe(false)
+  })
+
+  it('opens an existing standalone chat without inheriting the selected project', async () => {
+    chats = [{ id: 'chat-solo', workspacePath: null, title: 'Отдельный чат', updatedMs: 5, messageCount: 0 }]
+    const { props } = renderSidebar()
+    await userEvent.click(await screen.findByRole('button', { name: 'Развернуть чаты проекта Без проекта' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Отдельный чат' }))
+    expect(calls).toContainEqual({ command: 'workspace.select', payload: { path: null } })
+    expect(props.onWorkspaceChange).toHaveBeenCalledWith(null)
+    expect(props.onChatChange).toHaveBeenCalledWith('chat-solo')
   })
 
   it('notifies the shell when a chat is removed so the home screen refreshes', async () => {

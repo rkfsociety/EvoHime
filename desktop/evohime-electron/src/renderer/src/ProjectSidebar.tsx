@@ -204,20 +204,18 @@ export function ProjectSidebar({
     void loadChats()
   }, [loadChats, revision])
 
-  const selectWorkspace = useCallback(async (path: string) => {
-    if (!api) return
-    if (path.length === 0) {
-      onWorkspaceChange(null)
-      return
-    }
+  const selectWorkspace = useCallback(async (path: string | null): Promise<boolean> => {
+    if (!api) return false
     const outcome = await api.invoke('workspace.select', { path })
     if (outcome.ok && !Array.isArray(outcome.value)) {
       setProjects(outcome.value.options)
       onWorkspaceChange(outcome.value.selected)
       setError(null)
+      return true
     } else if (!outcome.ok) {
       setError(outcome.message)
     }
+    return false
   }, [api, onWorkspaceChange])
 
   const pickWorkspace = useCallback(async () => {
@@ -268,10 +266,8 @@ export function ProjectSidebar({
     async (path: string | null) => {
       setOpenProjectMenu(null)
       setExpandedGroups((current) => new Set(current).add(path === null ? '' : path.toLowerCase()))
-      if (path === null) {
-        if (workspace !== null) onWorkspaceChange(null)
-      } else if (workspace === null || !samePath(workspace, path)) {
-        await selectWorkspace(path)
+      if (path === null || workspace === null || !samePath(workspace, path)) {
+        if (!(await selectWorkspace(path))) return
       }
       onChatChange(null)
     },
@@ -282,10 +278,8 @@ export function ProjectSidebar({
     async (chat: ChatSummary) => {
       // Чат живёт в своём проекте: открытие попутно переключает оболочку
       // на этот проект, чтобы новая задача пошла в правильной папке.
-      if (chat.workspacePath === null) {
-        if (workspace !== null) onWorkspaceChange(null)
-      } else if (workspace === null || !samePath(workspace, chat.workspacePath)) {
-        await selectWorkspace(chat.workspacePath)
+      if (chat.workspacePath === null || workspace === null || !samePath(workspace, chat.workspacePath)) {
+        if (!(await selectWorkspace(chat.workspacePath))) return
       }
       onChatChange(chat.id)
     },
@@ -357,7 +351,7 @@ export function ProjectSidebar({
         <button
           type="button"
           className="chat-rail__action chat-rail__action--primary"
-          onClick={() => onChatChange(null)}
+          onClick={() => void startNewChatInGroup(null)}
         >
           <span className="chat-rail__action-icon" aria-hidden="true"><UiIcon name="plus" size={15} /></span>
           <span className="chat-rail__action-label">{t('Новый чат')}</span>
@@ -411,7 +405,7 @@ export function ProjectSidebar({
           >
             {results.length === 0 && <li role="status">{t('Ничего не найдено')}</li>}
             {results.map((group) => {
-              const active = group.path !== null && workspace !== null && samePath(group.path, workspace)
+              const active = group.path === null ? workspace === null : workspace !== null && samePath(group.path, workspace)
               const expanded = query ? !collapsedResults.has(group.key) : expandedGroups.has(group.key)
               const name = group.path === null ? t('Без проекта') : basename(group.path)
               const menuOpen = openProjectMenu !== null && group.path !== null && samePath(openProjectMenu.key, group.path)
@@ -437,7 +431,7 @@ export function ProjectSidebar({
                       title={group.path ?? undefined}
                       onClick={() => {
                         toggleGroup(group.key)
-                        void selectWorkspace(group.path ?? '')
+                        void selectWorkspace(group.path)
                       }}
                     >
                       <span className="chat-rail__project-icon" aria-hidden="true">
@@ -484,8 +478,8 @@ export function ProjectSidebar({
                       <button
                         type="button"
                         className="chat-rail__project-action"
-                        aria-label={t('Создать чат в проекте {name}').replace('{name}', name)}
-                        title={t('Новый чат в этом проекте')}
+                        aria-label={group.path === null ? t('Создать чат без проекта') : t('Создать чат в проекте {name}').replace('{name}', name)}
+                        title={group.path === null ? t('Создать чат без проекта') : t('Новый чат в этом проекте')}
                         onClick={(event) => {
                           event.stopPropagation()
                           void startNewChatInGroup(group.path)
@@ -727,9 +721,7 @@ function buildChatGroups(projects: readonly WorkspaceOption[], chats: readonly C
   }
   forgotten.sort((left, right) => compareProjectNames(left.path ?? '', right.path ?? ''))
   groups.push(...forgotten)
-  if (standalone.length > 0) {
-    groups.push({ key: '', path: null, available: true, chats: standalone })
-  }
+  groups.push({ key: '', path: null, available: true, chats: standalone })
   return groups
 }
 

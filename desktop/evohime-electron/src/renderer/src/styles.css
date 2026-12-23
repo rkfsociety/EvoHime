@@ -13175,3 +13175,9 @@ body {
 .provider-form__key-editor input, .provider-form__disclosure input { max-width: 100%; }
 .provider-form__actions { flex-wrap: wrap; }
 .provider-form__disclosure summary:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
+
+.context-issue-preview { display: flex; flex-direction: column; gap: 6px; min-width: 0; margin: 8px 0; padding: 8px; border: 1px solid var(--border); border-radius: 6px; }
+.context-issue-preview h3, .context-issue-preview p { margin: 0; font-size: 12px; }
+.context-issue-preview pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 240px; overflow: auto; margin: 0; padding: 6px; border-radius: 4px; background: var(--bg-sunken); font-size: 11px; }
+.context-issue-preview__actions { display: flex; gap: 6px; justify-content: flex-end; flex-wrap: wrap; }
+.message__report-error { display: block; margin-top: 8px; padding: 5px 8px; color: var(--fg); border: 1px solid var(--border); border-radius: 6px; background: var(--bg-sunken); }
