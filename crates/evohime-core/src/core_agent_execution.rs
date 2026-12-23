@@ -931,7 +931,10 @@ impl RemoteCiReportEvidence {
         };
         let branch_ref = format!("refs/heads/{branch}");
         let mut observed = None;
-        if is_git && args.first() == Some(&"ls-remote") && args.contains(&branch_ref.as_str()) {
+        if is_git
+            && args.first() == Some(&"ls-remote")
+            && (args.contains(&branch_ref.as_str()) || args.contains(&branch))
+        {
             observed = stdout.lines().find_map(|line| {
                 let (sha, name) = line.split_once('\t')?;
                 (name.trim() == branch_ref)
@@ -960,6 +963,12 @@ impl RemoteCiReportEvidence {
                         .and_then(report_full_sha);
                 } else if segments[3..] == ["branches", branch] {
                     observed = value["commit"]["sha"].as_str().and_then(report_full_sha);
+                    if observed.is_none()
+                        && args.get(2..)
+                            == Some(&["--jq", "{sha: .commit.sha, url: .commit.html_url}"][..])
+                    {
+                        observed = value["sha"].as_str().and_then(report_full_sha);
+                    }
                 } else if segments[3..] == ["git", "ref", "heads", branch] {
                     observed = value["object"]["sha"].as_str().and_then(report_full_sha);
                 }
@@ -3595,7 +3604,7 @@ impl ToolAgent {
         }
         if let Some(branch) = source_report.remote_ci_branch {
             system_prompt.push_str(&format!(
-                "\n\nАктуальность отчёта о ветке {branch}: сначала прочитай удалённый HEAD и запрошенную историю через API (например gh api repos/{{owner}}/{{repo}}/commits?sha={branch}&per_page=<число>) либо git ls-remote origin refs/heads/{branch} и локальную историю только при совпадении полного SHA. origin/{branch} в git log — локальный кеш. Для CI используй полный SHA и URL запусков (gh run list --commit <полный SHA> --json headSha,status,conclusion,url). Не подменяй текущую ветку старой, не объявляй пустой список успешным CI. При запрете изменений используй только чтение, не делай fetch/pull/commit. Если удалённые данные недоступны, явно сообщи ограничение."
+                "\n\nАктуальность отчёта о ветке {branch}: сначала через bash с program=gh и args=[api, repos/{{owner}}/{{repo}}/commits?sha={branch}&per_page=3] (endpoint одним аргументом; число подбери под запрос) прочитай удалённую историю и полный SHA HEAD. Альтернатива: bash program=git args=[ls-remote, origin, refs/heads/{branch}], локальная история только при совпадении полного SHA. Не объединяй команды, не передавай git log как имя программы, не используй --jq для списка коммитов. origin/{branch} в git log — локальный кеш. CI: bash program=gh args=[run, list, --commit, <полный SHA>, --json, headSha,status,conclusion,url] (перечень полей одним аргументом). При запрете изменений не делай fetch/pull/commit. При отказе правила используй допустимый отдельный read-only вызов; не повторяй неверную форму. Если удалённые данные недоступны, честно сообщи ограничение и не объявляй пустой список успешным CI."
             ));
         }
         let user_prompt = prompt.clone();
@@ -9409,6 +9418,43 @@ mod tests {
         assert!(evidence
             .gaps(requirements, "aaaaaaa — запусков CI не найдено")
             .is_empty());
+    }
+
+    #[test]
+    fn permitted_remote_read_forms_establish_branch_head() {
+        use serde_json::json;
+        let sha = "a".repeat(40);
+        let mut evidence = super::RemoteCiReportEvidence::default();
+        for (arguments, stdout) in [
+            (
+                json!({"program":"git","args":["ls-remote","origin","main"]}),
+                format!("{sha}\trefs/heads/main\n"),
+            ),
+            (
+                json!({"program":"gh","args":["api","repos/example/project/commits?sha=main&per_page=3"]}),
+                json!([{"sha":sha}]).to_string(),
+            ),
+            (
+                json!({"program":"gh","args":["api","repos/example/project/branches/main","--jq","{sha: .commit.sha, url: .commit.html_url}"]}),
+                json!({"sha":sha}).to_string(),
+            ),
+        ] {
+            evidence.head = None;
+            evidence.observe(
+                "main",
+                &arguments.to_string(),
+                &json!({"exit_code":0, "stdout":stdout}),
+            );
+            assert_eq!(evidence.head.as_deref(), Some(sha.as_str()));
+        }
+        let wrong = json!({"program":"git","args":["ls-remote","origin","main"]});
+        evidence.head = None;
+        evidence.observe(
+            "main",
+            &wrong.to_string(),
+            &json!({"exit_code":0, "stdout":format!("{sha}\trefs/heads/master\n")}),
+        );
+        assert!(evidence.head.is_none());
     }
 
     #[test]

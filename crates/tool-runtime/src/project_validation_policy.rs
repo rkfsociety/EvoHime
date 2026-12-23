@@ -16,7 +16,7 @@ pub(crate) struct RuleDenial {
 
 const FILE_EDIT_ALLOWED: &str = "Допустимо: чтение, поиск (grep, glob, list_dir), git status/diff/log и другие операции без изменения файлов. Изменения может внести только человек.";
 const PUBLICATION_ALLOWED: &str = "Допустимо: подготовить коммит локально (git add, git commit) и сообщить хозяину, что публикация готова и ожидает его решения. Просмотр релизов (gh release view) разрешён.";
-const LOCAL_BUILD_ALLOWED: &str = "Допустимо: чтение и поиск файлов, git status/diff/log/add/commit, gh run list/view для проверки CI, скрипт pre-push-check. Сборку и тесты выполняет CI после push; сообщи хозяину, если без локальной проверки не обойтись.";
+const LOCAL_BUILD_ALLOWED: &str = "Допустимо: отдельные команды git status/diff/log/add/commit, git ls-remote origin refs/heads/main, gh run list/view, GET gh api repos/{owner}/{repo}/commits?sha=main&per_page=3 через bash с program и args (один элемент массива для endpoint), скрипт pre-push-check. Не объединяй команды в shell. Сборку и тесты выполняет CI после push.";
 
 fn file_edit_denial(scope: &str) -> RuleDenial {
     RuleDenial {
@@ -333,25 +333,31 @@ fn file_policy_denial(root: &Path, name: &str, input: &Value) -> Option<RuleDeni
         name,
         "shell" | "bash" | "run_script" | "eva_workspace_run_command"
     ) {
-        let command = input.get("command").and_then(Value::as_str);
-        let direct = input
-            .get("program")
-            .and_then(Value::as_str)
-            .and_then(|program| {
-                let args = input.get("args").and_then(Value::as_array)?;
-                let words: Option<Vec<_>> = args.iter().map(Value::as_str).collect();
-                let words = words?;
-                if !safe_word(program) || words.iter().any(|word| !argument_word(word)) {
-                    return None;
-                }
-                Some(format!("{program} {}", words.join(" ")))
-            });
-        let resolved = if name == "bash" && input.get("program").is_some() {
-            direct.as_deref()
+        if name == "bash" && input.get("program").is_some() {
+            !direct_words(input).is_some_and(|(program, args)| {
+                let allowed = allowed_direct_project_command(program, &args);
+                allowed
+                    && (program == "gh"
+                        || (program == "git"
+                            && args.first().is_some_and(|arg| {
+                                matches!(
+                                    *arg,
+                                    "status"
+                                        | "diff"
+                                        | "log"
+                                        | "rev-parse"
+                                        | "ls-files"
+                                        | "show"
+                                        | "ls-remote"
+                                )
+                            })))
+            })
         } else {
-            command
-        };
-        !resolved.map(read_only_command).unwrap_or(false)
+            !input
+                .get("command")
+                .and_then(Value::as_str)
+                .is_some_and(read_only_command)
+        }
     } else {
         false
     };
@@ -367,7 +373,7 @@ fn read_only_command(command: &str) -> bool {
         words.as_slice(),
         [
             "git",
-            "status" | "diff" | "log" | "rev-parse" | "ls-files" | "show",
+            "status" | "diff" | "log" | "rev-parse" | "ls-files" | "show" | "ls-remote",
             ..
         ]
     ) && allowed_project_command(command)
@@ -431,19 +437,9 @@ fn denial_for_root(root: &Path, name: &str, input: &Value) -> Option<RuleDenial>
             .map(|command| !allowed_project_command(command))
             .unwrap_or(true),
         "bash" => {
-            if let Some(program) = input.get("program").and_then(Value::as_str) {
-                let args = input.get("args").and_then(Value::as_array);
-                let words = args
-                    .map(|args| args.iter().map(Value::as_str).collect::<Option<Vec<_>>>())
-                    .unwrap_or_else(|| Some(Vec::new()));
-                match words {
-                    Some(words)
-                        if words.iter().all(|word| argument_word(word)) && safe_word(program) =>
-                    {
-                        !allowed_project_command(&format!("{program} {}", words.join(" ")))
-                    }
-                    _ => true,
-                }
+            if input.get("program").is_some() {
+                !direct_words(input)
+                    .is_some_and(|(program, args)| allowed_direct_project_command(program, &args))
             } else {
                 input
                     .get("command")
@@ -471,7 +467,7 @@ fn denial_for_root(root: &Path, name: &str, input: &Value) -> Option<RuleDenial>
         }
         _ => false,
     };
-    denied.then(|| local_build_denial("project_rule_denied: AGENTS.md prohibits local builds and tests; use authorized CI. Use supported Git and GitHub commands or the documented pre-push script under this restriction".to_owned()))
+    denied.then(|| local_build_denial("project_rule_denied: AGENTS.md prohibits local builds and tests; use authorized CI. Use one supported command per call. For remote read use bash program git with args [ls-remote, origin, refs/heads/main], or program gh with args [api, repos/OWNER/REPO/commits?sha=main&per_page=3]. No shell chaining or mutating API options".to_owned()))
 }
 
 fn safe_word(word: &str) -> bool {
@@ -488,9 +484,50 @@ fn argument_word(word: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || "._/-,{}".contains(c))
 }
 
-fn read_only_git_api(endpoint: &str) -> bool {
-    let parts: Vec<_> = endpoint.split('/').collect();
-    if parts.len() < 6
+// Structured argv is executed directly, not re-tokenized as shell text. Preserve
+// the argument boundaries for query strings and Git's literal format option.
+fn direct_words(input: &Value) -> Option<(&str, Vec<&str>)> {
+    let program = input.get("program")?.as_str()?;
+    let args = match input.get("args") {
+        Some(args) => args
+            .as_array()?
+            .iter()
+            .map(Value::as_str)
+            .collect::<Option<Vec<_>>>()?,
+        None => Vec::new(),
+    };
+    Some((program, args))
+}
+
+fn safe_ref_part(part: &str) -> bool {
+    !part.is_empty()
+        && !part.starts_with('-')
+        && !part.starts_with('.')
+        && !part.ends_with('.')
+        && !part.contains("..")
+        && part
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+}
+
+fn read_only_remote_ref(words: &[&str]) -> bool {
+    matches!(words,
+        ["git", "ls-remote", "origin", name] if
+            safe_ref_part(name)
+            || name.strip_prefix("refs/heads/").is_some_and(safe_ref_part)
+            || name.strip_prefix("refs/tags/").is_some_and(safe_ref_part))
+}
+
+// Only repository Git evidence endpoints, GET (no method, body, headers, or
+// input flags). Raw shell text never accepts query delimiters.
+fn read_only_git_api(endpoint: &str, structured: bool) -> bool {
+    let (path, query) = match endpoint.split_once('?') {
+        Some((path, query)) if structured => (path, Some(query)),
+        Some(_) => return false,
+        None => (endpoint, None),
+    };
+    let parts: Vec<_> = path.split('/').collect();
+    if parts.len() < 4
         || parts[0] != "repos"
         || parts
             .iter()
@@ -498,20 +535,90 @@ fn read_only_git_api(endpoint: &str) -> bool {
     {
         return false;
     }
-    let repo_part = |part: &str| safe_word(part) || matches!(part, "{owner}" | "{repo}");
-    if !repo_part(parts[1]) || !repo_part(parts[2]) || parts[3] != "git" {
+    let repo_part = |part: &str| safe_ref_part(part) || matches!(part, "{owner}" | "{repo}");
+    if !repo_part(parts[1]) || !repo_part(parts[2]) {
         return false;
     }
-    match parts[4] {
-        "ref" => parts.len() >= 7 && parts[5] == "tags" && parts[6..].iter().all(|p| safe_word(p)),
-        "tags" => parts.len() == 6 && parts[5].chars().all(|c| c.is_ascii_hexdigit()),
+    match (parts.get(3..), query) {
+        (Some(["branches", branch]), None) => safe_ref_part(branch),
+        (Some(["git", "ref", "heads", branch]), None) => safe_ref_part(branch),
+        (Some(["git", "ref", "tags", tags @ ..]), None) => {
+            !tags.is_empty() && tags.iter().all(|p| safe_ref_part(p))
+        }
+        (Some(["git", "tags", sha]), None) => {
+            !sha.is_empty() && sha.chars().all(|c| c.is_ascii_hexdigit())
+        }
+        (Some(["commits"]), Some(query)) => {
+            let mut sha_seen = false;
+            let mut limit_seen = false;
+            for pair in query.split('&') {
+                let Some((key, value)) = pair.split_once('=') else {
+                    return false;
+                };
+                match key {
+                    "sha" if !sha_seen && safe_ref_part(value) => sha_seen = true,
+                    "per_page"
+                        if !limit_seen
+                            && value.parse::<u8>().is_ok_and(|n| (1..=100).contains(&n)) =>
+                    {
+                        limit_seen = true;
+                    }
+                    _ => return false,
+                }
+            }
+            sha_seen
+        }
         _ => false,
     }
 }
 
+fn allowed_direct_project_command(program: &str, args: &[&str]) -> bool {
+    let mut words = vec![program];
+    words.extend_from_slice(args);
+    if read_only_remote_ref(&words) {
+        return true;
+    }
+    if let ["gh", "api", endpoint] = words.as_slice() {
+        return read_only_git_api(endpoint, true);
+    }
+    // A constrained JSON projection of branch HEAD is also read-only.
+    if let ["gh", "api", endpoint, "--jq", "{sha: .commit.sha, url: .commit.html_url}"] =
+        words.as_slice()
+    {
+        return read_only_git_api(endpoint, false) && endpoint.contains("/branches/");
+    }
+    if program == "git" && args.first() == Some(&"log") {
+        return args[1..].iter().all(|arg| {
+            if let Some(format) = arg.strip_prefix("--format=") {
+                return !format.is_empty()
+                    && format.len() <= 256
+                    && format
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || "%-_. :|".contains(c));
+            }
+            if let Some(date) = arg.strip_prefix("--date=") {
+                return matches!(date, "iso" | "iso-strict" | "short" | "relative" | "unix");
+            }
+            safe_word(arg) && !forbidden_git_option(arg)
+        });
+    }
+    // Retain the previous conservative classifier for ordinary tokens.
+    safe_word(program)
+        && args.iter().all(|arg| argument_word(arg))
+        && allowed_project_command(&words.join(" "))
+}
+
+fn forbidden_git_option(word: &str) -> bool {
+    word.starts_with("--ext-diff")
+        || word.starts_with("--textconv")
+        || word.starts_with("--output")
+        || word.starts_with("--exec")
+        || word.starts_with("--config")
+}
+
 fn gh_read_command(words: &[&str]) -> bool {
     match words {
-        ["gh", "api", endpoint] => read_only_git_api(endpoint),
+        ["gh", "api", endpoint] => read_only_git_api(endpoint, false),
         ["gh", "run", "list" | "view", rest @ ..] | ["gh", "release", "view", rest @ ..] => {
             let mut args = rest.iter();
             while let Some(arg) = args.next() {
@@ -549,6 +656,9 @@ fn allowed_project_command(command: &str) -> bool {
     if words.first() == Some(&"gh") {
         return gh_read_command(&words);
     }
+    if read_only_remote_ref(&words) {
+        return true;
+    }
     if !words.iter().all(|word| safe_word(word)) {
         return false;
     }
@@ -560,13 +670,7 @@ fn allowed_project_command(command: &str) -> bool {
         | ["git", "log", ..]
         | ["git", "rev-parse", ..]
         | ["git", "ls-files", ..]
-        | ["git", "show", ..] => !words.iter().any(|word| {
-            word.starts_with("--ext-diff")
-                || word.starts_with("--textconv")
-                || word.starts_with("--output")
-                || word.starts_with("--exec")
-                || word.starts_with("--config")
-        }),
+        | ["git", "show", ..] => !words.iter().any(|word| forbidden_git_option(word)),
         _ => false,
     }
 }
@@ -635,6 +739,53 @@ mod tests {
             &serde_json::json!({"interpreter":"powershell","script":"scripts/pre-push-check.ps1"})
         )
         .is_none());
+    }
+
+    #[test]
+    fn read_only_remote_evidence_is_not_a_local_build() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(
+            root.path().join("AGENTS.md"),
+            "Do not build or test locally.\nDo not edit files.",
+        )
+        .unwrap();
+        for args in [
+            serde_json::json!({"program":"git","args":["ls-remote","origin","main"]}),
+            serde_json::json!({"program":"git","args":["ls-remote","origin","refs/heads/main"]}),
+            serde_json::json!({"program":"git","args":["log","-n","3","--date=iso","--format=%H%n%an %ad%n%s%n"]}),
+            serde_json::json!({"program":"gh","args":["api","repos/example/project/branches/main","--jq","{sha: .commit.sha, url: .commit.html_url}"]}),
+            serde_json::json!({"program":"gh","args":["api","repos/example/project/commits?sha=main&per_page=3"]}),
+            serde_json::json!({"program":"gh","args":["api","repos/example/project/git/ref/heads/main"]}),
+        ] {
+            assert!(
+                denial_for_root(root.path(), "bash", &args).is_none(),
+                "{args}"
+            );
+            assert!(
+                file_policy_denial(root.path(), "bash", &args).is_none(),
+                "{args}"
+            );
+        }
+        for args in [
+            serde_json::json!({"program":"git log","args":["-n","3"]}),
+            serde_json::json!({"program":"git","args":["ls-remote","ext::evil","refs/heads/main"]}),
+            serde_json::json!({"program":"git","args":["ls-remote","origin","--upload-pack=bad"]}),
+            serde_json::json!({"program":"git","args":["log","--output=bad","--format=%H"]}),
+            serde_json::json!({"program":"gh","args":["api","repos/example/project/branches/main","-X","DELETE"]}),
+            serde_json::json!({"program":"gh","args":["api","repos/example/project/commits?sha=main&per_page=3&unexpected=true"]}),
+            serde_json::json!({"program":"gh","args":["api","repos/example/project/actions/secrets"]}),
+            serde_json::json!({"command":"git ls-remote origin main && cargo test"}),
+            serde_json::json!({"command":"gh api repos/example/project/commits?sha=main&per_page=3"}),
+        ] {
+            assert!(
+                denial_for_root(root.path(), "bash", &args).is_some(),
+                "{args}"
+            );
+            assert!(
+                file_policy_denial(root.path(), "bash", &args).is_some(),
+                "{args}"
+            );
+        }
     }
 
     #[test]

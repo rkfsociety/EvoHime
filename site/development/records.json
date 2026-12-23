@@ -2,6 +2,20 @@
   "updated": "2026-12-23",
   "items": [
     {
+      "id": "glm-desktop-core887-readonly-retest-2026-12-23",
+      "kind": "analysis",
+      "status": "partial",
+      "title": {
+        "ru": "Core 887: ложные отказы чтения при проверке main",
+        "en": "Core 887: false read-only denials during main verification"
+      },
+      "summary": {
+        "ru": "10 запросов, 212989 токенов, 434.75 с, 5 отказов при полном доступе. Экспорты честно budget_exhausted; актуальное состояние не подтверждено. Core 888 разрешает узкие структурированные read-only операции и сохраняет запрет локальной сборки/мутаций; живой повтор нужен.",
+        "en": "10 requests, 212,989 tokens, 434.75 s, 5 denials under full access. Exports honestly show budget_exhausted; actual remote state not confirmed. Core 888 permits narrowly scoped structured reads and preserves build/mutation restrictions; live replay needed."
+      },
+      "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-glm-desktop-885-2026-12-23.md"
+    },
+    {
       "id": "public-site-audit-2026-12-23",
       "kind": "analysis",
       "status": "partial",
@@ -38,8 +52,8 @@
         "en": "GLM 5.3 Flash retest on Core 886"
       },
       "summary": {
-        "ru": "5 основных запросов, 111469 токенов за 90.653 с; наблюдаемый расход −48%, время −64%. Сумма категорий равна оценке. Ложное завершение: устаревший локальный main и нет прямых ссылок. Core 887 проверяет обязательства отчёта независимо от действий и подтверждает удалённый SHA; версия опубликована, CI зелёный; живой повтор открыт.",
-        "en": "5 primary requests, 111,469 tokens over 90.653 s; observed tokens −48%, time −64%. Estimated category total reconciled. False completion due to stale local main and missing direct links. Core 887 reviews report obligations independently of action gates and checks remote SHA; release published, CI green; live replay pending."
+        "ru": "5 основных запросов, 111469 токенов за 90.653 с; наблюдаемый расход −48%, время −64%. Сумма категорий равна оценке. Ложное завершение: устаревший локальный main и нет прямых ссылок. Core 887 проверяет обязательства отчёта независимо от действий и подтверждает удалённый SHA; версия опубликована, CI зелёный; повтор 887: ложный успех устранён, но обнаружен отдельный блокировщик remote read (см. новый аудит).",
+        "en": "5 primary requests, 111,469 tokens over 90.653 s; observed tokens −48%, time −64%. Estimated category total reconciled. False completion due to stale local main and missing direct links. Core 887 reviews report obligations independently of action gates and checks remote SHA; release published, CI green; live replay pending. Core 887 replay: false success corrected, separate project-policy blocker observed."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-glm-desktop-885-2026-12-23.md"
     },

@@ -2,6 +2,52 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "ui489-model-menu-ci-2026-12-23",
+      "date": "2026-12-23",
+      "platform": "Windows UI CI",
+      "version": "UI 0.0.0489",
+      "model": null,
+      "provider": null,
+      "component": "ui",
+      "phase": "after",
+      "series": null,
+      "outcome": "success",
+      "metrics": {},
+      "source": "docs/ui-design.md",
+      "note": {
+        "ru": "CI 51351872440: 1165 тестов прошли, 10 пропущено; model-picker 31, layout-responsive 26, hive-dashboard 86. UI 489 опубликован. Живая визуальная приёмка отдельно.",
+        "en": "CI 51351872440: 1,165 tests passed, 10 skipped; model-picker 31, layout-responsive 26, hive-dashboard 86. UI 489 published. Live visual replay separate."
+      }
+    },
+    {
+      "id": "windows-core887-glm-readonly-2026-12-23",
+      "date": "2026-12-23",
+      "platform": "Windows",
+      "version": "0.0.000887",
+      "model": "glm-5.3-flash:free",
+      "provider": "LiteRouter",
+      "component": "core",
+      "phase": "after",
+      "series": null,
+      "outcome": "failed",
+      "metrics": {
+        "totalTokens": 212989,
+        "inputTokens": 209720,
+        "outputTokens": 3269,
+        "cachedTokens": 22528,
+        "durationSeconds": 434.75,
+        "modelRequests": 10,
+        "toolCalls": 10,
+        "errors": 5,
+        "completedTasks": 0
+      },
+      "source": "docs/audit-glm-desktop-885-2026-12-23.md",
+      "note": {
+        "ru": "Полный доступ; 5 отказов project_rule_denied. Локальный HEAD устарел; прямое чтение remote было запрещено классификатором. Терминал budget_exhausted согласован с экспортами, ложного успеха нет. Все 10 сумм категорий совпали с estimate. Core 888 исправляет узкий allowlist чтения; живой повтор необходим.",
+        "en": "Full access; 5 project_rule_denied tool failures. Local HEAD stale; classifier rejected direct remote reads. Budget-exhausted terminal state consistent with exports, no false success. All 10 category sums reconcile with estimates. Core 888 narrows the read-only allowlist correction; live replay pending."
+      }
+    },
+    {
       "id": "ui487-model-menu-live-2026-12-23",
       "date": "2026-12-23",
       "platform": "Windows",
@@ -1099,6 +1145,30 @@
   ],
   "issues": [
     {
+      "id": "project-validation-remote-read-denial",
+      "area": "core",
+      "status": "partial",
+      "title": {
+        "ru": "Ложный запрет чтения удалённой ветки",
+        "en": "False denial of remote branch reads"
+      },
+      "note": {
+        "ru": "Пять отказов Core 887 при read-only отчёте даже с полным доступом; три безопасные структурированные формы ошибочно заблокированы. Core 888 исправляет классификатор argv, сохраняет запрет сборок, мутирующих запросов и составного shell. Живой повтор открыт.",
+        "en": "Five Core 887 tool denials in a read-only report even with full access; three safe structured forms falsely rejected. Core 888 fixes argv classification while retaining local-build, mutation and composed-shell restrictions. Live replay pending."
+      },
+      "source": "docs/audit-glm-desktop-885-2026-12-23.md",
+      "history": [
+        {
+          "date": "2026-12-23",
+          "status": "open"
+        },
+        {
+          "date": "2026-12-23",
+          "status": "partial"
+        }
+      ]
+    },
+    {
       "id": "desktop-model-menu-overlay",
       "area": "ui",
       "status": "partial",
@@ -1131,14 +1201,18 @@
         "en": "False success for current branch and CI report"
       },
       "note": {
-        "ru": "Core 886 прочитал устаревший tracking ref a162a03 при актуальном 72a754854, проигнорировал более свежие SHA в списке CI и не приложил прямые ссылки. Core 887 включает проверку отчёта без mutation gates и проверяет точный удалённый SHA/CI и ссылки; живой повтор открыт. Core 887 опубликован с зелёным CI.",
-        "en": "Core 886 read stale tracking ref a162a03 while current head was 72a754854, ignored newer SHAs in CI list and omitted direct links. Core 887 enables report review without mutation gates and checks exact remote SHA/CI and links; live retest pending. Core 887 published with green CI."
+        "ru": "Core 886 прочитал устаревший tracking ref a162a03 при актуальном 72a754854, проигнорировал более свежие SHA в списке CI и не приложил прямые ссылки. Core 887 включает проверку отчёта без mutation gates и проверяет точный удалённый SHA/CI и ссылки; живой повтор открыт. Core 887 опубликован с зелёным CI. Повтор 887 больше не объявляет успех: budget_exhausted; отдельная причина — project rule заблокировал чтение remote.",
+        "en": "Core 886 read stale tracking ref a162a03 while current head was 72a754854, ignored newer SHAs in CI list and omitted direct links. Core 887 enables report review without mutation gates and checks exact remote SHA/CI and links; live retest pending. Core 887 published with green CI. Core 887 replay no longer claims success: budget_exhausted. Separate cause: project rule blocked remote reads."
       },
       "source": "docs/audit-glm-desktop-885-2026-12-23.md",
       "history": [
         {
           "date": "2026-12-23",
           "status": "open"
+        },
+        {
+          "date": "2026-12-23",
+          "status": "partial"
         },
         {
           "date": "2026-12-23",
