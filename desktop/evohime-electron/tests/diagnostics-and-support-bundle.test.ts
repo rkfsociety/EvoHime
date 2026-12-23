@@ -9,6 +9,27 @@ import { unzipSync } from 'fflate'
 import { buildSupportBundleFiles, claimAutomaticSupportReport, serializeSupportBundle } from '../src/main/diagnostics/support-bundle'
 
 describe('support bundle v2', () => {
+  it('pseudonymizes persistent identifiers in public support bundles', () => {
+    const device = 'pc-27e7ca8eb1c34865fbf52ee799cad5cb'
+    const task = '95e20b75-a193-42d5-a47a-df61eec7d31d'
+    const repair = 'e9c63e50-c2b2-40e9-81f9-b01ec681118b'
+    const files = buildSupportBundleFiles({
+      snapshot: { selectedRun: { run_id: repair } },
+      runtime: { activeTaskIds: [task], repairId: repair },
+      events: [{ sequenceId: 1, eventType: 'tool.started', payload: JSON.stringify({ taskId: task }) }],
+      logs: [JSON.stringify({ device_id: device, fields: { task_id: task, detail: `task ${task}` } })]
+    })
+    const content = JSON.stringify(files)
+    expect(content).not.toContain(device)
+    expect(content).not.toContain(task)
+    expect(content).not.toContain(repair)
+    const runtime = files.runtime as { activeTaskIds: string[] }
+    expect(runtime.activeTaskIds[0]).toMatch(/^\[ID:\d+\]$/)
+    expect(files.events).toContain(runtime.activeTaskIds[0])
+    expect(files.logs).toContain(runtime.activeTaskIds[0])
+    expect(files.redactionReport.blocked_sections).toContain('persistent_identifiers')
+  })
+
   it('contains bounded sections, issue draft and redaction metadata in a ZIP', () => {
     const files = buildSupportBundleFiles({
       snapshot: { schema_version: 2, health: [{ id: 'storage', status: 'PASS' }], api_key: 'ghp_should-not-leak' },

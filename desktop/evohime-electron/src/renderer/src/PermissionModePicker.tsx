@@ -1,5 +1,6 @@
 import { translate } from './i18n'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 
 import type { ConnectionState, PermissionMode as SharedPermissionMode } from '@shared/api'
 
@@ -35,6 +36,27 @@ const MODES: readonly {
   }
 ]
 
+interface MenuRect { left: number; right: number; top: number; bottom: number }
+
+/** Right-aligned popup constrained to the chat pane and visible viewport. */
+export function permissionMenuLayout(anchor: MenuRect, pane: MenuRect | null, viewport: {width: number; height: number}, naturalHeight: number) {
+  const edge = 8, gap = 6
+  const viewportRight = Math.max(edge + 1, viewport.width - edge)
+  const paneLeft = Math.max(edge, (pane?.left ?? 0) + edge)
+  const paneRight = Math.min(viewportRight, (pane?.right ?? viewport.width) - edge)
+  const minX = paneRight > paneLeft ? paneLeft : edge
+  const maxX = paneRight > paneLeft ? paneRight : viewportRight
+  const width = Math.min(430, maxX - minX)
+  const left = Math.max(minX, Math.min(anchor.right - width, maxX - width))
+  const above = Math.max(0, anchor.top - gap - edge)
+  const below = Math.max(0, viewport.height - edge - anchor.bottom - gap)
+  const opensAbove = above >= naturalHeight || above >= below
+  const maxHeight = Math.max(1, opensAbove ? above : below)
+  const height = Math.min(naturalHeight, maxHeight)
+  const top = Math.max(edge, Math.min(opensAbove ? anchor.top - gap - height : anchor.bottom + gap, viewport.height - edge - height))
+  return { left, top, width, maxHeight }
+}
+
 export interface PermissionModePickerProps {
   readonly connection: ConnectionState
   readonly workspace?: string | null
@@ -49,6 +71,8 @@ export function PermissionModePicker({ connection, workspace = null, open: contr
   const [uncontrolledOpen, setUncontrolledOpen] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const root = useRef<HTMLDivElement | null>(null)
+  const trigger = useRef<HTMLButtonElement | null>(null)
+  const menu = useRef<HTMLDivElement | null>(null)
   const current = MODES.find((item) => item.value === mode) ?? MODES[0]!
   const open = controlledOpen ?? uncontrolledOpen
   const setOpen = (next: boolean): void => {
@@ -77,10 +101,18 @@ export function PermissionModePicker({ connection, workspace = null, open: contr
   useEffect(() => {
     if (!open) return
     const onPointerDown = (event: MouseEvent): void => {
-      if (!root.current?.contains(event.target as Node)) setOpen(false)
+      if (!root.current?.contains(event.target as Node) && !menu.current?.contains(event.target as Node)) setOpen(false)
     }
     const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape') setOpen(false)
+      if (event.key === 'Escape') { setOpen(false); trigger.current?.focus() }
+      if (!menu.current?.contains(document.activeElement)) return
+      const items = Array.from(menu.current.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]'))
+      if (!items.length) return
+      const currentIndex = items.indexOf(document.activeElement as HTMLButtonElement)
+      const next = event.key === 'ArrowDown' ? (currentIndex + 1) % items.length
+        : event.key === 'ArrowUp' ? (currentIndex - 1 + items.length) % items.length
+        : event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1 : -1
+      if (next >= 0) { event.preventDefault(); items[next]?.focus() }
     }
     document.addEventListener('mousedown', onPointerDown)
     document.addEventListener('keydown', onKeyDown)
@@ -89,6 +121,42 @@ export function PermissionModePicker({ connection, workspace = null, open: contr
       document.removeEventListener('keydown', onKeyDown)
     }
   }, [open])
+
+  useLayoutEffect(() => {
+    if (!open || !connected) return
+    const reposition = () => {
+      const anchor = trigger.current
+      const popup = menu.current
+      if (!anchor || !popup) return
+      const viewport = { width: document.documentElement.clientWidth || window.innerWidth, height: document.documentElement.clientHeight || window.innerHeight }
+      const pane = root.current?.closest('.chat')?.getBoundingClientRect() ?? null
+      const bounds = pane && pane.width > 0 ? pane : null
+      const rect = anchor.getBoundingClientRect()
+      const initial = permissionMenuLayout(rect, bounds, viewport, 0)
+      popup.style.width = `${initial.width}px`
+      const next = permissionMenuLayout(rect, bounds, viewport, popup.scrollHeight + 2)
+      popup.style.left = `${next.left}px`
+      popup.style.top = `${next.top}px`
+      popup.style.maxHeight = `${next.maxHeight}px`
+      popup.style.visibility = 'visible'
+    }
+    reposition()
+    window.addEventListener('resize', reposition)
+    window.addEventListener('scroll', reposition, true)
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(reposition)
+    if (trigger.current) observer?.observe(trigger.current)
+    const pane = root.current?.closest('.chat')
+    if (pane) observer?.observe(pane)
+    return () => {
+      window.removeEventListener('resize', reposition)
+      window.removeEventListener('scroll', reposition, true)
+      observer?.disconnect()
+    }
+  }, [open, connected, error])
+
+  useEffect(() => {
+    if (open && connected) menu.current?.querySelector<HTMLButtonElement>('[aria-checked="true"]')?.focus()
+  }, [open, connected])
 
   if (!connected) return null
 
@@ -102,16 +170,19 @@ export function PermissionModePicker({ connection, workspace = null, open: contr
     setError(null)
     setMode(next)
     setOpen(false)
+    trigger.current?.focus()
   }
 
   return (
     <div className="permission-picker" ref={root}>
       <button
+        ref={trigger}
         type="button"
         className={`permission-picker__button permission-picker__button--${mode}`}
         aria-label={translate("Режим доступа")}
         title={current.label}
         aria-expanded={open}
+        aria-haspopup="menu"
         onClick={() => setOpen(!open)}
       >
         <span aria-hidden="true">◉</span>
@@ -119,8 +190,8 @@ export function PermissionModePicker({ connection, workspace = null, open: contr
         <span className="permission-picker__chevron" aria-hidden="true"><UiIcon name="chevron-down" size={12} /></span>
       </button>
 
-      {open ? (
-        <div className="permission-picker__menu" role="menu" aria-label={translate("Режим доступа агента")}>
+      {open ? createPortal(
+        <div ref={menu} className="permission-picker__menu" role="menu" aria-label={translate("Режим доступа агента")}>
           <div className="permission-picker__title">{translate("Как подтверждать действия?")}</div>
           {MODES.map((item) => (
             <button
@@ -139,7 +210,7 @@ export function PermissionModePicker({ connection, workspace = null, open: contr
             </button>
           ))}
           {error ? <p className="permission-picker__error" role="alert">{translate(error)}</p> : null}
-        </div>
+        </div>, document.body
       ) : null}
     </div>
   )

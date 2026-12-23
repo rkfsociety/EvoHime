@@ -353,13 +353,9 @@ pub fn evaluate_manifest(
         _ => {}
     }
 
-    let mut any_dependency = false;
-    let mut any_dependency_present = false;
     let mut missing_required = false;
     for dependency in &manifest.external_dependencies {
-        any_dependency = true;
         let present = environment.has_program(&dependency.program);
-        any_dependency_present |= present;
         if present {
             continue;
         }
@@ -382,12 +378,6 @@ pub fn evaluate_manifest(
     }
     if missing_required {
         merge_status(&mut evaluation.status, ToolAvailabilityStatus::Unavailable);
-    }
-    if any_dependency && !any_dependency_present && manifest.tool_id == "archive_list" {
-        // ZIP and TAR listing use different external programs; without either
-        // one the tool cannot inspect any archive.
-        merge_status(&mut evaluation.status, ToolAvailabilityStatus::Unavailable);
-        evaluation.reasons.push("archive_programs_missing".into());
     }
 
     evaluation.missing_programs.sort_unstable();
@@ -422,7 +412,13 @@ pub fn evaluate_registry(
                 .manifest_issues
                 .push(format!("{}: {error}", manifest.tool_id));
         }
+        // app_inspect only samples UI metadata; ShellExecute is a conservative
+        // access gate, not evidence of mutation. Never weaken the permission.
+        let protected_inspection = manifest.tool_id == "app_inspect"
+            && manifest.platform_backend == PlatformBackend::WindowsAppCatalog
+            && manifest.required_permissions == [Permission::ShellExecute];
         if manifest.side_effect == crate::SideEffectClass::ReadOnly
+            && !protected_inspection
             && manifest
                 .required_permissions
                 .iter()
@@ -668,6 +664,32 @@ mod tests {
         assert!(evaluation
             .reasons
             .contains(&"optional_dependency_missing:zip".into()));
+    }
+
+    #[test]
+    fn native_zip_availability_and_protected_inspection_are_consistent() {
+        let registry =
+            ToolRegistry::bootstrap_with_permissions(evohime_permissions::PermissionEngine::new())
+                .with_app_inspector(|_| async { Ok(serde_json::json!({})) });
+        let environment = AvailabilityEnvironment::for_platform(HostPlatform::Windows, false)
+            .with_programs(&["tar"]);
+        let diagnostics = evaluate_registry(&registry, &environment);
+        assert!(!diagnostics
+            .manifest_issues
+            .iter()
+            .any(|issue| issue.starts_with("app_inspect:")));
+        for name in ["archive_create", "archive_list"] {
+            let item = registry.manifest_for(name).expect("archive manifest");
+            assert_eq!(
+                evaluate_manifest(&item, &environment).status,
+                ToolAvailabilityStatus::Available
+            );
+            let no_tar = AvailabilityEnvironment::for_platform(HostPlatform::Windows, false);
+            assert_eq!(
+                evaluate_manifest(&item, &no_tar).status,
+                ToolAvailabilityStatus::Degraded
+            );
+        }
     }
 
     #[test]

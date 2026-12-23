@@ -105,21 +105,16 @@ pub async fn create(ctx: &ToolContext, input: Value) -> Result<ToolResult, ToolE
             })
         }
         "zip" => {
-            let dest_str = dest.to_string_lossy().into_owned();
-            let source_str = source.to_string_lossy().into_owned();
-            let args = vec!["-r", &dest_str, &source_str];
-
-            let mut command = Command::new("zip");
-            command.args(&args).current_dir(&ctx.workspace_root);
-            let output = run_bounded_command(&mut command)
-                .await
-                .map_err(|e| ToolError::Execution(format!("zip failed: {e}")))?;
-
-            if !output.status.success() {
-                let stderr = String::from_utf8_lossy(&output.stderr);
-                return Err(ToolError::Execution(format!("zip failed: {}", stderr)));
-            }
-
+            let source_for_worker = source.clone();
+            let dest_for_worker = dest.clone();
+            let token = tokio_util::sync::CancellationToken::new();
+            let _cancel_on_drop = token.clone().drop_guard();
+            tokio::task::spawn_blocking(move || {
+                create_zip(&source_for_worker, &dest_for_worker, &token)
+            })
+            .await
+            .map_err(|e| ToolError::Execution(format!("ZIP worker failed: {e}")))?
+            .map_err(|e| ToolError::Execution(format!("ZIP create failed: {e}")))?;
             Ok(ToolResult {
                 output: format!(
                     "Archive created: {}",
@@ -127,7 +122,7 @@ pub async fn create(ctx: &ToolContext, input: Value) -> Result<ToolResult, ToolE
                 ),
                 structured: json!({
                     "action": "create",
-                    "format": "zip",
+                    "format": opts.format,
                     "source": opts.source,
                     "destination": opts.destination,
                     "success": true
@@ -142,6 +137,108 @@ pub async fn create(ctx: &ToolContext, input: Value) -> Result<ToolResult, ToolE
             ),
         }),
     }
+}
+
+// ZIP creation uses the same limits as ZIP extraction. A cancelled operation
+// never exposes a partially written destination.
+fn create_zip(
+    source: &Path,
+    destination: &Path,
+    cancel: &tokio_util::sync::CancellationToken,
+) -> io::Result<()> {
+    use std::io::Write;
+    let parent = destination
+        .parent()
+        .ok_or_else(|| io::Error::other("archive destination has no parent"))?;
+    let root = source
+        .parent()
+        .ok_or_else(|| io::Error::other("archive source has no parent"))?;
+    if destination.starts_with(source) {
+        return Err(io::Error::other("archive destination is inside source"));
+    }
+    let staging = parent.join(format!(".evohime-zip-{}.tmp", uuid::Uuid::new_v4()));
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&staging)?;
+    let result = (|| {
+        let start = std::time::Instant::now();
+        let check = || {
+            if cancel.is_cancelled() || start.elapsed() >= CREATE_TIMEOUT {
+                Err(io::Error::new(
+                    io::ErrorKind::Interrupted,
+                    "ZIP creation cancelled",
+                ))
+            } else {
+                Ok(())
+            }
+        };
+        let mut writer = zip::ZipWriter::new(file);
+        let mut pending = vec![source.to_path_buf()];
+        let mut entries = 0;
+        let mut total = 0_u64;
+        let options = zip::write::SimpleFileOptions::default();
+        while let Some(path) = pending.pop() {
+            check()?;
+            entries += 1;
+            if entries > MAX_ARCHIVE_ENTRIES {
+                return Err(io::Error::other("archive contains too many entries"));
+            }
+            let metadata = std::fs::symlink_metadata(&path)?;
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::MetadataExt;
+                if metadata.file_attributes() & 0x400 != 0 {
+                    return Err(io::Error::other("archive source contains a reparse point"));
+                }
+            }
+            if metadata.file_type().is_symlink() || !path.canonicalize()?.starts_with(source) {
+                return Err(io::Error::other(
+                    "archive source contains a link or escaped path",
+                ));
+            }
+            let relative = path.strip_prefix(root).map_err(io::Error::other)?;
+            let name = relative
+                .to_str()
+                .ok_or_else(|| io::Error::other("archive entry name is not UTF-8"))?
+                .replace('\\', "/");
+            safe_archive_path(Path::new(&name))?;
+            if metadata.is_dir() {
+                writer
+                    .add_directory(format!("{name}/"), options)
+                    .map_err(io::Error::other)?;
+                for child in std::fs::read_dir(&path)? {
+                    check()?;
+                    if pending.len() + entries >= MAX_ARCHIVE_ENTRIES {
+                        return Err(io::Error::other("archive contains too many entries"));
+                    }
+                    pending.push(child?.path());
+                }
+            } else if metadata.is_file() {
+                writer.start_file(name, options).map_err(io::Error::other)?;
+                let mut input = std::fs::File::open(&path)?;
+                let mut buf = [0_u8; 64 * 1024];
+                loop {
+                    check()?;
+                    let n = input.read(&mut buf)?;
+                    if n == 0 {
+                        break;
+                    }
+                    reserve_extraction(&mut total, n as u64)?;
+                    writer.write_all(&buf[..n])?;
+                }
+            } else {
+                return Err(io::Error::other("unsupported archive source entry"));
+            }
+        }
+        writer.finish().map_err(io::Error::other)?;
+        check()?;
+        // Atomic new-name publication; neither overwrites an existing file nor
+        // follows an existing destination symlink.
+        std::fs::hard_link(&staging, destination)
+    })();
+    let _ = std::fs::remove_file(&staging);
+    result
 }
 
 // ============================================================================
@@ -495,31 +592,31 @@ pub async fn list(ctx: &ToolContext, input: Value) -> Result<ToolResult, ToolErr
     })?;
 
     let archive = ctx.sandbox()?.resolve_existing(&opts.archive)?;
-    let is_zip = archive.to_string_lossy().ends_with(".zip");
-
-    let mut command = if is_zip {
-        let mut command = Command::new("unzip");
-        command.arg("-l").arg(&archive);
-        command
+    let stdout = if archive
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
+    {
+        tokio::task::spawn_blocking(move || list_zip(&archive))
+            .await
+            .map_err(|e| ToolError::Execution(format!("ZIP worker failed: {e}")))?
+            .map_err(|e| ToolError::Execution(format!("ZIP list failed: {e}")))?
     } else {
         let mut command = Command::new("tar");
         command.arg("-t").arg("-f").arg(&archive);
-        command
+        let output = run_bounded_command(&mut command)
+            .await
+            .map_err(|e| ToolError::Execution(format!("archive list failed: {e}")))?;
+        if !output.status.success() {
+            return Err(ToolError::Execution(format!(
+                "archive list failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            )));
+        }
+        if output.stdout.len() > MAX_LIST_STDOUT_BYTES {
+            return Err(ToolError::Execution("archive listing exceeds 1 MiB".into()));
+        }
+        String::from_utf8_lossy(&output.stdout).into_owned()
     };
-    let output = run_bounded_command(&mut command)
-        .await
-        .map_err(|e| ToolError::Execution(format!("archive list failed: {e}")))?;
-    if !output.status.success() {
-        return Err(ToolError::Execution(format!(
-            "archive list failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        )));
-    }
-    if output.stdout.len() > MAX_LIST_STDOUT_BYTES {
-        return Err(ToolError::Execution("archive listing exceeds 1 MiB".into()));
-    }
-
-    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
 
     Ok(ToolResult {
         output: stdout.clone(),
@@ -529,6 +626,30 @@ pub async fn list(ctx: &ToolContext, input: Value) -> Result<ToolResult, ToolErr
             "entries": stdout.lines().collect::<Vec<_>>()
         }),
     })
+}
+
+fn list_zip(path: &Path) -> io::Result<String> {
+    validate_zip_directory(path)?;
+    let mut archive = zip::ZipArchive::new(std::fs::File::open(path)?).map_err(io::Error::other)?;
+    if archive.len() > MAX_ARCHIVE_ENTRIES {
+        return Err(io::Error::other("archive contains too many entries"));
+    }
+    let mut result = String::new();
+    for index in 0..archive.len() {
+        let entry = archive.by_index(index).map_err(io::Error::other)?;
+        let name = entry.name().map_err(io::Error::other)?;
+        if name.chars().any(char::is_control) {
+            return Err(io::Error::other(
+                "archive entry contains control characters",
+            ));
+        }
+        if result.len().saturating_add(name.len()).saturating_add(1) > MAX_LIST_STDOUT_BYTES {
+            return Err(io::Error::other("archive listing exceeds 1 MiB"));
+        }
+        result.extend(name.chars());
+        result.push('\n');
+    }
+    Ok(result)
 }
 
 /// Reads a byte range from one archive entry without extracting other entries.
@@ -904,6 +1025,37 @@ mod tests {
 
         assert!(result.is_ok(), "archive create failed");
         assert!(dir.path().join(archive_path).exists());
+    }
+
+    #[test]
+    fn native_zip_creates_and_lists_without_external_programs() {
+        let dir = tempdir().expect("tempdir");
+        let source = dir.path().join("source");
+        std_fs::create_dir(&source).expect("source");
+        std_fs::write(source.join("entry.txt"), "hello").expect("write");
+        let destination = dir.path().join("native.zip");
+        let token = tokio_util::sync::CancellationToken::new();
+        create_zip(
+            &source.canonicalize().expect("source"),
+            &destination,
+            &token,
+        )
+        .expect("native ZIP");
+        assert!(list_zip(&destination)
+            .expect("list")
+            .contains("source/entry.txt"));
+        let previous = std_fs::read(&destination).expect("read");
+        assert!(create_zip(
+            &source.canonicalize().expect("source"),
+            &destination,
+            &token
+        )
+        .is_err());
+        assert_eq!(std_fs::read(&destination).expect("unchanged"), previous);
+        token.cancel();
+        let other = dir.path().join("cancelled.zip");
+        assert!(create_zip(&source.canonicalize().expect("source"), &other, &token).is_err());
+        assert!(!other.exists());
     }
 
     #[test]

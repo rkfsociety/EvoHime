@@ -375,7 +375,7 @@ fn builtin_side_effect(name: &str) -> crate::SideEffectClass {
 
 /// Returns whether re-invoking the tool is safe, bounded, or forbidden.
 fn builtin_retry_class(name: &str) -> &'static str {
-    if is_retired_tool(name) || matches!(name, "app_control" | "app_snapshot") {
+    if is_retired_tool(name) || matches!(name, "app_control" | "app_snapshot" | "app_inspect") {
         return "never";
     }
     match builtin_side_effect(name) {
@@ -532,16 +532,8 @@ fn builtin_external_dependencies(name: &str) -> Vec<crate::ExternalDependency> {
         vec![dependency("git", "Git command-line client", false)]
     } else if name.starts_with("cargo_") {
         vec![dependency("cargo", "Cargo command-line client", false)]
-    } else if name == "archive_create" {
-        vec![
-            dependency("tar", "TAR/TAR.GZ archive writer", false),
-            dependency("zip", "ZIP archive writer", true),
-        ]
-    } else if name == "archive_list" {
-        vec![
-            dependency("tar", "TAR/TAR.GZ archive listing", true),
-            dependency("unzip", "ZIP archive listing", true),
-        ]
+    } else if matches!(name, "archive_create" | "archive_list") {
+        vec![dependency("tar", "TAR/TAR.GZ archive operations", true)]
     } else if name == tools::search::NAME {
         vec![dependency("rg", "Optional ripgrep accelerator", true)]
     } else {

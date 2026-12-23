@@ -21,6 +21,12 @@ describe('Eva companion',()=>{
     expect(evaMood(true,true,'mine',[event('mine','child.workflow')],false)).toBe('hive')
     expect(evaMood(true,false,'mine',[event('mine','task.completed')],false)).toBe('success')
   })
+  it('reserves the prominent appearance only for the empty conversation',()=>{
+    const view=render(<EvaCompanion mood="idle" prominent/>)
+    expect(screen.getByRole('button').classList.contains('eva-companion--prominent')).toBe(true)
+    view.rerender(<EvaCompanion mood="working"/>)
+    expect(screen.getByRole('button').classList.contains('eva-companion--prominent')).toBe(false)
+  })
   it('honors off, reduced motion and bounded appearance preferences',()=>{
     const view=render(<EvaCompanion mood="idle" appearance={{...DEFAULT_APPEARANCE,companionEnabled:false}}/>)
     expect(screen.queryByRole('button')).toBeNull()

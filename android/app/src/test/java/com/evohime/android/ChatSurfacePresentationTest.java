@@ -10,6 +10,16 @@ public class ChatSurfacePresentationTest {
         assertTrue(ChatSurfacePresentation.stackModelOptions(360,1.3f));
         assertFalse(ChatSurfacePresentation.stackModelOptions(480,1.3f));
     }
+    @Test public void companionUsesSeparateResponsiveStageWithoutStealingInputWidth(){
+        assertEquals(112,ChatSurfacePresentation.companionSize(360,640,56,true,false,true));
+        assertEquals(56,ChatSurfacePresentation.companionSize(360,640,56,false,false,true));
+        assertEquals(60,ChatSurfacePresentation.companionSize(720,840,84,false,false,true));
+        assertEquals(0,ChatSurfacePresentation.companionSize(360,420,56,false,false,true));
+        assertEquals(0,ChatSurfacePresentation.companionSize(360,640,56,true,true,true));
+        assertEquals(0,ChatSurfacePresentation.companionSize(240,640,56,true,false,true));
+        assertEquals(0,ChatSurfacePresentation.companionSize(360,640,56,true,false,false));
+        assertEquals(140,ChatSurfacePresentation.companionSize(280,640,100,true,false,true));
+    }
     @Test public void activitySummaryKeepsUncertaintyAndExpandsHistory(){
         assertEquals(1,ChatSurfacePresentation.visibleActivityRows(false));
         assertEquals(3,ChatSurfacePresentation.visibleActivityRows(true));

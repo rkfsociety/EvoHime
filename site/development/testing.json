@@ -2,6 +2,42 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "issue174-core876-ci-2026-12-23",
+      "date": "2026-12-23",
+      "platform": "Windows / Linux",
+      "version": "Core 0.0.000876",
+      "model": null,
+      "provider": null,
+      "component": "core",
+      "phase": "after",
+      "series": null,
+      "outcome": "success",
+      "metrics": {},
+      "source": "docs/audit-support-bundle-174-2026-12-23.md",
+      "note": {
+        "ru": "Синтетический сценарий пакетного отказа и ограниченного восстановления прошёл CI Core 876; сборка, линтер, интеграционные тесты и исправленная проверка совместимости зелёные. Живой повтор исходного сценария не выполнялся.",
+        "en": "The synthetic batched-failure and bounded recovery scenario passed Core 876 CI; build, lint, integration tests and corrected compatibility check passed. The original live scenario was not replayed."
+      }
+    },
+    {
+      "id": "eva-companion-visual-feedback-2026-12-23",
+      "date": "2026-12-23",
+      "platform": "Windows / Android",
+      "version": "UI 0.0.0477 / Android 0.0.161",
+      "model": null,
+      "provider": null,
+      "component": "ui",
+      "phase": "before",
+      "series": null,
+      "outcome": "failed",
+      "metrics": {},
+      "source": "docs/ui-design.md",
+      "note": {
+        "ru": "Пользователь подтвердил по интерфейсу слишком маленького персонажа и неудачную мимику; на ПК меню разрешений выходило за границу и сдвигало композер. Внесены исправления компоновки и визуала, новая приёмка ещё не выполнена.",
+        "en": "User interface feedback confirmed an undersized companion and poor expression; on PC the permission menu overflowed and shifted the composer. Layout and appearance fixes are prepared; new acceptance remains pending."
+      }
+    },
+    {
       "id": "issue174-support-bundle-audit-2026-12-23",
       "date": "2026-12-20",
       "platform": "Windows",
@@ -530,8 +566,8 @@
         "en": "Terminal batched Bash failure (#174)"
       },
       "note": {
-        "ru": "Пять ошибок в одном раунде прекращали работу до передачи модели наблюдений. Ограниченная единичная смена стратегии реализована в исходниках; ожидаются CI и повтор исходного сценария. Прочие предупреждения инструментов ещё проверяются.",
-        "en": "Five failures in one round stopped the task before delivering observations to the model. A single bounded strategy change is implemented in source; CI and replay remain pending. Other tool warnings are still being investigated."
+        "ru": "Core 876 опубликован, CI и совместимость зелёные. Точный текст исходных ошибок скрыт; живой повтор не выполнен. Дополнительные исправления диагностики, ZIP и приватности требуют CI.",
+        "en": "Core 876 published with green CI and compatibility. Original error text is redacted and live replay remains unverified. Additional diagnostics, ZIP and privacy fixes await CI."
       },
       "source": "docs/audit-support-bundle-174-2026-12-23.md",
       "history": [

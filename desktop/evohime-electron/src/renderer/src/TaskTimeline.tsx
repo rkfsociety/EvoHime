@@ -1288,10 +1288,11 @@ export function TaskTimeline({
             await launchTask(objective, goalId)
           }}
         />
-        <div className="composer__inner">
+        <div className="composer__content">
+          <EvaCompanion prominent={empty} appearance={companionAppearance} mood={evaMood(connected, running, chatId !== null && chat?.id === chatId && activeTaskId && chat.taskIds.includes(activeTaskId) ? activeTaskId : null, events, Boolean(visibleApproval))}/>
+          <div className="composer__inner">
           <div className="composer__box">
             <div className="composer__prompt-row">
-              <EvaCompanion appearance={companionAppearance} mood={evaMood(connected, running, chatId !== null && chat?.id === chatId && activeTaskId && chat.taskIds.includes(activeTaskId) ? activeTaskId : null, events, Boolean(visibleApproval))}/>
               <input
                 ref={fileInputRef}
                 className="visually-hidden"
@@ -1472,6 +1473,7 @@ export function TaskTimeline({
           </div>
 
           {commandError ? <p role="alert" className="shell__reason">{translate(commandError)}</p> : null}
+          </div>
         </div>
         {empty && workspace !== null ? <HomeSuggestions onPickSuggestion={setPrompt} /> : null}
         <div className={`composer__status composer__status--${running ? 'working' : connected ? 'idle' : 'offline'}`} role="status" aria-live="polite">

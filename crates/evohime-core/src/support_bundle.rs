@@ -93,11 +93,31 @@ pub(crate) fn tool_availability_details(tools: &crate::doctor::ToolsProbe) -> St
             .collect::<Vec<_>>()
             .join(", ")
     }
+    let issues = tools
+        .manifest_issues
+        .iter()
+        .filter_map(|issue| {
+            let (name, reason) = issue.split_once(": ")?;
+            let safe_name = names(&[name.to_owned()]);
+            if safe_name.is_empty() {
+                return None;
+            }
+            let code = match reason {
+                "read-only effect with write permission" => "permission_effect_mismatch",
+                "idempotent retry class on a mutating tool" => "retry_effect_mismatch",
+                _ => "invalid_manifest",
+            };
+            Some(format!("{safe_name}:{code}"))
+        })
+        .take(8)
+        .collect::<Vec<_>>()
+        .join(", ");
     format!(
-        "degraded=[{}]; unavailable=[{}]; missing_programs=[{}]",
+        "degraded=[{}]; unavailable=[{}]; missing_programs=[{}]; manifest_issues=[{}]",
         names(&tools.degraded_tool_names),
         names(&tools.unavailable_tools),
-        names(&tools.missing_dependencies)
+        names(&tools.missing_dependencies),
+        issues
     )
 }
 
@@ -278,12 +298,18 @@ mod tests {
             degraded_tool_names: vec!["shell".into(), "private/path".into()],
             unavailable_tools: vec!["archive_read".into()],
             missing_dependencies: vec!["zip".into()],
+            manifest_issues: vec![
+                "read: read-only effect with write permission".into(),
+                "private/path: secret value".into(),
+            ],
             ..Default::default()
         };
         let details = tool_availability_details(&tools);
         assert!(details.contains("degraded=[shell]"));
         assert!(details.contains("unavailable=[archive_read]"));
         assert!(details.contains("missing_programs=[zip]"));
+        assert!(details.contains("manifest_issues=[read:permission_effect_mismatch]"));
+        assert!(!details.contains("secret"));
         assert!(!details.contains("private"));
 
         let report = serde_json::json!({"checks": [

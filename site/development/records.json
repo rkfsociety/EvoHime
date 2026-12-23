@@ -10,8 +10,8 @@
         "en": "Issue #174: tool failure recovery"
       },
       "summary": {
-        "ru": "Архив подтверждает пакет из пяти неудачных Bash-вызовов на Core 838. Добавлена одна ограниченная попытка сменить стратегию, с сохранением защит; CI и остальные предупреждения инструментов требуют проверки.",
-        "en": "The archive confirms a batch of five failed Bash calls on Core 838. One bounded strategy-change attempt was added while retaining safeguards; CI and other tool warnings remain to be verified."
+        "ru": "Пакетный отказ Bash исправлен в Core 876; релиз и совместимость подтверждены CI. Дополнительные исправления ZIP, диагностики доступности и приватности подготовлены, живой повтор не выполнен.",
+        "en": "Batched Bash failure recovery shipped in Core 876; release and compatibility passed CI. Additional ZIP, capability diagnostics and privacy fixes are prepared; live replay remains unverified."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/audit-support-bundle-174-2026-12-23.md"
     },
@@ -38,8 +38,8 @@
         "en": "Live Eva companion"
       },
       "summary": {
-        "ru": "Локальный векторный персонаж рядом с композером, состояния текущей задачи, покой и настройки на ПК и Android. Живая визуальная приёмка и отдельная телеметрия ожидания провайдера остаются открытыми. Core 874, UI 476 и Android 160 опубликованы после зелёных релевантных CI.",
-        "en": "Local vector character beside the composer, current-task states, rest and settings on desktop and Android. Live visual acceptance and separate provider-wait telemetry remain open. Core 874, UI 476 and Android 160 published after relevant CI passed."
+        "ru": "После обратной связи пользователя увеличен персонаж, улучшена мимика на ПК и Android, согласован стиль Android с Windows; меню разрешений больше не должно сдвигать окно. Изменения требуют CI и новой визуальной приёмки.",
+        "en": "User feedback prompted a larger companion, improved expression on desktop and Android, Android styling aligned with Windows, and an isolated permission menu. CI and renewed visual acceptance remain pending."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/ui-design.md"
     },

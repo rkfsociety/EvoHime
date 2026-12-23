@@ -7,6 +7,18 @@ final class ChatSurfacePresentation {
     static boolean stackModelOptions(int availableDp,float fontScale){
         return availableDp<330||availableDp<440&&fontScale>=1.3f;
     }
+    // The companion occupies its own measured row; the input always retains the full width.
+    // Shrinking or removing the row for the keyboard and short windows protects the transcript.
+    static int companionSize(int widthDp,int heightDp,int preferenceDp,boolean empty,boolean ime,boolean enabled){
+        if(!enabled||ime||widthDp<280)return 0;
+        int preference=Math.max(44,Math.min(84,preferenceDp));
+        if(empty){
+            if(heightDp<400)return 0;
+            return Math.min(Math.min(preference*2,heightDp/3),widthDp/2);
+        }
+        if(heightDp<520)return 0;
+        return Math.min(60,preference);
+    }
     static int visibleActivityRows(boolean expanded){
         return expanded?3:1;
     }

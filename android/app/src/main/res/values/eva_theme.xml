@@ -1,15 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <style name="EvaTheme" parent="android:style/Theme.Material.NoActionBar">
-        <item name="android:colorAccent">#64C8FF</item>
-        <item name="android:colorControlActivated">#64C8FF</item>
-        <item name="android:colorControlNormal">#A9B9CD</item>
-        <item name="android:colorControlHighlight">#336289BD</item>
-        <item name="android:textColorPrimary">#E6F3FF</item>
-        <item name="android:textColorSecondary">#A9B9CD</item>
-        <item name="android:colorBackground">#121826</item>
-        <item name="android:windowBackground">#0B0F17</item>
-        <item name="android:statusBarColor">#0B0F17</item>
-        <item name="android:navigationBarColor">#0B0F17</item>
+        <item name="android:colorAccent">#8D82E8</item>
+        <item name="android:colorControlActivated">#8D82E8</item>
+        <item name="android:colorControlNormal">#B6AEC5</item>
+        <item name="android:colorControlHighlight">#338D82E8</item>
+        <item name="android:textColorPrimary">#EEEAF5</item>
+        <item name="android:textColorSecondary">#B6AEC5</item>
+        <item name="android:colorBackground">#251E30</item>
+        <item name="android:windowBackground">#14111D</item>
+        <item name="android:statusBarColor">#14111D</item>
+        <item name="android:navigationBarColor">#14111D</item>
     </style>
 </resources>

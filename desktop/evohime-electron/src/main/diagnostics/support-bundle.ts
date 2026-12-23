@@ -132,21 +132,50 @@ export function claimAutomaticSupportReport(
   return true
 }
 
+// Public support bundles retain within-bundle correlation without exposing
+// persistent identifiers in structured fields or recognizable IDs inside text.
+// Internal journals and failure bookkeeping remain unchanged.
+function bundleIdentifiers(): (value: RedactedValue) => RedactedValue {
+  const aliases = new Map<string, string>()
+  const alias = (id: string): string => {
+    if (!id || id === REDACTED || id === '[PATH]' || id === '[URL]') return id
+    const existing = aliases.get(id)
+    if (existing) return existing
+    const result = `[ID:${aliases.size + 1}]`
+    aliases.set(id, result)
+    return result
+  }
+  const idKey = /^(?:device|task|run|repair|session|conversation|request|agent|chat|project)(?:id|ids|digest)$|^activeTaskIds$|^fingerprint$/i
+  const visit = (value: RedactedValue, key = ''): RedactedValue => {
+    if (typeof value === 'string') {
+      if (idKey.test(key.replace(/[_-]/g, ''))) return alias(value)
+      return value.replace(/\b(?:pc-[a-f0-9]{32}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})\b/gi, alias)
+    }
+    if (Array.isArray(value)) return value.map((item) => visit(item, key))
+    if (value !== null && typeof value === 'object') {
+      return Object.fromEntries(Object.entries(value).map(([name, item]) => [name, visit(item, name)]))
+    }
+    return value
+  }
+  return (value) => visit(value)
+}
+
 export function buildSupportBundleFiles(input: {
   readonly snapshot: unknown
   readonly runtime: unknown
   readonly events: readonly { readonly sequenceId: number; readonly eventType: string; readonly payload: string }[]
   readonly logs: readonly string[]
 }): SupportBundleFiles {
-  const health = redactValue(input.snapshot)
-  const runtime = redactValue(input.runtime)
-  const events = input.events.slice(0, 200).map((event) => JSON.stringify(redactValue({ sequenceId: event.sequenceId, eventType: event.eventType, payload: redactEventPayload(event.eventType, event.payload) }))).join('\n')
-  const errors = input.events.filter((event) => /fail|error|refus/i.test(event.eventType)).slice(0, 32).map((event) => JSON.stringify(redactValue({ eventType: event.eventType, payload: redactEventPayload(event.eventType, event.payload) }))).join('\n')
+  const anonymize = bundleIdentifiers()
+  const health = anonymize(redactValue(input.snapshot))
+  const runtime = anonymize(redactValue(input.runtime))
+  const events = input.events.slice(0, 200).map((event) => JSON.stringify(anonymize(redactValue({ sequenceId: event.sequenceId, eventType: event.eventType, payload: redactEventPayload(event.eventType, event.payload) })))).join('\n')
+  const errors = input.events.filter((event) => /fail|error|refus/i.test(event.eventType)).slice(0, 32).map((event) => JSON.stringify(anonymize(redactValue({ eventType: event.eventType, payload: redactEventPayload(event.eventType, event.payload) })))).join('\n')
   const rawLogLines = input.logs
     .slice(0, MAX_LOG_FILES)
     .flatMap((source) => readLogSource(source).slice(-MAX_LOG_LINES_PER_SOURCE))
   const logs = rawLogLines
-    .map(redactLogLine)
+    .map((line) => redactLogLine(line, anonymize))
     .join('\n')
   const observedMarkers = {
     shell_ollama_download_fallback: rawLogLines.some((line) => hasStructuredEvent(line, 'shell.ollama_download_fallback'))
@@ -156,7 +185,7 @@ export function buildSupportBundleFiles(input: {
     'EvoHime diagnostic support bundle generated locally.',
     '',
     '### Environment',
-    'See runtime.json and health.json; credentials and absolute paths are excluded.',
+    'See runtime.json and health.json; credentials, absolute paths and known persistent identifiers are excluded.',
     '',
     '### Reproduction context',
     'Only bounded event metadata is included.',
@@ -171,7 +200,7 @@ export function buildSupportBundleFiles(input: {
   const redactionReport = {
     rules_version: 'sensitive-data-guardrails-v1',
     total_matches: 0,
-    blocked_sections: ['credentials', 'raw_prompts', 'workspace_files', 'tool_payloads'],
+    blocked_sections: ['credentials', 'raw_prompts', 'workspace_files', 'tool_payloads', 'persistent_identifiers'],
     truncated_sections: input.events.length > 200 ? ['events.jsonl'] : [],
     observed_markers: observedMarkers,
     raw_values_included: false
@@ -180,7 +209,7 @@ export function buildSupportBundleFiles(input: {
   const manifest = {
     schema: 'evohime-support-bundle-v2',
     included_sections: Object.keys(filesWithoutManifest),
-    omissions: ['credentials', 'raw_prompts', 'workspace_files', 'tool_payloads'],
+    omissions: ['credentials', 'raw_prompts', 'workspace_files', 'tool_payloads', 'persistent_identifiers'],
     truncation: redactionReport.truncated_sections,
     file_hashes: Object.fromEntries(Object.entries(filesWithoutManifest).map(([name, value]) => [name, sha256(entryBytes(value))]))
   }
@@ -240,11 +269,11 @@ function readLogSource(source: string): string[] {
   }
 }
 
-function redactLogLine(line: string): string {
+function redactLogLine(line: string, anonymize: (value: RedactedValue) => RedactedValue): string {
   try {
-    return JSON.stringify(redactValue(JSON.parse(line)))
+    return JSON.stringify(anonymize(redactValue(JSON.parse(line))))
   } catch {
-    return redactText(line)
+    return String(anonymize(redactText(line)))
   }
 }
 
