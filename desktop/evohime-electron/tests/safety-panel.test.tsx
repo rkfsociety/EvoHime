@@ -36,10 +36,11 @@ afterEach(() => cleanup())
 
 describe('панель безопасности', () => {
   it('называет микрофон отдельным разрешением, не подчинённым общему режиму', () => {
-    render(<SafetyPanel connection="connected" events={[]} />)
+    const { container } = render(<SafetyPanel connection="connected" events={[]} />)
     expect(screen.getByText('Постоянное слушание микрофона')).toBeTruthy()
     expect(screen.getByText(/Смена общего режима доступа его не трогает/i)).toBeTruthy()
-    expect(screen.getAllByText('следует общему режиму доступа над полем ввода').length).toBe(9)
+    expect(screen.getByText('Эти разрешения зависят от режима доступа над полем ввода.')).toBeTruthy()
+    expect(container.querySelectorAll('.safety__capabilities--shared li')).toHaveLength(9)
   })
 
   it('включение микрофона идёт той же командой, что и панель «Слух»', async () => {
