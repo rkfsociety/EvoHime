@@ -112,30 +112,97 @@ fn windows(config: ModelRateLimitConfig) -> Vec<(String, u64, i64, bool)> {
     result
 }
 
-fn capacity(state: &State, now: i64, cap: u64, ms: i64, tokens: bool) -> (u64, Option<i64>) {
-    let start = if state.schedule.enabled {
-        now.saturating_sub(ms)
-            .max(state.schedule.window_start_ms(now))
+fn in_window(state: &State, now: i64, ms: i64, at: i64) -> bool {
+    at > now.saturating_sub(ms)
+        && (!state.schedule.enabled || at >= state.schedule.window_start_ms(now))
+}
+
+fn event_expiry(state: &State, now: i64, ms: i64, at: i64) -> i64 {
+    let expiry = at.saturating_add(ms);
+    if state.schedule.enabled {
+        expiry.min(state.schedule.next_reset_ms(now))
     } else {
-        now.saturating_sub(ms)
-    };
-    let events: Vec<_> = state
+        expiry
+    }
+}
+
+fn window_used(state: &State, now: i64, ms: i64, tokens: bool) -> u128 {
+    state
         .events
         .iter()
-        .filter(|(at, _, _)| *at > start)
-        .collect();
-    let used = events.iter().fold(0u64, |sum, (_, count, _)| {
-        sum.saturating_add(if tokens { *count } else { 1 })
-    });
-    let reset = events.first().map(|(at, _, _)| {
-        let expiry = at.saturating_add(ms);
-        if state.schedule.enabled {
-            expiry.min(state.schedule.next_reset_ms(now))
-        } else {
-            expiry
+        .filter(|(at, _, _)| in_window(state, now, ms, *at))
+        .map(|(_, count, _)| if tokens { u128::from(*count) } else { 1 })
+        .sum()
+}
+
+fn window_available_at(
+    state: &State,
+    now: i64,
+    cap: u64,
+    ms: i64,
+    tokens: bool,
+    needed: u64,
+) -> Option<i64> {
+    if needed == 0 {
+        return None;
+    }
+    // Account for the full deficit even if a configured cap was lowered
+    // below existing usage. Saturating remaining capacity alone loses this
+    // information and can wake the queue repeatedly before a slot is free.
+    let deficit = window_used(state, now, ms, tokens)
+        .saturating_add(u128::from(needed))
+        .saturating_sub(u128::from(cap));
+    if deficit == 0 {
+        return None;
+    }
+    let mut released = 0u128;
+    for (at, count, _) in state
+        .events
+        .iter()
+        .filter(|(at, _, _)| in_window(state, now, ms, *at))
+    {
+        released += if tokens { u128::from(*count) } else { 1 };
+        if released >= deficit {
+            return Some(event_expiry(state, now, ms, *at));
         }
-    });
-    (cap.saturating_sub(used), reset)
+    }
+    None
+}
+
+fn capacity(state: &State, now: i64, cap: u64, ms: i64, tokens: bool) -> (u64, Option<i64>) {
+    let used = window_used(state, now, ms, tokens);
+    let remaining = u128::from(cap).saturating_sub(used) as u64;
+    let reset = if remaining == 0 {
+        window_available_at(state, now, cap, ms, tokens, 1)
+    } else {
+        state
+            .events
+            .iter()
+            .find(|(at, count, _)| in_window(state, now, ms, *at) && (!tokens || *count > 0))
+            .map(|(at, _, _)| event_expiry(state, now, ms, *at))
+    };
+    (remaining, reset)
+}
+
+// Keep known provider windows even on routes without local caps. A full
+// bounded registry must never turn a configured/reported limit off.
+const MAX_ROUTE_STATES: usize = 512;
+fn route_state_is_active(state: &State, now: i64) -> bool {
+    state
+        .events
+        .back()
+        .is_some_and(|(at, _, _)| now.saturating_sub(*at) < 86_400_000)
+        || state
+            .reported
+            .iter()
+            .any(|window| window.reset_at_ms.is_some_and(|reset| reset > now))
+}
+
+fn make_route_room(states: &mut HashMap<String, State>, route: &str, now: i64) -> bool {
+    if states.len() >= MAX_ROUTE_STATES && !states.contains_key(route) {
+        states.retain(|_, state| route_state_is_active(state, now));
+    }
+    states.len() < MAX_ROUTE_STATES || states.contains_key(route)
 }
 
 pub(crate) fn route_key(base_url: &str, api_key: &str, model: &str) -> String {
@@ -239,94 +306,71 @@ async fn acquire(
 ) {
     loop {
         let delay = {
-            let Ok(mut states) = states().lock() else {
-                return;
-            };
+            let mut states = lock_or_recover(states());
             let now = now_ms();
-            if states.len() >= 512 && !states.contains_key(route) {
-                states.retain(|_, state| {
-                    state
-                        .events
-                        .back()
-                        .is_some_and(|(at, _, _)| now.saturating_sub(*at) < 86_400_000)
-                });
-            }
-            if states.len() >= 512 && !states.contains_key(route) {
-                return;
-            }
-            let state = states.entry(route.to_owned()).or_default();
-            state.model = model.to_owned();
-            state.configured = windows(config);
-            state.schedule = config.reset_schedule();
-            while state
-                .events
-                .front()
-                .is_some_and(|(at, _, _)| now.saturating_sub(*at) >= 86_400_000)
-            {
-                state.events.pop_front();
-            }
-            let mut wait_until = now;
-            for reported in &mut state.reported {
-                if let Some(reset) = reported.reset_at_ms {
-                    if reset <= now {
-                        reported.remaining = reported.limit;
-                        reported.reset_at_ms = None;
-                    } else {
-                        let needed = if reported.kind == "tokens" {
-                            estimated_tokens.min(reported.limit)
-                        } else {
-                            1
-                        };
-                        if reported.remaining < needed {
-                            wait_until = wait_until.max(reset);
-                        }
-                    }
+            if !make_route_room(&mut states, route, now) {
+                // Release the mutex before waiting. A saturated registry is
+                // rare, but bypass would allow invisible unaccounted requests.
+                Some(Duration::from_secs(60))
+            } else {
+                let state = states.entry(route.to_owned()).or_default();
+                state.model = model.to_owned();
+                state.configured = windows(config);
+                state.schedule = config.reset_schedule();
+                while state
+                    .events
+                    .front()
+                    .is_some_and(|(at, _, _)| now.saturating_sub(*at) >= 86_400_000)
+                {
+                    state.events.pop_front();
                 }
-            }
-            for (_, cap, ms, tokens) in &state.configured {
-                let (remaining, _) = capacity(state, now, *cap, *ms, *tokens);
-                // A single oversized request must be allowed through an empty window.
-                let needed = if *tokens {
-                    estimated_tokens.min(*cap)
-                } else {
-                    1
-                };
-                if remaining < needed {
-                    let mut released = 0u64;
-                    for (at, count, _) in state.events.iter().filter(|(at, _, _)| {
-                        now.saturating_sub(*at) < *ms
-                            && (!state.schedule.enabled
-                                || *at >= state.schedule.window_start_ms(now))
-                    }) {
-                        released = released.saturating_add(if *tokens { *count } else { 1 });
-                        if remaining.saturating_add(released) >= needed {
-                            let expiry = at.saturating_add(*ms);
-                            let expiry = if state.schedule.enabled {
-                                expiry.min(state.schedule.next_reset_ms(now))
-                            } else {
-                                expiry
-                            };
-                            wait_until = wait_until.max(expiry);
-                            break;
-                        }
-                    }
-                }
-            }
-            if wait_until <= now {
-                if !state.configured.is_empty() {
-                    state.events.push_back((now, estimated_tokens, id));
-                }
+                let mut wait_until = now;
                 for reported in &mut state.reported {
-                    let used = if reported.kind == "tokens" {
-                        estimated_tokens
+                    if let Some(reset) = reported.reset_at_ms {
+                        if reset <= now {
+                            reported.remaining = reported.limit;
+                            reported.reset_at_ms = None;
+                        } else {
+                            let needed = if reported.kind == "tokens" {
+                                estimated_tokens.min(reported.limit)
+                            } else {
+                                1
+                            };
+                            if reported.remaining < needed {
+                                wait_until = wait_until.max(reset);
+                            }
+                        }
+                    }
+                }
+                for (_, cap, ms, tokens) in &state.configured {
+                    // A single oversized request must be allowed through an empty window.
+                    let needed = if *tokens {
+                        estimated_tokens.min(*cap)
                     } else {
                         1
                     };
-                    reported.remaining = reported.remaining.saturating_sub(used);
+                    if let Some(expiry) =
+                        window_available_at(state, now, *cap, *ms, *tokens, needed)
+                    {
+                        wait_until = wait_until.max(expiry);
+                    }
                 }
-                None
-            } else {
-                Some(Duration::from_millis(wait_until.saturating_sub(now) as u64))
+                if wait_until <= now {
+                    if !state.configured.is_empty() {
+                        state.events.push_back((now, estimated_tokens, id));
+                    }
+                    for reported in &mut state.reported {
+                        let used = if reported.kind == "tokens" {
+                            estimated_tokens
+                        } else {
+                            1
+                        };
+                        reported.remaining = reported.remaining.saturating_sub(used);
+                    }
+                    None
+                } else {
+                    Some(Duration::from_millis(wait_until.saturating_sub(now) as u64))
+                }
             }
         };
         match delay {
@@ -637,5 +681,81 @@ mod tests {
         );
         assert_eq!(capacity(&state, 3_000, 5, 60_000, false), (3, Some(61_000)));
         assert_eq!(capacity(&state, 62_000, 100, 60_000, true), (100, None));
+    }
+
+    #[test]
+    fn first_request_at_fixed_reset_is_counted_but_old_request_is_not() {
+        let reset = 86_400_000;
+        let state = State {
+            events: VecDeque::from([(reset - 1, 10, 1), (reset, 20, 2)]),
+            schedule: LimitResetSchedule {
+                enabled: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert_eq!(
+            capacity(&state, reset, 1, 60_000, false),
+            (0, Some(reset + 60_000))
+        );
+        assert_eq!(
+            window_available_at(&state, reset, 1, 60_000, false, 1),
+            Some(reset + 60_000)
+        );
+        assert_eq!(
+            capacity(&state, reset, 20, 60_000, true),
+            (0, Some(reset + 60_000))
+        );
+        assert_eq!(
+            capacity(&state, reset + 60_000, 1, 60_000, false),
+            (1, None)
+        );
+    }
+
+    #[test]
+    fn lowered_cap_waits_until_actual_capacity_is_available() {
+        let state = State {
+            events: VecDeque::from([(1000, 40, 1), (2000, 40, 2), (3000, 40, 3)]),
+            ..Default::default()
+        };
+        assert_eq!(
+            window_available_at(&state, 4000, 2, 60_000, false, 1),
+            Some(62_000)
+        );
+        assert_eq!(capacity(&state, 4000, 2, 60_000, false), (0, Some(62_000)));
+        assert_eq!(
+            window_available_at(&state, 4000, 70, 60_000, true, 30),
+            Some(62_000)
+        );
+        assert_eq!(
+            window_available_at(&state, 62_000, 70, 60_000, true, 30),
+            None
+        );
+    }
+
+    #[test]
+    fn registry_preserves_known_provider_windows_without_local_caps() {
+        let now = 100_000;
+        let mut states = HashMap::new();
+        for i in 0..MAX_ROUTE_STATES {
+            states.insert(
+                i.to_string(),
+                State {
+                    reported: vec![LimitWindow {
+                        kind: "requests".into(),
+                        limit: 1,
+                        remaining: 0,
+                        reset_at_ms: Some(now + 1000),
+                        source: "provider".into(),
+                    }],
+                    ..Default::default()
+                },
+            );
+        }
+        assert!(!make_route_room(&mut states, "new", now));
+        assert_eq!(states.len(), MAX_ROUTE_STATES);
+        assert!(make_route_room(&mut states, "0", now));
+        assert!(make_route_room(&mut states, "new", now + 1000));
+        assert!(states.is_empty());
     }
 }

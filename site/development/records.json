@@ -1,5 +1,5 @@
 {
-  "updated": "2026-12-23",
+  "updated": "2026-12-24",
   "items": [
     {
       "id": "literouter-chat-quota-2026-12-23",
@@ -668,8 +668,8 @@
         "en": "Adaptive model request limits"
       },
       "summary": {
-        "ru": "В опубликованных исправлениях вплоть до Core 885 / Android 173: разделение request rate и квоты; маркеры Chat/Hive, надёжное хранение свежих модельных RPH/RP4H на ПК и Android и изоляция cooldown. Автоматический admission, независимые локальные caps и живой provider replay пока не приняты; физические ограничения общие.",
-        "en": "Published fixes through Core 885 / Android 173: request rate vs quota, Chat/Hive markers, durable fresh per-model RPH/RP4H on desktop/mobile and isolated cooldown ownership. Auto admission, independent local caps and live provider replay remain unaccepted; physical limits remain shared."
+        "ru": "В опубликованных исправлениях вплоть до Core 885 / Android 173: разделение request rate и квоты; маркеры Chat/Hive, надёжное хранение свежих модельных RPH/RP4H на ПК и Android и изоляция cooldown. Автоматический admission, независимые локальные caps и живой provider replay пока не приняты; физические ограничения общие. Core 897 / Hive 160 / Android 184 (исходники): точные границы окон, ожидание полного дефицита и сохранение активных окон при заполнении реестра; CI и публикация ожидаются.",
+        "en": "Published fixes through Core 885 / Android 173: request rate vs quota, Chat/Hive markers, durable fresh per-model RPH/RP4H on desktop/mobile and isolated cooldown ownership. Auto admission, independent local caps and live provider replay remain unaccepted; physical limits remain shared. Core 897 / Hive 160 / Android 184 (source): exact window boundaries, full-deficit wait and preservation of active windows under registry pressure; CI and publication pending."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/plans/208-0-core-adaptive-model-request-limits.md"
     },
