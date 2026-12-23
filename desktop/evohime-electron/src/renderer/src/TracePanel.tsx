@@ -185,7 +185,31 @@ function layoutContextTreemap(categories: readonly ContextCategory[]) {
   return tiles
 }
 
-function ContextAnalyticsView({
+/** Compact labels preserve proportional tile geometry. Legend carries the full
+ * name even for a sliver too small to render text without distorting area. */
+function shortContextLabel(key: string, locale: 'ru' | 'en', tiny: boolean): string {
+  const labels: Readonly<Record<string, readonly [string, string, string, string]>> = {
+    files: ['Файлы', 'Files', 'Ф', 'F'],
+    terminal: ['Терминал', 'Terminal', 'Т', 'T'],
+    reasoning: ['Мысли', 'Reasoning', 'Р', 'R'],
+    messages: ['Сообщения', 'Messages', 'С', 'M'],
+    instructions_tools: ['Инстр. и инст.', 'Instr. & tools', 'ИИ', 'IT'],
+    memory: ['Память', 'Memory', 'П', 'Mem'],
+    compression: ['Сжатие', 'Compression', 'Сж', 'C'],
+    other_tools: ['Результаты', 'Tool results', 'Рез', 'TR'],
+    unallocated: ['Остаток', 'Other', 'О', 'O'],
+    tool_catalog: ['Каталог', 'Tool catalog', 'К', 'TC'],
+    project_agents: ['Проект AGENTS', 'Project AGENTS', 'АП', 'PA'],
+    global_agents: ['Глоб. AGENTS', 'Global AGENTS', 'АГ', 'GA'],
+    system_rules: ['Системные', 'System rules', 'СИ', 'SR'],
+    skills: ['Навыки', 'Skills', 'Н', 'S'],
+    mcp: ['MCP', 'MCP', 'MCP', 'MCP'],
+    persistent_other: ['Прочие', 'Persistent', 'Пр', 'P']
+  }
+  return labels[key]?.[(tiny ? 2 : 0) + (locale === 'en' ? 1 : 0)] ?? key.slice(0, tiny ? 3 : 12)
+}
+
+export function ContextAnalyticsView({
   analytics,
   snapshot,
   locale,
@@ -200,6 +224,8 @@ function ContextAnalyticsView({
 }): React.JSX.Element {
   const categories = snapshot?.categories ?? []
   const categoryTotal = categories.reduce((sum, category) => sum + category.tokens, 0)
+  const mapTiles = layoutContextTreemap(categories)
+  const compactTiles = mapTiles.filter(({ width, height }) => width < 24 || height < 30)
   const percent = snapshot?.percent ?? null
   const used = snapshot?.usedTokens ?? null
   const limit = snapshot?.limitTokens ?? null
@@ -302,18 +328,33 @@ function ContextAnalyticsView({
           <section className="context-map" aria-label={translate('Карта контекста')}>
             <h3>{translate('Карта контекста')}</h3>
             <div className="context-treemap" aria-label={translate('Карта контекста')}>
-              {layoutContextTreemap(categories).map(({ row, x, y, width, height }) => {
+              {mapTiles.map(({ row, x, y, width, height }) => {
                 const share = row.tokens / categoryTotal * 100
-                return <button key={row.key} type="button" className={`context-treemap__tile ${categoryClass(row.key)}`}
+                const full = width >= 24 && height >= 30
+                const tiny = width < 8 || height < 10
+                const label = translate(categoryLabelKey(row.key))
+                const short = shortContextLabel(row.key, locale, tiny)
+                const detail = `${label}: ${formatNumber(row.tokens)} · ${formatShare(share)} · ${translate('оценка')}`
+                return <button key={row.key} type="button" className={`context-treemap__tile ${categoryClass(row.key)}${full ? '' : ' context-treemap__tile--compact'}${tiny ? ' context-treemap__tile--tiny' : ''}`}
                   style={{ left: `${x}%`, top: `${y}%`, width: `${width}%`, height: `${height}%` }}
-                  title={`${translate(categoryLabelKey(row.key))}: ${formatNumber(row.tokens)} · ${formatShare(share)} · ${translate('оценка')}`}
+                  title={detail} aria-label={detail}
                   onClick={() => onToggleCategory(row.key)} aria-expanded={expandedCategory === row.key}
                 >
                   <span className="context-category-dot" aria-hidden="true" />
-                  {width >= 12 && height >= 18 ? <><span>{translate(categoryLabelKey(row.key))}</span><strong>{formatShare(share)} · {formatCompactTokens(row.tokens, locale)}</strong></> : null}
+                  <span>{full ? label : short}</span>
+                  {full ? <strong>{formatShare(share)} · {formatCompactTokens(row.tokens, locale)}</strong> : null}
                 </button>
               })}
             </div>
+            {compactTiles.length > 0 ? <div className="context-treemap__legend">
+              {compactTiles.map(({ row }) => <button key={row.key} type="button"
+                className={`context-treemap__legend-item ${categoryClass(row.key)}`}
+                onClick={() => onToggleCategory(row.key)} aria-expanded={expandedCategory === row.key}>
+                <span className="context-category-dot" aria-hidden="true" />
+                <span>{translate(categoryLabelKey(row.key))}</span>
+                <strong>{formatShare(row.tokens / categoryTotal * 100)}</strong>
+              </button>)}
+            </div> : null}
             <p className="context-empty">{translate('Доли категорий рассчитаны по оценкам Core, а не измерены провайдером.')}</p>
           </section>
         </>

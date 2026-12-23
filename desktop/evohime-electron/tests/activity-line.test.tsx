@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it } from 'vitest'
 
@@ -101,13 +101,38 @@ describe('activity line', () => {
     expect(screen.queryByText('src-list-output')).toBeNull()
   })
 
-  it('keeps task state and pending work above completed activity in the open journal', () => {
+  it('keeps task state above a chronologically ordered open journal', () => {
     const { container } = render(<ActivityLine running active journal open executionDetails={<div>В работе</div>}
       calls={[{tool:'read',output:'готово',running:false},{tool:'grep',output:null,running:true}]} />)
     const journal = container.querySelector('.activity__journal-content')
     expect(journal?.firstElementChild?.textContent).toBe('В работе')
-    expect(journal?.querySelector('li')?.textContent).toContain('выполняется…')
+    expect(journal?.querySelector('li:last-child')?.textContent).toContain('выполняется…')
     expect(journal?.querySelectorAll('li')).toHaveLength(2)
+  })
+
+  it('follows new journal events, respects scrolling away, and resumes at the bottom', () => {
+    const call = { tool: 'read', output: 'source', running: false } as const
+    const { container, rerender } = render(<ActivityLine active running journal open calls={[call]} />)
+    const scroll = container.querySelector<HTMLDivElement>('.activity__journal-content')!
+    let height = 600
+    let top = 0
+    Object.defineProperties(scroll, {
+      scrollHeight: { configurable: true, get: () => height },
+      clientHeight: { configurable: true, get: () => 100 },
+      scrollTop: { configurable: true, get: () => top, set: (value: number) => { top = Math.min(value, height - 100) } }
+    })
+    rerender(<ActivityLine active running journal open calls={[call, call]} />)
+    expect(top).toBe(500)
+    scroll.scrollTop = 100
+    fireEvent.scroll(scroll)
+    height = 800
+    rerender(<ActivityLine active running journal open calls={[call, call, call]} />)
+    expect(top).toBe(100)
+    scroll.scrollTop = 700
+    fireEvent.scroll(scroll)
+    height = 1000
+    rerender(<ActivityLine active running journal open calls={[call, call, call, call]} />)
+    expect(top).toBe(900)
   })
 
   it('falls back to the identifier of a tool it does not know when expanded', async () => {

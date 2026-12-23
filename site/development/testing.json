@@ -2,6 +2,33 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "windows891-kimi31-self-edit-2026-12-23",
+      "date": "2026-12-23",
+      "platform": "Windows",
+      "version": "0.0.000891 / UI 0.0.0492",
+      "model": "kimi-k3.1-pro-cheap:free",
+      "provider": "LiteRouter",
+      "component": "core",
+      "phase": "after",
+      "series": null,
+      "outcome": "partial",
+      "metrics": {
+        "totalTokens": 642983,
+        "inputTokens": 627204,
+        "outputTokens": 15779,
+        "cachedTokens": 77696,
+        "durationSeconds": 1543.229,
+        "modelRequests": 36,
+        "toolCalls": 135,
+        "completedTasks": 0
+      },
+      "source": "docs/audit-windows-kimi-891-2026-12-23.md",
+      "note": {
+        "ru": "36 ответов основного цикла; кеш известен для 13 из 36. 24 указателя повторного чтения; 2 правильных отказа локального Gradle; pre-push сообщил об отсутствии исходящих изменений, не о тестах. Было служебное эхо в AssistantDelta. Нет коммита, отправки, проверки CI. Версия Android осталась 182.",
+        "en": "36 main-loop responses; cache reported for 13 of 36. 24 repeat-read pointers, two correct local Gradle denials; pre-push reported no outgoing commits, not tests. Internal receipt echoed in AssistantDelta. No commit, push or CI verification. Android remained 182."
+      }
+    },
+    {
       "id": "windows891-kimi-self-edit-2026-12-23",
       "date": "2026-12-23",
       "platform": "Windows",
@@ -1381,6 +1408,30 @@
   ],
   "issues": [
     {
+      "id": "windows492-echo-and-context-map-journal-scroll",
+      "area": "ui",
+      "status": "partial",
+      "title": {
+        "ru": "Служебное эхо в чате, остановка автопрокрутки и неполные подписи карты",
+        "en": "Internal receipt echo, missing journal tail follow and unlabeled map tiles"
+      },
+      "note": {
+        "ru": "В живом тесте Kimi K3.1 обнаружено точное эхо ToolResult в AssistantDelta (sequence 113748, durable seq171). Добавлены строгая фильтрация отображения, автоскролл только при следовании хвосту, краткие подписи и легенда малых областей. Исходники и тесты не заменяют живую проверку.",
+        "en": "Live Kimi K3.1 emitted a verbatim internal ToolResult as AssistantDelta (sequence 113748, durable seq171). Added strict display filtering, user-preserving journal tail follow, compact tile labels and a visible legend. Source and regressions do not replace device validation."
+      },
+      "source": "docs/audit-windows-kimi-891-2026-12-23.md",
+      "history": [
+        {
+          "date": "2026-12-23",
+          "status": "open"
+        },
+        {
+          "date": "2026-12-23",
+          "status": "partial"
+        }
+      ]
+    },
+    {
       "id": "windows491-live-quota-stale-and-journal-order",
       "area": "ui",
       "status": "partial",
@@ -1407,20 +1458,24 @@
     {
       "id": "windows891-kimi-self-edit-stall",
       "area": "core",
-      "status": "open",
+      "status": "partial",
       "title": {
         "ru": "Кими изменил два файла, но зациклился перед публикацией",
         "en": "Kimi edits two files but stalls before delivery"
       },
       "note": {
-        "ru": "61 вызов, 32 чтения, 16 указателей повторного чтения; git show HEAD:path и чтение удалённых тегов отклонены общим запретом локальных тестов. Перед повтором надо проверить восстановление точных данных и разрешённые read-only команды, не отменяя запрет локального тестирования.",
-        "en": "61 calls, 32 reads, 16 repeat-read pointers; git show HEAD:path and remote tag lookup were blocked by the broad local-test guard. Verify exact evidence recovery and read-only commands without weakening the local-test prohibition."
+        "ru": "61 вызов, 32 чтения, 16 указателей повторного чтения; git show HEAD:path и чтение удалённых тегов отклонены общим запретом локальных тестов. Перед повтором надо проверить восстановление точных данных и разрешённые read-only команды, не отменяя запрет локального тестирования. Подготовлены ограниченное восстановление точного кеша и структурированные read-only команды; живой повтор после исправлений нужен.",
+        "en": "61 calls, 32 reads, 16 repeat-read pointers; git show HEAD:path and remote tag lookup were blocked by the broad local-test guard. Verify exact evidence recovery and read-only commands without weakening the local-test prohibition. Bounded exact cache replay and structured read-only commands added; post-fix live replay required."
       },
       "source": "docs/audit-windows-kimi-891-2026-12-23.md",
       "history": [
         {
           "date": "2026-12-23",
           "status": "open"
+        },
+        {
+          "date": "2026-12-23",
+          "status": "partial"
         }
       ]
     },

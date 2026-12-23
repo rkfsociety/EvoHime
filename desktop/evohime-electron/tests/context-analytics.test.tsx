@@ -3,7 +3,7 @@ import { cleanup, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import type { ConversationEventProjection, CoreEvent } from '../src/shared/api'
-import { TracePanel } from '../src/renderer/src/TracePanel'
+import { ContextAnalyticsView, TracePanel } from '../src/renderer/src/TracePanel'
 import { ContextIndicator } from '../src/renderer/src/ContextIndicator'
 import { buildContextAnalytics, formatCachePercent, reconcileCategories } from '../src/renderer/src/context-analytics'
 
@@ -344,6 +344,20 @@ describe('context indicator', () => {
 
 
 describe('context category section headings', () => {
+  it('labels tiny treemap blocks without hover and retains full names in the legend', () => {
+    const analytics = buildContextAnalytics({events: [], taskIds: ['task-1'], conversationEvents: [
+      conversationEvent(1, 'usage_snapshot', {model:'kimi', iteration:0,
+        estimated_tokens:244022, context_limit_tokens:1000000, context:{categories}})
+    ]})
+    const { container } = render(<ContextAnalyticsView analytics={analytics} snapshot={analytics.latest}
+      locale="ru" expandedCategory={null} onToggleCategory={()=>{}} />)
+    const tiles = Array.from(container.querySelectorAll('.context-treemap__tile'))
+    expect(tiles.length).toBeGreaterThan(2)
+    expect(tiles.every(tile => Boolean(tile.textContent?.trim()) && tile.hasAttribute('aria-label'))).toBe(true)
+    const legend = container.querySelector('.context-treemap__legend')
+    expect(legend?.textContent).toContain('Сообщения')
+  })
+
   it('shows unavailable aggregate categories as a dash instead of measured zero', () => {
     render(<TracePanel chatId={null} events={[]} state={null} workspace={null} onClose={()=>{}} />)
     expect(screen.getByRole('heading',{name:'Сессия · —'})).toBeTruthy()

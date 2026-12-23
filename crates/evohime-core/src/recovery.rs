@@ -1,6 +1,6 @@
 use evohime_tool_runtime::{ToolError, ToolResult};
 use serde_json::Value;
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 /// Source that denied a tool call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -351,6 +351,7 @@ struct FileCoverage {
     revision: String,
     ranges: Vec<ReadObservation>,
     cached: HashMap<(u64, u64), ToolOutcome>,
+    replayed: HashSet<(u64, u64)>,
 }
 
 impl FileCoverage {
@@ -452,6 +453,7 @@ impl ReadCoverage {
             entry.revision = revision.to_string();
             entry.ranges.clear();
             entry.cached.clear();
+            entry.replayed.clear();
         }
         entry.ranges.push(observation);
         // Per-file provenance is bounded: old observations stop being useful
@@ -603,6 +605,28 @@ impl ReadCoverage {
             .get(path)
             .filter(|entry| entry.revision == revision)?;
         entry.cached.get(&(offset, limit))
+    }
+
+    /// Restores an exact, previously cached window once per file revision.
+    /// This is reused evidence, not a new filesystem read or novel progress.
+    pub fn replay_cached_read_once(
+        &mut self,
+        path: &str,
+        revision: &str,
+        offset: u64,
+        limit: u64,
+    ) -> Option<ToolOutcome> {
+        let entry = self
+            .entries
+            .get_mut(path)
+            .filter(|entry| entry.revision == revision)?;
+        let key = (offset, limit);
+        if entry.replayed.contains(&key) {
+            return None;
+        }
+        let outcome = entry.cached.get(&key)?.clone();
+        entry.replayed.insert(key);
+        Some(outcome)
     }
 
     /// Drops coverage for one path (used after a mutation of that path).
@@ -1025,6 +1049,43 @@ mod tests {
         coverage.observe("a.rs", "new", 1, 5);
         assert!(coverage.cached_read("a.rs", "old", 1, 5).is_none());
         assert!(coverage.cached_read("a.rs", "new", 1, 5).is_none());
+    }
+
+    #[test]
+    fn exact_cached_read_can_be_replayed_once_per_revision() {
+        let mut coverage = ReadCoverage::new();
+        let outcome = ToolOutcome {
+            ok: true,
+            kind: None,
+            output: "source".into(),
+            structured: Value::Null,
+        };
+        coverage.observe("a.rs", "old", 1, 5);
+        coverage.cache_read("a.rs", "old", 1, 5, &outcome);
+        assert!(coverage
+            .replay_cached_read_once("a.rs", "old", 2, 5)
+            .is_none());
+        assert_eq!(
+            coverage
+                .replay_cached_read_once("a.rs", "old", 1, 5)
+                .unwrap()
+                .output,
+            "source"
+        );
+        assert!(coverage
+            .replay_cached_read_once("a.rs", "old", 1, 5)
+            .is_none());
+        coverage.observe("a.rs", "new", 1, 5);
+        coverage.cache_read("a.rs", "new", 1, 5, &outcome);
+        assert!(coverage
+            .replay_cached_read_once("a.rs", "old", 1, 5)
+            .is_none());
+        assert!(coverage
+            .replay_cached_read_once("a.rs", "new", 1, 5)
+            .is_some());
+        assert!(coverage
+            .replay_cached_read_once("a.rs", "new", 1, 5)
+            .is_none());
     }
 
     #[test]

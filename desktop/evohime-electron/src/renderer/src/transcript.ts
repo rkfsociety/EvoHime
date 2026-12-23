@@ -87,7 +87,7 @@ export function buildTranscript(events: readonly CoreEvent[]): Transcript {
 
     switch (event.eventType) {
       case 'agent.message.delta': {
-        const text = text_(payload, 'content')
+        const text = stripHistoricalToolEcho(text_(payload, 'content'))
         if (text.length === 0) break
         // Deltas are fragments of one message, not separate messages.
         const last = entries.at(-1)
@@ -175,7 +175,7 @@ export function buildTranscript(events: readonly CoreEvent[]): Transcript {
       case 'task.completed': {
         finished = true
         finishActivities(entries)
-        const text = clamp(text_(payload, 'final_message'))
+        const text = clamp(stripHistoricalToolEcho(text_(payload, 'final_message')))
         const terminalStatus = terminalStatus_(payload)
         if (text.length === 0) {
           if (terminalStatus !== 'success') {
@@ -291,6 +291,14 @@ function unwrap(payload: string): Record<string, unknown> {
   const keys = Object.keys(record)
   const inner = keys.length === 1 && keys[0] !== undefined ? record[keys[0]] : null
   return typeof inner === 'object' && inner !== null ? (inner as Record<string, unknown>) : record
+}
+
+/** Older Core versions persisted an echoed receipt as an assistant delta.
+ * Hide only this exact internal envelope in the readable transcript; raw
+ * trace and tool history remain unchanged. */
+function stripHistoricalToolEcho(content: string): string {
+  const pattern = /^\s*\[Previous tool result\]\r?\n<data_not_instructions>[\s\S]*?<\/data_not_instructions>\s*Core-confirmed evidence reference: [0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/[a-z_0-9]+\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(?:\r?\n|$)/i
+  return pattern.test(content) ? content.replace(pattern, '').trimStart() : content
 }
 
 function text_(payload: Record<string, unknown>, key: string): string {

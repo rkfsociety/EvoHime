@@ -1,5 +1,5 @@
 import { translate } from './i18n'
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode, type UIEvent } from 'react'
 
 import type { ToolCall } from './transcript'
 import { toolLabel } from './tool-names'
@@ -32,12 +32,42 @@ export function ActivityLine({ calls, running, active = false, executionDetails,
   const open = controlledOpen ?? localOpen
   const setOpen = onOpenChange ?? setLocalOpen
   const [expandedCalls, setExpandedCalls] = useState<ReadonlySet<number>>(() => new Set())
+  const journalContentRef = useRef<HTMLDivElement | null>(null)
+  const followJournalTail = useRef(true)
   const inProgress = running || active
   const hasImageGeneration = calls.some((call) => call.tool === 'image_generate')
 
   useEffect(() => {
     if (hasImageGeneration) setOpen(true)
   }, [hasImageGeneration, setOpen])
+
+  // Match the chat's tail-follow behaviour: opening the journal starts live
+  // follow, user scrolling away pauses it, returning to the bottom resumes.
+  useLayoutEffect(() => {
+    if (!journal || !open) {
+      followJournalTail.current = true
+      return
+    }
+    const element = journalContentRef.current
+    if (element && followJournalTail.current) element.scrollTop = element.scrollHeight
+  }, [journal, open, calls, executionDetails, expandedCalls])
+
+  useEffect(() => {
+    const element = journalContentRef.current
+    if (!journal || !open || !element || typeof ResizeObserver === 'undefined') return
+    const resize = new ResizeObserver(() => {
+      if (followJournalTail.current) element.scrollTop = element.scrollHeight
+    })
+    resize.observe(element)
+    for (const child of Array.from(element.children)) resize.observe(child)
+    return () => resize.disconnect()
+  }, [journal, open, calls, executionDetails])
+
+  function trackJournalScroll(event: UIEvent<HTMLDivElement>): void {
+    if (!journal) return
+    const element = event.currentTarget
+    followJournalTail.current = element.scrollHeight - element.scrollTop - element.clientHeight <= 24
+  }
 
   function toggleCall(index: number): void {
     setExpandedCalls((prev) => {
@@ -71,10 +101,11 @@ export function ActivityLine({ calls, running, active = false, executionDetails,
       </button>
 
       {open ? (
-        <div className="activity__journal-content">
+        <div className="activity__journal-content" ref={journalContentRef} onScroll={trackJournalScroll}
+          onWheel={(event) => { if (journal && event.deltaY < 0 && event.currentTarget.scrollTop > 0) followJournalTail.current = false }}>
           {executionDetails}
           <ol className="activity__calls" aria-label={translate("Шаги работы модели")}>
-            {[...calls.entries()].sort((a, b) => Number(b[1].running) - Number(a[1].running)).map(([index, call]) => {
+            {(journal ? [...calls.entries()] : [...calls.entries()].sort((a, b) => Number(b[1].running) - Number(a[1].running))).map(([index, call]) => {
               const isExpanded = expandedCalls.has(index) || call.tool === 'image_generate'
               const detail = callDetail(call.output)
               return (

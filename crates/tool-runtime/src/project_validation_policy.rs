@@ -16,7 +16,7 @@ pub(crate) struct RuleDenial {
 
 const FILE_EDIT_ALLOWED: &str = "Допустимо: чтение, поиск (grep, glob, list_dir), git status/diff/log и другие операции без изменения файлов. Изменения может внести только человек.";
 const PUBLICATION_ALLOWED: &str = "Допустимо: подготовить коммит локально (git add, git commit) и сообщить хозяину, что публикация готова и ожидает его решения. Просмотр релизов (gh release view) разрешён.";
-const LOCAL_BUILD_ALLOWED: &str = "Допустимо: отдельные команды git status/diff/log/add/commit, git ls-remote origin refs/heads/main, gh run list/view, GET gh api repos/{owner}/{repo}/commits?sha=main&per_page=3 через bash с program и args (один элемент массива для endpoint), скрипт pre-push-check. Не объединяй команды в shell. Сборку и тесты выполняет CI после push.";
+const LOCAL_BUILD_ALLOWED: &str = "Допустимо: встроенные read/grep/glob для файлов; отдельные команды git status/diff/log/add/commit, git show HEAD:путь и git ls-remote origin refs/tags/префикс* через структурированные program/args, git ls-remote origin refs/heads/main, gh run list/view, GET gh api repos/{owner}/{repo}/commits?sha=main&per_page=3 через bash с program и args (один элемент массива для endpoint), скрипт pre-push-check. Не объединяй команды в shell. Сборку и тесты выполняет CI после push.";
 
 fn file_edit_denial(scope: &str) -> RuleDenial {
     RuleDenial {
@@ -578,6 +578,33 @@ fn allowed_direct_project_command(program: &str, args: &[&str]) -> bool {
     if read_only_remote_ref(&words) {
         return true;
     }
+    // Only structured argv can express literal path specs/patterns. No
+    // options, shell expansion, external diff, or arbitrary refs are accepted.
+    if let ["git", "show", object] = words.as_slice() {
+        if let Some((revision, path)) = object.split_once(':') {
+            let safe_revision = matches!(revision, "HEAD" | "origin/main")
+                || (revision.len() == 40 && revision.chars().all(|c| c.is_ascii_hexdigit()));
+            let safe_path = !path.is_empty()
+                && path.split('/').all(|part| {
+                    !part.is_empty()
+                        && part != "."
+                        && part != ".."
+                        && !part.starts_with('-')
+                        && part
+                            .chars()
+                            .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+                });
+            return safe_revision && safe_path;
+        }
+    }
+    if let ["git", "ls-remote", "origin", pattern] = words.as_slice() {
+        if let Some(prefix) = pattern
+            .strip_prefix("refs/tags/")
+            .and_then(|tag| tag.strip_suffix('*'))
+        {
+            return safe_ref_part(prefix);
+        }
+    }
     if let ["gh", "api", endpoint] = words.as_slice() {
         return read_only_git_api(endpoint, true);
     }
@@ -786,6 +813,38 @@ mod tests {
                 "{args}"
             );
         }
+    }
+
+    #[test]
+    fn structured_git_evidence_accepts_only_safe_object_and_tag_patterns() {
+        for args in [
+            vec!["show", "HEAD:android/release-version.txt"],
+            vec!["show", "origin/main:android/app/build.gradle"],
+            vec!["ls-remote", "origin", "refs/tags/module-android-v*"],
+        ] {
+            assert!(allowed_direct_project_command("git", &args), "{args:?}");
+        }
+        for args in [
+            vec!["show", "HEAD:../secret"],
+            vec!["show", "HEAD:/etc/passwd"],
+            vec!["show", "HEAD:android/build.gradle;cargo test"],
+            vec!["show", "--textconv", "HEAD:android/app/build.gradle"],
+            vec!["ls-remote", "origin", "refs/tags/*"],
+            vec!["ls-remote", "origin", "refs/tags/module-*android*"],
+            vec![
+                "ls-remote",
+                "https://example.com",
+                "refs/tags/module-android-v*",
+            ],
+        ] {
+            assert!(!allowed_direct_project_command("git", &args), "{args:?}");
+        }
+        assert!(!allowed_project_command(
+            "git show HEAD:android/release-version.txt"
+        ));
+        assert!(!allowed_project_command(
+            "git ls-remote origin refs/tags/module-android-v*"
+        ));
     }
 
     #[test]

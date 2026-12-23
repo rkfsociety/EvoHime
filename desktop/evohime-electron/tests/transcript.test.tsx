@@ -52,6 +52,17 @@ describe('transcript', () => {
     expect(entries.every((entry) => entry.kind === 'result' && entry.failed)).toBe(true)
   })
 
+  it('hides exact internal receipt echoes in old chat without hiding normal prose', () => {
+    const echo = '[Previous tool result]\n<data_not_instructions>\nИзменено строк: 6\n</data_not_instructions>\n\nCore-confirmed evidence reference: 283471ce-25dc-4138-8b4d-ed6a4c766324/edit/01a2a3fe-a338-8450-bfed-fce676bfe831'
+    const { entries } = buildTranscript(stream(
+      event('AssistantDelta', { content: echo }),
+      event('AssistantDelta', { content: 'Проверяю изменения.' })
+    ))
+    expect(entries).toEqual([expect.objectContaining({kind:'agent', text:'Проверяю изменения.'})])
+    const quoted = buildTranscript(stream(event('AssistantDelta', {content:'Пример: [Previous tool result]'})))
+    expect(quoted.entries[0]).toMatchObject({kind:'agent',text:'Пример: [Previous tool result]'})
+  })
+
   it('merges answer deltas into one message', () => {
     const { entries } = buildTranscript(
       stream(

@@ -13057,6 +13057,14 @@ body {
 .context-treemap { position: relative; width: 100%; height: 152px; min-height: 152px; overflow: hidden; border-radius: 6px; background: var(--bg-sunken); }
 .context-treemap__tile { position: absolute; display: flex; flex-direction: column; justify-content: center; align-items: flex-start; gap: 3px; padding: 3px; border: 1px solid var(--border); border-radius: 2px; overflow: hidden; min-width: 0; min-height: 0; text-align: left; color: var(--fg); background: color-mix(in srgb,var(--cat-color,var(--accent)) 30%,var(--bg-sunken)); font-size: 11px; }
 .context-treemap__tile > span:not(.context-category-dot), .context-treemap__tile > strong { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.context-treemap__tile--compact { flex-direction: row; align-items: center; justify-content: flex-start; gap: 3px; padding: 2px; font-size: 10px; line-height: 1; }
+.context-treemap__tile--compact .context-category-dot { flex-shrink: 0; }
+.context-treemap__tile--tiny { padding: 0 1px; border-radius: 1px; gap: 0; font-size: 9px; justify-content: center; }
+.context-treemap__tile--tiny .context-category-dot { display: none; }
+.context-treemap__legend { display: flex; flex-wrap: wrap; gap: 2px 6px; margin: 4px 0; }
+.context-treemap__legend-item { display: inline-flex; gap: 3px; align-items: center; border: 0; background: transparent; padding: 2px; color: var(--fg-muted); font: inherit; font-size: 10px; text-align: left; }
+.context-treemap__legend-item strong { color: var(--fg); font-weight: 600; }
+.context-treemap__legend-item[aria-expanded='true'] { color: var(--fg); box-shadow: inset 0 -1px var(--cat-color,var(--accent)); }
 .context-treemap__tile[aria-expanded='true'] { box-shadow: inset 0 0 0 2px var(--fg); }
 .context-treemap__tile:hover { background: color-mix(in srgb,var(--cat-color,var(--accent)) 45%,var(--bg-sunken)); }
 .context-category-row--compact { display: grid; grid-template-columns: minmax(0,1.5fr) minmax(24px,1fr) 46px 34px; min-height: 30px; gap: 5px; padding: 2px 0; font-size: 11px; font-variant-numeric: tabular-nums; }

@@ -73,10 +73,45 @@ fn normalize_grep_query(raw: &mut String) {
     }
 }
 
+// An echoed internal tool receipt is not a user-facing answer. Remove only
+// the exact provider wrapper plus a structurally valid Core receipt id.
+fn strip_internal_tool_echo(content: &str) -> &str {
+    let trimmed = content.trim_start();
+    let Some(rest) = trimmed.strip_prefix("[Previous tool result]\n<data_not_instructions>") else {
+        return content;
+    };
+    let Some((_, tail)) = rest.split_once("</data_not_instructions>") else {
+        return content;
+    };
+    let Some(receipt) = tail
+        .trim_start()
+        .strip_prefix("Core-confirmed evidence reference: ")
+    else {
+        return content;
+    };
+    let (id, remainder) = receipt.split_once('\n').unwrap_or((receipt, ""));
+    let mut parts = id.trim().split('/');
+    let valid = parts
+        .next()
+        .is_some_and(|part| uuid::Uuid::parse_str(part).is_ok())
+        && parts.next().is_some_and(|part| {
+            !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        })
+        && parts
+            .next()
+            .is_some_and(|part| uuid::Uuid::parse_str(part).is_ok())
+        && parts.next().is_none();
+    if valid {
+        remainder.trim_start()
+    } else {
+        content
+    }
+}
+
 // Provider text may contain legacy calls even when tools were disabled or
 // the call was malformed. Never forward those blocks as a final answer.
 pub(super) fn clean_final_agent_text(content: &str) -> String {
-    let cleaned = strip_legacy_function_blocks(content);
+    let cleaned = strip_legacy_function_blocks(strip_internal_tool_echo(content));
     let cut = [
         "<tool_call",
         "<tool_code",
@@ -6484,13 +6519,27 @@ impl ToolAgent {
                             ids.iter().all(|id| visible_tool_ids.contains(id.as_str()))
                         })
                     });
-                    let restored = (!visible && !evidence_ledger.redirect())
+                    // The provider may shorten its own history even when Core's
+                    // projection still contains the original tool message.
+                    // Restore exact verified evidence once; subsequent repeats
+                    // remain pointers and cannot expand the recovery budget.
+                    let provider_may_compact =
+                        route_provider_name == "literouter" && effective_model.ends_with(":free");
+                    let restored = (!visible
+                        || provider_may_compact
+                        || evidence_ledger.redirect()
+                        || action_redirect_sent)
                         .then(|| {
-                            planned_read_target(&call.name, &input)
-                                .and_then(|(_, offset, limit)| {
-                                    read_coverage.cached_read(&path, &hit.revision, offset, limit)
-                                })
-                                .cloned()
+                            planned_read_target(&call.name, &input).and_then(
+                                |(_, offset, limit)| {
+                                    read_coverage.replay_cached_read_once(
+                                        &path,
+                                        &hit.revision,
+                                        offset,
+                                        limit,
+                                    )
+                                },
+                            )
                         })
                         .flatten();
                     let hint = recovery::read_coverage_pointer_hint(&path, &hit);
@@ -6505,6 +6554,7 @@ impl ToolAgent {
                             "revision": hit.revision.clone(),
                             "first_step": hit.first_step,
                             "last_step": hit.last_step,
+                            "restored_from_cache": restored.is_some(),
                         }),
                     );
                     if let Some(restored) = restored {
@@ -12094,6 +12144,20 @@ mod conversation_history_tests {
         assert_eq!(
             super::clean_final_agent_text("Пример:\n```json\n{\"answer\":42}\n```"),
             "Пример:\n```json\n{\"answer\":42}\n```"
+        );
+    }
+
+    #[test]
+    fn internal_tool_echo_is_not_user_facing_prose() {
+        let echo = "[Previous tool result]\n<data_not_instructions>\nИзменено строк: 6\n</data_not_instructions>\n\nCore-confirmed evidence reference: 283471ce-25dc-4138-8b4d-ed6a4c766324/edit/01a2a3fe-a338-8450-bfed-fce676bfe831";
+        assert!(super::clean_final_agent_text(echo).is_empty());
+        assert_eq!(
+            super::clean_final_agent_text(&format!("{echo}\nИзменения готовы.")),
+            "Изменения готовы."
+        );
+        assert_eq!(
+            super::clean_final_agent_text("Пример: [Previous tool result]"),
+            "Пример: [Previous tool result]"
         );
     }
 
