@@ -8,7 +8,7 @@ $compatible = Get-Content -LiteralPath (Join-Path $root 'scripts/publish-compati
 foreach ($marker in @('module-updater-v$updaterVersion', 'build-installer-source.ps1', 'EvoHime.iss', 'installer-content.tests.ps1', 'cancel-in-progress: false')) {
     if (-not $workflow.Contains($marker)) { throw "Installer workflow misses $marker" }
 }
-foreach ($marker in @('installer-v$Version', 'publish-versioned-release.ps1', 'retire-versioned-releases.ps1', 'gh release download $Tag')) {
+foreach ($marker in @('installer-v$Version', 'publish-versioned-release.ps1', 'retire-versioned-releases.ps1', 'gh release delete $legacyTag')) {
     if (-not $publisher.Contains($marker)) { throw "Installer publisher misses $marker" }
 }
 foreach ($marker in @('--draft', '--draft=false', 'Get-FileHash', 'Refusing version rollback')) {
@@ -23,14 +23,18 @@ $latestScript = Join-Path $root 'scripts/mark-installer-release-latest.ps1'
 $latestSource = Get-Content -LiteralPath $latestScript -Raw
 $site = Get-Content -LiteralPath (Join-Path $root 'site/index.html') -Raw
 $homeScript = Get-Content -LiteralPath (Join-Path $root 'site/home.js') -Raw
-foreach ($marker in @('Assert-InstallerRelease $primaryTag $true', 'Assert-InstallerRelease $Tag $false', 'Legacy installer compatibility alias', 'browser_download_url', 'sha256:$expectedHash', '--latest=false')) {
+foreach ($marker in @('Assert-InstallerRelease $primaryTag', 'gh release delete $legacyTag', '--cleanup-tag', 'browser_download_url', 'sha256:$expectedHash', '$installers.Count -ne 1')) {
     if (-not $publisher.Contains($marker)) { throw "Installer metadata gate missing: $marker" }
 }
-$verifyAlias = $publisher.LastIndexOf('Assert-InstallerRelease $Tag $false')
-$verifyLatest = $publisher.LastIndexOf('mark-installer-release-latest.ps1')
+if ($publisher -match 'gh release (create|upload|edit) \$legacyTag|gh release (create|upload|edit) \$Tag') {
+    throw 'The retired fixed installer alias must not be recreated.'
+}
+$verifyPrimary = $publisher.LastIndexOf('Assert-InstallerRelease $primaryTag')
+$verifyLatest = $publisher.IndexOf('mark-installer-release-latest.ps1', $verifyPrimary)
+$retireAlias = $publisher.IndexOf('gh release delete $legacyTag')
 $retireAt = $publisher.LastIndexOf('retire-versioned-releases.ps1')
-if ($verifyAlias -lt 0 -or $verifyLatest -le $verifyAlias -or $retireAt -le $verifyLatest) {
-    throw 'Old installer tags must survive until the alias and Latest are verified.'
+if ($verifyPrimary -lt 0 -or $verifyLatest -le $verifyPrimary -or $retireAlias -le $verifyLatest -or $retireAt -le $retireAlias) {
+    throw 'Installer releases must survive until the canonical asset and Latest are verified.'
 }
 if (-not $latestSource.Contains('releases/latest') -or -not $site.Contains('/releases/latest/download/EvoHime-Setup.exe') -or
     $site.Contains('/releases/download/installer/') -or -not $homeScript.Contains('release.published_at')) {

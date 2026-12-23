@@ -9,7 +9,7 @@ if ($router -notmatch 'module-\$module-v|Latest-Version|release-versions/\$modul
 if ($router -notmatch 'release-versions/installer\.txt') { throw 'Router does not track installer version.' }
 if ($router -notmatch 'installerNeedsUpdaterSync') { throw 'Router does not rebuild installer when updater changes.' }
 if ($router -notmatch "'installer' = 'installer\.yml'") { throw 'Router does not dispatch the web installer workflow.' }
-if ($router -notmatch 'installerTag = .installer.') { throw 'Router does not probe the single installer release explicitly.' }
+if (-not $router.Contains('$installerTag = "installer-v$installerText"') -or $router.Contains('$installerTag = ''installer''')) { throw 'Router does not probe the canonical versioned installer explicitly.' }
 if ($router -notmatch 'probeOutput = @\(gh api') { throw 'Router does not probe the installer release explicitly.' }
 if ($router -notmatch 'releaseAbsent.*HTTP.*404') { throw 'Router does not distinguish a missing installer release from other API failures.' }
 if ($router -notmatch 'Не удалось проверить installer release') { throw 'Router does not fail closed on installer release network errors.' }

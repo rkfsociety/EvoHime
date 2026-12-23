@@ -16,3 +16,11 @@
 ## Publication 75 verified
 
 Installer 0.0.000075 is now the canonical Latest. Both downloaded EXE and JSON files match the legacy compatibility alias exactly; older versioned installer 74 and its tag have been removed. See the [actual artifact hashes and Windows CI evidence](installer-runtime-recovery-20261222.md#published-installer-75-confirmed-evidence-22-december-2026). The previous URL remains compatible and no stale installer is distributed by that alias.
+
+## 23 December: release 76 evidence and single-release decision
+
+All eight workflows for [202e953](https://github.com/rkfsociety/EvoHime/commit/202e953dd69e5587529eaf277becb094c39881e7) passed. Windows [installation and recovery CI](https://github.com/rkfsociety/EvoHime/actions/runs/51259697766) confirmed clean installation, default uninstall, residual legacy reinstall and targeted real runtime recovery. Installer 76 and the legacy alias were independently downloaded and matched exactly: EXE 118997282 bytes, SHA-256 `7a22d3c0339711edacbc52c6f6c355942665a4e2c9515db2413ecf8b86ec9508`; JSON SHA-256 `efac85e138486d128f56f439bde9274d1c443204fd7c3775e5bdb84b025ee4ee`, updater 171. Live user-device installation was not tested.
+
+Решение владельца от 23.12: оставить один опубликованный версионный установщик, даже если прежняя прямая ссылка перестанет работать. Историческая копия была полноценным публичным релизом, а не переадресацией GitHub. Router теперь проверяет версионный тег из release-versions/installer.txt, publisher не создаёт постоянный тег и удаляет его только после проверки опубликованного канонического артефакта и Latest. После этого удаляются старые версионные теги и проверяется, что остался ровно один актуальный релиз установщика. На момент изменения исходников результат этих новых CI-гейтов ещё не подтверждён.
+
+Старые версии клиента, использующие прежний адрес для восстановления, могут потребовать ручного скачивания [актуального установщика](https://github.com/rkfsociety/EvoHime/releases/latest/download/EvoHime-Setup.exe). Данные пользователя не нужно удалять. Модульные релизы и Android не входят в область этой очистки.

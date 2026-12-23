@@ -1,5 +1,5 @@
 {
-  "updated": "2026-12-22",
+  "updated": "2026-12-23",
   "items": [
     {
       "id": "literouter-connection-ui-2026-12-22",
@@ -10,8 +10,8 @@
         "en": "LiteRouter connection and settings"
       },
       "summary": {
-        "ru": "Единый именованный ключ, официальный вход в браузере, read-only проверка и свёрнутые технические поля. Live приёмка после изменения не проведена.",
-        "en": "One named-key flow, official browser sign-in, read-only verification and collapsed advanced fields. Live acceptance after the change remains open."
+        "ru": "Единый именованный ключ, официальный вход в браузере, read-only проверка и свёрнутые технические поля. Android 161 и UI 477 опубликованы, CI зелёный; live приёмка остаётся открытой.",
+        "en": "One named-key flow, official browser sign-in, read-only verification and collapsed advanced fields. Android 161 and UI 477 are published with green CI; live acceptance remains open."
       },
       "source": "https://github.com/rkfsociety/EvoHime/blob/main/docs/providers/literouter-account-audit.md"
     },

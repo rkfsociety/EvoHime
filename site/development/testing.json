@@ -2,6 +2,42 @@
   "schemaVersion": 1,
   "runs": [
     {
+      "id": "literouter-connection-ui-ci-2026-12-23",
+      "date": "2026-12-23",
+      "platform": "Windows / Android",
+      "version": "UI 0.0.0477 / Android 0.0.161",
+      "model": null,
+      "provider": "LiteRouter",
+      "component": "ui",
+      "phase": "after",
+      "series": null,
+      "outcome": "success",
+      "metrics": {},
+      "source": "docs/installer-publication-audit-2026-12-22.md",
+      "note": {
+        "ru": "Windows UI, shell, updater, installer, совместимый манифест и Pages прошли CI после исправления теста именованного ключа; Android 161 опубликован ранее. Реальный вход пользователя не проверен.",
+        "en": "Windows UI, shell, updater, installer, compatible manifest and Pages CI passed after the named-key fixture correction; Android 161 was published earlier. Live account sign-in remains unverified."
+      }
+    },
+    {
+      "id": "windows-installer-76-actual-artifacts-2026-12-23",
+      "date": "2026-12-23",
+      "platform": "Windows",
+      "version": "0.0.000076",
+      "model": null,
+      "provider": null,
+      "component": "installer",
+      "phase": "after",
+      "series": null,
+      "outcome": "success",
+      "metrics": {},
+      "source": "docs/installer-publication-audit-2026-12-22.md",
+      "note": {
+        "ru": "Восемь CI зелёные; независимая загрузка EXE/JSON с обоих адресов подтвердила совпадение байтов и контрольных сумм. Реальная установка/удаление и возврат повреждённого runtime подтверждены в Windows CI, не на устройстве пользователя.",
+        "en": "Eight CI workflows passed; independent EXE/JSON downloads from both addresses matched bytes and checksums. Install/uninstall and malformed runtime recovery passed Windows CI, not a user device."
+      }
+    },
+    {
       "id": "core-ui-context-hive-companion-ci-2026-12-22",
       "date": "2026-12-22",
       "platform": "Windows / Android",

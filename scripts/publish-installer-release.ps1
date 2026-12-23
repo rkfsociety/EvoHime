@@ -2,8 +2,7 @@
 param(
     [Parameter(Mandatory)] [string]$SetupPath,
     [Parameter(Mandatory)] [ValidatePattern('^\d+\.\d+\.\d+$')] [string]$Version,
-    [Parameter(Mandatory)] [string]$Commit,
-    [ValidateSet('installer')] [string]$Tag = 'installer'
+    [Parameter(Mandatory)] [string]$Commit
 )
 $ErrorActionPreference = 'Stop'
 if (-not $env:GH_TOKEN) { throw 'GH_TOKEN is required.' }
@@ -29,18 +28,15 @@ $date = [DateTime]::UtcNow.ToString('yyyy-MM-dd')
 
 # The versioned release is canonical. Verify its public metadata before exposing it.
 $primaryTag = "installer-v$Version"
-function Assert-InstallerRelease([string]$ReleaseTag, [bool]$Primary) {
+function Assert-InstallerRelease([string]$ReleaseTag) {
     $metadata = @(gh api "repos/$repo/releases/tags/$ReleaseTag" 2>&1)
     if ($LASTEXITCODE -ne 0) { throw "Cannot fetch installer release $ReleaseTag" }
     $release = ($metadata -join "`n") | ConvertFrom-Json
     if ($release.tag_name -ne $ReleaseTag -or $release.draft -or $release.prerelease -or -not $release.published_at) {
         throw "Installer release metadata is not published: $ReleaseTag"
     }
-    if ($Primary -and $release.name -notmatch ('^EvoHime Installer ' + [regex]::Escape($Version) + ' \(\d{4}-\d{2}-\d{2}\)$')) {
+    if ($release.name -notmatch ('^EvoHime Installer ' + [regex]::Escape($Version) + ' \(\d{4}-\d{2}-\d{2}\)$')) {
         throw "Installer release title/version/date mismatch: $ReleaseTag"
-    }
-    if (-not $Primary -and $release.name -ne 'Legacy installer compatibility alias') {
-        throw 'Installer alias must be labeled as compatibility-only.'
     }
     foreach ($asset in @($setup, $manifestPath)) {
         $name = Split-Path -Leaf $asset
@@ -54,38 +50,27 @@ function Assert-InstallerRelease([string]$ReleaseTag, [bool]$Primary) {
         }
     }
 }
-Assert-InstallerRelease $primaryTag $true
+Assert-InstallerRelease $primaryTag
 & (Join-Path $PSScriptRoot 'mark-installer-release-latest.ps1') -Repository $repo -Tag $primaryTag
 
-# Keep the old URL solely for existing direct links and older clients.
-$aliasNotes = Join-Path (Split-Path -Parent $notes) 'evohime-installer-compatibility-notes.md'
-@"
-Legacy compatibility link only. Current installer: https://github.com/$repo/releases/latest
-This release mirrors the verified installer $Version ($primaryTag).
-Ссылка совместимости для старых клиентов. Актуальный установщик: https://github.com/$repo/releases/latest
-"@ | Set-Content -LiteralPath $aliasNotes -Encoding utf8NoBOM
-$lookup = @(gh api "repos/$repo/releases/tags/$Tag" 2>&1)
-if ($LASTEXITCODE -ne 0) {
-    if (($lookup -join [Environment]::NewLine) -notmatch 'HTTP 404') { throw "Installer alias lookup failed: $lookup" }
-    gh release create $Tag --repo $repo --target $Commit --title "Legacy installer compatibility alias" --notes-file $aliasNotes --latest=false
-    if ($LASTEXITCODE -ne 0) { throw 'Cannot create installer alias.' }
+# The owner retired old direct installer links. Never recreate the fixed alias.
+# Only remove it after the verified canonical publication has become Latest.
+$legacyTag = 'installer'
+$lookup = @(gh api "repos/$repo/releases/tags/$legacyTag" 2>&1)
+if ($LASTEXITCODE -eq 0) {
+    $legacy = ($lookup -join "`n") | ConvertFrom-Json
+    if ($legacy.tag_name -ne $legacyTag) { throw 'Unexpected installer alias metadata.' }
+    gh release delete $legacyTag --repo $repo --cleanup-tag --yes
+    if ($LASTEXITCODE -ne 0) { throw 'Cannot retire installer alias.' }
+} elseif (($lookup -join "`n") -notmatch 'HTTP 404') {
+    throw "Installer alias lookup failed: $lookup"
 }
-gh release edit $Tag --repo $repo --title "Legacy installer compatibility alias" --notes-file $aliasNotes --latest=false
-if ($LASTEXITCODE -ne 0) { throw 'Cannot label installer alias.' }
-gh release upload $Tag --repo $repo $setup $manifestPath --clobber
-if ($LASTEXITCODE -ne 0) { throw 'Cannot update installer alias.' }
-$verify = Join-Path ([System.IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Path $verify | Out-Null
-try {
-    foreach ($asset in @($setup, $manifestPath)) {
-        $name = Split-Path -Leaf $asset
-        gh release download $Tag --repo $repo --pattern $name --dir $verify
-        if ($LASTEXITCODE -ne 0 -or (Get-FileHash -LiteralPath $asset -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath (Join-Path $verify $name) -Algorithm SHA256).Hash) {
-            throw "Installer alias verification failed: $name"
-        }
-    }
-} finally { Remove-Item -LiteralPath $verify -Recurse -Force }
-Assert-InstallerRelease $Tag $false
-# Do not retire anything unless the canonical URL resolves to the same new release.
-& (Join-Path $PSScriptRoot 'mark-installer-release-latest.ps1') -Repository $repo -Tag $primaryTag
+$global:LASTEXITCODE = 0
 & (Join-Path $PSScriptRoot 'retire-versioned-releases.ps1') -Repository $repo -Prefix 'installer-v' -KeepTag $primaryTag
+& (Join-Path $PSScriptRoot 'mark-installer-release-latest.ps1') -Repository $repo -Tag $primaryTag
+$publishedTags = @(gh api --paginate "repos/$repo/releases?per_page=100" --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name')
+if ($LASTEXITCODE -ne 0) { throw 'Cannot verify installer release retention.' }
+$installers = @($publishedTags | Where-Object { $_ -eq $legacyTag -or $_ -match '^installer-v\d+\.\d+\.\d+$' })
+if ($installers.Count -ne 1 -or $installers[0] -ne $primaryTag) {
+    throw 'Exactly one current public installer release is required.'
+}

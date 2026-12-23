@@ -67,6 +67,8 @@ The **Scheduled** button shows local recurring and one-shot tasks along with tim
 No external developer runtimes are required for regular use. The single web installer `EvoHime-Setup.exe` handles both initial installation and repair by downloading the verified updater and a compatible set of modules from GitHub.
 [Download installer](https://github.com/rkfsociety/EvoHime/releases/latest)
 
+Older recovery links may no longer work; download the current installer above instead. / Если старая ссылка восстановления не работает, скачайте актуальный установщик по ссылке выше.
+
 ## Support the Project
 
 If you would like to support EvoHime development, you can send USDT via either network below.

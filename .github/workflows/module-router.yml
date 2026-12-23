@@ -132,9 +132,9 @@ jobs:
           $installerLatest = $null
           $manifestPath = Join-Path $env:RUNNER_TEMP 'EvoHime-Setup.json'
           # gh использует ненулевой код и для HTTP 404, и для сетевого сбоя.
-          # Только подтверждённый 404 означает, что fixed installer release
+          # Только подтверждённый 404 означает, что версионный installer release
           # ещё не создан; любой другой отказ должен остановить router.
-          $installerTag = 'installer'
+          $installerTag = "installer-v$installerText"
           $probeOutput = @()
           $probeExit = 0
           $probeText = ''
@@ -157,6 +157,12 @@ jobs:
           }
           if ($releaseAbsent) { $global:LASTEXITCODE = 0 }
           if (-not $releaseAbsent) {
+            $release = $probeText | ConvertFrom-Json
+            if ($release.tag_name -ne $installerTag -or $release.prerelease) { throw 'Некорректный версионный installer release.' }
+            # A prior unpublished draft can be resumed by the publisher.
+            if ($release.draft) { $releaseAbsent = $true }
+          }
+          if (-not $releaseAbsent) {
             Invoke-GhRetry -ErrorMessage 'Installer release существует, но его manifest не удалось получить.' -Command {
               gh release download $installerTag --repo $env:REPOSITORY --pattern EvoHime-Setup.json --dir $env:RUNNER_TEMP --clobber 2>&1 | Out-Null
             } | Out-Null
@@ -170,7 +176,7 @@ jobs:
             $publishedInstallerText = ([string]$published.installerVersion).Trim()
             $publishedUpdaterText = ([string]$published.updaterVersion).Trim()
             $installerLatest = Parse-Version $publishedInstallerText
-            if ($null -eq $installerLatest) { throw 'Опубликованный installer manifest содержит некорректную версию.' }
+            if ($null -eq $installerLatest -or $publishedInstallerText -ne $installerText) { throw 'Опубликованный installer manifest не соответствует версионному тегу.' }
           }
           $installerNeedsUpdaterSync = $updaterSelected -or ($publishedUpdaterText -ne $updaterText)
           $installerSelected = $manualSet.Contains('installer') -or ($manual.Count -eq 0 -and ($null -eq $installerLatest -or $installerCurrent -gt $installerLatest -or $installerText -ne $publishedInstallerText -or $installerNeedsUpdaterSync))
